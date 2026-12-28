@@ -124,7 +124,8 @@ export async function boot(): Promise<Machine> {
     run([`${TOOL}/ip`, "route", "add", "default", "via", net[1]!]);
   }
   writeFileSync("/run/resolv.conf", dns.map((server) => `nameserver ${server}\n`).join(""));
-  run([`${TOOL}/nft`, "-f", "-"], walls(dns));
+  writeFileSync(`${RUN}/walls.nft`, walls(dns));
+  run([`${TOOL}/nft`, "-f", `${RUN}/walls.nft`]);
   writeFileSync("/proc/sys/net/ipv4/ip_forward", "1");
   if (existsSync("/proc/sys/net/ipv6/conf/all/disable_ipv6")) writeFileSync("/proc/sys/net/ipv6/conf/all/disable_ipv6", "1");
 

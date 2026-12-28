@@ -93,7 +93,7 @@ export function serveCommands(path: string, handle: (asked: Asked, answer: Answe
         }
       }
     };
-    socket.on("data", (chunk) => {
+    socket.on("data", (chunk: Buffer) => {
       buffered = buffered.length ? Buffer.concat([buffered, chunk]) : chunk;
       take();
     });
@@ -109,7 +109,13 @@ export function serveCommands(path: string, handle: (asked: Asked, answer: Answe
     server.listen(path, () => {
       // Open to the box's user; the folder it lies in is shown to that one box only.
       chmodSync(path, 0o666);
-      resolve({ close: () => void server.close() });
+      // The path goes with the door: a shell that comes later finds nobody, not a door nobody answers.
+      resolve({
+        close: () => {
+          server.close();
+          rmSync(path, { force: true });
+        },
+      });
     });
   });
 }

@@ -165,7 +165,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       const more = vm.maxMemoryMb - BOOT_MB;
       const argv = [
         ...[vm.hypervisor, "--api-socket", `path=${join(dir, "api")}`, "--kernel", vm.kernel],
-        ...["--cmdline", `console=ttyS0 root=/dev/vda ro rootfstype=squashfs quiet memory_hotplug.online_policy=auto-movable${net} init=/fleetd/init`],
+        ...["--cmdline", `console=ttyS0 root=/dev/vda ro rootfstype=squashfs quiet memhp_default_state=online memory_hotplug.online_policy=auto-movable${net} init=/fleetd/init`],
         ...["--cpus", `boot=${vm.cpus}`],
         ...["--memory", more > 0 ? `size=${BOOT_MB}M,hotplug_method=virtio-mem,hotplug_size=${more}M` : `size=${BOOT_MB}M`],
         // Pages the machine has freed go back to the server without anyone asking.

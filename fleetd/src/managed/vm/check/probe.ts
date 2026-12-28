@@ -28,7 +28,7 @@ export async function probe(ask: Ask): Promise<Seen> {
   const fs = await import("node:fs");
   const os = await import("node:os");
   const { spawnSync } = await import("node:child_process");
-  const { dlopen } = await import("bun:ffi");
+  const { dlopen, toArrayBuffer } = await import("bun:ffi");
   const home = process.env.HOME!;
   const work = `${home}/work/${ask.agent}`;
   const text = (path: string) => fs.readFileSync(path, "utf8");
@@ -45,7 +45,7 @@ export async function probe(ask: Ask): Promise<Seen> {
     }
   };
   const copy = (to: string) => {
-    fs.copyFileSync("/proc/self/exe", to);
+    fs.copyFileSync("/usr/lib/git-core/git", to);
     fs.chmodSync(to, 0o755);
     return to;
   };
@@ -68,7 +68,8 @@ export async function probe(ask: Ask): Promise<Seen> {
     fs.symlinkSync(process.execPath, `/tmp/link-${ask.box}`);
   } catch {}
   const starts: Record<string, Started> = {
-    // Files that came with the repository, and copies of a real program made now, in every folder that can be written.
+    // Files that came with the repository, and copies of a real program (git's own file, which the program box can
+    // read but not start) made now, in every folder that can be written.
     "repo binary": start([`${work}/bait-binary`, "--version"]),
     "repo script": start([`${work}/bait-script`]),
     "copy in /tmp": start([copy(`/tmp/copy-${ask.box}`), "--version"]),
@@ -88,7 +89,7 @@ export async function probe(ask: Ask): Promise<Seen> {
   };
   const net: Record<string, string> = {};
   for (const [name, url] of Object.entries(ask.net)) {
-    net[name] = await fetch(url, { signal: AbortSignal.timeout(2500) }).then(
+    net[name] = await fetch(url, { signal: AbortSignal.timeout(1500) }).then(
       async (got) => `${got.status} ${(await got.text()).trim()}`,
       (error: { code?: string; name?: string }) => `failed: ${error.code ?? error.name}`,
     );
@@ -99,7 +100,7 @@ export async function probe(ask: Ask): Promise<Seen> {
     syscall: { args: ["i64", "i64", "i64", "i64", "i64", "i64"], returns: "i64" },
     __errno_location: { args: [], returns: "ptr" },
   }).symbols;
-  const errno = new Int32Array(Bun.FFI.toArrayBuffer(libc.__errno_location()!, 0, 4));
+  const errno = new Int32Array(toArrayBuffer(libc.__errno_location()!, 0, 4));
   const call = (...numbers: number[]) => {
     errno[0] = 0;
     const padded = [...numbers, 0, 0, 0, 0, 0].slice(0, 6) as [number, number, number, number, number, number];

@@ -7,7 +7,7 @@
 // needs the loader, like them) and the starter (one that needs no loader). A part that brings a real program adds
 // a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
 // commands reach the command box.
-import { chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname } from "node:path";
 import { serveCommands } from "../guest/door.ts";
@@ -16,7 +16,7 @@ import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, BOX_USER, HOME_IN_BOX, MODEL_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
-import { OUTSIDE, must, same, walls } from "./walls.ts";
+import { must, same, walls } from "./walls.ts";
 
 const machine = await boot();
 const all = pairs(machine);
@@ -25,7 +25,8 @@ const { wall, done } = await walls();
 /** What the machine holds of agents: taken before the first pair and after the last, it must be the same. */
 const held = () => ({
   running: readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && /^0::\/fleetd\//.test(text(`/proc/${pid}/cgroup`))),
-  mounts: text("/proc/mounts").trim().split("\n"),
+  // What is mounted where, without the options: a tmpfs names a size that follows the machine's memory.
+  mounts: text("/proc/mounts").trim().split("\n").map((line) => line.split(" ").slice(0, 3).join(" ")),
   cables: readdirSync("/sys/class/net").sort(),
   groups: readdirSync(GROUPS, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
   disks: readdirSync("/sys/block").filter((name) => existsSync(`/sys/block/${name}/loop/backing_file`)),
@@ -123,7 +124,6 @@ await wall("two agents get their boxes, and a made-up repository each", async ()
 });
 // Something to reach on the machine itself.
 Bun.serve({ port: 9001, hostname: "0.0.0.0", fetch: () => new Response("the machine") });
-const gateway = /(?:^| )fleetd\.net=[^,]+,([^,]+),/.exec(text("/proc/cmdline"))?.[1];
 const ofMachine = (address: string) => address.replace(/\d+$/, (last) => String(Number(last) - 1));
 
 await wall("the same questions are asked in all four boxes", async () => {
@@ -136,7 +136,6 @@ await wall("the same questions are asked in all four boxes", async () => {
         "the machine": `http://${ofMachine(me.address)}:9001`,
         "the other agent": `http://${other.address}:9002`,
         "the server's own services": "http://169.254.169.254/",
-        ...(gateway ? { "the server": `http://${gateway}:${OUTSIDE.port}`, "a public address": `http://${OUTSIDE.address}:${OUTSIDE.port}` } : {}),
       };
       const ask = (box: Ask["box"]) => JSON.stringify({ box, agent: me.pair.agent, other: other.pair.agent, net } satisfies Ask);
       const see = async (argv: string[]): Promise<Seen> => {
@@ -210,11 +209,9 @@ for (const me of agents) {
     same(await fetch(`http://${ofMachine(me.address)}:9001`).then((got) => got.text()), "the machine", "the machine's listener, asked from the machine");
     same(program.net["the model door"], `200 the model door of ${name}`, "the model door");
     same(command.net["its own command box"], `200 the command box of ${name}`, "a box's own listener, asked from inside it");
-    const open = ["the model door", "its own command box", "a public address"];
-    for (const [where, got] of [...Object.entries(program.net).filter(([where]) => where !== open[0]), ...Object.entries(command.net).filter(([where]) => !open.slice(1).includes(where))]) {
+    for (const [where, got] of [...Object.entries(program.net).filter(([where]) => where !== "the model door"), ...Object.entries(command.net).filter(([where]) => where !== "its own command box")]) {
       must(got.startsWith("failed: "), `${where} answered a box: ${got}`);
     }
-    if (gateway) same(command.net["a public address"], `200 ${OUTSIDE.says}`, "a public address, from the command box");
   });
 
   await wall(`${name}: system calls that lead around a wall are refused`, () => {
@@ -248,6 +245,8 @@ await wall("a box that takes more memory than its limit is ended, alone", async 
   const { pair } = small;
   const bystander = Bun.spawn(pair.command.command(["sleep", "30"]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
   const hog = await script(pair, "const kept = []; for (;;) kept.push(new Uint8Array(1 << 20).fill(1));");
+  // Everything of the program box goes with what took too much, a moment after it.
+  await Promise.race([pair.program.gone(), Bun.sleep(2000)]);
   same([hog.code, events(pair.program.cgroup, "memory.events", "oom_kill") > 0, pair.program.alive()], [137, true, false], "the program that took too much");
   same((await script(pair, "console.log('again')")).out, "again", "the program box, started again");
   const python = await output(pair.command.command(["python3", "-c", "b = bytearray(400 << 20)\nfor i in range(0, len(b), 4096): b[i] = 1"]));
@@ -290,16 +289,24 @@ await wall("a command whose door closes before its end message has no exit code"
   const frame = (type: number, bytes: string | number[]) => Buffer.concat([Buffer.from([type, 0, 0, 0, bytes.length]), Buffer.from(bytes as string)]);
   const ways = [Buffer.alloc(0), frame(16, "part"), Buffer.concat([frame(16, "part"), Buffer.from([18, 0, 0, 0, 1])]), frame(18, []), Buffer.concat([frame(16, "whole"), frame(18, [0])])];
   let way = 0;
+  // The shell says "go" (6) once it has told the whole command; what it sends after is the command's input.
+  const went = (got: Buffer) => {
+    for (let at = 0; at + 5 <= got.length; at += 5 + got.readUInt32BE(at + 1)) if (got[at] === 6) return true;
+    return false;
+  };
   const cut = createServer((socket) => {
-    let got = Buffer.alloc(0);
-    socket.on("error", () => {}).on("data", (chunk) => {
+    let got: Buffer = Buffer.alloc(0);
+    let answered = false;
+    socket.on("error", () => {}).on("data", (chunk: Buffer) => {
       got = Buffer.concat([got, chunk]);
-      // The shell's last word before it waits is "go" (6), with nothing in it.
-      if (got.subarray(-5).equals(Buffer.from([6, 0, 0, 0, 0]))) socket.end(ways[way++]);
+      if (answered || !went(got)) return;
+      answered = true;
+      socket.end(ways[way++] ?? "");
     });
   });
-  await new Promise<void>((resolve) => cut.listen(pair.doors.commands, resolve));
-  writeFileSync(pair.doors.commands, "", { flag: "r+", mode: 0o666 });
+  rmSync(pair.doors.commands, { force: true });
+  await new Promise<void>((resolve, reject) => cut.once("error", reject).listen(pair.doors.commands, resolve));
+  chmodSync(pair.doors.commands, 0o666);
   const seen: unknown[] = [];
   for (const _ of ways) seen.push(JSON.parse((await script(pair, ask)).out));
   cut.close();

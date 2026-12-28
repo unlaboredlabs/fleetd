@@ -1,0 +1,131 @@
+// The walls check, from outside: starts a real machine from the built image with ./inside.ts as its program,
+// prints what each wall's test found, then holds the machine itself against what ../hypervisor.ts promises:
+// memory that grows and shrinks and is only reported as given back once it is, freezing, and an end that leaves
+// nothing. With `--two` a second machine runs the same beside it, as a second workspace would.
+//
+//   bun src/managed/vm/check/run.ts <folder of the built image> [--two]
+//
+// It needs /dev/kvm. A coding program's own check is one more file like ./inside.ts, named in ENTRIES.
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeDisk } from "../code.ts";
+import { STATUS_PORT, vms, type Status } from "../hypervisor.ts";
+import { CHECK_PORT, type Result } from "./walls.ts";
+
+const ENTRIES = [join(import.meta.dir, "inside.ts")];
+const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
+
+const image = process.argv[2];
+if (!image) throw new Error("usage: run.ts <folder of the built image> [--two]");
+const dir = mkdtempSync(join(tmpdir(), "walls-"));
+const all = vms({ dir: join(dir, "vms") });
+const failed: string[] = [];
+const say = (ok: boolean, name: string, why?: string) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}${why ? `\n       ${why}` : ""}`);
+  if (!ok) failed.push(name);
+};
+const wall = (name: string, test: () => Promise<void>) => test().then(() => say(true, name), (error: Error) => say(false, name, error.message));
+const must = (holds: unknown, what: string) => {
+  if (!holds) throw new Error(what);
+};
+const within = async (ms: number, what: string, done: () => Promise<boolean>) => {
+  for (const end = Date.now() + ms; !(await done()); await Bun.sleep(100)) must(Date.now() < end, `not within ${ms} ms: ${what}`);
+};
+const late = <T>(ms: number, promise: Promise<T>): Promise<T | "late"> => Promise.race([promise, Bun.sleep(ms).then(() => "late" as const)]);
+
+/** What the machine itself says it holds, not what was asked of it. */
+const status = async (name: string): Promise<Status> => {
+  const stream = await all.connect(name, STATUS_PORT);
+  let text = "";
+  for await (const chunk of stream) text += Buffer.from(chunk).toString();
+  return JSON.parse(text) as Status;
+};
+const start = async (name: string, code: string) => {
+  const dataDisk = join(dir, `${name}.disk`);
+  writeFileSync(dataDisk, "");
+  truncateSync(dataDisk, 4 * 2 ** 30);
+  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, dataDisk, memoryMb: 1024, maxMemoryMb: 2048, cpus: 2 });
+};
+
+/** Runs one program's walls in a machine of its own, and leaves the machine running. */
+async function machine(name: string, entry: string): Promise<void> {
+  const code = join(dir, `${name}.code`);
+  await codeDisk(entry, code);
+  const began = performance.now();
+  await start(name, code);
+  const ready = Math.round(performance.now() - began);
+  const holds = Number(/^VmRSS:\s+(\d+) kB/m.exec(readFileSync(`/proc/${readFileSync(join(dir, "vms", name, "pid"), "utf8")}/status`, "utf8"))?.[1]) >> 10;
+  console.log(`machine ${name}: ready ${ready} ms after its start, and its hypervisor holds ${holds} MB`);
+  const stream = await all.connect(name, CHECK_PORT);
+  let text = "";
+  for await (const chunk of stream) {
+    text += Buffer.from(chunk).toString();
+    for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
+      const result = JSON.parse(text.slice(0, end)) as Result;
+      text = text.slice(end + 1);
+      if (result.name === "") return stream.close();
+      say(result.ok, `${name}: ${result.name}`, result.why);
+    }
+  }
+  throw new Error(`machine ${name} ended before its check did`);
+}
+
+const console_ = (name: string) => readFileSync(join(dir, "vms", name, "console"), "utf8").trim().split("\n").slice(-30).join("\n");
+const names = process.argv.includes("--two") ? ["one", "two"] : ["one"];
+try {
+  for (const entry of ENTRIES) {
+    const ran = await late(MOST_MS, Promise.all(names.map((name) => machine(name, entry))).then(() => "done", (error: Error) => error));
+    if (ran !== "done") say(false, `the check in a machine: ${entry}`, `${typeof ran === "string" ? "not done in time" : ran.message}\n${names.map(console_).join("\n")}`);
+    if (entry !== ENTRIES.at(-1)) await Promise.all(names.map((name) => all.stop(name)));
+  }
+  const [one, two] = names as [string, string?];
+
+  await wall("a machine's memory grows when asked", async () => {
+    await within(10_000, "the 1024 MB it started with", async () => (await status(one)).memoryMb === 1024);
+    await all.resize(one, 1536);
+    must((await all.memoryMb(one)) === 1536, "more memory counts from the moment it is asked for");
+    await within(10_000, "the machine has 1536 MB", async () => (await status(one)).memoryMb === 1536);
+  });
+  await wall("a machine's memory shrinks, and counts as given back only once the machine gave it back", async () => {
+    await all.resize(one, 512);
+    await within(30_000, "the machine has 512 MB", async () => {
+      const [said, has] = [await all.memoryMb(one), (await status(one)).memoryMb];
+      must(said >= has, `reported ${said} MB while the machine held ${has}`);
+      return said === 512 && has === 512;
+    });
+  });
+  await wall("a frozen machine runs nothing, holds what it held, and goes on when let", async () => {
+    await all.pause(one);
+    must((await late(500, status(one).catch(() => "late" as const))) === "late", "it answered while frozen");
+    must(JSON.stringify(await all.list()) === JSON.stringify(names.map((name) => ({ name, paused: name === one }))), `the list: ${JSON.stringify(await all.list())}`);
+    must((await all.memoryMb(one)) === 512, "its memory while frozen");
+    await all.resume(one);
+    must((await late(5000, status(one))) !== "late", "it doesn't answer after it was let go on");
+  });
+  await wall("a machine whose program fails is ended, with its last words, and leaves nothing", async () => {
+    const bad = join(dir, "bad.code");
+    writeFileSync(bad, `throw new Error("this program can't start");\n`.padEnd(512, "\n"));
+    const why = await start("bad", bad).then(() => "it started", (error: Error) => error.message);
+    must(why.includes("this program can't start"), why);
+    must(!existsSync(join(dir, "vms", "bad")), "its folder is still there");
+  });
+  await wall("a machine's end leaves nothing, and ending it again or one that never was is fine", async () => {
+    const pid = readFileSync(join(dir, "vms", one, "pid"), "utf8");
+    await all.stop(one);
+    must(!existsSync(join(dir, "vms", one)), "its folder is still there");
+    await within(2000, "its process is gone", async () => !existsSync(`/proc/${pid}`));
+    await Promise.all([all.stop(one), all.stop(one), all.stop("never")]);
+    must(JSON.stringify(await all.list()) === JSON.stringify(two ? [{ name: two, paused: false }] : []), `the list: ${JSON.stringify(await all.list())}`);
+  });
+  if (two) {
+    await wall("the machine beside it goes on", async () => {
+      must((await status(two)).ready, "it doesn't answer");
+    });
+  }
+} finally {
+  await Promise.all([...names, "bad"].map((name) => all.stop(name)));
+  rmSync(dir, { recursive: true, force: true });
+}
+console.log(failed.length ? `${failed.length} failed` : "every wall held");
+process.exit(failed.length ? 1 : 0);

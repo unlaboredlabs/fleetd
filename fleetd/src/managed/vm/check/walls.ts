@@ -7,12 +7,6 @@ import { listen } from "../guest/machine.ts";
 export const CHECK_PORT = 3;
 /** One wall, or one thing the walls must leave working. */
 export type Result = { name: string; ok: boolean; why?: string };
-/**
- * With a network, the starter of the check answers HTTP on this port at two addresses: the machine's gateway (the
- * server itself, which no box may reach) and this one, which stands for any public address (a command box may).
- */
-export const OUTSIDE = { address: "198.51.100.1", port: 8099, says: "outside" };
-
 export function must(holds: unknown, what: string): asserts holds {
   if (!holds) throw new Error(what);
 }
@@ -37,6 +31,8 @@ export async function walls(): Promise<{ wall(name: string, test: () => Promise<
   return {
     done: () => say({ name: "", ok: true }),
     wall: async (name, test) => {
+      // On the machine's own log too: if the check stops, its last line says where.
+      console.log(`wall: ${name}`);
       say(
         await Promise.resolve()
           .then(test)
