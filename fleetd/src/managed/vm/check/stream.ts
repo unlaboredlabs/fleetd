@@ -7,7 +7,7 @@
 // machine keeps serving the stream, so ./run.ts can ask the same over the machine's real port.
 import { connect } from "node:net";
 import { PassThrough } from "node:stream";
-import type { PairName, Target } from "../../../shared/managed/machine.ts";
+import type { PairName, Secret, Target } from "../../../shared/managed/machine.ts";
 import { LINK_PORT } from "../hypervisor.ts";
 import { agents } from "../guest/agents.ts";
 import { link, type Link } from "../guest/link.ts";
@@ -24,7 +24,7 @@ const before = held();
 
 const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], memoryMb: 384, processes: 64 };
 /** What stands at each pair's ends, by "agent/make": the secrets it was given and whether it was closed. */
-const rooms = new Map<string, { secrets: string[]; closed: boolean }>();
+const rooms = new Map<string, { secrets: Secret[]; closed: boolean }>();
 const line: Link = link(
   agents(
     all,
@@ -89,14 +89,14 @@ let s = dial();
 
 await wall("a new stream is told the pairs, and a pair asked for twice is made once", async () => {
   same(await s.ask({ ask: "pairs" }), [], "the pairs of a new machine");
-  const make = { ask: "make", ...a1, program: stand.name, secrets: ["hidden"] };
+  const make = { ask: "make", ...a1, program: stand.name, disk: "d", secrets: [["KEY", "hidden"]] };
   same(await Promise.all([s.ask(make), s.ask(make)]), [true, true], "asked twice at once");
   const first = all.get("a");
   same(await s.ask(make), true, "asked again");
   must(first && all.get("a") === first, "the pair was made a second time");
   same(await s.ask({ ask: "pairs" }), [a1], "the pairs");
-  same(rooms.get("a/1")?.secrets, ["hidden"], "the secrets that came with the making");
-  for (const bad of [{ ...make, agent: "c", program: "another" }, { ...make, agent: "../c" }, { ...make, agent: "c", make: 0 }, { ...make, agent: "c", memoryMb: "much" }, { ask: "format" }, { ask: "end", agent: "c" }]) {
+  same(rooms.get("a/1")?.secrets, [["KEY", "hidden"]], "the secrets that came with the making");
+  for (const bad of [{ ...make, agent: "c", program: "another" }, { ...make, agent: "../c" }, { ...make, agent: "c", make: 0 }, { ...make, agent: "c", memoryMb: "much" }, { ...make, agent: "c", disk: "" }, { ...make, agent: "c", base: -1 }, { ...make, agent: "c", secrets: ["bare"] }, { ask: "format" }, { ask: "end", agent: "c" }]) {
     must((await s.refused(bad)) !== "answered", `answered: ${JSON.stringify(bad)}`);
   }
   same(await s.ask({ ask: "pairs" }), [a1], "the pairs after questions that were refused");
@@ -114,7 +114,7 @@ await wall("a channel reaches the named end of the named pair, whole, and nothin
 });
 
 await wall("a program box's model call arrives named as its own pair's, whatever it says", async () => {
-  same(await s.ask({ ask: "make", ...b1, program: stand.name }), true, "a second agent");
+  same(await s.ask({ ask: "make", ...b1, program: stand.name, disk: "d" }), true, "a second agent");
   same([await call("a"), await call("b"), await call("a")], [[200, named(a1, "model")], [200, named(b1, "model")], [200, named(a1, "model")]], "the calls of a, b and a");
   same(calls.map((target) => JSON.stringify(target)), [named(a1, "model"), named(b1, "model"), named(a1, "model")], "what the service's side saw opened");
 });
@@ -143,17 +143,17 @@ await wall("a newer stream takes the older one's place", async () => {
 
 await wall("a pair made again replaces the older one, an older number is refused, and an end ends once", async () => {
   const a2 = { agent: "a", make: 2 };
-  same(await s.ask({ ask: "secrets", ...a1, values: ["one", "two"] }), true, "new secrets");
-  same(rooms.get("a/1")?.secrets, ["one", "two"], "the secrets after a change");
+  same(await s.ask({ ask: "secrets", ...a1, values: [["ONE", "1"], ["TWO", "2"]] }), true, "new secrets");
+  same(rooms.get("a/1")?.secrets, [["ONE", "1"], ["TWO", "2"]], "the secrets after a change");
   must((await s.refused({ ask: "secrets", ...a2, values: [] })) !== "answered", "secrets for a pair that isn't there were taken");
   const older = all.get("a")!;
   const running = Bun.spawn(older.command.command(["bash", "-c", `echo mine > ${older.work}/left; sleep 600`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
   await Bun.sleep(300);
-  same(await s.ask({ ask: "make", ...a2, program: stand.name }), true, "the next making");
+  same(await s.ask({ ask: "make", ...a2, program: stand.name, disk: "d" }), true, "the next making");
   same([await running.exited, rooms.get("a/1")?.closed, rooms.get("a/2")?.closed], [137, true, false], "what ran in the older pair, its ends, the newer one's ends");
   same((await output(all.get("a")!.command.command(["bash", "-c", `ls ${all.get("a")!.work}`]))).out, "", "what the newer pair finds in its folder");
   same(await s.ask({ ask: "pairs" }), [b1, a2], "the pairs");
-  must(/newer/.test(await s.refused({ ask: "make", ...a1, program: stand.name })), "the older number was made again");
+  must(/newer/.test(await s.refused({ ask: "make", ...a1, program: stand.name, disk: "d" })), "the older number was made again");
   same(await s.ask({ ask: "end", ...a1 }), true, "the older number's end");
   same([await s.talk({ ...a1, to: "session" }), await s.talk({ ...a2, to: "session" }), await call("a")], ["", "a/2/session\n", [200, named(a2, "model")]], "channels to the older number, to the newer, and its model call");
   same([await s.ask({ ask: "end", ...a2 }), await s.ask({ ask: "end", ...a2 }), await s.ask({ ask: "end", ...b1 }), await s.ask({ ask: "end", agent: "never", make: 1 })], [true, true, true, true], "ends, also twice and of none");
