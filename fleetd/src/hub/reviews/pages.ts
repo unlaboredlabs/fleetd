@@ -74,13 +74,15 @@ export function reviewPages(call: ReviewReadCall, result: { prs: PrReviews[]; ne
   }
   if (reviewer) throw new ToolError("forbidden", "Review independently. Leave out index, item and cursor to read earlier findings.");
 
-  const scope = typeof call.pr === "string" ? { pr: call.pr.trim() } : {};
   const all = result.prs.flatMap((row, position) => entries(row, rounds[position]!));
   const match = cursor === undefined ? undefined : /^(index|(?:\d+-)?[0-9a-f]{32})\.(\d{1,10})\.([0-9a-f]{32})$/.exec(cursor);
   if (cursor !== undefined && !match) throw stale();
   // A must-fix's own id ("M1") names it too, within one PR.
   const byId = item !== undefined && result.prs.length === 1 ? all.find(entry => entry.row.id === item) : undefined;
   const key = match?.[1] ?? byId?.row.item ?? item ?? "index";
+  // An item opened without its PR, by its id too, goes on under the PR its own cursor names.
+  const picked = typeof call.pr === "string" ? call.pr.trim() : itemPr({ item: key });
+  const scope = picked === undefined ? {} : { pr: picked };
   const start = Number(match?.[2] ?? 0);
   const version = key === "index" ? digest(all.map(entry => entry.row)) : key;
   const nextCall = (offset: number) => ({ ...scope, cursor: `${key}.${offset}.${digest([scope, version, offset])}` });

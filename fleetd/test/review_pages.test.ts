@@ -162,6 +162,19 @@ test("short reads, redaction, independent reviewers and lead-only decisions surv
   await expect(call("T1", { pr, item }, true)).rejects.toThrow("does not support review pages");
 });
 
+test("a long must-fix opened by its id alone reads on to its end", async () => {
+  const { call, run, save } = lab();
+  delete run.pending;
+  const evidence = "界".repeat(3500);
+  run.settled = [{ bucket: "must", id: "M1", claim: "wrong total 1", why: "reviewer", by: "reviewer", evidence }];
+  save();
+  let chunk = await call("T1", { item: "M1" });
+  let joined = chunk.part;
+  expect(chunk.nextCall).toBeDefined();
+  while (chunk.nextCall) joined += (chunk = await call("T1", chunk.nextCall)).part;
+  expect(JSON.parse(joined)).toMatchObject({ id: "M1", evidence });
+});
+
 test("a finding opens by the item or id an agent was shown, without the PR again", async () => {
   const { report, call, run, save } = lab();
   report("T2", findings);
