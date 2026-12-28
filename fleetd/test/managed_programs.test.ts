@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureClaude } from "../src/managed/programs.ts";
+import { TESTED as AGY } from "../src/node/runner/antigravity_spec.ts";
+import { ensureAntigravity, ensureClaude } from "../src/managed/programs.ts";
 import { TESTED } from "../src/node/runner/claude_pins.ts";
 import { CLAUDE_DOWNLOADS, CLAUDE_LINUX_X64 } from "../src/sandbox/providers/recipe.ts";
 
@@ -48,4 +49,26 @@ test("a failed or truncated download leaves nothing mounted and a later start ca
   expect(readdirSync(dir)).toEqual([TESTED]);
   await start();
   expect(readFileSync(target, "utf8")).toBe(bytes);
+});
+
+test("Antigravity verifies both the archive and extracted program before mounting it", async () => {
+  const { dir } = fixture();
+  writeFileSync(join(dir, "antigravity"), bytes);
+  const zip = Bun.spawnSync(["tar", "-czf", "-", "-C", dir, "antigravity"]);
+  expect(zip.exitCode).toBe(0);
+  const pin = { version: AGY, url: "https://example.test/agy", archive: new Bun.CryptoHasher("sha256").update(zip.stdout).digest("hex"), binary: sum };
+  const path = join(dir, AGY, "antigravity");
+  let calls = 0;
+  const get = async () => {
+    calls++;
+    return new Response(zip.stdout);
+  };
+  await expect(ensureAntigravity(dir, get, { ...pin, archive: "wrong" })).rejects.toThrow("archive failed its checksum");
+  await expect(ensureAntigravity(dir, get, { ...pin, binary: "wrong" })).rejects.toThrow("download failed its checksum");
+  expect(existsSync(path)).toBe(false);
+  await Promise.all([ensureAntigravity(dir, get, pin), ensureAntigravity(dir, get, pin)]);
+  await ensureAntigravity(dir, get, pin);
+  expect(calls).toBe(3);
+  expect(readFileSync(path, "utf8")).toBe(bytes);
+  expect(statSync(path).mode & 0o777).toBe(0o755);
 });
