@@ -274,8 +274,16 @@ function notRead(error: GithubError): FetchError {
   return { kind, why: kind === "refused" ? error.message : kind };
 }
 
-/** A reason told before, of which only the kind is kept. */
-const lastKnown = (kind: FetchError["kind"]): FetchError => ({ kind, why: kind === "refused" ? "GitHub refused fleetd's GitHub App" : "as it last answered" });
+/** What a bot that comes to a base already failing for a reason that lasts hears of it, after what this scan met. */
+const earlier = ({ base }: WorkScope, kind: FetchError["kind"]): string => {
+  const was: Partial<Record<FetchError["kind"], string>> = {
+    gone: "the folder didn't exist there",
+    no_app: "fleetd's GitHub App didn't reach the repo",
+    no_branch: `the repo had no branch ${base}`,
+    refused: "GitHub refused fleetd's GitHub App",
+  };
+  return ` When it was last checked, ${was[kind] ?? "git there had no access to the repo"}.`;
+};
 
 /** What one scan of a base read once and reuses for each commit. */
 type Context = {
@@ -511,14 +519,14 @@ class Scanner {
   /** The base wasn't read for `projects`: the log says of what kind, and the leads at work in each are told once, with why. */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
     this.unread = true;
-    const line = (why: FetchError) => scanFailedLine(this.scope, this.project.machineId, this.root, why);
+    const line = scanFailedLine(this.scope, this.project.machineId, this.root, error);
     const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
     await this.tx(async (tx) => {
       const told = new Map<string, { bot: ProjectRef; text: string }>();
       for (const project of projects) {
-        const { bots, known } = await store.scanFailed(tx, project, error, this.now());
-        const text = known ? `${line(lastKnown(known))} That is the last reason known: fleetd can't check it now.` : line(error);
+        const { bots, before } = await store.scanFailed(tx, project, error, this.now());
+        const text = before ? line + earlier(this.scope, before) : line;
         for (const bot of bots) told.set(store.botKey(bot), { bot, text });
       }
       for (const { bot, text } of told.values()) await wakeLead(tx, this.service.clock, bot, trainLine(text));

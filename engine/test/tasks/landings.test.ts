@@ -1688,16 +1688,16 @@ test("a repo whose line went to its folder alone, from before its bots were told
   }
 });
 
-/** Why GitHub gives no base, as `onGitHub`'s state has it, by the scanner's kind of it; and what a lead hears of it. */
-const FAILS: Record<string, { lasts: boolean; says: string; down?: boolean; branch?: boolean; status?: number }> = {
-  no_branch: { lasts: true, says: "the repo has no branch main now", branch: false },
-  refused: { lasts: true, says: "lets fleetd's GitHub App read the repo", down: true, status: 403 },
-  unanswered: { lasts: false, says: "GitHub doesn't answer fleetd", down: true, status: 503 },
-  rate_limited: { lasts: false, says: "fleetd has spent the requests GitHub allows it for now", down: true, status: 429 },
+/** Why GitHub gives no base, as `onGitHub`'s state has it, by the scanner's kind of it; what a lead hears of it, and what one hears after a passing trouble that hides it. */
+const FAILS: Record<string, { says: string; earlier?: string; down?: boolean; branch?: boolean; status?: number }> = {
+  no_branch: { says: "the repo has no branch main now. Merges and pushes made outside fleetd stay unseen until it is back.", earlier: " When it was last checked, the repo had no branch main.", branch: false },
+  refused: { says: "GitHub refused (403): Not now. Merges and pushes made outside fleetd stay unseen until it lets fleetd's GitHub App read the repo.", earlier: " When it was last checked, GitHub refused fleetd's GitHub App.", down: true, status: 403 },
+  unanswered: { says: "GitHub doesn't answer fleetd. Merges and pushes made outside fleetd stay unseen until it does.", down: true, status: 503 },
+  rate_limited: { says: "fleetd has spent the requests GitHub allows it for now. Merges and pushes made outside fleetd stay unseen until GitHub allows more.", down: true, status: 429 },
 };
 for (const first of Object.keys(FAILS)) {
   for (const later of Object.keys(FAILS)) for (const end of ["back to the first", "read again"]) {
-    test(`a bot takes over a repo failing as ${first}, then as ${later}, then ${end}: each bot is told once per outage, of the reason that lasts`, async () => {
+    test(`a bot takes over a repo failing as ${first}, then as ${later}, then ${end}: each bot is told once per outage, of the reason it has then, and of one that lasts as it was`, async () => {
       const name = `${first}-${later}-${end.length}`.replaceAll("_", "-");
       const [was, is] = [FAILS[first]!, FAILS[later]!];
       const github = onGitHub(["web", name]);
@@ -1706,7 +1706,7 @@ for (const first of Object.keys(FAILS)) {
         Object.assign(github.state, { down, branch, failure: () => Response.json({ message: "Not now" }, { status, headers: status === 429 ? { "retry-after": "3600" } : {} }) });
       };
       const told = async () => ({ one: await heard(`${name}-one`), two: await heard(`${name}-two`) });
-      const says = (kind: string) => expect.stringContaining(FAILS[kind]!.says);
+      const line = (kind: string, after = "") => `fleetd can't see what lands on main of github.com/acme/${name}: ${FAILS[kind]!.says}${after}`;
       try {
         const own = await hosted(name, name);
         await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
@@ -1723,20 +1723,19 @@ for (const first of Object.keys(FAILS)) {
         await hours(1);
         fails(first);
         await hours(2);
-        const holder = [says(first)];
+        const holder = [line(first)];
         expect(await told()).toEqual({ one: holder, two: [] });
         await holds(RUNNER_ID, `${name}-two`, name);
         await archive(`${name}-one`, true, RUNNER_ID);
         fails(later);
         await hours(4);
-        // What lasts is told as the last known while a passing trouble hides it.
-        const taker = [says(was.lasts && !is.lasts ? first : later)];
+        const taker = [line(later, is.earlier ? "" : was.earlier)];
         expect(await told()).toEqual({ one: holder, two: taker });
         if (end === "back to the first") {
           fails(first);
           await hours(5);
           // Another reason that lasts than the one told is an outage of its own.
-          if (was.lasts && is.lasts && first !== later) taker.push(says(first));
+          if (was.earlier && is.earlier && first !== later) taker.push(line(first));
           expect(await told()).toEqual({ one: holder, two: taker });
         }
         // Read once, and failing again: another outage.
@@ -1745,7 +1744,7 @@ for (const first of Object.keys(FAILS)) {
         expect(await told()).toEqual({ one: holder, two: taker });
         fails(first);
         await hours(3);
-        expect(await told()).toEqual({ one: holder, two: [...taker, says(first)] });
+        expect(await told()).toEqual({ one: holder, two: [...taker, line(first)] });
       } finally {
         github.gh.stop();
         await onlyShop();
@@ -1772,7 +1771,41 @@ test("GitHub down as a new bot is told of a branch that isn't there: the branch 
     for (let i = 0; i < 59; i++) await github.scan(own);
     expect(github.gh.asked.filter((q) => q.path.includes("git/ref/heads"))).toHaveLength(1);
     expect(await heard("gone-holder")).toEqual([
-      "fleetd can't see what lands on main of github.com/acme/gone-head: the repo has no branch main now. Merges and pushes made outside fleetd stay unseen until it is back. That is the last reason known: fleetd can't check it now.",
+      "fleetd can't see what lands on main of github.com/acme/gone-head: GitHub doesn't answer fleetd. Merges and pushes made outside fleetd stay unseen until it does. When it was last checked, the repo had no branch main.",
+    ]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a bot takes over a repo whose branch is back, and GitHub's limit is spent right after it says so: that is the reason told, the branch only as it was", async () => {
+  const github = onGitHub(["web", "back-head"]);
+  try {
+    const own = await hosted("back-head", "back-head");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    for (const name of ["back-one", "back-two"]) await project(db, a.id, RUNNER_ID, name);
+    await holds(RUNNER_ID, "back-one", "back-head");
+    await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+    await github.scan(own);
+    github.state.branch = false;
+    await github.scan(own);
+    await holds(RUNNER_ID, "back-two", "back-head");
+    await archive("back-one", true, RUNNER_ID);
+    github.state.branch = true;
+    const sha = await push("The branch is back", "back.txt");
+    const answers = github.gh.extra!;
+    let compared = 0;
+    github.gh.extra = async (request, url) => {
+      if (!url.pathname.includes("/compare/") || !url.pathname.endsWith(sha)) return await answers(request, url);
+      compared++;
+      return Response.json({ message: "API rate limit exceeded" }, { status: 429, headers: { "retry-after": "3600" } });
+    };
+    clock.at += 3_600_000;
+    await github.scan(own);
+    expect(compared).toBe(1);
+    expect(await heard("back-two")).toEqual([
+      "fleetd can't see what lands on main of github.com/acme/back-head: fleetd has spent the requests GitHub allows it for now. Merges and pushes made outside fleetd stay unseen until GitHub allows more. When it was last checked, the repo had no branch main.",
     ]);
   } finally {
     github.gh.stop();
