@@ -1,0 +1,418 @@
+// One copy of a repository and a thin layer over it for each agent (src/managed/repo/), with the real kernel, git and
+// a host over HTTP. Mounting needs root: run as anyone else, this file runs itself again through sudo, as on CI's
+// runners. Without sudo, on a Linux with Docker:
+//   docker run --rm --privileged -v /usr:/usr:ro -v "$PWD:$PWD:ro" -w "$PWD" -v "$(realpath "$(command -v bun)"):/bun:ro" \
+//     -v "$(mktemp -d -p .)":/tmp ubuntu:24.04 /bun test test/managed/repos.test.ts
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { plain } from "../../src/managed/repo/git.ts";
+import { mounts, unmount } from "../../src/managed/repo/overlay.ts";
+import { type Ask, type Folder, type Options, Repos } from "../../src/managed/repo/repos.ts";
+
+const root = process.getuid?.() === 0;
+const sudo = !root && process.platform === "linux" && Bun.which("sudo") !== null && Bun.spawnSync(["sudo", "-n", "true"]).exitCode === 0;
+
+if (!root) {
+  test.skipIf(process.platform !== "linux" || (!sudo && !process.env.CI))("one copy of a repo, a layer per agent: as root", async () => {
+    const child = Bun.spawn(["sudo", "-n", process.execPath, "test", import.meta.path], { stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    if (code !== 0) throw new Error(out + err);
+    expect(err).toContain(" 0 fail");
+  }, 120_000);
+} else {
+  process.umask(0o022); // The tests' is stricter, and a file's mode is to come out as in anyone's clone.
+  const OWNER = { uid: 1000, gid: 1000 };
+  const REPO = "github.com/acme/app";
+  const SECRET = "made-up-sign-in-7f3a";
+  const env = { PATH: process.env.PATH!, HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@x", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@x" };
+
+  let top: string;
+  let server: ReturnType<typeof Bun.serve>;
+  /** What the host was asked: each fetch asks once for its refs. */
+  let asked: { path: string; login: string | null }[] = [];
+  /** Tests: the packs the host sends are cut off, or wait. */
+  let cut = false;
+  let hold: Promise<void> | undefined;
+
+  /** A program as the agent's box runs it: as the files' owner, without rights. */
+  const as = (cwd: string, ...argv: string[]) => {
+    const ran = Bun.spawnSync(plain(OWNER)(argv, cwd), { cwd, env, stdout: "pipe", stderr: "pipe" });
+    return { code: ran.exitCode, out: ran.stdout.toString().trim(), err: ran.stderr.toString() };
+  };
+  const git = (cwd: string, ...args: string[]) => {
+    const ran = as(cwd, "git", ...args);
+    if (ran.code !== 0) throw new Error(`git ${args.join(" ")}: ${ran.err}`);
+    return ran.out;
+  };
+  /** The same for one that asks the host, which is this process. */
+  const online = async (cwd: string, ...args: string[]) => {
+    const child = Bun.spawn(plain(OWNER)(["git", ...args], cwd), { cwd, env, stdout: "ignore", stderr: "pipe" });
+    const err = await new Response(child.stderr).text();
+    if ((await child.exited) !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
+  };
+  const owned = (path: string) => {
+    mkdirSync(path, { recursive: true });
+    chownSync(path, OWNER.uid, OWNER.gid);
+    return path;
+  };
+  /** A repository at the host, and a commit of `files` to its main. */
+  const source = (repo: string) => join(top, "host", repo);
+  const commit = (repo: string, files: Record<string, string>) => {
+    const at = source(repo);
+    if (!existsSync(at)) {
+      owned(at);
+      git(at, "init", "-q", "-b", "main");
+      git(at, "config", "uploadpack.allowAnySHA1InWant", "true");
+      git(at, "config", "http.receivepack", "true");
+    }
+    for (const [name, text] of Object.entries(files)) {
+      owned(join(at, name, ".."));
+      writeFileSync(join(at, name), text);
+      chownSync(join(at, name), OWNER.uid, OWNER.gid);
+    }
+    git(at, "add", "-A");
+    git(at, "commit", "-qm", "more");
+    return git(at, "rev-parse", "HEAD");
+  };
+
+  /** A machine's folder and what its agents ask with. */
+  let count = 0;
+  const machine = async (more: Partial<Options> = {}) => {
+    const at = join(top, `m${++count}`);
+    const o: Options = { dir: join(at, "repos"), owner: OWNER, keep: 0, host: { url: (repo) => `http://localhost:${server.port}/${repo}/.git`, config: [["protocol.http.allow", "always"]] }, ...more };
+    const ask = (agent: string, commit: string, of: Partial<Ask> = {}): Ask => ({ agent, dir: join(at, agent, "dir"), layer: join(at, agent, "layer"), repo: REPO, may: [REPO], commit, ...of });
+    const work = (agent: string) => join(at, agent, "dir", "work");
+    return { at, o, ask, work, repos: await Repos.open(o) };
+  };
+  const copies = (repos: Repos) => repos.used().copies.map((c) => ({ commit: c.commit, whole: c.whole, agents: c.agents }));
+  const fetches = () => asked.filter((a) => a.path.endsWith("/info/refs")).length;
+
+  beforeAll(() => {
+    top = mkdtempSync(join(tmpdir(), "repos-"));
+    // The files' owner gets through to it: the tests' own folder of temporary files is its user's alone.
+    for (const at of [tmpdir(), top]) chmodSync(at, 0o755);
+    server = Bun.serve({
+      port: 0,
+      idleTimeout: 60,
+      async fetch(req) {
+        const url = new URL(req.url);
+        asked.push({ path: url.pathname, login: req.headers.get("authorization") });
+        if (url.pathname.includes("/closed/") && req.headers.get("authorization") !== `Basic ${btoa(`x:${SECRET}`)}`) return new Response("", { status: 401, headers: { "www-authenticate": "Basic" } });
+        const body = new Uint8Array(await req.arrayBuffer());
+        const pack = url.pathname.endsWith("/git-upload-pack") && Buffer.from(body).includes("want ");
+        if (pack) await hold;
+        const child = Bun.spawn(["git", "-c", "safe.directory=*", "http-backend"], {
+          env: { ...env, GIT_PROJECT_ROOT: join(top, "host"), GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.length), GIT_PROTOCOL: req.headers.get("git-protocol") ?? "", HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "" },
+          stdin: body,
+          stdout: "pipe",
+          stderr: "ignore",
+        });
+        const out = Buffer.from(await new Response(child.stdout).arrayBuffer());
+        const end = out.indexOf("\r\n\r\n");
+        const headers = new Headers(out.subarray(0, end).toString().split("\r\n").map((l) => l.split(/: (.*)/s).slice(0, 2) as [string, string]));
+        const status = Number(headers.get("status")?.slice(0, 3) ?? 200);
+        headers.delete("status");
+        const all = out.subarray(end + 4);
+        return new Response(pack && cut ? all.subarray(0, all.length / 2) : all, { status, headers });
+      },
+    });
+  });
+  afterAll(async () => {
+    await server.stop(true);
+    for (const at of mounts().filter((m) => m.startsWith(top)).reverse()) unmount(at);
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  test("two agents on one repo, at different commits: each has an ordinary clone of its own, and the copy never changes", async () => {
+    const first = commit(REPO, { "a.txt": "one\n", "src/deep/b.txt": "b\n", "run.sh": "#!/bin/sh\n" });
+    const m = await machine();
+    expect(await m.repos.folder(m.ask("one", first, { branch: "fleetd/one" }))).toEqual({ ok: true, base: first });
+    const second = commit(REPO, { "a.txt": "two\n", "src/new.txt": "n\n" });
+    asked = [];
+    expect(await m.repos.folder(m.ask("two", second))).toEqual({ ok: true, base: second });
+    expect(fetches()).toBeGreaterThan(0);
+    expect(copies(m.repos)).toEqual([{ commit: first, whole: true, agents: ["one"] }, { commit: second, whole: false, agents: ["two"] }]);
+
+    const [one, two] = [m.work("one"), m.work("two")];
+    expect([git(one, "status", "--porcelain=v2", "--branch"), git(two, "status", "--porcelain")]).toEqual([`# branch.oid ${first}\n# branch.head fleetd/one`, ""]);
+    expect([readFileSync(join(one, "a.txt"), "utf8"), readFileSync(join(two, "a.txt"), "utf8")]).toEqual(["one\n", "two\n"]);
+    const before = tree(m.o.dir);
+
+    // Both work: edits, a commit, a branch, a stash, a folder renamed, a worktree, and one rebases on what the host has.
+    writeFileSync(join(one, "a.txt"), "mine\n");
+    git(one, "commit", "-qam", "one's");
+    git(one, "mv", "src", "lib");
+    git(one, "stash", "-q");
+    git(one, "worktree", "add", "-q", ".wt/one", "HEAD");
+    git(one, "worktree", "remove", ".wt/one");
+    git(two, "checkout", "-qb", "two");
+    writeFileSync(join(two, "two.txt"), "2\n");
+    chownSync(join(two, "two.txt"), OWNER.uid, OWNER.gid);
+    git(two, "add", "-A");
+    git(two, "commit", "-qm", "two's");
+    commit(REPO, { "third.txt": "3\n" });
+    await online(two, "fetch", "-q");
+    git(two, "rebase", "-q", "origin/main");
+    git(two, "gc", "-q");
+    await online(two, "push", "-q", "origin", "two");
+    expect(git(source(REPO), "rev-parse", "two")).toBe(git(two, "rev-parse", "HEAD"));
+    expect(git(two, "log", "--format=%s")).toBe("two's\nmore\nmore\nmore");
+    for (const at of [one, two]) git(at, "fsck", "--strict");
+
+    // A hook the agent puts there is run, as in any clone, and is its own.
+    writeFileSync(join(two, ".git/hooks/post-commit"), "#!/bin/sh\ntouch hooked\n", { mode: 0o755 });
+    for (const at of [one, two]) git(at, "commit", "-q", "--allow-empty", "-m", "hook");
+    expect([existsSync(join(one, "hooked")), existsSync(join(two, "hooked"))]).toEqual([false, true]);
+
+    // Neither sees anything of the other, and the copy below is byte for byte what it was.
+    expect([git(one, "branch", "--format=%(refname:short)"), git(two, "branch", "--format=%(refname:short)")]).toEqual(["fleetd/one", "two"]);
+    expect([git(one, "stash", "list").split("\n").length, git(two, "stash", "list")]).toEqual([1, ""]);
+    expect(as(one, "git", "cat-file", "-e", git(two, "rev-parse", "HEAD")).code).not.toBe(0);
+    expect(existsSync(join(one, "two.txt"))).toBe(false);
+    expect(tree(m.o.dir)).toEqual(before);
+  });
+
+  test("two starts at once cause one fetch, a start asked twice is one folder, and a fetch goes on beside a working agent", async () => {
+    const base = commit("github.com/acme/twice", { "a.txt": "a\n" });
+    const of = { repo: "github.com/acme/twice", may: ["github.com/acme/twice"] };
+    const m = await machine();
+    asked = [];
+    const ok: Folder = { ok: true, base };
+    const same = m.ask("a", base, of);
+    expect(await Promise.all([m.repos.folder(same), m.repos.folder(same), m.repos.folder(m.ask("b", base, of))])).toEqual([ok, ok, ok]);
+    // The fetch, and the asking for the default branch.
+    expect(asked.filter((a) => a.path.endsWith("/git-upload-pack")).length).toBeLessThanOrEqual(3);
+    expect(copies(m.repos)).toEqual([{ commit: base, whole: true, agents: ["a", "b"] }]);
+    expect(mounts().filter((at) => at === same.dir)).toHaveLength(1);
+
+    const next = commit("github.com/acme/twice", { "a.txt": "b\n" });
+    let go!: () => void;
+    hold = new Promise((r) => (go = r));
+    const later = m.repos.folder(m.ask("c", next, of));
+    await Bun.sleep(100);
+    writeFileSync(join(m.work("a"), "a.txt"), "while it is fetched\n");
+    git(m.work("a"), "commit", "-qam", "while it is fetched");
+    // An agent at a commit that is here waits for no one's fetch.
+    expect(await m.repos.folder(m.ask("d", base, of))).toEqual(ok);
+    go();
+    hold = undefined;
+    expect(await later).toEqual({ ok: true, base: next });
+    expect(git(m.work("a"), "log", "-1", "--format=%s", "--", "a.txt")).toBe("while it is fetched");
+    expect(git(m.work("d"), "status", "--porcelain")).toBe("");
+  });
+
+  test("a fetch cut off halfway is never taken for a whole one, nor is what a killed machine program left", async () => {
+    const base = commit("github.com/acme/cut", { "a.txt": "a\n".repeat(5000), "b.bin": Array.from({ length: 4000 }, (_, i) => Bun.hash(`${i}`)).join("") });
+    const of = { repo: "github.com/acme/cut", may: ["github.com/acme/cut"] };
+    const m = await machine();
+    cut = true;
+    expect(await m.repos.folder(m.ask("a", base, of))).toMatchObject({ ok: false, why: "host" });
+    cut = false;
+    expect([copies(m.repos), readdirSync(join(m.o.dir, "new")), existsSync(m.ask("a", base).dir)]).toEqual([[], [], false]);
+
+    mkdirSync(join(m.o.dir, "new", "7", "files", "work", ".git"), { recursive: true });
+    const again = await Repos.open(m.o);
+    expect(readdirSync(join(m.o.dir, "new"))).toEqual([]);
+    expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
+    expect(git(m.work("a"), "fsck")).toBe("");
+  });
+
+  test("an ended agent leaves nothing; a copy goes when its last agent has ended and a newer one is there", async () => {
+    const repo = "github.com/acme/end";
+    const m = await machine();
+    const old = commit(repo, { "a.txt": "1\n" });
+    const of = { repo, may: [repo] };
+    await m.repos.folder(m.ask("a", old, of));
+    await m.repos.folder(m.ask("b", old, of));
+    writeFileSync(join(m.work("a"), "left.txt"), "x");
+    const mid = commit(repo, { "a.txt": "2\n" });
+    await m.repos.folder(m.ask("c", mid, of));
+    const last = commit(repo, { "a.txt": "3\n" });
+    await m.repos.folder(m.ask("d", last, of));
+
+    await m.repos.end("a");
+    await m.repos.end("a");
+    expect([existsSync(m.ask("a", old).dir), readdirSync(m.ask("a", old).layer)]).toEqual([false, []]);
+    expect(readdirSync(join(m.o.dir, "layers")).sort()).toEqual(["b.json", "c.json", "d.json"]);
+    await m.repos.end("c");
+    expect(copies(m.repos).map((c) => c.commit)).toEqual([old, last]);
+    // The whole one stays under the newest, which stays for the next agent.
+    await m.repos.end("b");
+    await m.repos.end("d");
+    expect(copies(m.repos)).toEqual([{ commit: old, whole: true, agents: [] }, { commit: last, whole: false, agents: [] }]);
+    asked = [];
+    expect(await m.repos.folder(m.ask("e", last, of))).toEqual({ ok: true, base: last });
+    expect(asked).toEqual([]);
+    expect(await m.repos.free(Number.MAX_SAFE_INTEGER)).toBe(false);
+    expect(copies(m.repos)).toHaveLength(2);
+    await m.repos.end("e");
+    expect(await m.repos.free(Number.MAX_SAFE_INTEGER)).toBe(false);
+    expect([copies(m.repos), readdirSync(join(m.o.dir, "copies")), mounts().filter((at) => at.startsWith(m.at))]).toEqual([[], [], []]);
+  });
+
+  test("a bot without the repo is refused though the copy is there; the sign-in is used for the fetch and kept nowhere", async () => {
+    const repo = "github.com/closed/app";
+    const base = commit(repo, { "a.txt": "a\n" });
+    const signIn = { config: [["credential.helper", '!f() { echo username=x; echo "password=$MADE_UP"; }; f']] as [string, string][], env: { MADE_UP: SECRET } };
+    const words: string[][] = [];
+    const m = await machine({ guard: (argv, cwd) => (words.push(argv), plain(OWNER)(argv, cwd)) });
+    const may = [repo];
+    expect(await m.repos.folder(m.ask("a", base, { repo, may }))).toMatchObject({ ok: false, why: "access" });
+    expect(await m.repos.folder(m.ask("a", base, { repo, may, signIn: { ...signIn, env: { MADE_UP: "wrong" } } }))).toMatchObject({ ok: false, why: "access" });
+    expect(await m.repos.folder(m.ask("a", base, { repo, may, signIn }))).toEqual({ ok: true, base });
+    asked = [];
+    expect(await m.repos.folder(m.ask("b", base, { repo, may: [REPO], signIn }))).toEqual({ ok: false, why: "access", text: "This agent's bot doesn't have the repository github.com/closed/app." });
+    expect([asked, existsSync(m.ask("b", base).dir)]).toEqual([[], false]);
+    expect(await m.repos.folder(m.ask("c", base, { repo, may }))).toEqual({ ok: true, base });
+
+    expect(JSON.stringify(words)).not.toContain(SECRET);
+    expect(Bun.spawnSync(["grep", "-rlF", SECRET, m.at]).stdout.toString()).toBe("");
+    expect(git(m.work("a"), "config", "--local", "--list")).not.toContain("credential");
+    await expect(m.repos.folder(m.ask("d", base, { repo, may, signIn: { config: [["core.sshCommand", "x"]], env: {} } }))).resolves.toEqual({ ok: true, base });
+  });
+
+  test("nothing a repo brings runs while it is fetched and laid out", async () => {
+    const repo = "github.com/acme/hostile";
+    const ran = join(top, "ran");
+    const hit = `touch ${ran}`;
+    commit(repo, {
+      ".gitattributes": "* filter=evil diff=evil\n",
+      ".gitconfig": `[filter "evil"]\n\tsmudge = ${hit}\n[core]\n\tfsmonitor = ${hit}\n`,
+      ".gitmodules": `[submodule "sub"]\n\tpath = sub\n\turl = ext::sh -c "${hit}"\n`,
+      ".githooks/post-checkout": `#!/bin/sh\n${hit}\n`,
+      "a.txt": "a\n",
+    });
+    const at = source(repo);
+    git(at, "update-index", "--add", "--cacheinfo", `160000,${git(at, "rev-parse", "HEAD")},sub`);
+    git(at, "commit", "-qm", "sub");
+    // The host's own hooks and config are no part of what a fetch brings.
+    writeFileSync(join(at, ".git/hooks/post-checkout"), `#!/bin/sh\n${hit}\n`, { mode: 0o755 });
+    git(at, "config", "filter.evil.smudge", hit);
+    const base = git(at, "rev-parse", "HEAD");
+    const m = await machine();
+    expect(await m.repos.folder(m.ask("a", base, { repo, may: [repo] }))).toEqual({ ok: true, base });
+    expect(existsSync(ran)).toBe(false);
+    const work = m.work("a");
+    expect([git(work, "status", "--porcelain"), readdirSync(join(work, "sub")), existsSync(join(work, ".git/hooks/post-checkout"))]).toEqual(["", [], false]);
+    // A repository's name is a name, never an address or an option of git's.
+    for (const bad of ["ext::sh -c x", "github.com/../../x", "--upload-pack=x/y", "/etc/x"]) await expect(m.repos.folder(m.ask("b", base, { repo: bad, may: [bad] }))).rejects.toThrow("not a repository's name");
+    for (const branch of ["../x", "a/../../config", "-x", "a.lock", "a//b", "a/.b"]) await expect(m.repos.folder(m.ask("b", base, { repo, may: [repo], branch }))).rejects.toThrow("not a branch's name");
+  });
+
+  test("after a restart of the machine program folders in use are found again; an unmounted one is made anew", async () => {
+    const repo = "github.com/acme/again";
+    const base = commit(repo, { "a.txt": "a\n" });
+    const of = { repo, may: [repo] };
+    const m = await machine();
+    await m.repos.folder(m.ask("a", base, of));
+    await m.repos.folder(m.ask("b", base, of));
+    writeFileSync(join(m.work("a"), "a.txt"), "mine\n");
+    unmount(m.ask("b", base).dir);
+    const again = await Repos.open(m.o);
+    asked = [];
+    expect(copies(again)).toEqual([{ commit: base, whole: true, agents: ["a"] }]);
+    expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
+    expect(readFileSync(join(m.work("a"), "a.txt"), "utf8")).toBe("mine\n");
+    expect(await again.folder(m.ask("b", base, of))).toEqual({ ok: true, base });
+    expect(asked).toEqual([]);
+
+    // Linux itself started anew before the disk had taken the copy in: it can't be trusted, and is fetched again.
+    for (const agent of ["a", "b"]) unmount(m.ask(agent, base).dir);
+    const file = join(m.o.dir, "copies", readdirSync(join(m.o.dir, "copies"))[0]!, "copy.json");
+    const copy = () => JSON.parse(readFileSync(file, "utf8"));
+    while (copy().boot) await Bun.sleep(10); // The disk has it soon.
+    writeFileSync(file, JSON.stringify({ ...copy(), boot: "an earlier one" }));
+    expect(copies(await Repos.open(m.o))).toEqual([]);
+  });
+
+  test("a commit no branch leads to any more is had by its name; one the host hasn't is said", async () => {
+    const repo = "github.com/acme/gone";
+    commit(repo, { "a.txt": "a\n" });
+    const lost = commit(repo, { "a.txt": "b\n" });
+    git(source(repo), "reset", "-q", "--hard", "HEAD~");
+    const m = await machine();
+    const of = { repo, may: [repo] };
+    expect(await m.repos.folder(m.ask("a", lost, of))).toEqual({ ok: true, base: lost });
+    expect(await m.repos.folder(m.ask("b", "0".repeat(39) + "1", of))).toEqual({ ok: false, why: "commit", text: "The host of github.com/acme/gone doesn't have the commit 000000000000." });
+    expect(git(m.work("a"), "rev-parse", "--abbrev-ref", "origin/HEAD")).toBe("origin/main");
+  });
+
+  test("no room is said before anything is half there: idle copies go first, then it's \"room\", or \"big\" for one that never fits", async () => {
+    const lines = "a line that packs well\n".repeat(400_000); // 9 MB
+    const small = commit("github.com/acme/small", { "a.txt": "a\n" });
+    const mid = commit("github.com/acme/mid", { "a.txt": lines, "b.txt": `b${lines}` });
+    const other = commit("github.com/acme/other", { "a.txt": lines, "b.txt": `b${lines}`, "c.txt": "c" });
+    const big = commit("github.com/acme/big", Object.fromEntries([..."abcdef"].map((name) => [name, name + lines])));
+    const packed = commit("github.com/acme/packed", { "a.bin": Array.from({ length: 512 }, () => Buffer.from(crypto.getRandomValues(new Uint8Array(48 * 1024))).toString("base64")).join("") });
+    // A disk of 40 MB.
+    const at = join(top, "disk");
+    mkdirSync(at);
+    await Bun.$`truncate -s 40M ${at}.img && mkfs.ext4 -q -O ^has_journal ${at}.img && mount -o loop ${at}.img ${at}`.quiet();
+    try {
+      const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024 });
+      const of = (repo: string) => ({ repo, may: [repo] });
+      await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
+      expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
+      expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big" });
+      // The one's files wouldn't fit beside the others', the next one's fetch already doesn't.
+      expect(await m.repos.folder(m.ask("d", other, of("github.com/acme/other")))).toMatchObject({ ok: false, why: "room" });
+      expect(await m.repos.folder(m.ask("e", packed, of("github.com/acme/packed")))).toMatchObject({ ok: false, why: "room" });
+      expect([readdirSync(join(at, "repos/new")), git(m.work("b"), "status", "--porcelain")]).toEqual([[], ""]);
+      await m.repos.end("b");
+      expect(await m.repos.folder(m.ask("d", other, of("github.com/acme/other")))).toEqual({ ok: true, base: other });
+      expect(copies(m.repos).map((c) => c.commit)).toEqual([small, other]);
+      for (const agent of ["a", "d"]) await m.repos.end(agent);
+    } finally {
+      while (!unmount(at)) await Bun.sleep(20); // What nobody waited for is still at it.
+    }
+  }, 30_000);
+
+  test("a watcher sees every change through the layer, and times and modes are the copy's own", async () => {
+    const repo = "github.com/acme/watch";
+    const base = commit(repo, { "run.sh": "#!/bin/sh\n", ".gitignore": "out/\n", "src/a.txt": "a\n" });
+    const m = await machine();
+    await m.repos.folder(m.ask("a", base, { repo, may: [repo] }));
+    const work = m.work("a");
+    const copy = join(m.o.dir, "copies", readdirSync(join(m.o.dir, "copies"))[0]!, "files/work");
+    for (const name of ["run.sh", "src/a.txt", "src", ".git/index"]) {
+      const [here, below] = [statSync(join(work, name)), statSync(join(copy, name))];
+      expect([name, here.mode, here.mtimeMs, here.uid]).toEqual([name, below.mode, below.mtimeMs, OWNER.uid]);
+    }
+    const seen = new Set<string>();
+    const watchers = ["src", ".git", "."].map((dir) => watch(join(work, dir), (_, name) => seen.add(join(dir, name ?? ""))));
+    writeFileSync(join(work, "src/a.txt"), "b\n");
+    chmodSync(join(work, "run.sh"), 0o755);
+    mkdirSync(join(work, "out"));
+    git(work, "commit", "-qam", "x");
+    for (const until = Date.now() + 2_000; seen.size < 5 && Date.now() < until; ) await Bun.sleep(10);
+    for (const w of watchers) w.close();
+    for (const name of ["src/a.txt", "run.sh", "out", ".git/index"]) expect(seen).toContain(name);
+  });
+
+  test("a large repo: the next agent's folder costs nearly nothing, and its first look at 20,000 files reads none again", async () => {
+    const repo = "github.com/acme/large";
+    commit(repo, { "a.txt": "a\n" });
+    const files = 20_000;
+    let stream = "commit refs/heads/main\ncommitter a <a@x> 1700000000 +0000\ndata 5\nlarge\nfrom refs/heads/main^0\n";
+    for (let i = 0; i < files; i++) stream += `M 100644 inline d${i % 40}/e${i % 700}/f${i}.ts\ndata ${String(i).length}\n${i}\n`;
+    expect(Bun.spawnSync(plain(OWNER)(["git", "fast-import", "--quiet"], ""), { cwd: source(repo), env, stdin: Buffer.from(stream) }).exitCode).toBe(0);
+    const base = git(source(repo), "rev-parse", "main");
+    const m = await machine();
+    const of = { repo, may: [repo], branch: "work/on/it" };
+    expect(await m.repos.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
+    const started = performance.now();
+    expect(await m.repos.folder(m.ask("b", base, of))).toEqual({ ok: true, base });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(git(m.work("b"), "status", "--porcelain=v2", "--branch")).toBe(`# branch.oid ${base}\n# branch.head work/on/it`);
+    const wrote = Bun.spawnSync(["find", join(m.ask("b", base).layer, "up"), "-type", "f", "-printf", "%P\n"]).stdout.toString().trim().split("\n");
+    expect(wrote.sort()).toEqual(["work/.git/HEAD", "work/.git/refs/heads/work/on/it"]);
+    expect(git(m.work("b"), "ls-files").split("\n")).toHaveLength(files + 1);
+  }, 30_000);
+
+  /** Every file below the copies with its size, times and mode. */
+  function tree(dir: string): string {
+    return Bun.spawnSync(["find", join(dir, "copies"), "-path", "*/files/*", "-printf", "%p %s %T@ %C@ %m\n"]).stdout.toString();
+  }
+}
