@@ -78,13 +78,13 @@ export async function tellAgents(tx: Tx, clock: Clock, task: Pick<Task, "project
   await tellState(tx, clock, await state(tx, clock, r, await leadWorking(tx, r)));
 }
 
-/** An account was connected again, or one removed: the computers that waited only for a Claude login may take work, then
- * `wakeSignedOut`, in a transaction of its own. It never throws. */
+/** An account was connected again, or one removed: the computers without a Claude login wait for one only while
+ * it is needed, then `wakeSignedOut`, in a transaction of its own. It never throws. */
 export async function signedInAgain(o: { service: Service; team: string; clock: Clock }): Promise<void> {
   try {
     await o.service.db.transaction(o.team, async (tx) => {
       // Read lazily: the link area loads the chat that reads this.
-      await (await import("../link/rows.ts")).loginNotNeeded(tx, o.clock);
+      await (await import("../link/rows.ts")).loginNeeded(tx, o.clock);
       await wakeSignedOut(tx, o.clock);
     });
   } catch (e) {
