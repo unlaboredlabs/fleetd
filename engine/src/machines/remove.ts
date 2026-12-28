@@ -1,13 +1,14 @@
-// machine_remove: a machine leaves the team at any time — never blocked because it runs a lead (`force` is accepted for
-// backwards compatibility and ignored). Its node key is revoked, any bots keyed under it are re-keyed to `RUNNER_ID`
-// with their chats, memory, orders, and session copies intact (./move.ts), any leads currently running on it carry on
-// immediately at the next eligible place (`leads.move` with `removed: true` when they have a conversation copy, or
-// fresh on their next/held message), and the machine's own rows go (./forget.ts).
+// machine_remove: a machine leaves the team at any time, never blocked because it runs a lead. What only it has of its
+// bots' work is copied first (./bring.ts); while something can't be, nothing is removed until `force` says so. Then its
+// node key is revoked, any bots keyed under it are re-keyed to `RUNNER_ID` with their chats, memory, orders, and session
+// copies intact (./move.ts), any leads currently running on it carry on immediately at the next eligible place
+// (`leads.move` with `removed: true` when they have a conversation copy, or fresh on their next/held message), and the
+// machine's own rows go (./forget.ts).
 import type { SetupStep } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { ToolError } from "fleetd/shared/errors";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { addJob, append, byKey, type Call, perInstance } from "../area.ts";
+import { addJob, append, byKey, type Call, perInstance, type Tx } from "../area.ts";
 import { held } from "../chat/messages.ts";
 import { LEAD_MESSAGE_JOB } from "../chat/ports.ts";
 import { MOVE_JOB } from "../leads/failover.ts";
@@ -17,6 +18,7 @@ import { adoptDrafts, legacyDrafts } from "../leads/legacy_drafts.ts";
 import { moveWrites, removedQueue } from "../leads/move_writes.ts";
 import { links, removeMachine } from "../link/area.ts";
 import { machineGone } from "../plugs/machines.ts";
+import { bring, type Brought, cameSince, leftBehind, wouldLose } from "./bring.ts";
 import { forget } from "./forget.ts";
 import { admin } from "./join.ts";
 import { moveBots, sayMoved } from "./move.ts";
@@ -35,7 +37,12 @@ export type TakenOff = { steps: SetupStep[]; said: string[]; gone(): void };
  * nothing of any other. Unset where no machine is set up that way. */
 export const takesOff = perInstance((): { off?: (machineId: string, how: { force: boolean; purge: boolean }) => Promise<TakenOff | undefined> } => ({}));
 
-export async function machineRemove({ tx, caller, clock, service }: Call, input: { machineId: string; force?: boolean; purge?: boolean }, off?: TakenOff) {
+/** Throws when a bot came to `m` that `bring` hasn't looked at. */
+async function sameBots(tx: Tx, m: string, { looked }: Brought): Promise<void> {
+  if (await cameSince(tx, m, looked)) throw new ToolError("invalid", `Nothing was removed yet: a bot came to ${m} while its bots' work was copied.`, `Remove ${m} again.`);
+}
+
+export async function machineRemove({ tx, caller, clock, service }: Call, input: { machineId: string; force?: boolean; purge?: boolean }, off?: TakenOff, brought?: Brought) {
   admin(caller);
   const m = input.machineId;
   // The team's hosted machine is no computer to remove: the service serves it.
@@ -50,6 +57,7 @@ export async function machineRemove({ tx, caller, clock, service }: Call, input:
   await lockSettings(tx);
   const said = off ? [...off.said] : [`${m} was not set up by fleetd machine add from this workspace, so only its key is revoked here; stop its node by hand.`];
   const { revoked } = await removeMachine(tx, m, clock.now());
+  if (brought) await sameBots(tx, m, brought);
 
   // Capture every lead currently running on `m` (both bots keyed under `m` and bots keyed elsewhere via `thread_machine`).
   const displaced = await tx<{ machine_id: string; project_id: string; thread_id: string; survives: boolean }[]>`
@@ -107,6 +115,7 @@ export async function machineRemove({ tx, caller, clock, service }: Call, input:
   said.push(revoked ? `revoked ${m}'s node key; the workspace refuses that node from now on.` : `the workspace held no node key for ${m}.`);
   if (moved.length === 1) said.push(`moved ${m}'s bot ${moved[0]} off ${m}, with its chat, memory, skills, settings and orders; its folder stays on ${m}.`);
   else if (moved.length > 1) said.push(`moved ${m}'s ${moved.length} bots (${moved.join(", ")}) off ${m}, with their chats, memory, skills, settings and orders; their folders stay on ${m}.`);
+  if (brought?.lost.length) said.push(leftBehind(m, brought.lost));
   if (rows > 0) said.push(`the workspace forgot ${m}'s sessions, checkouts and settings; the factory metrics stay as history.`);
   // The bots told it joined are told it left.
   await machineGone(tx, clock, m);
@@ -116,13 +125,18 @@ export async function machineRemove({ tx, caller, clock, service }: Call, input:
 }
 
 /**
- * The tool: the removal in its own transaction, then, once it committed, the holder of a link it still has closes it,
+ * The tool: what only the machine has of its bots' work is brought first, or the removal refused before anything
+ * changed. Then the removal in its own transaction, then, once it committed, the holder of a link it still has closes it,
  * and each bot moved off it records an Activity item in a transaction of its own.
  */
 export async function machineRemoveTool(call: Omit<Call, "tx">, input: { machineId: string; force?: boolean; purge?: boolean }) {
   admin(call.caller);
+  const brought = await bring(call, input.machineId);
+  if (brought.lost.length > 0 && input.force !== true) throw wouldLose(input.machineId, brought.lost);
+  // Before its node is stopped; the removal itself looks once more, with the machine's row held.
+  await call.service.db.transaction(call.team, (tx) => sameBots(tx, input.machineId, brought));
   const off = await takesOff(call.service).off?.(input.machineId, { force: input.force === true, purge: input.purge === true });
-  const { moved, ...removed } = await call.service.db.transaction(call.team, (tx) => machineRemove({ ...call, tx }, input, off));
+  const { moved, ...removed } = await call.service.db.transaction(call.team, (tx) => machineRemove({ ...call, tx }, input, off, brought));
   off?.gone();
   // Never throws: a holder that doesn't hear closes the link at its next heartbeat.
   if (removed.revoked) await links(call.service).removed(call.team, removed.machineId);

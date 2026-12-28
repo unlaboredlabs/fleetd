@@ -184,6 +184,17 @@ export async function claimErase(tx: Tx, r: ProjectRef): Promise<boolean> {
   return await stillAsked(tx, r);
 }
 
+/**
+ * Whether `r` is still a bot that nobody asked to delete, for a transaction that keeps something new of it: an erase
+ * takes its turn only once that one ended, and so finds what it kept. Taken before any row (see the lock order above).
+ */
+export async function stillKept(tx: Tx, r: ProjectRef): Promise<boolean> {
+  await tx`select pg_advisory_xact_lock_shared(${turnKey(tx, r)})`;
+  // By its id alone: its computer may have left meanwhile, and the bot moved off it.
+  return (await tx`select 1 from projects p where project_id = ${r.projectId}
+    and not exists (select 1 from project_erases e where e.machine_id = p.machine_id and e.project_id = p.project_id) limit 1`).length > 0;
+}
+
 /** The start of the key of the turn `thin`'s batches take among themselves, as ERASE_TURN's. */
 const THIN_TURN = "fleetd.thin ";
 
@@ -333,9 +344,9 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   const threads = await threadsOf(tx, r);
   // Its lead session's copy (src/leads/copies.ts), read before its row goes.
   const leadCopies = await strings(tx<{ v: string }[]>`select thread_id as v from lead_copies where machine_id = ${m} and project_id = ${p}`);
-  // Own-machine no-repo folder copy in `hosted_copies` (`hosted/b/<projectId>/folder`), dropped when no other bot shares `p`.
-  const folderAt = `hosted/b/${p}/folder`;
-  const [hasOwnFolder] = await tx`select 1 from hosted_copies where at = ${folderAt}`;
+  // What `hosted_copies` keeps of its folder off a computer of the team's, and of its Git history, dropped when no other bot shares `p`.
+  const [folderAt, historyAt] = [`hosted/b/${p}/folder`, `hosted/b/${p}/history`];
+  const [hasOwnFolder] = await tx`select 1 from hosted_copies where at in (${folderAt}, ${historyAt}) limit 1`;
   const folderCopies = hasOwnFolder ? [p] : [];
   // Its skills' bundles, read before their rows go.
   const bundles = await strings(tx<{ v: string }[]>`select distinct bundle_sha as v from skills where machine_id = ${m} and project_id = ${p} and bundle_sha is not null`);
@@ -380,7 +391,7 @@ export async function erase(tx: Tx, erasing: Erasing, r: ProjectRef): Promise<vo
   await movesErased(tx, r);
   await tx`delete from lead_unsent_messages where bot_machine_id = ${m} and bot_project_id = ${p}`;
   if (folderCopies.length > 0) {
-    await tx`delete from hosted_copies where at = ${folderAt}
+    await tx`delete from hosted_copies where at in (${folderAt}, ${historyAt})
       and not exists (select 1 from projects where project_id = ${p} and not (machine_id = ${m} and project_id = ${p}))`;
   }
   // Its landed changes, the person's touches on it, its checkout's origin, and each repo nothing else has (metrics).
