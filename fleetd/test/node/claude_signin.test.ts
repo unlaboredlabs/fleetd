@@ -25,7 +25,7 @@ test("a person signs in with Claude: the page, a refused code, then the token ke
   const dir = join(home, "claude-signin", "p_aaaaaaaa");
   expect(JSON.parse(readFileSync(join(dir, "ran.json"), "utf8"))).toEqual({ oauth: null, key: null });
 
-  const refused = claudeSignin(home, env, at, "p_aaaaaaaa", "bad-code");
+  const refused = claudeSignin(home, env, at, "p_aaaaaaaa", "old-code");
   await expect(refused).rejects.toThrow(/That isn't Claude's full code/);
   // Still waiting for another code.
   const done = await claudeSignin(home, env, at, "p_aaaaaaaa", "good-code");
@@ -37,6 +37,22 @@ test("a person signs in with Claude: the page, a refused code, then the token ke
   // Nothing waits any more.
   await expect(claudeSignin(home, env, at, "p_aaaaaaaa", "good-code")).rejects.toThrow("no Claude sign-in is waiting on this machine any more");
   await expect(claudeSignin(home, env, at, "nobody", undefined)).rejects.toThrow("nobody is no person's id");
+}, 30_000);
+
+test("a code copied in part is refused at once and can be pasted again; a whole wrong one ends the sign-in at once", async () => {
+  await claudeSignin(home, env, at, "p_cccccccc", undefined);
+  const started = Date.now();
+  for (const part of ["half-code", "lo"])
+    await expect(claudeSignin(home, env, at, "p_cccccccc", part)).rejects.toThrow("That isn't Claude's full code. Copy all of it, including the # in the middle.");
+  // Claude goes on only with a new page, so this one takes no other code.
+  const wrong = await claudeSignin(home, env, at, "p_cccccccc", "wrong-code#state").catch((e: Error) => e.message);
+  expect(wrong).toBe("claude setup-token failed: Claude didn't accept that code. It may be incomplete, expired or used already: start the sign-in again to get a new one.");
+  expect(Date.now() - started).toBeLessThan(5000);
+  await expect(claudeSignin(home, env, at, "p_cccccccc", "good-code")).rejects.toThrow("no Claude sign-in is waiting on this machine any more");
+  expect(existsSync(join(home, "claude-signin", "p_cccccccc"))).toBe(false);
+
+  await claudeSignin(home, env, at, "p_cccccccc", undefined);
+  expect(await claudeSignin(home, env, at, "p_cccccccc", "good-code")).toEqual({ fingerprint: fingerprintOf(TOKEN) });
 }, 30_000);
 
 test("a sign-in started again while Claude Code installs runs once: the newer one, whose code is taken", async () => {
