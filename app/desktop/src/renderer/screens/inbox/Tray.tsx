@@ -43,6 +43,12 @@ export function Tray({ project, items }: { project: ProjectRef; items: readonly 
   return <Button inbox={inbox} count={count === 0 ? last : count} waiting={count} open={view?.run === true} slides={settled} leaving={!wanted} onGone={() => setThere(false)} />;
 }
 
+/** The room it opens and closes is its own width, whatever the number. */
+const wide = (slot: HTMLElement | null) => {
+  const button = slot?.firstElementChild;
+  if (button instanceof HTMLElement) slot?.style.setProperty("--tray-w", `${String(button.offsetWidth)}px`);
+};
+
 function Button(props: { inbox: Inbox; count: number; waiting: number; open: boolean; slides: boolean; leaving: boolean; onGone: () => void }) {
   const { inbox, count, open, leaving, onGone } = props;
   const [enters] = useState(props.slides);
@@ -53,7 +59,7 @@ function Button(props: { inbox: Inbox; count: number; waiting: number; open: boo
   }, [leaving, onGone]);
   const label = inboxLabel(props.waiting);
   return (
-    <div className={s.traySlot} data-before="" data-enter={(enters && !leaving) || undefined} data-leave={leaving || undefined}>
+    <div ref={wide} className={s.traySlot} data-before="" data-enter={(enters && !leaving) || undefined} data-leave={leaving || undefined}>
       <Tooltip content={label} side="bottom">
         <button type="button" className={s.tray} data-tray="" aria-label={label} aria-pressed={open} tabIndex={leaving ? -1 : undefined} onClick={() => inbox.toggle()}>
           <InboxIcon aria-hidden />

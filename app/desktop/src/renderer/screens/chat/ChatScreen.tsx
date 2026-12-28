@@ -9,7 +9,7 @@
 // an empty chat asks what to do. It opens where you stopped reading, under a "New" divider.
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
-import { ChevronLeft, Square } from "lucide-react";
+import { Square } from "lucide-react";
 import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, onPhone, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
 import { hubKey, useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
@@ -576,7 +576,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           // A removed bot, or one whose name isn't known yet (offline, before the chat loads), has nothing to show: no
           // empty pill in the top row.
           glass={!data.missing && (title !== "" || summary !== undefined)}
-          title={(inbox?.title ?? title) || undefined}
+          title={title || undefined}
           before={
             inboxOn ? (
               <Suspense fallback={null}>
@@ -584,13 +584,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
               </Suspense>
             ) : undefined
           }
-          lead={
-            inbox !== undefined ? (
-              <ChevronLeft size={16} className={s.back} aria-hidden />
-            ) : summary === undefined || data.missing ? undefined : (
-              <ProjectAvatar project={summary} size={20} own={bot} />
-            )
-          }
+          lead={summary === undefined || data.missing ? undefined : <ProjectAvatar project={summary} size={20} own={bot} />}
           menu={{
             disabled: !stoppable,
             items: () => (
@@ -600,9 +594,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
             ),
           }}
           press={
-            inbox !== undefined
-              ? { onPress: () => inbox.inbox.close(), pressed: false, label: `${inbox.title ?? title}: back to the chat`, tip: "Back to the chat", opens: "inbox", back: true }
-              : summary === undefined || data.missing || panel === null
+            summary === undefined || data.missing || panel === null
               ? undefined
               : {
                   onPress: panel.toggle,
@@ -614,6 +606,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                   page: projectPanel,
                 }
           }
+          {...inbox?.head}
         >
           {/* In the top row, which floats over the conversation: search at its end, the newest pin under the pill. */}
           {finding > 0 ? (

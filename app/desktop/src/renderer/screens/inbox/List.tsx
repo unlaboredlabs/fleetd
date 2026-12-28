@@ -85,7 +85,7 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
   const height = useRef<number>(undefined);
   const { item, state } = entry;
   const waits = state === "waiting";
-  const words = waits ? lineOf(item.text) : saidWords(entry.said);
+  const words = waits ? lineOf(item) : saidWords(entry.said);
   const job = item.job?.title;
   const date = waits ? dateOf(item.at) : undefined;
   // Its words changed: under the pointer the row keeps its height, else it takes the new one calmly.
@@ -116,7 +116,7 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
         </button>
       </Tooltip>
     </>
-  ) : state === "held" ? (
+  ) : state === "held" && entry.said?.by === undefined ? (
     <button type="button" className={s.undo} tabIndex={current ? 0 : -1} onClick={() => inbox.undo(entry.id)}>
       Undo
     </button>

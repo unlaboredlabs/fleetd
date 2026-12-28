@@ -1,13 +1,13 @@
 // The inbox, an experiment a person switches on in Settings, General: a button with a number beside the bot's name, and
 // what waits for them in place of the bots, answered one after the other. This much is always loaded: whether it is on,
 // what of it is open, and the way to its code (kit.tsx). Switched off nothing of that is asked for or loaded.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { createStore, useStore } from "zustand";
 import type { AttachmentRef } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 import type { DataLayer } from "../../src/data/queries";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
-import { preloadable } from "../../ui";
+import { preloadable, type FrameTitle } from "../../ui";
 import { ahead, keptPerHub } from "../shell/ahead";
 import type { Inbox } from "./inbox";
 
@@ -68,8 +68,8 @@ export interface InboxView {
   readonly run: boolean;
   /** What is open. */
   readonly id: string;
-  /** The job's name, else the bot's stands in. */
-  readonly title: string | undefined;
+  /** The chat's title meanwhile: the job's name, else the bot's stands, and the way back. */
+  readonly head: Pick<ComponentProps<typeof FrameTitle>, "title" | "lead" | "press">;
   readonly aim: ComposerAim;
 }
 

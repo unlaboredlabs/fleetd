@@ -56,18 +56,6 @@
   /* The first chat a clear step below the top row, not tucked under it. */
   padding-bottom: var(--space-3);
 }
-/* A bot's inbox in the bots' place, and back. */
-.pages[data-inbox] > .list {
-  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.pages[data-inbox="open"] > .list {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pages[data-inbox] > .list {
-    transition: none;
-  }
-}
 .list::-webkit-scrollbar {
   width: var(--space-2);
 }

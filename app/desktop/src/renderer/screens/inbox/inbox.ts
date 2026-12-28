@@ -21,6 +21,7 @@ import { holdOnReload } from "../../src/held";
 import { toast } from "../../ui";
 import { quoteOf } from "../chat/bubbles";
 import { draftsOf } from "../chat/drafts";
+import { headOf } from "./head";
 import { inboxView, type ComposerAim, type Files } from "./on";
 
 /** What was said to an item. */
@@ -266,7 +267,7 @@ export class Inbox {
     this.stay();
     if (!this.open) this.from = document.activeElement?.matches(":focus-visible") === true ? document.activeElement : null;
     this.shownAt = Date.now();
-    inboxView.setState({ view: { inbox: this, run, id, title: entry.item.job?.title, aim: this.aim(entry) } });
+    inboxView.setState({ view: { inbox: this, run, id, head: headOf(this, entry.item.job?.title), aim: this.aim(entry) } });
   }
 
   close(): void {
@@ -360,7 +361,7 @@ export class Inbox {
 
   undo(id: string): void {
     const entry = this.snap.entries.get(id);
-    if (entry?.state !== "held") return;
+    if (entry?.state !== "held" || entry.said?.by !== undefined) return;
     this.stay();
     const op = this.ops.get(id);
     if (op === undefined) {

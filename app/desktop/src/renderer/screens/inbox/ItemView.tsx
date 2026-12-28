@@ -1,6 +1,6 @@
 // One question by itself, over the chat, which keeps its place under it: the last few messages up to it, what you two
 // said about it since, and its card at the end, where the box answers it.
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pageItem, type ChatItem } from "../../src/data/chat";
 import { useData, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -24,12 +24,16 @@ import s from "./inbox.module.css";
 const BEFORE = 6;
 const none = () => undefined;
 
-/** The question's part of the chat: the messages up to it, then yours about it and what the bot said to them. */
-export const about = (items: readonly ChatItem[], messageId: string, text: string): readonly ChatItem[] => {
+/**
+ * The question's part of the chat: the messages up to it, from the last other question on that still waits (`others`),
+ * which is about something else and has its own page; then yours about it and what the bot said to them.
+ */
+export const about = (items: readonly ChatItem[], messageId: string, text: string, others: ReadonlySet<string>): readonly ChatItem[] => {
   const at = items.findIndex((i) => i.id === messageId);
   if (at === -1) return [];
   const quote = quoteOf(text);
-  const out = items.slice(Math.max(0, at - BEFORE), at + 1);
+  const before = items.slice(Math.max(0, at - BEFORE), at);
+  const out = [...before.slice(before.findLastIndex((i) => others.has(i.id)) + 1), ...items.slice(at, at + 1)];
   let mine = false;
   for (const i of items.slice(at + 1)) {
     if (i.author === "human") mine = replyOf(i.text)?.quote === quote;
@@ -51,7 +55,12 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   const bot = useData((d) => d.projects[projectKey(project)]);
   const here = messageId !== undefined && input.items.some((i) => i.id === messageId);
   const page = useToolQuery("chat_history", useMemo(() => ({ projectRef: project, around: messageId ?? "", limit: 2 * BEFORE + 1 }), [project, messageId]), { enabled: messageId !== undefined && !here }).data;
-  const items = useMemo(() => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text)), [here, input, page, messageId, item.text]);
+  // As they were when it opened: answering another one meanwhile moves nothing here.
+  const [others] = useState(() => new Set([...inbox.now().entries.values()].flatMap((e) => (e.state === "waiting" && e.id !== entry.id && e.item.messageId !== undefined && e.item.messageId !== messageId ? [e.item.messageId] : []))));
+  const items = useMemo(
+    () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others)),
+    [here, input, page, messageId, item.text, others],
+  );
   const only = askKey(messageId ?? "", item.part);
   const rows = useMemo(
     () => prepareRows(undefined, { items, hasOlder: false, loadingOlder: false, me: input.me, names: input.names, nowMs: input.nowMs }).rows.filter((r) => r.kind !== "top" && r.kind !== "wake" && r.kind !== "starters"),
@@ -63,7 +72,7 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   const state: CardState =
     entry.state === "waiting"
       ? { takes: actions.closed !== true }
-      : { takes: false, held: entry.state === "held", said: entry.said ?? (reply === undefined ? { text: "" } : { text: reply.text, files: reply.attachments }) };
+      : { takes: false, held: entry.state === "held" && entry.said?.by === undefined, said: entry.said ?? (reply === undefined ? { text: "" } : { text: reply.text, files: reply.attachments }) };
 
   // It opens at its end, on the question, and stays there as more is said about it, unless the reader went up.
   const box = useRef<HTMLDivElement>(null);

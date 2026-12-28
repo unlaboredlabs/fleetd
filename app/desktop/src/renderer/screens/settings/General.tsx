@@ -73,10 +73,6 @@ function Update() {
   );
 }
 
-/**
- * The page's foot, one quiet line: which fleetd this is, for support and to check an update came through (this app's
- * own, and the workspace's as its ready frame says it; nothing for a local build), then fleetd's own pages.
- */
 /** What isn't settled yet, each a switch of the person's own: it follows them to their other devices. */
 function Experimental() {
   const layer = useDataLayer();
@@ -95,6 +91,10 @@ function Experimental() {
   );
 }
 
+/**
+ * The page's foot, one quiet line: which fleetd this is, for support and to check an update came through (this app's
+ * own, and the workspace's as its ready frame says it; nothing for a local build), then fleetd's own pages.
+ */
 function Foot() {
   // Search's Version and About land here: the line comes to view and takes the focus, or the first link does.
   const version = useReveal<HTMLDivElement>("general.updates", true);

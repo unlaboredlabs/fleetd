@@ -3,7 +3,7 @@
 // (hub/integrations), never the agent's own summary.
 import type { CommandApprovalItem, ToolAction, ToolPreview } from "../../../shared/contracts";
 import { shortClock } from "../chat/format";
-import type { Outcome } from "./request";
+import type { Outcome } from "./outcome";
 
 export { answerWords, blockedWords, confirmStep } from "../../../shared/toolCall";
 

@@ -136,11 +136,6 @@
 .stage[data-inbox] .latestSlot {
   visibility: hidden;
 }
-.back {
-  flex: none;
-  margin-inline: -2px;
-  color: var(--quiet);
-}
 /* A phone's scrollbars take no room (touch.css). */
 :root[data-phone] .stage {
   --gutter: 0px;
