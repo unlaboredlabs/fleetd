@@ -166,3 +166,27 @@ test("uninstall leaves the person's own Claude Code, gh and settings alone", asy
   await shared.run("uninstall");
   expect(existsSync(join(shared.home, ".local/bin/claude"))).toBe(true);
 });
+
+test("uninstall removes linked download folders without changing their targets", async () => {
+  for (const flags of [[], ["--purge"]]) {
+    const m = machine();
+    const outside = join(m.home, "other");
+    put(join(outside, "node/kept"));
+    put(join(outside, "ms-playwright/kept"));
+    mkdirSync(join(m.fleetd, "node"), { recursive: true });
+    symlinkSync(outside, join(m.fleetd, "tools"));
+    symlinkSync(outside, join(m.fleetd, "node/browser"));
+    // The person's own links outside the install stay in place too.
+    put(join(outside, "bin/gh"));
+    symlinkSync(outside, join(m.home, ".local"));
+    put(join(m.fleetd, "installed.json"), JSON.stringify({ files: [join(m.home, ".local/bin/gh")] }));
+
+    const out = await m.run("uninstall", ...flags);
+    expect(out.code, out.said).toBe(0);
+    expect(existsSync(join(outside, "node/kept"))).toBe(true);
+    expect(existsSync(join(outside, "ms-playwright/kept"))).toBe(true);
+    expect(existsSync(join(m.home, ".local/bin/gh"))).toBe(true);
+    expect(existsSync(join(m.fleetd, "tools"))).toBe(false);
+    expect(existsSync(join(m.fleetd, "node/browser"))).toBe(false);
+  }
+});
