@@ -4,8 +4,9 @@
 //
 // With `merged`, a PR's wait ends only when the PR merges, read from the merge train (a batch merges its PRs by closing
 // them, so GitHub alone can't say): a writer whose next step needs another PR in waits on it so. It wakes its task too
-// when the PR fails on the train (and goes on, as its writer fixes it) or is closed unmerged (and ends). On its own
-// PR, a writer's merge wait wakes it too when the PR's own CI finishes red while the PR waits in the train's line: the
+// when the PR is closed unmerged (and ends), or is nobody's active work any more (and goes on; train/next_rules.ts
+// `adrift`): a failure the PR's own writer is fixing is no news to the others that wait on it. On its own PR, a
+// writer's merge wait wakes it when the PR fails on the train, and when the PR's own CI finishes red while the PR waits in the train's line: the
 // train sends back only what fails in its own CI, so nothing else would tell the writer (2026-11-23). A writer's CI
 // wait on its own PR ends without waking it once the PR passed review and is on the train and its checks passed, or it
 // merged: the train sends red CI, conflicts and blocking findings back to it as a new turn, so the writer stays ended
@@ -76,8 +77,8 @@ export {
 /** GitHub's reads, and the train's for `merged`; the hub's go through the train and its GitHub reader, tests fake them. */
 export type CiReads = {
   read(target: Target): Promise<Read>;
-  /** The PR's way to merging, as `by`'s person may see it. */
-  merge(by: ProjectRef, target: Target): Promise<Merge>;
+  /** The PR's way to merging, as `by`'s person may see it; `own`, as its writer hears of it, else as others that wait on it do. */
+  merge(by: ProjectRef, target: Target, own: boolean): Promise<Merge>;
   /** The task whose PR it is, as the train has it (its Change's writer); undefined when the train doesn't say. */
   writer?(target: Target): string | undefined;
   /** The state of the PR's newest Change on the train; undefined when it has none or doesn't say. */
@@ -237,7 +238,10 @@ export async function pollCiWaits(
     key: string;
     taskId: string;
     task: NonNullable<ReturnType<Tasks["get"]>>;
+    /** A merge wait on the task's own PR. */
+    own: boolean;
   };
+  const mergeKey = (w: ActiveWait) => [w.task.projectRef.machineId, w.task.projectRef.projectId, w.key, w.own].join("\u0000");
   const writerDone = new Set<string>();
   const active: ActiveWait[] = [];
   for (const wait of ciWaits(db)) {
@@ -259,20 +263,20 @@ export async function pollCiWaits(
       done(db, wait);
       continue;
     }
-    active.push({ wait, target, key: targetUrl(target).toLowerCase(), taskId, task });
+    active.push({ wait, target, key: targetUrl(target).toLowerCase(), taskId, task, own: wait.merged !== null && ownPrWait(task, target, reads) });
   }
   if (active.length === 0) return 0;
 
   // Deduplicate GitHub reads and train-merge reads across all waits in this pass, and fetch distinct targets
   // with bounded concurrency so many waits sharing a PR/run only hit GitHub once per pass.
   const readTargets = new Map<string, Target>();
-  const mergeTargets = new Map<string, { projectRef: ProjectRef; target: Target }>();
+  const mergeTargets = new Map<string, { projectRef: ProjectRef; target: Target; own: boolean }>();
   for (const item of active) {
     if (item.wait.merged === null) {
       if (!readTargets.has(item.key)) readTargets.set(item.key, item.target);
     } else {
-      const mKey = `${item.task.projectRef.machineId}\u0000${item.task.projectRef.projectId}\u0000${item.key}`;
-      if (!mergeTargets.has(mKey)) mergeTargets.set(mKey, { projectRef: item.task.projectRef, target: item.target });
+      const mKey = mergeKey(item);
+      if (!mergeTargets.has(mKey)) mergeTargets.set(mKey, { projectRef: item.task.projectRef, target: item.target, own: item.own });
     }
   }
   const readCache = new Map<string, Settled<Read>>();
@@ -287,10 +291,10 @@ export async function pollCiWaits(
       }
     });
   }
-  for (const [mKey, { projectRef, target }] of mergeTargets) {
+  for (const [mKey, { projectRef, target, own }] of mergeTargets) {
     fetchWork.push(async () => {
       try {
-        mergeCache.set(mKey, { ok: true, value: await reads.merge(projectRef, target) });
+        mergeCache.set(mKey, { ok: true, value: await reads.merge(projectRef, target, own) });
       } catch (error) {
         mergeCache.set(mKey, { ok: false, error });
       }
@@ -317,7 +321,8 @@ export async function pollCiWaits(
   const cachedReads: CiReads = { ...reads, read: cachedRead };
 
   let woken = 0;
-  for (const { wait, target, key, taskId, task } of active) {
+  for (const item of active) {
+    const { wait, target, taskId, task, own } = item;
     const { url, created_ms: created, errors, merged } = wait;
     // The line, and for a merge wait that goes on after it, the failure it tells.
     let line: string | undefined;
@@ -348,29 +353,28 @@ export async function pollCiWaits(
       }
     } else {
       // A merge read that fails (the train's records busy) leaves the wait as it is, for the next pass.
-      const mKey = `${task.projectRef.machineId}\u0000${task.projectRef.projectId}\u0000${key}`;
-      const got = mergeCache.get(mKey);
+      const got = mergeCache.get(mergeKey(item));
       let m: Merge;
       try {
         if (got) {
           if (!got.ok) throw got.error;
           m = got.value;
         } else {
-          m = await reads.merge(task.projectRef, target);
+          m = await reads.merge(task.projectRef, target, own);
         }
       } catch (error) {
         console.warn(`merge wait: the train not read (${url}):`, error);
         continue;
       }
       if (m.kind === "pending") {
-        const red = ownPrWait(task, target, reads) ? await headRed(cachedReads, target, url) : undefined;
+        const red = own ? await headRed(cachedReads, target, url) : undefined;
         if (red !== undefined && merged !== red[0]) [line, goesOn] = [red[1], red[0]];
         // Back on its way, its next failure wakes the task again.
         else if (red === undefined && merged !== "") told(db, wait, "");
       } else if (m.kind === "failed" && m.why !== merged) {
-        line = mergeLine(url, m);
+        line = mergeLine(url, m, own);
         goesOn = m.why;
-      } else if (m.kind === "merged" || m.kind === "over") line = mergeLine(url, m);
+      } else if (m.kind === "merged" || m.kind === "over") line = mergeLine(url, m, own);
     }
     const givenUp = now - created >= giveUpMs(merged !== null);
     if (line === undefined && givenUp) {
@@ -439,6 +443,8 @@ const rethrow = (error: unknown): never => {
 /** The train's reads a merge wait needs (train/next.rs `upstream`). */
 export type MergeReads = {
   upstream(url: string): Promise<Waiting | undefined>;
+  /** The same as an agent of the bot `by` that waits on somebody else's PR hears of it: failed only once nobody works on it. */
+  others?(by: ProjectRef, url: string): Promise<Waiting | undefined>;
   /** The task id of the PR's writer on the train. */
   writer?(url: string): string | undefined;
   /** The state of the PR's newest Change on the train. */
@@ -448,10 +454,11 @@ export type MergeReads = {
 };
 
 /** A merge wait's answer from the train's reads. */
-export async function mergeOf(train: MergeReads | undefined, by: ProjectRef, target: Target): Promise<Merge> {
+export async function mergeOf(train: MergeReads | undefined, by: ProjectRef, target: Target, own: boolean): Promise<Merge> {
   // Until the train sets its reads, a merge wait waits (and is given up on after MERGE_GIVE_UP_MS).
   if (!train) return { kind: "pending" };
-  return waitingMerge(await train.upstream(targetUrl(target)));
+  const url = targetUrl(target);
+  return waitingMerge(await (own || !train.others ? train.upstream(url) : train.others(by, url)));
 }
 
 // Some hosts omit completion times. Start the same settling interval when we first see the whole
@@ -482,7 +489,7 @@ export function readHead(hub: Hub, target: Target, sha: string, statuses: string
 /** The hub's reads of a target's host, through the train's reader, and its merge reads, the train's. */
 export function hubReads(hub: Hub, hosts: Hosts, train?: MergeReads): CiReads {
   return {
-    async merge(by, target) {
+    async merge(by, target, own) {
       // A disconnected host has no upstream answer. Only a connected train can say the PR merged.
       if (hostOf(target.repo).id !== "github") {
         try {
@@ -491,7 +498,7 @@ export function hubReads(hub: Hub, hosts: Hosts, train?: MergeReads): CiReads {
           return { kind: "over", disconnected: true, why: `Check the connection to ${hostOf(target.repo).name} and call wait_ci again.` };
         }
       }
-      return mergeOf(train, by, target);
+      return mergeOf(train, by, target, own);
     },
     writer: (target) => train?.writer?.(targetUrl(target)),
     state: (target) => train?.state?.(targetUrl(target)),

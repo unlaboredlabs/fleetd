@@ -7,7 +7,8 @@ import { oneLine, prNote } from "fleetd/hub/train/events";
 import { clip } from "fleetd/hub/train/text";
 import { redact } from "fleetd/shared/redact";
 import { BACK_IDLE_MS, heldFor, timedOut } from "fleetd/hub/train/notes";
-import { isDraft } from "fleetd/hub/train/states";
+import type { InHand } from "fleetd/hub/train/next_rules";
+import { isDraft, WAIT_FIXING } from "fleetd/hub/train/states";
 import { ToolError } from "fleetd/shared/errors";
 import { numberOf, type Tx } from "../area.ts";
 import { together } from "../db.ts";
@@ -16,7 +17,7 @@ import { chatOrigin, type OrderSource, type Origin } from "../leads/requester.ts
 import { workstreamGet } from "../orders/workstreams.ts";
 import type { Pull } from "./host.ts";
 import { requireReviewOrders } from "./order_account.ts";
-import { latestFor, openOrderTasks, pushers } from "./records.ts";
+import { currentWriter, latestFor, openOrderTasks, pushers } from "./records.ts";
 
 export const STRANDED = "stranded";
 type Blocker = { key: string; why: string; findings?: boolean };
@@ -32,17 +33,23 @@ export function blocker(change: Change, review?: Blocker): Blocker | undefined {
   return { key, why, ...(review?.findings ? { findings: true } : {}) };
 }
 
-const samePr = (change: Change, url: string) => {
+/** Whether the Change went back conflicting with its base (the hub's back.ts). */
+const conflicting = (c: Change) => c.state === "needs_rebase" && c.lastError?.startsWith("conflicts with ") === true;
+
+const samePr = (change: Authored, url: string) => {
   const target = targetOf(url);
   return target?.kind === "pr" && target.repo.toLowerCase() === change.repo.toLowerCase() && target.number === change.prNumber;
 };
+
+/** What names a PR's agents: its Change, or what stands in for one while the PR isn't on the train. */
+type Authored = Pick<Change, "changeId" | "projectRef" | "workstreamId" | "repo" | "prNumber" | "prUrl" | "taskId"> & { branch?: string };
 
 /** An agent that may write a Change's PR, when it is watching until, and whether it waits for an answer or a helper. */
 type Author = { data: Task; watching: string | null; waiting: boolean };
 
 /** Of each Change, the agent it names (the one that took it over by a push, when one did) and those of open orders that write its PR too, in one statement however many Changes: it reads the agents of every open order. */
-export async function authorsOf(tx: Tx, changes: Change[]): Promise<Map<string, Author[]>> {
-  const text = (of: (change: Change) => string) => tx.array(changes.map(of), "text");
+export async function authorsOf(tx: Tx, changes: Authored[]): Promise<Map<string, Author[]>> {
+  const text = (of: (change: Authored) => string) => tx.array(changes.map(of), "text");
   const last = await pushers(tx, changes);
   const rows = await tx<(Author & { change: string })[]>`
     with asked as (
@@ -78,7 +85,7 @@ async function strandedWriter(tx: Tx, change: Change, authors: Author[], now: nu
   return why;
 }
 
-async function writerReason(tx: Tx, change: Change, author: Author, now: number, conflict: boolean) {
+async function writerReason(tx: Tx, change: Authored, author: Author, now: number, conflict: boolean) {
   const writer = author.data;
   if (["running", "queued", "idle"].includes(writer.state)) return;
   if (writer.state === "failed" && writer.recovery && writer.recovery.count >= writer.recovery.max) return `writer failed (${used(writer.recovery)})`;
@@ -92,6 +99,30 @@ async function writerReason(tx: Tx, change: Change, author: Author, now: number,
     self = true;
   }
   return self ? "writer waiting on its own blocked PR; that wait cannot unblock it" : "writer finished without a push";
+}
+
+/** Who is behind a PR (the hub's train/next.ts `inHand`): its writer, or another agent of an open order that has it, and its order. */
+export async function inHand(tx: Tx, pr: Pick<Change, "projectRef" | "repo" | "prNumber" | "prUrl">, latest: Change | undefined, now: number): Promise<InHand> {
+  let of: Authored | undefined = latest;
+  if (!of) {
+    // Not on the train: the newest write task that has the PR as its own.
+    const [task] = await tx<{ id: string; workstream_id: string }[]>`select data ->> 'taskId' as id, workstream_id from tasks
+      where machine_id = ${pr.projectRef.machineId} and project_id = ${pr.projectRef.projectId} and data ->> 'kind' = 'write'
+        and (lower(data ->> 'pr') = ${pr.prUrl.toLowerCase()} or lower(data #>> '{result,prUrl}') = ${pr.prUrl.toLowerCase()}) order by n desc limit 1`;
+    if (!task) return {};
+    of = { ...pr, changeId: "", workstreamId: task.workstream_id, taskId: task.id };
+  }
+  const waits = latest ? await tx<{ kind: string; since: string; conflict: boolean }[]>`select kind, since_ms as since,
+    case when kind = ${STRANDED} then head = ${latest.headSha} and state::jsonb @> '{"conflict":true}' else false end as conflict
+    from train_waits where change_id = ${latest.changeId} and kind in (${STRANDED}, ${WAIT_FIXING})` : [];
+  // GitHub runs no CI on a PR that conflicts, so a wait on its checks brings nobody back.
+  const conflict = (latest !== undefined && conflicting(latest)) || waits.some((wait) => wait.conflict);
+  // The one the train has as its writer now, too: a new agent for it may name the PR in its result alone.
+  const authors = (await authorsOf(tx, [of, { ...of, taskId: await currentWriter(tx, of), branch: undefined }])).get(of.changeId) ?? [];
+  for (const author of authors) if (!await writerReason(tx, of, author, now, conflict)) return { working: true };
+  const fixing = waits.find((wait) => wait.kind === WAIT_FIXING);
+  const last = authors.map(({ data }) => ({ state: data.state, atMs: Date.parse(data.endedAt ?? "") || 0 })).sort((a, b) => b.atMs - a.atMs)[0];
+  return { orderClosed: ((await workstreamGet(tx, of.workstreamId))?.state ?? "open") !== "open", ...(fixing ? { fixingMs: Number(fixing.since) } : {}), ...(last ? { ended: last } : {}) };
 }
 
 export async function dueCi(tx: Tx, change: Change, now: number): Promise<boolean> {
@@ -111,7 +142,7 @@ export async function track(tx: Tx, change: Change, now: number, pull: Pull | un
   const same = row?.notice.key === problem.key;
   const since = same ? Number(row.since) : row || change.state === "reviewing" ? now : Date.parse(change.updatedAt);
   const paused = !pull || pull.draft || pull.labels?.some((label) => label.name.toLowerCase() === "hold") === true;
-  const conflict = pull?.mergeable === false || pull?.mergeable_state === "dirty" || (change.state === "needs_rebase" && change.lastError?.startsWith("conflicts with ") === true);
+  const conflict = pull?.mergeable === false || pull?.mergeable_state === "dirty" || conflicting(change);
   const notice: Notice = { ...(same ? row.notice : problem), paused, conflict };
   if (green !== undefined) {
     if (green && !notice.green && !notice.greenReported && !notice.receipt?.startsWith("queue:")) delete notice.receipt;

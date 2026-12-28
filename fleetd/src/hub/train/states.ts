@@ -60,6 +60,8 @@ export const WAIT_PERSON = "person";
 export const READY_TO_MERGE = "told";
 export const WAIT_BACK = "back";
 export const WAIT_OWN_RED = "own_red";
+/** Since its latest note that has its writer fix what its review found (notes.ts `beingFixed`): a note leaves `updatedAt` as it is. */
+export const WAIT_FIXING = "fixing";
 export const WAIT_CI = "ci";
 /** Rules of its base that hold it (person.ts `ruled`), at its head. */
 export const WAIT_RULES = "rules";

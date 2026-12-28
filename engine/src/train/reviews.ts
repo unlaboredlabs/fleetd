@@ -13,7 +13,7 @@ import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, timedOut } from "fleetd/hub/train/note
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { cachedServed, type ServedModels, servedModels } from "../projects/models.ts";
 import { FRESH_MS } from "fleetd/hub/reviews/people_rules";
-import { isDraft, WAIT_BLOCKED } from "fleetd/hub/train/states";
+import { isDraft, WAIT_BLOCKED, WAIT_FIXING } from "fleetd/hub/train/states";
 import { redact } from "fleetd/shared/redact";
 import { ToolError } from "fleetd/shared/errors";
 import { addJob, append, outsideJob, type Service, type Tx } from "../area.ts";
@@ -674,7 +674,7 @@ async function stillBlocked(at: At, now: Change, read: Pull | undefined, green?:
 /** A Change that left the train no longer waits for review or a push. */
 export async function clearReviewWaits(tx: Tx, changeId: string): Promise<void> {
   await answered(tx, changeId);
-  await tx`delete from train_waits where change_id = ${changeId} and kind in (${PASS_WAIT}, ${WAIT_BLOCKED}, ${SPAWN_WAIT}, ${stranded.STRANDED}, ${UNSTARTED}, ${LIMIT_WAIT}, ${HEALED_DROP})`;
+  await tx`delete from train_waits where change_id = ${changeId} and kind in (${PASS_WAIT}, ${WAIT_BLOCKED}, ${WAIT_FIXING}, ${SPAWN_WAIT}, ${stranded.STRANDED}, ${UNSTARTED}, ${LIMIT_WAIT}, ${HEALED_DROP})`;
 }
 
 /** The Change in review leaves the train (the hub's `abandon`): its PR was closed. */

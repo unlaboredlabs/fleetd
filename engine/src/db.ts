@@ -263,6 +263,12 @@ const plainly = (sql: SQL): SQL => {
     apply: (target, self, args) => one(() => Reflect.apply(target, self, args), args),
     get(target, prop) {
       if (prop === "unsafe") return (...args: Parameters<SQL["unsafe"]>) => one(() => target.unsafe(...args), args);
+      if (prop === "begin") {
+        return (...args: [...options: string[], work: (tx: Tx) => unknown]) => {
+          const work = args.pop() as (tx: Tx) => unknown;
+          return measured(new Error(), () => Reflect.apply(target.begin, target, [...args, (tx: Tx) => work(answered(tx))]));
+        };
+      }
       return Reflect.get(target, prop, target);
     },
   });
