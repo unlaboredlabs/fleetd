@@ -11,7 +11,7 @@
 // again on its base's head (a later merge healed it) is closed and dropped instead (./merge.ts `dropHealed`), as
 // landing it would break the check again. What it can't pin down (no green run within `WALK`
 // commits, a commit with no PR, a failure its re-run didn't show again, one that may only repeat a job cut off at its
-// time limit, a revert GitHub refuses) opens the usual fix order.
+// time limit or a flaky check of another workflow run, a revert GitHub refuses) opens the usual fix order.
 //
 // The hub's rules and words aren't in the package (its verify.ts imports the hub's service): they are copied here,
 // each saying so. GitHub is read with no transaction open, through the watch's pass (./fix_orders.ts `Pass`); what it
@@ -192,7 +192,7 @@ export async function blame(p: Pass, w: Watch, check: CheckRun, runs: CheckRun[]
 }
 
 /** What the watch's re-run of a commit's failed checks showed (`confirm`). */
-export type Confirmed = { kind: "same" } | { kind: "cut"; name: string } | { kind: "flaky"; first: string[]; again: string[] } | { kind: "unrun" } | { kind: "wait" };
+export type Confirmed = { kind: "same" } | { kind: "repeats"; what: string } | { kind: "flaky"; first: string[]; again: string[] } | { kind: "unrun" } | { kind: "wait" };
 
 /**
  * Whether `check`, red on `w`'s commit (its checks now `runs`), failed again on the same test, before any revert; the
@@ -205,7 +205,8 @@ export type Confirmed = { kind: "same" } | { kind: "cut"; name: string } | { kin
  * file, or a job in it, that can't be read leaves it on its own. Never pooled across workflow runs, nor with a check
  * that ran beside it. `check` with no newer run than the one re-run (or never re-run)
  * is `unrun`; a re-run still going is waited for. An Actions check's run id is its job's id, so a run's log reads by it.
- * `cut`: it names no test and may only report a job of the commit cut off at its time limit.
+ * `repeats`: it names no test and may only report a job of the commit cut off at its time limit, or a flaky check of
+ * another workflow run, still red when it ran again.
  */
 export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun[]): Promise<Confirmed> {
   const { service, team, repo } = p;
@@ -223,7 +224,8 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
   };
   // A job whose cut-off at its time limit `check`'s last run may only report: that run ended after the cut-off, and
   // began before the job had run to its end again, one cancelled again not counted (the hub's `cutOffBefore`).
-  let unnamed: Confirmed = { kind: "same" };
+  const flaky = runs.find((r) => isRed(r) && workflowRun(r) !== workflowRun(check) && Date.parse(r.completed_at ?? "") <= Date.parse(check.started_at ?? "") && seen.some((s) => s.name === r.name && s.did === ci.FLAKY));
+  let unnamed: Confirmed = flaky ? { kind: "repeats", what: `${flaky.name}, which is flaky` } : { kind: "same" };
   try {
     for (const s of seen) {
       if (s.did !== ci.CUT || s.name === check.name) continue;
@@ -232,7 +234,7 @@ export async function confirm(p: Pass, w: Watch, check: CheckRun, runs: CheckRun
       const next = attempts.find((r) => r.id > s.runId && r.conclusion !== "cancelled");
       const before = Date.parse(check.completed_at ?? "") < Date.parse(cut?.completed_at ?? "");
       const after = Date.parse(check.started_at ?? "") >= Date.parse(next?.completed_at ?? "");
-      if (!before && !after) unnamed = { kind: "cut", name: s.name };
+      if (!before && !after) unnamed = { kind: "repeats", what: `${s.name}, cut off at its time limit` };
     }
   } catch (error) {
     console.warn(`train: runs of the jobs cut off on ${repo}@${short(w.sha)} not read to confirm ${check.name}'s failure: ${failure(error)}`);
@@ -346,8 +348,8 @@ async function revert(p: Pass, w: Watch, check: CheckRun, sha: string, runs: Che
     console.info(flakyLine(check.name, repo, w.sha, confirmed.first, confirmed.again));
     return "flaky";
   }
-  if (confirmed.kind === "cut") {
-    console.info(`train: ${check.name} red on ${repo}@${short(w.sha)} may only report ${confirmed.name}, cut off at its time limit; a fix order instead of a revert`);
+  if (confirmed.kind === "repeats") {
+    console.info(`train: ${check.name} red on ${repo}@${short(w.sha)} may only report ${confirmed.what}; a fix order instead of a revert`);
     return "order";
   }
   if (confirmed.kind === "unrun") {

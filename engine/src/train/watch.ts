@@ -4,8 +4,10 @@
 // run of them can still fail. A check there that fails is re-run once, its own job only, or with the other failed jobs
 // of its workflow run when there are some (a check that reports on the jobs it needs passes only with them): a flake
 // or a GitHub blip passes then, and opens nothing. A job cut off at its time limit reads cancelled: it is re-run once
-// too, before anything red beside it, which may only report it (`cutOff`). One that fails again opens a fix order for the project's lead (the
-// orders area's `intake`, which wakes the lead with it), once per failure, only on the repo's default branch: the same
+// too, before anything red beside it, which may only report it (`cutOff`). A check red after one of another workflow run
+// is, may only repeat it too (one that reports what CI ended as): it is re-run only once the watch is done with that one,
+// green again or judged on its own second run (the hub's `mayRepeat`). One that fails again opens a fix order for the
+// project's lead (the orders area's `intake`, which wakes the lead with it), once per failure, only on the repo's default branch: the same
 // check failing on later merges, while its order is still open, is that order's. When the merged-into branch is another
 // open PR's head, the watch opens no order and sends that PR's writer one message naming the red check and its run
 // instead; any other non-default branch opens nothing. Runs a person or a schedule started on the commit aren't the
@@ -39,7 +41,7 @@ import { pastRerun, rerunsJobs } from "fleetd/hub/train/host_rules";
 import { hostOf } from "fleetd/shared/git_host";
 import { TRAIN_CONTEXT } from "fleetd/hub/train/text";
 import { ToolError } from "fleetd/shared/errors";
-import { checkOutcomes, MAIN_CI_EVERY_MS, NOT_THE_MERGES } from "fleetd/hub/train/main_ci";
+import { checkOutcomes, MAIN_CI_EVERY_MS, mayRepeat, NOT_THE_MERGES } from "fleetd/hub/train/main_ci";
 import { writersBranch } from "fleetd/hub/tasks/pr";
 import { failure, outsideJob, type Service, type Tx } from "../area.ts";
 import { supported } from "../github/unsupported.ts";
@@ -302,9 +304,15 @@ export async function watchPass(p: Pass): Promise<void> {
         const thisRed = new Set<string>();
         const thisHandling = new Set<string>();
         const thisOrdered = new Set<string>();
+        const reds = failed.map(([r]) => r);
         for (const [check, onBatch] of failed) {
           // Red beside a job that runs again: maybe only for it, as a check that reports CI's result. It is looked at after.
           if (cut?.waiting && check.conclusion !== "cancelled") {
+            thisRed.add(check.name);
+            continue;
+          }
+          if (await p.write(async (tx) => mayRepeat(check, runs, reds, await ci.watchChecks(tx, repo, w.sha), await ci.orderedAt(tx, repo, w.sha)))) {
+            waiting = true;
             thisRed.add(check.name);
             continue;
           }

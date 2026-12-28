@@ -382,7 +382,7 @@ const CASES: Case[] = [
   { ends: ["cut", "failure", "failure"], did: [2, ["#2"], []] },
   { ends: ["failure", "success"], did: [1, [], []] },
   { ends: ["failure", "failure"], did: [1, ["#2"], []] },
-  { ends: ["failure", "cut", "success"], did: [2, [], ["edge"]] },
+  { ends: ["failure", "cut", "success"], did: [2, [], []] },
   { ends: ["failure", "cut", "cut"], did: [2, [], BOTH] },
   { ends: ["failure", "cut", "stopped"], did: [2, [], ["edge"]] },
   { ends: ["failure", "cut", "failure"], did: [2, ["#2"], []] },
@@ -404,6 +404,50 @@ for (const c of CASES) {
   const beside = [c.newer && "a newer merge green", c.own !== undefined && `the other check red on its own, again ${c.own} minutes after`, c.down && `GitHub failing ${Object.entries(c.down).map(([what, times]) => `${what} ${times} times`)}`].filter(Boolean);
   ownTest(`a job on main and a check beside it: ${[c.ends.join(", "), ...beside].join("; ")}`, async ({ a, time }) => {
     expect(await decided(a, time, c)).toEqual(c.did);
+  });
+}
+
+// On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert
+// (the hub's rows, in its train_verify_flow.test.ts). CI (run 12) has `tests`, red at minute 6, and `engine`, cut off at
+// 15; running `engine` again alone carries `tests` over into the new attempt: a new id, the same times, not run.
+for (const { what, again, did } of [
+  { what: "passes", again: undefined, did: [[], []] },
+  { what: "fails again", again: "guard > counts the commits", did: [["#2"], []] },
+  // Which of the two kept `edge` red isn't known: its lead looks.
+  { what: "fails on another test", again: "breaker > follows", did: [[], ["edge"]] },
+] as { what: string; again?: string; did: [string[], string[]] }[]) {
+  ownTest(`a red job runs again itself before the check of another workflow that repeats it, and ${what}`, async ({ a, time }) => {
+    await mergedInTurn(a, [1, 2]);
+    const h = hubOf(a);
+    h.base.set(sha("c", 1), [job(101, 11, "tests", "success"), job(102, 11, "engine", "success"), job(103, 10, "edge", "success")]);
+    const seen = time.ms;
+    const ran = (minute: number, run: CheckRun) => ranTo(seen + (minute - 16) * MINUTE, run);
+    h.timedOut.add(110);
+    for (const id of [120, 121]) h.logs.set(id, "(fail) guard > counts the commits [5028.00ms]");
+    if (again !== undefined) h.logs.set(122, `(fail) ${again} [5028.00ms]`);
+    let engine = ran(15, job(110, 12, "engine", "cancelled"));
+    let tests = ran(6, job(120, 12, "tests", "failure"));
+    let edge = ran(16, job(130, 13, "edge", "failure"));
+    let read = 0;
+    for (let i = 0; i < 10; i++) {
+      for (const r of [engine, tests, edge]) h.attempts.set(r.id, r);
+      // `edge` first in GitHub's list, `unit` CI's last job.
+      h.base.set(sha("c", 2), [edge, ran(16, job(140, 14, "unit", "success")), engine, tests]);
+      time.ms += 5 * MINUTE;
+      await settle(a);
+      for (const id of h.reruns.slice(read)) {
+        if (id === 110) {
+          engine = ran(20, job(111, 12, "engine", "success"));
+          tests = ran(6, job(121, 12, "tests", "failure"));
+        } else if (id === 121 || id === 12) tests = ran(24, job(122, 12, "tests", again === undefined ? "success" : "failure"));
+        else edge = ran(26, job(131, 13, "edge", tests.conclusion!));
+      }
+      read = h.reruns.length;
+    }
+    const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge)`/.exec(JSON.stringify(o))![1]!);
+    expect([h.reverts.map((r) => r.split(":")[0]!), orders]).toEqual(did);
+    // `tests` ran again once, and `edge` once after it.
+    expect(h.reruns).toEqual([110, 121, 130]);
   });
 }
 

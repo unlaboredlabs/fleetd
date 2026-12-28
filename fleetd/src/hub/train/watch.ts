@@ -10,7 +10,9 @@
 // the red check and its run instead; any other non-default branch opens nothing. Runs a person or a schedule started on
 // the commit aren't the merge's: the watch leaves them. Nor does it open one for a failure a fix is already under way
 // for: an open PR or a write task under way that names the failing test or the run. A job cut off at its time limit reads
-// cancelled: it is re-run once too, before anything red beside it, which may only report it (`cutOff`). What it did is kept per commit, so
+// cancelled: it is re-run once too, before anything red beside it, which may only report it (`cutOff`). A check red after
+// one of another workflow run is, may only repeat it too (one that reports what CI ended as): it is re-run only once the
+// watch is done with that one, green again or judged on its own second run (`mayRepeat`). What it did is kept per commit, so
 // a restart re-runs nothing twice. A watch ends once every check on the commit has finished, no re-run is still to
 // show, and after `WATCH_MAX_MS` at most.
 import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
@@ -22,12 +24,12 @@ import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { pastRerun, rerunsJobs } from "./host_rules.ts";
 import { batchNames, defaultBase, gatedName, workflows } from "./next.ts";
-import { checkOutcomes, NOT_THE_MERGES } from "./main_ci.ts";
+import { checkOutcomes, mayRepeat, NOT_THE_MERGES } from "./main_ci.ts";
 import type { Watch } from "./records.ts";
 import { askAgain } from "./rerun.ts";
 import { type Fast, isRed, short } from "./rules.ts";
 import { TRAIN_BY, type Train, writersBranch } from "./service.ts";
-import { blame, CUT, repoVerifying } from "./verify.ts";
+import { blame, CUT, FLAKY, repoVerifying } from "./verify.ts";
 
 /** A merged commit is watched at least this long, so checks that start late are seen. */
 const WATCH_SETTLE_MS = 5 * 60_000;
@@ -43,8 +45,6 @@ const RECOVERED = "recovered";
 const MANUAL = "manual";
 /** A fix already under way named its failure: kept once per check and commit, as run 0. */
 const FIXING = "fixing";
-/** In "Merge, then verify", its failure didn't repeat on the re-run (verify.ts `confirm`): kept as run 0, and left. */
-const FLAKY = "flaky";
 /** On another open PR's branch, its writer was told of the failure: kept once per check and commit, as run 0. */
 const TOLD = "told";
 /** On a non-default branch with no open PR or no writer task: no order opened, kept once per check and commit, as run 0. */
@@ -289,9 +289,16 @@ export async function watchPass(t: Train, repo: string): Promise<void> {
     if (isDefault) {
       const thisRed = new Set<string>();
       const thisOrdered = new Set<string>();
+      const reds = failed.map(([r]) => r);
+      const ordered = new Set(reds.map((r) => r.name).filter((name) => t.records.fixOrderAt(repo, name, w.sha) !== undefined));
       for (const [check, onBatch] of failed) {
         // Red beside a job that runs again: maybe only for it, as a check that reports CI's result. It is looked at after.
         if (cut?.waiting && check.conclusion !== "cancelled") {
+          thisRed.add(check.name);
+          continue;
+        }
+        if (mayRepeat(check, runs, reds, t.records.watchChecks(repo, w.sha), ordered)) {
+          waiting = true;
           thisRed.add(check.name);
           continue;
         }

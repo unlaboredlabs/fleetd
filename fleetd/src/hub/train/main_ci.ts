@@ -33,6 +33,29 @@ export function mergesOwn(runs: CheckRun[], events: [number, string][]): CheckRu
   });
 }
 
+/** What the watch records about a check it is done with on a commit: green again, flaky, reverted, being fixed or told. */
+const SETTLED = ["recovered", "flaky", "reverted", "fixing", "skipped", "told"];
+
+/**
+ * The check of another workflow run that red `check` may only repeat, as one that reports what CI ended as, and that the
+ * watch isn't done with: `check` run again before it would read the same failure, so it waits for that one's own second
+ * run. Either red (`failed`: the red checks the watch judges) since before `check` ended, a job cut off first (it ended
+ * before what is red now), or running again as the watch asked. A check the watch ran again already waits for none, and
+ * as each waits only for one that ended before it, no two wait for each other. `seen`: what the watch did on the commit
+ * (`train_watch_checks`); `ordered`: the checks with a fix order there.
+ */
+export function mayRepeat(check: CheckRun, runs: CheckRun[], failed: CheckRun[], seen: { name: string; runId: number; did: string }[], ordered: ReadonlySet<string>): CheckRun | undefined {
+  const did = (r: CheckRun, what: string) => seen.some((s) => s.name === r.name && s.did === what);
+  if (did(check, "reran")) return undefined;
+  const ended = (r: CheckRun) => (did(r, "cut_off") ? 0 : Date.parse(r.completed_at ?? ""));
+  const settled = (r: CheckRun) =>
+    ordered.has(r.name) || seen.some((s) => s.name === r.name && (SETTLED.includes(s.did) || (s.did === "manual" && s.runId === r.id)));
+  return runs.find((r) => {
+    if (workflowRun(r) === workflowRun(check) || settled(r)) return false;
+    return r.status === "completed" ? failed.includes(r) && ended(r) < ended(check) : did(r, "reran");
+  });
+}
+
 /** Main-branch CI of one repo as last read. */
 export type MainCi = {
   sha: string;
