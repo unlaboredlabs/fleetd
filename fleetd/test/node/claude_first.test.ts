@@ -43,10 +43,13 @@ test("an installer that fails says so in a person's words, and the next session 
 
 /** A node with no Claude Code on its computer, in a process of its own: its answer to a sign-in from the app and to a
  * person's own, with `curl` standing in for Anthropic's download. */
-async function signIns(curl: string) {
+async function signIns(curl: string | undefined) {
   const h = home();
-  put(join(h, "bin/curl"));
-  writeFileSync(join(h, "bin/curl"), `#!/bin/sh\n${curl}\n`);
+  mkdirSync(join(h, "bin"));
+  if (curl !== undefined) {
+    put(join(h, "bin/curl"));
+    writeFileSync(join(h, "bin/curl"), `#!/bin/sh\n${curl}\n`);
+  }
   const src = join(import.meta.dir, "../../src/node");
   const code = `
     const { SessionService } = await import(${JSON.stringify(join(src, "sessions/index.ts"))});
@@ -61,7 +64,7 @@ async function signIns(curl: string) {
     const own = await service.handle({ id: "2", call: { op: "claude_signin", personId: "p_aaaaaaaa" } });
     console.log(JSON.stringify({ app, own: own.result }));
     process.exit(0);`;
-  const run = Bun.spawn([process.execPath, "-e", code], { env: { HOME: h, PATH: `${join(h, "bin")}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" });
+  const run = Bun.spawn([process.execPath, "-e", code], { env: { HOME: h, PATH: curl === undefined ? join(h, "bin") : `${join(h, "bin")}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
   try {
     return JSON.parse(out.trim().split("\n").at(-1)!) as { app: { ok: boolean; message: string; login_url?: string }; own: { ok?: { loginUrl?: string }; err?: { message: string } } };
@@ -81,9 +84,18 @@ INSTALLER`);
   expect(own.ok).toMatchObject({ loginUrl: page });
 }, 30_000);
 
-test("a sign-in where Claude Code can't be downloaded says that", async () => {
+test("a sign-in where Claude Code can't be installed says why, and what to do", async () => {
   const { app, own } = await signIns("echo 'curl: (6) Could not resolve host: claude.ai' >&2; exit 6");
-  const why = "Claude Code isn't installed on this machine and fleetd couldn't install it";
-  expect(app).toMatchObject({ ok: false, message: expect.stringContaining(why) });
-  expect(JSON.stringify(own)).toContain(why);
+  const why =
+    "Claude Code isn't installed on this machine and fleetd couldn't install it: curl: (6) Could not resolve host: claude.ai. Fix: check that this machine reaches https://claude.ai and has free disk space, then try again";
+  expect(app).toMatchObject({ ok: false, message: why });
+  expect(own.err?.message).toBe(why);
+  // A web filter's page in the installer's place: bash repeats its one long line, and what to do still fits behind it.
+  const page = await signIns(`echo '<html><style>${"p{color:red}".repeat(80)}</style></html>'`);
+  expect(page.app.message).toStartWith("Claude Code isn't installed on this machine and fleetd couldn't install it: bash: ");
+  expect(page.app.message).toEndWith(". Fix: check that this machine reaches https://claude.ai and has free disk space, then try again");
+  const without = await signIns(undefined);
+  const missing = "Claude Code isn't installed on this machine, and fleetd can't install it without curl and bash. Fix: install curl and bash there, then try again";
+  expect(without.app).toMatchObject({ ok: false, message: missing });
+  expect(without.own.err?.message).toBe(missing);
 }, 30_000);
