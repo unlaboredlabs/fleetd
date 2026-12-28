@@ -33,7 +33,7 @@ import { FileCard } from "./blocks/FileCard";
 import { DirectSource, fromOf, SenderHeader } from "./FromLabel";
 import { ImageViewerContext, useOpenImage } from "./viewing";
 import { Block } from "./blocks/Block";
-import { answersOf, bubblesOf, isWide, quoteOf, unshownOnly, type Bubble } from "./bubbles";
+import { answersOf, bubblesOf, isWide, mayAsk, quoteOf, unshownOnly, type Bubble } from "./bubbles";
 import { MessageReceipt, ReceiptMarkView } from "./Composer";
 import { shortClock } from "./format";
 import { isBotRelay, isMineRow, viaOf, type Row } from "./model";
@@ -42,6 +42,7 @@ import { plainText } from "../../../shared/plain";
 import { useLooked } from "./looked";
 import { foldImages, sentStrip, STRIP_BOX, type Shot } from "./shots";
 import { BotRelayWaiting } from "./RelayLabel";
+import { InboxAsk } from "../inbox/on";
 import { markOf, useShown } from "./shown";
 import type { ProjectRef } from "./slots";
 import { Message } from "./text";
@@ -462,14 +463,13 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
             const quoted = answers !== undefined;
             const nextKey = lines[n + 1]?.bubble.key;
             const breaksAfter = lead && nextKey !== undefined && answersOf(i, nextKey) !== undefined;
-            return [
-              answers !== undefined ? <AnswersQuote key={`answers:${b.key}`} answers={answers} after={n > 0} enter={quote} /> : null,
+            const line = (bubble: Bubble, ends = false) => (
               <BubbleLine
                 key={b.key}
                 item={i}
-                bubble={b}
+                bubble={bubble}
                 first={(r.run && n === 0) || quoted}
-                last={(r.end && n === lines.length - 1 && !files) || breaksAfter}
+                last={ends || (r.end && n === lines.length - 1 && !files) || breaksAfter}
                 replies={replies}
                 answer={r.answered?.[b.key]}
                 enter={enter}
@@ -483,7 +483,17 @@ export const MessageView = memo(function MessageView({ row: r, project, mineLate
                 worked={n === lines.length - 1 ? r.worked : undefined}
                 closed={n === lines.length - 1 ? i.message?.closed : undefined}
                 strip={strip}
-              />,
+              />
+            );
+            return [
+              answers !== undefined ? <AnswersQuote key={`answers:${b.key}`} answers={answers} after={n > 0} enter={quote} /> : null,
+              actions?.inbox !== undefined && lead && mayAsk(i, b) ? (
+                <Suspense key={b.key} fallback={line(b)}>
+                  <InboxAsk item={i} bubble={b} only={actions.inbox.only} answered={r.answered?.[b.key]} line={line} />
+                </Suspense>
+              ) : (
+                line(b)
+              ),
             ];
           })
         )}

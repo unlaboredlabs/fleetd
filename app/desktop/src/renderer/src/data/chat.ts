@@ -598,6 +598,9 @@ const messageItem = (m: ChatMessage, chat: Chat, answered = false): ChatItem => 
   message: m,
 });
 
+/** A message of a page read by itself (chat_history), outside the chat's own. */
+export const pageItem = (m: ChatMessage): ChatItem => messageItem(m, emptyChat, true);
+
 const sendItem = (r: ChatSend): ChatItem => ({
   id: r.clientRequestId,
   author: "human",

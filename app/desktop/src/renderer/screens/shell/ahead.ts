@@ -34,7 +34,7 @@ export interface Ahead<T> {
   readonly change: (layer: DataLayer, how: (now: T) => T) => Promise<void>;
 }
 
-export const ahead = <T, R extends "chat_pins_get" | "chat_sections_get">(o: {
+export const ahead = <T, R extends "chat_pins_get" | "chat_sections_get" | "hub_info">(o: {
   /** Sends the list to the hub: undefined once the hub took it, else why it didn't, in words for the person. */
   readonly send: (layer: DataLayer, value: T) => Promise<string | undefined>;
   /** The list's read, which takes nothing: asked again after a refusal, and first by a change made before it answered. */

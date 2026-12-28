@@ -20,6 +20,7 @@ import { navigate } from "../shell/navigation";
 import { HeadSlot, useProjects } from "./parts";
 import { isProjectTab, pageOf, projectFor, PROJECT_TABS, useSettingsRoute } from "./route";
 import { openItem } from "./reveal";
+import { useInboxServed } from "../inbox/on";
 import { PAGE_LABEL, openOption, optionsFor, searchSettings, whereOf } from "./search";
 import { preloadAllSettings, preloadSettingsTab, SettingsScreen } from "./SettingsScreen";
 import { onWeb } from "../../src/web";
@@ -257,9 +258,10 @@ function IndexOf({ startLeft }: { startLeft: number | null }) {
   const setups = useSetupsShown();
   const endpoints = useServesEndpoints();
   const options = useServesOptions();
+  const inbox = useInboxServed();
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints, analytics, !onWeb(), options));
+  const results = searchSettings(query, optionsFor(administers, vault, billing, cloud === true, moves, setups, endpoints, analytics, !onWeb(), options, inbox));
   return (
     <nav className={n.index} aria-label="Settings" onKeyDown={walkIndex}>
       <div className={n.indexHead}>

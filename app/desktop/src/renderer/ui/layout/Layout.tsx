@@ -194,7 +194,11 @@ function useGlide(sideMotion: "in" | "out" | undefined, asideMotion: "in" | "out
     }
     // The pill leads the top row's title slot, so it moves as far as the slot's start; what the slot ends with stays.
     const pill = topRow(el)?.firstElementChild;
-    if (!panel && pill && then.row !== null) glide(pill, then.row - (topRow(el)?.getBoundingClientRect().left ?? then.row));
+    if (!panel && pill && then.row !== null) {
+      const by = then.row - (topRow(el)?.getBoundingClientRect().left ?? then.row);
+      glide(pill, by);
+      if (pill.hasAttribute("data-before") && pill.nextElementSibling) glide(pill.nextElementSibling, by);
+    }
     // While it glides the main area draws past its new edge (layout.module.css): the chat starts where it was, and its
     // right-hand bubbles show over the panel's column until the panel, drawn after it, slides over them, rather than
     // being cut at the edge for the frames before the panel reaches them.
@@ -342,9 +346,11 @@ export interface TitlePress {
   /** data-opens, as the app's other openers say what they open. */
   readonly opens: string;
   /** The id of what it opens, while it shows. */
-  readonly controls: string;
+  readonly controls?: string;
   /** Loads the code of what it opens, as the pointer or the keyboard reaches it. */
-  readonly page: { readonly preload: () => Promise<unknown> };
+  readonly page?: { readonly preload: () => Promise<unknown> };
+  /** It leads back rather than opening something: no chevron at its end. */
+  readonly back?: boolean;
 }
 
 /**
@@ -364,6 +370,8 @@ export function FrameTitle(props: {
   press?: TitlePress | undefined;
   /** The title's right-click menu (ContextMenu's items); `disabled`, none now. */
   menu?: { readonly items: () => ReactNode; readonly disabled: boolean } | undefined;
+  /** A capsule of its own before the title's (the inbox's button). */
+  before?: ReactNode;
   children?: ReactNode;
 }) {
   const slot = useContext(TitleSlot);
@@ -390,6 +398,7 @@ export function FrameTitle(props: {
     );
   return createPortal(
     <>
+      {props.before}
       {press === undefined ? (
         <TitleMenu menu={props.menu}>
           <span className={s.frameTitle} data-glass={props.glass === true ? "" : undefined}>
@@ -409,13 +418,13 @@ export function FrameTitle(props: {
               aria-pressed={press.pressed}
               aria-label={press.label}
               aria-controls={press.pressed ? press.controls : undefined}
-              {...preloadOnReach(press.page)}
+              {...(press.page === undefined ? {} : preloadOnReach(press.page))}
               onClick={press.onPress}
             >
               {props.lead}
               {title}
               {detail}
-              <ChevronRight className={s.pressChevron} aria-hidden />
+              {press.back === true ? null : <ChevronRight className={s.pressChevron} aria-hidden />}
             </button>
           </Tooltip>
         </TitleMenu>

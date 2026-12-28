@@ -182,7 +182,7 @@ const WAKE: readonly Row[] = [false, true].flatMap((writing) => [false, true].ma
 const STARTERS: Row = { kind: "starters", key: "starters" };
 const noop = () => {};
 
-const RowView = memo(function RowView(props: {
+export const RowView = memo(function RowView(props: {
   row: Row;
   project: ProjectRef;
   /** This is the person's newest message: its receipt shows even once sent. */

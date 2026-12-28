@@ -131,6 +131,16 @@
   flex-direction: column;
   min-height: 0;
 }
+/* A question of the inbox is open over the chat, which keeps its place under it. */
+.stage[data-inbox] > .log:not([data-inbox-item]),
+.stage[data-inbox] .latestSlot {
+  visibility: hidden;
+}
+.back {
+  flex: none;
+  margin-inline: -2px;
+  color: var(--quiet);
+}
 /* A phone's scrollbars take no room (touch.css). */
 :root[data-phone] .stage {
   --gutter: 0px;
