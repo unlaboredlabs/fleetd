@@ -745,25 +745,25 @@ async function handleFailedCheck(
 
 /**
  * Whether red `check` on `w`'s commit only repeats the result of another workflow run there (the hub's `repeats`), by its
- * log, when that names no failing test. Before its re-run, the log is read only while another run there is red or still
- * going: with none, it waits for none. One that can't be read says nothing, as for `confirm`.
+ * log, when that names no failing test. The log is read only while it matters: when no other run there could hold
+ * `check` back, none it links does. One that can't be read leaves it open: `check` waits, neither run again nor blamed
+ * on a merge, for the next pass to read it, until no other run could hold it back or the watch ends.
  */
 async function repeating(p: Pass, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
   const { service, team, repo } = p;
   const job = jobOf(check);
-  const others = runs.some((r) => workflowRun(r) !== workflowRun(check) && (r.status !== "completed" || isRed(r)));
-  if (job === undefined || (!reran && !others)) return undefined;
-  let linked: number[];
+  if (job === undefined || check.conclusion === "cancelled") return undefined;
+  const [seen, ordered] = await p.write(async (tx) => [await ci.watchChecks(tx, repo, w.sha), await ci.orderedAt(tx, repo, w.sha)] as const);
+  const comes = (linked: number[]) => repeats(linked, check, reran, runs, failed, events, seen, ordered);
+  if (comes(runs.flatMap((r) => workflowRun(r) ?? [])) === undefined) return undefined;
   try {
     const log = supported(await p.after.github.jobLog(service, team, repo, job), "read a job's log");
-    linked = failedTests(log).length > 0 ? [] : linkedRuns(log);
+    return comes(failedTests(log).length > 0 ? [] : linkedRuns(log));
   } catch (error) {
     if (error instanceof LeaseLost) throw error;
-    console.warn(`train: the log of ${check.name} on ${repo}@${short(w.sha)} not read for the workflow run it may report: ${failure(error)}`);
-    return undefined;
+    warnHourly(service, `${team} watch.repeating ${repo} ${w.sha} ${check.name}`, failure(error), `train: the log of ${check.name} on ${repo}@${short(w.sha)} not read for the workflow run it may report; looked at again next pass: ${failure(error)}`);
+    return "waits";
   }
-  const [seen, ordered] = await p.write(async (tx) => [await ci.watchChecks(tx, repo, w.sha), await ci.orderedAt(tx, repo, w.sha)] as const);
-  return repeats(linked, check, reran, runs, failed, events, seen, ordered);
 }
 
 /**

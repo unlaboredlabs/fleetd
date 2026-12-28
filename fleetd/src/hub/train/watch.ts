@@ -678,24 +678,25 @@ async function failedCheck(
 
 /**
  * Whether red `check` on `w`'s commit only repeats the result of another workflow run there (main_ci.ts `repeats`), by
- * its log, when that names no failing test. Before its re-run, the log is read only while another run there is red or
- * still going: with none, it waits for none. One that can't be read says nothing, as for `confirm`.
+ * its log, when that names no failing test. The log is read only while it matters: when no other run there could hold
+ * `check` back, none it links does. One that can't be read leaves it open: `check` waits, neither run again nor blamed
+ * on a merge, for the next pass to read it, until no other run could hold it back or the watch ends.
  */
 async function repeating(t: Train, w: Watch, check: CheckRun, reran: boolean, runs: CheckRun[], failed: CheckRun[], events: [number, string][]): Promise<"waits" | "left" | undefined> {
   const { repo, sha } = w;
   const job = jobOf(check);
-  const beside = runs.some((r) => workflowRun(r) !== workflowRun(check) && (r.status !== "completed" || isRed(r)));
-  if (job === undefined || (!reran && !beside)) return undefined;
-  let linked: number[];
+  if (job === undefined || check.conclusion === "cancelled") return undefined;
+  const ordered = new Set(runs.map((r) => r.name).filter((n) => t.records.fixOrderAt(repo, n, sha) !== undefined));
+  const comes = (linked: number[]) => repeats(linked, check, reran, runs, failed, events, t.records.watchChecks(repo, sha), ordered);
+  if (comes(runs.flatMap((r) => workflowRun(r) ?? [])) === undefined) return undefined;
   try {
     const log = supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check");
-    linked = failedTests(log).length > 0 ? [] : linkedRuns(log);
+    return comes(failedTests(log).length > 0 ? [] : linkedRuns(log));
   } catch (error) {
-    console.warn(`train: the log of ${check.name} on ${repo}@${short(sha)} not read for the workflow run it may report: ${(error as Error).message}`);
-    return undefined;
+    const message = (error as Error).message;
+    t.warnHourly(["watch.repeating", repo, sha, check.name], message, `train: the log of ${check.name} on ${repo}@${short(sha)} not read for the workflow run it may report; looked at again next pass: ${message}`);
+    return "waits";
   }
-  const ordered = new Set(runs.map((r) => r.name).filter((n) => t.records.fixOrderAt(repo, n, sha) !== undefined));
-  return repeats(linked, check, reran, runs, failed, events, t.records.watchChecks(repo, sha), ordered);
 }
 
 export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView, commitMs = t.nowMs()): Promise<void> {

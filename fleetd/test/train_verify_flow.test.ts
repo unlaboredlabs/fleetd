@@ -292,6 +292,11 @@ test.each([
 type Ends = string[];
 const TEST = "(fail) guard > counts the commits [5028.00ms]";
 const OTHER = "(fail) breaker > follows [12.00ms]";
+/** What `edge` prints as it reports CI's red run: with its link in the error, in plain output before it, or nowhere. */
+const EXIT = "##[error]Process completed with exit code 1.";
+const PLAIN = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/1111)\n${EXIT}`;
+const LINKED = `##[error]${PLAIN}`;
+const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
 
 /**
  * A kit whose main has, on its newest merged commit, a CI with the job `tests` (red at minute 6, as a rule) beside `edge`,
@@ -300,7 +305,7 @@ const OTHER = "(fail) breaker > follows [12.00ms]";
  * it again alone makes a new attempt of CI, into which GitHub carries `tests` over: a new id, its old times, not run.
  * `compile` is of a workflow of its own; `nightly`, of a scheduled one whose other job goes on for ever. A run takes 2 minutes.
  */
-function reportedKit({ tests = [TEST, "ok"], edge = [], cli, compile, engine, nightly, before }: { tests?: Ends; edge?: Ends; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: Ends } = {}): Kit {
+function reportedKit({ tests = [TEST, "ok"], edge = [], says = LINKED, cli, compile, engine, nightly, before }: { tests?: Ends; edge?: Ends; says?: string; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: Ends } = {}): Kit {
   const k = kit(() => false);
   const runs = k.gh.runs!;
   const [CI, EDGE, COMPILE, NIGHTLY] = [1111, 2222, 3333, 4444];
@@ -319,7 +324,7 @@ function reportedKit({ tests = [TEST, "ok"], edge = [], cli, compile, engine, ni
   const next = (j: Job) => {
     if (j.name !== "edge" || j.n < j.ends.length) return j.ends[Math.min(j.n++, j.ends.length - 1)]!;
     const red = jobs.some((x) => x.run === CI && (x.shown.at(-1)!.conclusion !== "success" || !ended(x.shown.at(-1)!)));
-    return red ? `##[error]CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/${CI}): this build publishes nothing\n##[error]Process completed with exit code 1.` : "ok";
+    return red ? says : "ok";
   };
   const again = (j: Job) => show(j, (j.shown.at(-1)!.id as number) + 1, k.clock.ms, k.clock.ms + 2 * 60_000, next(j));
   let merged: string | undefined;
@@ -383,8 +388,16 @@ test.each([
   // The merge before has yet to be bisected as the job is red again.
   { what: "fails again since the merge before", kit: { tests: [TEST, TEST], before: [TEST] }, did: [[1], []], asked: [1111, 90] },
   { what: "fails on another test, the merge before green", kit: { tests: [TEST, OTHER], before: ["ok"] }, did: [[], []], asked: [1111, 90] },
-] as { what: string; refused?: true; kit: Parameters<typeof reportedKit>[0] & { before?: Ends }; did: [number[], string[]]; asked: number[] }[])("a check that reports another workflow's run, whose red job $what", async ({ refused, kit: given, did, asked }) => {
+  { what: "passes, the link in plain output", kit: { says: PLAIN }, did: [[], []], asked: [1111, 2222] },
+  // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
+  { what: "passes, the check linking no run", kit: { says: UNLINKED }, did: [[1], []], asked: [2222, 1111] },
+  // A log GitHub doesn't give settles nothing: the check waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 6, kit: {}, did: [[], []], asked: [1111, 2222] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [1111] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [1111] },
+] as { what: string; refused?: true; unread?: number; kit: Parameters<typeof reportedKit>[0] & { before?: Ends }; did: [number[], string[]]; asked: number[] }[])("a check that reports another workflow's run, whose red job $what", async ({ refused, unread, kit: given, did, asked }) => {
   const k = reportedKit(given);
+  if (unread) failing(k, "jobs/500", unread);
   if (refused) failing(k, "runs/1111/rerun-failed-jobs", Infinity);
   k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
   await k.enqueue(1);
@@ -397,6 +410,12 @@ test.each([
   const orders = k.host.orders.map((o) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
   expect([k.gh.reverted, orders]).toEqual(did);
   expect(k.gh.log.flatMap((l) => /^rerun (?:failed jobs of run )?(\d+)$/.exec(l)?.[1] ?? []).map(Number)).toEqual(asked);
+  if (unread !== Infinity || did[0]!.length > 0) return;
+  // The watch's six hours end the wait too.
+  expect(k.train.records.watches(REPO)).not.toEqual([]);
+  k.clock.ms += 6 * 60 * 60_000;
+  await drain(k, 1);
+  expect([k.train.records.watches(REPO), k.gh.reverted, k.host.orders]).toEqual([[], [], []]);
 });
 
 test("a check that reports another run waits for it only while the watch has something to do there", () => {
@@ -422,10 +441,13 @@ test("a check that reports another run waits for it only while the watch has som
   expect(comes(at("tests", 1, "success", 15, 30), { reran: true })).toBe("left");
 });
 
-test("only a job's error lines name the run it reports", () => {
+test("only a job's error lines, and the last its failing step says before its exit, name the run it reports", () => {
   const url = `https://github.com/${REPO}/actions/runs`;
   expect(linkedRuns(`2026-12-28T15:01:00.1798996Z ##[error]CI ended failure on 0123456789ab (${url}/52317578811): this build publishes nothing`)).toEqual([52317578811]);
-  expect(linkedRuns(`CI passed: ${url}/1\n##[error]Process completed with exit code 1.`)).toEqual([]);
+  expect(linkedRuns(`Waiting for CI\nCI ended failure (${url}/1)\nNothing to publish\n${EXIT}\nSee ${url}/2`)).toEqual([1]);
+  // A link further up in the step, in an earlier step or in the step's own script is no reason.
+  expect(linkedRuns(`CI: ${url}/1\n${"compiling\n".repeat(5)}${EXIT}`)).toEqual([]);
+  expect(linkedRuns(`CI: ${url}/1\n##[group]Run make # ${url}/2\nmake # ${url}/3\n##[endgroup]\nmake: no rule\n${EXIT}`)).toEqual([]);
 });
 
 test("a job someone stopped is not run again", async () => {

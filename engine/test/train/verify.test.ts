@@ -47,8 +47,8 @@ type Hub = {
   logs: Map<number, string>;
   /** The event of each workflow run no push started. */
   events?: [number, string][];
-  /** No log can be read. */
-  unread?: boolean;
+  /** The jobs whose log can't be read. */
+  unread?: (job: number) => boolean;
   /** The jobs GitHub cut off at their time limit: each reads cancelled, as one somebody stopped does. */
   timedOut: Set<number>;
   /** Every run `cutOff` and the like showed, each attempt of its job too, by its id. */
@@ -126,7 +126,7 @@ const github: TrainGithub = {
   },
 };
 /** The jobs' logs, read as from GitHub: through its redirect to another host. That host refuses those of `unread`. */
-const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
+const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread?.(job) ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
 const afterGithub: AfterGithub = {
   defaultBranch: async () => "main",
   checkRuns: async (_s, t, _repo, ref) => hubOf(t).base.get(ref) ?? [],
@@ -412,7 +412,11 @@ for (const c of CASES) {
 type Ends = string[];
 const TEST = "(fail) guard > counts the commits [5028.00ms]";
 const OTHER = "(fail) breaker > follows [12.00ms]";
-const LINK = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/12)`;
+/** What `edge` prints as it reports CI's red run: with its link in the error, in plain output before it, or nowhere. */
+const EXIT = "##[error]Process completed with exit code 1.";
+const PLAIN = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/12)\n${EXIT}`;
+const LINKED = `##[error]${PLAIN}`;
+const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
 
 // On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert
 // (the hub's rows, in its train_verify_flow.test.ts): a check whose error links another workflow run is run again only
@@ -420,19 +424,26 @@ const LINK = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actio
 // `edge` (run 13), first in GitHub's list, reports CI's result, red at 16, beside `cli`; `engine`, cut off, is CI's: running
 // it again alone carries `tests` over into the new attempt: a new id, its old times, not run. `compile` has a workflow of its
 // own; `nightly`, a scheduled run whose other job goes on. How each job's runs end: `ok`, `cut` or red with this in its log.
-for (const { what, tests = [TEST, "ok"], edge = [], cli, compile, engine, nightly, before, refused, did, asked } of [
+for (const { what, tests = [TEST, "ok"], edge = [], says = LINKED, unread, cli, compile, engine, nightly, before, refused, did, asked } of [
   { what: "passes when run again", engine: ["cut", "ok"], did: [[], []], asked: ["engine", "tests", "edge"] },
   { what: "fails again", engine: ["cut", "ok"], tests: [TEST, TEST], did: [["#2"], []], asked: ["engine", "tests"] },
   { what: "fails on another test", tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
   { what: "isn't run again, as GitHub refuses", refused: true, did: [[], ["tests"]], asked: [] },
   { what: "passes, a job beside the check red first", cli: ["##[error]no space left", "ok"], did: [[], []], asked: ["tests", "13"] },
   { what: "passes, the check itself cut off first", edge: ["cut"], did: [[], []], asked: ["edge", "tests", "edge"] },
-  { what: "passes, and the check then fails by itself", edge: [`##[error]${LINK}`, "##[error]no space left"], did: [["#2"], []], asked: ["tests", "edge"] },
+  { what: "passes, and the check then fails by itself", edge: [LINKED, "##[error]no space left"], did: [["#2"], []], asked: ["tests", "edge"] },
   { what: "fails again, a nightly there still going", nightly: true, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
   { what: "is flaky, a build broken beside it", tests: [TEST, OTHER], compile: ["error TS2304", "error TS2304"], did: [["#2"], []], asked: ["compile", "tests"] },
   { what: "fails again since the merge before", tests: [TEST, TEST], before: "failure", did: [["#1"], []], asked: ["tests", "90"] },
   { what: "fails on another test, the merge before green", tests: [TEST, OTHER], before: "success", did: [[], []], asked: ["tests", "90"] },
-] as { what: string; tests?: Ends; edge?: Ends; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
+  { what: "passes, the link in plain output", says: PLAIN, did: [[], []], asked: ["tests", "edge"] },
+  // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
+  { what: "passes, the check linking no run", says: UNLINKED, did: [["#2"], []], asked: ["edge", "tests"] },
+  // A log GitHub doesn't give settles nothing: the check waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 2, did: [[], []], asked: ["tests", "edge"] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, tests: [TEST, OTHER], did: [[], []], asked: ["tests"] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, tests: [TEST, TEST], did: [["#2"], []], asked: ["tests"] },
+] as { what: string; tests?: Ends; edge?: Ends; says?: string; unread?: number; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: string; refused?: true; did: [string[], string[]]; asked: string[] }[]) {
   ownTest(`a check that reports another workflow's run, whose red job ${what}`, async ({ a, time }) => {
     await mergedInTurn(a, [1, 2]);
     const h = hubOf(a);
@@ -442,12 +453,14 @@ for (const { what, tests = [TEST, "ok"], edge = [], cli, compile, engine, nightl
     h.base.set(sha("c", 1), before ? [job(90, 11, "tests", "cancelled")] : green);
     if (refused) h.down.rerun = Infinity;
     if (nightly) h.events = [[15, "schedule"]];
+    let asks = 0;
+    if (unread) h.unread = (id) => id >= 5000 && ++asks <= unread;
     const start = time.ms - 16 * MINUTE;
     const jobs: { name: string; run: number; ends: Ends; shown: CheckRun[]; n: number }[] = [];
     const show = (j: (typeof jobs)[number], id: number, endMs: number) => {
       const reads = j.name === "edge" && j.n >= j.ends.length;
       const red = jobs.some((x) => x.run === 12 && x.shown.at(-1)?.conclusion !== "success");
-      const end = reads ? (red ? `##[error]${LINK}: this build publishes nothing\n##[error]Process completed with exit code 1.` : "ok") : j.ends[Math.min(j.n++, j.ends.length - 1)]!;
+      const end = reads ? (red ? says : "ok") : j.ends[Math.min(j.n++, j.ends.length - 1)]!;
       if (end === "cut") h.timedOut.add(id);
       const conclusion = end === "ok" ? "success" : end === "cut" ? "cancelled" : "failure";
       if (conclusion === "failure") h.logs.set(id, end);
@@ -486,6 +499,13 @@ for (const { what, tests = [TEST, "ok"], edge = [], cli, compile, engine, nightl
     const orders = (await fixOrders(a)).map((o: unknown) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
     expect([h.reverts.map((r) => r.split(":")[0]!), orders]).toEqual(did);
     expect(order).toEqual(asked);
+    if (unread !== Infinity || did[0].length > 0) return;
+    // The watch's six hours end the wait too.
+    const watched = () => db.admin`select 1 from train_watches where team_id = ${a} and sha = ${sha("c", 2)}`;
+    expect(await watched()).toHaveLength(1);
+    time.ms += 6 * 60 * MINUTE;
+    await settle(a);
+    expect([(await watched()).length, h.reverts.length, (await fixOrders(a)).length]).toEqual([0, 0, 0]);
   });
 }
 
@@ -722,7 +742,7 @@ ownTest("the same Playwright test failing on the re-run is a failure, whatever i
 ownTest("two reds whose logs can't be read count as the same failure, said in the log without the logs' address", async ({ a, time }) => {
   const warn = spyOn(console, "warn");
   try {
-    hubOf(a).unread = true;
+    hubOf(a).unread = () => true;
     await gatedRed(a, ["breaker > three agents dying on a machine", "cap pause > two limits on a machine's login pause it"], time);
     expect(hubOf(a).reverts.map((r) => r.split(":")[0])).toEqual(["#2"]);
     const said = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("job log not read"));

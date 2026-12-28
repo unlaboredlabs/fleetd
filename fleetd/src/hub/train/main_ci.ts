@@ -33,9 +33,23 @@ export function mergesOwn(runs: CheckRun[], events: [number, string][]): CheckRu
   });
 }
 
-/** The workflow runs the error lines of a job's `log` link: one that only reports how another run ended names it so (`CI ended failure on <sha> (<url>)`). */
+/** How many of a failing step's last lines may name the workflow run it reports. */
+const LAST_LINES = 5;
+
+/**
+ * The workflow runs a job's `log` links as why it failed: one that only reports how another run ended names it so
+ * (`CI ended failure on <sha> (<url>)`), in an error line, or in plain output as the last thing its step says before the
+ * error of its exit. A link further up, or in the step's own script (its `##[group]`), is no reason.
+ */
 export function linkedRuns(log: string): number[] {
-  return log.split("\n").flatMap((line) => (line.includes("##[error]") ? [...line.matchAll(/\/actions\/runs\/(\d+)/g)].map((m) => Number(m[1])) : []));
+  const lines = log.split("\n");
+  const why = lines.flatMap((line, i) => {
+    if (!line.includes("##[error]")) return [];
+    if (!line.includes("##[error]Process completed with exit code")) return [line];
+    const last = lines.slice(Math.max(0, i - LAST_LINES), i);
+    return last.slice(last.findLastIndex((l) => /##\[(?:end)?group\]/.test(l)) + 1);
+  });
+  return [...new Set(why.flatMap((line) => [...line.matchAll(/\/actions\/runs\/(\d+)/g)].map((m) => Number(m[1]))))];
 }
 
 /** What the watch records about a check it is done with on a commit: flaky, reverted, being fixed, skipped or told. */
