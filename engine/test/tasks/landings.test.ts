@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Claim, ProjectAddOutput, WorkClaimOutput } from "fleetd/contracts";
 import type { Frame } from "fleetd/fakes/node";
+import type { MergedPull } from "fleetd/hub/work/landing_rules";
 import { isoMs } from "fleetd/hub/store/time";
 import { CAP_GIT_HOSTS, CAP_REPOS, type CmdCheck } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -16,7 +17,7 @@ import type { RepoFacts, SessionCall } from "fleetd/shared/sessions";
 import { runCmdCheck } from "../../../fleetd/src/node/cmd/index.ts";
 import { inspect as inspectFolder } from "../../../fleetd/src/node/repos/index.ts";
 import type { Deps } from "../../src/github/app.ts";
-import { appBase } from "../../src/github/base_reads.ts";
+import { appBase, NO_COMMIT, type Push } from "../../src/github/base_reads.ts";
 import type { Instance } from "../../src/instance.ts";
 import { access, type HostClient } from "../../src/hosts/index.ts";
 import { scopeOf } from "../../src/projects/store.ts";
@@ -63,12 +64,12 @@ function gitAt(ms: number | undefined, cwd: string, ...args: string[]): string {
 }
 
 /** Each push to origin's main by the tests, newest first, as GitHub's history of a branch has it. */
-const pushes: { before: string; after: string; timestamp: string }[] = [];
+const pushes: Push[] = [];
 /** Pushes the person's own main, over what is there with `force`. */
 function pushMain(...force: ["--force"] | []): void {
   const before = git(origin, "rev-parse", "main");
   git(mine, "push", "--quiet", ...force, "origin", "main");
-  pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at) });
+  pushes.unshift({ before, after: git(mine, "rev-parse", "HEAD"), timestamp: isoMs(clock.at), activity_type: force.length ? "force_push" : "push" });
 }
 
 /** A commit pushed to origin's main from the person's own clone, outside fleetd: its sha. `ms`: when it was made. */
@@ -672,6 +673,8 @@ function onGitHub(names: string[]) {
     kept: 100,
     /** The commits a PR was merged as, by rebase. */
     rebased: new Set<string>(),
+    /** The PRs merged lately, as GitHub lists them. */
+    pulls: [] as MergedPull[],
     unchanged: 0,
   };
   const said = (sha: string) => {
@@ -720,6 +723,7 @@ function onGitHub(names: string[]) {
     ...LINKED,
     git: async (service, team, machine, cwd, args, repo) => (machine === RUNNER_ID ? { code: null, out: refused } : await LINKED.git(service, team, machine, cwd, args, repo)),
     app: (service, team, repo) => appBase(service, team, repo, deps),
+    mergedPulls: async () => state.pulls,
     mergedPullsOf: async (_service, _team, _repo, sha) => (state.rebased.has(sha) ? [{ number: 9, mergedAt: isoMs(clock.at), base: "main", head: "feat/two" }] : []),
   };
   return {
@@ -834,12 +838,12 @@ test("GitHub down at the first read of a hosted bot's base: what lands meanwhile
 });
 
 /** A branch merged by hand on the person's own computer, two days before it is pushed: the merge's sha. */
-function oldMerge(name: string): string {
+function oldMerge(name: string, subject = `Merge branch '${name}'`): string {
   const made = clock.at - 2 * 86_400_000;
   git(mine, "switch", "--quiet", "-c", name);
   gitAt(made, mine, "commit", "--quiet", "--allow-empty", "-m", `Work on ${name}`);
   git(mine, "switch", "--quiet", "main");
-  gitAt(made, mine, "merge", "--quiet", "--no-ff", "-m", `Merge branch '${name}'`, name);
+  gitAt(made, mine, "merge", "--quiet", "--no-ff", "-m", subject, name);
   pushMain();
   return git(mine, "rev-parse", "HEAD");
 }
@@ -1177,6 +1181,189 @@ test("a PR merged while its branch is claimed ends the claim, though its commit 
     github.state.rebased.add(await push("The second part", "two.txt", made));
     await github.scan(own);
     expect(await stateOf(a, claimed.claimId)).toBe("landed");
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a PR whose merge names it and its branch ends the claim there was when it was merged, though its commit is older and GitHub has no history of the push", async () => {
+  const github = onGitHub(["web", "named-pr"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    github.state.history = false;
+    const { scope: own } = await bot("named-pr");
+    clock.at += 3 * 60_000;
+    const claimed = (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The named part", branch: "feat/named" })).claim as Claim;
+    clock.at += 60_000;
+    const sha = oldMerge("feat/named", "Merge pull request #97 from acme/feat/named");
+    github.state.pulls = [{ number: 97, mergeSha: sha, mergedAt: isoMs(clock.at), base: "main", head: "feat/named" }];
+    await github.scan(own);
+    expect(await stateOf(a, claimed.claimId)).toBe("landed");
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a merge whose commit is dated ahead of its push leaves a claim made after that push alone", async () => {
+  const github = onGitHub(["web", "ahead"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const { scope: own } = await bot("ahead");
+    clock.at += 60_000;
+    const sha = await push("Merge branch 'feat/ahead'", "ahead.txt", clock.at + 5 * 60_000);
+    clock.at += 60_000;
+    const claimed = (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The next part", branch: "feat/ahead" })).claim as Claim;
+    clock.at += 10 * 60_000;
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual([sha]);
+    expect(await stateOf(a, claimed.claimId)).toBe("active");
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a machine's folder gone before the base's first read, and a merge older than that pushed last: GitHub's history has each recorded", async () => {
+  const github = onGitHub(["web", "older-tip"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    const { root, scope: own } = await bot("older-tip");
+    await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+    renameSync(root, `${root}.away`);
+    await github.scan(own);
+    clock.at += 60_000;
+    const claimed = (await agent.call<WorkClaimOutput>("work_claim", { repo: own.repoKey, title: "The older part", branch: "feat/older-tip" })).claim as Claim;
+    const shas = [await push("While the folder was away", "older-tip.txt", clock.at), oldMerge("feat/older-tip")];
+    renameSync(`${root}.away`, root);
+    clock.at += 3_600_000;
+    github.gh.asked.length = 0;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await stateOf(a, claimed.claimId)).toBe("landed");
+    // The one history says where the base was, and when the merge that ends the claim was pushed.
+    expect(github.gh.asked.filter((ask) => ask.path.includes("/activity"))).toHaveLength(1);
+    expect(await recorded(own.repoKey)).toEqual(shas);
+    expect((await heard("older-tip")).slice(1)).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("GitHub's history of the pushes begins after the base's watch: what it has and what is dated since are recorded, and the lead hears once that more may be missing", async () => {
+  const github = onGitHub(["web", "short-history", "short-here"]);
+  try {
+    clock.at += 2 * 86_400_000;
+    for (const name of ["short-history", "short-here"]) {
+      const here = name === "short-here" ? await bot(name) : undefined;
+      const own = here?.scope ?? (await hosted(name, name));
+      if (here) {
+        await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+        renameSync(here.root, `${here.root}.away`);
+      } else await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+      github.state.down = true;
+      github.state.kept = 2;
+      await github.scan(own);
+      const since = isoMs(clock.at);
+      clock.at += 60_000;
+      const shas = [await push("Before the history begins", `${name}.txt`, clock.at)];
+      clock.at += 86_400_000;
+      // Pushed in the outage by GitHub's word, though made before it.
+      shas.push(oldMerge(`feat/${name}`));
+      clock.at += 7 * 86_400_000;
+      shas.push(await push("The newest push", `${name}.txt`, clock.at));
+      if (here) renameSync(`${here.root}.away`, here.root);
+      github.state.down = false;
+      await github.scan(own);
+      await github.scan(own);
+      expect(await recorded(own.repoKey)).toEqual(shas);
+      expect((await heard(name)).slice(1)).toEqual([expect.stringContaining(`can't tell all that landed there since ${since}`), ...shas.map((sha) => expect.stringContaining(sha.slice(0, 7)))]);
+    }
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("the base rolled back, created again or left with a gap while its first read fails: each merge pushed onto it since is recorded once, however old it is, and none that was rolled back", async () => {
+  /** Pushes a commit that is rolled back later. */
+  const discard = () => push("Rolled back later", "discard.txt", clock.at);
+  const rollBack = () => {
+    git(mine, "reset", "--quiet", "--hard", "HEAD~1");
+    pushMain("--force");
+  };
+  // Each: before the outage, during it, how much of the history GitHub keeps, and whether more may be missing. Every
+  // merge was made two days before it was pushed, so its date doesn't tell.
+  const cases: Record<string, { first?: () => Promise<unknown>; during: (merge: () => string) => Promise<string[]>; kept?: number; missing: boolean }> = {
+    "rollback-first": { during: async (merge) => (await discard(), rollBack(), [merge()]), kept: 2, missing: true },
+    "creation-first": {
+      during: async (merge) => {
+        merge();
+        Object.assign(pushes[0]!, { before: NO_COMMIT, activity_type: "branch_creation" });
+        return [merge()];
+      },
+      kept: 2,
+      missing: true,
+    },
+    "rollback-between": { during: async (merge) => [merge(), await discard(), (rollBack(), merge())].filter((_, i) => i !== 1), kept: 4, missing: true },
+    "gap-between": {
+      during: async (merge) => {
+        const shas = [merge(), merge(), merge()];
+        pushes.splice(1, 1);
+        return shas;
+      },
+      kept: 2,
+      missing: true,
+    },
+    "rolled-often": {
+      during: async (merge) => {
+        const sha = merge();
+        for (let i = 0; i < 10; i++) {
+          await discard();
+          rollBack();
+        }
+        return [sha];
+      },
+      kept: 21,
+      missing: true,
+    },
+    "rolled-below": { first: discard, during: async (merge) => (rollBack(), [merge(), merge()]), missing: false },
+  };
+  const github = onGitHub(["web", ...Object.keys(cases).flatMap((name) => [name, `${name}-here`])]);
+  try {
+    clock.at += 2 * 86_400_000;
+    for (const [name, { first, during, kept = 100, missing }] of Object.entries(cases)) {
+      for (const repo of [name, `${name}-here`]) {
+        await first?.();
+        clock.at += 60_000;
+        const here = repo === name ? undefined : await bot(repo);
+        const own = here?.scope ?? (await hosted(repo, repo));
+        if (here) {
+          await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
+          renameSync(here.root, `${here.root}.away`);
+        } else await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+        github.state.down = true;
+        github.state.kept = kept;
+        await github.scan(own);
+        clock.at += 60_000;
+        let n = 0;
+        const shas = await during(() => {
+          clock.at += 60_000;
+          return oldMerge(`feat/${repo}-${n++}`);
+        });
+        if (here) renameSync(`${here.root}.away`, here.root);
+        github.state.down = false;
+        clock.at += 3_600_000;
+        for (let i = 0; i < 3; i++) await github.scan(own);
+        const told = [...(missing ? ["can't tell all that landed there since"] : []), ...shas.map((sha) => sha.slice(0, 7))];
+        expect([repo, (await recorded(own.repoKey)).map((sha) => sha.slice(0, 7))]).toEqual([repo, shas.map((sha) => sha.slice(0, 7))]);
+        expect([repo, ...(await heard(repo)).slice(1)]).toEqual([repo, ...told.map((words) => expect.stringContaining(words))]);
+        expect(await db.admin`select 1 from landings where team_id = ${a.id} and repo_key = ${own.repoKey}`).toHaveLength(shas.length);
+        await onlyShop();
+      }
+    }
   } finally {
     github.gh.stop();
     await onlyShop();

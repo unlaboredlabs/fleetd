@@ -50,7 +50,7 @@ import { redact } from "fleetd/shared/redact";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
-import { type BaseReads, NO_COMMIT, type Push } from "../../github/base_reads.ts";
+import { type BaseReads, landedSince, NO_COMMIT, type Push } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
 import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
@@ -377,11 +377,17 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
-    // A watch a failed first read began: git says what is dated since, not where the base was then.
-    let missing = last === NO_COMMIT;
+    let missing = false;
+    // For a watch a failed first read began.
+    let first: string[] | undefined;
+    if (last === NO_COMMIT) {
+      const found = await this.sinceFailed(head, watch.sinceMs, cx);
+      if (!found) return false;
+      [first, missing] = [found.shas, found.unsure];
+    }
     let read = 0;
     while (read < SCAN_MAX) {
-      const listed = await this.newCommits(last, head, watch.sinceMs);
+      const listed: [string[], boolean] | undefined = first ? [first.slice(0, SCAN_MAX), false] : await this.newCommits(last, head, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
       if (shas.length === 0) {
@@ -404,6 +410,9 @@ class Scanner {
         last = sha;
         read++;
       }
+      // More than one scan reads: the next goes on from the last recorded.
+      if (first && read === first.length) last = head;
+      first = undefined;
     }
     return true;
   }
@@ -523,7 +532,7 @@ class Scanner {
 
   /**
    * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
-   * kept, and whether the base was rewritten (one never read wasn't). Undefined when the node didn't answer.
+   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
    */
   private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
     const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
@@ -548,7 +557,7 @@ class Scanner {
       .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
       .reverse();
     const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
-    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor) && last !== NO_COMMIT];
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
   }
 
   /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
@@ -577,10 +586,9 @@ class Scanner {
     if (cx.repo !== undefined) {
       const repo = cx.repo;
       if (origin.head === undefined || origin.pr === undefined) {
-        cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? [];
-        let pull = cx.pulls.find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
+        let pull = (await this.pulls(repo, cx)).find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
         // One the message names may have been merged elsewhere, or as another commit.
-        let own = pull?.base === this.scope.base && pull.mergeSha?.toLowerCase() === commit.sha;
+        let own = pull !== undefined && this.mergedAs(pull, commit.sha);
         if (!pull && route === "direct_push") {
           // A rebase merge's earlier commits: the host names only its last one as the merge commit.
           pull = ((await this.node.mergedPullsOf(this.service, this.team, repo, commit.sha)) ?? []).find((p) => p.base === this.scope.base);
@@ -631,10 +639,20 @@ class Scanner {
     return { landing, rewriteKey: rewriteKey(commit), body: commit.body, ...(mergedMs !== undefined ? { mergedMs } : {}) };
   }
 
+  /** The repo's PRs merged lately, asked for once a scan. */
+  private async pulls(repo: string, cx: Context): Promise<MergedPull[]> {
+    return (cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? []);
+  }
+
+  /** The PR was merged into this base as the commit. */
+  private mergedAs(pull: MergedPull, sha: string): boolean {
+    return pull.base === this.scope.base && pull.mergeSha?.toLowerCase() === sha;
+  }
+
   /**
-   * When the commit reached the base: the claims made later are of work begun since, on a branch used again. Its PR's
-   * merge says it; else, only for a claim it would end that is younger than the commit, GitHub's history of the base's
-   * pushes. Where neither does, when it was made: a claim made after that may be of new work, so it is left alone.
+   * When the commit reached the base, asked only for one that would end a claim: the claims made later are of work begun
+   * since, on a branch used again. Its PR's merge says it, else GitHub's history of the base's pushes. Where neither
+   * does, when it was made: a claim made after that may be of new work, so it is left alone.
    * `lineOf`: the base's first-parent commits from it on. `app`: the base as this scan reads it, which fails when
    * GitHub doesn't answer now. Undefined when the node didn't answer.
    */
@@ -642,9 +660,13 @@ class Scanner {
     // git's and the hosts' times are in whole seconds: to the end of each.
     if (mergedMs !== undefined) return mergedMs + 999;
     const now = this.now();
-    const made = (parseMs(landing.at) ?? 0) + 999;
     const claims = await this.tx((tx) => store.activeIn(tx, this.scope));
-    if (!claims.some((c) => (parseMs(c.createdAt) ?? 0) > made && claimMatch(c, landing, body)?.ends !== undefined)) return now;
+    if (!claims.some((c) => claimMatch(c, landing, body)?.ends !== undefined)) return now;
+    // A message that names its PR and branch had nothing to look up until here.
+    const merged = cx.repo !== undefined && landing.prNumber !== undefined ? (await this.pulls(cx.repo, cx)).find((p) => this.mergedAs(p, landing.sha)) : undefined;
+    const mergedAt = merged && parseMs(merged.mergedAt);
+    if (mergedAt !== undefined) return mergedAt + 999;
+    const made = (parseMs(landing.at) ?? 0) + 999;
     if (cx.pushes === undefined) cx.pushes = (app ? await app.pushes(this.scope.base) : await this.pushes(cx)) ?? null;
     if (!cx.pushes?.length) return made;
     const line = await lineOf();
@@ -660,17 +682,50 @@ class Scanner {
   /** The base's first-parent commits from `sha` to `head`, oldest first; undefined when the node didn't answer. */
   private async lineOf(sha: string, head: string, cx: Context): Promise<string[] | undefined> {
     if (!cx.line) {
-      const line: string[] = [];
-      // As many at a time as the node's answer keeps.
-      const each = Math.floor(OUTPUT_TAIL_MAX / (sha.length + 1));
-      for (let shas = [""]; shas.length > 0; line.push(...shas)) {
-        const listed = await this.git(["rev-list", "--first-parent", `--max-count=${each}`, `--skip=${line.length}`, `${sha}..${head}`]);
-        if (!listed || !gitOk(listed)) return undefined;
-        shas = listed.out.split("\n").filter(Boolean);
-      }
-      cx.line = [...line, sha].reverse();
+      const line = await this.firstParents(`${sha}..${head}`);
+      if (!line) return undefined;
+      cx.line = [sha, ...line.map((c) => c.sha)];
     }
     return cx.line.slice(cx.line.indexOf(sha));
+  }
+
+  /** The first-parent commits of `range`, oldest first, with when each was made; undefined when the node didn't answer. */
+  private async firstParents(range: string, ...only: string[]): Promise<{ sha: string; atSecs: number }[] | undefined> {
+    const line: { sha: string; atSecs: number }[] = [];
+    // As many at a time as the node's answer keeps: a time, a sha of up to 64 and two separators each.
+    const each = Math.floor(OUTPUT_TAIL_MAX / 78);
+    for (let read = each; read === each; ) {
+      const listed = await this.git(["rev-list", "--first-parent", "--timestamp", `--max-count=${each}`, `--skip=${line.length}`, ...only, range]);
+      if (!listed || !gitOk(listed)) return undefined;
+      const rows = listed.out.split("\n").filter(Boolean).map((row) => row.trim().split(" "));
+      line.push(...rows.map(([at, sha]) => ({ sha: sha!, atSecs: Number(at) })));
+      read = rows.length;
+    }
+    return line.reverse();
+  }
+
+  /** What landed on a base never read since its first read failed, as git here lists it by GitHub's history of its pushes; undefined when the node didn't answer. */
+  private async sinceFailed(head: string, sinceMs: number, cx: Context): Promise<{ shas: string[]; unsure: boolean } | undefined> {
+    cx.pushes = (await this.pushes(cx)) ?? null;
+    let silent = false;
+    const listed = async (range: string, ...only: string[]) => {
+      const line = await this.firstParents(range, ...only);
+      silent ||= line === undefined;
+      return line ?? [];
+    };
+    const { commits, unsure } = await landedSince(cx.pushes ?? [], sinceMs, {
+      after: async (sha) => {
+        const on = await this.git(["merge-base", "--is-ancestor", sha, head]);
+        silent ||= on === undefined;
+        // 1: on another line. Else git here doesn't have it.
+        return on && (gitOk(on) || on.code === 1) ? { commits: await listed(`${sha}..${head}`), on: gitOk(on) } : undefined;
+      },
+      dated: (sha = head) => listed(sha, `--since=${Math.floor(sinceMs / 1000)}`),
+    });
+    if (silent) return undefined;
+    const shas = commits.map((c) => c.sha);
+    const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
+    return { shas: shas.filter((sha) => !recorded.has(sha)), unsure };
   }
 
   /** GitHub's history of the base's pushes, for a base git on a machine reads; undefined when GitHub can't be asked. */
