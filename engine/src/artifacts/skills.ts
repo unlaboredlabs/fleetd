@@ -401,6 +401,33 @@ export async function skillsToCarry(tx: Tx, projects: ProjectRef[]): Promise<Car
   return out;
 }
 
+/** A bundle is a compact JSON array of [path, base64] pairs. It can be larger than a JS
+ * string. Only the end of a pair has an unescaped quote followed by a closing bracket:
+ * quotes in a path are escaped and base64 contains neither character. */
+export async function* bundleFiles(store: Objects, sha: string | null | undefined): AsyncGenerator<[string, Uint8Array]> {
+  if (!sha) return;
+  const path = bundlePath(sha);
+  const size = await store.size(path);
+  if (size === undefined) return;
+  const decoder = new TextDecoder();
+  let pending = "";
+  for (let at = 0; at < size; ) {
+    const chunk = await store.slice(path, at, 8 * 1024 ** 2, size);
+    if (!chunk?.length) throw new Error("The skill bundle ended early.");
+    at += chunk.length;
+    pending += decoder.decode(chunk, { stream: at < size });
+    let start = 0;
+    for (const end of pending.matchAll(/(?<!\\)"\]/g)) {
+      // Skip the array's opening bracket or the comma before the next pair.
+      const [name, data] = JSON.parse(pending.slice(start + 1, end.index + 2)) as [string, string];
+      start = end.index + 2;
+      yield [name, Buffer.from(data, "base64")];
+    }
+    pending = pending.slice(start);
+  }
+  if (pending !== "]" && pending !== "[]") throw new Error("The skill bundle ended early.");
+}
+
 /**
  * What a launch carries of `carried`: the first of each name that fits, with its files from the store; a skill's
  * files that aren't UTF-8 text stay here. It waits on the store, so the caller holds no transaction.
@@ -412,17 +439,16 @@ export async function skillBundles(store: Objects, carried: Carried[]): Promise<
     if (out.some((b) => b.name === kept.name)) continue;
     const files: SkillFile[] = [{ path: SKILL_FILE, text: kept.text }];
     let size = Buffer.byteLength(kept.text);
-    const bundle = kept.bundleSha ? await store.get(bundlePath(kept.bundleSha)) : undefined;
-    const others = bundle ? (JSON.parse(new TextDecoder().decode(bundle)) as [string, string][]) : [];
-    for (const [rel, b64] of others) {
+    for await (const [rel, data] of bundleFiles(store, kept.bundleSha)) {
       // Scripts, references, templates: text. Anything else stays here.
       let text: string;
       try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(b64, "base64"));
+        text = new TextDecoder("utf-8", { fatal: true }).decode(data);
       } catch {
         continue;
       }
       size += Buffer.byteLength(text);
+      if (size > SKILL_BYTES_CAP || bytes + size > LAUNCH_BYTES_CAP) break;
       files.push({ path: rel, text });
     }
     if (size > SKILL_BYTES_CAP || bytes + size > LAUNCH_BYTES_CAP) {

@@ -2,8 +2,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OBJECT_MAX_BYTES } from "../../src/artifacts/objects.ts";
+import { OBJECT_MAX_BYTES, objects } from "../../src/artifacts/objects.ts";
+import { skillBundles, skillsToCarry } from "../../src/artifacts/skills.ts";
 import { importSpace } from "../../src/plugs/transfer.ts";
+import { exportTeam } from "../../src/transfer/export.ts";
 import { importBounds } from "../../src/transfer/import.ts";
 import { importsUnderWay } from "../../src/transfer/work.ts";
 import { BASE_DOMAIN, envPatch, noExtraBot, personKey, startOne, stopCluster, team, waitUntil } from "../harness.ts";
@@ -132,16 +134,19 @@ test("a local skill can span more than one object's worth of files", async () =>
     const dir = join(source.home, "skills", "global", "assets");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), "---\nname: assets\ndescription: Files.\n---\n");
+    const review = join(dir, "..", "review");
+    mkdirSync(review);
+    writeFileSync(join(review, "SKILL.md"), "---\nname: review\ndescription: Check.\n---\n");
     const hash = createHash("sha256").update("[");
     for (let i = 0; i < 10; i++) {
       const file = Buffer.alloc(20 * 1024 ** 2, i);
-      const name = `f${i}.bin`;
+      const name = i === 9 ? 'f9"],["é.bin' : `f${i}.bin`;
       writeFileSync(join(dir, name), file);
       if (i) hash.update(",");
       hash.update(JSON.stringify([name, file.toString("base64")]));
     }
     const sha = hash.update("]").digest("hex");
-    await exportOf(source, { secrets: false });
+    const original = await exportOf(source, { secrets: false });
     expect(await load(Bun.file(source.file))).toMatchObject({ state: "done" });
     const [skill] = await cluster.db.admin`select bundle_sha from skills where team_id = ${teamId} and name = 'assets'`;
     expect(skill?.bundle_sha).toBe(sha);
@@ -150,6 +155,16 @@ test("a local skill can span more than one object's worth of files", async () =>
     const written = createHash("sha256");
     for await (const part of bundle.stream()) written.update(part);
     expect(written.digest("hex")).toBe(sha);
+
+    const { service } = cluster.one;
+    const store = objects(service, teamId);
+    const carried = await service.db.transaction(teamId, (tx) => skillsToCarry(tx, []));
+    // A folder can exceed the runtime's string limit. Its bundle must never be fetched whole.
+    store.get = async () => { throw new Error("read the whole bundle"); };
+    const launch = await skillBundles(store, carried);
+    expect(launch.map((s) => s.name)).toEqual(["review"]);
+    const exported = await exportTeam(service, teamId, async () => {});
+    expect(exported.files.find((f) => f.area === "skills")).toEqual(original.files.find((f) => f.area === "skills"));
   } finally {
     headers = previous;
     source.done();
