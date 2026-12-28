@@ -101,7 +101,8 @@ export function useProjectPanel(screen: Screen, phone = false): ProjectPanelStat
   // Here rather than in the panel: the frame folds the sidebar by them (Shell.tsx), and the panel loads later.
   const [wide, onWide] = useState(false);
   // A simple bot's page, and the two lists it opens, are narrow; what opens from them is as wide as any bot's.
-  const narrow = !hasItem(view) && panelPresentation(view, simple) !== "tabs";
+  const presentation = panelPresentation(view, simple);
+  const narrow = presentation === "simple" || (presentation === "saved" && !hasItem(view));
   const mode: PanelMode = wide ? "wide" : narrow ? "simple" : "normal";
   const [widths, setWidth] = usePanelWidths();
   return useMemo(() => ({ project, shown, open, view, toggle, mode, onWide, widths, setWidth }), [project, shown, open, view, toggle, mode, widths, setWidth]);

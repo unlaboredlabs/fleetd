@@ -67,7 +67,7 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
     </div>
   );
   const presentation = panelPresentation(view, simple);
-  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={has} />;
+  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={artifacts.isPending && served("artifacts", features) ? undefined : has} />;
   if (presentation === "detail" || (presentation === "saved" && back)) return body;
   if (presentation === "saved") {
     return (

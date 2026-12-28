@@ -10,7 +10,7 @@ import { UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle } from "../dom.test-util";
 import { useProjectPanel, type ProjectPanelState } from "./panel";
 import { readWidths } from "./panelWidth";
-import { listView, type PanelView } from "./routes";
+import { listView, panelRoute, parseHash, toHash, type PanelView } from "./routes";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot({ before: () => window.localStorage.clear() });
@@ -54,6 +54,16 @@ it("is narrow on a simple bot's page and its lists alone", async () => {
   expect(await open(FILE, true)).toBe("normal");
   act(() => panel.onWide(true));
   expect(panel.mode).toBe("wide");
+});
+
+it("keeps its own width on a link to an agent, which opens a simple bot's page", async () => {
+  const linked = parseHash(toHash(panelRoute(project, { tab: "agents", agent: "T1" })));
+  if (linked.id !== "project" || linked.panel === undefined) throw new Error("the link names no view");
+  expect(await open(linked.panel, true)).toBe("simple");
+  act(() => panel.setWidth(panel.mode, 445));
+  await open(linked.panel, false);
+  expect(panel.mode).toBe("normal");
+  expect(panel.widths).toEqual({ simple: 445, normal: null, wide: null });
 });
 
 it("remembers the width you give it apart from every other bot's", async () => {

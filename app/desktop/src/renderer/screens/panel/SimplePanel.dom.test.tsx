@@ -9,19 +9,21 @@ import { projectKey } from "../../src/data/store";
 import { markShown, UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle, type Call } from "../dom.test-util";
 import { PanelHandleProvider } from "../shell/panel";
-import { panelPresentation } from "../shell/routes";
+import { listView, panelPresentation } from "../shell/routes";
+import { ProjectPanel } from "./ProjectPanel";
 import { SimplePanel } from "./SimplePanel";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[]; files?: boolean; pins?: unknown[]; screens?: unknown[]; /** A read that waits, and who gets its release. */ hold?: string; held?: (go: () => void) => void; panel?: { shown: boolean; toggle: () => void } } = {}) => {
+const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[]; files?: boolean; /** The whole panel, reading its own files. */ whole?: boolean; pins?: unknown[]; screens?: unknown[]; /** A read that waits, and who gets its release. */ hold?: string; held?: (go: () => void) => void; panel?: { shown: boolean; toggle: () => void } } = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
   const answers: Record<string, unknown> = {
     orders_board: { orders: more.orders ?? [] },
     chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
     chat_message_pins: { pins: more.pins ?? [] },
     browser_sessions: { sessions: more.screens ?? [] },
+    artifacts_list: { artifacts: [{ name: "menu", newest: { version: 1, title: "Menu", format: "md", by: "Lead", at: AT, bytes: 10 } }], files: [] },
     pr_list: { prs: more.prs ?? [] },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
@@ -36,14 +38,15 @@ const show = async (items: unknown[], automations: unknown[], more: { prs?: unkn
     <UiProvider>
       <DataProvider layer={layer}>
         <PanelHandleProvider value={more.panel ?? null}>
-          <SimplePanel project={project} files={more.files ?? false} />
+          {more.whole ? <ProjectPanel project={project} view={listView("agents")} onWide={() => undefined} /> : <SimplePanel project={project} files={more.files ?? false} />}
         </PanelHandleProvider>
       </DataProvider>
     </UiProvider>,
   );
   act(() => {
     push(live(more.features));
-    push(snapshot(1));
+    const frame = snapshot(1);
+    push(frame.t === "snapshot" ? { ...frame, snapshot: { ...frame.snapshot, projects: frame.snapshot.projects.map((p) => ({ ...p, simpleMode: true })) } } : frame);
     layer.store.setState({ chatStates: { [projectKey(project)]: state } });
   });
   for (let i = 0; i < 6; i++) await settle();
@@ -109,6 +112,31 @@ it("holds its groups until the page's first read is in, so they come together", 
   act(release);
   for (let i = 0; i < 6; i++) await settle();
   expect(groups()).toEqual(["To do"]);
+});
+
+it("doesn't say nothing is pending while a change that waits on you is still being read", async () => {
+  let release = (): void => undefined;
+  const pr = { repo: "acme/shop", number: 7, title: "Price update", state: "open", url: "https://github.com/acme/shop/pull/7", author: { name: "Fleetd" }, review: {}, createdAt: AT, updatedAt: AT, queue: { state: "ready", canMerge: true } };
+  await show([], [], { state: { toMerge: 1 }, prs: [pr], hold: "pr_list", held: (go) => (release = go) });
+  await act(() => new Promise((go) => setTimeout(go, 3_150)));
+  expect(dom.host.querySelector("header")?.nextElementSibling).not.toBeNull();
+  expect(dom.host.textContent).not.toContain("Nothing pending");
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(dom.host.querySelector("section")?.textContent).toBe("Needs youA change to mergePrice updateOpen change");
+});
+
+it("shows its ways to files and pins together, so neither moves as the files are read", async () => {
+  let release = (): void => undefined;
+  const pin = { messageId: "M9", seq: 9, author: "lead", text: "The menu", createdAt: AT, pinnedAt: AT, pinnedBy: { personId: "p_me", name: "Sam" } };
+  act(markShown);
+  await show([], [], { whole: true, pins: [pin], features: ["chat_find_pins", "artifacts"], hold: "artifacts_list", held: (go) => (release = go) });
+  const ways = () => [...dom.host.querySelectorAll("section button")].map((x) => x.textContent);
+  expect(dom.host.textContent).toContain("Nothing pending");
+  expect(ways()).toEqual([]);
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(ways()).toEqual(["Files and reports", "Pinned messages"]);
 });
 
 it("shows what the bot promised: its open to-dos, and the daily check it makes", async () => {

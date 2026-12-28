@@ -120,7 +120,8 @@ function useRead(read: boolean): boolean {
   return shown || read;
 }
 
-export function SimplePanel({ project, files }: { project: ProjectKey; files: boolean }) {
+/** `files`: whether it has any, undefined until the list is read: the two ways at the foot wait for it, as its row is the upper one. */
+export function SimplePanel({ project, files }: { project: ProjectKey; files: boolean | undefined }) {
   const key = projectKey(project);
   const panel = usePanelHandle();
   const { chat, call } = useDataLayer();
@@ -160,9 +161,11 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const count = requests.length + takeovers.length + merges.length;
   const failed = waiting.isError || waiting.data === null || (screensOn && sessions.isError) || (merging && changes.isError);
   const off = !live || !ready || pending;
-  const asks = [waiting, board, scheduled, checklist, ...(screensOn ? [sessions] : []), ...(merging ? [changes] : [])];
-  const read = useRead(live && !pending && asks.every((ask) => ask.data !== undefined || ask.isError));
-  const nothing = !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
+  const done = (ask: { data: unknown; isError: boolean }) => ask.data !== undefined || ask.isError;
+  const lists = [board, scheduled, checklist, ...(screensOn ? [sessions] : []), ...(merging ? [changes] : [])].every(done);
+  const read = useRead(live && !pending && lists && done(waiting));
+  // Never said over a read still out. What waits on you is read again with each message: with nobody needed it can't change this.
+  const nothing = lists && (state?.needsYou === false || done(waiting)) && !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
   const close = () => {
     panel?.toggle();
     document.querySelector<HTMLElement>('[data-opens="panel"]')?.focus();
@@ -278,7 +281,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
             ) : null}
             {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
             {nothing ? <p className={styles.nothing}>Nothing pending</p> : null}
-            {files || pins.length ? (
+            {files !== undefined && (files || pins.length) ? (
               <section>
                 <ul>
                   {files ? <Opens icon={<FileText />} title="Files and reports" onOpen={() => navigate(panelRoute(project, listView("artifacts")))} /> : null}
