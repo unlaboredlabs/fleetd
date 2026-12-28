@@ -381,17 +381,21 @@ class Scanner {
     let missing = last === NO_COMMIT;
     if (missing) cx.pushes = (await this.pushes(cx)) ?? null;
     const then = tipIn((missing && cx.pushes) || [], watch.sinceMs);
-    if (then !== undefined) {
-      const ancestor = await this.git(["merge-base", "--is-ancestor", then, head]);
+    // Where the history begins too late: what is dated since up to there first, then all it has.
+    let upTo = head;
+    if (then) {
+      const ancestor = await this.git(["merge-base", "--is-ancestor", then.tip, head]);
       if (!ancestor) return false;
-      if (gitOk(ancestor)) [last, missing] = [then, false];
+      if (gitOk(ancestor) && then.sure) [last, missing] = [then.tip, false];
+      else if (gitOk(ancestor)) upTo = then.tip;
     }
     let read = 0;
     while (read < SCAN_MAX) {
-      const listed = await this.newCommits(last, head, watch.sinceMs);
+      const listed = await this.newCommits(last, upTo, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
-      if (shas.length === 0) {
+      if (shas.length === 0 && upTo !== head) [last, upTo] = [upTo, head];
+      else if (shas.length === 0) {
         await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
         await this.tell();
         break;

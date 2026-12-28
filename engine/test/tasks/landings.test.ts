@@ -1252,7 +1252,7 @@ test("a machine's folder gone before the base's first read, and a merge older th
   }
 });
 
-test("GitHub's history of the pushes begins after the base's watch: what is dated since is recorded, and the lead hears once that more may be missing", async () => {
+test("GitHub's history of the pushes begins after the base's watch: what it has and what is dated since are recorded, and the lead hears once that more may be missing", async () => {
   const github = onGitHub(["web", "short-history", "short-here"]);
   try {
     clock.at += 2 * 86_400_000;
@@ -1264,13 +1264,16 @@ test("GitHub's history of the pushes begins after the base's watch: what is date
         renameSync(here.root, `${here.root}.away`);
       } else await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
       github.state.down = true;
-      github.state.kept = 1;
+      github.state.kept = 2;
       await github.scan(own);
       const since = isoMs(clock.at);
       clock.at += 60_000;
       const shas = [await push("Before the history begins", `${name}.txt`, clock.at)];
+      clock.at += 86_400_000;
+      // Pushed in the outage by GitHub's word, though made before it.
+      shas.push(oldMerge(`feat/${name}`));
       clock.at += 7 * 86_400_000;
-      shas.push(await push("The only push listed", `${name}.txt`, clock.at));
+      shas.push(await push("The newest push", `${name}.txt`, clock.at));
       if (here) renameSync(`${here.root}.away`, here.root);
       github.state.down = false;
       await github.scan(own);

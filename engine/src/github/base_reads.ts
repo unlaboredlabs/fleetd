@@ -84,11 +84,12 @@ export async function appBase(service: Service, team: string, repo: string, deps
 
 /**
  * The commit a base was at, at `ms`: where the last push before then left it, by the history of its pushes, newest
- * first. Undefined when that begins later: whether a push came before its oldest isn't known.
+ * first. Not `sure` when that begins later: it is where its oldest push found the base, and one may have come before.
  */
-export function tipIn(pushes: Push[], ms: number): string | undefined {
-  const tip = pushes.find((p) => secs(p.timestamp) < secsOf(ms))?.after.toLowerCase();
-  return tip === NO_COMMIT ? undefined : tip;
+export function tipIn(pushes: Push[], ms: number): { tip: string; sure: boolean } | undefined {
+  const before = pushes.find((p) => secs(p.timestamp) < secsOf(ms));
+  const tip = (before ? before.after : pushes.at(-1)?.before)?.toLowerCase();
+  return tip === undefined || tip === NO_COMMIT ? undefined : { tip, sure: before !== undefined };
 }
 
 export function baseReads({ github, auth }: At, repo: string): BaseReads {
@@ -114,6 +115,16 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     // After a rewrite, nothing older than the watch is new.
     const commits = line.filter((c) => !rewritten || c.atSecs >= secsOf(sinceMs));
     return { commits, rewritten, older: commits.length < line.length };
+  };
+  /** The first-parent commits up to `head` as far back as each is dated since. */
+  const dated = async (head: string, sinceMs: number) => {
+    const commits: Listed[] = [];
+    for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
+      const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);
+      if (!Array.isArray(more)) throw new GithubError("GitHub's list of commits had none");
+      commits.push(...(more as Listed[]));
+    }
+    return firstParents(commits, head);
   };
   const histories = new Map<string, Push[] | undefined>();
   const pushesOf = async (base: string): Promise<Push[] | undefined> => {
@@ -148,15 +159,11 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
       // A base never read has no old line whose commits a rewrite could have brought back.
       const rewritten = last !== NO_COMMIT;
       const from = tipIn((await pushesOf(base)) ?? [], sinceMs);
-      const since = from === undefined ? undefined : await compared(from, head, sinceMs);
-      if (since) return { commits: since.commits, rewritten, unsure: since.older };
-      const commits: Listed[] = [];
-      for (let n = 1; commits.length === (n - 1) * PAGE; n++) {
-        const more = await get(`/commits?sha=${head}&since=${encodeURIComponent(new Date(sinceMs).toISOString())}&per_page=${PAGE}&page=${n}`);
-        if (!Array.isArray(more)) throw new GithubError("GitHub's list of commits had none");
-        commits.push(...(more as Listed[]));
-      }
-      return { commits: firstParents(commits, head), rewritten, unsure: true };
+      const since = from && (await compared(from.tip, head, sinceMs));
+      if (since && from.sure) return { commits: since.commits, rewritten, unsure: since.older };
+      // What the history has, after what is dated since up to where it begins.
+      if (since && !since.rewritten) return { commits: [...(await dated(from.tip, sinceMs)), ...since.commits], rewritten, unsure: true };
+      return { commits: await dated(head, sinceMs), rewritten, unsure: true };
     },
     async paths(sha) {
       const commit = (await get(`/commits/${sha}`)) as { files?: { filename: string; previous_filename?: string }[] } | null;
