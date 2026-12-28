@@ -92,7 +92,7 @@ test("an order that comes twice, or late, is done once", async () => {
   expect(r.reported("w1")).toMatchObject({ state: "ready", memoryMb: 512 });
   // Its network was there before it started, behind the walls, and its stream is asked for once it is ready.
   const { name, tap } = r.vms.running[0]!;
-  expect(r.nets.calls.filter((call, i) => i === 0 || call !== "walls")).toEqual(["walls", `up ${name} 0`]);
+  expect(r.nets.calls.filter((call, i) => i === 0 || call !== "walls")).toEqual(["walls", `up ${name}`]);
   expect(tap).toBe(`tap-${name}`);
   expect([...r.linked]).toEqual([name]);
   expect(r.pool.current).toBe(false); // Its last report was sent before the repeated runs: it says how far it is.
@@ -202,7 +202,6 @@ test("killed and started again, it takes back what runs by its permit and stops 
   expect(r.reported("w2")?.state).toBe("ready");
   expect(r.did("start")).toBe(1); // w2 alone
   expect(r.vms.running.length).toBe(2);
-  expect(r.nets.calls.filter((call) => call.startsWith("up ")).map((call) => call.split(" ")[2])).toEqual(["0", "1", "2"]); // each its own network, and never the one just left
 });
 
 test("started again while a stop fails or hangs, it forgets no machine and keeps the permits", async () => {

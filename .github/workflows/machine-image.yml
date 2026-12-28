@@ -10,7 +10,7 @@
 # holds the image back like a wall that fell; a test that is listed as missing doesn't, it only keeps that program to
 # our own repositories (proven.ts there).
 #
-# Beside it, the walls a server puts around its machines' network (fleetd/src/managed/server/net.ts) are tried with
+# Beside them, the walls a server puts around its machines' network (fleetd/src/managed/server/net.ts) are tried with
 # the programs a server has: an older `nft` reads less than a runner's, and takes a rule the newer one wrote for
 # granted as a mistake. The test is the one every pull request runs where it can (fleetd/test/managed_net.test.ts);
 # here it runs in Debian 12 with that system's own nft, ip and conntrack, the oldest a server of ours has, and may

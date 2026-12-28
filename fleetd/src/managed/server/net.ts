@@ -11,13 +11,12 @@
 // moment between two rules, and a tap is walled from the moment it exists until it is removed.
 //
 // A slot's addresses are used again in the end, and the kernel remembers connections for longer than a machine lives:
-// an answer to the machine before would reach the one after, at once or after that one sent from the same port to the
-// same place. So each time a tap is set up, before its machine starts, the kernel is made to forget every connection
-// begun from that address (`conntrack -D`). None begins from it meanwhile: only the tap an address is routed to may
-// send as it, and that tap has no machine yet. And a connection leaves the server from a port picked at random, so
-// an answer still on its way to the machine before meets no connection of the one after, even one to the same place
-// from the same port, but by that one chance in sixty thousand. A rule can't do this on every server: it needs a
-// mark the kernel keeps on each connection, and a server's kernel may keep none.
+// an answer to the machine before would reach the one after. So a machine is given a slot only when the kernel
+// remembers no connection begun from its addresses (`conntrack -L`), and none begins meanwhile: only the tap an
+// address is routed to may send as it. What the kernel still remembers of a machine that went leads to an address
+// nobody has, and there it keeps the port it left the server from until the kernel forgets it by itself, so no other
+// connection to the same place gets that port. A rule can't tie a connection to its tap on every server: that needs
+// a mark the kernel keeps on each connection, and a server's kernel may keep none.
 import { existsSync, writeFileSync } from "node:fs";
 import type { VmStart } from "../vm/hypervisor.ts";
 
@@ -27,7 +26,7 @@ export type Net = NonNullable<VmStart["net"]>;
 const TAP = "fv";
 /** The machines' addresses: a /30 per slot. Private, so no machine can reach another's even by a mistake in the walls. */
 const NET = "10.213";
-export const SLOTS = 1 << 14;
+const SLOTS = 1 << 14;
 /** Public resolvers: a machine may not ask the server or its network. */
 const DNS = ["1.1.1.1", "8.8.8.8"];
 
@@ -60,7 +59,7 @@ table inet fleetd_vms {
   }
   chain leaving {
     type nat hook postrouting priority srcnat; policy accept;
-    ip saddr ${NET}.0.0/16 oifname != "${TAP}*" masquerade fully-random
+    ip saddr ${NET}.0.0/16 oifname != "${TAP}*" masquerade
   }
 }
 `;
@@ -71,9 +70,9 @@ export const tapOf = (name: string): string => `${TAP}${name.slice(1, 14)}`;
 export interface Nets {
   /** Puts the walls up, whole and in one step. Before any machine starts; fine to repeat. */
   walls(): Promise<void>;
-  /** The machine's own tap and addresses, made if they aren't there, with nothing remembered of who had them before.
-   * For a machine that is about to start: one that runs would lose what it has open. */
-  up(name: string, slot: number): Promise<Net>;
+  /** The machine's own tap with a slot's addresses on it, made if they aren't there: a slot that no tap has, and from
+   * whose addresses the kernel remembers no connection. */
+  up(name: string): Promise<Net>;
   /** Removes every tap but those of these machines, asked for once the taps are listed: a machine made meanwhile
    * has no tap in that list. */
   only(names: () => Iterable<string>): Promise<void>;
@@ -87,12 +86,21 @@ async function run(argv: string[], stdin?: string): Promise<string> {
   return out;
 }
 
-/** Has the kernel forget every connection begun from an address. */
-async function forget(address: string): Promise<void> {
-  const child = Bun.spawn(["conntrack", "-D", "-s", address], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-  const [code, said] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  // It says how many there were, and ends with 1 when there was none: only its count tells that it asked the kernel.
-  if (!/\b\d+ flow entries have been deleted/.test(said)) throw new Error(`conntrack -D: ${said.trim().split("\n")[0] || code}`);
+const at = (slot: number, host: number): string => `${NET}.${slot >> 6}.${((slot & 63) << 2) + host}`;
+/** The slot an address is of, if it is a machine's. */
+function slotOf(address: string): number | undefined {
+  const [a, b, c, d] = address.split(".").map(Number) as [number, number, number, number];
+  return `${a}.${b}` === NET && c < SLOTS >> 6 ? (c << 6) | (d >> 2) : undefined;
+}
+
+/** The machines' addresses from which the kernel remembers a connection: each line it lists begins with where the
+ * connection began. */
+async function remembered(): Promise<string[]> {
+  const child = Bun.spawn(["conntrack", "-L", "-s", `${NET}.0.0/16`], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [code, out, said] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  // Its count tells that it asked the kernel and was answered.
+  if (code !== 0 || !/\b\d+ flow entries have been shown/.test(said)) throw new Error(`conntrack -L: ${said.trim().split("\n")[0] || code}`);
+  return out.split("\n").flatMap((line) => line.match(/\bsrc=(\S+)/)?.[1] ?? []);
 }
 
 /** The taps that are there, as the kernel lists them (/sys shows another namespace's from inside one). */
@@ -103,23 +111,41 @@ export async function taps(): Promise<string[]> {
 
 /** With `ip`, `nft` and `conntrack`, as root. `owner`: the user the hypervisors run as, who alone may open a tap. */
 export function nets(owner?: { uid: number; gid: number }): Nets {
+  let turn: Promise<unknown> = Promise.resolve();
   return {
     async walls() {
       await run(["nft", "-f", "-"], WALLS);
       writeFileSync("/proc/sys/net/ipv4/ip_forward", "1");
     },
-    async up(name, slot) {
-      if (!Number.isInteger(slot) || slot < 0 || slot >= SLOTS) throw new Error(`no such slot: ${slot}`);
-      const tap = tapOf(name);
-      const at = (host: number) => `${NET}.${slot >> 6}.${((slot & 63) << 2) + host}`;
-      if (!(await taps()).includes(tap)) await run(["ip", "tuntap", "add", "dev", tap, "mode", "tap", ...(owner ? ["user", String(owner.uid), "group", String(owner.gid)] : [])]);
-      const ipv6 = `/proc/sys/net/ipv6/conf/${tap}/disable_ipv6`;
-      if (existsSync(ipv6)) writeFileSync(ipv6, "1");
-      // Before the address is routed to this tap: what the kernel remembers of it began at the machine before.
-      await forget(at(2));
-      await run(["ip", "addr", "replace", `${at(1)}/30`, "dev", tap]);
-      await run(["ip", "link", "set", tap, "up"]);
-      return { tap, address: `${at(2)}/30`, gateway: at(1), dns: DNS };
+    up(name) {
+      // One at a time: the next sees the slot this one took.
+      const net = turn.then(async (): Promise<Net> => {
+        const tap = tapOf(name);
+        const links = JSON.parse(await run(["ip", "-j", "addr", "show"])) as { ifname: string; addr_info?: { local: string }[] }[];
+        const taken = new Set<number>();
+        let slot: number | undefined;
+        for (const link of links) {
+          for (const { local } of link.addr_info ?? []) {
+            const its = slotOf(local);
+            if (its === undefined) continue;
+            taken.add(its);
+            if (link.ifname === tap) slot = its;
+          }
+        }
+        if (slot === undefined) {
+          for (const address of await remembered()) taken.add(slotOf(address) ?? -1);
+          for (slot = 0; taken.has(slot); slot++);
+          if (slot >= SLOTS) throw new Error("no address is free for a machine");
+          if (!links.some((link) => link.ifname === tap)) await run(["ip", "tuntap", "add", "dev", tap, "mode", "tap", ...(owner ? ["user", String(owner.uid), "group", String(owner.gid)] : [])]);
+          const ipv6 = `/proc/sys/net/ipv6/conf/${tap}/disable_ipv6`;
+          if (existsSync(ipv6)) writeFileSync(ipv6, "1");
+          await run(["ip", "addr", "replace", `${at(slot, 1)}/30`, "dev", tap]);
+        }
+        await run(["ip", "link", "set", tap, "up"]);
+        return { tap, address: `${at(slot, 2)}/30`, gateway: at(slot, 1), dns: DNS };
+      });
+      turn = net.catch(() => {});
+      return net;
     },
     async only(names) {
       const there = await taps();

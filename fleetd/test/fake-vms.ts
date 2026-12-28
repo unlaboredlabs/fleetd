@@ -10,17 +10,17 @@ export type Fate = { done: "now" | "answer" | "never"; answer?: Promise<boolean>
 
 type Running = { name: string; paused: boolean; memoryMb: number; askedMb: number; dataDisk: string; tap?: string };
 
-/** The machines' network as a list of what was asked: "walls", "up v12ab 0", and the taps that are there. */
+/** The machines' network as a list of what was asked: "walls", "up v12ab", and the taps that are there. */
 export class FakeNets implements Nets {
   readonly calls: string[] = [];
   readonly taps = new Set<string>();
   async walls(): Promise<void> {
     this.calls.push("walls");
   }
-  async up(name: string, slot: number): Promise<NonNullable<VmStart["net"]>> {
-    this.calls.push(`up ${name} ${slot}`);
+  async up(name: string): Promise<NonNullable<VmStart["net"]>> {
+    this.calls.push(`up ${name}`);
     this.taps.add(name);
-    return { tap: `tap-${name}`, address: `10.0.${slot}.2/30`, gateway: `10.0.${slot}.1`, dns: [] };
+    return { tap: `tap-${name}`, address: "10.0.0.2/30", gateway: "10.0.0.1", dns: [] };
   }
   async only(names: () => Iterable<string>): Promise<void> {
     const kept = new Set(names());

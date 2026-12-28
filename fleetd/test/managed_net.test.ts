@@ -27,7 +27,7 @@ test.skipIf(!way)("a machine reaches the public internet and nothing else, and n
     "metadata address": false,
   };
   expect(JSON.parse(ran.stdout.toString())).toEqual({
-    net: { tap: "fv1111111111111", address: "10.213.0.14/30", gateway: "10.213.0.13", dns: ["1.1.1.1", "8.8.8.8"] },
+    net: { tap: "fv1111111111111", address: "10.213.0.2/30", gateway: "10.213.0.1", dns: ["1.1.1.1", "8.8.8.8"] },
     // Everything is there and routed: the server reaches it. (It and a machine don't speak over this network at all.)
     server: { internet: true, neighbour: true, metadata: true, itself: true, machine: false },
     machine: walled,
@@ -38,12 +38,17 @@ test.skipIf(!way)("a machine reaches the public internet and nothing else, and n
     again: walled,
     // The same machine with the walls taken away: it is they that hold.
     without: { internet: true, "other machine": true, "its gateway, the server": true, "the server's public address": true, "the other machine's gateway": true, "private neighbour": true, "metadata address": true },
-    // A slot used again: what the kernel remembered of the machine before is forgotten when the next one's tap is
-    // set up. Left remembered, behind the same walls, it reaches the next.
+    // A machine that went, with an answer to it still to come: the next one isn't given its address while the kernel
+    // remembers, nor the port the first left from. With the address put there by hand, the answer arrives.
     after: {
-      forgotten: { "the first was heard outside": true, "its answer reached the next": false },
-      "forgotten, the next sending as the first did": { "the first was heard outside": true, "its answer reached the next": false },
-      remembered: { "the first was heard outside": true, "its answer reached the next": true },
+      "the next machine": {
+        "the first was heard outside": true,
+        "the next has another address": true,
+        "the next left the server from another port": true,
+        "its answer reached the next": false,
+        "forgotten, the address is given again": true,
+      },
+      "the first's address by hand": { "the first was heard outside": true, "its answer reached the next": true },
     },
     taps: { made: ["vm1", "vm2", "vm3"], "the third is a tap": true, "after two went": ["vm1"] },
   });
