@@ -38,6 +38,7 @@ import { ExecutorError } from "../executor/error.ts";
 import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
+import { inbox } from "../inbox/index.ts";
 import * as attachments from "../intake/attachments.ts";
 import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
@@ -402,9 +403,10 @@ function writerOf(hub: Hub, caller: Caller, input: ChatSendInput): Writer {
 
 /**
  * `chat_send`: a message is stored at once, held until it is in the lead's session, then sent. The same
- * clientRequestId returns the stored message, and tries again to send it if it has not gone yet.
+ * clientRequestId returns the stored message, and tries again to send it if it has not gone yet. `fromInbox`: an answer from
+ * the person's inbox (hub/inbox).
  */
-export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Promise<ChatSendOutput> {
+export async function send(hub: Hub, caller: Caller, input: ChatSendInput, fromInbox = false): Promise<ChatSendOutput> {
   const r = input.projectRef;
   requireWriter(caller, input.by);
   requireRole(caller, "operate", r.machineId);
@@ -473,6 +475,7 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(fromInbox ? { inbox: true } : {}),
       ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
       ...(input.chips?.length ? { chips: input.chips } : {}),
       delivery: "queued",
@@ -1734,6 +1737,8 @@ export async function run(hub: Hub): Promise<void> {
   } catch (error) {
     console.warn("chat: owed research not resumed:", error);
   }
+  // Answers from an inbox that a restart kept from going out, and those still held.
+  void inbox(hub).start().catch((error) => console.warn("inbox: answers not sent:", error));
   // Held messages from before a restart, and every minute after, go when they can.
   void (async () => {
     while (!signal.aborted) {
