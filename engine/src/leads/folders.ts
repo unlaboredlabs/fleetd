@@ -37,6 +37,8 @@ export const botFolderAt = (projectId: string) => [...botAt(projectId), "folder"
 export type StoredFolderCopy = {
   gen: string;
   packedMs: number;
+  /** The team's computer it was made on; none of one of fleetd's, or of a copy older than this. */
+  from?: string;
   kind: "tar" | "repo";
   inner: string;
   parts: number;
@@ -83,10 +85,10 @@ export async function newestFolderCopies(service: Service, team: string, project
   return out.sort((a, b) => b.packedMs - a.packedMs);
 }
 
-/** The checksum of the newest copy kept off a computer of the team's. */
-export async function heldFolder(tx: Tx, projectId: string): Promise<string | undefined> {
+/** The checksum of the newest copy kept off a computer of the team's, when that was `on`. */
+export async function heldFolder(tx: Tx, projectId: string, on: string): Promise<string | undefined> {
   const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${botFolderAt(projectId).join("/")}`;
-  return row?.copies?.[0]?.sha256;
+  return row?.copies?.[0]?.from === on ? row.copies[0].sha256 : undefined;
 }
 
 /** Whether `projectId` has any kept tar folder copy in object storage (from either an own machine or fleetd's computers). */
@@ -117,7 +119,7 @@ export const folderCopyJob = outsideJob(
       if (await hasGitHubRepo(tx, r)) return undefined;
       const link = await machineLink(tx, on);
       if (!link?.linked || !link.capabilities.includes(CAP_FOLDER_COPY)) return undefined;
-      return { on, prevSha256: await heldFolder(tx, r.projectId) };
+      return { on, prevSha256: await heldFolder(tx, r.projectId, on) };
     });
     if (!ready) return;
     await pullFolder(service, team, r, ready.on, ready.prevSha256).catch((error) =>
@@ -145,13 +147,13 @@ export async function pullFolder(service: Service, team: string, r: ProjectRef, 
   // A piece after the first names the archive it continues (the first answer's sha256): the node goes on from
   // `offset` only for that archive, and starts over from 0 for a call without it (fleetd's `folderCopyPiece`).
   const parts = await takePieces(service, team, at, gen, first, (offset, sha256) => ask({ offset, sha256 }));
-  const copy: StoredFolderCopy = { gen, packedMs, kind: "tar", inner: ".", parts, bytes: first.size, sha256: first.sha256 };
+  const copy: StoredFolderCopy = { gen, packedMs, from: on, kind: "tar", inner: ".", parts, bytes: first.size, sha256: first.sha256 };
   const copies = await service.db.transaction(team, async (tx) => {
     if (!(await stillKept(tx, r))) return undefined;
     const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${atKey} for update`;
     const now = row?.copies ?? [];
     if (now[0] && now[0].packedMs > copy.packedMs) return undefined;
-    if (now[0]?.sha256 === copy.sha256 && now[0].bytes === copy.bytes) return undefined;
+    if (now[0]?.sha256 === copy.sha256 && now[0].bytes === copy.bytes && now[0].from === on) return undefined;
     const next = [copy, ...now.filter((c) => c.gen !== copy.gen)].slice(0, KEEP);
     await tx`insert into hosted_copies (at, copies) values (${atKey}, ${next}) on conflict (team_id, at) do update set copies = excluded.copies`;
     return next;
@@ -417,9 +419,11 @@ export async function ensureOnOwnMachine(
   let nextUpdatedMs = lastUpdatedMs;
   if (!ownSlug) {
     const newest = (await newestFolderCopies(service, team, r.projectId))[0];
+    // A copy made here is never newer than the files here.
+    const elsewhere = newest?.from !== undefined && newest.from !== on;
     if (!newest) {
       nextUpdatedMs = Math.max(lastUpdatedMs, service.clock.now());
-    } else if (lastUpdatedMs === 0 || ((opts.refreshFolder || (history && history.packedMs > lastUpdatedMs)) && newest.packedMs > lastUpdatedMs)) {
+    } else if (lastUpdatedMs === 0 || ((opts.refreshFolder || (history && history.packedMs > lastUpdatedMs && elsewhere)) && newest.packedMs > lastUpdatedMs)) {
       await opts.allowed?.();
       // A `.git` made on fleetd's computers comes only into a new folder, where the kept history goes into it below.
       const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly, history !== undefined && lastUpdatedMs > 0);
@@ -434,16 +438,16 @@ export async function ensureOnOwnMachine(
     nextUpdatedMs = service.clock.now();
   }
 
-  // Its whole Git history, kept when the computer it was on left the team (./history.ts).
-  if (history) await restoreHistory(service, team, r.projectId, history, on, dest, opts.allowed);
-
-  // Before anything else can fail: a try after this one never puts the files' `.git` over the one the history is in.
+  // Before the history goes in, whose answer can be lost: a try after this one never puts the files' `.git` over it.
   if (nextUpdatedMs !== lastUpdatedMs) {
     await service.db.transaction(team, (tx) =>
       tx`update project_checkouts set updated_ms = ${nextUpdatedMs}
         where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
     );
   }
+
+  // Its whole Git history, kept when the computer it was on left the team (./history.ts).
+  if (history) await restoreHistory(service, team, r.projectId, history, on, dest, opts.allowed);
 
   // Always run `project_upsert` idempotently so retries after a transient `project_upsert` failure complete registration.
   await executors(service).call(

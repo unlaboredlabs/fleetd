@@ -143,8 +143,8 @@ async function unpushed(call: Omit<Call, "tx">, m: string, path: string, until: 
 
 /** Copies under way by team, computer and bot: a removal asked for again waits for them, then looks at the bot anew. */
 const underWay = perInstance(() => new Map<string, Promise<Kept>>());
-/** Why something of the bot couldn't be kept, and whether anything was kept now that wasn't before. */
-type Kept = { why?: string; moved: boolean };
+/** Why something of the bot couldn't be kept, and whether anything was kept now that wasn't before; `files` when its files are still to be. */
+type Kept = { why?: string; moved: boolean; files?: true };
 
 /** Keeps the bot's Git history and its files; the files only with a history that moved once `again`. */
 async function keep(call: Omit<Call, "tx">, m: string, { ref, folder, history }: Bot, link: Link, again: boolean): Promise<Kept> {
@@ -167,29 +167,30 @@ async function keep(call: Omit<Call, "tx">, m: string, { ref, folder, history }:
   if (!folder.files || (again && !pulled.moved)) return { ...left, moved: pulled.moved };
   try {
     if (!link.capabilities.includes(CAP_FOLDER_COPY)) throw new Error(`fleetd on ${m} is too old for that: update it first`);
-    await pullFolder(service, team, ref, m, await service.db.transaction(team, (tx) => heldFolder(tx, ref.projectId)));
+    await pullFolder(service, team, ref, m, await service.db.transaction(team, (tx) => heldFolder(tx, ref.projectId, m)));
   } catch (error) {
-    return { moved: true, why: `its files as they are now couldn't be copied: ${reason(error)}` };
+    return { moved: pulled.moved, files: true, why: `its files as they are now couldn't be copied: ${reason(error)}` };
   }
   return { ...left, moved: true };
 }
 
 /**
  * Brings what only `m` has of its bots, and names each bot of which something couldn't be. It looks again until nothing
- * has moved, so what was committed, or which bot came, while others were copied comes along too. No transaction is open.
+ * has moved, also when something is lost: what was committed, or which bot came, while others were copied comes along too. No transaction is open.
  */
 export async function bring(call: Omit<Call, "tx">, m: string): Promise<Brought> {
   if (m === RUNNER_ID) return { lost: [], looked: new Set() };
   const joined = underWay(call.service);
   const until = Date.now() + WAIT.ms;
   const copied = new Set<string>();
+  const told = new Map<string, string[]>();
   for (;;) {
     const { bots, link, looked } = await call.service.db.transaction(call.team, (tx) => there(tx, call.caller, m));
     let moved = false;
     const work = async (bot: Bot): Promise<string[]> => {
       if (!bot.folder && bot.hosted.length === 0) return [];
-      if (Date.now() >= until) return [`there was no time left to look at its work there: ${LATER}`];
       const key = `${call.team}/${m}/${botKey(bot.ref)}`;
+      if (Date.now() >= until) return told.get(key) ?? [`there was no time left to look at its work there: ${LATER}`];
       const before = joined.get(key);
       const copying = forCaller(async () => {
         await before;
@@ -202,8 +203,11 @@ export async function bring(call: Omit<Call, "tx">, m: string): Promise<Brought>
         ...bot.hosted.map((path) => (link?.linked ? unpushed(call, m, path, until) : `whether everything in ${path} is on the repo's host couldn't be checked: ${m} is offline`)),
       ]);
       if (kept?.moved) moved = true;
-      if (kept) copied.add(key);
-      return [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...hosted].filter((why) => why !== undefined);
+      if (kept && !kept.files) copied.add(key);
+      const whys = [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...hosted].filter((why) => why !== undefined);
+      if (whys.length > 0) told.set(key, whys);
+      else told.delete(key);
+      return whys;
     };
     const whys: string[][] = [];
     let next = 0;
@@ -212,7 +216,7 @@ export async function bring(call: Omit<Call, "tx">, m: string): Promise<Brought>
     };
     await Promise.all(Array.from({ length: Math.min(AT_ONCE, bots.length) }, lane));
     const lost = bots.flatMap(({ title, seen }, i) => (whys[i]!.length > 0 ? [{ title, seen, why: whys[i]!.join("; ") }] : []));
-    if (lost.length > 0 || !moved) return { lost, looked };
+    if (!moved) return { lost, looked };
   }
 }
 

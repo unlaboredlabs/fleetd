@@ -14,7 +14,7 @@ import { folderCopyOf, restoreFolderPiece } from "../../../fleetd/src/node/sessi
 import { historyCopyOf, restoreHistoryPiece } from "../../../fleetd/src/node/sessions/history_copy.ts";
 import type { Instance } from "../../src/instance.ts";
 import { botAt, takePieces } from "../../src/leads/folder_copies.ts";
-import { ensureOnOwnMachine } from "../../src/leads/folders.ts";
+import { ensureOnOwnMachine, pullFolder } from "../../src/leads/folders.ts";
 import { pullHistory } from "../../src/leads/history.ts";
 import { WAIT } from "../../src/machines/bring.ts";
 import * as plugs from "../../src/plugs/machines.ts";
@@ -478,12 +478,8 @@ test("a computer too old to put the history back is said before work starts ther
   expect(readFileSync(join(back, ".fleetd-history"), "utf8")).toBe("a file of the bot's own");
 });
 
-test("a repo made anew on fleetd's computers never takes the place of the kept history, and what was committed there stays", async () => {
-  const { t, root, remove, runOn } = await withBots([["p1", "Notes"]]);
-  const real = git(root("p1"), "rev-parse", "main");
-  await computer(t, "devbox");
-  expect((await remove()).refused).toBeUndefined();
-  // What a box packs of its folder, `.git` and all.
+/** The bot p1's folder as a box of fleetd's kept it, `.git` and all, made anew there: its commit. */
+async function fromBox(t: TestTeam): Promise<string> {
   const box = join(dir, t.name, "box");
   mkdirSync(join(box, "work"), { recursive: true });
   git(join(box, "work"), "init", "-q", "-b", "main");
@@ -493,6 +489,15 @@ test("a repo made anew on fleetd's computers never takes the place of the kept h
   clock.at += 1_000;
   const parts = await takePieces(one.service, t.id, botAt("p1"), "box", { offset: 0, size: tar.length, sha256, dataB64: tar.toString("base64"), more: false }, () => Promise.reject(new Error("one piece")));
   await asTeam(db, t.id, (tx) => tx`insert into hosted_copies (at, copies) values (${botAt("p1").join("/")}, ${[{ gen: "box", packedMs: clock.now(), kind: "tar", inner: "work", parts, bytes: tar.length, sha256 }]})`);
+  return theirs;
+}
+
+test("a repo made anew on fleetd's computers never takes the place of the kept history, and what was committed there stays", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Notes"]]);
+  const real = git(root("p1"), "rev-parse", "main");
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  const theirs = await fromBox(t);
   await computer(t, "laptop");
   const back = await runOn("p1", "laptop");
   expect(git(back, "rev-parse", "main")).toBe(real);
@@ -521,4 +526,71 @@ test("a limited bot's added repo is told only to those who see the bot, and a bo
     await tx`delete from projects where project_id in ('p2', 'x1')`;
   });
   expect((await remove()).refused).toBeUndefined();
+});
+
+test("edits on the computer the lead already runs on stay when the bot's old one is removed", async () => {
+  const { t, remove, runOn } = await withBots([["p1", "Notes"]]);
+  await computer(t, "laptop");
+  await computer(t, "devbox");
+  const here = join(dir, t.name, "laptop", "p1");
+  mkdirSync(here, { recursive: true });
+  writeFileSync(join(here, "notes.md"), "as of the last turn");
+  await asTeam(db, t.id, async (tx) => {
+    await tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, node_project_id, workspace_root, updated_ms) values ('devbox', 'p1', 'laptop', 'p1', ${here}, ${clock.now()})`;
+    await tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('devbox', 'p1', 'th1', 'laptop', '2026-12-28T00:00:00Z', 1)`;
+  });
+  const turn = async () => {
+    clock.at += 60_000;
+    await pullFolder(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "laptop", undefined);
+    clock.at += 60_000;
+  };
+  await turn();
+  writeFileSync(join(here, "notes.md"), "an hour more of work");
+  expect((await remove()).refused).toBeUndefined();
+  clock.at += 60_000;
+  expect(await runOn("p1", "laptop")).toBe(here);
+  expect(readFileSync(join(here, "notes.md"), "utf8")).toBe("an hour more of work");
+  // Nor after a turn there that ended since the removal.
+  await turn();
+  writeFileSync(join(here, "notes.md"), "more since");
+  await runOn("p1", "laptop");
+  expect(readFileSync(join(here, "notes.md"), "utf8")).toBe("more since");
+});
+
+test("the kept history survives a lost answer to its last piece", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Notes"]]);
+  const real = commit(root("p1"), "plan.md", "the plan");
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  await fromBox(t);
+  let lost = false;
+  const home = join(dir, t.name, "laptop");
+  await computer(t, "laptop", ALL, async (call) => {
+    if (call.op !== "history_restore" || call.more || lost) return undefined;
+    lost = true;
+    await restoreHistoryPiece(home, { ...call, data: Buffer.from(call.dataB64, "base64") });
+    return { err: { code: "invalid", message: "the link closed before the answer" } };
+  });
+  await expect(runOn("p1", "laptop")).rejects.toThrow();
+  expect(git(await runOn("p1", "laptop"), "rev-parse", "main")).toBe(real);
+});
+
+test("with force, a commit made during the copy still comes along", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Notes"], ["p2", "Shop"]]);
+  mkdirSync(join(root("p1"), ".git/lfs/objects/ab"), { recursive: true });
+  writeFileSync(join(root("p1"), ".git/lfs/objects/ab/x"), "big");
+  let last = "";
+  let on = false;
+  await computer(t, "devbox", ALL, async (call) => {
+    if (on && call.op === "folder_copy" && call.projectId === "p2" && !last) last = commit(root("p2"), "late.md", "written during the copy");
+    return undefined;
+  });
+  expect((await remove()).refused?.message).toContain("Notes: its Git history was copied without");
+  commit(root("p2"), "between.md", "between the two");
+  on = true;
+  const gone = await remove({ force: true });
+  expect(gone.refused).toBeUndefined();
+  expect(JSON.stringify(gone)).toContain("left only on devbox: Notes: ");
+  await computer(t, "laptop");
+  expect(git(await runOn("p2", "laptop"), "rev-parse", "main")).toBe(last);
 });
