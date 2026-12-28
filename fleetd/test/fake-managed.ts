@@ -118,6 +118,7 @@ class Aside {
     let at = 0;
     for (const e of lot.entries) {
       const some = data.slice(at, (at += e.size));
+      if (e.kind === "dir") continue;
       const before = have.changes.get(e.path);
       have.changes.delete(e.path);
       if (e.kind === "gone") have.changes.set(e.path, null);
@@ -133,8 +134,9 @@ class Aside {
 function apply(files: Map<string, Uint8Array>, changes: Changes): void {
   for (const [path, data] of changes) if (data === "same" && !files.has(path)) throw new BadMessage(`${path} isn't here`);
   for (const [path, data] of changes) {
-    if (data === null) for (const file of [...files.keys()].filter((f) => under(f, [path]))) files.delete(file);
-    else if (data !== "same") files.set(path, data);
+    if (data === "same") continue;
+    for (const file of [...files.keys()].filter((f) => under(f, [path]))) files.delete(file);
+    if (data) files.set(path, data);
   }
 }
 
@@ -153,7 +155,7 @@ export class FakeDisk {
   readonly ops = new Map<string, Op>();
   readonly left = new Set<string>();
   readonly refused = new Map<number, string[]>();
-  /** Its own lots that the keeper hasn't said `got` to, what isn't in a lot yet, and which lot changed a path last. */
+  /** Its own lots that the keeper hasn't said `got` to, what isn't in a lot yet, and which lot had a path last. */
   readonly lots = new Map<number, Kept>();
   readonly unsent: Changes = new Map();
   readonly changed = new Map<string, number>();
@@ -231,7 +233,7 @@ export class FakePlace {
   change(path: string, data: string | null): void {
     const b = data === null ? null : bytes(data);
     apply(this.disk.files, new Map([[path, b]]));
-    this.disk.unsent.set(path, b);
+    this.#unsent(path, b);
   }
 
   /** Something gives a file there another time or mode. */
@@ -269,6 +271,18 @@ export class FakePlace {
     const output: Two = [op.out[0].length, op.out[1].length];
     const over = ([1, 2] as const).filter((fd) => op.sizes[fd - 1]! > output[fd - 1]!).map((fd) => ({ fd, path: `/output/${op.begin.op}.${fd}`, size: op.sizes[fd - 1]! }));
     return { t: "end", op: op.begin.op, result, output, lot: this.disk.own, ...(over.length ? { over } : {}), ...more };
+  }
+
+  /** The next lot has this too, after what it has: a folder that is gone comes before what is in it now. */
+  #unsent(path: string, data: Uint8Array | null): void {
+    this.disk.unsent.delete(path);
+    this.disk.unsent.set(path, data);
+  }
+  /** The next lot has all of this path as it is here. */
+  #whole(path: string): void {
+    const { files } = this.disk;
+    if (!files.has(path)) this.#unsent(path, null);
+    for (const [file, data] of files) if (under(file, [path])) this.#unsent(file, data);
   }
 
   /** Puts what changed since the last lot in one, and sends it. */
@@ -339,18 +353,19 @@ export class FakePlace {
         if (what === "again") return m.last ? this.#answer(m) : undefined;
         const changes = what === "take" ? this.#aside.add({ message: m, data }) : undefined;
         if (!changes) return;
-        const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : ("gone" as const) });
+        const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : [...disk.files.keys()].some((f) => under(f, [path])) ? ("dir" as const) : ("gone" as const) });
         const own = [...disk.unsent.keys(), ...[...disk.changed].filter(([, no]) => no > m.seen).map(([path]) => path)].map(now);
         const refused = [...changes].filter(([path, data]) => own.some((o) => meets(o, { path, kind: data ? "file" : "gone" }))).map(([path]) => path);
         for (const path of refused) changes.delete(path);
         if (m.after === 0) disk.files.clear();
         apply(disk.files, changes);
+        for (const path of refused) this.#whole(path);
         disk.us = m.no;
         if (refused.length) disk.refused.set(m.no, refused);
         return this.#answer(m);
       }
       case "got":
-        disk.lots.delete(m.no);
+        for (const no of disk.lots.keys()) if (no <= m.no) disk.lots.delete(no);
         return;
       case "gate":
         this.#collect();
@@ -417,7 +432,11 @@ export class FakePlace {
       op = { begin: m, out: [EMPTY, EMPTY], sizes: [0, 0], input: EMPTY, closed: !m.input, seq: 0, signals: [] };
       disk.ops.set(m.op, op);
       const refused = [...disk.refused.keys()].some((no) => no > m.edits.after && no <= m.edits.to);
-      if (refused) op.end = this.#end(op, { how: "not run", why: "files changed there since" });
+      if (refused) {
+        // The agent reads those files next, so what stands goes before this end.
+        this.#collect();
+        op.end = this.#end(op, { how: "not run", why: "files changed there since" });
+      }
     }
     this.#taken(op);
     this.#sent.set(m.op, [0, 0]);
@@ -705,7 +724,7 @@ export class FakeKeeper {
 
 const key = (vm: Pick<Vm, "workspace" | "part">): string => `${vm.workspace}/${vm.part}`;
 
-/** A server with `memoryMb` to give. Its machines are "starting" until `ready`. */
+/** A server with `memoryMb` to give, joined with no stop time. Its machines are "starting" until `ready`. */
 export class FakeServer {
   readonly vms = new Map<string, Report["vms"][number] & { until: number }>();
   /** The newest number of each part it was told of, and whether that was to end it. */
@@ -714,6 +733,9 @@ export class FakeServer {
   #link: LinkEnd | undefined;
   #n = 0;
   #order = 0;
+  #until = Infinity;
+  /** It switched itself off: nothing runs there, and it takes no link. */
+  off = false;
 
   constructor(
     readonly name: string,
@@ -722,6 +744,7 @@ export class FakeServer {
   ) {}
 
   join(end: LinkEnd): void {
+    if (this.off) return end.close();
     this.#link = end;
     const reader = new Reader(serverward);
     end.listen({
@@ -742,13 +765,20 @@ export class FakeServer {
     return this.memoryMb - [...this.vms.values()].reduce((sum, vm) => sum + vm.memoryMb, 0);
   }
 
-  /** Freezes each machine whose permit is over. A real server does this by itself, on the moment. */
+  /** Freezes each machine whose permit is over, and goes off when it isn't paid for any more. A real server does this by
+   * itself, on the moment. */
   tick(): void {
+    if (this.clock.now() >= this.#until) {
+      this.off = true;
+      this.vms.clear();
+      this.#link?.close();
+    }
     for (const vm of this.vms.values()) if (this.clock.now() >= vm.until && vm.state !== "ending") vm.state = "frozen";
   }
 
   report(): void {
     this.tick();
+    if (this.off) return;
     this.#reports.set(++this.#n, this.clock.now());
     const vms = [...this.vms.values()].map(({ until: _, ...vm }) => vm);
     this.#send({ t: "report", protocol: PROTOCOL, server: this.name, n: this.#n, order: this.#order, free: { memoryMb: this.freeMb, cpus: 1, diskGb: 10 }, vms });
@@ -768,6 +798,12 @@ export class FakeServer {
     if (m.order <= this.#order) return;
     this.#order = m.order;
     this.tick();
+    if (this.off) return;
+    if (m.t === "stay") {
+      const sent = this.#reports.get(m.report);
+      if (sent !== undefined) this.#until = sent + m.forMs;
+      return this.tick();
+    }
     const newest = this.#newest.get(key(m)) ?? { number: 0, ended: false };
     const have = this.vms.get(key(m));
     if (m.t === "end") {
@@ -791,7 +827,8 @@ export class FakeServer {
   }
 }
 
-/** The service, with what it wants of one server: it answers each report with a `run` for every machine in `wants`. */
+/** The service, with what it wants of one server: it answers each report with a `run` for every machine in `wants`, and a
+ * `stay` for a rented one. */
 export class FakePool {
   readonly wants = new Map<string, Vm & { memoryMb: number }>();
   readonly refusals: Extract<Poolward, { t: "refused" }>[] = [];
@@ -800,7 +837,11 @@ export class FakePool {
   #order = 0;
   readonly #sentRun = new Map<string, number>();
 
-  constructor(readonly clock: Clock) {}
+  /** `stayMs`: its server is rented, and stays this long after each report that is answered. */
+  constructor(
+    readonly clock: Clock,
+    readonly stayMs?: number,
+  ) {}
 
   join(end: LinkEnd): void {
     this.#link = end;
@@ -846,6 +887,7 @@ export class FakePool {
     if (m.t === "refused") return void this.refusals.push(m);
     if (m.n <= (this.last?.n ?? 0)) return;
     this.last = m;
+    if (this.stayMs) this.#link?.send(encode({ t: "stay", forMs: this.stayMs, report: m.n, order: ++this.#order } satisfies Serverward));
     for (const vm of this.wants.values()) this.#run(vm, m.n);
   }
 }

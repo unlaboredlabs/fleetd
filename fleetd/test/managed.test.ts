@@ -386,6 +386,47 @@ describe("the files", () => {
     expect(record.text("/work/d/a")).toBe("the process's");
   });
 
+  // What our side did to a folder, and what the place did there meanwhile: the place's stands on both, all of it.
+  const start = { "/work/d/a": "1", "/work/d/b": "1" };
+  const crossing: { ours: Record<string, string | null>; theirs: Record<string, string | null>; stands: Record<string, string> }[] = [
+    { ours: { "/work/d": null }, theirs: { "/work/d/x": "2" }, stands: { ...start, "/work/d/x": "2" } },
+    { ours: { "/work/d": "a file" }, theirs: { "/work/d/x": "2" }, stands: { ...start, "/work/d/x": "2" } },
+    { ours: { "/work/d/y": "2" }, theirs: { "/work/d": null }, stands: {} },
+    { ours: { "/work/d/y": "2" }, theirs: { "/work/d": "a file" }, stands: { "/work/d": "a file" } },
+    { ours: { "/work/d/a": null }, theirs: { "/work/d/a": "2" }, stands: { ...start, "/work/d/a": "2" } },
+    { ours: { "/work/d": null, "/work/d/a": "3" }, theirs: { "/work/d/x": "2" }, stands: { "/work/d/a": "3", "/work/d/b": "1", "/work/d/x": "2" } },
+  ];
+  for (const sent of [false, true]) {
+    test(`changes that cross leave both sides the same, ${sent ? "the place's already on its way" : "the place's not sent yet"}`, () => {
+      for (const { ours, theirs, stands } of crossing) {
+        const { disk, record, place, keeper } = pair();
+        keeper.edit(start);
+        join(keeper, place);
+        for (const [path, data] of Object.entries(theirs)) place.change(path, data);
+        if (sent) {
+          // Its lot is lost, so our side doesn't know of it as it makes its own change.
+          join(keeper, place, once("lot", "drop"));
+          keeper.gate();
+          expect(disk.own).toBe(1);
+        }
+        const after = record.us;
+        keeper.edit(ours);
+        if (sent) join(keeper, place);
+        expect([...record.refused]).toHaveLength(1);
+        // The agent is told with this end, and what stands is in the record by then.
+        keeper.begin("1.1", ["next"], { edits: { after, to: record.lot } });
+        expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run" });
+        for (const files of [disk.files, record.files]) expect(Object.fromEntries([...files].map(([path, data]) => [path, Buffer.from(data).toString()]))).toEqual(stands);
+        // That lot was the last: nothing is left to send, and our next change there is taken.
+        const { own } = disk;
+        keeper.gate();
+        expect(disk.own).toBe(own);
+        keeper.edit({ "/work/d": null });
+        expect([disk.files.size, record.files.size, record.refused.size]).toEqual([0, 0, 1]);
+      }
+    });
+  }
+
   test("a lot's entries are applied in their order: a folder gone, then a file in it", () => {
     const { disk, place, keeper } = pair();
     keeper.edit({ "/work/d/a": "1", "/work/d/b": "1" });
@@ -500,6 +541,7 @@ describe("limits", () => {
     expect(named(["/work/b/c", "/work/x", ...few])).toEqual(["/work/b", "/work/x", "/work/a"]);
     const top = Array.from({ length: LIMITS.names + 1 }, (_, i) => `/top${i}/a`);
     expect(named(top)).toEqual(["/"]);
+    expect(named([...top, "/a".repeat(2_000)])).toEqual(["/"]);
     const gated = { t: "gated", n: 1, refused: named(top), kept: Array.from({ length: LIMITS.names }, (_, i) => `/${"\u0001".repeat(4_000)}${i}`) } as const;
     expect(new Reader(driverward).push(encode({ ...gated, refused: gated.kept }))[0]!.message as unknown).toEqual({ ...gated, refused: gated.kept });
     expect(driverward(gated, NONE) as unknown).toEqual(gated);
@@ -582,7 +624,8 @@ describe("what comes in", () => {
     expect(driverward({ t: "output", op: "1", fd: 1, at: 0 }, bytes("x"))).toEqual({ t: "output", op: "1", fd: 1, at: 0 });
     expect(() => driverward({ t: "gated", n: 1, refused: [] }, NONE)).toThrow(BadMessage);
     for (const m of [{ t: "hello", protocol: PROTOCOL, have: 0 }, { t: "talk", at: 5, last: true, turnEnded: true }, { t: "talk", at: 5, last: false }]) expect(serviceward(m, NONE) as unknown).toEqual(m);
-    for (const m of [{ t: "talk", at: 5 }, { t: "ready", length: 9, notice: "while you were away" }, { t: "talked", length: 9 }]) expect(driverward(m, NONE) as unknown).toEqual(m);
+    for (const m of [{ t: "talk", at: 5 }, { t: "ready", holder: 3, length: 9, notice: "while you were away" }, { t: "talked", length: 9 }]) expect(driverward(m, NONE) as unknown).toEqual(m);
+    expect(() => driverward({ t: "ready", length: 9 }, NONE)).toThrow(BadMessage);
     expect(serviceward({ t: "talk", at: 0, last: true }, bytes("said"))).toEqual({ t: "talk", at: 0, last: true });
     expect(() => serviceward({ t: "talk", at: -1, last: true }, NONE)).toThrow(BadMessage);
     // The files' messages, and a place's first word, never go this way.
@@ -659,10 +702,10 @@ describe("what comes in", () => {
 });
 
 describe("a server", () => {
-  function servers(faults?: Faults) {
+  function servers(faults?: Faults, stayMs?: number) {
     const clock = { at: 1_000_000, now: () => clock.at };
     const server = new FakeServer("s1", 4_000, clock);
-    const pool = new FakePool(clock);
+    const pool = new FakePool(clock, stayMs);
     const connect = (f?: Faults) => {
       const [a, b] = link(f);
       server.join(b);
@@ -751,7 +794,51 @@ describe("a server", () => {
     expect(server.vms.get("w1/1")!.number).toBe(3);
   });
 
+  test("a rented one goes off by itself when nobody extends its time, and one of our own never does", () => {
+    const { clock, server, pool, connect } = servers(undefined, 900_000);
+    const own = servers();
+    pool.want(vm);
+    server.ready();
+    clock.at += 600_000;
+    server.report();
+    clock.at += 899_999;
+    // This report's answer is lost, and so gives no more time.
+    connect((head) => (head.t === "stay" ? "drop" : undefined));
+    expect(server.off).toBe(false);
+    clock.at += 1;
+    server.tick();
+    expect([server.off, server.vms.size]).toEqual([true, 0]);
+    const { n } = pool.last!;
+    connect();
+    expect(pool.last!.n).toBe(n);
+    own.clock.at += 1e9;
+    own.server.tick();
+    expect(own.server.off).toBe(false);
+  });
+
+  test("its time counts from the report, the newest one stands, and one for no report of its own gives none", () => {
+    const { clock, server, pool } = servers();
+    const [a, b] = link();
+    server.join(b);
+    a.listen({ bytes: () => {}, closed: () => {} });
+    const stay = (forMs: number, report: number, order: number) => a.send(encode({ t: "stay", forMs, report, order }));
+    const { n } = pool.last!;
+    stay(900_000, n, 100);
+    stay(60_000, n, 101);
+    stay(900_000, n + 1, 102);
+    stay(900_000, n, 101);
+    clock.at += 59_999;
+    server.tick();
+    expect(server.off).toBe(false);
+    clock.at += 1;
+    server.tick();
+    expect(server.off).toBe(true);
+  });
+
   test("bad orders and reports are refused", () => {
+    const stay = { t: "stay", forMs: 900_000, report: 1, order: 1 };
+    expect(serverward(stay, NONE) as unknown).toEqual(stay);
+    for (const wrong of [{ forMs: 0 }, { forMs: undefined }, { report: 0 }, { order: 0 }]) expect(() => serverward({ ...stay, ...wrong }, NONE)).toThrow(BadMessage);
     const run = { t: "run", ...vm, report: 1, order: 1 };
     expect(serverward(run, NONE) as unknown).toEqual(run);
     for (const wrong of [{ workspace: "a/b" }, { part: 0 }, { number: 1.5 }, { memoryMb: 0 }, { report: undefined }, { order: -1 }]) {

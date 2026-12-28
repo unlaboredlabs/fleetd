@@ -51,6 +51,9 @@ export type Told = { t: "talk"; at: number };
 /** The driver has the whole conversation, of this length, and may begin. */
 export type DriverReady = {
   t: "ready";
+  /** Which taking over of the workspace this service is, as in a place's hello. The driver keeps the highest it was told
+   * and closes a link that says a lower one: that service has been replaced. */
+  holder: number;
   length: number;
   /** For a new driver: what happened after the conversation's end, to give the program first. */
   notice?: string;
@@ -118,7 +121,7 @@ export function driverward(m: Record<string, unknown>, data: Uint8Array): Driver
       return { t: "talk", at: whole(m.at, "at") };
     case "ready":
       noData("ready", data);
-      return { t: "ready", length: whole(m.length, "length"), ...maybe(m, "notice", string) };
+      return { t: "ready", holder: whole(m.holder, "holder", 1), length: whole(m.length, "length"), ...maybe(m, "notice", string) };
     case "talked":
       noData("talked", data);
       return { t: "talked", length: whole(m.length, "length") };

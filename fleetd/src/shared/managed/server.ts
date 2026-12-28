@@ -12,6 +12,8 @@
 //    permit and never lengthens one.
 //  - Its number, which rises each time the service places that part. A server never runs one older than the newest
 //    it was told of, nor one that was ended.
+//
+// A server that costs money by the hour also has a time to `stay`, so that one nobody reaches any more ends by itself.
 import { BadMessage, id, list, noData, oneOf, protocol, record, unknownMessage, whole } from "./wire.ts";
 
 export const PERMIT_MS = 30_000;
@@ -25,11 +27,17 @@ export type Vm = { workspace: string; part: number; number: number };
  * last is a late or repeated one, and is left out. */
 type Order = { order: number };
 
-/** This machine runs, with this memory, until the permit's end. One that runs goes on; other memory resizes it. */
+/** This machine runs, with this memory, until the permit's end. One that runs goes on; other memory resizes it. A
+ * machine's memory is all it takes on the server, what runs it there included. */
 export type Run = { t: "run"; memoryMb: number; report: number } & Vm & Order;
 /** This machine and any older of its part stop. */
 export type EndVm = { t: "end" } & Vm & Order;
-export type Serverward = Run | EndVm;
+/** The server is paid for until `forMs` after it SENT the report named, and then switches itself off, whatever runs on it
+ * and whether the link is open or not. The newest counts, shorter or longer; one naming a report that isn't its own, or
+ * that it no longer knows, gives nothing. A server begins with a stop time of its own, and joining gives it another or,
+ * to one of our own, none. */
+export type Stay = { t: "stay"; forMs: number; report: number } & Order;
+export type Serverward = Run | EndVm | Stay;
 
 /** All a server has, each time in whole. It speaks of a machine only as far as `order`: one ordered since may be
  * missing or show its old memory. */
@@ -72,6 +80,8 @@ export function serverward(m: In, data: Uint8Array): Serverward {
       return { t: "run", ...vm(m), ...order(m), memoryMb: whole(m.memoryMb, "memoryMb", 1), report: whole(m.report, "report", 1) };
     case "end":
       return { t: "end", ...vm(m), ...order(m) };
+    case "stay":
+      return { t: "stay", ...order(m), forMs: whole(m.forMs, "forMs", 1), report: whole(m.report, "report", 1) };
     default:
       return unknownMessage(m.t);
   }

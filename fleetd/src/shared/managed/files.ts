@@ -14,7 +14,9 @@
 // When both places changed the same files (`meets`), the computer's version stands, whichever came first. The record
 // decides that, as it saves a lot whose sender hadn't `seen` the other's change: the other version is kept there to be
 // read, and the agent is told. What our side passes on is what stands. A place decides only one thing: it refuses a
-// path where it has a change that isn't in the record yet, which is the later one and comes with its next lot.
+// path where it has a change that the lot's sender hadn't seen. That whole path as it is there, a folder with all that
+// is in it, then belongs to its next lot, though nothing else changed: what the change alone says can be less than what
+// stayed there, and both sides have to end the same.
 import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
@@ -107,13 +109,16 @@ export function* answer({ no, after }: Pick<Lot, "no" | "after">, refused: reado
 
 /** Paths as an agent is told of them: LIMITS.names at most. Where there are more, a folder stands for those in it. */
 export function named(paths: readonly string[]): string[] {
-  let names = [...new Set(paths)];
-  let depth = names.reduce((most, path) => Math.max(most, path.split("/").length - 1), 0);
-  while (names.length > LIMITS.names) {
-    depth--;
-    names = [...new Set(names.map((path) => path.split("/").slice(0, depth + 1).join("/") || "/"))];
+  const parts = [...new Set(paths)].map((path) => path.split("/"));
+  const at = (depth: number) => [...new Set(parts.map((names) => names.slice(0, depth + 1).join("/") || "/"))];
+  // The deepest cut that leaves few enough.
+  let [low, high] = [0, parts.reduce((most, names) => Math.max(most, names.length - 1), 0)];
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (at(middle).length > LIMITS.names) high = middle - 1;
+    else low = middle;
   }
-  return names;
+  return at(low);
 }
 
 /** An absolute path with nothing in it to resolve, below "/". Whether it is one the lot may touch is for `under`. */
