@@ -514,7 +514,8 @@ function service() {
   /** Dials of the server's own link, and of its machines' streams (the address has more behind it). */
   const dials: { authorization: string | null; messages: Poolward[]; closed?: number; socket?: Socket }[] = [];
   const streams: { path: string; authorization: string | null; got: Uint8Array[]; closed?: number; socket?: Socket }[] = [];
-  const at = { refuse: false };
+  /** `first`: what a machine's stream is sent the moment it opens. */
+  const at: { refuse: boolean; first?: Uint8Array } = { refuse: false };
   const listening = Bun.serve<{ dial?: (typeof dials)[number]; stream?: (typeof streams)[number] }, never>({
     port: 0,
     hostname: "127.0.0.1",
@@ -528,7 +529,10 @@ function service() {
       return server.upgrade(request, { data }) ? undefined : new Response("", { status: 400 });
     },
     websocket: {
-      open: (ws) => void ((ws.data.dial ?? ws.data.stream)!.socket = ws),
+      open(ws) {
+        (ws.data.dial ?? ws.data.stream)!.socket = ws;
+        if (ws.data.stream && at.first) ws.send(at.first);
+      },
       message(ws, data) {
         const bytes = new Uint8Array(data as unknown as Uint8Array);
         if (ws.data.stream) ws.data.stream.got.push(bytes);
@@ -544,7 +548,7 @@ function service() {
 const size = (chunks: Uint8Array[]): number => chunks.reduce((sum, chunk) => sum + chunk.length, 0);
 
 test("a machine's stream is joined byte for byte, made again after either end drops it, held back by a slow machine, and ended by a refusal", async () => {
-  const { streams, url } = service();
+  const { streams, at, url } = service();
   const path = join(folder(), "run", "link");
   keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })));
   const vms = new FakeVms();
@@ -569,10 +573,17 @@ test("a machine's stream is joined byte for byte, made again after either end dr
   expect(Buffer.concat(machine.got).equals(down)).toBe(true);
   expect(Buffer.concat(there.got).equals(up)).toBe(true);
 
-  // The service drops it (a deploy): both halves are made again. Then the machine's end is over: the same.
+  // The service drops it (a deploy): both halves are made again. What the service says the moment the new one opens,
+  // before the machine's end is there, is the first the machine gets.
+  at.first = Uint8Array.of(1, 2, 3);
   there.socket!.close(1012);
   ({ service: there, machine } = await pair(1));
+  at.first = undefined;
   expect(vms.streams[0]!.stream.closed).toBe(true);
+  there.socket!.send(Uint8Array.of(4));
+  await until(() => size(machine.got) === 4);
+  expect([...Buffer.concat(machine.got)]).toEqual([1, 2, 3, 4]);
+  // Then the machine's end is over: the same.
   machine.close();
   ({ service: there, machine } = await pair(2));
   expect(streams[1]!.closed).toBe(1000);
@@ -589,12 +600,18 @@ test("a machine's stream is joined byte for byte, made again after either end dr
   machine.stuck = false;
   await until(() => size(machine.got) === (sent + 1) * chunk.length);
 
+  // A refusal of a sign-in that was replaced meanwhile says nothing of the new one: dialed again, with that.
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter3-hunter3" })));
+  there.socket!.close(4401);
+  ({ service: there, machine } = await pair(3));
+  expect(there.authorization).toBe("Bearer s1.hunter3-hunter3");
+
   // "Not this machine any more": nothing is dialed after it.
   there.socket!.close(4401);
   await until(() => machine.closed);
   await Bun.sleep(300);
-  expect(streams.length).toBe(3);
-  expect(log.join("\n")).not.toContain("hunter2");
+  expect(streams.length).toBe(4);
+  expect(log.join("\n")).not.toMatch(/hunter[23]/);
 }, 20_000);
 
 test("the link: its first word is a report, a cut is dialed again, an unreadable message ends it, a refusal is final", async () => {

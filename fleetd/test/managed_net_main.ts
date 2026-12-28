@@ -19,6 +19,27 @@ if (mode === "listen") {
     }
   }
   console.log("up");
+} else if (mode === "answer-later") {
+  // Hears one datagram on 9000, and answers where it came from only when told to on its standard input.
+  let from: { port: number; address: string } | undefined;
+  const socket = await Bun.udpSocket({
+    port: 9000,
+    socket: {
+      data(_socket, _bytes, port, address) {
+        from = { port, address };
+        console.log(`from ${address}`);
+      },
+    },
+  });
+  console.log("up");
+  for await (const _ of console) {
+    if (from) socket.send("for the first", from.port, from.address);
+    console.log("sent");
+  }
+} else if (mode === "hear") {
+  await Bun.udpSocket({ port: Number(rest[0]), socket: { data: () => (console.log("heard"), process.exit(0)) } });
+  console.log("up");
+  setTimeout(() => (console.log("nothing"), process.exit(0)), 700);
 } else if (mode === "probe") {
   // Each "host port": whether a connection to it opens within half a second.
   const reached = await Promise.all(
@@ -116,6 +137,56 @@ if (mode === "listen") {
     // And it is the walls that do it: without them the same machine reaches all of it.
     sh("nft delete table inet fleetd_vms");
     out.without = walls();
+
+    // A machine that went leaves the kernel's memory of what it began, and the next one gets its slot and address:
+    // an answer to the first is not for the second. (Asked of the walls first, then without them, where it is.)
+    const after = async (walled: boolean) => {
+      const one = "v4444444444444444444444dd";
+      const two = "v5555555555555555555555ee";
+      const machine = async (ns: string, name: string) => {
+        sh(`ip netns add ${ns} && ip link add ${tapOf(name)} type veth peer name eth0 netns ${ns} && ip -n ${ns} link set lo up`);
+        const net = await network.up(name, 20);
+        // Making a tap puts the walls up, too: without them, only the way out is kept.
+        if (!walled) {
+          sh("nft delete table inet fleetd_vms");
+          const bare = "table ip bare\ndelete table ip bare\ntable ip bare { chain leaving { type nat hook postrouting priority srcnat; ip saddr 10.213.0.0/16 masquerade; }; }\n";
+          if (Bun.spawnSync(["nft", "-f", "-"], { stdin: Buffer.from(bare) }).exitCode !== 0) throw new Error("no way out without the walls");
+        }
+        sh(`ip -n ${ns} addr add ${net.address} dev eth0 && ip -n ${ns} link set eth0 up && ip -n ${ns} route add default via ${net.gateway}`);
+      };
+      const lines = (child: Bun.Subprocess<"pipe" | "ignore", "pipe", "inherit">) => {
+        const reader = child.stdout.getReader();
+        return async () => new TextDecoder().decode((await reader.read()).value).trim();
+      };
+      await machine("old", one);
+      const outside = Bun.spawn(inside("net", ...self, "answer-later"), { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+      listeners.push(outside);
+      const said = lines(outside);
+      await said();
+      sh(`ip netns exec old ${process.execPath} -e 'const s = await Bun.udpSocket({ port: 7777 }); s.send("hi", 9000, "44.0.0.2"); await Bun.sleep(50); s.close()'`);
+      const heard = await said();
+      // What stands for its tap goes with the namespace, a moment later.
+      const gone = async (name: string) => {
+        while ((await taps()).includes(tapOf(name))) await Bun.sleep(10);
+      };
+      sh("ip netns del old");
+      await gone(one);
+      await machine("new", two);
+      const next = Bun.spawn(inside("new", ...self, "hear", "7777"), { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+      listeners.push(next);
+      const got = lines(next);
+      await got();
+      outside.stdin.write("now\n");
+      await said();
+      const reached = (await got()) === "heard";
+      outside.kill("SIGKILL");
+      await outside.exited;
+      sh("ip netns del new");
+      await gone(two);
+      if (!walled) sh("nft delete table ip bare");
+      return { "the first was heard outside": heard.startsWith("from "), "its answer reached the next": reached };
+    };
+    out.after = { walled: await after(true), without: await after(false) };
 
     // A machine that went takes its tap with it; a real tap is made for one that has none, and goes the same way.
     const third = "v3333333333333333333333cc";

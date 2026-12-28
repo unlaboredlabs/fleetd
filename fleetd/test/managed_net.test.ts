@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 /** What the walls are made of, which a kernel may lack. */
-const NEEDS = "table inet t { chain a { type filter hook prerouting priority raw; fib saddr . iif oif missing drop; ct state established accept; }; chain b { type nat hook postrouting priority srcnat; masquerade; }; }";
+const NEEDS = "table inet t { set s { typeof oifname . ct mark; }; chain a { type filter hook prerouting priority raw; fib saddr . iif oif missing drop; ct mark set meta iif; ct state established oifname . ct mark @s accept; }; chain b { type nat hook postrouting priority srcnat; masquerade; }; }";
 const main = join(import.meta.dir, "managed_net_main.ts");
 const way = process.platform !== "linux" ? undefined : [["unshare", "-Urnm"], ["sudo", "-n", "unshare", "-nm"]].find((enter) => Bun.spawnSync([...enter, "sh", "-c", `command -v ip && echo '${NEEDS}' | nft -f -`]).exitCode === 0);
 if (!way) console.warn("managed_net.test.ts: skipped, no way here to be root of a network namespace with what the walls are made of");
@@ -35,6 +35,11 @@ test.skipIf(!way)("a machine reaches the public internet and nothing else, and n
     again: walled,
     // The same machine with the walls taken away: it is they that hold.
     without: { internet: true, "other machine": true, "its gateway, the server": true, "the server's public address": true, "the other machine's gateway": true, "private neighbour": true, "metadata address": true },
+    // A slot used again: what the kernel remembers of the machine before isn't let through to the one after.
+    after: {
+      walled: { "the first was heard outside": true, "its answer reached the next": false },
+      without: { "the first was heard outside": true, "its answer reached the next": true },
+    },
     taps: { made: ["vm1", "vm2", "vm3"], "the third is a tap": true, "after two went": ["vm1"] },
   });
 }, 30_000);

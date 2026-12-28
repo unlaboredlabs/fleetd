@@ -9,7 +9,8 @@
 //
 // Cut, or closed by either end: both halves are dropped and made again, at once and then with the link's waits, for
 // as long as the machine is there. What wasn't confirmed is sent again by the two ends themselves. A dial answered
-// with 401, or closed with 4401, says this machine isn't the part's newest any more: nothing is dialed after it.
+// with 401, or closed with 4401, says this machine isn't the part's newest any more: nothing is dialed after it,
+// unless the server's own sign-in was replaced meanwhile, which that answer says nothing of.
 import type { Vm } from "../../shared/managed/server.ts";
 import { dial, type Dial, keptLink, type Open } from "./link.ts";
 import type { Stream, Vms } from "./vms.ts";
@@ -19,7 +20,7 @@ const HOLD_AT = 256 << 10;
 const LOOK_MS = 5;
 
 /** Joins what `to` names to what `connect` gives, until `end`. */
-export function vmLink(on: Pick<Dial, "to" | "log"> & { connect(): Promise<Stream> }): { end(): void } {
+export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refused">> & { connect(): Promise<Stream> }): { end(): void } {
   type Joined = { link: Open; stream?: Stream; over: boolean; toMachine: number; last: Promise<void> };
   let now: Joined | undefined;
   const drop = (joined: Joined, code: number) => {
@@ -34,13 +35,21 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & { connect(): Promise<Strea
     opened(link) {
       const joined: Joined = { link, over: false, toMachine: 0, last: Promise.resolve() };
       now = joined;
-      // Nothing of the service's is read before there is a machine to give it to.
+      // Nothing more of the service's is read before there is a machine to give it to. What came with the link's
+      // opening is here already: it waits for the machine like all that follows, in order.
       link.hold();
-      on.connect().then(
-        async (stream) => {
+      const ready = on.connect();
+      joined.last = ready.then(
+        (stream) => {
           if (joined.over) return stream.close();
           joined.stream = stream;
-          link.go();
+        },
+        () => {},
+      );
+      ready.then(
+        async (stream) => {
+          if (joined.over) return;
+          if (joined.toMachine <= HOLD_AT) link.go();
           try {
             for await (const chunk of stream) {
               if (joined.over) return;
@@ -60,18 +69,18 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & { connect(): Promise<Strea
     },
     message(data, binary) {
       const joined = now;
-      if (!joined?.stream || joined.over) return;
+      if (!joined || joined.over) return;
       if (!binary) return drop(joined, 1003);
-      const { stream, link } = joined;
+      const { link } = joined;
       joined.toMachine += data.length;
       if (joined.toMachine > HOLD_AT) link.hold();
       // In the order they came, one after the other.
       joined.last = joined.last
-        .then(() => stream.write(data))
+        .then(() => (joined.over ? undefined : joined.stream?.write(data)))
         .then(
           () => {
             joined.toMachine -= data.length;
-            if (joined.toMachine <= HOLD_AT && !joined.over) link.go();
+            if (joined.toMachine <= HOLD_AT && joined.stream && !joined.over) link.go();
           },
           () => drop(joined, 1000),
         );
@@ -80,7 +89,7 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & { connect(): Promise<Strea
       if (now) drop(now, 1000);
       now = undefined;
     },
-    refused: () => true,
+    refused: on.refused ?? (() => true),
   });
 }
 
@@ -88,11 +97,15 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & { connect(): Promise<Strea
 export function vmLinks(path: string, vms: Pick<Vms, "connect">, port: number, log: (line: string) => void): (vm: Vm, name: string) => () => void {
   return (vm, name) => {
     const where = `${vm.workspace}/${vm.part}/${vm.number}`;
+    let dialed: string | undefined;
     return vmLink({
       to() {
-        const kept = keptLink(path)?.link;
-        return kept && { url: `${kept.url.replace(/\/$/, "")}/vm/${where}`, bearer: `${kept.server}.${kept.secret}` };
+        const kept = keptLink(path);
+        dialed = kept?.raw;
+        return kept && { url: `${kept.link.url.replace(/\/$/, "")}/vm/${where}`, bearer: `${kept.link.server}.${kept.link.secret}` };
       },
+      // As for the server's own link: a refusal of a sign-in that was replaced meanwhile says nothing of the new one.
+      refused: () => keptLink(path)?.raw === dialed,
       connect: () => vms.connect(name, port),
       log: (line) => log(`${where}: ${line}`),
     }).end;
