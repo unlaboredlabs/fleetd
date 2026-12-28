@@ -162,6 +162,7 @@ it("shows the workspace's sign-in to an owner, and changes the method and the do
   await pick("Sign in with", "Any method");
   expect(asked.signin).toEqual([{ require: null }]);
   expect(dom.host.querySelector("[data-require='any']")).not.toBeNull();
+  expect(dom.host.textContent).toContain("Everyone signs in with Google, GitHub, Apple or an emailed code.");
   const join = toggle("data-domain-join");
   if (join === null) throw new Error("no join switch");
   await click(join);
@@ -213,6 +214,7 @@ it("connects the company's sign-in once a domain is verified, tests it and requi
   dom.remount();
   signin = { ...signin, company: company({ state: "connected", provider: "Okta", outside: 2 }) };
   await render(<Signin />);
+  expect(dom.host.textContent).toContain("Everyone signs in with Google, GitHub, Apple, an emailed code or your company's sign-in.");
   expect(companyRow()?.textContent).toContain("Connected. Test it before you require it.");
   expect(companyRow()?.textContent).toContain("2 admins and members have an email outside @acme.com");
   await click(button("Test"));

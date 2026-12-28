@@ -76,7 +76,7 @@ fleetd people remove <personId>            # remove
 
 On a fleetd cloud workspace, owners and admins open **Settings › Workspace › People › Sign-in**:
 
-- **Sign-in method**: any method (Google, GitHub or an emailed code), or **Google only**. With Google only, admins
+- **Sign-in method**: any method (Google, GitHub, Apple or an emailed code), or **Google only**. With Google only, admins
   and members signing in another way are refused for this workspace.
 - **Email domains**: **Add domain** (then **Manage domains**) opens a page to add your company's domain and verify it
   with a DNS record.

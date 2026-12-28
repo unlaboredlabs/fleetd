@@ -59,7 +59,10 @@ It opens your workspace only. For other workspaces they have, they sign in the w
 
 ## If it stops working {#broken}
 
-An owner signs in with Google, GitHub or an emailed code and opens the same page. The button there opens the
+If your provider is down, an owner can still sign in with Google, GitHub, Apple or an emailed code. On the web app's
+**Sign in to [workspace] again** page, press **Sign in another way**.
+
+Open **Settings › Workspace › People › Sign-in**. The button under **Company sign-in** opens the
 connection, to renew a certificate for example: **Manage** while it's connected, **Continue setup** if it stopped being
 active, **Connect** if it was removed. Once it's connected, **Test** shows whether it works again. If you need everyone
 in meanwhile, set **Sign in with** back to **Any method**. Before you do, remove anyone who has left the company under

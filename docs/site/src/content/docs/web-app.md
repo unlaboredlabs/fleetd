@@ -11,7 +11,7 @@ The web app is for fleetd cloud only. A workspace you run yourself uses the [des
 
 ## Get started {#get-started}
 
-Sign in with Google, GitHub or a code sent by email. A new workspace opens on **Get started**, three steps:
+Sign in with Google, GitHub, Apple or a code sent by email. A new workspace opens on **Get started**, three steps:
 
 1. **Pick a repo**: connect GitHub and pick a repo fleetd may work on, or start without one.
 2. **Connect a model**: the same providers as Settings › AI & models: **Claude**, **Google Antigravity**, **OpenAI** and
