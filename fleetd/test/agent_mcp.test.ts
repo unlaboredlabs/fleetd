@@ -24,7 +24,7 @@ describe("agent-mcp", () => {
     for (const status of ["fixed", "open", "note"]) {
       const input = report(status);
       const call = decodeLeadCall(callOf("worker", "report", input));
-      expect(readVerdict(call as Record<string, unknown>).resolved).toEqual(input.resolved);
+      expect(readVerdict(call as Record<string, unknown>)).toMatchObject(input);
     }
     expect(() => decodeLeadCall({ op: "review_verdict", ...report("unknown") })).toThrow("unknown variant");
   });
