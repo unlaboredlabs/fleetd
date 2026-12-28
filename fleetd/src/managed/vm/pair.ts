@@ -39,6 +39,8 @@ export const MODEL_URL = `http://127.0.0.1:${MODEL_PORT}`;
  */
 export const WEB_PORT = 8081;
 export const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+/** What a row with `web` gives its program, and nothing else gets: https goes to the web door, the model door stays direct. */
+export const WEB_ENV = { HTTPS_PROXY: WEB_URL, NO_PROXY: "127.0.0.1,localhost" };
 
 /** A coding program, as its box needs to know it. The table of programs is the driver's. */
 export type Program = {

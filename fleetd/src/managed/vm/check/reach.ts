@@ -4,9 +4,11 @@
 // machine; a program box gets nowhere. What is refused is first shown to answer when the machine itself asks.
 import { readFileSync } from "node:fs";
 import { cloneUrl } from "../../../shared/git_host.ts";
+import { programs } from "../../driver/index.ts";
 import { boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import { BOX_ENV, MODEL_PORT, WEB_URL, type Pair, type Program } from "../pair.ts";
+import { BOX_ENV, MODEL_PORT, MODEL_URL, type Pair, type Program } from "../pair.ts";
+import { ROWS } from "./programs/rows.ts";
 import { askWeb, must, output, same, walls } from "./walls.ts";
 
 /** Where ./out.ts listens: on the machine's gateway (the server below it) and on a private address beside that. */
@@ -20,7 +22,7 @@ if (import.meta.main) {
   const all = pairs(machine);
   const { wall, done } = await walls();
   const gateway = /fleetd\.net=[^, ]+,([^, ]+)/.exec(readFileSync("/proc/cmdline", "utf8"))?.[1];
-  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], web: true, memoryMb: 384, processes: 64 };
+  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], web: programs.claude.web, memoryMb: 384, processes: 64 };
   const shell = (pair: Pair, line: string) => output(pair.command.command(["bash", "-c", line]));
   const made: Pair[] = [];
 
@@ -59,10 +61,19 @@ if (import.meta.main) {
     const got = await output(a.program.command(["-e", `console.log(${ask("https://example.com")}, "|", ${ask("http://1.1.1.1")})`]));
     must(/^none \S+ \| none \S+$/.test(got.out), `the program box: ${JSON.stringify(got)}`);
   });
-  await wall("a program box gets a page over https through its web door, by name", async () => {
-    const page = `await fetch("https://example.com", { proxy: ${JSON.stringify(WEB_URL)} }).then(async (got) => got.status + " " + (await got.text()).includes("Example Domain"), (error) => "none " + (error.code ?? error.name))`;
-    const got = await output(a.program.command(["-e", `console.log(${page})`]));
-    same(got.out, "200 true", `the page: ${got.err}`);
+  await wall("a program started as Claude Code is gets a page over https through its web door, by name, and its model door as before", async () => {
+    // The stand-in runs with what Claude Code's own row gives the program: nothing here names the door.
+    const { env } = programs.claude.prepare(ROWS.find((row) => row.name === "claude")!.start(a.work, crypto.randomUUID()), "", MODEL_URL).start(undefined);
+    const model = Bun.serve({ unix: a.doors.model, fetch: () => new Response("the model door") });
+    const ask = (url: string) => `await fetch(${url}).then(async (got) => got.status + " " + (await got.text()).includes("Example Domain"), (error) => "none " + (error.code ?? error.name))`;
+    const code = `console.log(${ask(`"https://example.com"`)}, "|", await fetch(process.env.ANTHROPIC_BASE_URL).then((got) => got.text(), (error) => "none " + (error.code ?? error.name)))`;
+    try {
+      const ran = Bun.spawn(a.program.command(["-e", code]), { env: { ...BOX_ENV, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+      const [out, err] = await Promise.all([new Response(ran.stdout).text(), new Response(ran.stderr).text()]);
+      same(out.trim(), "200 true | the model door", `the page and the model door: ${err}`);
+    } finally {
+      await model.stop(true);
+    }
   });
   await wall("the web door reaches no more than the command box: not the server, a private neighbour, the supplier's own address, the other agent, the box itself or the model door", async () => {
     const other = (await shell(b, "hostname -I")).out;
