@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { Change, Task } from "fleetd/contracts";
 import { FakeNode } from "fleetd/fakes/node";
 import type { LeadCallFrame, LeadResultFrame } from "fleetd/hub/lead_calls/types";
-import { HELD } from "fleetd/hub/train/notes";
+import { BLOCKED_PREFIX, HELD, peopleUnread } from "fleetd/hub/train/notes";
 import type { Tx } from "../../src/area.ts";
 import { Github } from "../../src/github/index.ts";
 import type { Instance } from "../../src/instance.ts";
@@ -20,6 +20,7 @@ import { CI_WAITS, ciGithub, ciWaitsJob, keepMonitor, MONITOR_DUE, summary, type
 import { executors } from "../../src/tasks/executor/index.ts";
 import { follower } from "../../src/tasks/follow.ts";
 import { stillUp, upReason, upTasks } from "../../src/tasks/still_up.ts";
+import { note } from "../../src/train/note.ts";
 import { create } from "../../src/train/records.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { instance, project, type TestDb, team, startPair, stopTeamsCluster, asTeam as runAsTeam } from "../harness.ts";
@@ -325,6 +326,47 @@ test("others waiting on a PR hear that its writer ended without fixing it, not w
   await as(t, (tx) => tx`delete from ci_waits where task_id = 'T2'`);
   await pass(t);
   await told(t, "its CI failed, and its writer ended without fixing it");
+});
+
+const BLOCKED = `${BLOCKED_PREFIX}review found 1 must-fix`;
+
+test("others waiting on a PR hear nothing for half an hour after a long review found something, however long ago its writer ended", async () => {
+  const t = await othersPr("others-long-review", "done", { state: "reviewing" });
+  await one.service.db.transaction(t, (tx) => note(tx, clock, "X1", BLOCKED));
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+  clock.at = NOW + HALF_HOUR;
+  await pass(t);
+  await told(t, "its review found blocking issues, and its writer ended without fixing it");
+});
+
+test("others waiting on a PR hear nothing while a new agent of its order has it, by its result alone", async () => {
+  const t = await othersPr("others-replaced", "failed", { state: "reviewing", lastError: BLOCKED });
+  await as(t, (tx) => tx`insert into tasks (machine_id, project_id, workstream_id, state, thread_id, data)
+    select machine_id, project_id, workstream_id, 'running', 'th-3', (data - 'endedAt') || '{"taskId":"T3","state":"running"}'::jsonb from tasks where n = 2`);
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+  await as(t, (tx) => tx`delete from tasks where n = 3`);
+  await pass(t);
+  await told(t, "its review found blocking issues, and its writer failed with nobody taking it over");
+});
+
+test("others waiting on a PR hear nothing while its ended writer waits on its checks, unless it conflicts and gets none", async () => {
+  const t = await othersPr("others-checks", "done", { state: "reviewing", lastError: BLOCKED });
+  await as(t, (tx) => tx`insert into ci_waits (task_id, url, created_ms, merged) values ('T2', ${PR}, ${NOW}, null)`);
+  await pass(t);
+  expect((await waits(t)).find((w) => w.task_id === "T1")?.merged).toBe("");
+  await as(t, async (tx) => {
+    await tx`update changes set state = 'needs_rebase', data = data || '{"state":"needs_rebase","lastError":"conflicts with main"}'::jsonb`;
+  });
+  await pass(t);
+  expect((await waits(t)).find((w) => w.task_id === "T1")?.merged).toBe("it conflicts with its base and is back with its writer, and its writer ended without fixing it");
+});
+
+test("others waiting on a PR hear nothing while people's reviews of it can't be read", async () => {
+  const t = await othersPr("others-unread", "done", { state: "reviewing", lastError: peopleUnread("acme/shop") });
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
 });
 
 test("others waiting on a PR hear that its order is closed", async () => {

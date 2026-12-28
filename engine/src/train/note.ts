@@ -1,9 +1,9 @@
 // What a Change waits for, in its `lastError`, and which side of its review that puts its time on: with its reviewers, or
 // back with its writer. Kept apart from ./changes.ts for the message queue, which ends a wait here (./delivery.ts).
 import type { Change, ProjectRef } from "fleetd/contracts";
-import { peopleHold } from "fleetd/hub/reviews/people_rules";
 import { isoMs } from "fleetd/hub/store/time";
 import { beingFixed, heldFor } from "fleetd/hub/train/notes";
+import { WAIT_FIXING } from "fleetd/hub/train/states";
 import type { Clock } from "fleetd/shared/clock";
 import { append, type Tx } from "../area.ts";
 import { retell } from "../chat/messages.ts";
@@ -13,14 +13,8 @@ export async function emit(tx: Tx, clock: Clock, r: ProjectRef, type: string, su
   await append(tx, clock, { at: isoMs(clock.now()), type: type as never, machineId: r.machineId, projectId: r.projectId, summary, data });
 }
 
-/** A Change held until people's reviews of it are read, on a host that may not hold a merge for them itself. */
-export const peopleUnread = (repo: string) => `${peopleHold(repo)}not read yet`;
-
-/** Back with its writer for what was found (the hub's rule); one whose people's reviews aren't read yet has nothing to fix. */
-const isFixing = (c: Change) => beingFixed(c) && c.lastError !== peopleUnread(c.repo);
-
 /** Which side of its review a Change's time is on, told by its events: back with its writer, or being reviewed. */
-export const reviewSide = (c: Change) => (records.IN_REVIEW.includes(c.state) ? { fixing: isFixing(c) } : {});
+export const reviewSide = (c: Change) => (records.IN_REVIEW.includes(c.state) ? { fixing: beingFixed(c) } : {});
 
 /** Whether a ready Change enters held by its `hold` label, told by its `change.state` event. */
 export const holdSide = (c: Change) => (c.state === "ready" && heldFor(c) === "hold" ? { heldFor: "hold" as const } : {});
@@ -30,8 +24,8 @@ export const holdSide = (c: Change) => (c.state === "ready" && heldFor(c) === "h
  * was found, or was taken up again. A state it moves to says so in its own event.
  */
 export async function sideChanged(tx: Tx, clock: Clock, was: Change, now: Change): Promise<void> {
-  if (was.state !== now.state || isFixing(was) === isFixing(now)) return;
-  const fixing = isFixing(now);
+  if (was.state !== now.state || beingFixed(was) === beingFixed(now)) return;
+  const fixing = beingFixed(now);
   await emit(tx, clock, now.projectRef, "change.fixing", `${now.changeId} ${fixing ? "back with its writer" : "being reviewed again"}: ${now.repo}#${now.prNumber}`, {
     changeId: now.changeId, workstreamId: now.workstreamId, repo: now.repo, prNumber: now.prNumber, fixing,
   });
@@ -62,6 +56,10 @@ export async function note(tx: Tx, clock: Clock, changeId: string, text: string)
   const was = await records.get(tx, changeId, true);
   if (!was) return;
   const updated = { ...was, lastError: await records.note(tx, changeId, text) };
+  if (beingFixed(updated) && was.lastError !== updated.lastError) {
+    await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${changeId}, ${WAIT_FIXING}, ${was.repo}, ${was.headSha}, ${clock.now()}, 'waiting')
+      on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms`;
+  }
   await sideChanged(tx, clock, was, updated);
   await holdChanged(tx, clock, was, updated);
 }

@@ -18,8 +18,6 @@ export type TaskView = {
   state: string;
   /** Parked on a usage limit: it goes on by itself once the limit resets. */
   parked?: boolean;
-  /** When it ended, once it did. */
-  endedAt?: string;
   pr?: string;
   /** `result.prUrl`. */
   prUrl?: string;

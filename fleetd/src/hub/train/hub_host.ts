@@ -81,7 +81,6 @@ const notPorted = (what: string) => new Error(`${what} isn't running on this wor
 export function taskView(task: Task, model?: string): TaskView {
   const view: TaskView = { taskId: task.taskId, projectRef: task.projectRef, workstreamId: task.workstreamId, kind: task.kind, state: task.state };
   const result = (task as { result?: { prUrl?: string; tail?: string } }).result;
-  if (task.endedAt !== undefined) view.endedAt = task.endedAt;
   if (task.pr !== undefined) view.pr = task.pr;
   if (result?.prUrl !== undefined) view.prUrl = result.prUrl;
   if (result?.tail !== undefined) view.resultTail = result.tail;

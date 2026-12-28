@@ -8,7 +8,7 @@ import { clip } from "fleetd/hub/train/text";
 import { redact } from "fleetd/shared/redact";
 import { BACK_IDLE_MS, heldFor, timedOut } from "fleetd/hub/train/notes";
 import type { InHand } from "fleetd/hub/train/next_rules";
-import { isDraft } from "fleetd/hub/train/states";
+import { isDraft, WAIT_FIXING } from "fleetd/hub/train/states";
 import { ToolError } from "fleetd/shared/errors";
 import { numberOf, type Tx } from "../area.ts";
 import { together } from "../db.ts";
@@ -17,7 +17,7 @@ import { chatOrigin, type OrderSource, type Origin } from "../leads/requester.ts
 import { workstreamGet } from "../orders/workstreams.ts";
 import type { Pull } from "./host.ts";
 import { requireReviewOrders } from "./order_account.ts";
-import { latestFor, openOrderTasks, pushers } from "./records.ts";
+import { currentWriter, latestFor, openOrderTasks, pushers } from "./records.ts";
 
 export const STRANDED = "stranded";
 type Blocker = { key: string; why: string; findings?: boolean };
@@ -32,6 +32,9 @@ export function blocker(change: Change, review?: Blocker): Blocker | undefined {
   const key = fingerprint([change.headSha, change.patchId, change.state, review?.key ?? change.lastError]);
   return { key, why, ...(review?.findings ? { findings: true } : {}) };
 }
+
+/** Whether the Change went back conflicting with its base (the hub's back.ts). */
+const conflicting = (c: Change) => c.state === "needs_rebase" && c.lastError?.startsWith("conflicts with ") === true;
 
 const samePr = (change: Authored, url: string) => {
   const target = targetOf(url);
@@ -109,11 +112,17 @@ export async function inHand(tx: Tx, pr: Pick<Change, "projectRef" | "repo" | "p
     if (!task) return {};
     of = { ...pr, changeId: "", workstreamId: task.workstream_id, taskId: task.id };
   }
-  const authors = (await authorsOf(tx, [of])).get(of.changeId) ?? [];
-  // Its wait on its own PR can't bring it back to one that waits for its push.
-  for (const author of authors) if (!await writerReason(tx, of, author, now, true)) return { working: true };
+  const waits = latest ? await tx<{ kind: string; since: string; conflict: boolean }[]>`select kind, since_ms as since,
+    case when kind = ${STRANDED} then head = ${latest.headSha} and state::jsonb @> '{"conflict":true}' else false end as conflict
+    from train_waits where change_id = ${latest.changeId} and kind in (${STRANDED}, ${WAIT_FIXING})` : [];
+  // GitHub runs no CI on a PR that conflicts, so a wait on its checks brings nobody back.
+  const conflict = (latest !== undefined && conflicting(latest)) || waits.some((wait) => wait.conflict);
+  // The one the train has as its writer now, too: a new agent for it may name the PR in its result alone.
+  const authors = (await authorsOf(tx, [of, { ...of, taskId: await currentWriter(tx, of), branch: undefined }])).get(of.changeId) ?? [];
+  for (const author of authors) if (!await writerReason(tx, of, author, now, conflict)) return { working: true };
+  const fixing = waits.find((wait) => wait.kind === WAIT_FIXING);
   const last = authors.map(({ data }) => ({ state: data.state, atMs: Date.parse(data.endedAt ?? "") || 0 })).sort((a, b) => b.atMs - a.atMs)[0];
-  return { orderClosed: ((await workstreamGet(tx, of.workstreamId))?.state ?? "open") !== "open", ...(last ? { ended: last } : {}) };
+  return { orderClosed: ((await workstreamGet(tx, of.workstreamId))?.state ?? "open") !== "open", ...(fixing ? { fixingMs: Number(fixing.since) } : {}), ...(last ? { ended: last } : {}) };
 }
 
 export async function dueCi(tx: Tx, change: Change, now: number): Promise<boolean> {
@@ -133,7 +142,7 @@ export async function track(tx: Tx, change: Change, now: number, pull: Pull | un
   const same = row?.notice.key === problem.key;
   const since = same ? Number(row.since) : row || change.state === "reviewing" ? now : Date.parse(change.updatedAt);
   const paused = !pull || pull.draft || pull.labels?.some((label) => label.name.toLowerCase() === "hold") === true;
-  const conflict = pull?.mergeable === false || pull?.mergeable_state === "dirty" || (change.state === "needs_rebase" && change.lastError?.startsWith("conflicts with ") === true);
+  const conflict = pull?.mergeable === false || pull?.mergeable_state === "dirty" || conflicting(change);
   const notice: Notice = { ...(same ? row.notice : problem), paused, conflict };
   if (green !== undefined) {
     if (green && !notice.green && !notice.greenReported && !notice.receipt?.startsWith("queue:")) delete notice.receipt;

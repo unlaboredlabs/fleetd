@@ -62,8 +62,8 @@ export function upstreamOf(repo: string, n: number, latest: Change | undefined, 
   return { note: `${WAITING_ON}${repo}#${n}: ${why}`, failed };
 }
 
-/** Who is behind a PR: an agent at work on it now, else the last one to end, how and when; and whether its order is closed. */
-export type InHand = { working?: boolean; ended?: { state: string; atMs: number }; orderClosed?: boolean };
+/** Who is behind a PR: an agent at work on it now, else the last one to end, how and when; since when it is theirs to fix (`WAIT_FIXING`); and whether its order is closed. */
+export type InHand = { working?: boolean; ended?: { state: string; atMs: number }; fixingMs?: number; orderClosed?: boolean };
 
 const ENDED: Record<string, string> = { failed: "its writer failed with nobody taking it over", cancelled: "its writer was stopped with nobody taking it over" };
 
@@ -85,7 +85,7 @@ export function adrift(latest: Change | undefined, waiting: Waiting, by: InHand,
   // In review or waiting for it: its reviewers have it, not its writer.
   if (latest && !beingFixed(latest) && !isDraft(latest) && latest.state !== "needs_rebase" && latest.state !== "ci_failed") return still;
   if (!latest && !by.ended) return still;
-  if (now - Math.max(by.ended?.atMs ?? 0, latest ? parseMs(latest.updatedAt) ?? 0 : 0) < BACK_IDLE_MS) return still;
+  if (now - Math.max(by.ended?.atMs ?? 0, by.fixingMs ?? 0, latest ? parseMs(latest.updatedAt) ?? 0 : 0) < BACK_IDLE_MS) return still;
   const left = by.ended ? (ENDED[by.ended.state] ?? "its writer ended without fixing it") : "no agent is on record as its writer";
   return { note: `${waiting.note}, and ${left}`, failed: true };
 }

@@ -7,7 +7,7 @@ import { taskHooks } from "../src/hub/tasks/ports.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { trainArea } from "../src/hub/train/index.ts";
 import { start } from "../src/hub/train/loops.ts";
-import { BACK_IDLE_MS, BLOCKED_PREFIX, HELD } from "../src/hub/train/notes.ts";
+import { BACK_IDLE_MS, BLOCKED_PREFIX, HELD, peopleUnread } from "../src/hub/train/notes.ts";
 import { testHub } from "./hub-helpers.ts";
 import { workstream } from "./work-kit.ts";
 
@@ -74,6 +74,54 @@ test("a PR whose writer was stopped", async () => {
 test("a PR whose writer ended without fixing what its review found", async () => {
   r.change("reviewing", `${BLOCKED_PREFIX}1 blocking finding`, r.writer("done"));
   expect(await r.heard()).toEqual(failed("its review found blocking issues, and its writer ended without fixing it"));
+});
+
+const BLOCKED = `${BLOCKED_PREFIX}1 blocking finding`;
+const LEFT = failed("its review found blocking issues, and its writer ended without fixing it");
+
+test("a PR whose long review just found something gives its writer half an hour from then", async () => {
+  const change = r.change("reviewing", undefined, r.writer("done"));
+  const { train } = trainArea(r.hub);
+  train.note(change.changeId, BLOCKED);
+  expect(await r.heard()).toEqual(PENDING);
+  r.clock.ms += BACK_IDLE_MS - 1;
+  expect(await r.heard()).toEqual(PENDING);
+  // More findings go to it: half an hour from those.
+  train.note(change.changeId, `${BLOCKED_PREFIX}2 blocking findings`);
+  r.clock.ms += BACK_IDLE_MS - 1;
+  expect(await r.heard()).toEqual(PENDING);
+  r.clock.ms += 1;
+  expect(await r.heard()).toEqual(LEFT);
+});
+
+test("a PR whose ended writer waits on its checks, unless it conflicts and gets none, or on its merge", async () => {
+  const writer = r.writer("done");
+  const change = r.change("reviewing", BLOCKED, writer);
+  const wait = (merged: string | null) => {
+    r.hub.db.conn.run("DELETE FROM ci_waits");
+    r.hub.db.conn.run("INSERT INTO ci_waits (task_id, url, created_ms, merged) VALUES (?, ?, ?, ?)", [writer.taskId, PR, NOW, merged]);
+  };
+  wait(null);
+  expect(await r.heard()).toEqual(PENDING);
+  wait("");
+  expect(await r.heard()).toEqual(LEFT);
+  wait(null);
+  r.hub.db.conn.run("UPDATE changes SET state = 'needs_rebase', data = json_set(data, '$.state', 'needs_rebase', '$.lastError', 'conflicts with main') WHERE n = ?", [Number(change.changeId.slice(1))]);
+  expect(await r.heard()).toEqual(failed("it conflicts with its base and is back with its writer, and its writer ended without fixing it"));
+});
+
+test("a PR whose ended writer waits for its lead's answer", async () => {
+  const writer = r.writer("done");
+  r.change("reviewing", BLOCKED, writer);
+  r.hub.db.conn.run("INSERT INTO task_questions (task_id, question_id, asked_ms, question) VALUES (?, 'q', ?, 'Build?')", [writer.taskId, NOW]);
+  expect(await r.heard()).toEqual(PENDING);
+  r.hub.db.conn.run("DELETE FROM task_questions");
+  expect(await r.heard()).toEqual(LEFT);
+});
+
+test("a PR whose people's reviews couldn't be read yet has nothing for its writer to fix", async () => {
+  r.change("reviewing", peopleUnread("acme/web"), r.writer("done"));
+  expect(await r.heard()).toEqual(PENDING);
 });
 
 test("a PR whose order is closed, unless the train is already merging it", async () => {

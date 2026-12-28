@@ -10,15 +10,17 @@
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ChangeState, ProjectRef } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
+import { TaskRecords } from "../tasks/records.ts";
 import { prNote } from "./events.ts";
 import { type CheckRun, GhError, jobOf, NEXT_LABEL, type Pull, workflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rerunsJobs } from "./host_rules.ts";
 import { askAgain } from "./rerun.ts";
 import { waitsForLimit } from "./budget.ts";
-import { HEAD_STATES, QUEUED_STATES } from "./records.ts";
+import { HEAD_STATES, QUEUED_STATES, WAIT_FIXING } from "./records.ts";
 import { errorText } from "./records.ts";
 import type { Train } from "./service.ts";
+import { inConflict, writerReason } from "./stranded.ts";
 import {
   adrift,
   asksGitHub,
@@ -340,13 +342,13 @@ export async function upstreamForOthers(t: Train, r: ProjectRef, url: string): P
 /** Who is behind the PR: its writer, as a push or a new agent for it may have changed that, and its order. */
 function inHand(t: Train, r: ProjectRef, url: string, latest: Change | undefined): InHand {
   const id = latest ? t.withWriter(latest).taskId : t.host.prTask?.(r, url);
-  const task = id === undefined ? undefined : t.host.task(id);
+  const task = id === undefined ? undefined : TaskRecords.get(t.records.db.conn, id)?.task;
   const order = latest?.workstreamId ?? task?.workstreamId;
   const orderClosed = order !== undefined && t.host.workstream(order)?.open === false;
-  if (!task) return { orderClosed };
-  // Its wait on its own PR can't bring it back to one that waits for its push.
-  if (["running", "queued", "idle"].includes(task.state) || t.host.waitingOn?.(task.taskId, url) !== undefined) return { working: true };
-  return { orderClosed, ended: { state: task.state, atMs: parseMs(task.endedAt ?? "") ?? 0 } };
+  const fixingMs = latest && t.records.wait(latest.changeId, WAIT_FIXING)?.sinceMs;
+  if (!task) return { orderClosed, fixingMs };
+  if (!writerReason(t.records, { projectRef: r, prUrl: url }, task, t.nowMs(), latest !== undefined && inConflict(t.records, latest))) return { working: true };
+  return { orderClosed, fixingMs, ended: { state: task.state, atMs: parseMs(task.endedAt ?? "") ?? 0 } };
 }
 
 /** The task that wrote the PR, as its newest Change on the train has it. */
