@@ -100,7 +100,7 @@ RUN cd /root-fs \
  && find . -xdev -perm /6000 -type f -exec chmod ug-s {} + \
  && chmod 0755 fleetd/starter fleetd/shell fleetd/init \
  && mkdir -p proc sys dev run tmp data home root \
- && mkdir /out && mksquashfs /root-fs /out/root.squashfs -comp zstd -Xcompression-level 19 -b 262144 -all-root -no-xattrs \
+ && mkdir /out && mksquashfs /root-fs /out/root.squashfs -comp zstd -Xcompression-level 19 -b 16384 -all-root -no-xattrs \
       -mkfs-time "$EPOCH" -all-time "$EPOCH" -noappend -quiet -no-progress
 
 # What is in the root and on which terms, beside it and not in it (so the root stays small): a line for each package
