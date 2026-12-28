@@ -182,7 +182,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env, opencode?: OpencodeRelay): Driver {
+export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env, opencode?: OpencodeRelay, attachments?: string): Driver {
   const mask = spec.authMethod === "cached_token" && env.GROK_HOME
     ? grokOutput(env.GROK_AUTH_PATH ?? join(env.GROK_HOME, SIGNIN_FILE)) : (line: string) => line;
   // Give fleetd's own agent-mcp the Monitor socket
@@ -211,7 +211,7 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string,
     lastPromptSha,
     (sha) => writeFileSync(promptShaFile, sha),
   ), mask);
-  return separateLeadInputs(opencode ? opencodeDriver(spec as OpencodeSession, opencode, make) : make(spec, classify));
+  return separateLeadInputs(opencode ? opencodeDriver(spec as OpencodeSession, opencode, make, attachments) : make(spec, classify));
 }
 
 function agentDriver(acp: AcpDriver, mask: (line: string) => string): Driver {

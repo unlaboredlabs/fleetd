@@ -19,6 +19,7 @@ import type { Begin, Begun, Make, Program as Start, Ran, Run, Secret } from "../
 import { maskKeyShapes } from "../../../shared/session_copy.ts";
 import { ProgramHost, programs } from "../../driver/index.ts";
 import { Place } from "../../hands/place.ts";
+import { wallOf } from "../../driver/wall.ts";
 import { ensureProgram } from "../../programs.ts";
 import { Repos } from "../../repo/repos.ts";
 import { LINK_PORT } from "../hypervisor.ts";
@@ -73,6 +74,7 @@ const words = (error: unknown): string => (error instanceof Error ? error.messag
 async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["stand"]>[1]): Promise<Room> {
   const { agent } = make;
   let secrets: Secret[] = make.secrets ?? [];
+  let requests = new Masker(secrets);
   // As a session's conversation is masked today before it leaves its computer: the values, and what looks like a key.
   const mask = (lines: string): string => {
     const finder = Masker.thorough(secrets);
@@ -116,8 +118,10 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   let early: ReturnType<typeof linked> | undefined;
   const start = (given: Start) => {
     if (given.cwd !== pair.work && !given.cwd.startsWith(`${pair.work}/`)) throw new Error(`a program starts in its agent's folder, ${pair.work}`);
+    const lacks = wallOf(row.name, given);
+    if (lacks.length) throw new Error(`${row.name} isn't started without what its walls were checked with: ${lacks.join("; ")}`);
     const from = { ...given, env: { ...BOX_ENV, ...given.env, HOME: HOME_IN_BOX } };
-    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, maskBytes, serveCommands });
+    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, maskBytes, requestMasker: () => requests, serveCommands });
     if (early) program.connect(early);
     early = undefined;
     const mine = { program, started: program.start() };
@@ -233,6 +237,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     },
     secrets(values) {
       secrets = values;
+      requests = new Masker(values);
       binary = undefined;
     },
     close: async () => {

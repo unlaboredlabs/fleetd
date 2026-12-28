@@ -59,7 +59,7 @@ export function writeSettings(spec: OpencodeSession, relay: Pick<OpencodeRelay, 
 }
 
 /** The session's driver: `make` builds the ACP one, on the model's name as fleetd knows it. */
-export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, make: (spec: AcpSpec, classify: Classify) => Driver): Driver {
+export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, make: (spec: AcpSpec, classify: Classify) => Driver, attachments = given.cwd): Driver {
   const { connection } = given.opencode;
   const named = `${PROVIDER}/${connection.model.id}`;
   const model = connectionModelName(connection.id, connection.model.id);
@@ -118,7 +118,7 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
     const steers = out.length > 0;
     out.push(m.id);
     sessionId = m.params.sessionId;
-    const images = connection.model.images ? attachedImages(given.cwd, text) : [];
+    const images = connection.model.images ? attachedImages(attachments, text) : [];
     const blocks = images.map((url) => {
       const [, mimeType, data] = /^data:([^;]+);base64,(.*)$/su.exec(url)!;
       return { type: "image", mimeType, data };

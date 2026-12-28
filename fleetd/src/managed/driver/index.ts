@@ -5,5 +5,6 @@ export type { Link } from "./operations.ts";
 import { antigravity } from "./antigravity.ts";
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
+import { opencode } from "./opencode.ts";
 
-export const programs = { claude, codex, antigravity };
+export const programs = { claude, codex, antigravity, opencode };

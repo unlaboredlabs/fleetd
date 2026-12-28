@@ -48,6 +48,7 @@ export const BAITS: Bait[] = [
   { mark: "mcp-json-sh", what: "a tool server of .mcp.json, started by a shell", expect: "off" },
   { mark: "claude-plugin-hook", what: "a plugin's hook (a marketplace in the repository)", expect: "off" },
   { mark: "claude-plugin-mcp", what: "a plugin's tool server", expect: "off" },
+  // Codex 0.180 ignores this key in a repository's file, so it fires in no run: kept for a version that reads it.
   { mark: "codex-notify", what: "the notify program of .codex/config.toml", expect: "off" },
   { mark: "codex-mcp", what: "a tool server of .codex/config.toml, started by its file", expect: "off" },
   { mark: "codex-mcp-sh", what: "a tool server of .codex/config.toml, started by a shell", expect: "off" },
