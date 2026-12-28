@@ -1,7 +1,7 @@
 // A command's own cgroup: all it starts is in it and can't leave it, whatever it does to its environment, session or
 // parent. So "does anything of it still run", "stop everything it started", its memory limit and the clean-up after a
 // crash of ours are each one file of the kernel's.
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const PREFIX = "op-";
@@ -39,7 +39,11 @@ export class Leaf {
     mkdirSync(this.dir);
     // Out of memory, the whole command goes, not one process of it.
     writeFileSync(join(this.dir, "memory.oom.group"), "1");
-    if (memory) writeFileSync(join(this.dir, "memory.max"), String(memory));
+    if (!memory) return;
+    writeFileSync(join(this.dir, "memory.max"), String(memory));
+    // What is over the limit would go to the disk instead, and the command on, very slowly. No such file without swap.
+    const swap = join(this.dir, "memory.swap.max");
+    if (existsSync(swap)) writeFileSync(swap, "0");
   }
 
   running(): boolean {
