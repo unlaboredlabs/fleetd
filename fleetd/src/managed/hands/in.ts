@@ -85,7 +85,9 @@ export class Incoming {
     const { ready } = this.#lot!;
     await files.look(true);
     for (const { entry } of ready) {
-      if (entry.kind === "same" && files.get(entry.path)?.kind !== "file") throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+      if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
+      // Removed here past what the sender had seen: that is refused below, as any other change is.
+      if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
     }
     const refused: string[] = [];
     const last: { path: string; mode: number }[] = [];

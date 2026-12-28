@@ -62,8 +62,10 @@ export class Run {
       memory?: number;
       /** The most it may write, both streams together. */
       outputBytes: number;
-      /** More output is there, or input was taken. */
+      /** More output is there. */
       more: () => void;
+      /** Input can be taken again, after some couldn't. */
+      room: () => void;
       /** From here on nothing more is passed on. Called before the first byte that isn't is in its file. */
       full: (passed: Two) => void;
     },
@@ -81,7 +83,7 @@ export class Run {
     if (command.timeoutMs) this.#timer = setTimeout(() => this.#stop("time"), command.timeoutMs);
   }
 
-  /** Its bytes from `at` on. False when they can't be taken yet: `more` is called when they can. */
+  /** Its bytes from `at` on. False when they can't be taken yet: `room` is called when they can. */
   write(at: number, data: Uint8Array, last: boolean): boolean {
     if (this.closed) return true;
     if (this.#stdin && this.#stdin.waiting >= INPUT_WAITS) return false;
@@ -177,7 +179,7 @@ export class Run {
       if (input) {
         // One that never waits, whatever the command does with its own end.
         const write = mine[outputs.length]!;
-        this.#stdin = new Stdin(another(write), this.options.more);
+        this.#stdin = new Stdin(another(write), this.options.room);
         closeSync(write);
       }
       const marks = outputs.map((_, i) => {
