@@ -58,7 +58,7 @@ import { RECORDING_FILES, RECORDING_PART_BYTES, type RecordingFileName } from "f
 import { limitRefusal, perInstance, type Service, type Tx } from "../area.ts";
 import { DiskFull } from "../artifacts/disk_store.ts";
 import { migrateInstructionsToMemory } from "../artifacts/memory.ts";
-import { type ObjectPath, objects, type Objects, type Put, putThen } from "../artifacts/objects.ts";
+import { type ObjectPath, objects, type Objects, type Put, putThen, type Streamed } from "../artifacts/objects.ts";
 import { loops } from "../browser/jobs.ts";
 import { pieceOf } from "../browser/store.ts";
 import { refill } from "../chat/find.ts";
@@ -1593,6 +1593,30 @@ async function placeMemory(tx: Tx, staged: Staged[], files: Small[], now: number
   if (lost > 0) skipped.push(`${plural(lost, "memory file")} of a bot the export doesn't hold`);
 }
 
+/** The usual JSON array of [name, base64] pairs. A local folder larger than a batch is
+ * counted and hashed a file at a time, then read the same way for the disk store. */
+async function skillBundle(files: Small[], batchBytes: number): Promise<{ sha256: string; data: Uint8Array | Streamed }> {
+  async function* chunks() {
+    yield Buffer.from("[");
+    for (const [i, file] of files.entries()) {
+      if (i) yield Buffer.from(",");
+      yield Buffer.from(JSON.stringify([file.name, Buffer.from(await readSmall(file)).toString("base64")]));
+    }
+    yield Buffer.from("]");
+  }
+  const hash = createHash("sha256");
+  let length = 0;
+  let held: Uint8Array[] | undefined = [];
+  for await (const chunk of chunks()) {
+    hash.update(chunk);
+    length += chunk.length;
+    if (length > batchBytes) held = undefined;
+    held?.push(chunk);
+  }
+  const sha256 = hash.digest("hex");
+  return { sha256, data: held ? Buffer.concat(held) : { sha256, length, chunks } };
+}
+
 /** A skill folder of the file, as a row of `skills` and its other files' bundle. */
 type SkillFolder = { m: string; p: string; name: string; md: Small; install: unknown; files: string[]; bundle?: string };
 
@@ -1643,12 +1667,10 @@ async function skillFolders(staged: Staged[], files: Small[], skipped: string[],
     const folder: SkillFolder = { m: k.m, p: k.p, name: k.name, md, install, files: others.map((f) => f.name) };
     out.push(folder);
     if (others.length === 0) continue;
-    const contents: string[][] = [];
-    for (const f of others) contents.push([f.name, Buffer.from(await readSmall(f)).toString("base64")]);
-    const json = JSON.stringify(contents);
-    folder.bundle = createHash("sha256").update(json).digest("hex");
-    bundles.push({ path: ["skills", folder.bundle], data: json, type: "application/json", same: true });
-    bytes += Buffer.byteLength(json);
+    const { sha256, data } = await skillBundle(others, batchBytes);
+    folder.bundle = sha256;
+    bundles.push({ path: ["skills", sha256], data, type: "application/json", same: true });
+    bytes += data.length;
     if (bytes >= batchBytes) {
       await write(bundles);
       bundles = [];

@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { OBJECT_MAX_BYTES } from "../../src/artifacts/objects.ts";
 import { importSpace } from "../../src/plugs/transfer.ts";
 import { importBounds } from "../../src/transfer/import.ts";
 import { importsUnderWay } from "../../src/transfer/work.ts";
@@ -14,11 +17,15 @@ let id: string;
 let headers: Record<string, string>;
 beforeAll(async () => {
   cluster = await startOne();
-  id = await team(cluster.db, "moving");
+  id = await useTeam("moving");
+});
+async function useTeam(name: string) {
+  const id = await team(cluster.db, name);
   await noExtraBot(cluster.db, id);
   const owner = await personKey(cluster.db, id, "Ada", "P-ada");
-  headers = { host: `moving.${BASE_DOMAIN}`, authorization: `Bearer ${owner}` };
-});
+  headers = { host: `${name}.${BASE_DOMAIN}`, authorization: `Bearer ${owner}` };
+  return id;
+}
 afterAll(async () => {
   importSpace.fill(() => undefined);
   await stopCluster(cluster?.db, cluster?.one);
@@ -30,7 +37,7 @@ const request = (path: string, method = "GET", body?: string | Blob) =>
 async function begin() {
   const response = await request("imports", "POST");
   expect(response.status).toBe(201);
-  return (await response.json()) as { runId: string; maxBytes: number };
+  return (await response.json()) as { runId: string; maxBytes: number; pieceBytes: number };
 }
 
 test("only a whole, nonnegative disk measurement changes the shared limit", async () => {
@@ -72,6 +79,22 @@ test("the disk is measured again for each piece, including a replacement", async
   expect((await request(path, "DELETE")).status).toBe(204);
 });
 
+async function load(file = Bun.file(hub.file)) {
+  const { db, one } = cluster;
+  const { runId, pieceBytes } = await begin();
+  const path = `imports/${runId}`;
+  for (let n = 0; n * pieceBytes < file.size; n++) {
+    expect((await request(`${path}/${n + 1}`, "PUT", file.slice(n * pieceBytes, (n + 1) * pieceBytes))).status).toBe(200);
+  }
+  expect((await request(`${path}/start`, "POST")).status).toBe(202);
+  await waitUntil(async () => {
+    await one.jobs();
+    const [run] = await db.admin`select state from transfer_runs where run_id = ${runId}`;
+    return ["done", "failed"].includes(run?.state) && !importsUnderWay(one.service).length;
+  }, "the import to finish", { tries: 2000 });
+  return (await request(`runs/${runId}`)).json();
+}
+
 test("losing disk space during the load rolls back rows and files, and the same export can be tried again", async () => {
   const source = await open(hub);
   try {
@@ -84,18 +107,6 @@ test("losing disk space during the load rolls back rows and files, and the same 
   const bounds = importBounds(one.service);
   let available = 8 * GiB;
   importSpace.fill(() => available);
-  const load = async () => {
-    const { runId } = await begin();
-    const path = `imports/${runId}`;
-    expect((await request(`${path}/1`, "PUT", Bun.file(hub.file))).status).toBe(200);
-    expect((await request(`${path}/start`, "POST")).status).toBe(202);
-    await waitUntil(async () => {
-      await one.jobs();
-      const [run] = await db.admin`select state from transfer_runs where run_id = ${runId}`;
-      return ["done", "failed"].includes(run?.state) && !importsUnderWay(one.service).length;
-    }, "the import to finish");
-    return (await request(`runs/${runId}`)).json();
-  };
   // A small stand-in for the shared row limit. Only a valid disk reading replaces it.
   bounds.unpackedMax = 1024;
   available = Infinity;
@@ -110,3 +121,37 @@ test("losing disk space during the load rolls back rows and files, and the same 
   bounds.landed = () => {};
   expect(await load()).toMatchObject({ state: "done" });
 });
+
+test("a local skill can span more than one object's worth of files", async () => {
+  const source = place();
+  const previous = headers;
+  try {
+    const teamId = await useTeam("assets");
+    importSpace.fill(() => 50 * GiB);
+    (await open(source)).close();
+    const dir = join(source.home, "skills", "global", "assets");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), "---\nname: assets\ndescription: Files.\n---\n");
+    const hash = createHash("sha256").update("[");
+    for (let i = 0; i < 10; i++) {
+      const file = Buffer.alloc(20 * 1024 ** 2, i);
+      const name = `f${i}.bin`;
+      writeFileSync(join(dir, name), file);
+      if (i) hash.update(",");
+      hash.update(JSON.stringify([name, file.toString("base64")]));
+    }
+    const sha = hash.update("]").digest("hex");
+    await exportOf(source, { secrets: false });
+    expect(await load(Bun.file(source.file))).toMatchObject({ state: "done" });
+    const [skill] = await cluster.db.admin`select bundle_sha from skills where team_id = ${teamId} and name = 'assets'`;
+    expect(skill?.bundle_sha).toBe(sha);
+    const bundle = Bun.file(join(hub.dir, "files", "objects", "t", teamId, "skills", sha));
+    expect(bundle.size).toBeGreaterThan(OBJECT_MAX_BYTES);
+    const written = createHash("sha256");
+    for await (const part of bundle.stream()) written.update(part);
+    expect(written.digest("hex")).toBe(sha);
+  } finally {
+    headers = previous;
+    source.done();
+  }
+}, 60_000);
