@@ -201,6 +201,9 @@ export const CAP_SESSION_RESTORE = "session_restore";
 export const CAP_FOLDER_COPY = "folder_copy";
 /** Takes `folder_restore`: restores a no-repo bot's folder tar archive into a target folder on the node. */
 export const CAP_FOLDER_RESTORE = "folder_restore";
+/** Answers `history_copy` and takes `history_restore`: a bot's repo with its whole Git history, as a Git bundle in pieces
+ * (shared/history_copy.ts). */
+export const CAP_GIT_HISTORY = "git_history";
 /** Takes `SessionLaunch.keyFallback`: a turn on a person's own plan that hits the plan's usage limit goes on on the
  * workspace's key, in the same session, and the session's summary says so (`SessionSummary.keyFallback`). */
 export const CAP_KEY_FALLBACK = "key_fallback";
