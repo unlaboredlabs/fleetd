@@ -47,8 +47,8 @@ function done(personId: string, login?: Logins): void {
 
 /**
  * `claude_signin`: without `code`, a new sign-in started in the program `claude` answers (any waiting one ends) and the
- * page to sign in at; with `code`, that sign-in finished and the subscription's fingerprint. A code Claude refuses
- * leaves the sign-in waiting for another.
+ * page to sign in at; with `code`, that sign-in finished and the subscription's fingerprint. A code copied in part
+ * leaves the sign-in waiting for another; a whole one Claude refuses ends it.
  */
 export async function claudeSignin(
   home: string,

@@ -1,8 +1,9 @@
 // `fleetd vault …` on the hub (vault-design §2): the vault's root key, where it's kept, and its recovery code. It reads
 // the key file beside the hub's home and the hub's database directly (WAL makes that safe while the hub runs); a
-// passphrase or a recovery code is read from stdin, never from the command line, so it stays out of shell history.
+// passphrase or a recovery code is typed at the terminal without showing, or read from stdin when that is a pipe or
+// a file, and never taken from the command line, so it stays off the screen and out of shell history.
 import { existsSync } from "node:fs";
-import { readLine } from "./tty.ts";
+import { Cancelled, readHidden } from "./tty.ts";
 import { ArgError, parse } from "./args.ts";
 import { isLiveHubHome, liveHubRefusal, resolveHome } from "./common.ts";
 import { type CliResult, err, ok } from "./result.ts";
@@ -16,10 +17,14 @@ import { keyDir, keyFromRecoveryCode, type KeyMode, recoveryCode, VaultKeyError,
 const fail = (code: number, message: string) => err(code, `fleetd: ${message}\n`);
 const RESTART = "Restart the workspace so it reads the key again: fleetd workspace restart (or fleetd workspace start, for one run by hand).";
 
+/**
+ * A passphrase or a recovery code: typed at a terminal, it never shows; from a pipe or a file it is stdin's next line,
+ * undefined when there is none. Ctrl-C or Ctrl-D at the terminal throws Cancelled, before anything was changed.
+ */
 async function secretLine(prompt: string): Promise<string | undefined> {
-  if (process.stdin.isTTY) process.stderr.write(prompt);
-  const line = await readLine();
-  return line?.replace(/\r?\n$/, "");
+  const line = await readHidden(prompt);
+  if (line === undefined && process.stdin.isTTY) throw new Cancelled();
+  return line;
 }
 
 /** The key set as the hub would load it; a passphrase-kept one is opened with a passphrase from stdin. */
@@ -151,6 +156,7 @@ export async function vaultCommand(argv: string[]): Promise<CliResult> {
     }
   } catch (e) {
     if (e instanceof VaultKeyError) return fail(1, e.message);
+    if (e instanceof Cancelled) return fail(1, "cancelled; nothing was changed");
     throw e;
   }
 }

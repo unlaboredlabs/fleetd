@@ -478,6 +478,9 @@ case " $* " in
     elif mkdir .git/copy3 2>/dev/null; then
       echo "cp: readlink: ./active: Invalid argument" >&2
       exit 1
+    elif mkdir .git/copy4 2>/dev/null; then
+      echo "cp: skipping file './active', as it was replaced while being copied" >&2
+      exit 1
     fi;;
 esac
 exec "${Bun.which("cp")}" "$@"`, { mode: 0o755 });

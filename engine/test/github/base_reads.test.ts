@@ -53,9 +53,10 @@ test("where the base was when its watch began is read from GitHub's history of i
     const got = await reads(all, { pushes, gone }).since("main", last, sha(4), 50_000);
     return [got.commits.length, got.rewritten, got.unsure];
   };
-  // The commit it was at is known by the push before the watch began, or by the first one after it.
+  // The commit it was at is known by the push before the watch began.
   expect(await since([pushed(60, 1, 4), pushed(40, 0, 1)])).toEqual([3, false, false]);
-  expect(await since([pushed(70, 3, 4), pushed(50, 1, 3)])).toEqual([3, false, false]);
+  // A history that begins after the watch did: a push it leaves out may have come before its oldest.
+  expect(await since([pushed(70, 3, 4), pushed(50, 1, 3)])).toEqual([3, false, true]);
   // No history, one that begins with the branch itself, one longer than is read, a refusal, and a commit there no more.
   expect(await since([])).toEqual([3, false, true]);
   expect(await since([pushed(60, 0, 4)])).toEqual([3, false, true]);
@@ -74,4 +75,11 @@ test("a base whose last commit GitHub no longer has, or that was never read, is 
     expect(await subjects(reads(all, { gone: true }), sha(1), count + 1)).toEqual(want);
     expect(await subjects(reads(all), NO_COMMIT, count + 1)).toEqual(want);
   }
+});
+
+test("a branch that isn't there and a repo with no commit yet are told apart", async () => {
+  const tip = (status: number) =>
+    baseReads({ github: { rest: async () => { throw new GithubError("no", status); } }, auth: {} } as unknown as At, "acme/shop").tip("main");
+  expect(await tip(404)).toBeUndefined();
+  expect(await tip(409)).toBeNull();
 });

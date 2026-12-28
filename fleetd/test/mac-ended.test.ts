@@ -14,6 +14,7 @@ import { TaskRecords } from "../src/hub/tasks/records.ts";
 import { ended, host } from "../src/node/mac_tool/index.ts";
 import { ENDED_QUIET, Host, REFUSED_AGAIN, USED_GRACE } from "../src/node/mac_tool/host.ts";
 import { foldersOf, inUse, leftBy, type Program, programs } from "../src/node/mac_tool/leftovers.ts";
+import { errnoName } from "../src/node/util.ts";
 import type { NodeAction } from "../src/shared/node_link.ts";
 import { testNode } from "./node_helpers.ts";
 import { addMachine, FakeLink, testHub } from "./screens_helpers.ts";
@@ -228,6 +229,16 @@ for (const how of ["counts on at the next node, also when the disk took no file 
     let managed = host(mac.node);
     const [dir, other] = [join(managed.root, "T1"), join(managed.root, "T2")];
     const pids: number[] = [];
+    const stopPair = () => {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (e) {
+          // Closing the server's socket can let the client exit before its turn.
+          if (errnoName(e) !== "ESRCH") throw e;
+        }
+      }
+    };
     try {
       const bun = (code: string) => [process.execPath, "-e", code];
       const pair = async () => {
@@ -263,8 +274,10 @@ for (const how of ["counts on at the next node, also when the disk took no file 
         expect(await end(USED_GRACE + 30_000)).toBe(false);
       } else {
         expect(await end(0)).toBe(true);
-        for (const pid of pids) process.kill(pid, "SIGKILL");
+        expect(alive(pids[1]!)).toBe(true);
+        stopPair();
         await until(() => !pids.some(alive));
+        pids.length = 0;
         await pair();
         managed.agent(caller("T1"));
         const again = USED_GRACE + 60_000;
@@ -273,7 +286,7 @@ for (const how of ["counts on at the next node, also when the disk took no file 
         expect(await end(again + USED_GRACE + 30_000)).toBe(false);
       }
     } finally {
-      for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+      stopPair();
       managed.stop();
       mac.done();
     }

@@ -50,9 +50,9 @@ import { redact } from "fleetd/shared/redact";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
-import { NO_COMMIT } from "../../github/base_reads.ts";
+import { type BaseReads, landedSince, NO_COMMIT, type Push } from "../../github/base_reads.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "../../github/index.ts";
-import { wakeLead } from "../../leads/lead_wakes.ts";
+import { holdLanding, tellLandings, wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
 import { runsOn } from "../github_reach.ts";
 import { BIND_JOB, git } from "./bind.ts";
@@ -76,6 +76,7 @@ import {
   MERGING_GRACE_MS,
   onGithub,
   originOf,
+  OUTPUT_TAIL_MAX,
   parseCommit,
   prUrl,
   rewriteKey,
@@ -171,7 +172,13 @@ export function scanJob(node: WorkNode) {
   return outsideJob(
     async ({ team, service, clock }, job) => {
       const scope = job.data as WorkScope;
-      const roots = await service.db.transaction(team, (tx) => store.rootsIn(tx, scope, clock.now()));
+      // Before the first ask: what lands while a read is failing is of the watch it begins.
+      const started = clock.now();
+      const roots = await service.db.transaction(team, async (tx) => {
+        await store.watchFailing(tx, scope, NO_COMMIT);
+        return store.rootsIn(tx, scope, started);
+      });
+      let read = false;
       const hosted = roots.filter((r) => r.project.machineId === RUNNER_ID).map((r) => r.project);
       // Whether git on each machine this scan asked reached GitHub: one answer from it is enough.
       const reach = new Map<string, boolean>();
@@ -181,14 +188,18 @@ export function scanJob(node: WorkNode) {
           if (project.machineId === RUNNER_ID) {
             // One read for all of them, and the last: they come after every machine's.
             await scanner.scanApp(hosted);
+            read = !scanner.unread;
             break;
           }
-          if (await scanner.scan()) break;
+          read = await scanner.scan();
+          if (read) break;
         } catch (error) {
           console.warn(`landings: scan failed: ${failure(error)}`);
           break;
         }
       }
+      // The watch of a base never read starts here, so what lands from now on is told once it is.
+      if (roots.length > 0 && !read) await service.db.transaction(team, (tx) => store.startWatch(tx, scope, NO_COMMIT, started));
       for (const [machine, reached] of reach) {
         try {
           if (reached) await found(service, team, node, machine, true);
@@ -266,12 +277,19 @@ type Context = {
   /** The train has been merging a Change on the repo for under MERGING_GRACE_MS: a commit not recorded yet waits. */
   merging: boolean;
   pulls?: MergedPull[];
+  /** GitHub's history of the base's pushes, newest first: null when it doesn't say. */
+  pushes?: Push[] | null;
+  /** The base's first-parent commits from the first one asked for (`lineOf`), oldest first. */
+  line?: string[];
 };
 
-/** A commit read for a landing. */
-type Read = { landing: Landing; rewriteKey: string; body: string };
+/** A commit read for a landing. `mergedMs`: when its PR was merged, where the host said. */
+type Read = { landing: Landing; rewriteKey: string; body: string; mergedMs?: number };
 
 class Scanner {
+  /** This scan said why the base wasn't read. */
+  unread = false;
+
   constructor(
     private readonly service: Service,
     private readonly team: string,
@@ -306,26 +324,48 @@ class Scanner {
     return this.service.clock.now();
   }
 
-  /** False when the node didn't answer (another project's root may). */
-  async scan(): Promise<boolean> {
-    const baseRef = `refs/heads/${this.scope.base}`;
-    const remote = await this.remote(["ls-remote", "origin", baseRef]);
-    if (!remote) return false;
+  /** What origin lists of its branches, asked with `args`; undefined when it wasn't read, which is said. */
+  private async listed(args: string[]): Promise<string | undefined> {
+    const remote = await this.remote(["ls-remote", ...args]);
+    if (!remote) return undefined;
     if (!gitOk(remote)) {
       await this.unreachable(remote);
-      return false;
+      return undefined;
     }
     this.reached(true);
-    const head = lsRemoteSha(remote.out, baseRef);
-    if (head === undefined) return true;
+    return remote.out;
+  }
+
+  /** False when the base wasn't read here (from another project's root it may be). */
+  async scan(): Promise<boolean> {
+    const baseRef = `refs/heads/${this.scope.base}`;
     const watch = await this.tx((tx) => store.watch(tx, this.scope));
+    // For a base never read, every branch: a repo with no commit yet has nothing to read, one with others has lost it.
+    const never = !watch || watch.lastSha === NO_COMMIT;
+    let out = await this.listed(never ? ["--heads", "origin"] : ["origin", baseRef]);
+    if (out === undefined) return false;
+    if (never && out.trim() === "") return true;
+    let head = lsRemoteSha(out, baseRef);
+    if (never && head === undefined && out.length >= OUTPUT_TAIL_MAX) {
+      // More branches than the node's answer keeps.
+      out = await this.listed(["origin", baseRef]);
+      if (out === undefined) return false;
+      head = lsRemoteSha(out, baseRef);
+    }
+    if (head === undefined) {
+      await this.failed({ kind: "no_branch", why: "no_branch" }, [this.project]);
+      return false;
+    }
     if (!watch) {
       // The watch starts now: nothing older is reported.
       await this.tx((tx) => store.watchAt(tx, this.scope, head, this.now()));
       return true;
     }
     if (watch.lastSha === head) {
-      await this.tx((tx) => store.scanOk(tx, this.project));
+      await this.tx(async (tx) => {
+        await store.scanOk(tx, this.project);
+        await tellLandings(tx, this.service.clock, this.scope);
+      });
       return true;
     }
     const fetched = await this.remote(["fetch", "--no-tags", "--quiet", "origin", `+${baseRef}:refs/remotes/origin/${this.scope.base}`]);
@@ -337,80 +377,98 @@ class Scanner {
     await this.tx((tx) => store.scanOk(tx, this.project));
     const cx = await this.tx((tx) => this.context(tx));
     let last = watch.lastSha;
-    // A watch the App's failed first read began: git says what is dated since, not where the base was then.
-    let missing = last === NO_COMMIT;
+    let missing = false;
+    // For a watch a failed first read began.
+    let first: string[] | undefined;
+    if (last === NO_COMMIT) {
+      const found = await this.sinceFailed(head, watch.sinceMs, cx);
+      if (!found) return false;
+      [first, missing] = [found.shas, found.unsure];
+    }
     let read = 0;
     while (read < SCAN_MAX) {
-      const listed = await this.newCommits(last, head, watch.sinceMs);
+      const listed: [string[], boolean] | undefined = first ? [first.slice(0, SCAN_MAX), false] : await this.newCommits(last, head, watch.sinceMs);
       if (!listed) return false;
       const [shas, rewritten] = listed;
       if (shas.length === 0) {
         await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
+        await this.tell();
         break;
       }
       for (const sha of shas) {
         const one = await this.read(sha, cx);
         if (!one) return false;
         // Likely the train's own merge, not recorded yet: the next scan reads it again.
-        if (cx.merging && one.landing.route !== "train") return true;
-        await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+        if (cx.merging && one.landing.route !== "train") {
+          await this.tell();
+          return true;
+        }
+        const landedMs = await this.landedMs(one, cx, () => this.lineOf(sha, head, cx));
+        if (landedMs === undefined) return false;
+        await this.land(one, cx, rewritten, landedMs, missing ? watch.sinceMs : undefined);
         missing = false;
         last = sha;
         read++;
       }
+      // More than one scan reads: the next goes on from the last recorded.
+      if (first && read === first.length) last = head;
+      first = undefined;
     }
     return true;
   }
 
   /**
    * The base read as the team's App, for `projects`, the bots on fleetd's own computers whose work lands there: what
-   * `scan` does with git, with GitHub's own comparison in place of a fetch. A repo of another host isn't read.
+   * `scan` does with git, with GitHub's own comparison in place of a fetch. A repo of another host isn't read, which is said.
    */
   async scanApp(projects: ProjectRef[]): Promise<void> {
     const repo = repoOfKey(this.scope.repoKey);
-    if (repo === undefined || !onGithub(this.scope)) return;
-    // Before the first ask: what lands while GitHub is still answering, or failing to, is of this watch.
+    if (repo === undefined || !onGithub(this.scope)) return await this.failed({ kind: "not_read", why: "not_read" }, projects);
+    // Before the first ask: what lands while GitHub is still answering is of this watch.
     const started = this.now();
     try {
       const app = await this.node.app(this.service, this.team, repo);
-      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects, started);
+      if (!app) return await this.failed({ kind: "no_app", why: "no_app" }, projects);
       const head = await app.tip(this.scope.base);
       const watch = await this.tx((tx) => store.watch(tx, this.scope));
-      if (head === undefined) {
-        // A repo with no commit yet has nothing to read; a branch that had one is gone.
-        if (watch && watch.lastSha !== NO_COMMIT) await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
-        return;
-      }
+      // A repo with no commit yet has nothing to read; one that had one lost the branch.
+      if (head === null && (!watch || watch.lastSha === NO_COMMIT)) return;
+      if (!head) return await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
+      let more = false;
       if (watch && watch.lastSha !== head) {
         const { commits, rewritten, unsure } = await app.since(this.scope.base, watch.lastSha, head, watch.sinceMs);
-        const recorded = await this.tx((tx) => store.landed(tx, this.scope, commits.map((c) => c.sha)));
+        const line = commits.map((c) => c.sha);
+        const recorded = await this.tx((tx) => store.landed(tx, this.scope, line));
         const fresh = commits.filter((c) => !recorded.has(c.sha));
         const cx = await this.tx((tx) => this.context(tx));
         let missing = unsure;
         for (const commit of fresh.slice(0, SCAN_MAX)) {
           const one = await this.landingOf(commit, await app.paths(commit.sha), cx);
           // Likely the train's own merge, not recorded yet: the next scan reads it again.
-          if (cx.merging && one.landing.route !== "train") return;
-          await this.land(one, cx, rewritten, missing ? watch.sinceMs : undefined);
+          if (cx.merging && one.landing.route !== "train") return await this.tell();
+          const landedMs = await this.landedMs(one, cx, async () => line.slice(line.indexOf(commit.sha)), app);
+          if (landedMs === undefined) return;
+          await this.land(one, cx, rewritten, landedMs, missing ? watch.sinceMs : undefined);
           missing = false;
         }
         // The rest at the next scan, from the last one recorded.
-        if (fresh.length <= SCAN_MAX) await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
+        more = fresh.length > SCAN_MAX;
+        if (!more) await this.moveTo(head, cx, missing ? watch.sinceMs : undefined);
       } else if (!watch) await this.tx((tx) => store.watchAt(tx, this.scope, head, started));
       await this.tx(async (tx) => {
         for (const project of projects) await store.scanOk(tx, project);
+        if (!more) await tellLandings(tx, this.service.clock, this.scope);
       });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
       const kind = unanswered(error) ? "unanswered" : rateLimitedUntil(error) !== undefined ? "rate_limited" : "refused";
-      await this.unread({ kind, why: kind === "refused" ? error.message : kind }, projects, started);
+      await this.failed({ kind, why: kind === "refused" ? error.message : kind }, projects);
     }
   }
 
-  /** GitHub didn't let the App read the base. The watch of one never read starts at `started`, so what lands from then on is told. */
-  private async unread(error: FetchError, projects: ProjectRef[], started: number): Promise<void> {
-    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, started));
-    await this.failed(error, projects);
+  /** Tells the scope's leads what this read found landed, with what the ones before it left untold. */
+  private tell(): Promise<void> {
+    return this.tx((tx) => tellLandings(tx, this.service.clock, this.scope));
   }
 
   /** Moves the watch to `head`. `unsureSinceMs`: as `land`'s. */
@@ -429,7 +487,7 @@ class Scanner {
     if (sinceMs === undefined) return;
     for (const project of cx.projects) {
       console.warn(`landings: what landed since ${isoMs(sinceMs)} may not all be recorded project=${project.projectId}`);
-      await wakeLead(tx, this.service.clock, project, trainLine(unsureLine(this.scope, isoMs(sinceMs))));
+      await holdLanding(tx, this.service.clock, project, this.scope, { unsure: unsureLine(this.scope, isoMs(sinceMs)) });
     }
   }
 
@@ -442,6 +500,7 @@ class Scanner {
 
   /** The base wasn't read for `projects`: the log says of what kind, and each one's lead is told once, with why. */
   private async failed(error: FetchError, projects: ProjectRef[]): Promise<void> {
+    this.unread = true;
     const line = trainLine(scanFailedLine(this.scope, this.project.machineId, this.root, error));
     const said = error.kind === "other" || error.kind === "not_run" || error.kind === "refused" ? ` (${unnamed(error.why)})` : "";
     for (const project of projects) console.warn(`landings: the base was not read project=${project.projectId}: ${error.kind}${said}`);
@@ -473,7 +532,7 @@ class Scanner {
 
   /**
    * The base's first-parent commits after `last` that aren't recorded yet, oldest first, as many as the node's output
-   * kept, and whether the base was rewritten (one never read wasn't). Undefined when the node didn't answer.
+   * kept, and whether the base was rewritten. Undefined when the node didn't answer.
    */
   private async newCommits(last: string, head: string, sinceMs: number): Promise<[string[], boolean] | undefined> {
     const ancestor = await this.git(["merge-base", "--is-ancestor", last, head]);
@@ -498,7 +557,7 @@ class Scanner {
       .filter((l) => l.length === head.length && /^[0-9a-fA-F]+$/.test(l))
       .reverse();
     const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
-    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor) && last !== NO_COMMIT];
+    return [shas.filter((sha) => !recorded.has(sha)), !gitOk(ancestor)];
   }
 
   /** The landing `sha` is, with its route and links; undefined when the node didn't answer. */
@@ -521,18 +580,22 @@ class Scanner {
   /** The landing `commit` is, with its route and links. */
   private async landingOf(commit: Commit, paths: string[], cx: Context): Promise<Read> {
     const origin = originOf(commit.subject, commit.body);
+    let mergedMs: number | undefined;
     let change = cx.merged.find((c) => c.mergedSha === commit.sha);
     let route: LandingRoute = change ? "train" : origin.pr !== undefined ? "pr_outside" : "direct_push";
     if (cx.repo !== undefined) {
       const repo = cx.repo;
       if (origin.head === undefined || origin.pr === undefined) {
-        cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? [];
-        let pull = cx.pulls.find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
+        let pull = (await this.pulls(repo, cx)).find((p) => origin.pr === p.number || p.mergeSha?.toLowerCase() === commit.sha);
+        // One the message names may have been merged elsewhere, or as another commit.
+        let own = pull !== undefined && this.mergedAs(pull, commit.sha);
         if (!pull && route === "direct_push") {
           // A rebase merge's earlier commits: the host names only its last one as the merge commit.
           pull = ((await this.node.mergedPullsOf(this.service, this.team, repo, commit.sha)) ?? []).find((p) => p.base === this.scope.base);
+          own = true;
         }
         if (pull) {
+          if (own) mergedMs = parseMs(pull.mergedAt);
           origin.pr = pull.number;
           origin.head ??= pull.head;
           origin.host ??= "github";
@@ -573,17 +636,118 @@ class Scanner {
       ...(task ? { taskId: task.taskId } : {}),
       claimIds: [],
     };
-    return { landing, rewriteKey: rewriteKey(commit), body: commit.body };
+    return { landing, rewriteKey: rewriteKey(commit), body: commit.body, ...(mergedMs !== undefined ? { mergedMs } : {}) };
+  }
+
+  /** The repo's PRs merged lately, asked for once a scan. */
+  private async pulls(repo: string, cx: Context): Promise<MergedPull[]> {
+    return (cx.pulls ??= (await this.node.mergedPulls(this.service, this.team, repo, this.now() - MERGED_LOOKBACK_MS)) ?? []);
+  }
+
+  /** The PR was merged into this base as the commit. */
+  private mergedAs(pull: MergedPull, sha: string): boolean {
+    return pull.base === this.scope.base && pull.mergeSha?.toLowerCase() === sha;
+  }
+
+  /**
+   * When the commit reached the base, asked only for one that would end a claim: the claims made later are of work begun
+   * since, on a branch used again. Its PR's merge says it, else GitHub's history of the base's pushes. Where neither
+   * does, when it was made: a claim made after that may be of new work, so it is left alone.
+   * `lineOf`: the base's first-parent commits from it on. `app`: the base as this scan reads it, which fails when
+   * GitHub doesn't answer now. Undefined when the node didn't answer.
+   */
+  private async landedMs({ landing, body, mergedMs }: Read, cx: Context, lineOf: () => Promise<string[] | undefined>, app?: BaseReads): Promise<number | undefined> {
+    // git's and the hosts' times are in whole seconds: to the end of each.
+    if (mergedMs !== undefined) return mergedMs + 999;
+    const now = this.now();
+    const claims = await this.tx((tx) => store.activeIn(tx, this.scope));
+    if (!claims.some((c) => claimMatch(c, landing, body)?.ends !== undefined)) return now;
+    // A message that names its PR and branch had nothing to look up until here.
+    const merged = cx.repo !== undefined && landing.prNumber !== undefined ? (await this.pulls(cx.repo, cx)).find((p) => this.mergedAs(p, landing.sha)) : undefined;
+    const mergedAt = merged && parseMs(merged.mergedAt);
+    if (mergedAt !== undefined) return mergedAt + 999;
+    const made = (parseMs(landing.at) ?? 0) + 999;
+    if (cx.pushes === undefined) cx.pushes = (app ? await app.pushes(this.scope.base) : await this.pushes(cx)) ?? null;
+    if (!cx.pushes?.length) return made;
+    const line = await lineOf();
+    if (!line) return undefined;
+    // The first push that left the base at the commit, or at one after it.
+    const on = new Set(line);
+    const pushed = cx.pushes.findLast((p) => on.has(p.after.toLowerCase()));
+    // One that found it there already is only the oldest GitHub still lists.
+    if (!pushed || on.has(pushed.before.toLowerCase())) return made;
+    return (parseMs(pushed.timestamp) ?? 0) + 999;
+  }
+
+  /** The base's first-parent commits from `sha` to `head`, oldest first; undefined when the node didn't answer. */
+  private async lineOf(sha: string, head: string, cx: Context): Promise<string[] | undefined> {
+    if (!cx.line) {
+      const line = await this.firstParents(`${sha}..${head}`);
+      if (!line) return undefined;
+      cx.line = [sha, ...line.map((c) => c.sha)];
+    }
+    return cx.line.slice(cx.line.indexOf(sha));
+  }
+
+  /** The first-parent commits of `range`, oldest first, with when each was made; undefined when the node didn't answer. */
+  private async firstParents(range: string, ...only: string[]): Promise<{ sha: string; atSecs: number }[] | undefined> {
+    const line: { sha: string; atSecs: number }[] = [];
+    // As many at a time as the node's answer keeps: a time, a sha of up to 64 and two separators each.
+    const each = Math.floor(OUTPUT_TAIL_MAX / 78);
+    for (let read = each; read === each; ) {
+      const listed = await this.git(["rev-list", "--first-parent", "--timestamp", `--max-count=${each}`, `--skip=${line.length}`, ...only, range]);
+      if (!listed || !gitOk(listed)) return undefined;
+      const rows = listed.out.split("\n").filter(Boolean).map((row) => row.trim().split(" "));
+      line.push(...rows.map(([at, sha]) => ({ sha: sha!, atSecs: Number(at) })));
+      read = rows.length;
+    }
+    return line.reverse();
+  }
+
+  /** What landed on a base never read since its first read failed, as git here lists it by GitHub's history of its pushes; undefined when the node didn't answer. */
+  private async sinceFailed(head: string, sinceMs: number, cx: Context): Promise<{ shas: string[]; unsure: boolean } | undefined> {
+    cx.pushes = (await this.pushes(cx)) ?? null;
+    let silent = false;
+    const listed = async (range: string, ...only: string[]) => {
+      const line = await this.firstParents(range, ...only);
+      silent ||= line === undefined;
+      return line ?? [];
+    };
+    const { commits, unsure } = await landedSince(cx.pushes ?? [], sinceMs, {
+      after: async (sha) => {
+        const on = await this.git(["merge-base", "--is-ancestor", sha, head]);
+        silent ||= on === undefined;
+        // 1: on another line. Else git here doesn't have it.
+        return on && (gitOk(on) || on.code === 1) ? { commits: await listed(`${sha}..${head}`), on: gitOk(on) } : undefined;
+      },
+      dated: (sha = head) => listed(sha, `--since=${Math.floor(sinceMs / 1000)}`),
+    });
+    if (silent) return undefined;
+    const shas = commits.map((c) => c.sha);
+    const recorded = await this.tx((tx) => store.landed(tx, this.scope, shas));
+    return { shas: shas.filter((sha) => !recorded.has(sha)), unsure };
+  }
+
+  /** GitHub's history of the base's pushes, for a base git on a machine reads; undefined when GitHub can't be asked. */
+  private async pushes({ repo }: Context): Promise<Push[] | undefined> {
+    if (repo === undefined || !onGithub(this.scope)) return undefined;
+    try {
+      return await (await this.node.app(this.service, this.team, repo))?.pushes(this.scope.base);
+    } catch (error) {
+      if (!(error instanceof GithubError)) throw error;
+      return undefined;
+    }
   }
 
   /**
    * In one transaction: records the landing and moves the watch to it, ends the claims it matches, renews those its
-   * author's push goes on with, and wakes the scope's leads for an outside route. A commit rewritten from one already
-   * recorded (after a force push) only moves the watch. A commit recorded already, by a scan before this one, ends
-   * nothing again. The scope's row is locked first, as a claim's decision does (./ledger.ts says the order).
-   * `unsureSinceMs`: when what landed since then couldn't all be found, which is told too.
+   * author's push goes on with, and holds a line for the scope's leads for an outside route (`tell`). A commit
+   * rewritten from one already recorded (after a force push) only moves the watch. A commit recorded already, by a
+   * scan before this one, ends nothing again. The scope's row is locked first, as a claim's decision does (./ledger.ts
+   * says the order). Each lead's wake row comes next, before any event (`holdLanding`).
+   * `landedMs`: when it reached the base; a claim made since isn't its. `unsureSinceMs`: when what landed since then couldn't all be found, which is told too.
    */
-  private async land(read: Read, cx: Context, rewritten: boolean, unsureSinceMs?: number): Promise<void> {
+  private async land(read: Read, cx: Context, rewritten: boolean, landedMs: number, unsureSinceMs?: number): Promise<void> {
     const { clock } = this.service;
     const landing = read.landing;
     await this.tx(async (tx) => {
@@ -595,11 +759,12 @@ class Scanner {
       const renewing: Claim[] = [];
       for (const claim of await store.activeIn(tx, this.scope)) {
         const m = claimMatch(claim, landing, read.body);
-        if (m?.ends !== undefined) ending.push([claim, m.ends]);
-        else if (m?.renews) renewing.push(claim);
+        if (m?.renews) renewing.push(claim);
+        else if (m?.ends !== undefined && (parseMs(claim.createdAt) ?? 0) <= landedMs) ending.push([claim, m.ends]);
       }
       landing.claimIds = ending.map(([c]) => c.claimId);
       if (!(await store.insertLanding(tx, landing, read.rewriteKey))) return;
+      if (landing.route !== "train") for (const project of cx.projects) await holdLanding(tx, clock, project, this.scope, { line: wakeLine(landing) });
       const how = landing.route === "train" ? "landed by the merge train" : landing.route === "pr_outside" ? "merged without the merge train" : `pushed straight to ${landing.base}`;
       await append(tx, clock, {
         at: isoMs(this.now()),
@@ -612,10 +777,6 @@ class Scanner {
       const short = landing.sha.slice(0, 7);
       for (const [claim, why] of ending) await end(tx, clock, claim.claimId, "landed", `${short} landed on ${landing.base}: ${why}`, landing.sha);
       for (const claim of renewing) await renew(tx, clock, claim.claimId);
-      if (landing.route !== "train") {
-        const line = wakeLine(landing);
-        for (const project of cx.projects) await wakeLead(tx, clock, project, trainLine(line));
-      }
     });
   }
 }
