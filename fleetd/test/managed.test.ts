@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { driverward, serviceward } from "../src/shared/managed/driver.ts";
 import { answer, type Got, meets, named, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, fresh, keeperward, placeward } from "../src/shared/managed/operation.ts";
-import { PERMIT_MS, poolward, REPLACE_AFTER_MS, serverward } from "../src/shared/managed/server.ts";
+import { FIRST_STAY_MS, PERMIT_MS, poolward, REPLACE_AFTER_MS, serverward } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { type Fault, type FakeCommand, FakeDisk, FakeKeeper, FakePlace, FakePool, FakeRecord, FakeServer, type Faults, link } from "./fake-managed.ts";
 
@@ -394,6 +394,7 @@ describe("the files", () => {
     { ours: { "/work/d/y": "2" }, theirs: { "/work/d": null }, stands: {} },
     { ours: { "/work/d/y": "2" }, theirs: { "/work/d": "a file" }, stands: { "/work/d": "a file" } },
     { ours: { "/work/d/y": "2" }, theirs: { "/work/d": null, "/work/d/b": "2" }, stands: { "/work/d/b": "2" } },
+    { ours: { "/work/d": null, "/work/d/y": "3" }, theirs: { "/work/d": "a file" }, stands: { "/work/d": "a file" } },
     { ours: { "/work/d/a": null }, theirs: { "/work/d/a": "2" }, stands: { ...start, "/work/d/a": "2" } },
     { ours: { "/work/d": null, "/work/d/a": "3" }, theirs: { "/work/d/x": "2" }, stands: { "/work/d/a": "3", "/work/d/b": "1", "/work/d/x": "2" } },
   ];
@@ -427,6 +428,39 @@ describe("the files", () => {
       }
     });
   }
+
+  test("a folder that goes back is read as it is sent, and refuses nothing by itself until then", () => {
+    for (const next of [false, true]) {
+      const { disk, record, place, keeper } = pair();
+      keeper.edit({ "/work/d/a": "1" });
+      join(keeper, place);
+      place.change("/work/d/x", "2");
+      let after = record.us;
+      keeper.edit({ "/work/d": null });
+      // A new file of ours in it, in a lot of its own: only a command that needs the refused one isn't run.
+      if (next) after = record.us;
+      keeper.edit({ "/work/d/y": "3" });
+      keeper.begin("1.1", ["next"], { edits: { after, to: record.lot } });
+      keeper.gate();
+      expect([...record.refused.values()]).toEqual([["/work/d"]]);
+      expect(place.ran).toEqual(next ? ["1.1"] : []);
+      for (const files of [disk.files, record.files]) expect([...files.keys()].sort()).toEqual(["/work/d/a", "/work/d/x", "/work/d/y"]);
+    }
+  });
+
+  test("a folder on its way back removes nothing of ours that it doesn't have", () => {
+    const { disk, record, place, keeper } = pair();
+    keeper.edit({ "/work/d/a": "1" });
+    join(keeper, place);
+    place.change("/work/d/x", "2");
+    keeper.edit({ "/work/d": null });
+    join(keeper, place, once("lot", "drop"));
+    keeper.gate();
+    keeper.edit({ "/work/d/y": "3" });
+    expect(record.refused.size).toBe(1);
+    join(keeper, place);
+    for (const files of [disk.files, record.files]) expect([...files.keys()].sort()).toEqual(["/work/d/a", "/work/d/x", "/work/d/y"]);
+  });
 
   test("what both sides made the same isn't refused, but our next change there is until the place's was seen", () => {
     for (const made of [null, "2"]) {
@@ -478,6 +512,33 @@ describe("the files", () => {
     expect(record.files.has("/work/ghost")).toBe(false);
     expect(record.own).toBe(2);
     expect(keeper.gated.size).toBe(2);
+  });
+
+  test("a file whose time changed there while our side removed it comes back whole, and holds up nothing", () => {
+    for (const removed of ["/work/d", "/work/d/a"]) {
+      const { disk, record, place, keeper } = pair();
+      keeper.edit({ "/work/d/a": "1" });
+      join(keeper, place, (head, to) => (to === 0 && head.t === "lot" ? "cut" : undefined));
+      place.touch("/work/d/a");
+      keeper.gate();
+      const after = record.us;
+      keeper.edit({ [removed]: null });
+      join(keeper, place);
+      keeper.begin("1.1", ["next"], { edits: { after, to: record.lot } });
+      expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run" });
+      expect([disk.text("/work/d/a"), record.text("/work/d/a"), disk.lots.size]).toEqual(["1", "1", 0]);
+    }
+  });
+
+  test("what was only touched and then went with its folder isn't spoken of", () => {
+    const { disk, record, place, keeper } = pair();
+    keeper.edit({ "/work/d/a": "1" });
+    join(keeper, place);
+    place.touch("/work/d/a");
+    place.change("/work/d", "a file");
+    keeper.edit({ "/work/d": null });
+    keeper.gate();
+    expect([...disk.files.keys(), ...record.files.keys()]).toEqual(["/work/d", "/work/d"]);
   });
 
   test("a lot is taken on what it builds on, once", () => {
@@ -553,6 +614,21 @@ describe("limits", () => {
     expect(pieces.flatMap((piece) => piece.refused)).toEqual(long);
     expect(pieces.map((piece) => piece.last)).toEqual(pieces.map((_, i) => i === pieces.length - 1));
     expect([...answer({ no: 2, after: 1 }, [])]).toEqual([{ t: "got", no: 2, after: 1, piece: 0, last: true, refused: [] }]);
+  });
+
+  test("files that are too large for one message together, or alone, go in several", () => {
+    const { disk, record, place, keeper } = pair();
+    const file = (name: string, size: number) => name.repeat(size);
+    keeper.edit({ "/work/d/a": file("a", 5 << 20) });
+    join(keeper, place);
+    keeper.edit({ "/work/d/b": file("b", 5 << 20) });
+    keeper.edit({ "/work/d/c": file("c", LIMITS.dataBytes * 2 + 1), "/work/d/e": "" });
+    place.change("/work/d/x", "2");
+    const after = record.us;
+    keeper.edit({ "/work/d": null });
+    keeper.begin("1.1", ["next"], { edits: { after, to: record.lot } });
+    expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run" });
+    for (const files of [disk.files, record.files]) expect([...files].map(([path, data]) => [path, data.length]).sort()).toEqual([["/work/d/a", 5 << 20], ["/work/d/b", 5 << 20], ["/work/d/c", LIMITS.dataBytes * 2 + 1], ["/work/d/e", 0], ["/work/d/x", 1]]);
   });
 
   test("an agent is told of folders where the paths are too many", () => {
@@ -831,9 +907,29 @@ describe("a server", () => {
     const { n } = pool.last!;
     connect();
     expect(pool.last!.n).toBe(n);
+    own.server.joined();
     own.clock.at += 1e9;
     own.server.tick();
     expect(own.server.off).toBe(false);
+  });
+
+  test("goes off ten minutes after its boot when nothing gave it another time", () => {
+    const { clock, server } = servers((head) => (head.t === "stay" ? "cut" : undefined), 900_000);
+    clock.at += FIRST_STAY_MS - 1;
+    server.tick();
+    expect(server.off).toBe(false);
+    clock.at += 1;
+    server.tick();
+    expect(server.off).toBe(true);
+    // One that is joined with a time has that, from then on.
+    const rented = servers();
+    rented.server.joined(900_000);
+    rented.clock.at += 899_999;
+    rented.server.tick();
+    expect(rented.server.off).toBe(false);
+    rented.clock.at += 1;
+    rented.server.tick();
+    expect(rented.server.off).toBe(true);
   });
 
   test("its time counts from the report, the newest one stands, and one for no report of its own gives none", () => {

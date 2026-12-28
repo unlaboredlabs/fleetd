@@ -19,6 +19,8 @@ import { BadMessage, id, list, noData, oneOf, protocol, record, unknownMessage, 
 export const PERMIT_MS = 30_000;
 export const REPLACE_AFTER_MS = 45_000;
 export const REPORT_EVERY_MS = 10_000;
+/** The stop time every server begins with, from its boot. */
+export const FIRST_STAY_MS = 600_000;
 
 /** One machine: a workspace's first, second … and which placing of it this is. All from 1. */
 export type Vm = { workspace: string; part: number; number: number };
@@ -34,8 +36,8 @@ export type Run = { t: "run"; memoryMb: number; report: number } & Vm & Order;
 export type EndVm = { t: "end" } & Vm & Order;
 /** The server is paid for until `forMs` after it SENT the report named, and then switches itself off, whatever runs on it
  * and whether the link is open or not. The newest counts, shorter or longer; one naming a report that isn't its own, or
- * that it no longer knows, gives nothing. A server begins with a stop time of its own, and joining gives it another or,
- * to one of our own, none. */
+ * that it no longer knows, gives nothing. A server begins with FIRST_STAY_MS, and joining gives it another time or, to
+ * one of our own, none. */
 export type Stay = { t: "stay"; forMs: number; report: number } & Order;
 export type Serverward = Run | EndVm | Stay;
 

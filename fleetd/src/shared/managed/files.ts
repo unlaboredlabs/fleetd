@@ -14,11 +14,14 @@
 // When both places changed the same files (`meets`), the computer's version stands, whichever came first. The record
 // decides that, as it saves a lot whose sender hadn't `seen` the other's change: the other version is kept there to be
 // read, and the agent is told. What our side passes on is what stands. A place decides only one thing: it refuses a
-// path where it has a change that the lot's sender hadn't seen. That whole path as it is there, a folder with all that
-// is in it, then belongs to its next lot, though nothing else changed: what the change alone says can be less than what
-// stayed there, and both sides have to end the same. A path that both made the same isn't refused, but the place still
-// has a change there that the sender hadn't seen, and refuses the next one made without it. A folder that went there
-// and was made again counts as removed.
+// path where it has a change that the lot's sender hadn't seen. That whole path then belongs to its next lot, though
+// nothing else changed, since what stayed there can be more than the change alone says, and both sides have to end the
+// same. It is read as that lot is made: until then only what was really changed there refuses anything, and from then on
+// all that the lot says does, until it was seen. A folder that is there goes as a `dir`, which removes nothing in it.
+//
+// A path that both made the same isn't refused, but the place still has a change there that the sender hadn't seen, and
+// refuses the next one made without it. A folder that went there and was made again counts as removed. Nothing is taken
+// in a file that stays.
 import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
@@ -35,7 +38,8 @@ export type Entry = {
   /** Absolute, the same on both sides, in UTF-8. */
   path: string;
   /** "same": a file whose bytes haven't changed, only its mode or mtime (git does that to a pack it writes again). A
-   * receiver without that file has another copy than the sender thinks: it throws, and makes no empty one. */
+   * receiver without that file leaves this out if its own side removed it in a lot past `seen`: the file then comes
+   * whole in a later lot. Otherwise it has another copy than the sender thinks: it throws, and makes no empty one. */
   kind: "gone" | "dir" | "file" | "same" | "link";
   /** The permission bits, 0 to 0o777, of a dir, file or same. */
   mode?: number;
@@ -47,7 +51,7 @@ export type Entry = {
   part?: [number, number];
 };
 
-/** A piece of a lot; the entries' bytes come as its data. Goes either way. */
+/** A piece of a lot, within LIMITS in entries, head and data alike; the entries' bytes come as its data. Goes either way. */
 export type Lot = {
   t: "lot";
   no: number;
