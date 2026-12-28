@@ -247,6 +247,20 @@ describe("board", () => {
     expect(board.sizeOf("small")).toEqual({ cpu: 2, memGb: 4 });
   });
 
+  test("an agent sent to a provider by name runs on the hosted machine under a pick of own machines only, to that provider's limit", () => {
+    const bot = project_("bench", "devbox");
+    const board = new Board(undefined, [], [machine("devbox", 2), { ...machine("hosted", 0), sandboxes: ["boat"] }], []);
+    board.setHosted([{ provider: "boat", max: 1 }], "ours_only");
+    const there = { provider: "boat", size: computerSize() } as const;
+    expect(board.acquire("sent", bot, "work", true, "hosted", undefined, there)).toEqual(GRANTED);
+    expect(board.placeOf("sent")).toBe("boat");
+    expect(board.acquire("full", bot, "work", true, "hosted", undefined, there).granted).toBe(false);
+    // One that names none still goes by the pick.
+    expect(board.acquire("unsent", bot, "work", true, "hosted").granted).toBe(false);
+    expect(board.acquire("own", bot, "work", true)).toEqual(GRANTED);
+    expect(board.placeOf("own")).toBe(LOCAL);
+  });
+
   test("own machines only overrides hosted picks, disk spill and live hosted continuations", () => {
     const bot = project_("bench", "devbox");
     const board = new Board(undefined, [], [{ ...machine("devbox", 2, 0), sandboxes: ["boat"] }], []);
