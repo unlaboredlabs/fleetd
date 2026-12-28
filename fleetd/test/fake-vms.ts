@@ -2,7 +2,7 @@
 // memory, or in a file when given one, so that machines outlive a program that is killed as real ones do.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Nets } from "../src/managed/server/net.ts";
-import type { Stream, Vms, VmStart } from "../src/managed/server/vms.ts";
+import type { Stream, Vms, VmStart } from "../src/managed/vm/hypervisor.ts";
 
 /** What becomes of one call, for a test that decides each: when it is done (as it is made, as its answer comes, or
  * never), and its answer: whether it worked, or none ever. One made before `sever` never answers. */
