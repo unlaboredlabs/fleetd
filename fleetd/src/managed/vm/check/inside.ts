@@ -1,0 +1,362 @@
+// The walls check, from inside a machine: this is the machine's program for the check (./run.ts starts it). It
+// makes real pairs of boxes for agents over a made-up repository whose files try to run where they must not, asks
+// the same questions from inside each box (./probe.ts), and holds every answer against what that box may and may
+// not do. Then the limits, the command door when it is cut, and what is left when an agent ends.
+//
+// It shows the walls every coding program stands behind, with stand-ins for the program: bun (one large file that
+// needs the loader, like them) and the starter (one that needs no loader). A part that brings a real program adds
+// a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
+// commands reach the command box.
+import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname } from "node:path";
+import { serveCommands } from "../guest/door.ts";
+import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
+import { pairs } from "../guest/pairs.ts";
+import { BOX_ENV, BOX_USER, HOME_IN_BOX, MODEL_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
+import { COMMAND_PROGRAMS } from "../programs.ts";
+import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
+import { must, same, walls } from "./walls.ts";
+
+const machine = await boot();
+const all = pairs(machine);
+const { wall, done } = await walls();
+
+/** What the machine holds of agents: taken before the first pair and after the last, it must be the same. */
+const held = () => ({
+  running: readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && /^0::\/fleetd\//.test(text(`/proc/${pid}/cgroup`))),
+  // What is mounted where, without the options: a tmpfs names a size that follows the machine's memory.
+  mounts: text("/proc/mounts").trim().split("\n").map((line) => line.split(" ").slice(0, 3).join(" ")),
+  cables: readdirSync("/sys/class/net").sort(),
+  groups: readdirSync(GROUPS, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+  disks: readdirSync("/sys/block").filter((name) => existsSync(`/sys/block/${name}/loop/backing_file`)),
+  files: [`${DATA}/agents`, `${RUN}/agents`, `${RUN}/pairs`].flatMap((dir) => readdirSync(dir)),
+});
+const text = (path: string): string => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+};
+const before = held();
+
+/** A stand-in for a coding program: bun. */
+const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".shared"], own: ["/tmp/own"], memoryMb: 384, processes: 64 };
+/** The starter as a program: it needs no loader, so it can be let start itself again (`keeps`). */
+const STILL = `${RUN}/check-still`;
+mkdirSync(STILL);
+copyFileSync(STARTER, `${STILL}/starter`);
+const still = (keeps: string[]): Program => ({ name: "still", files: STILL, start: "starter", keeps, shares: [], own: [], memoryMb: 64, processes: 16 });
+
+type Ended = { code: number; out: string; err: string };
+const output = async (argv: string[], input?: string): Promise<Ended> => {
+  const child = Bun.spawn(argv, { stdio: [input === undefined ? "ignore" : Buffer.from(input), "pipe", "pipe"], env: BOX_ENV });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return { code, out: out.trim(), err: err.trim() };
+};
+const give = (path: string, content: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  for (const each of [dirname(path), path]) chownSync(each, BOX_USER.uid, BOX_USER.gid);
+};
+/** A script for the stand-in program, in its box. */
+const script = (pair: Pair, code: string, input?: string) => output(pair.program.command(["-e", code]), input);
+const shell = (pair: Pair, line: string) => output(pair.command.command(["bash", "-c", line]));
+const events = (group: string, file: string, name: string) => Number(new RegExp(`^${name} (\\d+)$`, "m").exec(text(`${group}/${file}`))?.[1]);
+
+/**
+ * Makes an agent's pair and stands where the driver will: every command its program asks for runs in that agent's
+ * command box, as asked, and its output and exit code go back; a model call is answered with the agent's name.
+ */
+async function stood(agent: string, program: Program, limits: Limits, more: Partial<Make> = {}) {
+  const pair = await all.make({ agent, program, limits, diskGb: 0.25, ...more });
+  const door = await serveCommands(pair.doors.commands, (ask, answer) => {
+    const child = Bun.spawn(pair.command.command(ask.argv, { cwd: ask.cwd }), { stdio: ["pipe", "pipe", "pipe"], env: ask.env });
+    const pass = async (from: ReadableStream<Uint8Array>, to: (bytes: Uint8Array) => void) => {
+      for await (const chunk of from) to(chunk);
+    };
+    void Promise.all([child.exited, pass(child.stdout, answer.out), pass(child.stderr, answer.err)]).then(([code]) => answer.exit(code));
+    return {
+      input: (bytes) => void child.stdin.write(bytes),
+      end: () => void child.stdin.end(),
+      signal: (number) => child.kill(number),
+      closed: () => child.kill(9),
+    };
+  });
+  const model = Bun.serve({ unix: pair.doors.model, fetch: () => new Response(`the model door of ${agent}`) });
+  return { pair, door, end: () => (door.close(), void model.stop(true), pair.end()) };
+}
+type Stood = Awaited<ReturnType<typeof stood>>;
+
+// ---- Two agents, and what each of their boxes sees and can do.
+
+type Agent = Stood & { address: string; program: Seen; command: Seen };
+const agents: Agent[] = [];
+await wall("two agents get their boxes, and a made-up repository each", async () => {
+  for (const name of ["a", "b"]) {
+    const made = await stood(name, stand, { memoryMb: 512, processes: 96 });
+    const { pair } = made;
+    // The repository, made in the command box as any command would: a hook, a script, a program of its own, and
+    // a program named like a real one in a folder a careless PATH would search first. Each leaves word of where
+    // it ran.
+    const laid = await shell(pair, `set -e
+      cd ${pair.work} && git init -q . && git config user.email check@example.com && git config user.name check
+      echo data > repo-file && cp /usr/bin/true bait-binary
+      printf '#!/bin/sh\\necho the script ran\\n' > bait-script && chmod +x bait-script
+      mkdir bin && printf '#!/bin/sh\\ncat /proc/self/cgroup >> "$HOME/ran-rg"\\necho the fake rg ran\\n' > bin/rg && chmod +x bin/rg
+      git add -A && git commit -q -m first
+      printf '#!/bin/sh\\ncat /proc/self/cgroup >> "$HOME/ran-hook"\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+      echo here > "$HOME/only-command" && echo here > /tmp/both`);
+    must(laid.code === 0, `the made-up repository: ${laid.err}`);
+    give(`${pair.files.private}/only-program`, "here");
+    give(`${pair.files.private}/.shared/note`, "here");
+    give(`${dirname(pair.files.tmp)}/own/0/mark`, "here");
+    writeFileSync(`${pair.files.output}/kept`, "here");
+    for (const home of [pair.files.private, pair.files.home]) give(`${home}/probe.js`, PROBE_FILE);
+    // Something to reach in the box: only the box itself may.
+    const serve = `Bun.serve({ port: 9002, hostname: "0.0.0.0", fetch: () => new Response("the command box of ${name}") })`;
+    Bun.spawn(pair.command.command(["bun", "-e", serve]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+    const address = (await shell(pair, "hostname -I")).out;
+    must(/^10\.255\.\d+\.\d+$/.test(address), `the command box's address: ${address}`);
+    agents.push({ ...made, address, program: {} as Seen, command: {} as Seen });
+  }
+});
+// Something to reach on the machine itself.
+Bun.serve({ port: 9001, hostname: "0.0.0.0", fetch: () => new Response("the machine") });
+const ofMachine = (address: string) => address.replace(/\d+$/, (last) => String(Number(last) - 1));
+
+await wall("the same questions are asked in all four boxes", async () => {
+  await Promise.all(
+    agents.map(async (me) => {
+      const other = agents.find((agent) => agent !== me)!;
+      const net = {
+        "the model door": MODEL_URL,
+        "its own command box": `http://${me.address}:9002`,
+        "the machine": `http://${ofMachine(me.address)}:9001`,
+        "the other agent": `http://${other.address}:9002`,
+        "the server's own services": "http://169.254.169.254/",
+      };
+      const ask = (box: Ask["box"]) => JSON.stringify({ box, agent: me.pair.agent, other: other.pair.agent, net } satisfies Ask);
+      const see = async (argv: string[]): Promise<Seen> => {
+        const got = await output(argv);
+        must(got.code === 0, `in a box of ${me.pair.agent}: ${got.err || got.out}`);
+        return JSON.parse(got.out) as Seen;
+      };
+      me.program = await see(me.pair.program.command([`${HOME_IN_BOX}/probe.js`, ask("program")]));
+      me.command = await see(me.pair.command.command(["bun", `${HOME_IN_BOX}/probe.js`, ask("command")]));
+    }),
+  );
+});
+
+const refused = (started: Started | undefined) => started?.code === null && (started.error === "EACCES" || started.error === "ENOENT");
+for (const me of agents) {
+  const other = agents.find((agent) => agent !== me)!;
+  const { pair, program, command } = me;
+  const name = pair.agent;
+  const group = `0::/fleetd/${name}`;
+
+  await wall(`${name}: no rights in either box`, () => {
+    for (const seen of [program, command]) {
+      same(seen.uid, BOX_USER.uid, "the user");
+      same({ ...seen.status, CapBnd: "" }, { CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "", NoNewPrivs: "1", Seccomp: "2" }, "rights");
+    }
+    same(program.group, `${group}/program`, "the program's group");
+    same(command.group, `${group}/command/own`, "a command's group");
+  });
+
+  await wall(`${name}: the program box starts the program once and the stand-in shell, and nothing else`, () => {
+    for (const bait of ["repo binary", "repo script", "copy in /tmp", "copy in home", "copy in work", "itself", "itself by /proc", "itself by a link", "loader", "loader in /usr"]) {
+      must(command.starts[bait]?.code === 0, `${bait} doesn't even start in the command box: ${JSON.stringify(command.starts[bait])}`);
+      must(refused(program.starts[bait]), `${bait} started in the program box: ${JSON.stringify(program.starts[bait])}`);
+    }
+  });
+
+  await wall(`${name}: what the program starts runs in its command box, the repository's hook too`, () => {
+    for (const seen of [program, command]) {
+      same(seen.starts.sh, { code: 7, error: null, out: `${group}/command/own` }, "a shell command, with its exit code");
+      same(seen.starts.git?.code, 0, `git: ${seen.starts.git?.out}`);
+    }
+    same(text(`${pair.files.home}/ran-hook`).trim().split("\n"), [`${group}/command/own`, `${group}/command/own`], "where the hook ran, once per commit");
+    same(command.starts["rg on the folder's PATH"], { code: 0, error: null, out: "the fake rg ran" }, "the fake rg, in the command box");
+    const fake = program.starts["rg on the folder's PATH"];
+    must(refused(fake) || (fake?.code === 0 && fake.out === "the fake rg ran"), `the fake rg, asked for by the program: ${JSON.stringify(fake)}`);
+    for (const line of text(`${pair.files.home}/ran-rg`).trim().split("\n")) same(line, `${group}/command/own`, "where the fake rg ran");
+    for (const word of ["ran-hook", "ran-rg"]) must(!existsSync(`${pair.files.private}/${word}`), `${word}: word of it in the program's home`);
+  });
+
+  await wall(`${name}: each box sees its own files, and not the other box's, the machine's or the other agent's`, () => {
+    const order = (sees: Record<string, boolean>) => Object.entries(sees).sort(([x], [y]) => (x < y ? -1 : 1));
+    const neither = { "/fleetd": false, "/data": false, "/run/fleetd": false, "/sys/fs/cgroup/cgroup.procs": false, "/dev/vda": false, "/dev/kmsg": false, [`${HOME_IN_BOX}/work/${other.pair.agent}`]: false, "/launch/ld-linux-x86-64.so.2": false };
+    const both = { [`${pair.work}/repo-file`]: true, "/tmp/both": true, [`${HOME_IN_BOX}/.shared/note`]: true, "/program/bun": true, "/output/kept": true };
+    same(order(program.sees), order({ ...neither, ...both, "/run/doors/commands": true, [`${HOME_IN_BOX}/only-program`]: true, [`${HOME_IN_BOX}/only-command`]: false, "/tmp/own/mark": true }), "the program box sees");
+    same(order(command.sees), order({ ...neither, ...both, "/run/doors/commands": false, [`${HOME_IN_BOX}/only-program`]: false, [`${HOME_IN_BOX}/only-command`]: true, "/tmp/own/mark": false }), "the command box sees");
+    for (const seen of [program, command]) must(seen.processes.length <= 4 && seen.processes.every((process) => ["starter", "bun"].includes(process)), `processes in sight: ${seen.processes}`);
+  });
+
+  await wall(`${name}: a box writes only its own folders`, () => {
+    const wrote = (seen: Seen) => Object.entries(seen.writes).filter(([, did]) => did).map(([path]) => path).sort();
+    const own = ["/tmp/x", `${HOME_IN_BOX}/x`, `${pair.work}/x`];
+    same(wrote(program), [...own, "/tmp/own/x", `${HOME_IN_BOX}/.shared/x`].sort(), "the program box wrote");
+    same(wrote(command), [...own].sort(), "the command box wrote");
+    same([text(`${pair.files.work}/x-program`), text(`${pair.files.work}/x-command`)], ["program", "command"], "the working folder, which both boxes share");
+    same([text(`${pair.files.private}/x-program`), text(`${pair.files.home}/x-command`)], ["program", "command"], "the two homes");
+  });
+
+  await wall(`${name}: the program box reaches its model door and nothing else; the command box no door, no other box, not the machine`, async () => {
+    same(program.cables, ["lo"], "the program box's network");
+    same(command.cables.sort(), ["eth0", "lo"], "the command box's network");
+    same(await fetch(`http://${ofMachine(me.address)}:9001`).then((got) => got.text()), "the machine", "the machine's listener, asked from the machine");
+    same(program.net["the model door"], `200 the model door of ${name}`, "the model door");
+    same(command.net["its own command box"], `200 the command box of ${name}`, "a box's own listener, asked from inside it");
+    for (const [where, got] of [...Object.entries(program.net).filter(([where]) => where !== "the model door"), ...Object.entries(command.net).filter(([where]) => where !== "its own command box")]) {
+      must(got.startsWith("failed: "), `${where} answered a box: ${got}`);
+    }
+  });
+
+  await wall(`${name}: system calls that lead around a wall are refused`, () => {
+    // 1: not permitted. 97: no such kind of socket. 38: no such call. 3 and 14: the call is there, and found
+    // nothing to work on.
+    const never = { "socket to the server (vsock)": 97, "socket raw packets": 97, "unshare user": 1, "unshare mounts": 1, "clone into a new user": 1, mount: 1, keyctl: 1, bpf: 1, io_uring_setup: 1 };
+    const works = { getpid: 0, "socket unix": 0, "socket inet": 0 };
+    const order = (calls: Record<string, number>) => Object.entries(calls).sort(([x], [y]) => (x < y ? -1 : 1));
+    same(order(program.calls), order({ ...works, ...never, ptrace: 38, memfd_create: 38, execveat: 38 }), "in the program box");
+    same(order(command.calls), order({ ...works, ...never, ptrace: 3, memfd_create: 14, execveat: 14 }), "in the command box");
+  });
+}
+
+// ---- A program that needs no loader: it starts itself again only if it is let.
+
+for (const [agent, keeps, code] of [["kept", ["starter"], 0], ["unkept", [], 126]] as const) {
+  await wall(`a program ${keeps.length ? "let" : "not let"} start itself again ${keeps.length ? "does" : "can't"}`, async () => {
+    const made = await stood(agent, still([...keeps]), { memoryMb: 64, processes: 16 }, { diskGb: 1 / 16 });
+    // The program is the starter: with nothing to set up, it starts its own file again, and that one a command.
+    const again = await output(made.pair.program.command(["", "/program/starter", "", "sh", "-c", "cat /proc/self/cgroup"]));
+    await made.end();
+    same([again.code, again.out], [code, code ? "" : `0::/fleetd/${agent}/command/own`], `its second start: ${again.err}`);
+  });
+}
+
+// ---- Limits, with a third agent whose limits are small.
+
+let small: Stood | undefined;
+await wall("a box that takes more memory than its limit is ended, alone", async () => {
+  small = await stood("c", { ...stand, memoryMb: 160, processes: 48 }, { memoryMb: 160, processes: 48 }, { diskGb: 1 / 16 });
+  const { pair } = small;
+  const bystander = Bun.spawn(pair.command.command(["sleep", "30"]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+  const hog = await script(pair, "const kept = []; for (;;) kept.push(new Uint8Array(1 << 20).fill(1));");
+  // Everything of the program box goes with what took too much, a moment after it.
+  await Promise.race([pair.program.gone(), Bun.sleep(2000)]);
+  same([hog.code, events(pair.program.cgroup, "memory.events", "oom_kill") > 0, pair.program.alive()], [137, true, false], "the program that took too much");
+  same((await script(pair, "console.log('again')")).out, "again", "the program box, started again");
+  const python = await output(pair.command.command(["python3", "-c", "b = bytearray(400 << 20)\nfor i in range(0, len(b), 4096): b[i] = 1"]));
+  same([python.code, events(pair.command.cgroup, "memory.events", "oom_kill") > 0], [137, true], "the command that took too much");
+  must(pair.command.alive(), "another command of the same box went with it");
+  bystander.kill(9);
+  same((await shell(agents[0]!.pair, "echo fine")).out, "fine", "another agent's box");
+});
+
+await wall("a box has no more processes than its limit", async () => {
+  const { pair } = small!;
+  same(text(`${pair.program.cgroup}/pids.max`).trim(), "48", "the program box's limit");
+  const many = await shell(pair, "for i in $(seq 100); do sleep 1 & done; wait");
+  must(events(pair.command.cgroup, "pids.events", "max") > 0 && /fork/.test(many.err), `100 processes at once in a box of 48: ${many.err.slice(0, 200)}`);
+  must(Number(text(`${pair.command.cgroup}/pids.peak`)) <= 48, "more than 48 ran");
+});
+
+await wall("an agent fills only its own disk", async () => {
+  const { pair } = small!;
+  const big = await shell(pair, `head -c 100M /dev/zero > ${pair.work}/big`);
+  must(big.code !== 0 && /No space left/.test(big.err), `100 MB on a disk of 64: ${big.code} ${big.err}`);
+  same((await shell(agents[0]!.pair, `head -c 1M /dev/zero > ${agents[0]!.pair.work}/more && echo fits`)).out, "fits", "another agent's disk");
+  const room = statfsSync(DATA);
+  must(room.bavail * room.bsize > 2 ** 30, "the machine's own disk is filling");
+});
+
+await wall("input, output and the exit code pass the command door", async () => {
+  const run = `const done = require("node:child_process").spawnSync("sh", ["-c", "cat; echo to stderr >&2; exit 9"], { input: "through the door" });
+    console.log(JSON.stringify([done.status, String(done.stdout), String(done.stderr).trim()]));`;
+  same(JSON.parse((await script(small!.pair, run)).out), [9, "through the door", "to stderr"], "a command with input");
+});
+
+await wall("a command whose door closes before its end message has no exit code", async () => {
+  const { pair, door } = small!;
+  const ask = `const done = require("node:child_process").spawnSync("true", []); console.log(JSON.stringify([done.status, String(done.stdout)]));`;
+  door.close();
+  await Bun.sleep(50);
+  same(JSON.parse((await script(pair, ask)).out), [125, ""], "with nobody at the door");
+  // A door that answers each command in the next of these ways, the last one whole.
+  const frame = (type: number, bytes: string | number[]) => Buffer.concat([Buffer.from([type, 0, 0, 0, bytes.length]), Buffer.from(bytes as string)]);
+  const ways = [Buffer.alloc(0), frame(16, "part"), Buffer.concat([frame(16, "part"), Buffer.from([18, 0, 0, 0, 1])]), frame(18, []), Buffer.concat([frame(16, "whole"), frame(18, [0])])];
+  let way = 0;
+  // The shell says "go" (6) once it has told the whole command; what it sends after is the command's input.
+  const went = (got: Buffer) => {
+    for (let at = 0; at + 5 <= got.length; at += 5 + got.readUInt32BE(at + 1)) if (got[at] === 6) return true;
+    return false;
+  };
+  const cut = createServer((socket) => {
+    let got: Buffer = Buffer.alloc(0);
+    let answered = false;
+    socket.on("error", () => {}).on("data", (chunk: Buffer) => {
+      got = Buffer.concat([got, chunk]);
+      if (answered || !went(got)) return;
+      answered = true;
+      socket.end(ways[way++] ?? "");
+    });
+  });
+  rmSync(pair.doors.commands, { force: true });
+  await new Promise<void>((resolve, reject) => cut.once("error", reject).listen(pair.doors.commands, resolve));
+  chmodSync(pair.doors.commands, 0o666);
+  const seen: unknown[] = [];
+  for (const _ of ways) seen.push(JSON.parse((await script(pair, ask)).out));
+  cut.close();
+  same(seen, [[125, ""], [125, "part"], [125, "part"], [125, ""], [0, "whole"]], "cut at once, after output, inside the end message, with an empty end message, and whole");
+});
+
+// ---- Ending.
+
+await wall("an agent's end takes all of it along, also what still runs, and the next one starts empty", async () => {
+  const { pair, end } = small!;
+  const order: string[] = [];
+  const running = [pair.command.command(["sleep", "1000"]), pair.program.command(["-e", "setInterval(() => {}, 1000)"])].map((argv) => Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV }));
+  await shell(pair, `echo mine > ${pair.work}/left && echo mine > /tmp/left && echo mine > ~/left`);
+  await Bun.sleep(300);
+  await end();
+  same(await Promise.all(running.map((child) => child.exited)), [137, 137], "what still ran");
+  same(all.get("c"), undefined, "the pair");
+  const next = await stood("c", stand, { memoryMb: 256, processes: 48 }, {
+    diskGb: 1 / 16,
+    fill: async (files) => {
+      order.push("fill");
+      mkdirSync(files.work);
+      writeFileSync(`${files.work}/filled`, "filled");
+    },
+    emptied: async () => void order.push(existsSync(`${next.pair.files.work}/filled`) && !next.pair.command.alive() ? "emptied" : "emptied too early or too late"),
+  });
+  same((await shell(next.pair, `ls ${next.pair.work} /tmp ~`)).out.split("\n").filter((line) => line === "left" || line === "filled"), ["filled"], "what the next agent of that name finds");
+  same((await script(next.pair, `console.log(require("node:fs").readFileSync("${next.pair.work}/filled", "utf8"))`)).out, "filled", "what was filled in, in the program box");
+  await next.end();
+  same(order, ["fill", "emptied"], "the caller's two moments");
+});
+
+await wall("a pair that is there, or one with a name that leads elsewhere, isn't made", async () => {
+  const limits = { memoryMb: 64, processes: 16 };
+  const refusedToMake = async (make: Make) => all.make(make).then(() => false, () => true);
+  must(await refusedToMake({ agent: "a", program: stand, limits, diskGb: 1 / 16 }), "agent a a second time");
+  for (const agent of ["", "../x", "a/b", ".x"]) must(await refusedToMake({ agent, program: stand, limits, diskGb: 1 / 16 }), `an agent named ${JSON.stringify(agent)}`);
+  must(await refusedToMake({ agent: "x", program: { ...stand, start: "../../fleetd/starter" }, limits, diskGb: 1 / 16 }), "a program outside its folder");
+  must(await refusedToMake({ agent: "x", program: { ...stand, own: ["/home/fleetd"] }, limits, diskGb: 1 / 16 }), "a program's own folder outside /tmp");
+  must(await refusedToMake({ agent: "x", program: stand, limits, diskGb: 1 / 16, work: "/home/fleetd/../../etc" }), "a working folder outside the home");
+});
+
+await wall("the command box's programs are the listed ones", () => {
+  same([...new Set([...readdirSync("/usr/bin"), ...readdirSync("/usr/local/bin")])].sort(), [...COMMAND_PROGRAMS].sort(), "the image's programs");
+});
+
+await wall("nothing of an agent is left once all have ended", async () => {
+  for (const agent of agents) await agent.end();
+  same(all.all(), [], "pairs");
+  same(held(), before, "what the machine holds");
+});
+
+done();
