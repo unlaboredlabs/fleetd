@@ -31,9 +31,11 @@ export function overlay(at: string, lowers: string[], up: string, work: string):
   if (libc().mount(text("fleetd"), text(at), text("overlay"), NOSUID_NODEV_NOATIME, text(options)) !== 0) throw new Error(`${at} couldn't be layered: ${errno()}`);
 }
 
-/** Takes away what is mounted at `at`. False while something still uses it. */
-export function unmount(at: string): boolean {
-  if (libc().umount2(text(at), 0) === 0) return true;
+const MNT_DETACH = 2;
+
+/** Takes away what is mounted at `at`. False while something still uses it, unless `inUse` has it go from there all the same. */
+export function unmount(at: string, { inUse = false } = {}): boolean {
+  if (libc().umount2(text(at), inUse ? MNT_DETACH : 0) === 0) return true;
   const why = errno();
   if (why === "EINVAL" || why === "ENOENT") return true; // Nothing is mounted there.
   if (why === "EBUSY") return false;

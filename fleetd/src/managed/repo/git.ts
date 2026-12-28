@@ -17,9 +17,9 @@ export const plain = (owner: { uid: number; gid: number }): Guard => (argv) =>
   ["setpriv", `--reuid=${owner.uid}`, `--regid=${owner.gid}`, "--clear-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs", ...argv];
 
 /** Runs it to its end; `signal` ends it and all it started. */
-async function run(argv: string[], cwd: string, env: Record<string, string>, signal?: AbortSignal): Promise<Ran> {
+async function run(argv: string[], cwd: string, env: Record<string, string>, { signal, input }: { signal?: AbortSignal; input?: string }): Promise<Ran> {
   // Its own process group, so that what git starts (its transport, the indexer) ends with it.
-  const child = Bun.spawn(argv, { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+  const child = Bun.spawn(argv, { cwd, env, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe", detached: true });
   const stop = () => {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -59,7 +59,7 @@ export class Git {
   constructor(private readonly guard: Guard, private readonly more: [string, string][] = []) {}
 
   /** `git args` in `cwd`. Its words are in English and hold no value of the sign-in. */
-  async say(cwd: string, args: string[], o: { signIn?: SignIn; signal?: AbortSignal } = {}): Promise<Ran> {
+  async say(cwd: string, args: string[], o: { signIn?: SignIn; signal?: AbortSignal; input?: string } = {}): Promise<Ran> {
     if (o.signIn?.config.some(([key]) => !key.startsWith("credential."))) throw new Error("a sign-in may only name git's credential helper");
     const pairs = [...CONFIG, ...this.more, ...(o.signIn?.config ?? [])];
     const env: Record<string, string> = {
@@ -76,15 +76,15 @@ export class Git {
       env[`GIT_CONFIG_KEY_${i}`] = key;
       env[`GIT_CONFIG_VALUE_${i}`] = value;
     });
-    const ran = await run(this.guard(["git", ...args], cwd), cwd, env, o.signal);
+    const ran = await run(this.guard(["git", ...args], cwd), cwd, env, o);
     for (const secret of Object.values(o.signIn?.env ?? {})) if (secret) ran.err = ran.err.replaceAll(secret, "***");
     return ran;
   }
 
   /** The same, for a command that has no reason to fail. */
-  async must(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
-    const ran = await this.say(cwd, args, signal ? { signal } : {});
-    signal?.throwIfAborted();
+  async must(cwd: string, args: string[], o: { signal?: AbortSignal; input?: string } = {}): Promise<string> {
+    const ran = await this.say(cwd, args, o);
+    o.signal?.throwIfAborted();
     if (ran.code !== 0) throw new Error(`git ${args[0]} failed: ${lastLine(ran.err)}`);
     return ran.out;
   }

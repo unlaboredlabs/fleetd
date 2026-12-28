@@ -18,7 +18,7 @@
 //    layer.
 //
 // On the disk: `copies/<n>/copy.json` and `files/`, `layers/<agent>.json`, `new/`.
-import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, utimesSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { cloneUrl, repoOfKey } from "../../shared/git_host.ts";
@@ -37,6 +37,8 @@ export type Ask = {
   may: readonly string[];
   /** A full commit id. */
   commit: string;
+  /** The branch the agent's work goes into, and where the host has it now: `origin/<branch>` in the folder. */
+  into: { branch: string; commit: string };
   /** The branch the agent is on, made at the commit. None: a detached HEAD. */
   branch?: string;
   signIn?: SignIn;
@@ -53,6 +55,8 @@ type Copy = {
   n: number;
   repo: string;
   commit: string;
+  /** Commits it is known to have, its own and those its agents' work goes into. */
+  has: string[];
   /** The whole copy this one is a layer over. */
   on?: number;
   bytes: number;
@@ -76,7 +80,7 @@ const THICK = 64 * 1024 * 1024;
 const MANY = 5_000;
 const FILE_BLOCK = 4096;
 /** The room is looked at every so often while a copy is made; a disk that fills faster says so itself. */
-const FULL = /No space left on device/;
+const FULL = /No space left on device|unable to write file/;
 const ROOM_EVERY_MS = 200;
 const LEAVE_MS = 2_000;
 
@@ -119,8 +123,10 @@ export class Repos {
     mkdirSync(this.o.dir, { recursive: true, mode: 0o711 });
     for (const name of ["copies", "layers", "new"]) mkdirSync(this.#at(name), { recursive: true, mode: name === "new" ? 0o711 : 0o700 });
     const mounted = new Set(mounts());
+    // Git goes on without the program that started it.
+    await stopIn(`${realpathSync(this.#at("new"))}/`);
     for (const name of readdirSync(this.#at("new"))) {
-      unmount(this.#at("new", name, "at"));
+      unmount(this.#at("new", name, "at"), { inUse: true });
       await rm(this.#at("new", name), { recursive: true, force: true });
     }
     for (const name of readdirSync(this.#at("copies")).sort((a, b) => Number(a) - Number(b))) {
@@ -130,7 +136,8 @@ export class Repos {
       this.#next = Math.max(this.#next, Number(name) + 1);
     }
     for (const file of readdirSync(this.#at("layers"))) {
-      const layer = read<Layer>(this.#at("layers", file));
+      // One not yet renamed says nothing.
+      const layer = file.endsWith(".json") ? read<Layer>(this.#at("layers", file)) : undefined;
       if (layer?.ready && mounted.has(layer.dir) && this.#copies.has(layer.copy)) this.#layers.set(layer.agent, layer);
       else if (layer) await this.#remove(layer);
       else rmSync(this.#at("layers", file), { force: true });
@@ -159,12 +166,12 @@ export class Repos {
         return copy;
       };
       const find = () => {
-        const copy = [...this.#copies.values()].find((c) => c.repo === repo && c.commit === ask.commit);
+        const copy = [...this.#copies.values()].findLast((c) => c.repo === repo && c.commit === ask.commit && c.has.includes(ask.into.commit));
         return copy && take(copy);
       };
       try {
         const copy = find() ?? (await this.#turn(`repo ${repo}`, async () => find() ?? this.#make(ask, take)));
-        await this.#lay(this.#layers.get(agent)!, copy, ask.branch);
+        await this.#lay(this.#layers.get(agent)!, copy, ask);
         beside(this.#tidy());
         return { ok: true, base: copy.commit };
       } catch (error) {
@@ -209,10 +216,22 @@ export class Repos {
   // ---- Copies
 
   async #make(ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
+    for (;;) {
+      const base = this.#base(ask.repo);
+      try {
+        return await this.#makeOn(base, ask, take);
+      } catch (error) {
+        // The room may be what the copy below takes: if nobody else is on it, a whole new one can do without.
+        if (!(error instanceof No && error.why === "room" && base && this.#copies.has(base.n) && !this.#inUse(base))) throw error;
+        await this.#drop(base);
+      }
+    }
+  }
+
+  async #makeOn(base: Copy | undefined, ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
     const { repo, commit } = ask;
     const n = this.#next++;
     const at = (...path: string[]) => this.#at("new", String(n), ...path);
-    const base = this.#base(repo);
     if (base) this.#under.push(base.n);
     const full = new AbortController();
     const over = Promise.withResolvers<void>();
@@ -225,19 +244,20 @@ export class Repos {
     })();
     try {
       for (const name of ["files", "work", "at"]) mkdirSync(at(name), { recursive: true });
-      const copy: Copy = { n, repo, commit, ...(base ? { on: base.n } : {}), bytes: 0, used: Date.now(), boot: this.#boot };
+      const copy: Copy = { n, repo, commit, has: [commit, ask.into.commit], ...(base ? { on: base.n } : {}), bytes: 0, used: Date.now(), boot: this.#boot };
       if (base) {
         overlay(at("at"), [this.#files(base.n)], at("files"), at("work"));
-        await this.#fill(ask, at("at", "work"), false, full.signal);
+        await this.#fill(ask, at("at", "work"), base, full.signal);
         if (!(await gone(at("at")))) throw new Error("a new copy is still in use");
       } else {
         mkdirSync(at("files", "work"));
         chownSync(at("files", "work"), this.o.owner.uid, this.o.owner.gid);
-        await this.#fill(ask, at("files", "work"), true, full.signal);
+        await this.#fill(ask, at("files", "work"), undefined, full.signal);
       }
       await rm(at("work"), { recursive: true, force: true });
       rmdirSync(at("at"));
       copy.bytes = await size(at("files"));
+      if (full.signal.aborted || !(await this.free(0))) throw this.#noRoom(0);
       write(at("copy.json"), copy);
       renameSync(at(), this.#at("copies", String(n)));
       this.#copies.set(n, copy);
@@ -245,9 +265,12 @@ export class Repos {
       beside(this.#keepSafe(copy));
       return copy;
     } catch (error) {
-      await gone(at("at"));
+      // Git doesn't always say why it couldn't write: a disk that is full now is why.
+      const { free } = this.#disk();
+      const room = !(error instanceof No) && (full.signal.aborted || free <= this.#keep() || (error instanceof Error && FULL.test(error.message)));
+      unmount(at("at"), { inUse: true });
       await rm(at(), { recursive: true, force: true });
-      if (full.signal.aborted || (error instanceof Error && FULL.test(error.message))) throw this.#noRoom(0);
+      if (room) throw this.#noRoom(0);
       throw error;
     } finally {
       done = true;
@@ -257,49 +280,55 @@ export class Repos {
     }
   }
 
-  /** The repository at `work` brought to the commit, `fresh` or from the copy below. */
-  async #fill(ask: Ask, work: string, fresh: boolean, signal: AbortSignal): Promise<void> {
+  /** The repository at `work` brought to the commit, from nothing or from the copy below. */
+  async #fill(ask: Ask, work: string, base: Copy | undefined, signal: AbortSignal): Promise<void> {
     const { repo, commit } = ask;
     const git = this.#git;
     const url = this.o.host?.url(repo) ?? `${cloneUrl(repoOfKey(repo)!)}.git`;
     const signed = { ...(ask.signIn ? { signIn: ask.signIn } : {}), signal };
-    const fetch = async (...refs: string[]) => {
+    const fetch = async (wanted: string, ...refs: string[]) => {
       const { code, err } = await git.say(work, ["fetch", "--quiet", "--force", "--no-write-fetch-head", ...refs], signed);
       signal.throwIfAborted();
       if (code === 0) return;
       if (FULL.test(err)) throw this.#noRoom(0);
       if (refusedByHost(err)) throw new No("access", `The host of ${repo} refused this agent's sign-in, or has no such repository.`);
-      if (unknownToHost(err)) throw new No("commit", `The host of ${repo} doesn't have the commit ${commit.slice(0, 12)}.`);
+      if (unknownToHost(err)) throw new No("commit", `The host of ${repo} doesn't have the commit ${wanted.slice(0, 12)}.`);
       console.warn(`repos: fetching ${repo} failed: ${lastLine(err)}`);
       throw new No("host", `The host of ${repo} didn't give the repository. Trying again later may work.`);
     };
-    const has = async () => (await git.say(work, ["cat-file", "-e", `${commit}^{commit}`], { signal })).code === 0;
-    if (fresh) {
+    const missing = async () => {
+      const ids = [...new Set([commit, ask.into.commit])];
+      const there = await Promise.all(ids.map((id) => git.say(work, ["cat-file", "-e", `${id}^{commit}`], { signal })));
+      return ids.filter((_, i) => there[i]!.code !== 0);
+    };
+    if (!base) {
       await git.must(work, ["init", "--quiet", "--initial-branch=main", "."]);
       await git.must(work, ["config", "remote.origin.url", url]);
       await git.must(work, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
     }
-    if (fresh || !(await has())) {
-      await fetch("--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*");
+    if (!base || (await missing()).length > 0) {
+      await fetch(commit, "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*");
       // A commit no branch or tag leads to any more can still be had by its name.
-      if (!(await has())) await fetch("origin", commit);
-      await git.must(work, ["pack-refs", "--all"], signal);
+      for (const id of await missing()) await fetch(id, "origin", id);
+      await git.must(work, ["pack-refs", "--all"], { signal });
     }
-    let files = 0;
-    if (fresh) {
-      const sizes = (await git.must(work, ["ls-tree", "-r", "--format=%(objectsize)", commit], signal)).split("\n");
-      files = sizes.length;
-      const bytes = sizes.reduce((sum, size) => sum + Math.ceil((Number(size) || 0) / FILE_BLOCK) * FILE_BLOCK + FILE_BLOCK / 4, 0);
-      if (!(await this.free(bytes))) throw this.#noRoom(bytes);
-    }
+    // What will be written: all files, or those that differ from the copy below, and git's index.
+    let sizes: string;
+    if (base) {
+      const differ = await git.must(work, ["diff-tree", "-r", "--no-renames", "--diff-filter=d", base.commit, commit], { signal });
+      sizes = await git.must(work, ["cat-file", "--batch-check=%(objectsize)"], { signal, input: differ.replace(/^\S+ \S+ \S+ (\S+) .*$/gm, "$1") });
+    } else sizes = await git.must(work, ["ls-tree", "-r", "--format=%(objectsize)", commit], { signal });
+    const files = sizes.split("\n");
+    const bytes = files.reduce((sum, size) => sum + Math.ceil((Number(size) || 0) / FILE_BLOCK) * FILE_BLOCK + FILE_BLOCK / 4, base ? statSync(join(work, ".git", "index")).size : 0);
+    if (!(await this.free(bytes))) throw this.#noRoom(bytes);
     // Which of origin's branches is its default: a clone knows.
-    const head = fresh ? git.say(work, ["remote", "set-head", "origin", "--auto"], signed) : undefined;
+    const head = base ? undefined : git.say(work, ["remote", "set-head", "origin", "--auto"], signed);
     try {
-      await git.must(work, ["checkout", "--quiet", "--force", "--detach", commit], signal);
+      await git.must(work, ["checkout", "--quiet", "--force", "--detach", commit], { signal });
     } finally {
       await head;
     }
-    if (files < MANY) return;
+    if (files.length < MANY) return;
     // Git reads again every file written in the same second as its index, since it could have changed unseen: here
     // thousands, at each agent's first `git status`. Dated into the next second, when none is written, it needn't.
     await Bun.sleep(1_010 - (Date.now() % 1_000));
@@ -357,7 +386,7 @@ export class Repos {
 
   // ---- Layers
 
-  async #lay(l: Layer, copy: Copy, branch: string | undefined): Promise<void> {
+  async #lay(l: Layer, copy: Copy, { into, branch }: Ask): Promise<void> {
     const up = join(l.layer, "up");
     const work = join(l.layer, "work");
     write(this.#at("layers", `${l.agent}.json`), l);
@@ -369,16 +398,22 @@ export class Repos {
     // The kernel tells what is mounted by its real path, and a restart finds it by that.
     if (realpathSync(l.dir) !== l.dir) throw new Error(`${l.dir} isn't a real path`);
     overlay(l.dir, [this.#files(copy.n), ...(copy.on === undefined ? [] : [this.#files(copy.on)])], up, work);
-    if (branch !== undefined) this.#branch(join(l.dir, "work", ".git"), branch, copy.commit);
+    const git = join(l.dir, "work", ".git");
+    // The copy has origin's branches as they were when it was fetched.
+    this.#say(git, `refs/remotes/origin/${into.branch}`, into.commit);
+    if (branch !== undefined) {
+      // As `git checkout -b` leaves it, in no time: the files are the commit's already.
+      this.#say(git, `refs/heads/${branch}`, copy.commit);
+      this.#say(git, "HEAD", `ref: refs/heads/${branch}`);
+    }
     l.ready = true;
     write(this.#at("layers", `${l.agent}.json`), l);
   }
 
-  /** As `git checkout -b` leaves it, in no time: the files are the commit's already. */
-  #branch(git: string, branch: string, commit: string): void {
+  /** Writes one of git's refs. */
+  #say(git: string, ref: string, text: string): void {
     const { uid, gid } = this.o.owner;
-    const names = `refs/heads/${branch}`.split("/");
-    names.slice(0, -1).reduce((above, name) => {
+    ref.split("/").slice(0, -1).reduce((above, name) => {
       const path = join(above, name);
       if (!existsSync(path)) {
         mkdirSync(path);
@@ -386,10 +421,8 @@ export class Repos {
       }
       return path;
     }, git);
-    for (const [name, text] of [[names.join("/"), commit], ["HEAD", `ref: ${names.join("/")}`]] as const) {
-      writeFileSync(join(git, name), `${text}\n`);
-      chownSync(join(git, name), uid, gid);
-    }
+    writeFileSync(join(git, ref), `${text}\n`);
+    chownSync(join(git, ref), uid, gid);
   }
 
   async #remove(l: Layer): Promise<void> {
@@ -440,9 +473,9 @@ export class Repos {
 function check(ask: Ask): void {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(ask.agent)) throw new Error("an agent's name that can't be a file's");
   if (repoOfKey(ask.repo) === undefined) throw new Error("not a repository's name");
-  if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(ask.commit)) throw new Error("not a full commit id");
+  for (const id of [ask.commit, ask.into.commit]) if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(id)) throw new Error("not a full commit id");
   // What git takes as a branch's name, a little narrower.
-  if (ask.branch !== undefined && (!/^[A-Za-z0-9_][A-Za-z0-9_+=#@.\/-]{0,200}$/.test(ask.branch) || /\.\.|\/\/|\/\.|@\{|\.lock(\/|$)|\.(\/|$)|\/$/.test(ask.branch))) throw new Error("not a branch's name");
+  for (const name of [ask.into.branch, ask.branch]) if (name !== undefined && (!/^[A-Za-z0-9_][A-Za-z0-9_+=#@.\/-]{0,200}$/.test(name) || /\.\.|\/\/|\/\.|@\{|\.lock(\/|$)|\.(\/|$)|\/$/.test(name))) throw new Error("not a branch's name");
 }
 
 const read = <T>(file: string): T | undefined => {
@@ -466,6 +499,26 @@ const beside = (work: Promise<void>) => void work.catch((error) => console.warn(
 async function gone(at: string): Promise<boolean> {
   for (const until = Date.now() + LEAVE_MS; !unmount(at); await Bun.sleep(10)) if (Date.now() > until) return false;
   return true;
+}
+
+/** Ends what runs in a folder below `dir`, waiting a moment for it to be gone. */
+async function stopIn(dir: string): Promise<void> {
+  const inside = (pid: string) => {
+    try {
+      return /^\d+$/.test(pid) && readlinkSync(`/proc/${pid}/cwd`).startsWith(dir);
+    } catch {
+      return false; // It has ended.
+    }
+  };
+  for (const until = Date.now() + LEAVE_MS; Date.now() < until; await Bun.sleep(10)) {
+    const there = readdirSync("/proc").filter(inside);
+    if (there.length === 0) return;
+    for (const pid of there) {
+      try {
+        process.kill(Number(pid), "SIGKILL");
+      } catch {}
+    }
+  }
 }
 
 const size = async (dir: string): Promise<number> => Number.parseInt(await new Response(Bun.spawn(["du", "-sk", dir], { stdout: "pipe", stderr: "ignore" }).stdout).text(), 10) * 1024;
