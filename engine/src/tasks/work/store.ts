@@ -12,7 +12,7 @@ import { parseMs } from "fleetd/hub/store/time";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, next, type Tx } from "../../area.ts";
 import type { FetchError, Landing } from "fleetd/hub/work/landing_rules";
-import type { Confirmed } from "../../projects/store.ts";
+import { type Confirmed, repos } from "../../projects/store.ts";
 import { type Landed, LANDINGS_SHOWN_MS, type WorkScope } from "./rules.ts";
 
 const numberOf = (claimId: string) => Number.parseInt(claimId.slice(1), 10) || 0;
@@ -317,8 +317,15 @@ const WAITS: string[] = ["gone", "no_app", "no_branch", "not_read"] satisfies Fe
 /** The least time between two lines to a lead that its base can't be read, and between two tries of one that `WAITS`. */
 const OUTAGE_GAP_MS = 3_600_000;
 
-/** Whether the project (`w`'s row) is in the archive: its base is left unread, its watch where it is, until it is taken out. */
-const inArchive = (tx: Tx) => tx`exists (select 1 from project_settings s where s.machine_id = w.machine_id and s.project_id = w.project_id and s.archived_ms is not null)`;
+/**
+ * Whether every bot that works in the project's folder (`w`'s row) is in the archive: its base is left unread, its watch
+ * where it is, until one is taken out. A folder bots hold as a repo they added is theirs, whether or not the bot it once
+ * was is in the archive; any other is its own bot's.
+ */
+const inArchive = (tx: Tx) => tx`coalesce(
+  (select bool_and(s.archived_ms is not null) from repos r left join project_settings s on s.team_id = r.team_id and s.machine_id = r.machine_id and s.project_id = r.project_id
+    where r.checkout_machine_id = w.machine_id and r.checkout_project_id = w.project_id and not (r.machine_id = w.machine_id and r.project_id = w.project_id)),
+  exists (select 1 from project_settings s where s.machine_id = w.machine_id and s.project_id = w.project_id and s.archived_ms is not null))`;
 
 /**
  * The projects whose own work lands on the scope and which aren't in the archive, with their roots as their nodes last
@@ -377,23 +384,41 @@ export async function scopesOn(tx: Tx, machineId: string): Promise<WorkScope[]> 
 const scopesOf = (rows: ScopeRow[]) => rows.flatMap((r) => scopeRow(r) ?? []);
 
 /**
- * Notes why the scanner can't read the project's base. True when its lead is to be told: once per outage
- * (`scan_failing`: this one was), and once more when the reason becomes another `LASTING` one than told (`scan_why`, the
- * kind told), each as soon as OUTAGE_GAP_MS has passed since the last line (`scan_failed_ms`), so one that begins right
- * after another waits for its turn, and is never passed over. For a told reason that `WAITS`, `scan_failed_ms` is when
- * it was last tried. False for a project no longer bound.
+ * The bots at work in the project's folder that aren't in the archive: those that hold it as a repo they added, or,
+ * where none holds it, the project itself.
  */
-export async function scanFailed(tx: Tx, project: ProjectRef, { kind }: FetchError, nowMs: number): Promise<boolean> {
-  const [before] = await tx<{ told: string | null; failing: boolean; why: string | null }[]>`
-    select scan_failed_ms as told, scan_failing as failing, scan_why as why from work_projects
+async function botsIn(tx: Tx, project: ProjectRef): Promise<ProjectRef[]> {
+  const holders = (await repos.holders(tx, project)).map((held) => held.project);
+  const bots: ProjectRef[] = [];
+  for (const bot of holders.length > 0 ? holders : [project]) {
+    if ((await tx`select 1 from project_settings where machine_id = ${bot.machineId} and project_id = ${bot.projectId} and archived_ms is not null`).length === 0) bots.push(bot);
+  }
+  return bots;
+}
+
+export const botKey = (bot: ProjectRef): string => `${bot.machineId}/${bot.projectId}`;
+
+/**
+ * Notes why the scanner can't read the project's base, and answers the bots whose leads are to be told: each at work in
+ * its folder (`botsIn`) once per outage (`scan_failing`; `scan_told`: who was), whatever the reason is by then. `before`:
+ * the `LASTING` reason told, for bots that come to it while a passing trouble hides it: they hear of both. An outage
+ * is told as soon as OUTAGE_GAP_MS has passed since the last one was (`scan_failed_ms`), so one that begins right after
+ * another waits for its turn, and is never passed over; a `LASTING` reason other than the one told (`scan_why`) is a new
+ * one. For a told reason that `WAITS`, `scan_failed_ms` is when it was last tried: a passing trouble in between leaves
+ * both where they are. None for a project no longer bound.
+ */
+export async function scanFailed(tx: Tx, project: ProjectRef, { kind }: FetchError, nowMs: number): Promise<{ bots: ProjectRef[]; before?: FetchError["kind"] }> {
+  const [before] = await tx<{ told: string | null; failing: boolean; why: FetchError["kind"] | null; who: string | null }[]>`
+    select scan_failed_ms as told, scan_failing as failing, scan_why as why, scan_told as who from work_projects
     where machine_id = ${project.machineId} and project_id = ${project.projectId} for update`;
-  if (!before) return false;
+  if (!before) return { bots: [] };
   const news = !before.failing || (LASTING.includes(kind) && before.why !== kind);
-  const tell = news && (before.told === null || nowMs - Number(before.told) >= OUTAGE_GAP_MS);
-  // A passing trouble in between leaves the reason told where it is, so its return is no news.
-  if (tell) await tx`update work_projects set scan_failing = true, scan_why = ${kind}, scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
-  else if (!news && WAITS.includes(kind)) await tx`update work_projects set scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
-  return tell;
+  if (news && before.told !== null && nowMs - Number(before.told) < OUTAGE_GAP_MS) return { bots: [] };
+  if (news || WAITS.includes(kind)) await tx`update work_projects set scan_failing = true, scan_why = ${kind}, scan_failed_ms = ${nowMs} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
+  const heard = news ? [] : (before.who ?? botKey(project)).split("\n");
+  const bots = (await botsIn(tx, project)).filter((bot) => !heard.includes(botKey(bot)));
+  if (news || bots.length > 0) await tx`update work_projects set scan_told = ${[...heard, ...bots.map(botKey)].join("\n")} where machine_id = ${project.machineId} and project_id = ${project.projectId}`;
+  return !news && before.why && before.why !== kind && LASTING.includes(before.why) ? { bots, before: before.why } : { bots };
 }
 
 /** The scanner read the project's base. */
