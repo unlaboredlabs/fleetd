@@ -15,7 +15,7 @@ export function modelDoor(path: string, upstream: string, signIn: SignIn | undef
       const { pathname, search } = new URL(request.url);
       const headers = new Headers(request.headers);
       // Only the checked stand-in goes on to the service, which replaces it with the real sign-in.
-      headers.delete(signIn.header === "authorization" ? "x-api-key" : "authorization");
+      for (const name of ["authorization", "x-api-key", "x-goog-api-key"]) if (name !== signIn.header) headers.delete(name);
       for (const name of ["host", "connection", "transfer-encoding"]) headers.delete(name);
       return fetch("http://localhost" + pathname + search, {
         unix: upstream, method: request.method, headers, body: request.body, redirect: "manual",

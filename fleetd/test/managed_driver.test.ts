@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
 import { checkHooks } from "../src/managed/driver/command.ts";
+import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
 import { HostLink } from "../src/node/runner/host.ts";
+import * as agy from "../src/node/runner/antigravity_spec.ts";
+import { Masker } from "../src/node/mask.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
 import * as codex from "../src/node/runner/codex_spec.ts";
 import { type Driverward, serviceward } from "../src/shared/managed/driver.ts";
@@ -106,20 +109,21 @@ class Service {
   }
 }
 
-type Kind = "claude" | "codex";
+type Kind = "claude" | "codex" | "antigravity";
 async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key") {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
   const home = join(dir, "home");
   mkdirSync(home);
   const isClaude = kind === "claude";
-  const file = isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
+  const isAgy = kind === "antigravity";
+  const file = isAgy ? `.gemini/antigravity-cli/conversations/${thread}.db` : isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
   const native = join(home, file);
   const base = { cwd: "/work", sessionId: "example", addDirs: [], effort: "high" as const, model: "gpt-6.3-astra", mcpConfig: tools };
   const path = "/home/fleetd/spec.json";
   const endpoint = "http://127.0.0.1:8080";
   const local = crypto.randomUUID();
   const apiKey = isClaude && auth === "key";
-  const name = isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
+  const name = isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
   const start: Start = {
     ...base, program: "/program/" + kind, transcript: file,
     args: isClaude ? claude.args({
@@ -131,6 +135,14 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       ...base, endpoint: endpoint + "/v2", stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
     })) }],
   };
+  if (isAgy) {
+    start.args = agy.args({ kind: "key", key: local }, "/home/fleetd/.gemini");
+    start.env = { HOME: "/home/fleetd", [agy.KEY_ENV]: local, [agy.ENDPOINT_ENV]: endpoint + "/g", [agy.ACP_ENV]: path };
+    start.files = [{ path, text: JSON.stringify(agy.spec({
+      ...base, mcpConfig: JSON.stringify({ mcpServers: { tools: { command: "server", args: ["an arg"] } } }),
+      auth: { kind: "key", key: local }, model: "gemini-4-neon", stateFile: "", approval: false, ask: [], deny: [], allow: [],
+    })) }];
+  }
   const program = programs[kind].prepare(start, dir, endpoint);
   const launch = program.start;
   program.start = (...args) => {
@@ -144,7 +156,11 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   const upstream = Bun.serve({
     unix: model,
     async fetch(request) {
-      expect(request.headers.get("authorization")).toBe(apiKey ? null : `Bearer ${local}`);
+      if (isAgy) {
+        expect(request.headers.get("x-goog-api-key")).toBe(local);
+        expect(service.conversation.includes("call-1:*************:ok")).toBe(true);
+      }
+      expect(request.headers.get("authorization")).toBe(apiKey || isAgy ? null : `Bearer ${local}`);
       expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
       if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
       expect(new URL(request.url).search).toBe("?a=1");
@@ -166,6 +182,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       command: { command() { throw new Error("unexpected hook lookup"); } },
     },
     program, start, dir, mask: text => text.replaceAll("private-value", "[hidden]"),
+    maskBytes: bytes => new Masker([["TOKEN", "private-value"]]).maskBytesInPlace(bytes),
     serveCommands: async (_, command) => {
       shell = command;
       return { close() { alive = false; } };
@@ -193,7 +210,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     let output = "";
     const ended = Promise.withResolvers<number>();
     const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
-      LANG: "C", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
+      LANG: "C", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
       HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
       out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
@@ -573,3 +590,45 @@ test("stop during the final edit check leaves the conflict for the next turn", a
   await until(() => f.service.order.includes("turn ended"));
   expect(f.seen().match(/Read them again/g)).toHaveLength(1);
 }, 15000);
+
+test("Antigravity saves the masked WAL result before the model, then resumes with the record's correction", async () => {
+  const f = await fixture("antigravity");
+  expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini"]);
+  expect(f.program.command(["bash", "-c", "printf ok"])).toEqual({ command: "printf ok" });
+  expect(f.program.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "server", "an arg"])).toEqual({ by: "program" });
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expect(f.seen()).toContain(JSON.stringify(["-c", 'exec "$@"', "tool-server", "server", "an arg"]));
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  expect(f.service.conversation.includes("[hidden]")).toBe(true);
+  const service = new Service();
+  service.conversation = f.service.conversation;
+  service.notice = "The command finished. Do not run it again.";
+  const next = await fixture("antigravity", service);
+  expect(readFileSync(next.native).includes("call-1:*************:ok")).toBe(true);
+  next.send("continue");
+  await until(() => service.order.includes("turn ended"));
+  expect(next.seen()).toContain("session/resume");
+  expect(next.seen()).toContain(service.notice + "\n\ncontinue");
+});
+
+test("managed Antigravity refuses account sign-in before writing any program file", () => {
+  expect(() => programs.antigravity.prepare({
+    cwd: "/work", sessionId: "id", program: "antigravity", args: ["acp"], transcript: "",
+    env: { [agy.ACP_ENV]: "spec" }, files: [{ path: "spec", text: "{}" }],
+  }, "/host", "http://localhost")).toThrow("Use a regular agent for Google sign-in");
+});
+
+test("Antigravity refuses a database link and an invalid conversation id", async () => {
+  const f = await fixture("antigravity");
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  const home = join(f.dir, "home");
+  const conversation = f.program.conversation(home, s => s, new Operations(), () => false);
+  symlinkSync(f.native, f.native + "-wal");
+  await expect(conversation.snapshot({})).rejects.toThrow("unexpected Antigravity database file");
+  const bytes = f.service.conversation;
+  const bad = Buffer.concat([Buffer.from('{"id":"../../outside"}\n'), bytes.subarray(bytes.indexOf(10) + 1)]);
+  await expect(conversation.restore(bad)).rejects.toThrow("invalid Antigravity conversation id");
+});

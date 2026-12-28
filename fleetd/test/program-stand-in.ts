@@ -1,4 +1,5 @@
-// Both stdio protocols, without a model or a sign-in.
+// The programs’ stdio protocols, without a model or a sign-in.
+import { Database } from "bun:sqlite";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -64,7 +65,29 @@ for await (const raw of console) {
     note(request.subtype);
     if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
   }
-  else if (method === "initialize") emit({ id, result: {} });
+  else if (method === "initialize") emit({ jsonrpc: "2.0", id, result: {} });
+  else if (method === "authenticate") emit({ jsonrpc: "2.0", id, result: {} });
+  else if (method === "session/new" || method === "session/resume") {
+    note(method);
+    note(JSON.stringify(params.mcpServers));
+    emit({ jsonrpc: "2.0", id, result: { sessionId: thread } });
+  } else if (method === "session/prompt") {
+    note(params.prompt[0].text);
+    const db = new Database(path);
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("CREATE TABLE IF NOT EXISTS steps (step_type INTEGER, status INTEGER, step_payload BLOB, label TEXT)");
+    db.query("INSERT INTO steps VALUES (15, 3, ?, ?)").run(Buffer.from("call-1"), "private-value");
+    const response = fetch("http://localhost/g/v1beta/models/gemini-4-neon:streamGenerateContent?a=1", {
+      unix: door, method: "POST", headers: { "x-goog-api-key": process.env.GEMINI_API_KEY!, authorization: "drop", "x-api-key": "drop" },
+      body: JSON.stringify({ contents: [{ parts: [{ functionResponse: { id: "call-1" } }] }] }),
+    });
+    await Bun.sleep(100);
+    db.query("INSERT INTO steps VALUES (132, 3, ?, ?)").run(Buffer.from("call-1:private-value:ok"), "done");
+    const answer = await response;
+    await answer.body?.cancel();
+    db.close();
+    emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+  }
   else if (method === "thread/start" || method === "thread/resume") {
     note(method);
     note(JSON.stringify(params.config.mcp_servers));
