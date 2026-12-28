@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { driverward, serviceward } from "../src/shared/managed/driver.ts";
-import { meets, owner, take, under } from "../src/shared/managed/files.ts";
+import { answer, type Got, meets, named, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, fresh, keeperward, placeward } from "../src/shared/managed/operation.ts";
 import { PERMIT_MS, poolward, REPLACE_AFTER_MS, serverward } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -303,7 +303,7 @@ describe("the files", () => {
     join(keeper, place);
     keeper.begin("1.1", ["serve"]);
     place.running("1.1").change("/work/a", "the process's");
-    // The answer is lost too: the next `ready` has the refusal.
+    // The answer is lost too: it comes again after the next `ready`.
     join(keeper, place, once("got", "cut"));
     keeper.edit({ "/work/a": "ours", "/work/b": "2" });
     join(keeper, place);
@@ -318,7 +318,8 @@ describe("the files", () => {
     const after = record.us;
     keeper.edit({ "/work/b": "ours" });
     keeper.begin("1.2", ["next"], { edits: { after, to: record.lot } });
-    expect(record.ops.get("1.2")!.end!.result).toEqual({ how: "not run", why: "files changed there since", refused: ["/work/b"] });
+    expect(record.ops.get("1.2")!.end!.result).toEqual({ how: "not run", why: "files changed there since" });
+    expect(record.refused.get(record.lot)).toEqual(["/work/b"]);
     // Once it has seen that version, its edit is taken.
     keeper.gate();
     keeper.edit({ "/work/b": "ours again" });
@@ -359,7 +360,7 @@ describe("the files", () => {
     keeper.begin("1.1", ["make"], { edits: { after, to: record.lot } });
     expect(record.ops.get("1.1")!.end).toBeUndefined();
     join(keeper, place);
-    expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run", refused: ["/work/a"] });
+    expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run" });
     expect(place.ran).toEqual([]);
   });
 
@@ -444,6 +445,69 @@ describe("the files", () => {
 });
 
 describe("limits", () => {
+  const many = (dir: string, n: number, text: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${dir}/p${i}`, text]));
+
+  test("more refused paths than one message takes come in several, and the place goes on", () => {
+    const { disk, record, place, keeper } = pair((c) => c.exit());
+    keeper.edit({ "/work/node_modules/old": "1" });
+    join(keeper, place);
+    keeper.begin("1.1", ["x"]);
+    place.change("/work/node_modules", null);
+    // The answer breaks off between its pieces, and comes again whole.
+    join(keeper, place, (head) => (head.t === "got" && head.piece === 1 ? "cut" : undefined));
+    keeper.edit(many("/work/node_modules", LIMITS.entries + 1, "x"));
+    expect(disk.us).toBe(record.lot);
+    expect(record.us).toBeLessThan(record.lot);
+    expect(record.refused.size).toBe(0);
+    join(keeper, place);
+    expect(record.us).toBe(record.lot);
+    expect(record.refused.get(record.lot)!.length).toBe(LIMITS.entries + 1);
+    keeper.begin("1.2", ["ls"]);
+    expect(place.ran).toEqual(["1.1", "1.2"]);
+  });
+
+  test("a command whose lots together had more paths refused than one message takes still ends, once their answers are here", () => {
+    const { record, place, keeper } = pair();
+    join(keeper, place);
+    keeper.begin("1.1", ["serve"]);
+    const after = record.us;
+    const each = LIMITS.entries / 2 + 1;
+    for (const dir of ["/work/a", "/work/b"]) for (const path of Object.keys(many(dir, each, ""))) place.change(path, "the process's");
+    // Of the two answers the first is lost, so the second isn't taken, nor the end.
+    join(keeper, place, once("got", "drop"));
+    keeper.edit(many("/work/a", each, "ours"));
+    keeper.edit(many("/work/b", each, "ours"));
+    keeper.begin("1.2", ["make"], { edits: { after, to: record.lot } });
+    expect([record.us, record.ops.get("1.2")!.end]).toEqual([after, undefined]);
+    join(keeper, place);
+    expect(record.ops.get("1.2")!.end!.result).toEqual({ how: "not run", why: "files changed there since" });
+    expect([...record.refused.values()].map((paths) => paths.length)).toEqual([each, each]);
+    expect(place.ran).toEqual(["1.1"]);
+  });
+
+  test("an answer's pieces are each small enough to send, however long the paths", () => {
+    const long = Array.from({ length: 3_000 }, (_, i) => `/${"\u0001".repeat(4_000)}${i}`);
+    const pieces: Got[] = [...answer({ no: 2, after: 1 }, long)];
+    for (const piece of pieces) expect(new Reader(keeperward).push(encode(piece))[0]!.message as unknown).toEqual(piece);
+    expect(pieces.flatMap((piece) => piece.refused)).toEqual(long);
+    expect(pieces.map((piece) => piece.last)).toEqual(pieces.map((_, i) => i === pieces.length - 1));
+    expect([...answer({ no: 2, after: 1 }, [])]).toEqual([{ t: "got", no: 2, after: 1, piece: 0, last: true, refused: [] }]);
+  });
+
+  test("an agent is told of folders where the paths are too many", () => {
+    const few = Object.keys(many("/work/a", LIMITS.names, ""));
+    expect(named([...few, few[0]!])).toEqual(few);
+    expect(named(["/work/b/c", "/work/x", ...few])).toEqual(["/work/b", "/work/x", "/work/a"]);
+    const top = Array.from({ length: LIMITS.names + 1 }, (_, i) => `/top${i}/a`);
+    expect(named(top)).toEqual(["/"]);
+    const gated = { t: "gated", n: 1, refused: named(top), kept: Array.from({ length: LIMITS.names }, (_, i) => `/${"\u0001".repeat(4_000)}${i}`) } as const;
+    expect(new Reader(driverward).push(encode({ ...gated, refused: gated.kept }))[0]!.message as unknown).toEqual({ ...gated, refused: gated.kept });
+    expect(driverward(gated, NONE) as unknown).toEqual(gated);
+    expect(() => driverward({ ...gated, refused: [...few, "/work/more"] }, NONE)).toThrow(BadMessage);
+    const end = { t: "end", op: "1", result: { how: "not run", why: "files changed there since" }, output: [0, 0], refused: ["/work/a"] };
+    expect(driverward(end, NONE) as unknown).toEqual(end);
+  });
+
   test("no more operations than may be open, until one is saved", () => {
     const { place, keeper } = pair();
     join(keeper, place);

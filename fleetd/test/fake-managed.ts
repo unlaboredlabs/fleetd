@@ -5,7 +5,7 @@
 // Nothing here waits: a message is delivered, and what it leads to done, before `send` returns. An end that lost a
 // message finds out on the next link, so a test that breaks one joins the ends again.
 import type { Clock } from "../src/shared/clock.ts";
-import { type Entry, type Got, got, type Lot, meets, owner, take, under } from "../src/shared/managed/files.ts";
+import { answer, type Entry, type Got, type Lot, meets, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, type End, fresh, type Keeperward, keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../src/shared/managed/operation.ts";
 import { PERMIT_MS, type Poolward, poolward, REPLACE_AFTER_MS, type Report, type Run, type Serverward, serverward, type Vm } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, type Framed, type Head, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -326,8 +326,8 @@ export class FakePlace {
         for (const no of disk.lots.keys()) if (no <= m.own) disk.lots.delete(no);
       }
       const open = [...disk.ops].filter(([, op]) => !op.saved).map(([name]) => name);
-      const refused = [...disk.refused].filter(([no]) => m.disk !== disk.id || no > m.us).map(([no, paths]) => ({ no, refused: paths }));
-      this.#send({ t: "ready", protocol: PROTOCOL, disk: disk.id, boot: `boot-${disk.boot}`, us: disk.us, own: disk.own, refused, open, left: [...disk.left] });
+      this.#send({ t: "ready", protocol: PROTOCOL, disk: disk.id, boot: `boot-${disk.boot}`, us: disk.us, own: disk.own, open, left: [...disk.left] });
+      if (m.disk === disk.id && disk.us > m.us) this.#answers(m.us);
       for (const lot of disk.lots.values()) this.#lot(lot);
       return;
     }
@@ -336,7 +336,7 @@ export class FakePlace {
     switch (m.t) {
       case "lot": {
         const what = take(m, disk.us);
-        if (what === "again") return this.#send({ t: "got", no: m.no, refused: disk.refused.get(m.no) ?? [] });
+        if (what === "again") return m.last ? this.#answer(m) : undefined;
         const changes = what === "take" ? this.#aside.add({ message: m, data }) : undefined;
         if (!changes) return;
         const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : ("gone" as const) });
@@ -347,7 +347,7 @@ export class FakePlace {
         apply(disk.files, changes);
         disk.us = m.no;
         if (refused.length) disk.refused.set(m.no, refused);
-        return this.#send({ t: "got", no: m.no, refused });
+        return this.#answer(m);
       }
       case "got":
         disk.lots.delete(m.no);
@@ -387,6 +387,18 @@ export class FakePlace {
     if (!op.end && op.input.length + Number(op.closed) + op.seq > before) this.command(this.running(m.op));
   }
 
+  #answer(lot: Pick<Lot, "no" | "after">): void {
+    for (const piece of answer(lot, this.disk.refused.get(lot.no) ?? [])) this.#send(piece);
+  }
+  /** Those to every lot past `after`: each that had paths refused, and the newest. */
+  #answers(after: number): void {
+    for (const no of new Set([...this.disk.refused.keys(), this.disk.us])) {
+      if (no <= after) continue;
+      this.#answer({ no, after });
+      after = no;
+    }
+  }
+
   #taken(op: Op): void {
     this.#send({ t: "taken", op: op.begin.op, input: op.input.length, closed: op.closed, seq: op.seq });
   }
@@ -404,8 +416,8 @@ export class FakePlace {
       if ([...disk.ops.values()].filter((o) => !o.saved).length >= LIMITS.open) return refuse("full");
       op = { begin: m, out: [EMPTY, EMPTY], sizes: [0, 0], input: EMPTY, closed: !m.input, seq: 0, signals: [] };
       disk.ops.set(m.op, op);
-      const refused = [...disk.refused].flatMap(([no, paths]) => (no > m.edits.after && no <= m.edits.to ? paths : []));
-      if (refused.length) op.end = this.#end(op, { how: "not run", why: "files changed there since", refused });
+      const refused = [...disk.refused.keys()].some((no) => no > m.edits.after && no <= m.edits.to);
+      if (refused) op.end = this.#end(op, { how: "not run", why: "files changed there since" });
     }
     this.#taken(op);
     this.#sent.set(m.op, [0, 0]);
@@ -462,8 +474,10 @@ export class FakeKeeper {
   #link: LinkEnd | undefined;
   #ready = false;
   #aside = new Aside();
+  /** The pieces of an answer that isn't whole yet. */
+  #answered: { no: number; next: number; refused: string[] } | undefined;
   #gates = 0;
-  /** Ends, homes and gates that wait for their lots or output. */
+  /** Ends, homes and gates that wait for their lots, answers or output. */
   #waiting = new Map<string, Extract<Keeperward, { t: "end" | "home" | "gated" }>>();
 
   /** Takes the workspace over from the one that had it. */
@@ -479,6 +493,7 @@ export class FakeKeeper {
     this.#link = end;
     this.#ready = false;
     this.#aside = new Aside();
+    this.#answered = undefined;
     this.#waiting.clear();
     const reader = new Reader(keeperward);
     end.listen({
@@ -593,8 +608,6 @@ export class FakeKeeper {
       if (m.disk !== record.disk) return this.#link?.close();
       this.#first();
       this.#ready = true;
-      for (const { no, refused } of m.refused) record.refused.set(no, refused);
-      record.us = Math.max(record.us, m.us);
       for (const lot of record.lots.values()) if (lot.no > m.us) this.#pieces(lot);
       const home = [...record.ops].filter(([op, o]) => o.end?.left && !o.home && !m.left.includes(op)).map(([op]) => op);
       if (home.length) this.#wait("home", { t: "home", ops: home, lot: m.own });
@@ -618,7 +631,7 @@ export class FakeKeeper {
           record.line++;
           record.own = m.no;
         }
-        this.#send({ t: "got", no: m.no, refused: [] });
+        for (const piece of answer(m, [])) this.#send(piece);
         return this.#settle();
       }
       case "got":
@@ -653,8 +666,17 @@ export class FakeKeeper {
 
   #got(m: Got): void {
     const { record } = this;
-    if (m.refused.length) record.refused.set(m.no, m.refused);
-    record.us = Math.max(record.us, m.no);
+    if (take(m, record.us) !== "take") return;
+    if (m.piece === 0) this.#answered = { no: m.no, next: 0, refused: [] };
+    const have = this.#answered;
+    if (have?.no !== m.no || have.next !== m.piece) return;
+    have.next++;
+    have.refused.push(...m.refused);
+    if (!m.last) return;
+    this.#answered = undefined;
+    if (have.refused.length) record.refused.set(m.no, have.refused);
+    record.us = m.no;
+    this.#settle();
   }
 
   #wait(key: string, m: Extract<Keeperward, { t: "end" | "home" | "gated" }>): void {
@@ -669,6 +691,7 @@ export class FakeKeeper {
       if (m.t === "end") {
         const o = record.ops.get(m.op)!;
         if (o.out.some((b, i) => b.length < m.output[i]!)) continue;
+        if (m.result.how === "not run" && o.begin.edits.to > record.us) continue;
         o.end = m;
         this.#send({ t: "saved", op: m.op });
       } else if (m.t === "home") for (const op of m.ops) record.ops.get(op)!.home = true;

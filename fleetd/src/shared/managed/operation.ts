@@ -17,7 +17,7 @@
 //  - `unknown` from that disk means it never began, so it may be begun there. When the disk itself is gone, the
 //    keeper records "unknown, not run again" for every begin it had sent.
 //  - Output, input and signals each carry their position: one already taken is ignored, one past a gap isn't taken.
-import { got, lot, path, type Got, type Lot } from "./files.ts";
+import { folder, got, lot, path, type Got, type Lot } from "./files.ts";
 import { BadMessage, id, LIMITS, list, maybe, noData, oneOf, protocol, record, string, unknownMessage, whole, yes } from "./wire.ts";
 
 /** Bytes of standard output and of standard error. */
@@ -79,7 +79,7 @@ export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved
 
 // ---- Place to keeper
 
-/** The answer to `hello`: what this disk holds. */
+/** The answer to `hello`: what this disk holds. After it come the answers (`got`) to our lots past hello's `us`. */
 export type Ready = {
   t: "ready";
   protocol: number;
@@ -88,8 +88,6 @@ export type Ready = {
   boot: string;
   us: number;
   own: number;
-  /** The paths refused in our lots after hello's `us`, whose answers may have been lost. */
-  refused: { no: number; refused: string[] }[];
   /** Operations it still holds the output or end of. One the record has ended is `saved` again. */
   open: string[];
   /** Ended ones that left something here. One missing from it that the record holds as left is home,
@@ -106,8 +104,9 @@ export type Output = { t: "output"; op: string; fd: 1 | 2; at: number };
 export type Result =
   | { how: "exit"; code: number }
   | { how: "signal"; signal: string }
-  /** It never started, and won't: `refused` are the paths of its edits that had changed there. */
-  | { how: "not run"; why: string; refused: string[] }
+  /** It never started, and won't. When paths of its edits had changed there, the answers (`got`) to those lots name them,
+   * and the end is saved only after these. */
+  | { how: "not run"; why: string }
   /** It had started when the place itself went down. */
   | { how: "unknown" };
 
@@ -178,7 +177,7 @@ export function command(m: In): Command {
   return {
     op: id(m.op, "op"),
     argv,
-    cwd: m.cwd === "/" ? "/" : path(m.cwd, "cwd"),
+    cwd: folder(m.cwd, "cwd"),
     env: Object.fromEntries(Object.entries(record(m.env, "env")).map(([k, v]) => [variable(k, "env"), string(v, `env.${k}`)])),
     secrets: list(m.secrets, "secrets", variable),
     ...maybe(m, "tty", (v, what) => cells(record(v, what))),
@@ -232,7 +231,7 @@ function result(v: unknown): Result {
   const how = oneOf(r.how, ["exit", "signal", "not run", "unknown"], "result.how");
   if (how === "exit") return { how, code: whole(r.code, "result.code", 0, 255) };
   if (how === "signal") return { how, signal: signalName(r.signal, "result.signal") };
-  if (how === "not run") return { how, why: string(r.why, "result.why"), refused: list(r.refused, "result.refused", path) };
+  if (how === "not run") return { how, why: string(r.why, "result.why") };
   return { how };
 }
 
@@ -273,10 +272,6 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         boot: id(m.boot, "boot"),
         us: whole(m.us, "us"),
         own: whole(m.own, "own"),
-        refused: list(m.refused, "refused", (v, what) => {
-          const { no, refused } = got(record(v, what));
-          return { no, refused };
-        }),
         open: ids(m.open, "open"),
         left: ids(m.left, "left"),
       };

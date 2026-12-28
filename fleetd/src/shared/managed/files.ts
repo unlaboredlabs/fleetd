@@ -57,10 +57,15 @@ export type Lot = {
   entries: Entry[];
 };
 
-/** The answer to a lot: it is kept (our side: in the record; a place: on its disk, applied). */
+/** The answer to a lot: it is kept (our side: in the record; a place: on its disk, applied). It goes in pieces as a lot
+ * does (`answer`), and counts once the last is in. A place gives it again after `ready`, for lots past hello's `us`. */
 export type Got = {
   t: "got";
   no: number;
+  /** It answers every lot past this one up to `no`, of which only `no` had paths refused. `take` says whether it is next. */
+  after: number;
+  piece: number;
+  last: boolean;
   /** Paths of the lot that meet a change a place made in a lot of its own past `seen`, or since: they stay as they are
    * there. Our side refuses none. */
   refused: string[];
@@ -82,12 +87,44 @@ export function take(lot: Pick<Lot, "no" | "after">, held: number): "take" | "ag
 const PATH_BYTES = 4_096;
 const text = new TextEncoder();
 
+/** The pieces of an answer, each within LIMITS however many paths were refused. */
+export function* answer({ no, after }: Pick<Lot, "no" | "after">, refused: readonly string[]): Generator<Got> {
+  let piece = 0;
+  let some: string[] = [];
+  let size = 0;
+  for (const path of refused) {
+    const more = text.encode(JSON.stringify(path)).length + 1;
+    if (some.length === LIMITS.entries || size + more > LIMITS.headBytes / 2) {
+      yield { t: "got", no, after, piece: piece++, last: false, refused: some };
+      some = [];
+      size = 0;
+    }
+    some.push(path);
+    size += more;
+  }
+  yield { t: "got", no, after, piece, last: true, refused: some };
+}
+
+/** Paths as an agent is told of them: LIMITS.names at most. Where there are more, a folder stands for those in it. */
+export function named(paths: readonly string[]): string[] {
+  let names = [...new Set(paths)];
+  let depth = names.reduce((most, path) => Math.max(most, path.split("/").length - 1), 0);
+  while (names.length > LIMITS.names) {
+    depth--;
+    names = [...new Set(names.map((path) => path.split("/").slice(0, depth + 1).join("/") || "/"))];
+  }
+  return names;
+}
+
 /** An absolute path with nothing in it to resolve, below "/". Whether it is one the lot may touch is for `under`. */
 export function path(v: unknown, what: string): string {
   if (typeof v !== "string" || !v.startsWith("/") || v.includes("\0") || !v.isWellFormed() || text.encode(v).length > PATH_BYTES) throw new BadMessage(`${what} isn't an absolute path`);
   if (v.slice(1).split("/").some((name) => name === "" || name === "." || name === "..")) throw new BadMessage(`${what} isn't a plain path`);
   return v;
 }
+
+/** A folder that may also be "/". */
+export const folder = (v: unknown, what: string): string => (v === "/" ? "/" : path(v, what));
 
 /** Whether `path` is one of `roots` or in it. By name only: a receiver also never goes through a link to write. */
 export const under = (path: string, roots: readonly string[]): boolean => roots.some((root) => path === root || path.startsWith(`${root}/`));
@@ -115,4 +152,7 @@ export function lot(m: Record<string, unknown>, data: Uint8Array): Lot {
   return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), entries };
 }
 
-export const got = (m: Record<string, unknown>): Got => ({ t: "got", no: whole(m.no, "no", 1), refused: list(m.refused, "refused", path) });
+export function got(m: Record<string, unknown>): Got {
+  const no = whole(m.no, "no", 1);
+  return { t: "got", no, after: whole(m.after, "after", 0, no - 1), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), refused: list(m.refused, "refused", path) };
+}

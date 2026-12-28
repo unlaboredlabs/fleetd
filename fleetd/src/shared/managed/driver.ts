@@ -9,9 +9,9 @@
 //
 // The conversation is the program's own file of it, as bytes. The service takes a gate and a talk in the order they
 // come, so a driver may send both at once and go on when both are answered.
-import { path } from "./files.ts";
+import { folder } from "./files.ts";
 import { type Command, command, type Follow, type Gate, type Input, keeperward, type Outcome, outcome, type Output, placeward, type Refused, type Resize, type Saved, type Signal, type Taken, type Unknown } from "./operation.ts";
-import { list, maybe, noData, oneOf, protocol, string, unknownMessage, whole, yes } from "./wire.ts";
+import { LIMITS, list, maybe, noData, oneOf, protocol, string, unknownMessage, whole, yes } from "./wire.ts";
 
 /** The first word on the link, and nothing else counts before its `ready`. One of another protocol is `refused`. */
 export type DriverHello = {
@@ -59,9 +59,14 @@ export type DriverReady = {
 export type Talked = { t: "talked"; length: number };
 
 /** Saved in the record, with its changes. */
-export type Ended = Outcome & { t: "end" };
+export type Ended = Outcome & {
+  t: "end";
+  /** Of one not run: its edits that had changed there, as `named` in ./files.ts gives them. */
+  refused?: string[];
+};
 /** Every edit made before gate `n` is saved, and on the computer if that owns the files. The agent is told of these two,
- * unless a command's result did, and its turn goes on. They are said again until a `talk` sent after them is saved. */
+ * unless a command's result did, and its turn goes on. They are said again until a `talk` sent after them is saved.
+ * Both are as `named` in ./files.ts gives them. */
 export type Through = {
   t: "gated";
   n: number;
@@ -74,6 +79,8 @@ export type Through = {
 export type Driverward = Told | DriverReady | Talked | Taken | Output | Ended | Unknown | Through | Refused;
 
 // ---- The checks of what comes in
+
+const names = (v: unknown, what: string): string[] => list(v, what, folder, LIMITS.names);
 
 /** Checks what the service gets from a driver. */
 export function serviceward(m: Record<string, unknown>, data: Uint8Array): Serviceward {
@@ -117,10 +124,10 @@ export function driverward(m: Record<string, unknown>, data: Uint8Array): Driver
       return { t: "talked", length: whole(m.length, "length") };
     case "end":
       noData("end", data);
-      return { t: "end", ...outcome(m) };
+      return { t: "end", ...outcome(m), ...maybe(m, "refused", names) };
     case "gated":
       noData("gated", data);
-      return { t: "gated", n: whole(m.n, "n", 1), refused: list(m.refused, "refused", path), kept: list(m.kept, "kept", path) };
+      return { t: "gated", n: whole(m.n, "n", 1), refused: names(m.refused, "refused"), kept: names(m.kept, "kept") };
     case "taken":
     case "output":
     case "unknown":

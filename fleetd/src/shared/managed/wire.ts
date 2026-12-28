@@ -21,6 +21,8 @@ export const LIMITS = {
   dataBytes: 8 << 20,
   /** Entries in one message of a lot. */
   entries: 5_000,
+  /** Paths in one list an agent is told of (./files.ts `named`). */
+  names: 50,
   /** Operations one place holds that aren't saved yet. */
   open: 64,
   /** Output of one operation that is passed on, both streams together: the rest stays where it ran (`End.over`). */
