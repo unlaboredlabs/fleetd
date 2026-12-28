@@ -318,8 +318,9 @@ const setUp = (service: Service, team: string, r: ProjectRef, on: string, ms: nu
  * way back, to its original computer as to any other. `since`: how new the folder is by an earlier run of this, 0 when
  * none ended; the original one has none. `ownGit`: its `.git` is the bot's real one.
  *
- * A copy made on `on`, or put there before, is never newer than what is there now and never goes over it. Each step is
- * recorded before the next, so a run after one cut off, or whose answer was lost, ends as one clean run does.
+ * A copy made on `on`, or put there before, is never newer than what is there now and never goes over it, so the files
+ * are recorded before the history goes in. A new folder is recorded only once it has both: until then no bot worked
+ * there. So a run after one cut off, or whose answer was lost, ends as one clean run does.
  */
 async function bringBack(
   service: Service,
@@ -350,14 +351,17 @@ async function bringBack(
       else if (outcome === "failed" && caps.includes(CAP_FOLDER_RESTORE)) throw new Error(`folder_restore failed for ${r.projectId} on ${on}`);
     }
   }
-  if (now !== undefined && now !== since) {
+  const record = async () => {
+    if (now === undefined || now === since) return;
     if (since !== undefined) await setUp(service, team, r, on, now);
     else if (newest) await laid(service, team, newest, on);
-  }
+  };
+  if (!fresh) await record();
   if (missing) {
     await opts.allowed?.();
     await restoreHistory(service, team, r.projectId, missing, on, dest);
   }
+  if (fresh) await record();
 }
 
 /**

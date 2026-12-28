@@ -580,6 +580,21 @@ test("the kept history survives a lost answer to its last piece", async () => {
   expect(git(await runOn("p1", "laptop"), "rev-parse", "main")).toBe(real);
 });
 
+test("a first setup cut off on a computer that joined again under its old name gets the history on the next try", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Notes"]]);
+  const real = commit(root("p1"), "plan.md", "the plan");
+  await computer(t, "devbox");
+  expect((await remove()).refused).toBeUndefined();
+  rmSync(join(dir, t.name, "devbox"), { recursive: true });
+  await computer(t, "devbox");
+  s3.failing = (key) => key.includes("/history/");
+  await expect(runOn("p1", "devbox")).rejects.toThrow();
+  s3.failing = () => false;
+  const back = await runOn("p1", "devbox");
+  expect(git(back, "rev-parse", "main")).toBe(real);
+  expect(git(back, "status", "--porcelain")).toBe("");
+});
+
 test("with force, a commit made during the copy still comes along", async () => {
   const { t, root, remove, runOn } = await withBots([["p1", "Notes"], ["p2", "Shop"]]);
   mkdirSync(join(root("p1"), ".git/lfs/objects/ab"), { recursive: true });
