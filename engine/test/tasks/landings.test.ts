@@ -649,7 +649,7 @@ function onGitHub(names: string[]) {
   const gh = standIn();
   gh.installs = [{ id: 11, account: "acme", all: false, repos: names.map((name) => `acme/${name}`) }];
   gh.tokenEndsMs = () => clock.at + 3_600_000;
-  const state = { down: false, unchanged: 0 };
+  const state = { down: false, branch: true, unchanged: 0 };
   const said = (sha: string) => {
     const [parents, email, authored, committed, ...message] = git(origin, "show", "-s", "--format=%P%n%ae%n%aI%n%cI%n%B", sha).split("\n");
     return { sha, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } } };
@@ -660,6 +660,7 @@ function onGitHub(names: string[]) {
     if (state.down) return Response.json({ message: "Service Unavailable" }, { status: 503 });
     const path = decodeURIComponent(m[2]!);
     if (path === "git/ref/heads/main") {
+      if (!state.branch) return Response.json({ message: "Not Found" }, { status: 404 });
       const sha = git(origin, "rev-parse", "main");
       const etag = `"${sha}"`;
       if (request.headers.get("if-none-match") === etag) {
@@ -677,7 +678,8 @@ function onGitHub(names: string[]) {
     }
     const one = /^commits\/([0-9a-f]{40})$/.exec(path);
     if (one) return Response.json({ ...said(one[1]!), files: git(origin, "show", "--name-only", "--format=", "-m", "--first-parent", one[1]!).split("\n").map((filename) => ({ filename })) });
-    if (path === "commits") return Response.json(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).map(said));
+    const page = Number(url.searchParams.get("page") ?? 1);
+    if (path === "commits") return Response.json(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).slice((page - 1) * 100, page * 100).map(said));
     if (path === "pulls" || path.endsWith("/pulls")) return Response.json([]);
     return undefined;
   };
@@ -772,6 +774,67 @@ test("a base only bots on fleetd's own computers land on is read from GitHub: wh
     await github.scan(own);
     expect((await recorded(own.repoKey)).at(-1)).toBe(after);
     expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: after }]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("GitHub down at the first read of a hosted bot's base: what lands meanwhile is recorded and told once", async () => {
+  const github = onGitHub(["web", "fresh"]);
+  try {
+    clock.at += 2 * 86_400_000; // Past what the tests before made; the installation is read again, with this repo in it.
+    const own = await hosted("fresh", "fresh");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    github.state.down = true;
+    await github.scan(own);
+    expect(await heard("fresh")).toEqual([expect.stringContaining("GitHub doesn't answer fleetd")]);
+    const sha = await push("Landed before the first read", "fresh.txt", clock.at + 30_000);
+    github.state.down = false;
+    await github.scan(own);
+    await github.scan(own);
+    expect(await recorded(own.repoKey)).toEqual([sha]);
+    expect((await heard("fresh")).slice(1)).toEqual([expect.stringContaining(sha.slice(0, 7))]);
+    expect(await watches(own.repoKey)).toEqual([{ base: "main", last_sha: sha }]);
+  } finally {
+    github.gh.stop();
+    await onlyShop();
+  }
+});
+
+test("a hosted bot's reason that changes is told too, once: GitHub down, then the branch gone, then the App", async () => {
+  const github = onGitHub(["web", "turns"]);
+  try {
+    clock.at += 3_600_000;
+    const own = await hosted("turns", "turns");
+    await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+    await github.scan(own);
+    expect(await watches(own.repoKey)).toHaveLength(1);
+    expect(await heard("turns")).toEqual([]);
+    const day = async () => {
+      for (let i = 0; i < 24; i++) {
+        clock.at += 3_600_000;
+        await github.scan(own);
+      }
+    };
+    github.state.down = true;
+    await github.scan(own);
+    github.state.down = false;
+    github.state.branch = false;
+    // Within the hour of the last line it waits; then it is told, and not again, GitHub down in between or not.
+    await github.scan(own);
+    expect(await heard("turns")).toHaveLength(1);
+    await day();
+    github.state.down = true;
+    await day();
+    github.state.down = false;
+    await day();
+    const gone = "fleetd can't see what lands on main of github.com/acme/turns: the repo has no branch main on GitHub any more. Merges and pushes made outside fleetd stay unseen until it is back.";
+    expect((await heard("turns")).slice(1)).toEqual([gone]);
+    github.gh.installs = [{ id: 11, account: "acme", all: false, repos: ["acme/web"] }];
+    await day();
+    await day();
+    expect((await heard("turns")).slice(2)).toEqual([expect.stringContaining("fleetd's GitHub App doesn't reach the repo")]);
   } finally {
     github.gh.stop();
     await onlyShop();

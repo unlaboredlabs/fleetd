@@ -50,6 +50,7 @@ import { redact } from "fleetd/shared/redact";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { jsPrefix } from "fleetd/shared/text";
 import { addJob, append, failure, type Job, type JobHandler, outsideJob, type Service, type Tx } from "../../area.ts";
+import { NO_COMMIT } from "../../github/base_reads.ts";
 import { GithubError, unanswered } from "../../github/index.ts";
 import { wakeLead } from "../../leads/lead_wakes.ts";
 import * as changes from "../../train/records.ts";
@@ -366,10 +367,14 @@ class Scanner {
     if (repo === undefined || !onGithub(this.scope)) return;
     try {
       const app = await this.node.app(this.service, this.team, repo);
-      if (!app) return await this.failed({ kind: "no_app", why: "no_app" }, projects);
+      if (!app) return await this.unread({ kind: "no_app", why: "no_app" }, projects);
       const head = await app.tip(this.scope.base);
-      if (head === undefined) return;
       const watch = await this.tx((tx) => store.watch(tx, this.scope));
+      if (head === undefined) {
+        // A repo with no commit yet has nothing to read; a branch that had one is gone.
+        if (watch && watch.lastSha !== NO_COMMIT) await this.failed({ kind: "no_branch", why: "no_branch" }, projects);
+        return;
+      }
       if (watch && watch.lastSha !== head) {
         const { commits, rewritten } = await app.since(watch.lastSha, head, watch.sinceMs);
         const recorded = await this.tx((tx) => store.landed(tx, this.scope, commits.map((c) => c.sha)));
@@ -389,8 +394,14 @@ class Scanner {
       });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
-      await this.failed(unanswered(error) ? { kind: "unanswered", why: "unanswered" } : { kind: "refused", why: error.message }, projects);
+      await this.unread(unanswered(error) ? { kind: "unanswered", why: "unanswered" } : { kind: "refused", why: error.message }, projects);
     }
+  }
+
+  /** GitHub didn't let the App read the base. The watch of one never read starts now, so what lands until it does is told. */
+  private async unread(error: FetchError, projects: ProjectRef[]): Promise<void> {
+    await this.tx((tx) => store.startWatch(tx, this.scope, NO_COMMIT, this.now()));
+    await this.failed(error, projects);
   }
 
   /** Git on this project's machine can't read the base. */

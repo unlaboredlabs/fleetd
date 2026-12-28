@@ -95,9 +95,10 @@ export const LOCK_RETRY_MS = [1_000, 4_000];
 /**
  * Why a base wasn't read. Of git on a machine: `gone` when the folder isn't there any more, `not_run` when the machine
  * ran no git in it. Of a host asked as fleetd's App, with no machine between (a bot on fleetd's own computers):
- * `no_app` when the App doesn't reach the repo, `unanswered`, and `refused` in the host's words.
+ * `no_app` when the App doesn't reach the repo, `no_branch` when the base is gone from it, `unanswered`, and `refused`
+ * in the host's words.
  */
-export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "unanswered" | "refused" | "other"; why: string };
+export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "refused" | "other"; why: string };
 
 /** Why a fetch failed, from git's output (node/worktree.rs `FetchError::of_text`), and its words. */
 export function fetchError(text: string): FetchError {
@@ -175,6 +176,8 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
       return `${unseen}${machine} runs no git in ${root} (${error.why}). ${until} it does.`;
     case "no_app":
       return `${unseen}fleetd's GitHub App doesn't reach the repo. ${until} it does: add the repo to the App's installation on GitHub.`;
+    case "no_branch":
+      return `${unseen}the repo has no branch ${scope.base} on GitHub any more. ${until} it is back.`;
     case "unanswered":
       return `${unseen}GitHub doesn't answer fleetd. ${until} it does.`;
     case "refused":
