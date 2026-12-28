@@ -523,11 +523,11 @@ test("adding a GitHub repo asks nothing more: its first scan is its start, as be
 });
 
 /** The repo of a bot on its own: a checkout under the machine's root whose origin is the test's, bound to its scope as a pass binds it. */
-async function bot(name: string): Promise<{ root: string; scope: { repoKey: string; base: string } }> {
+async function bot(name: string, repo = name): Promise<{ root: string; scope: { repoKey: string; base: string } }> {
   const root = join(dir, name);
   git(dir, "clone", "--quiet", origin, root);
-  pointAt(root, `github.com/acme/${name}`);
-  const own = { repoKey: `github.com/acme/${name}`, base: "main" };
+  pointAt(root, `github.com/acme/${repo}`);
+  const own = { repoKey: `github.com/acme/${repo}`, base: "main" };
   await project(db, a.id, "devbox", name);
   await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = ${name}`;
   await pass();
@@ -1253,27 +1253,34 @@ test("a machine's folder gone before the base's first read, and a merge older th
   }
 });
 
-test("a machine's folder back while GitHub doesn't answer: what landed waits, whatever its age, and is recorded once GitHub does", async () => {
-  const failures: Record<string, () => Response> = {
-    limited: () => Response.json({ message: "API rate limit exceeded" }, { status: 429, headers: { "retry-after": "3600" } }),
-    unanswered: () => Response.json({ message: "Service Unavailable" }, { status: 503 }),
+test("a machine's folders back while GitHub doesn't answer: what landed waits, whatever its age, and is recorded once GitHub does, which one of them asks", async () => {
+  // Each: GitHub's answer, and how often one read asks for it.
+  const failures: Record<string, [answer: () => Response, asks: number]> = {
+    limited: [() => Response.json({ message: "API rate limit exceeded" }, { status: 429, headers: { "retry-after": "3600" } }), 1],
+    unanswered: [() => Response.json({ message: "Service Unavailable" }, { status: 503 }), 3],
+    // The connection lost in the middle of the answer.
+    cut: [() => new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode("[{")), void setTimeout(() => c.error(new Error("cut")), 5)) })), 1],
   };
   const github = onGitHub(["web", ...Object.keys(failures)]);
   try {
     clock.at += 2 * 86_400_000;
-    for (const [name, failure] of Object.entries(failures)) {
+    for (const [name, [failure, asks]] of Object.entries(failures)) {
+      const bots = [name, `${name}-two`];
       const { root, scope: own } = await bot(name);
+      const roots = [root, (await bot(bots[1]!, name)).root];
       await db.admin`delete from landing_watch where team_id = ${a.id} and repo_key = ${own.repoKey}`;
-      renameSync(root, `${root}.away`);
+      for (const each of roots) renameSync(each, `${each}.away`);
       await github.scan(own);
       clock.at += 60_000;
       const shas = [await push("While the folder was away", `${name}.txt`, clock.at), oldMerge(`feat/${name}`)];
-      renameSync(`${root}.away`, root);
+      for (const each of roots) renameSync(`${each}.away`, each);
       github.state.down = true;
       github.state.failure = failure;
       for (let hour = 0; hour < 3; hour++) {
         clock.at += 3_600_000;
+        github.gh.asked.length = 0;
         await github.scan(own);
+        expect(github.gh.asked.filter((ask) => ask.path.includes("/activity"))).toHaveLength(asks);
       }
       expect(await recorded(own.repoKey)).toEqual([]);
       github.state.down = false;
@@ -1282,7 +1289,7 @@ test("a machine's folder back while GitHub doesn't answer: what landed waits, wh
       await github.scan(own);
       expect(await recorded(own.repoKey)).toEqual(shas);
       // The outage was told when the folder went.
-      expect((await heard(name)).slice(1)).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
+      for (const each of bots) expect((await heard(each)).slice(1)).toEqual(shas.map((sha) => expect.stringContaining(sha.slice(0, 7))));
     }
   } finally {
     github.gh.stop();

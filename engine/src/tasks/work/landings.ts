@@ -192,7 +192,7 @@ export function scanJob(node: WorkNode) {
             break;
           }
           read = await scanner.scan();
-          if (read) break;
+          if (read || scanner.waits) break;
         } catch (error) {
           console.warn(`landings: scan failed: ${failure(error)}`);
           break;
@@ -295,6 +295,8 @@ type Read = { landing: Landing; rewriteKey: string; body: string; mergedMs?: num
 class Scanner {
   /** This scan said why the base wasn't read. */
   unread = false;
+  /** GitHub doesn't answer the App now: it wouldn't for the base's other checkouts either, so none asks again. */
+  waits = false;
 
   constructor(
     private readonly service: Service,
@@ -722,6 +724,7 @@ class Scanner {
     if (pushes instanceof GithubError) {
       const error = notRead(pushes);
       if (error.kind !== "refused") {
+        this.waits = true;
         await this.failed(error, [this.project]);
         return undefined;
       }
