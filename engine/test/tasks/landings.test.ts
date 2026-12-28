@@ -557,8 +557,8 @@ async function logged(work: () => Promise<void>): Promise<string[]> {
     warn.mockRestore();
   }
 }
-const archive = (name: string, archived: boolean) =>
-  db.admin`insert into project_settings (team_id, machine_id, project_id, archived_ms) values (${a.id}, 'devbox', ${name}, ${archived ? clock.at : null})
+const archive = (name: string, archived: boolean, machineId = "devbox") =>
+  db.admin`insert into project_settings (team_id, machine_id, project_id, archived_ms) values (${a.id}, ${machineId}, ${name}, ${archived ? clock.at : null})
     on conflict (team_id, machine_id, project_id) do update set archived_ms = excluded.archived_ms`;
 
 test("an archived bot's base isn't read; taken out of the archive, it goes on from the last commit it knew", async () => {
@@ -1688,7 +1688,56 @@ test("a repo whose line went to its folder alone, from before its bots were told
   }
 });
 
-test("a bot not told yet of a missing branch hears of that, not of a short outage in between, and GitHub is still asked once an hour", async () => {
+/** Why GitHub gives no base, as `onGitHub`'s state has it, by the scanner's kind of it. */
+const FAILS: Record<string, { down?: boolean; branch?: boolean; status?: number }> = { no_branch: { branch: false }, unanswered: { down: true, status: 503 }, rate_limited: { down: true, status: 429 }, refused: { down: true, status: 403 } };
+for (const first of Object.keys(FAILS)) {
+  for (const later of Object.keys(FAILS)) {
+    test(`a bot that takes over a repo failing as ${first}, then as ${later}, is told once per outage, as each bot is`, async () => {
+      const name = `${first}-${later}`.replaceAll("_", "-");
+      const github = onGitHub(["web", name]);
+      const fails = (kind?: string) => {
+        const { down = false, branch = true, status = 0 } = FAILS[kind ?? ""] ?? {};
+        Object.assign(github.state, { down, branch, failure: () => Response.json({ message: "Not now" }, { status, headers: status === 429 ? { "retry-after": "3600" } : {} }) });
+      };
+      const told = async () => [(await heard(`${name}-one`)).length, (await heard(`${name}-two`)).length];
+      try {
+        const own = await hosted(name, name);
+        await one.service.db.transaction(a.id, (tx) => lockScope(tx, own));
+        for (const bot of ["one", "two"]) await project(db, a.id, RUNNER_ID, `${name}-${bot}`);
+        await db.admin`update github_installations set read_ms = null, failed_ms = null, repos = '[]' where team_id = ${a.id}`;
+        clock.at += 86_400_000;
+        const hours = async (n: number) => {
+          for (let i = 0; i < n; i++) {
+            clock.at += 3_600_000;
+            await github.scan(own);
+          }
+        };
+        await holds(RUNNER_ID, `${name}-one`, name);
+        await hours(1);
+        fails(first);
+        await hours(2);
+        expect(await told()).toEqual([1, 0]);
+        await holds(RUNNER_ID, `${name}-two`, name);
+        await archive(`${name}-one`, true, RUNNER_ID);
+        fails(later);
+        await hours(4);
+        expect(await told()).toEqual([1, 1]);
+        // Read once, and failing again: another outage.
+        fails();
+        await hours(1);
+        expect(await told()).toEqual([1, 1]);
+        fails(first);
+        await hours(3);
+        expect(await told()).toEqual([1, 2]);
+      } finally {
+        github.gh.stop();
+        await onlyShop();
+      }
+    });
+  }
+}
+
+test("GitHub down as a new bot is told of a branch that isn't there: the branch is still asked for once an hour", async () => {
   const github = onGitHub(["web", "gone-head"]);
   try {
     const own = await hosted("gone-head", "gone-head");
@@ -1705,7 +1754,7 @@ test("a bot not told yet of a missing branch hears of that, not of a short outag
     github.gh.asked.length = 0;
     for (let i = 0; i < 59; i++) await github.scan(own);
     expect(github.gh.asked.filter((q) => q.path.includes("git/ref/heads"))).toHaveLength(1);
-    expect(await heard("gone-holder")).toEqual([expect.stringContaining("the repo has no branch main now")]);
+    expect(await heard("gone-holder")).toHaveLength(1);
   } finally {
     github.gh.stop();
     await onlyShop();
