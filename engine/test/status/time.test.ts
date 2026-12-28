@@ -8,15 +8,17 @@ import type { SpansAck } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { inTrace, Trace } from "fleetd/shared/timing";
 import type { Caller, Tx } from "../../src/area.ts";
+import { awakeBeat } from "../../src/awake.ts";
 import { connect, type Db } from "../../src/db.ts";
 import type { Instance } from "../../src/instance.ts";
+import { area } from "../../src/status/area.ts";
 import { projectSummary } from "../../src/status/time/hours.ts";
 import { downlink } from "../../src/status/time/ingest.ts";
 import { closeLeft, projectPage } from "../../src/status/time/project.ts";
 import { MAX_ROWS } from "fleetd/hub/time/stats";
 import { timeSpans } from "../../src/status/time/reads.ts";
 import { lockWriter, tryLockPage, write } from "../../src/status/time/store.ts";
-import { UPKEEP_KIND } from "../../src/status/time/upkeep.ts";
+import { PRUNE_KIND, UPKEEP_KIND } from "../../src/status/time/upkeep.ts";
 import { database, instance, jobsUntil, key, mcpClient, noExtraBot, project, type TestDb, team, whole } from "../harness.ts";
 
 const DAY = 86_400_000;
@@ -440,6 +442,54 @@ test("the event log is projected once, in order, while both instances walk it", 
   expect(await db.admin`select workstream_id, start_ms from time_orders where team_id = ${a}`).toEqual([{ workstream_id: order.workstreamId, start_ms: String(NOW - 60_000) }]);
   // The upkeep job was added once, whoever walked first.
   expect((await db.admin`select 1 from jobs where team_id = ${a} and kind = ${UPKEEP_KIND}`).length).toBe(1);
+});
+
+test("a team idle for 40 days keeps no row past its time, with its hourly upkeep still waiting", async () => {
+  const a = await team(db, "idle-40-days");
+  expect(await send(one, a, "m1", { fromRid: 1, toRid: 3, spans: [span(1), span(2), span(3)] })).toEqual({ upto: 3 });
+  const kept = async () => {
+    const [row] = await db.admin`select (select count(*)::int from time_spans where team_id = ${a}) as spans, (select count(*)::int from time_labels where team_id = ${a}) as labels,
+      (select count(*)::int from time_hours where team_id = ${a}) as hours, (select count(*) > 0 from time_rollups where team_id = ${a}) as totals`;
+    return row;
+  };
+  expect(await kept()).toEqual({ spans: 3, labels: 3, hours: 1, totals: true });
+  // A run of either job, whatever the team's other ones do.
+  const due = async () => {
+    await db.admin`update jobs set due_at = now() where team_id = ${a} and kind in (${UPKEEP_KIND}, ${PRUNE_KIND}) and due_at < 'infinity'`;
+    await jobsUntil(db, one, [UPKEEP_KIND, PRUNE_KIND]);
+  };
+  try {
+    await db.admin`update team_awake set until = now() - interval '1 minute' where team_id = ${a}`;
+    await awakeBeat(one.service, []);
+    later = 29 * DAY;
+    await due();
+    expect(await kept()).toEqual({ spans: 3, labels: 3, hours: 1, totals: true });
+    later = 40 * DAY;
+    await due();
+    // The labels' walk was at its end: the next run starts it again.
+    await due();
+    // The day's totals are kept 400 days.
+    expect(await kept()).toEqual({ spans: 0, labels: 0, hours: 0, totals: true });
+    later = 402 * DAY;
+    await due();
+    expect(await kept()).toEqual({ spans: 0, labels: 0, hours: 0, totals: false });
+  } finally {
+    later = 0;
+  }
+  const jobs = await db.admin<{ kind: string; parked: boolean }[]>`select kind, due_at = 'infinity' as parked from jobs where team_id = ${a} and kind in (${UPKEEP_KIND}, ${PRUNE_KIND}) order by kind`;
+  expect(jobs).toEqual([{ kind: UPKEEP_KIND, parked: true }, { kind: PRUNE_KIND, parked: false }]);
+});
+
+test("the change that brings the daily prune gives it to a team whose hourly upkeep waits, and to none without one", async () => {
+  const [idle, none] = [await team(db, "prune-parked"), await team(db, "prune-none")];
+  await db.admin`insert into jobs (team_id, kind, data, due_at) values (${idle}, ${UPKEEP_KIND}, '{}'::jsonb, 'infinity')`;
+  const added = await db.admin.begin(async (tx) => {
+    const sql = area.migrations?.find((m) => m.name.endsWith("_status_time_prune"))?.sql as string;
+    await tx.unsafe(sql).simple();
+    const rows = await tx`select team_id, due_at between now() + interval '1 hour' and now() + interval '25 hours' as soon from jobs where kind = ${PRUNE_KIND} and team_id in (${idle}, ${none})`;
+    return rows;
+  });
+  expect(added).toEqual([{ team_id: idle, soon: true }]);
 });
 
 test("open spans in whole UTC days count in agentMs, byCategory, compare, and every table without exceeding the total", async () => {

@@ -5,6 +5,7 @@
 // the `metrics` loop (./metrics/); `workspace_usage`, Settings › Workspace › Usage & billing, with the time and spend
 // on fleetd's computers (./usage/); the slowest app calls and sections, `timings_report` and `timings_get`, with the
 // counts written each beat (./timings.ts).
+import timePrune from "../../migrations/202612281300_status_time_prune.sql" with { type: "text" };
 import type { SpansFrame } from "fleetd/shared/node_link";
 import { type Area, outside, outsideJob, perInstance } from "../area.ts";
 import { FRESH_KIND, follow } from "./fresh.ts";
@@ -16,7 +17,7 @@ import { heartbeat, nodeSpans } from "./time/ingest.ts";
 import { BOT_HOURS_KIND, botHours, HOUR_COMMANDS_KIND } from "./time/hours.ts";
 import { HELD_TIME, project, REVIEW_TIME, SPAN_EVENTS } from "./time/project.ts";
 import { keptPaths, timeBreakdown, timeInsights, timeSpans } from "./time/reads.ts";
-import { UPKEEP_KIND, upkeep } from "./time/upkeep.ts";
+import { PRUNE_KIND, pruneDay, UPKEEP_KIND, upkeep } from "./time/upkeep.ts";
 import { METRIC_EVENTS, project as projectMetrics } from "./metrics/project.ts";
 import { STEP_KIND, step as metricsStep } from "./metrics/sweep.ts";
 import { metricsGet } from "./metrics/tools.ts";
@@ -30,6 +31,7 @@ const noticed = perInstance(() => new Set<string>());
 
 export const area: Area = {
   name: "status",
+  migrations: [{ name: "202612281300_status_time_prune", sql: timePrune }],
   abilities: [REVIEW_TIME, HELD_TIME],
   tools: {
     hub_info: (call, input) => hubInfo(call, input),
@@ -61,6 +63,7 @@ export const area: Area = {
   sends: ["spans_ack"],
   jobs: each(everyBot("the workspace's time, costs and counts are added up over every bot"), {
     [UPKEEP_KIND]: (run) => upkeep(run),
+    [PRUNE_KIND]: (run) => pruneDay(run),
     [BOT_HOURS_KIND]: (run) => botHours(run),
     [HOUR_COMMANDS_KIND]: (run) => botHours(run, HOUR_COMMANDS_KIND),
     [FRESH_KIND]: (run, job) => follow(run, job),
