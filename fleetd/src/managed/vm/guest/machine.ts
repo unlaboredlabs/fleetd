@@ -88,6 +88,8 @@ table inet fleetd {
 
 /** Sets the machine up. Once this resolves the server is told "ready". */
 export async function boot(): Promise<Machine> {
+  // The kernel starts the machine's program with no PATH: a tool it runs finds its own helpers (tar its gzip) here.
+  process.env.PATH = "/usr/local/bin:/usr/bin:/bin";
   mkdirSync(RUN, { recursive: true, mode: 0o700 });
   const baseKb = memTotalKb();
   const status = (): Status => ({ ready, memoryMb: BOOT_MB + Math.round((memTotalKb() - baseKb) / 1024) });
