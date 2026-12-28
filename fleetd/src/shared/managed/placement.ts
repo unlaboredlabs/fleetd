@@ -1,0 +1,136 @@
+// Pick once, before running any of the command. The caller supplies the box's inventory (including shell
+// builtins) and which git actions would run hooks in this repo. A computer still holding the files wins.
+export function commandPlace(
+  command: string,
+  programs: ReadonlySet<string>,
+  hooked: ReadonlySet<string>,
+  heavyRunning: boolean,
+): "box" | "computer" {
+  if (heavyRunning || !command.trim() || command.includes("$'")) return "computer";
+  // Keep quoted arguments together, including inline scripts. Only recognize literal words and simple
+  // boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes the whole line away.
+  const tokens = /[ \t]+|#[^\n]*|\d*>&\d+|<<(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.)*"|\\.)+/gy;
+  let words: string[] = [];
+  let depth = 0;
+  while (tokens.lastIndex < command.length) {
+    const match = tokens.exec(command);
+    if (!match) return "computer";
+    const [word, quote, delimiter] = match;
+    if (word.startsWith("#") && match.index && !/[ \t\n;&|]/.test(command[match.index - 1]!)) return "computer";
+    if (/^[ \t#]/.test(word) || /^\d*>&\d+$/.test(word)) continue;
+    if (delimiter) {
+      // Only a simple here-document ending the line. Its contents are data unless the shell expands them.
+      const start = command.indexOf("\n", tokens.lastIndex);
+      if (start < 0 || !/^\s*(?:>>?\s*[\w./-]+\s*)?$/.test(command.slice(tokens.lastIndex, start))) return "computer";
+      const end = new RegExp(`^${delimiter}$`, "m").exec(command.slice(start + 1));
+      if (!end || (!quote && /\$\(|`|\\/.test(command.slice(start + 1, start + 1 + end.index)))) return "computer";
+      if (!fits(words, programs, hooked, true)) return "computer";
+      words = [];
+      tokens.lastIndex = start + 1 + end.index + delimiter.length;
+      continue;
+    }
+    if (!/^(?:\$\(|[()\n;&|])$/.test(word)) {
+      words.push(word);
+      continue;
+    }
+    // A substitution can supply an argument, never assume it names a known command or git action.
+    if (word === "$(") words.push("$");
+    if (word === "(" || word === "$(") depth++;
+    if (word === ")" && --depth < 0) return "computer";
+    if (!fits(words, programs, hooked, false)) return "computer";
+    words = [];
+  }
+  return !depth && fits(words, programs, hooked, false) ? "box" : "computer";
+}
+
+const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
+const ends = new Set(["fi", "done", "}"]);
+const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eval", "source", ".", "trap", "enable", "fc"]);
+// xargs can fill in a program or subcommand from stdin. Only accept targets that take plain file names.
+const files = new Set(["wc", "cat", "head", "tail", "ls", "rm", "stat", "du"]);
+
+// These tools take programs or script files through options, including abbreviations of long options.
+// Recognize only plain options and literal arguments. A single quoted word can contain a pattern,
+// but an expansion, a glob or several pieces of a word could become a different option.
+const flags = {
+  rg: new Set("-n -i -l -c -g -t -e -F -w -U -C -A -B -m -o -v -S --files --hidden --no-ignore --glob --type --fixed-strings --stats --".split(" ")),
+  jq: new Set("-r -c -e -s -n -R -S -rc -cr -re -er --arg --argjson --raw-output --".split(" ")),
+  find: new Set("-name -iname -path -type -maxdepth -mindepth -print -print0 -not -o -a -prune -size -mtime -newer".split(" ")),
+  sed: new Set(["-n", "-E"]),
+  awk: new Set(["-F:", "-F,", "-F="]),
+};
+
+function plain(name: keyof typeof flags, args: string[]): boolean {
+  let script: string | undefined;
+  for (const word of args) {
+    const value = /^'[^']*'$/.test(word) || /^"[^"$\\]*"$/.test(word) ? word.slice(1, -1) : word;
+    if (value === word && /['"$\\*?[{~]/.test(word)) return false;
+    if (value.startsWith("-")) {
+      if (!flags[name].has(value)) return false;
+    } else script ??= value;
+  }
+  // Only literal line selections and field prints. More general programs can run other commands.
+  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?p$/.test(script ?? "");
+  if (name === "awk") return /^\{\s*print(?:\s*\$(?:\d+|NF))?\s*\}$/.test(script ?? "");
+  return true;
+}
+
+function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, inline: boolean): boolean {
+  let i = 0;
+  while (i < words.length) {
+    const name = words[i++]!;
+    if (prefixes.has(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
+    if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
+    if (name === "for") return words[i + 1] === "in";
+    if (!programs.has(name) || shells.has(name)) return false;
+    const arg = words[i];
+    switch (name) {
+      case "command":
+        if (arg === "-v" || arg === "-V") return !!words[i + 1] && words.slice(i + 1).every(w => programs.has(w));
+        continue;
+      case "which":
+      case "type":
+      case "hash":
+        return !!arg && words.slice(i).every(w => programs.has(w));
+      case "env":
+      case "exec":
+      case "time":
+      case "nice":
+      case "nohup":
+      case "setsid":
+      case "stdbuf":
+      case "builtin":
+        continue;
+      case "timeout":
+        if (!arg || !/^\d+(?:\.\d+)?[smhd]?$/.test(arg)) return false;
+        i++;
+        continue;
+      case "xargs":
+        if (arg === "-n" && /^\d+$/.test(words[i + 1] ?? "")) i += 2;
+        return files.has(words[i]!) && programs.has(words[i]!);
+      case "rg":
+      case "find":
+      case "awk":
+      case "sed":
+      case "jq":
+        return plain(name, words.slice(i));
+      case "git":
+        while (words[i] === "-C" || words[i] === "-c" || words[i] === "--no-pager") {
+          if (words[i] === "-c" && !/^color\./i.test(words[i + 1] ?? "")) return false;
+          i += words[i] === "--no-pager" ? 1 : 2;
+        }
+        // These modes can invoke arbitrary commands (bisect run, rebase --exec, submodule foreach).
+        if (["bisect", "rebase", "submodule"].includes(words[i]!)) return false;
+        return !arg || arg === "--version" || (/^[a-z][a-z0-9-]*$/.test(words[i] ?? "") && !hooked.has(words[i]!));
+      case "bun":
+      case "node":
+      case "python":
+      case "python3":
+        if (arg === "--version" || (inline && (!arg || arg === "-"))) return true;
+        return !!words[i + 1] && (name.startsWith("python") ? arg === "-c" : /^(-e|-p|--eval|--print)$/.test(arg ?? ""));
+      default:
+        return true;
+    }
+  }
+  return true;
+}
