@@ -2,9 +2,12 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { CloudState, FinishOutcome, SignInOutcome } from "../../../shared/cloud";
-import type { HubFrame } from "../../../shared/hub";
+import type { HubFrame, HubState } from "../../../shared/hub";
+import { emptyChat } from "../../src/data/chat";
+import { snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer, type HubApi } from "../../src/data/queries";
-import { DataProvider } from "../../src/data/react";
+import { DataProvider, HubScope, useDataLayer } from "../../src/data/react";
+import { selectChat } from "../../src/data/selectors";
 import { UiProvider } from "../../ui";
 import { domRoot, settle } from "../dom.test-util";
 import { resetCloud } from "./cloud";
@@ -47,6 +50,7 @@ const { cloud } = vi.hoisted(() => {
 });
 
 let send: Parameters<HubApi["subscribe"]>[0] = () => undefined;
+let layer: ReturnType<typeof createDataLayer>;
 const calls: Array<{ tool: string; input: unknown }> = [];
 
 const dom = domRoot({
@@ -73,9 +77,10 @@ const mount = async (screen: React.ReactNode, first: HubFrame) => {
     focus: () => Promise.resolve(),
     chat: () => Promise.resolve(),
   };
+  layer = createDataLayer(hub);
   act(() => {
     dom.root.render(
-      <DataProvider layer={createDataLayer(hub)}>
+      <DataProvider layer={layer}>
         <UiProvider>{screen}</UiProvider>
       </DataProvider>,
     );
@@ -165,4 +170,84 @@ it("offers two ways in on a Mac too, none of them for its agents", async () => {
   expect(screen()).toBe("onboarding.ways");
   expect(dom.host.textContent).not.toContain("for agents");
   (window.fleetd as { platform: string }).platform = "linux";
+});
+
+const refused = (message = "The workspace refused the key (unauthorized)."): HubFrame => ({ t: "state", state: { phase: "refused", hub: "https://acme.fleetd.dev", message } });
+function Theirs({ codePaired }: { codePaired?: true }) {
+  const layer = useDataLayer();
+  return (
+    <HubScope hub={{ id: layer.hub, label: "Lantern Workshop", layer, cloud: true, ...(codePaired === undefined ? {} : { codePaired }) }}>
+      <OnboardingScreen />
+    </HubScope>
+  );
+}
+
+it("a fleetd cloud workspace that ended this app's sign-in asks to sign in again, not for a pairing code", async () => {
+  await mount(<Theirs />, refused());
+  expect(screen()).toBe("onboarding.again");
+  expect(dom.host.querySelector("h1")?.textContent).toBe("Sign in to Lantern Workshop again");
+  expect(dom.host.textContent).not.toContain("fleetd pair");
+  click("Sign in again");
+  expect(screen()).toBe("onboarding.signin");
+  await act(async () => {
+    cloud.arrive({ ok: false, failure: { code: "refused", message: "The browser came back without signing you in.", fix: "Nothing was changed. Sign in again." } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(screen()).toBe("onboarding.again");
+  expect(dom.host.textContent).toContain("The browser came back without signing you in.");
+  click("Sign in again");
+  await act(async () => {
+    cloud.arrive({ ok: true, arrival: { email: "sam@example.com", invitations: [] } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  expect(cloud.finish).toHaveBeenCalledWith([]);
+});
+
+it("a message still waiting when the sign-in ended is neither shown nor sent as whoever signs in again, and goes once its writer is back", async () => {
+  const chat = "devbox/storefront";
+  const hub = "https://acme.fleetd.dev";
+  const frames = (...f: HubFrame[]) =>
+    act(async () => {
+      f.forEach((frame) => send(frame));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  const state = (s: HubState): HubFrame => ({ t: "state", state: s });
+  const shown = () => (selectChat(chat)({ ...layer.store.getState(), chats: { [chat]: { ...emptyChat, cached: true } } })?.items ?? []).map((i) => i.text).filter((text) => text === "only from Sam");
+  const sent = () => calls.filter((c) => c.tool === "chat_send").map((c) => c.input);
+  /** The key ends, and this member presses Sign in again and comes back from the browser. */
+  const signInAgain = async (was: { key: string; me: string }, now: { key: string; me: string }) => {
+    await frames(state({ phase: "refused", hub, message: "The workspace refused the key (unauthorized).", ...was }));
+    expect(screen()).toBe("onboarding.again");
+    click("Sign in again");
+    await act(async () => {
+      cloud.arrive({ ok: true, arrival: { email: `${now.me}@example.com`, invitations: [] } });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await frames(state({ phase: "connecting", hub, attempt: 0, key: now.key }));
+    expect(shown()).toEqual([]);
+    await frames(state({ phase: "live", hub, protocol: 1, ...now }), snapshot(1));
+  };
+  await mount(<Theirs />, state({ phase: "live", hub, protocol: 1, key: "k1", me: "sam" }));
+  await frames(snapshot(1), state({ phase: "retrying", hub, reason: "closed", retryAt: 1, key: "k1", me: "sam" }));
+  void layer.chat.send(chat, { text: "only from Sam" }, "c1");
+  expect(shown()).toEqual(["only from Sam"]);
+
+  await signInAgain({ key: "k1", me: "sam" }, { key: "k2", me: "lee" });
+  expect(shown()).toEqual([]);
+  expect(sent()).toEqual([]);
+
+  await signInAgain({ key: "k2", me: "lee" }, { key: "k3", me: "sam" });
+  expect(sent()).toEqual([expect.objectContaining({ clientRequestId: "c1", text: "only from Sam", by: "sam" })]);
+});
+
+it("a refused key still asks for a pairing code where one made it", async () => {
+  await mount(<Theirs codePaired />, refused());
+  expect(screen()).toBe("onboarding");
+  expect(dom.host.textContent).toContain("fleetd pair");
+});
+
+it("a refused key still asks for a pairing code where this build has no fleetd cloud", async () => {
+  cloud.available = false;
+  await mount(<Theirs />, refused());
+  expect(screen()).toBe("onboarding");
 });

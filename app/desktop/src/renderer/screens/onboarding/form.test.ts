@@ -14,6 +14,8 @@ describe("the connect form", () => {
     expect(reduce(started, { type: "submitting" }).autoPending).toBe(false);
     const refused = initialForm({ phase: "refused", hub: "http://127.0.0.1:4790", message: "Unknown agent key." }, {});
     expect(reduce(refused, { type: "started", start: fresh }).autoPending).toBe(false);
+    expect(refused.error?.message).toBe("Unknown agent key.");
+    expect(initialForm({ phase: "refused", hub: "http://127.0.0.1:4790", message: "Unknown agent key." }, { add: true, another: true }).error).toBeNull();
     const expired = { ...fresh, appPair: { hub: "http://100.64.0.1:4790", expired: true } };
     expect(reduce(form, { type: "started", start: expired })).toMatchObject({ hub: "http://100.64.0.1:4790", autoPending: false });
     const typing = reduce(form, { type: "edit", field: "code", value: "WX" });

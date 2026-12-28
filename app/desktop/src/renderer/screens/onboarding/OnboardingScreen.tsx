@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from "react";
 import { CLOUD_TEAM_LINK, inDomain } from "../../../shared/accounts";
-import { ASK_OWNER, notInWorkspace, type HubState } from "../../../shared/hub";
+import { ASK_OWNER, notInWorkspace, overHere, type HubState } from "../../../shared/hub";
 import { cleanLabel, LABEL_MAX, type HubColor, type PairTarget } from "../../../shared/hubs";
 import { keyStoreLine } from "../../../shared/keyStoreLine";
 import { LOCAL_HUB, protocolFit, type PairFailure, type PairOutcome, type SetupOutcome } from "../../../shared/pairing";
@@ -15,7 +15,7 @@ import { Mark } from "./Mark";
 import { CommandLine, Failure, Prose } from "./Prose";
 import { TAGLINE } from "./setup";
 import { useCloud } from "./cloud";
-import { AfterBrowser, BackToWays, useSignIn, Waiting, Ways } from "./SignIn";
+import { AfterBrowser, Again, BackToWays, useSignIn, Waiting, Ways } from "./SignIn";
 import s from "./onboarding.module.css";
 
 export interface OnboardingProps {
@@ -46,13 +46,15 @@ const useHashQuery = (): URLSearchParams => {
 
 /**
  * #/onboarding: connect to a hub, or see why the app can't use the one it has. What it shows follows the
- * connection: no key or a refused key → the connect form; on the way to the hub → connecting; a hub on another
- * protocol → which side to update; connected → on to the board. Pairing with another hub shows the form throughout,
- * and the current hub stays connected until the new one gives a key.
+ * connection: no key or a refused key → the connect form, or fleetd cloud's sign-in again for a workspace of its own;
+ * on the way to the hub → connecting; a hub on another protocol → which side to update; connected → on to the board.
+ * Pairing with another hub shows the form throughout, and the current hub stays connected until the new one gives a key.
  */
 export function OnboardingScreen(props: OnboardingProps) {
   const state = useHubState();
   const reach = useReaching(state);
+  const self = useHub();
+  const cloud = useCloud();
   const query = useHashQuery();
   const hub = props.hub ?? query.get("hub") ?? undefined;
   const code = props.code ?? query.get("code") ?? undefined;
@@ -74,6 +76,10 @@ export function OnboardingScreen(props: OnboardingProps) {
     }
     if (reach !== null) return <Connecting reach={reach} />;
     if (notInWorkspace(state)) return <NotIn />;
+    if (state.phase === "refused" && !overHere(state) && self.cloud === true && self.codePaired !== true) {
+      if (!cloud.known) return null;
+      if (cloud.state.available) return <SignInAgain name={self.label} />;
+    }
   }
   // Remounts on a new phase or link, so a refused key or a fresh link starts a fresh form.
   return (
@@ -120,6 +126,14 @@ function NotIn() {
       </div>
     </Page>
   );
+}
+
+/** The app's one workspace is fleetd cloud's and takes this app's key no more: its person signs in again, as Settings has it. */
+function SignInAgain({ name }: { name: string }) {
+  const signIn = useSignIn();
+  if (signIn.step.at === "waiting") return <Waiting onCancel={signIn.cancel} />;
+  if (signIn.step.at !== "start") return <AfterBrowser signIn={signIn} />;
+  return <Again name={name} note={signIn.step.note} onSignIn={signIn.start} onOwn={() => (window.location.hash = "#/onboarding?add")} />;
 }
 
 /** First run: what fleetd is, where you are in setting it up, and the two ways in (set it up here, or pair). */

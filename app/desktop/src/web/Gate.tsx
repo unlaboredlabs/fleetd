@@ -148,7 +148,7 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
   }
   if (view.at === "renew") {
     return (
-      <Stage id="web.renew" bot="idle" title={`Sign in to ${view.team.name} again`} foot={<Report where="Signing in again through a company's sign-in" />}>
+      <Stage id="web.renew" bot="idle" title={`Sign in to ${view.team.name} again`} foot={<><Owners onSignIn={actions.signIn} /><Report where="Signing in again through a company's sign-in" /></>}>
         <Text strong>Your company asks for this now and then</Text>
         <Text tone="quiet">You go on where you were, and nothing you wrote here is lost.</Text>
         <div className={st.actions}>
@@ -174,6 +174,18 @@ export function Gate({ view, actions }: { view: GateView; actions: GateActions }
 
 /** A mail to support from the gate, which has no app to say more: where it is, and the browser. */
 const gateReport = (where: string) => reportMail(`${where}\n${typeof navigator === "undefined" ? "" : navigator.userAgent}`);
+
+/** Owners are let in however they sign in, so a company sign-in that is broken or isn't theirs is no dead end; anyone else is refused there in plain words. */
+function Owners({ onSignIn }: { onSignIn: () => void }) {
+  return (
+    <Text as="p" size="sm" tone="quiet" className={s.foot}>
+      Are you an owner?{" "}
+      <Button variant="link" className={s.link} onClick={onSignIn}>
+        Sign in another way
+      </Button>
+    </Text>
+  );
+}
 
 /** Report a problem, quiet under the box: someone whose sign-in code never comes has somewhere to turn. */
 function Report({ where }: { where: string }) {
