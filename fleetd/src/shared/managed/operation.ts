@@ -58,7 +58,8 @@ export type Command = {
 export type Begin = Command & {
   t: "begin";
   disk: string;
-  /** Our lots it needs: it runs only if the place holds them up to `to` and refused no path in those past `after`. */
+  /** Our lots it needs: it runs only if the place holds them up to `to` and refused no path in those past `after`.
+   * So a place keeps its refusals, those our side has heard of too: this may come again long after. */
   edits: { after: number; to: number };
 };
 

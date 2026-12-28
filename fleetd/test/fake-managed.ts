@@ -5,7 +5,7 @@
 // Nothing here waits: a message is delivered, and what it leads to done, before `send` returns. An end that lost a
 // message finds out on the next link, so a test that breaks one joins the ends again.
 import type { Clock } from "../src/shared/clock.ts";
-import { type Entry, type Got, got, type Lot, owner, take } from "../src/shared/managed/files.ts";
+import { type Entry, type Got, got, type Lot, meets, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, type End, fresh, type Keeperward, keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../src/shared/managed/operation.ts";
 import { PERMIT_MS, type Poolward, poolward, REPLACE_AFTER_MS, type Report, type Run, type Serverward, serverward, type Vm } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, type Framed, type Head, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -119,6 +119,7 @@ class Aside {
     for (const e of lot.entries) {
       const some = data.slice(at, (at += e.size));
       const before = have.changes.get(e.path);
+      have.changes.delete(e.path);
       if (e.kind === "gone") have.changes.set(e.path, null);
       else if (e.kind === "same") have.changes.set(e.path, "same");
       else if (e.kind === "file") have.changes.set(e.path, e.part?.[0] && before instanceof Uint8Array ? concat(before, some) : some);
@@ -132,7 +133,7 @@ class Aside {
 function apply(files: Map<string, Uint8Array>, changes: Changes): void {
   for (const [path, data] of changes) if (data === "same" && !files.has(path)) throw new BadMessage(`${path} isn't here`);
   for (const [path, data] of changes) {
-    if (data === null) files.delete(path);
+    if (data === null) for (const file of [...files.keys()].filter((f) => under(f, [path]))) files.delete(file);
     else if (data !== "same") files.set(path, data);
   }
 }
@@ -323,10 +324,9 @@ export class FakePlace {
       this.#aside = new Aside();
       if (m.disk === disk.id) {
         for (const no of disk.lots.keys()) if (no <= m.own) disk.lots.delete(no);
-        for (const no of disk.refused.keys()) if (no <= m.us) disk.refused.delete(no);
       }
       const open = [...disk.ops].filter(([, op]) => !op.saved).map(([name]) => name);
-      const refused = [...disk.refused].map(([no, paths]) => ({ no, refused: paths }));
+      const refused = [...disk.refused].filter(([no]) => m.disk !== disk.id || no > m.us).map(([no, paths]) => ({ no, refused: paths }));
       this.#send({ t: "ready", protocol: PROTOCOL, disk: disk.id, boot: `boot-${disk.boot}`, us: disk.us, own: disk.own, refused, open, left: [...disk.left] });
       for (const lot of disk.lots.values()) this.#lot(lot);
       return;
@@ -339,7 +339,9 @@ export class FakePlace {
         if (what === "again") return this.#send({ t: "got", no: m.no, refused: disk.refused.get(m.no) ?? [] });
         const changes = what === "take" ? this.#aside.add({ message: m, data }) : undefined;
         if (!changes) return;
-        const refused = [...changes.keys()].filter((path) => disk.unsent.has(path) || (disk.changed.get(path) ?? 0) > m.seen);
+        const now = (path: string) => ({ path, kind: disk.files.has(path) ? ("file" as const) : ("gone" as const) });
+        const own = [...disk.unsent.keys(), ...[...disk.changed].filter(([, no]) => no > m.seen).map(([path]) => path)].map(now);
+        const refused = [...changes].filter(([path, data]) => own.some((o) => meets(o, { path, kind: data ? "file" : "gone" }))).map(([path]) => path);
         for (const path of refused) changes.delete(path);
         if (m.after === 0) disk.files.clear();
         apply(disk.files, changes);

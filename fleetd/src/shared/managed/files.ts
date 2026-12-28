@@ -8,10 +8,13 @@
 // to one number, and `take` says what to do with the next. It keeps the pieces of a lot aside and moves them into
 // place only when the last one is in: a hand-over cut halfway changed nothing, and is sent again from its start.
 //
-// The first lot a new disk gets is the whole of the files, and every command there needs it. After that a change the
-// place made itself always stands: a lot of ours says which of its lots it had `seen`, and a path the place changed
-// later is refused. So before our side passes the computer's lot to the command box it asks the box for its edits
-// (`gate`): one of the same file then has its line, with the older `seen`, and the computer refuses it.
+// A new disk either starts from what the agent's record builds on, a commit of its repository, and says it holds our
+// lots up to that line; or its first lot is the whole of the files. Every command there needs that first.
+//
+// When both places changed the same files (`meets`), the computer's version stands, whichever came first. The record
+// decides that, as it saves a lot whose sender hadn't `seen` the other's change: the other version is kept there to be
+// read, and the agent is told. What our side passes on is what stands. A place decides only one thing: it refuses a
+// path where it has a change that isn't in the record yet, which is the later one and comes with its next lot.
 import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
@@ -22,7 +25,8 @@ export function owner(onComputer: Iterable<{ ended: boolean; left: boolean }>): 
   return "box";
 }
 
-/** One file as it is now. Everything named `path` that isn't this is gone: a folder's place taken by a file, say. */
+/** One file as it is now. Everything named `path` that isn't this is gone: a folder's place taken by a file, say. A lot's
+ * entries are applied in their order, and one path may come twice: a folder `gone`, then what is in it now. */
 export type Entry = {
   /** Absolute, the same on both sides, in UTF-8. */
   path: string;
@@ -57,9 +61,16 @@ export type Lot = {
 export type Got = {
   t: "got";
   no: number;
-  /** Paths a place changed in a lot past `seen`, or since: they stay as they are there. Our side refuses none. */
+  /** Paths of the lot that meet a change a place made in a lot of its own past `seen`, or since: they stay as they are
+   * there. Our side refuses none. */
   refused: string[];
 };
+
+/** Whether two changes, one of each side, can't both stand: they are of one path, or one is in a folder that the other
+ * removed or put something else in the place of. The caller leaves out two that made the same of a path. */
+export function meets(a: Pick<Entry, "path" | "kind">, b: Pick<Entry, "path" | "kind">): boolean {
+  return a.path === b.path || (a.kind !== "dir" && under(b.path, [a.path])) || (b.kind !== "dir" && under(a.path, [b.path]));
+}
 
 /** What a receiver that holds lots up to `held` does with one. "again": it has it, and says `got` as it did then.
  * "gap": one before it is missing, so it isn't taken; the sender starts again after the next `ready`. */

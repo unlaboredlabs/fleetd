@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { driverward, serviceward } from "../src/shared/managed/driver.ts";
-import { owner, take, under } from "../src/shared/managed/files.ts";
+import { meets, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, fresh, keeperward, placeward } from "../src/shared/managed/operation.ts";
 import { PERMIT_MS, poolward, REPLACE_AFTER_MS, serverward } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -346,6 +346,54 @@ describe("the files", () => {
     expect([...box.record.refused]).toEqual([]);
   });
 
+  test("a begin that comes long after its edit was refused still isn't run", () => {
+    const { record, place, keeper } = pair();
+    keeper.edit({ "/work/a": "1" });
+    join(keeper, place);
+    const after = record.us;
+    place.change("/work/a", "the process's");
+    // Our side has the refusal in its record before the begin gets there.
+    join(keeper, place, once("begin", "cut"));
+    keeper.edit({ "/work/a": "ours" });
+    expect([...record.refused.values()]).toEqual([["/work/a"]]);
+    keeper.begin("1.1", ["make"], { edits: { after, to: record.lot } });
+    expect(record.ops.get("1.1")!.end).toBeUndefined();
+    join(keeper, place);
+    expect(record.ops.get("1.1")!.end!.result).toMatchObject({ how: "not run", refused: ["/work/a"] });
+    expect(place.ran).toEqual([]);
+  });
+
+  test("changes meet on one path, or in a folder one of them removed or replaced", () => {
+    const [folder, inside] = ["/work/d", "/work/d/a"];
+    expect(meets({ path: inside, kind: "file" }, { path: inside, kind: "gone" })).toBe(true);
+    for (const kind of ["gone", "file", "link"] as const) {
+      expect(meets({ path: folder, kind }, { path: inside, kind: "file" })).toBe(true);
+      expect(meets({ path: inside, kind: "file" }, { path: folder, kind })).toBe(true);
+    }
+    // Made, or given other rights.
+    expect(meets({ path: folder, kind: "dir" }, { path: inside, kind: "file" })).toBe(false);
+    expect(meets({ path: "/work/d2", kind: "gone" }, { path: folder, kind: "gone" })).toBe(false);
+
+    const { disk, record, place, keeper } = pair();
+    keeper.edit({ "/work/d/a": "1", "/work/d/b": "1" });
+    join(keeper, place);
+    place.change("/work/d/a", "the process's");
+    keeper.edit({ "/work/d": null });
+    expect([...record.refused.values()]).toEqual([["/work/d"]]);
+    keeper.gate();
+    expect(disk.text("/work/d/a")).toBe("the process's");
+    expect(record.text("/work/d/a")).toBe("the process's");
+  });
+
+  test("a lot's entries are applied in their order: a folder gone, then a file in it", () => {
+    const { disk, place, keeper } = pair();
+    keeper.edit({ "/work/d/a": "1", "/work/d/b": "1" });
+    join(keeper, place);
+    keeper.edit({ "/work/d": null, "/work/d/a": "2" });
+    expect([...disk.files.keys()]).toEqual(["/work/d/a"]);
+    expect(disk.text("/work/d/a")).toBe("2");
+  });
+
   test("a file whose time alone changed goes without its bytes, and never makes an empty one", () => {
     const { disk, record, place, keeper } = pair();
     const pack = "p".repeat(1_000);
@@ -466,9 +514,13 @@ describe("what comes in", () => {
     expect(serviceward({ t: "input", op: "1", at: 0, last: true }, bytes("x"))).toEqual({ t: "input", op: "1", at: 0, last: true });
     const end = { t: "end", op: "1", result: { how: "exit", code: 0 }, limit: "output", output: [1, 0], over: [{ fd: 1, path: "/o", size: 2 }] };
     expect(driverward(end, NONE) as unknown).toEqual(end);
-    expect(driverward({ t: "gated", n: 1, refused: ["/work/a"] }, NONE)).toEqual({ t: "gated", n: 1, refused: ["/work/a"] });
+    expect(driverward({ t: "gated", n: 1, refused: ["/work/a"], kept: ["/work/b"] }, NONE)).toEqual({ t: "gated", n: 1, refused: ["/work/a"], kept: ["/work/b"] });
     expect(driverward({ t: "output", op: "1", fd: 1, at: 0 }, bytes("x"))).toEqual({ t: "output", op: "1", fd: 1, at: 0 });
-    expect(() => driverward({ t: "gated", n: 1, own: 1 }, NONE)).toThrow(BadMessage);
+    expect(() => driverward({ t: "gated", n: 1, refused: [] }, NONE)).toThrow(BadMessage);
+    for (const m of [{ t: "hello", protocol: PROTOCOL, have: 0 }, { t: "talk", at: 5, last: true, turnEnded: true }, { t: "talk", at: 5, last: false }]) expect(serviceward(m, NONE) as unknown).toEqual(m);
+    for (const m of [{ t: "talk", at: 5 }, { t: "ready", length: 9, notice: "while you were away" }, { t: "talked", length: 9 }]) expect(driverward(m, NONE) as unknown).toEqual(m);
+    expect(serviceward({ t: "talk", at: 0, last: true }, bytes("said"))).toEqual({ t: "talk", at: 0, last: true });
+    expect(() => serviceward({ t: "talk", at: -1, last: true }, NONE)).toThrow(BadMessage);
     // The files' messages, and a place's first word, never go this way.
     expect(() => serviceward(lotOf(file), bytes("hi"))).toThrow(BadMessage);
     expect(() => driverward({ t: "home", ops: [], lot: 0 }, NONE)).toThrow(BadMessage);
