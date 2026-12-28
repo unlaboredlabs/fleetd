@@ -1,5 +1,6 @@
 // `fleetd status`: the same rows as the app's Status screen, read from the hub
 // (status_get). With `--watch` it reads them again after each event that can change one (events_wait).
+import { RUNNER_ID } from "../shared/sandbox.ts";
 import { readFileSync } from "node:fs";
 import { ArgError, parse } from "./args.ts";
 import { eprintln, ioMessage, resolveHome, sleep, writeErr } from "./common.ts";
@@ -153,7 +154,7 @@ export function render(rows: any[], zone: string, ids = false): string {
   const shared = (row: any) => rows.filter((r) => r.title === row.title).length > 1;
   for (const row of rows) {
     const machine = row.projectRef?.machineId;
-    let named = shared(row) && typeof machine === "string" ? `${row.title} on ${machine}` : String(row.title);
+    let named = shared(row) && typeof machine === "string" && machine !== RUNNER_ID ? `${row.title} on ${machine}` : String(row.title);
     if (ids && row.projectRef !== undefined) named += ` (${row.projectRef.machineId}/${row.projectRef.projectId})`;
     out.push("", ...renderRow(row, zone, ids, named));
   }

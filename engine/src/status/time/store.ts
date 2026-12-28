@@ -550,20 +550,21 @@ export const LABELS_SWEPT = 5_000;
  * `labels`), starting again at the first once it reaches the last. Each label needs a probe of its spans, so a run
  * looks at a bounded number rather than at every label in one upkeep pass. None go while a move's import began within
  * the day: its history, which may follow for that long, brings older spans that name labels its import already brought.
+ * `restart` starts at the first label. True while the walk hasn't come to the last one.
  */
-export async function sweepLabels(tx: Tx, nowMs: number): Promise<number> {
+export async function sweepLabels(tx: Tx, nowMs: number, restart = false): Promise<boolean> {
   const [moved] = await tx`select 1 from transfer_runs where kind = 'import' and created_ms > ${nowMs - DAY} limit 1`;
-  if (moved) return 0;
-  const after = (await cursor(tx, "labels")) ?? 0;
+  if (moved) return false;
+  const after = restart ? 0 : ((await cursor(tx, "labels")) ?? 0);
   // A probe of each label's spans, its first found by index: as a join, Postgres may hash every span of the team.
-  const [row] = await tx<{ last: string | null; gone: string }[]>`
+  const [row] = await tx<{ last: string | null; n: number }[]>`
     with looked as (select id from time_labels where id > ${after} order by id limit ${LABELS_SWEPT}),
     gone as (delete from time_labels where id in (select l.id from looked l where (select 1 from time_spans s where s.label_id = l.id limit 1) is null) returning 1)
-    select (select max(id) from looked) as last, (select count(*) from gone) as gone`;
+    select (select max(id) from looked) as last, (select count(*)::int from looked) as n`;
   // Short of a window, the walk reached the last label: the next starts again at the first.
   const looked = row?.last == null ? 0 : Number(row.last);
   await tx`insert into time_cursors (source, value) values ('labels', ${looked}) on conflict (team_id, source) do update set value = excluded.value`;
-  return Number(row?.gone ?? 0);
+  return row?.n === LABELS_SWEPT;
 }
 
 /**

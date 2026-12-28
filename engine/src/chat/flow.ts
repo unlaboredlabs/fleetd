@@ -54,7 +54,7 @@ import { addJob, allows, type Call, type Caller, isHuman, outside, requireHuman,
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { tracked } from "../tasks/executor/store.ts";
 import { machine } from "../link/area.ts";
-import { CONNECT_MODEL_WAITING, hostedNoModel, noModelOn, switchOnWaiting } from "../leads/no_model.ts";
+import { CONNECT_MODEL_WAITING, hostedNoModel, noModelOn, ownNoModel, switchOnWaiting } from "../leads/no_model.ts";
 import { placeLead } from "../leads/place.ts";
 import { activityBySource, recordActivity } from "./activity.ts";
 import { filling } from "./find.ts";
@@ -158,7 +158,7 @@ async function machineAway(tx: Tx, clock: Clock, p: Ports, r: ProjectRef, person
     if (place !== undefined || hosted) return undefined;
     const [anyMachine] = await tx`select 1 from machines limit 1`;
     if (!anyMachine && r.machineId !== RUNNER_ID) return undefined;
-    return NO_MACHINE_WAITING;
+    return await noMachineWaiting(tx, r);
   }
   const m = lead.on;
   if (m === RUNNER_ID) {
@@ -170,14 +170,15 @@ async function machineAway(tx: Tx, clock: Clock, p: Ports, r: ProjectRef, person
   const stored = await machine(tx, m);
   if (!stored) {
     if ((await placeLead(tx, clock.now(), { exclude: [m] })) !== undefined) return undefined;
-    return NO_MACHINE_WAITING;
+    return await noMachineWaiting(tx, r);
   }
   const name = stored.name?.trim() || m;
   return `${name} isn't connected, so your message waits and goes in once it's back or the lead carries on elsewhere. If ${name} is on, Repair it in ${settingsPath()} › Machines.`;
 }
 
-/** What a message says while no machine can take its lead. */
-const NO_MACHINE_WAITING = "No machine is online right now, so your message waits and goes in once a computer is ready.";
+/** What a message says while no machine can take its lead: no model connected, said as that, else none online. */
+const noMachineWaiting = async (tx: Tx, r: ProjectRef): Promise<string> =>
+  (await ownNoModel(tx, r)) ? CONNECT_MODEL_WAITING : "No machine is online right now, so your message waits and goes in once a computer is ready.";
 
 /** Whether a held message is already on its way to the lead: a resend doesn't hand it on twice. */
 async function handedOn(tx: Tx, message: ChatMessage): Promise<boolean> {

@@ -24,6 +24,7 @@ import {
   HEARTBEAT_TIMEOUT_SECS,
   HUB_CAP_BROWSER_GONE,
   HUB_CAP_LINK_DEFLATE,
+  HUB_CAP_OWN_ONLY,
   HUB_CAP_SESSION_ROUTE,
   HUB_CAP_TASK_PLACEMENT,
   HUB_CAP_TASK_SIZE,
@@ -40,7 +41,7 @@ import {
 import { verifyEd25519 } from "fleetd/shared/upgrade_proof";
 import { NODE_TO_HUB, type NodeToHubTag } from "fleetd/shared/wire_tags";
 import { type AreaSocket, type CallRuns, type Channel, failure, limitRefusal, perInstance, refusal, sendText, type Service, type Tx } from "../area.ts";
-import { noteTraffic } from "../plugs.ts";
+import { computersAt, noteTraffic } from "../plugs.ts";
 import { machineLinked } from "../plugs/frame.ts";
 import { Turns, TurnsBy } from "../artifacts/turns.ts";
 import { inTurns, type Turn } from "../db.ts";
@@ -325,7 +326,8 @@ async function hello(ws: AreaSocket, service: Service, text: string): Promise<vo
   unprove(state, service);
   state.machineId = machineId;
   state.linkId = linkId;
-  write(ws, { t: "welcome", hubId, machineId, protocol: PROTOCOL_VERSION, capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_BROWSER_GONE, HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE], ...(personalComputers ? { personalComputers: true } : {}) });
+  const places = computersAt.filled() ? [HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE] : [HUB_CAP_OWN_ONLY];
+  write(ws, { t: "welcome", hubId, machineId, protocol: PROTOCOL_VERSION, capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_BROWSER_GONE, ...places], ...(personalComputers ? { personalComputers: true } : {}) });
   // Compressed both ways from here on, for a node that asked.
   if (said.capabilities?.includes(CAP_LINK_DEFLATE)) {
     state.deflater = new Deflater();

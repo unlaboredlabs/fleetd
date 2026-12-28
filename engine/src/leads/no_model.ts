@@ -8,12 +8,32 @@ import { ToolError } from "fleetd/shared/errors";
 import type { AiCompany, ProjectRef } from "fleetd/contracts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { ownMachinesOnly } from "../machines/own.ts";
+import { ownRunners } from "../machines/own_runners.ts";
 import { AI_SETTINGS } from "../settings_path.ts";
 
 export { CONNECT_MODEL };
 
 /** What a message waiting for a model says (the hub's chat/flow.ts `noMachineWaiting`): Connect goes beside it. */
-export const CONNECT_MODEL_WAITING = `${CONNECT_MODEL}. Your message goes in by itself once one is connected.`;
+export const CONNECT_MODEL_WAITING = `${CONNECT_MODEL}. Sign in to one in ${AI_SETTINGS}; your message goes in by itself then.`;
+
+/**
+ * Whether no computer of the team's own takes bot `r`'s lead only for want of a model (the hub's leads/placement.ts
+ * `leadBlocker` "model"): the team has connected none, and one that runs agents is linked with no login of its own
+ * (src/link/rows.ts `verdictOf`). A bot kept to its own machine asks only about that one. A connected account that is
+ * refused there is not this: connecting a model again wouldn't mend it. Asked once nothing else can take the lead.
+ */
+export async function ownNoModel(tx: Tx, r: ProjectRef): Promise<boolean> {
+  const [own, home, rows] = await together(
+    ownRunners(tx),
+    ownMachinesOnly(tx, r),
+    tx<{ machine_id: string }[]>`
+      select machine_id from machine_links
+      where connection_id is not null and runner ->> 'problem' is not null and runner ->> 'cause' = 'claude_login'
+        and not exists (select 1 from claude_accounts) and not exists (select 1 from model_accounts)`,
+  );
+  return rows.some((row) => own.includes(row.machine_id) && (!home || row.machine_id === r.machineId));
+}
 
 /**
  * Whether no model reaches the lead of each of `refs` on fleetd's computers: the company of the model its Leads pick
