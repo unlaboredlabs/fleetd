@@ -52,11 +52,11 @@ const status = async (name: string): Promise<Status> => {
   for await (const chunk of stream) text += Buffer.from(chunk).toString();
   return JSON.parse(text) as Status;
 };
-const start = async (name: string, code: string) => {
+const start = async (name: string, code: string, hypervisor = join(image, "cloud-hypervisor")) => {
   const dataDisk = join(dir, `${name}.disk`);
   writeFileSync(dataDisk, "");
   truncateSync(dataDisk, 4 * 2 ** 30);
-  await all.start({ name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, tools, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
+  await all.start({ name, hypervisor, kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, tools, dataDisk, memoryMb: 1024, maxMemoryMb: 2000, cpus: 2 });
 };
 
 /** Runs one program's walls in a machine of its own, and leaves the machine running. */
@@ -173,6 +173,15 @@ try {
     must(why.includes("this program can't start"), why);
     must(!existsSync(join(dir, "vms", "bad")), "its folder is still there");
   });
+  await wall("a machine whose hypervisor is slow to show itself starts all the same", async () => {
+    // For half a second nothing of the new process names its machine, as with any process for a moment after its start.
+    const slow = join(dir, "slow");
+    const then = `sleep 0.5; mapfile -d "" -t words < "$1"; exec "$2" "\${words[@]}"`;
+    writeFileSync(slow, `#!/bin/bash\nprintf '%s\\0' "$@" > "$0.words"\nexec bash -c '${then}' bash "$0.words" '${join(image, "cloud-hypervisor")}'\n`, { mode: 0o755 });
+    await start("slow", join(dir, `${one}.code`), slow);
+    must((await status("slow")).ready, "it doesn't answer");
+    await all.stop("slow");
+  });
   await wall("a machine's end leaves nothing, and ending it again or one that never was is fine", async () => {
     const pid = readFileSync(join(dir, "vms", one, "pid"), "utf8");
     await all.stop(one);
@@ -196,7 +205,7 @@ try {
     });
   }
 } finally {
-  await Promise.all([...names, "bad"].map((name) => all.stop(name)));
+  await Promise.all([...names, "bad", "slow"].map((name) => all.stop(name)));
   rmSync(dir, { recursive: true, force: true });
 }
 console.log(failed.length ? `${failed.length} failed` : "every wall held");

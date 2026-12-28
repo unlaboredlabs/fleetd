@@ -206,6 +206,10 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       const child = spawn([...as, ...argv][0]!, [...as, ...argv].slice(1), { detached: true, stdio: ["ignore", said, said], env: {} });
       closeSync(said);
       child.on("error", () => {});
+      // A process just started doesn't show its command line yet, so the pid in the folder isn't recognised as this
+      // machine's for a moment: whether a new one is gone, only the process itself says.
+      let ended = false;
+      child.on("exit", () => (ended = true));
       child.unref();
       if (child.pid === undefined) {
         await stop(vm.name);
@@ -216,8 +220,10 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       for (;;) {
         const ready = await status(vm.name).then((now) => now.ready, () => false);
         if (ready) break;
-        if (pid(vm.name) === null || Date.now() > until || stopping.has(vm.name)) {
+        if (ended || !existsSync(dir) || Date.now() > until || stopping.has(vm.name)) {
           const log = (await Promise.all(["hypervisor", "console"].map((file) => Bun.file(join(dir, file)).text().catch(() => "")))).join("\n");
+          child.kill("SIGKILL");
+          while (!ended && runs(child.pid)) await Bun.sleep(10);
           await stop(vm.name);
           throw new Error(`machine ${vm.name} did not get ready: ${log.trim().split("\n").slice(-12).join("\n") || "no word from it"}`);
         }
