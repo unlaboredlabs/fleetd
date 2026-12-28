@@ -2,7 +2,7 @@
 // outside its own folder is undone, by the notes it kept (shared/installed.ts). Never a Claude Code, gh or setting
 // that was the person's before fleetd came. Their data (the workspace, the agents' folders) isn't touched here.
 import { lstatSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { claudeFiles, installedFile, readInstalled } from "../../shared/installed.ts";
 import { autoupdaterOff, turnAutoupdaterOn } from "../../node/runner/install.ts";
 import { size } from "../transfer.ts";
@@ -70,13 +70,18 @@ export function leave(fleetd: string, nodeHome: string, home: string, shared: bo
     }
   };
 
+  // Check the same paths join() produces below, even for a home ending in / or /.
+  fleetd = resolve(fleetd);
+  nodeHome = resolve(nodeHome);
   if (lstatSync(fleetd, { throwIfNoEntry: false })?.isSymbolicLink()) return;
   const gone: string[] = [];
   let freed = 0;
   for (const [name, paths] of downloads(fleetd, nodeHome)) {
     tried(name, () => {
-      const entries = paths.map((path) => firstLink(fleetd, path) ?? path);
-      const held = remove([...new Set(entries)]);
+      const entries = new Set(paths.map((path) => firstLink(fleetd, path) ?? path));
+      // A linked node home leads to the enrollment and worktrees a plain uninstall keeps.
+      entries.delete(nodeHome);
+      const held = remove([...entries]);
       if (held > 0) gone.push(name);
       freed += held;
     });
@@ -122,13 +127,19 @@ export function leave(fleetd: string, nodeHome: string, home: string, shared: bo
   }
   for (const settings of noted.updatesOff ?? []) {
     tried(`the line fleetd added to ${short(settings)}`, () => {
-      if (!firstLink(home, settings) && turnAutoupdaterOn(settings)) tell(`turned Claude Code's own updates on again in ${short(settings)}, as they were before fleetd`);
+      if (firstLink(home, settings)) {
+        tell(`Left ${short(settings)} linked. To turn Claude Code's own updates on again, take DISABLE_AUTOUPDATER out of it.`);
+      } else if (turnAutoupdaterOn(settings)) tell(`turned Claude Code's own updates on again in ${short(settings)}, as they were before fleetd`);
     });
   }
   // Setups from before fleetd kept these notes: whose line it is can't be told, so it is the person's to remove.
   const own = join(home, ".claude/settings.json");
-  if ((noted.updatesOff ?? []).length === 0 && !firstLink(home, own) && autoupdaterOff(own)) {
-    tell(`Claude Code's own updates are off in ${short(own)}: to turn them on again, take DISABLE_AUTOUPDATER out of it`);
+  try {
+    if ((noted.updatesOff ?? []).length === 0 && !firstLink(home, own) && autoupdaterOff(own)) {
+      tell(`Claude Code's own updates are off in ${short(own)}: to turn them on again, take DISABLE_AUTOUPDATER out of it`);
+    }
+  } catch {
+    // An unreadable settings folder only costs this reminder.
   }
   rmSync(note, { force: true });
 }
