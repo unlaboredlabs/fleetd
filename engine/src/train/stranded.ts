@@ -7,6 +7,7 @@ import { oneLine, prNote } from "fleetd/hub/train/events";
 import { clip } from "fleetd/hub/train/text";
 import { redact } from "fleetd/shared/redact";
 import { BACK_IDLE_MS, heldFor, timedOut } from "fleetd/hub/train/notes";
+import type { InHand } from "fleetd/hub/train/next_rules";
 import { isDraft } from "fleetd/hub/train/states";
 import { ToolError } from "fleetd/shared/errors";
 import { numberOf, type Tx } from "../area.ts";
@@ -32,17 +33,20 @@ export function blocker(change: Change, review?: Blocker): Blocker | undefined {
   return { key, why, ...(review?.findings ? { findings: true } : {}) };
 }
 
-const samePr = (change: Change, url: string) => {
+const samePr = (change: Authored, url: string) => {
   const target = targetOf(url);
   return target?.kind === "pr" && target.repo.toLowerCase() === change.repo.toLowerCase() && target.number === change.prNumber;
 };
+
+/** What names a PR's agents: its Change, or what stands in for one while the PR isn't on the train. */
+type Authored = Pick<Change, "changeId" | "projectRef" | "workstreamId" | "repo" | "prNumber" | "prUrl" | "taskId"> & { branch?: string };
 
 /** An agent that may write a Change's PR, when it is watching until, and whether it waits for an answer or a helper. */
 type Author = { data: Task; watching: string | null; waiting: boolean };
 
 /** Of each Change, the agent it names (the one that took it over by a push, when one did) and those of open orders that write its PR too, in one statement however many Changes: it reads the agents of every open order. */
-export async function authorsOf(tx: Tx, changes: Change[]): Promise<Map<string, Author[]>> {
-  const text = (of: (change: Change) => string) => tx.array(changes.map(of), "text");
+export async function authorsOf(tx: Tx, changes: Authored[]): Promise<Map<string, Author[]>> {
+  const text = (of: (change: Authored) => string) => tx.array(changes.map(of), "text");
   const last = await pushers(tx, changes);
   const rows = await tx<(Author & { change: string })[]>`
     with asked as (
@@ -78,7 +82,7 @@ async function strandedWriter(tx: Tx, change: Change, authors: Author[], now: nu
   return why;
 }
 
-async function writerReason(tx: Tx, change: Change, author: Author, now: number, conflict: boolean) {
+async function writerReason(tx: Tx, change: Authored, author: Author, now: number, conflict: boolean) {
   const writer = author.data;
   if (["running", "queued", "idle"].includes(writer.state)) return;
   if (writer.state === "failed" && writer.recovery && writer.recovery.count >= writer.recovery.max) return `writer failed (${used(writer.recovery)})`;
@@ -92,6 +96,24 @@ async function writerReason(tx: Tx, change: Change, author: Author, now: number,
     self = true;
   }
   return self ? "writer waiting on its own blocked PR; that wait cannot unblock it" : "writer finished without a push";
+}
+
+/** Who is behind a PR (the hub's train/next.ts `inHand`): its writer, or another agent of an open order that has it, and its order. */
+export async function inHand(tx: Tx, pr: Pick<Change, "projectRef" | "repo" | "prNumber" | "prUrl">, latest: Change | undefined, now: number): Promise<InHand> {
+  let of: Authored | undefined = latest;
+  if (!of) {
+    // Not on the train: the newest write task that has the PR as its own.
+    const [task] = await tx<{ id: string; workstream_id: string }[]>`select data ->> 'taskId' as id, workstream_id from tasks
+      where machine_id = ${pr.projectRef.machineId} and project_id = ${pr.projectRef.projectId} and data ->> 'kind' = 'write'
+        and (lower(data ->> 'pr') = ${pr.prUrl.toLowerCase()} or lower(data #>> '{result,prUrl}') = ${pr.prUrl.toLowerCase()}) order by n desc limit 1`;
+    if (!task) return {};
+    of = { ...pr, changeId: "", workstreamId: task.workstream_id, taskId: task.id };
+  }
+  const authors = (await authorsOf(tx, [of])).get(of.changeId) ?? [];
+  // Its wait on its own PR can't bring it back to one that waits for its push.
+  for (const author of authors) if (!await writerReason(tx, of, author, now, true)) return { working: true };
+  const last = authors.map(({ data }) => ({ state: data.state, atMs: Date.parse(data.endedAt ?? "") || 0 })).sort((a, b) => b.atMs - a.atMs)[0];
+  return { orderClosed: ((await workstreamGet(tx, of.workstreamId))?.state ?? "open") !== "open", ...(last ? { ended: last } : {}) };
 }
 
 export async function dueCi(tx: Tx, change: Change, now: number): Promise<boolean> {

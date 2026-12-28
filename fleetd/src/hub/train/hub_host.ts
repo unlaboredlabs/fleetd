@@ -81,6 +81,7 @@ const notPorted = (what: string) => new Error(`${what} isn't running on this wor
 export function taskView(task: Task, model?: string): TaskView {
   const view: TaskView = { taskId: task.taskId, projectRef: task.projectRef, workstreamId: task.workstreamId, kind: task.kind, state: task.state };
   const result = (task as { result?: { prUrl?: string; tail?: string } }).result;
+  if (task.endedAt !== undefined) view.endedAt = task.endedAt;
   if (task.pr !== undefined) view.pr = task.pr;
   if (result?.prUrl !== undefined) view.prUrl = result.prUrl;
   if (result?.tail !== undefined) view.resultTail = result.tail;
@@ -208,6 +209,13 @@ export class HubHost implements TrainHost {
            AND w.machine_id = ?1 AND w.project_id = ?2 AND w.state = 'open')))
        ORDER BY workstream_id = ?3 DESC, n DESC`,
       [machineId, projectId, change.workstreamId, after, `T${after}`]);
+  }
+
+  prTask(r: ProjectRef, prUrl: string): string | undefined {
+    return this.hub.db.all<{ id: string }>(
+      `SELECT 'T' || n AS id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.kind') = 'write'
+       AND (lower(json_extract(data, '$.pr')) = ?3 OR lower(json_extract(data, '$.result.prUrl')) = ?3) ORDER BY n DESC LIMIT 1`,
+      [r.machineId, r.projectId, prUrl.toLowerCase()])[0]?.id;
   }
 
   notStarted(taskId: string): { title: string; why: string } | undefined {

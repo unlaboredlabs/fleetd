@@ -6,9 +6,10 @@
 // rules and lines are held to the package's own ci_wait.ts. A done task's lane says what it still waits on, as the
 // hub's does: each wait's checks' progress, and its lead's answer (src/tasks/still_up.ts).
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import type { Task } from "fleetd/contracts";
+import type { Change, Task } from "fleetd/contracts";
 import { FakeNode } from "fleetd/fakes/node";
 import type { LeadCallFrame, LeadResultFrame } from "fleetd/hub/lead_calls/types";
+import { HELD } from "fleetd/hub/train/notes";
 import type { Tx } from "../../src/area.ts";
 import { Github } from "../../src/github/index.ts";
 import type { Instance } from "../../src/instance.ts";
@@ -242,6 +243,103 @@ test("a failed train writer's wait follows the replacements through red CI and m
   expect(await db.admin`select thread_id from tasks where team_id = ${teamId} and pending_message is not null order by n`).toEqual([{ thread_id: "th-2" }, { thread_id: "th-3" }]);
   expect((await taskOf(teamId))!.data.state).toBe("failed");
   expect(await waits(teamId)).toEqual([]);
+});
+
+const HALF_HOUR = 30 * 60_000;
+
+/**
+ * Task T1 waits for acme/shop#7 to merge, which T2 of another order writes: T2 in `writer`, ended `ago` ms before now,
+ * and the PR's Change in `change`; none, for a PR not on the train.
+ */
+async function othersPr(name: string, writer: Task["state"], change?: { state: Change["state"]; lastError?: string }, ago = HALF_HOUR): Promise<string> {
+  const t = await team(db, name);
+  await seed(t, "m1", "done");
+  expect(error(await waitCi(one, t, PR, { merged: true }))).toBeUndefined();
+  const { projectRef } = (await taskOf(t))!.data;
+  const ended = ["done", "failed", "cancelled"].includes(writer) ? { endedAt: new Date(NOW - ago).toISOString() } : {};
+  const task = { taskId: "T2", projectRef, workstreamId: "W2", title: "The seam", kind: "write", prompt: "go", profile: "opus", state: writer, attempt: 1, createdAt: AT, result: { prUrl: PR }, threadRef: { machineId: "m1", threadId: "th-2" }, ...ended };
+  await as(t, async (tx) => {
+    await tx`insert into workstreams (machine_id, project_id, state, data) select machine_id, project_id, 'open', data || '{"workstreamId":"W2"}'::jsonb from workstreams where n = 1`;
+    await tx`insert into tasks (machine_id, project_id, workstream_id, state, thread_id, data) values ('m1', 'p1', 'W2', ${writer}, 'th-2', ${task}::jsonb)`;
+    if (change) {
+      await create(tx, { changeId: "X0", repo: "acme/shop", prNumber: 7, prUrl: PR, branch: "b7", headSha: "abc1234", projectRef, workstreamId: "W2", taskId: "T2", reviews: [], createdAt: AT, updatedAt: new Date(NOW - HALF_HOUR).toISOString(), ...change });
+    }
+  });
+  gh.pulls.set(7, { state: "open", merged: false, head: { sha: "abc1234" } });
+  return t;
+}
+/** What the wait last told T1, which goes on waiting: '' for nothing. */
+const toldOf = async (t: string) => (await waits(t))[0]?.merged;
+const told = async (t: string, why: string) => {
+  expect(await toldOf(t)).toBe(why);
+  expect((await taskOf(t))!.pending).toContain(`won't merge as things stand: ${PR}: ${why}. Ask your lead who takes it on`);
+};
+
+test("others waiting on a PR hear nothing of a failure its writer is fixing", async () => {
+  const t = await othersPr("others-fixing", "running", { state: "ci_failed", lastError: "unit is red" });
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+  expect((await taskOf(t))!.pending).toBeNull();
+});
+
+test("others waiting on a PR hear that it was closed, and wait no more", async () => {
+  const t = await othersPr("others-closed", "running");
+  gh.pulls.set(7, { state: "closed", merged: false, head: { sha: "abc1234" } });
+  await pass(t);
+  expect(await waits(t)).toEqual([]);
+  expect((await taskOf(t))!.pending).toContain(`won't merge: ${PR}: it was closed without merging.`);
+});
+
+test("others waiting on a PR hear that its writer failed once nobody took it over for half an hour, once, and no more after somebody does", async () => {
+  const t = await othersPr("others-failed", "failed", { state: "ci_failed", lastError: "unit is red" }, HALF_HOUR - 60_000);
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+  clock.at = NOW + 60_000;
+  await pass(t);
+  await told(t, "its CI failed, and its writer failed with nobody taking it over");
+  // Told once, and no more once another agent has it.
+  await as(t, (tx) => tx`update tasks set pending_message = null where n = 1`);
+  await pass(t);
+  expect((await taskOf(t))!.pending).toBeNull();
+  await as(t, (tx) => tx`insert into tasks (machine_id, project_id, workstream_id, state, thread_id, data)
+    select machine_id, project_id, workstream_id, 'running', 'th-3', data || ${{ taskId: "T3", state: "running", pr: PR }}::jsonb from tasks where n = 2`);
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+});
+
+test("others waiting on a PR hear that its writer was stopped, on the train or not yet", async () => {
+  const t = await othersPr("others-stopped", "cancelled", { state: "needs_rebase", lastError: "conflicts with main" });
+  await pass(t);
+  await told(t, "it conflicts with its base and is back with its writer, and its writer was stopped with nobody taking it over");
+  const u = await othersPr("others-stopped-early", "cancelled");
+  await pass(u);
+  await told(u, "it is not on the train yet, and its writer was stopped with nobody taking it over");
+});
+
+test("others waiting on a PR hear that its writer ended without fixing it, not while something will wake it", async () => {
+  const t = await othersPr("others-ended", "done", { state: "ci_failed", lastError: "unit is red" });
+  await as(t, (tx) => tx`insert into ci_waits (task_id, url, created_ms, merged) values ('T2', ${RUN}, ${NOW}, null)`);
+  gh.runs.set(42, { status: "in_progress" });
+  await pass(t);
+  expect((await waits(t))[0]).toMatchObject({ task_id: "T1", merged: "" });
+  await as(t, (tx) => tx`delete from ci_waits where task_id = 'T2'`);
+  await pass(t);
+  await told(t, "its CI failed, and its writer ended without fixing it");
+});
+
+test("others waiting on a PR hear that its order is closed", async () => {
+  const t = await othersPr("others-order", "done", { state: "reviewing" });
+  await pass(t);
+  expect(await toldOf(t)).toBe("");
+  await as(t, (tx) => tx`update workstreams set state = 'done', data = data || '{"state":"done"}'::jsonb where n = 2`);
+  await pass(t);
+  await told(t, "it hasn't merged yet, and its order is closed");
+});
+
+test("others waiting on a PR hear that it is on hold", async () => {
+  const t = await othersPr("others-hold", "running", { state: "ready", lastError: HELD });
+  await pass(t);
+  await told(t, "it is on hold (its `hold` label)");
 });
 
 const closeAsLead = (t: string) =>

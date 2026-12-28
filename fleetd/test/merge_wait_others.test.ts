@@ -1,0 +1,99 @@
+// What an agent waiting on somebody else's PR (wait_ci with `merged`) hears of it: nothing while its writer fixes a
+// failure, and which case it is once nobody works on it: closed, its writer failed or stopped, its order closed, on hold.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { Change, Task } from "../src/shared/contracts.ts";
+import { mergeOf } from "../src/hub/tasks/ci_wait.ts";
+import { taskHooks } from "../src/hub/tasks/ports.ts";
+import { TaskRecords } from "../src/hub/tasks/records.ts";
+import { trainArea } from "../src/hub/train/index.ts";
+import { start } from "../src/hub/train/loops.ts";
+import { BACK_IDLE_MS, BLOCKED_PREFIX, HELD } from "../src/hub/train/notes.ts";
+import { testHub } from "./hub-helpers.ts";
+import { workstream } from "./work-kit.ts";
+
+const NOW = Date.parse("2026-11-08T10:00:00.000Z");
+const at = (ms: number) => new Date(ms).toISOString();
+const PR = "https://github.com/acme/web/pull/7";
+const TARGET = { kind: "pr" as const, repo: "acme/web", number: 7 };
+
+function rig() {
+  const { hub, clock, done } = testHub(NOW);
+  const { workstreamId, projectRef } = workstream(hub, { machineId: "lab-a", projectId: "p1" }, "Ship web");
+  const { train } = trainArea(hub);
+  const pull = { state: "open", merged: false };
+  train.github.pull = async (_, number) => ({ number, title: "Web", draft: false, ...pull, head: { ref: "web", sha: "a".repeat(40) }, base: { ref: "main" }, labels: [] });
+  start(hub);
+  /** A writer in `state`, which it ended `ago` ms before now. */
+  const writer = (state: Task["state"], ago = BACK_IDLE_MS, more: Partial<Task> = {}) =>
+    TaskRecords.create(hub.db.conn, {
+      taskId: "", projectRef, workstreamId, kind: "write", state, title: "Update web", prompt: "", attempt: 1, createdAt: at(NOW - 2 * BACK_IDLE_MS),
+      ...(["done", "failed", "cancelled"].includes(state) ? { endedAt: at(NOW - ago) } : {}), ...more,
+    } as Task);
+  const change = (state: Change["state"], lastError: string | undefined, task?: Task) =>
+    train.records.create({
+      changeId: "", projectRef, workstreamId, repo: "acme/web", prNumber: 7, prUrl: PR, branch: "web", headSha: "a".repeat(40), state,
+      ...(lastError ? { lastError } : {}), ...(task ? { taskId: task.taskId } : {}), reviews: [], createdAt: at(NOW - 2 * BACK_IDLE_MS), updatedAt: at(NOW - BACK_IDLE_MS),
+    });
+  const closeOrder = () => hub.db.conn.run("UPDATE workstreams SET state = 'done', data = json_set(data, '$.state', 'done')");
+  const heard = (own = false) => mergeOf(taskHooks(hub).train?.merges, projectRef, TARGET, own);
+  return { hub, clock, pull, writer, change, closeOrder, heard, done };
+}
+let r: ReturnType<typeof rig>;
+beforeEach(() => void (r = rig()));
+afterEach(() => r.done());
+
+const PENDING = { kind: "pending" as const };
+const failed = (why: string) => ({ kind: "failed" as const, why });
+
+test("a failure the PR's writer is on is no news to the others, and is to the writer", async () => {
+  r.change("ci_failed", "unit is red", r.writer("running"));
+  expect(await r.heard()).toEqual(PENDING);
+  expect(await r.heard(true)).toEqual(failed("its CI failed"));
+});
+
+test("a PR closed without merging", async () => {
+  r.pull.state = "closed";
+  expect(await r.heard()).toEqual({ kind: "over", why: "it was closed without merging" });
+});
+
+test("a PR whose writer failed, once nobody took it over for half an hour", async () => {
+  r.change("ci_failed", "unit is red", r.writer("failed", BACK_IDLE_MS - 1));
+  expect(await r.heard()).toEqual(PENDING);
+  r.clock.ms += 1;
+  expect(await r.heard()).toEqual(failed("its CI failed, and its writer failed with nobody taking it over"));
+  // Another agent started for it has it in hand.
+  r.writer("running", 0, { pr: PR });
+  expect(await r.heard()).toEqual(PENDING);
+});
+
+test("a PR whose writer was stopped", async () => {
+  r.change("needs_rebase", "conflicts with main", r.writer("cancelled"));
+  expect(await r.heard()).toEqual(failed("it conflicts with its base and is back with its writer, and its writer was stopped with nobody taking it over"));
+});
+
+test("a PR whose writer ended without fixing what its review found", async () => {
+  r.change("reviewing", `${BLOCKED_PREFIX}1 blocking finding`, r.writer("done"));
+  expect(await r.heard()).toEqual(failed("its review found blocking issues, and its writer ended without fixing it"));
+});
+
+test("a PR whose order is closed, unless the train is already merging it", async () => {
+  const change = r.change("reviewing", undefined, r.writer("done"));
+  expect(await r.heard()).toEqual(PENDING);
+  r.closeOrder();
+  expect(await r.heard()).toEqual(failed("it hasn't merged yet, and its order is closed"));
+  trainArea(r.hub).train.update(change.changeId, undefined, (c) => ({ ...c, state: "merging" }));
+  expect(await r.heard()).toEqual(PENDING);
+});
+
+test("a PR on hold", async () => {
+  r.change("ready", HELD, r.writer("running"));
+  expect(await r.heard()).toEqual(failed("it is on hold (its `hold` label)"));
+});
+
+test("a PR not on the train yet, by its writer", async () => {
+  expect(await r.heard()).toEqual(PENDING);
+  r.writer("failed", BACK_IDLE_MS, { result: { prUrl: PR } } as Partial<Task>);
+  expect(await r.heard()).toEqual(failed("it is not on the train yet, and its writer failed with nobody taking it over"));
+  r.writer("running", 0, { pr: PR });
+  expect(await r.heard()).toEqual(PENDING);
+});

@@ -4,8 +4,9 @@
 //
 // With `merged`, a PR's wait ends only when the PR merges, read from the merge train (a batch merges its PRs by
 // closing them, so GitHub alone can't say): a writer whose next step needs another PR in waits on it so. It wakes its
-// task too when the PR fails on the train (and goes on, as its writer fixes it) or is closed unmerged (and ends). On its
-// own PR, a writer's merge wait wakes it too when the PR's own CI finishes red while the PR waits in the train's line:
+// task too when the PR is closed unmerged (and ends), or is nobody's active work any more (and goes on; the hub's
+// train/next_rules.ts `adrift`): a failure the PR's own writer is fixing is no news to the others that wait on it. On its
+// own PR, a writer's merge wait wakes it when the PR fails on the train, and when the PR's own CI finishes red while the PR waits in the train's line:
 // the train sends back only what fails in its own CI, so nothing else would tell the writer. A PR's red
 // checks that are red on main too say not to re-run them: the train rebases the PR once main's fix lands. A writer's
 // CI wait on its own PR ends without waking it once the PR passed review and is on the train and its checks passed, or
@@ -27,7 +28,7 @@
 //
 // Its rules and its words are the hub's (fleetd/hub/tasks/ci_rules), and where an upstream PR stands is the train's
 // (fleetd/hub/train/next_rules `upstreamOf`), imported; the hub's file holds its SQLite, so the waits are kept here.
-import type { ChangeState, Task } from "fleetd/contracts";
+import type { ChangeState, ProjectRef, Task } from "fleetd/contracts";
 import type { Clock } from "fleetd/shared/clock";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { parseMs } from "fleetd/hub/store/time";
@@ -63,7 +64,7 @@ import {
   waitsNote,
 } from "fleetd/hub/tasks/ci_rules";
 import { holdsPr } from "fleetd/hub/tasks/pr";
-import { asksGitHub, type UpstreamPull, upstreamOf } from "fleetd/hub/train/next_rules";
+import { adrift, asksGitHub, needsHand, type UpstreamPull, upstreamOf } from "fleetd/hub/train/next_rules";
 import { ToolError } from "fleetd/shared/errors";
 import { hostOf } from "fleetd/shared/git_host";
 import { addJob, type JobHandler, numberOf, outsideJob, perInstance, type Service, type Tx } from "../area.ts";
@@ -78,6 +79,7 @@ import { repos } from "../projects/store.ts";
 import { mainCi } from "../train/main_ci.ts";
 import { currentWriter, latestFor, moveWriterWait, wasWriter } from "../train/records.ts";
 import { openBlocking } from "../train/review_read.ts";
+import { inHand } from "../train/stranded.ts";
 import { refusedFor, taskRow } from "./calls/ask.ts";
 import { starts } from "./launch.ts";
 import { closedOrder, wakeTask } from "./tasks.ts";
@@ -300,9 +302,10 @@ async function prRead(service: Service, host: HostReads, repo: string, pull: Par
 
 /**
  * Where the upstream PR stands (the hub's train `upstream`): undefined once it merged. Its Change on the train says,
- * else GitHub, asked with no transaction open.
+ * else GitHub, asked with no transaction open. `others`: as an agent of that bot that waits on somebody else's PR hears
+ * of it, failed only once nobody works on it (`adrift`).
  */
-export async function upstream(service: Service, team: string, target: Target & { kind: "pr" }, limit: PassLimit): Promise<Waiting | undefined> {
+export async function upstream(service: Service, team: string, target: Target & { kind: "pr" }, limit: PassLimit, others?: ProjectRef): Promise<Waiting | undefined> {
   const repo = repoOf(target);
   const n = target.number;
   const latest = await service.db.transaction(team, (tx) => latestFor(tx, repo, n));
@@ -316,7 +319,11 @@ export async function upstream(service: Service, team: string, target: Target & 
       read = { kind: "unread", message: error instanceof Error ? error.message : String(error) };
     }
   }
-  return upstreamOf(repo, n, latest, read);
+  const waiting = upstreamOf(repo, n, latest, read);
+  if (!waiting || !others) return waiting;
+  const now = service.clock.now();
+  const pr = { projectRef: others, repo, prNumber: n, prUrl: targetUrl(target) };
+  return adrift(latest, waiting, needsHand(latest, waiting) ? await service.db.transaction(team, (tx) => inHand(tx, pr, latest, now)) : {}, now);
 }
 
 async function waitWriter(tx: Tx, task: Task, target: Target): Promise<string | undefined> {
@@ -420,8 +427,10 @@ async function decide(service: Service, team: string, wait: WaitRow, task: Task 
     if (target.kind !== "pr") return { kind: "drop" };
     // A merge read that fails leaves the wait as it is, for the next pass.
     let m: Merge;
+    let own: boolean;
     try {
-      m = waitingMerge(await upstream(service, team, target, limit));
+      own = (await writer()) !== undefined;
+      m = waitingMerge(await upstream(service, team, target, limit, own || wait.monitor_job ? undefined : task.projectRef));
     } catch (error) {
       console.warn(`merge wait: the train not read (${wait.url}): ${failure(error)}`);
       return { kind: "keep" };
@@ -429,14 +438,14 @@ async function decide(service: Service, team: string, wait: WaitRow, task: Task 
     // A Monitor polling for a merge waits through intermediate train failures.
     if (wait.monitor_job && (m.kind === "pending" || m.kind === "failed")) return { kind: "keep" };
     if (m.kind === "pending") {
-      const red = (await writer()) ? await headRed(service, team, target, wait.url, limit) : undefined;
+      const red = own ? await headRed(service, team, target, wait.url, limit) : undefined;
       if (red !== undefined && merged !== red[0]) [line, goesOn] = [red[1], red[0]];
       // Back on its way, its next failure wakes the task again.
       else if (red === undefined && merged !== "") note = { merged: "" };
     } else if (m.kind === "failed" && m.why !== merged) {
-      line = mergeLine(wait.url, m);
+      line = mergeLine(wait.url, m, own);
       goesOn = m.why;
-    } else if (m.kind === "merged" || m.kind === "over") line = mergeLine(targetUrl(target), m);
+    } else if (m.kind === "merged" || m.kind === "over") line = mergeLine(targetUrl(target), m, own);
   }
   const givenUp = service.clock.now() - Number(wait.created_ms) >= giveUpMs(merged !== null);
   if (line === undefined && givenUp) {
