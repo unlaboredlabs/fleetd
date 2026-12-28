@@ -1,7 +1,7 @@
 # The engine
 
 The service that holds a team's work, on Postgres: the frame every area runs in (database access, jobs, events, calls,
-the start) and, area by area, what fleetd does with it. `src/decisions` is the first area here; the others follow.
+the start) and, area by area, what fleetd does with it: bots, orders, agents, chat, the merge train and the rest.
 fleetd cloud runs it. The self-hosted hub (`fleetd/src/hub`) doesn't use it yet.
 
 - `src/`: `service.ts` is what an area gets, `instance.ts` starts one, `plugs.ts` lists what a setup may hand in. An
