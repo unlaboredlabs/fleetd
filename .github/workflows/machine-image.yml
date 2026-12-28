@@ -29,7 +29,9 @@ on:
     paths:
       - fleetd/src/managed/**
       - fleetd/src/shared/managed/**
-      # What the machine's program loads from outside its own folders.
+      # The framing of the machine's stream, which lies with today's agents' code. The rest of what the machine's
+      # program loads from outside its folders (a coding program's runner) is left out: it runs inside the walls and
+      # makes none of them.
       - fleetd/src/node/sandbox/mux.ts
       - fleetd/src/node/runner/host_link.ts
       # Ubuntu's day and the pins of bun, node and gh, which the image shares with the agents' computers.
