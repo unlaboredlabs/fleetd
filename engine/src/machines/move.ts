@@ -21,7 +21,7 @@ import { ToolError } from "fleetd/shared/errors";
 import type { Tx } from "../area.ts";
 import { recordActivity } from "../chat/activity.ts";
 import { hasFolderCopy } from "../leads/folders.ts";
-import { historyGet } from "../leads/history.ts";
+import { historyGet } from "../leads/kept_history.ts";
 import { outsideBotsMoved } from "../plugs.ts";
 import { botFolder, machineTables } from "../plugs/machines.ts";
 import { setupMoved } from "../projects/setups.ts";
@@ -67,7 +67,7 @@ const BY_KEY = [["requests", "project_key"], ["legacy_asks", "project_key"], ["d
  * is on that computer's disk. */
 export const movedLine = (machine: string, folder?: "history" | "saved" | "none") => {
   const removed = `${machine} was removed from this workspace. This bot carries on elsewhere with its chat`;
-  if (folder === "history") return `${removed}, memory, files and Git history as last saved. Whatever wasn't saved, such as installed packages, stays on ${machine}.`;
+  if (folder === "history") return `${removed}, memory, files and Git history as last saved. Where the next computer has commits of its own, they stay there on branches named before-…. Whatever wasn't saved, such as installed packages, stays on ${machine}.`;
   if (folder === "saved") return `${removed}, memory and files as last saved. Whatever wasn't saved, such as the Git history on ${machine}, stays on that computer.`;
   return `${removed} and memory.${folder === "none" ? ` fleetd has no saved copy of its files: they stay on ${machine}.` : ""}`;
 };

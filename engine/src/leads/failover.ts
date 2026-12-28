@@ -33,7 +33,7 @@ import { uuidFrom } from "fleetd/hub/executor/ids";
 import { leadMovedPrompt, movedChat, movedLine, offlineWaits, withMoved } from "fleetd/hub/leads/moved";
 import { parseMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
-import { CAP_FOLDER_RESTORE, CAP_GIT_HISTORY, CAP_SESSION_RESTORE } from "fleetd/shared/node_link";
+import { CAP_FOLDER_RESTORE, CAP_SESSION_RESTORE } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { isDatabase, rehomeTranscript, SESSION_COPY_PIECE } from "fleetd/shared/session_copy";
@@ -53,10 +53,9 @@ import { copyGet, copyPieces, handedOn, type LeadCopy } from "./copies.ts";
 import { NO_FOLDER } from "./folder_copies.ts";
 import { ensureOnOwnMachine, hasFolderCopy, hasGitHubRepo } from "./folders.ts";
 import { startedAgainText } from "./fresh.ts";
-import { historyGet } from "./history.ts";
 import { leadGet, type StoredLead, threadOf } from "./lead_wakes.ts";
 import { ports } from "./ports.ts";
-import { eligiblePlaces, noPlaceOffline } from "./place.ts";
+import { noPlaceOffline, placesFor } from "./place.ts";
 import { replayTurns } from "./recovery.ts";
 import type { Origin } from "./requester.ts";
 import { launchElsewhere, locked } from "./start.ts";
@@ -130,12 +129,10 @@ export async function pickMoveTarget(tx: Tx, nowMs: number, fromMachine: string,
   // For a no-repo bot with synced folder files in object storage, prefer a target that can restore those files.
   const needsFolder = !(await hasGitHubRepo(tx, r)) && (await hasFolderCopy(tx, r.projectId));
   if (needsFolder) {
-    // And its kept Git history, which a node too old for it refuses (./folders.ts).
-    const history = (await historyGet(tx, r.projectId)) ? [CAP_GIT_HISTORY] : [];
-    const withFolder = await eligiblePlaces(tx, nowMs, { exclude: [fromMachine], requireCaps: [...baseCaps, CAP_FOLDER_RESTORE, ...history] });
+    const withFolder = await placesFor(tx, nowMs, r, { exclude: [fromMachine], requireCaps: [...baseCaps, CAP_FOLDER_RESTORE] });
     if (withFolder.length > 0) return withFolder[0];
   }
-  const places = await eligiblePlaces(tx, nowMs, { exclude: [fromMachine], requireCaps: baseCaps });
+  const places = await placesFor(tx, nowMs, r, { exclude: [fromMachine], requireCaps: baseCaps });
   return places[0];
 }
 

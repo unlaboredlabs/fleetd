@@ -16,6 +16,8 @@ import type { Instance } from "../../src/instance.ts";
 import { botAt, takePieces } from "../../src/leads/folder_copies.ts";
 import { ensureOnOwnMachine, pullFolder } from "../../src/leads/folders.ts";
 import { pullHistory } from "../../src/leads/history.ts";
+import { pickMoveTarget } from "../../src/leads/failover.ts";
+import { pickForNewLead } from "../../src/leads/place.ts";
 import { WAIT } from "../../src/machines/bring.ts";
 import * as plugs from "../../src/plugs/machines.ts";
 import { erase } from "../../src/projects/erase.ts";
@@ -529,7 +531,7 @@ test("a limited bot's added repo is told only to those who see the bot, and a bo
 });
 
 test("edits on the computer the lead already runs on stay when the bot's old one is removed", async () => {
-  const { t, remove, runOn } = await withBots([["p1", "Notes"]]);
+  const { t, root, kept, remove, runOn } = await withBots([["p1", "Notes"]]);
   await computer(t, "laptop");
   await computer(t, "devbox");
   const here = join(dir, t.name, "laptop", "p1");
@@ -546,7 +548,10 @@ test("edits on the computer the lead already runs on stay when the bot's old one
   };
   await turn();
   writeFileSync(join(here, "notes.md"), "an hour more of work");
-  expect((await remove()).refused).toBeUndefined();
+  // The old one's repo is compared, never kept over what the bot has now.
+  expect((await remove()).refused!.message).toContain(`Notes: its Git history in ${root("p1")}, where it worked before, may be nowhere else.`);
+  expect((await remove({ force: true })).refused).toBeUndefined();
+  expect(kept("p1")).toEqual([]);
   clock.at += 60_000;
   expect(await runOn("p1", "laptop")).toBe(here);
   expect(readFileSync(join(here, "notes.md"), "utf8")).toBe("an hour more of work");
@@ -593,4 +598,116 @@ test("with force, a commit made during the copy still comes along", async () => 
   expect(JSON.stringify(gone)).toContain("left only on devbox: Notes: ");
   await computer(t, "laptop");
   expect(git(await runOn("p2", "laptop"), "rev-parse", "main")).toBe(last);
+});
+
+/** The bot p1, made on devbox, works on laptop, where it went on from devbox's last commit: that newer commit. */
+async function movedOn(t: TestTeam, root: string): Promise<string> {
+  const laptop = join(dir, t.name, "laptop", "p1");
+  git(dir, "clone", "-q", root, laptop);
+  git(laptop, "remote", "remove", "origin");
+  const last = commit(laptop, "lap.md", "from laptop");
+  await asTeam(db, t.id, (tx) => tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, node_project_id, workspace_root, updated_ms) values ('devbox', 'p1', 'laptop', 'p1', ${laptop}, 1)`);
+  await leadOn(t, "laptop");
+  return last;
+}
+const leadOn = (t: TestTeam, on: string) => asTeam(db, t.id, (tx) => tx`insert into leads (machine_id, project_id, thread_id, thread_machine, started_at, session_generation) values ('devbox', 'p1', 'th1', ${on}, '2026-12-28T00:00:00Z', 1)
+  on conflict (team_id, machine_id, project_id) do update set thread_machine = excluded.thread_machine`);
+
+test("the bot's original computer, its lead long elsewhere, never puts its older history over the newer one kept", async () => {
+  const { t, root, remove, kept, runOn } = await withBots([["p1", "Notes"]]);
+  const last = await movedOn(t, root("p1"));
+  await computer(t, "devbox");
+  await computer(t, "laptop");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  const newest = kept("p1");
+  expect(newest).toHaveLength(1);
+  clock.at += 1_000;
+  const why = `Notes: its Git history in ${root("p1")}, where it worked before, may be nowhere else.`;
+  // The removal left it no lead, so it would start there again: not before what is kept went in.
+  expect((await remove()).refused!.message).toContain("Notes: its Git history couldn't be copied: the workspace keeps one from laptop that the repo there lacks: send the bot a message, so it goes in, and try again.");
+  await leadOn(t, "hosted");
+  expect((await remove()).refused!.message).toContain(why);
+  const gone = await remove({ force: true });
+  expect(gone.refused).toBeUndefined();
+  expect(JSON.stringify(gone)).toContain(why);
+  expect(kept("p1")).toEqual(newest);
+  await computer(t, "mac");
+  expect(git(await runOn("p1", "mac"), "rev-parse", "main")).toBe(last);
+});
+
+for (const refreshFolder of [false, true]) {
+  test(`a bot back on its original computer ${refreshFolder ? "by a move" : "by a new start"} gets the kept history and files there once, and its work since stays`, async () => {
+    const { t, root, remove, runOn } = await withBots([["p1", "Notes"]]);
+    const last = await movedOn(t, root("p1"));
+    writeFileSync(join(dir, t.name, "laptop", "p1", "draft.md"), "not committed yet");
+    let lost = false;
+    const m = await computer(t, "devbox", ALL, async (call) => {
+      if (call.op !== "history_restore" || call.more || lost) return undefined;
+      lost = true;
+      await restoreHistoryPiece(join(dir, t.name, "devbox"), { ...call, data: Buffer.from(call.dataB64, "base64") });
+      return { err: { code: "invalid", message: "the link closed before the answer" } };
+    });
+    await computer(t, "laptop");
+    clock.at += 1_000;
+    expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+    await leadOn(t, "devbox");
+    const start = () => ensureOnOwnMachine(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "devbox", { refreshFolder });
+    await expect(start()).rejects.toThrow();
+    await start();
+    expect(git(root("p1"), "rev-parse", "main")).toBe(last);
+    expect(git(root("p1"), "status", "--porcelain")).toBe("?? draft.md");
+    writeFileSync(join(root("p1"), "draft.md"), "an hour more of work");
+    const since = commit(root("p1"), "since.md", "since");
+    clock.at += 60_000;
+    await start();
+    expect(readFileSync(join(root("p1"), "draft.md"), "utf8")).toBe("an hour more of work");
+    expect(git(root("p1"), "rev-parse", "main")).toBe(since);
+    expect(m.calls.filter((c) => c.op === "folder_restore" && !c.more)).toHaveLength(1);
+    // It has what was kept, so its own takes that one's place.
+    expect((await remove()).refused).toBeUndefined();
+    await computer(t, "mac");
+    expect(git(await runOn("p1", "mac"), "rev-parse", "main")).toBe(since);
+  });
+}
+
+test("the original computer too old to put the kept history back is said before work starts there", async () => {
+  const { t, root, remove } = await withBots([["p1", "Notes"]]);
+  await movedOn(t, root("p1"));
+  const m = await computer(t, "devbox", ALL.filter((c) => c !== CAP_GIT_HISTORY));
+  await computer(t, "laptop");
+  expect((await remove({ machineId: "laptop" })).refused).toBeUndefined();
+  await expect(ensureOnOwnMachine(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "devbox", { refreshFolder: true })).rejects.toThrow("fleetd on devbox is too old to put Notes's Git history back.");
+  expect(m.calls.some((c) => c.op === "folder_restore")).toBe(false);
+});
+
+test("a commit amended after a removal that was refused stays as it is", async () => {
+  const { t, root, remove, runOn } = await withBots([["p1", "Notes"], ["p2", "Shop"]]);
+  mkdirSync(join(root("p2"), ".git/lfs/objects/ab"), { recursive: true });
+  writeFileSync(join(root("p2"), ".git/lfs/objects/ab/x"), "big");
+  await computer(t, "devbox");
+  expect((await remove()).refused?.message).toContain("Shop: ");
+  git(root("p1"), "commit", "-q", "--amend", "-m", "amended");
+  const amended = git(root("p1"), "rev-parse", "main");
+  await ensureOnOwnMachine(one.service, t.id, { machineId: "devbox", projectId: "p1" }, "devbox");
+  expect(git(root("p1"), "for-each-ref", "--format=%(objectname)")).toBe(amended);
+  expect((await remove({ force: true })).refused).toBeUndefined();
+  await computer(t, "laptop");
+  expect(git(await runOn("p1", "laptop"), "rev-parse", "main")).toBe(amended);
+});
+
+test("a kept history, with no copy of the files too, goes to a computer that can put it back; with none, one is named to update", async () => {
+  const { t, root, remove, kept, runOn } = await withBots([["p1", "Notes"]]);
+  const real = git(root("p1"), "rev-parse", "main");
+  await computer(t, "devbox", [CAP_GIT_HISTORY]);
+  expect((await remove({ force: true })).refused).toBeUndefined();
+  expect(kept("p1")).toHaveLength(1);
+  expect([...s3.objects.keys()].filter((k) => k.startsWith(`t/${t.id}/hosted/b/p1/folder/`))).toEqual([]);
+  const bot = { machineId: (await db.admin<{ machine_id: string }[]>`select machine_id from projects where team_id = ${t.id}`)[0]!.machine_id, projectId: "p1" };
+  const picks = () => one.service.db.transaction(t.id, async (tx) => [await pickMoveTarget(tx, clock.now(), "devbox", bot, false), await pickForNewLead(tx, clock.now(), bot)]);
+  await computer(t, "alpha", ALL.filter((c) => c !== CAP_GIT_HISTORY));
+  expect(await picks()).toEqual(["alpha", "alpha"]);
+  await expect(runOn("p1", "alpha")).rejects.toThrow("fleetd on alpha is too old to put Notes's Git history back.");
+  await computer(t, "beta");
+  expect(await picks()).toEqual(["beta", "beta"]);
+  expect(git(await runOn("p1", "beta"), "rev-parse", "main")).toBe(real);
 });

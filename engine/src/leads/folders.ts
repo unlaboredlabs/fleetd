@@ -25,9 +25,12 @@ import { stillKept } from "../projects/erase.ts";
 import { projectGet, repos } from "../projects/store.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { botAt, folderPieces, genOf, KEEP, sweep, takePieces } from "./folder_copies.ts";
-import { historyGet, restoreHistory } from "./history.ts";
+import { hasHistory, restoreHistory } from "./history.ts";
+import { hasGitHubRepo, historyGet, keptHistory, type StoredHistory } from "./kept_history.ts";
 import { leadGet, threadOf } from "./lead_wakes.ts";
 import { hasFallbackPlace } from "./place.ts";
+
+export { hasGitHubRepo };
 
 export const FOLDER_COPY_JOB = "leads.folder_copy";
 
@@ -39,6 +42,8 @@ export type StoredFolderCopy = {
   packedMs: number;
   /** The team's computer it was made on; none of one of fleetd's, or of a copy older than this. */
   from?: string;
+  /** The bot's original computer, once it was put into the folder there (`bringBack`). */
+  laidOn?: string;
   kind: "tar" | "repo";
   inner: string;
   parts: number;
@@ -57,12 +62,6 @@ type FolderCopyReply = {
   dataB64: string;
   more: boolean;
 };
-
-/** Whether the bot's own folder is a GitHub repository (cloned fresh from GitHub rather than synced as a no-repo folder). */
-export async function hasGitHubRepo(tx: Tx, r: ProjectRef): Promise<boolean> {
-  const list = await repos.of(tx, r);
-  return list.some((x) => x.checkout.projectId === r.projectId && githubRepoOfKey(x.repoKey) !== undefined);
-}
 
 /**
  * Every kept tar folder copy for `projectId`, newest `packedMs` first, combining both hosted copies
@@ -84,6 +83,14 @@ export async function newestFolderCopies(service: Service, team: string, project
   }
   return out.sort((a, b) => b.packedMs - a.packedMs);
 }
+
+/** Notes that `copy` was put into the bot's folder on its original computer. */
+const laid = (service: Service, team: string, copy: RankedFolderCopy, on: string) =>
+  service.db.transaction(team, async (tx) => {
+    const at = copy.at.join("/");
+    const [row] = await tx<{ copies: StoredFolderCopy[] }[]>`select copies from hosted_copies where at = ${at} for update`;
+    if (row) await tx`update hosted_copies set copies = ${row.copies.map((c) => (c.gen === copy.gen ? { ...c, laidOn: on } : c))} where at = ${at}`;
+  });
 
 /** The checksum of the newest copy kept off a computer of the team's, when that was `on`. */
 export async function heldFolder(tx: Tx, projectId: string, on: string): Promise<string | undefined> {
@@ -298,6 +305,61 @@ export async function restoreFolderToNode(service: Service, team: string, projec
   return "failed";
 }
 
+/** Records that the bot's checkout on `on` is as new as `ms`. */
+const setUp = (service: Service, team: string, r: ProjectRef, on: string, ms: number) =>
+  service.db.transaction(team, (tx) =>
+    tx`update project_checkouts set updated_ms = ${ms}
+      where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
+  );
+
+/**
+ * Brings the bot's folder `dest` on `on` up to what is kept of it: the newest copy of its files, and the whole Git
+ * history kept when a computer it worked on left the team (`wanted`, ./history.ts), when it isn't in there yet. The one
+ * way back, to its original computer as to any other. `since`: how new the folder is by an earlier run of this, 0 when
+ * none ended; the original one has none. `ownGit`: its `.git` is the bot's real one.
+ *
+ * A copy made on `on`, or put there before, is never newer than what is there now and never goes over it. Each step is
+ * recorded before the next, so a run after one cut off, or whose answer was lost, ends as one clean run does.
+ */
+async function bringBack(
+  service: Service,
+  team: string,
+  r: ProjectRef,
+  on: string,
+  dest: string,
+  { caps, wanted, ownGit }: { caps: readonly string[]; wanted?: StoredHistory; ownGit: boolean },
+  since: number | undefined,
+  opts: { refreshFolder?: boolean; newestOnly?: boolean; allowed?: () => Promise<void> },
+): Promise<void> {
+  const fresh = since === 0;
+  const missing = wanted && !(await hasHistory(service, team, r.projectId, wanted, on, dest)) ? wanted : undefined;
+  if (since === undefined && !opts.refreshFolder && !missing) return;
+
+  const newest = (await newestFolderCopies(service, team, r.projectId))[0];
+  let now = since;
+  if (!newest) now = Math.max(since ?? 0, service.clock.now());
+  else {
+    // Of an own machine's copy that doesn't say where it was made, only a move knows it wasn't here.
+    const elsewhere = newest.from === undefined ? opts.refreshFolder || newest.at.length === botAt(r.projectId).length : newest.from !== on;
+    if (fresh || ((opts.refreshFolder || missing) && elsewhere && (since === undefined ? newest.laidOn !== on : newest.packedMs > since))) {
+      await opts.allowed?.();
+      // A `.git` made on fleetd's computers comes only into a new folder, where the kept history goes into it below.
+      const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly, ownGit && !(fresh && missing));
+      if (outcome === "restored") now = Math.max(service.clock.now(), newest.packedMs);
+      // Throw so `leads.move` retries instead of silently starting in an empty folder.
+      else if (outcome === "failed" && caps.includes(CAP_FOLDER_RESTORE)) throw new Error(`folder_restore failed for ${r.projectId} on ${on}`);
+    }
+  }
+  if (now !== undefined && now !== since) {
+    if (since !== undefined) await setUp(service, team, r, on, now);
+    else if (newest) await laid(service, team, newest, on);
+  }
+  if (missing) {
+    await opts.allowed?.();
+    await restoreHistory(service, team, r.projectId, missing, on, dest);
+  }
+}
+
 /**
  * Ensures bot `r`'s workspace and node project registration exist on own machine `on` before launching a lead there.
  * - For repo bots: clones fresh via `repo_clone` (if not already present) and registers via `project_upsert`.
@@ -334,7 +396,7 @@ export async function ensureOnOwnMachine(
       workspaceRoot: project.workspaceRoot,
       caps: link.capabilities,
       botRepos,
-      history: await historyGet(tx, r.projectId),
+      history: await keptHistory(tx, r),
       existing: existing ? { workspaceRoot: existing.workspace_root, updatedMs: Number(existing.updated_ms) } : undefined,
       existingExtras: new Map(checkouts.filter((c) => c.repo_name !== "").map((c) => [c.repo_name, c.workspace_root])),
     };
@@ -343,22 +405,19 @@ export async function ensureOnOwnMachine(
   const ownRepo = info.botRepos.find((x) => x.checkout.projectId === r.projectId && githubRepoOfKey(x.repoKey) !== undefined);
   const ownSlug = githubRepoOfKey(ownRepo?.repoKey);
 
-  // Running on the bot's original machine: project is already registered there; only refresh no-repo folder if moving back/elsewhere.
-  if (on === r.machineId) {
-    if (!ownSlug && opts.refreshFolder && info.workspaceRoot) {
-      await opts.allowed?.();
-      const localRepo = info.botRepos.some((x) => x.checkout.projectId === r.projectId && x.repoKey === undefined);
-      const outcome = await restoreFolderToNode(service, team, r.projectId, on, info.workspaceRoot, opts.newestOnly, localRepo);
-      if (outcome === "failed" && info.caps.includes(CAP_FOLDER_RESTORE)) {
-        throw new Error(`folder_restore failed for ${r.projectId} on ${on}`);
-      }
-    }
-    return undefined;
-  }
-
-  const history = ownSlug ? undefined : info.history;
-  if (history && !info.caps.includes(CAP_GIT_HISTORY)) {
+  const original = on === r.machineId;
+  const { history } = info;
+  // One made of the repo here has nothing to give it, unless the folder is new.
+  const wanted = history && (history.from !== on || (!original && !info.existing?.updatedMs)) ? history : undefined;
+  if (wanted && !info.caps.includes(CAP_GIT_HISTORY)) {
     throw new ToolError("invalid", `fleetd on ${on} is too old to put ${info.title}'s Git history back.`, `Update fleetd on ${on}, then try again.`);
+  }
+  const ownGit = history !== undefined || (original && info.botRepos.some((x) => x.checkout.projectId === r.projectId && x.repoKey === undefined));
+  const back = (dest: string, since?: number) => bringBack(service, team, r, on, dest, { caps: info.caps, wanted, ownGit }, since, opts);
+  // The bot's original machine: its folder and project are there already.
+  if (original) {
+    if (!ownSlug && info.workspaceRoot) await back(info.workspaceRoot);
+    return undefined;
   }
 
   // Node doesn't advertise repo/folder setup capabilities (e.g. minimal unit test fake node): let launch proceed directly.
@@ -380,7 +439,6 @@ export async function ensureOnOwnMachine(
   };
 
   let dest: string;
-  let lastUpdatedMs = info.existing?.updatedMs ?? 0;
 
   if (info.existing) {
     dest = info.existing.workspaceRoot;
@@ -414,40 +472,8 @@ export async function ensureOnOwnMachine(
     );
   }
 
-  // Restore synced no-repo folder files from object storage when first setting up (`lastUpdatedMs === 0`) or moving with newer files.
-  // Only advance `updated_ms` when restore succeeds (or there is no copy), never when restore fails.
-  let nextUpdatedMs = lastUpdatedMs;
-  if (!ownSlug) {
-    const newest = (await newestFolderCopies(service, team, r.projectId))[0];
-    // A copy made here is never newer than the files here.
-    const elsewhere = newest?.from !== undefined && newest.from !== on;
-    if (!newest) {
-      nextUpdatedMs = Math.max(lastUpdatedMs, service.clock.now());
-    } else if (lastUpdatedMs === 0 || ((opts.refreshFolder || (history && history.packedMs > lastUpdatedMs && elsewhere)) && newest.packedMs > lastUpdatedMs)) {
-      await opts.allowed?.();
-      // A `.git` made on fleetd's computers comes only into a new folder, where the kept history goes into it below.
-      const outcome = await restoreFolderToNode(service, team, r.projectId, on, dest, opts.newestOnly, history !== undefined && lastUpdatedMs > 0);
-      if (outcome === "restored") {
-        nextUpdatedMs = Math.max(service.clock.now(), newest.packedMs);
-      } else if (outcome === "failed" && info.caps.includes(CAP_FOLDER_RESTORE)) {
-        // Throw so `leads.move` retries instead of silently starting in an empty folder with `updated_ms` left at 0.
-        throw new Error(`folder_restore failed for ${r.projectId} on ${on}`);
-      }
-    }
-  } else if (lastUpdatedMs === 0) {
-    nextUpdatedMs = service.clock.now();
-  }
-
-  // Before the history goes in, whose answer can be lost: a try after this one never puts the files' `.git` over it.
-  if (nextUpdatedMs !== lastUpdatedMs) {
-    await service.db.transaction(team, (tx) =>
-      tx`update project_checkouts set updated_ms = ${nextUpdatedMs}
-        where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ''`,
-    );
-  }
-
-  // Its whole Git history, kept when the computer it was on left the team (./history.ts).
-  if (history) await restoreHistory(service, team, r.projectId, history, on, dest, opts.allowed);
+  if (!ownSlug) await back(dest, info.existing?.updatedMs ?? 0);
+  else if (!info.existing?.updatedMs) await setUp(service, team, r, on, service.clock.now());
 
   // Always run `project_upsert` idempotently so retries after a transient `project_upsert` failure complete registration.
   await executors(service).call(

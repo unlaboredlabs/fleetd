@@ -10,7 +10,7 @@ import { CAP_FOLDER_COPY, CAP_GIT_HISTORY } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { byKey, type Call, failure, perInstance, type Tx } from "../area.ts";
 import { heldFolder, pullFolder } from "../leads/folders.ts";
-import { otherHistory, pullHistory } from "../leads/history.ts";
+import { pullHistory, worksOn } from "../leads/history.ts";
 import { machineLink } from "../link/area.ts";
 import { repos } from "../projects/store.ts";
 import { forCaller, hiddenFrom } from "../seeing.ts";
@@ -38,8 +38,8 @@ type Bot = {
   title: string;
   seen: boolean;
   /** Its own folder there, when it is a repo with no host or none known: `repo` once the workspace knew it as one,
-   * `path` when the bot works elsewhere since, `files` when its lead works in it. */
-  folder?: { repo: boolean; files: boolean; path?: string };
+   * `before` when the bot works elsewhere since. */
+  folder?: { repo: boolean; before: boolean; path?: string };
   /** Whose history it is, in words: a repo added to a bot is named. */
   history: string;
   /** The folders there of its repos with a host. */
@@ -48,14 +48,14 @@ type Bot = {
 type Link = { linked: boolean; capabilities: readonly string[] } | undefined;
 
 type Row = {
-  machine_id: string; project_id: string; title: string | null; root: string | null; lead_on: string | null;
+  machine_id: string; project_id: string; title: string | null; root: string | null;
   owner_machine: string | null; owner_project: string | null; owner_title: string | null; repo: string | null;
 };
 
 /** Every folder of a bot on `m`, a repo added to a bot with the bot it is of (`owner_*`). None of a bot being deleted. */
 const onIt = (tx: Tx, m: string) => tx<Row[]>`
   select p.machine_id, p.project_id, p.data ->> 'title' as title,
-    case when p.machine_id = ${m} then p.data ->> 'workspaceRoot' else c.workspace_root end as root, coalesce(l.thread_machine, l.machine_id) as lead_on,
+    case when p.machine_id = ${m} then p.data ->> 'workspaceRoot' else c.workspace_root end as root,
     r.machine_id as owner_machine, r.project_id as owner_project, r.name as repo,
     (select o.data ->> 'title' from projects o where o.machine_id = r.machine_id and o.project_id = r.project_id) as owner_title
   from projects p
@@ -92,16 +92,13 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
       ...list.flatMap((r) => (r !== own && r.repoKey && r.checkout.machineId === m && r.path ? [r.path] : [])),
       ...extras.map((r) => r.workspace_root),
     ].filter((path) => !counted.has(path) && counted.add(path));
-    // The bot's folder is the one its lead works in; with no lead yet, the one it was made with.
-    const files = (row.lead_on ?? ref.machineId) === m;
-    const before = !files && ref.machineId !== m && row.root ? { path: row.root } : {};
     bots.push({
       ref,
       title: row.owner_title ?? row.title ?? ref.projectId,
       seen: seen(x),
       history: row.repo ? `the Git history of its repo ${row.repo}` : "its Git history",
       hosted,
-      ...(own?.repoKey ? {} : { folder: { repo: own !== undefined, files, ...before } }),
+      ...(own?.repoKey ? {} : { folder: { repo: own !== undefined, before: !(await worksOn(tx, ref, m)), ...(row.root ? { path: row.root } : {}) } }),
     });
   }
   return { bots, link: await machineLink(tx, m), looked: new Set(rows.map((x) => keyOf(x.row))) };
@@ -146,25 +143,25 @@ const underWay = perInstance(() => new Map<string, Promise<Kept>>());
 /** Why something of the bot couldn't be kept, and whether anything was kept now that wasn't before; `files` when its files are still to be. */
 type Kept = { why?: string; moved: boolean; files?: true };
 
-/** Keeps the bot's Git history and its files; the files only with a history that moved once `again`. */
+/** Keeps the bot's Git history and its files, those only where it works, and only with a history that moved once `again`. */
 async function keep(call: Omit<Call, "tx">, m: string, { ref, folder, history }: Bot, link: Link, again: boolean): Promise<Kept> {
   const nothing = { moved: false };
   if (!folder) return nothing;
   const { service, team } = call;
-  const lost = (why: string): Kept => ({ ...nothing, why: folder.path ? `whether ${history} in ${folder.path} is anywhere else couldn't be checked: ${why}` : `${history} couldn't be copied: ${why}` });
+  const where = folder.path ? ` in ${folder.path}` : "";
+  const lost = (why: string): Kept => ({ ...nothing, why: folder.before ? `whether ${history}${where} is anywhere else couldn't be checked: ${why}` : `${history} couldn't be copied: ${why}` });
   // Nobody ever said this folder is a repo, and the computer can't be asked.
   if (!link?.linked) return folder.repo ? lost(`${m} is offline`) : nothing;
   if (!link.capabilities.includes(CAP_GIT_HISTORY)) return folder.repo ? lost(`fleetd on ${m} is too old for that: update it first`) : nothing;
   let pulled: Awaited<ReturnType<typeof pullHistory>>;
   try {
-    // The bot works elsewhere since: its history here never goes over the one it has there.
-    if (folder.path) return (await otherHistory(service, team, ref.projectId, m)) ? { ...nothing, why: `${history} in ${folder.path}, where it worked before, may be nowhere else` } : nothing;
-    pulled = await pullHistory(service, team, ref, m);
+    pulled = await pullHistory(service, team, ref, m, folder.path);
   } catch (error) {
     return lost(reason(error));
   }
+  if (pulled.other) return { ...nothing, why: `${history}${where}, where it worked before, may be nowhere else` };
   const left = pulled.left ? { why: `${history} was copied without ${pulled.left}` } : {};
-  if (!folder.files || (again && !pulled.moved)) return { ...left, moved: pulled.moved };
+  if (folder.before || (again && !pulled.moved)) return { ...left, moved: pulled.moved };
   try {
     if (!link.capabilities.includes(CAP_FOLDER_COPY)) throw new Error(`fleetd on ${m} is too old for that: update it first`);
     await pullFolder(service, team, ref, m, await service.db.transaction(team, (tx) => heldFolder(tx, ref.projectId, m)));
