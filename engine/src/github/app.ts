@@ -22,7 +22,7 @@ import type { GithubApp, GithubInstallation } from "fleetd/contracts";
 import { GITHUB_APP_PERMISSIONS, jwt, readTest, testSaid } from "fleetd/hub/github_app/app_rules";
 import { isoMs, parseMs } from "fleetd/hub/store/time";
 import { acquireLease, perInstance, releaseLease, type Service, type Tx } from "../area.ts";
-import { type Endpoints, Github, GithubError, unanswered } from "./client.ts";
+import { type Endpoints, Github, GithubError, rateLimitedUntil, unanswered } from "./client.ts";
 import type { Login } from "./login.ts";
 import type { Ports } from "./ports.ts";
 import type { Sealing } from "./sealing.ts";
@@ -119,12 +119,14 @@ export type InstallRow = {
   bound_ms: string;
   read_ms: string | null;
   failed_ms: string | null;
+  /** GitHub's rate limit ended the last read of it, and lifts then: null once one is read, or failed otherwise. */
+  limited_until_ms: string | null;
   /** Since when none of the team's people administers its account on GitHub (./owned.ts): null while one does. */
   unowned_ms: string | null;
 };
 
 export async function installRows(tx: Tx): Promise<InstallRow[]> {
-  return tx<InstallRow[]>`select installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, unowned_ms
+  return tx<InstallRow[]>`select installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, limited_until_ms, unowned_ms
     from github_installations order by bound_ms, installation_id`;
 }
 
@@ -179,14 +181,14 @@ export async function bind(tx: Tx, installation: { id: number; account: string; 
   await tx`insert into github_installations (installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_by, bound_ms)
     values (${installation.id}, ${installation.account}, ${installation.type}, false, '[]'::jsonb, 0, false, ${person}, ${nowMs})
     on conflict (team_id, installation_id) do update set account = excluded.account, account_type = excluded.account_type,
-      bound_by = excluded.bound_by, read_ms = null, failed_ms = null, unowned_ms = null, unowned_reminded_ms = null`;
+      bound_by = excluded.bound_by, read_ms = null, failed_ms = null, limited_until_ms = null, unowned_ms = null, unowned_reminded_ms = null`;
   await tx`insert into github_install_teams (installation_id) values (${installation.id}) on conflict do nothing`;
 }
 
 /** Unbinds one of the team's installations, or every one: the rows go, and so does the webhook's way to the team. */
 export async function unbind(tx: Tx, nowMs: number, installation?: number): Promise<InstallRow[]> {
   const gone = await tx<InstallRow[]>`delete from github_installations where ${installation === undefined} or installation_id = ${installation ?? 0}
-    returning installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, unowned_ms`;
+    returning installation_id, account, account_type, all_repos, repos, repository_count, suspended, bound_ms, read_ms, failed_ms, limited_until_ms, unowned_ms`;
   for (const r of gone) await tx`delete from github_install_teams where installation_id = ${r.installation_id} and team_id = (nullif(current_setting('fleetd.team', true), ''))::uuid`;
   // What it handed out is cut off with it, every one the team was handed when all go (./handed.ts).
   if (installation === undefined) await cut(tx, nowMs);
@@ -322,12 +324,12 @@ async function keepRead(tx: Tx, clock: Service["clock"], read: Read, nowMs: numb
     return read;
   }
   if ("suspended" in read) {
-    await tx`update github_installations set suspended = true, read_ms = ${nowMs}, failed_ms = null where installation_id = ${read.id}`;
+    await tx`update github_installations set suspended = true, read_ms = ${nowMs}, failed_ms = null, limited_until_ms = null where installation_id = ${read.id}`;
     await cut(tx, nowMs, read.id);
     return read;
   }
   await tx`update github_installations set account = ${read.account}, account_type = ${read.type}, all_repos = ${read.all},
-    repos = ${JSON.stringify(read.repos)}::text::jsonb, repository_count = ${read.count}, suspended = false, read_ms = ${nowMs}, failed_ms = null
+    repos = ${JSON.stringify(read.repos)}::text::jsonb, repository_count = ${read.count}, suspended = false, read_ms = ${nowMs}, failed_ms = null, limited_until_ms = null
     where installation_id = ${read.id}`;
   if ((await keepOwned(tx, clock, read, read.owned, nowMs, pages)) !== "ended") return read;
   await unbind(tx, nowMs, read.id);
@@ -466,7 +468,7 @@ async function loadTeamRows(deps: Deps, service: Service, team: string, check: C
         console.warn(`github app: the team's installations not read: ${(error as Error).message}`);
         return await service.db
           .transaction(team, async (tx) => {
-            await tx`update github_installations set failed_ms = ${now}`;
+            await tx`update github_installations set failed_ms = ${now}, limited_until_ms = ${rateLimitedUntil(error) ?? null}`;
             await releaseLease(tx, READ_LEASE, holder);
             return installRows(tx);
           })
@@ -529,7 +531,17 @@ export async function stillForRepos(tx: Tx, key: string, repos: readonly string[
  * computer, so it holds what that kind of work needs and no more (`mint`), kept and recorded apart from the
  * service's own (`handedScope`); absent, the service's own, for its own calls alone.
  */
-export async function reposToken(deps: Deps, service: Service, team: string, repos: readonly string[], marginMs = TOKEN_MARGIN_MS, access?: RepoAccess): Promise<Minted | undefined> {
+export async function reposToken(...args: Parameters<typeof reposTokenOrLimit>): Promise<Minted | undefined> {
+  try {
+    return await reposTokenOrLimit(...args);
+  } catch (error) {
+    if (rateLimitedUntil(error) === undefined) throw error;
+    return undefined;
+  }
+}
+
+/** As `reposToken`, but GitHub's rate limit, on the installations' first read or on the mint, is thrown, for a caller that says why it has no token. */
+export async function reposTokenOrLimit(deps: Deps, service: Service, team: string, repos: readonly string[], marginMs = TOKEN_MARGIN_MS, access?: RepoAccess): Promise<Minted | undefined> {
   const app = deps.app;
   const repo = repos[0];
   if (!app || repo === undefined || !repos.every(isGitHubRepo)) return undefined;
@@ -552,12 +564,15 @@ export async function reposToken(deps: Deps, service: Service, team: string, rep
   if (rows?.some((r) => isUnread(r) && isDue(r, service.clock.now()))) {
     rows = await teamRows(deps, service, team, check);
   }
-  if (!rows) return undefined;
   const now = service.clock.now();
+  if (!rows) return undefined;
   const scope = checked?.rows === rows ? checked.scope : target(rows);
   if (!scope) {
     // An active installation has never been read yet (e.g. its first read failed): never report it as not installed.
-    if (rows.some(isUnread)) return undefined;
+    const unread = rows.filter(isUnread);
+    const limitedUntil = Math.max(0, ...unread.map((r) => Number(r.limited_until_ms ?? 0)));
+    if (limitedUntil > now) throw new GithubError("GitHub's rate limit ended the read of the team's installations", 429, undefined, limitedUntil);
+    if (unread.length > 0) return undefined;
     return { refused: `fleetd's GitHub App isn't installed on ${repo}`, unreached: true };
   }
   const { install, same, key } = scope;
@@ -576,6 +591,7 @@ export async function reposToken(deps: Deps, service: Service, team: string, rep
     minted = await mint(githubOf(deps, service, team), app, install.id, now, same, undefined, access);
   } catch (error) {
     console.warn(`github app: no token for ${same.join(", ")}: ${(error as Error).message}`);
+    if (rateLimitedUntil(error) !== undefined) throw error;
     return error instanceof GithubError && accessGone(error) ? { refused: `GitHub turned fleetd's token for ${same.join(", ")} down (${error.message.replace(/^GitHub refused \((\w+)\): /, "$1: ")})` } : undefined;
   }
   // Recorded before it is handed (./handed.ts), so a cut on any instance revokes it; one that isn't is revoked now.

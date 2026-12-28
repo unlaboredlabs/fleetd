@@ -229,6 +229,18 @@ export async function startWatch(tx: Tx, scope: WorkScope, lastSha: string, nowM
     on conflict (team_id, repo_key, base) do nothing`;
 }
 
+/**
+ * Starts the watch, at `lastSha`, of a base whose reads failed before a failed first read began one: when the first of
+ * the projects failing since they were bound to it was, as nothing says when their reads began to fail.
+ */
+export async function watchFailing(tx: Tx, scope: WorkScope, lastSha: string): Promise<void> {
+  await tx`insert into landing_watch (repo_key, base, last_sha, since_ms)
+    select ${scope.repoKey}, ${scope.base}, ${lastSha}, min(w.updated_ms) from work_projects w
+      where w.repo_key = ${scope.repoKey} and w.base = ${scope.base} and w.scan_failing and w.scan_failed_ms >= w.updated_ms and not ${inArchive(tx)}
+      having count(*) > 0
+    on conflict (team_id, repo_key, base) do nothing`;
+}
+
 /** Those of `shas` already recorded on the scope's base. */
 export async function landed(tx: Tx, scope: WorkScope, shas: string[]): Promise<Set<string>> {
   if (shas.length === 0) return new Set();
@@ -299,9 +311,9 @@ export async function activeIn(tx: Tx, scope: WorkScope): Promise<Claim[]> {
 export type Root = { project: ProjectRef; root: string };
 
 /** Why a base wasn't read that won't pass by itself (`fetchError`'s kinds): each is told, one that follows another too. */
-const LASTING: string[] = ["gone", "no_app", "no_branch", "no_ssh", "auth", "no_access", "refused"] satisfies FetchError["kind"][];
-/** Those of them that nothing but a person's change ends, tried once an hour once told: the folder, the App's reach or the branch is gone. */
-const WAITS: string[] = ["gone", "no_app", "no_branch"] satisfies FetchError["kind"][];
+const LASTING: string[] = ["gone", "no_app", "no_branch", "not_read", "no_ssh", "auth", "no_access", "refused"] satisfies FetchError["kind"][];
+/** Those of them that nothing but a person's change ends, tried once an hour once told: the folder, the App's reach or the branch is gone, or the host isn't read. */
+const WAITS: string[] = ["gone", "no_app", "no_branch", "not_read"] satisfies FetchError["kind"][];
 /** The least time between two lines to a lead that its base can't be read, and between two tries of one that `WAITS`. */
 const OUTAGE_GAP_MS = 3_600_000;
 

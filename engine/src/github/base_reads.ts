@@ -5,7 +5,7 @@
 import type { Commit } from "fleetd/hub/work/landing_rules";
 import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { Service } from "../area.ts";
-import { type Deps, reposToken } from "./app.ts";
+import { type Deps, reposTokenOrLimit } from "./app.ts";
 import { GithubError, rateLimitedUntil, unanswered } from "./client.ts";
 import { DEPS } from "./deps.ts";
 import { repoClient } from "./index.ts";
@@ -19,8 +19,8 @@ const PAGE = 100;
 const PUSH_PAGES = 10;
 
 export type BaseReads = {
-  /** The commit the branch is at; undefined where the repo has no such branch, or no commit yet. */
-  tip(base: string): Promise<string | undefined>;
+  /** The commit the branch is at; undefined where the repo has no such branch, null where it has no commit yet. */
+  tip(base: string): Promise<string | undefined | null>;
   /**
    * The first-parent commits `head`, the tip of `base`, has and `last` doesn't, oldest first, and whether the branch
    * was rewritten since `last`, when none is older than `sinceMs`. Every page is read, or it throws: a page left out
@@ -31,6 +31,8 @@ export type BaseReads = {
   since(base: string, last: string, head: string, sinceMs: number): Promise<{ commits: Commit[]; rewritten: boolean; unsure: boolean }>;
   /** The files the commit changed against its first parent, a renamed one under both names. */
   paths(sha: string): Promise<string[]>;
+  /** GitHub's own history of the branch's pushes, newest first, read once; undefined when GitHub won't say. */
+  pushes(base: string): Promise<Push[] | undefined>;
 };
 
 type Listed = {
@@ -39,7 +41,7 @@ type Listed = {
   commit: { message: string; author?: { email?: string; date?: string } | null; committer?: { date?: string } | null };
 };
 /** One push to a branch, as GitHub's history of them has it. */
-type Push = { before: string; after: string; timestamp: string };
+export type Push = { before: string; after: string; timestamp: string };
 type Compared = { merge_base_commit?: { sha?: string }; total_commits?: number; commits?: Listed[] } | null;
 
 const secsOf = (ms: number) => Math.floor(ms / 1000);
@@ -69,11 +71,11 @@ function firstParents(listed: Listed[], head: string): Commit[] {
 
 /**
  * A repo's base as the team's App reads it; undefined when none of the team's installations reaches the repo, which
- * GitHub not answering never reads as: that is thrown, as GitHub's refusal of a token is. Never in a transaction.
+ * GitHub not answering never reads as: that is thrown, as GitHub's refusal of a token and its rate limit are. Never in a transaction.
  */
 export async function appBase(service: Service, team: string, repo: string, deps: Deps = DEPS): Promise<BaseReads | undefined> {
   if (!deps.app) return undefined;
-  const got = await reposToken(deps, service, team, [repo]);
+  const got = await reposTokenOrLimit(deps, service, team, [repo]);
   if (!got) throw new GithubError("GitHub gave fleetd no token");
   if ("token" in got) return baseReads(repoClient(service, team, repo, got.token, deps), repo);
   if (got.unreached) return undefined;
@@ -104,16 +106,23 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     const commits = line.filter((c) => !rewritten || c.atSecs >= secsOf(sinceMs));
     return { commits, rewritten, older: commits.length < line.length };
   };
-  /** The commit `base` was at, at `ms`; undefined when GitHub's history of its pushes doesn't say. */
-  const tipAt = async (base: string, ms: number): Promise<string | undefined> => {
-    let pushes: Push[];
+  const histories = new Map<string, Push[] | undefined>();
+  const pushesOf = async (base: string): Promise<Push[] | undefined> => {
+    if (histories.has(base)) return histories.get(base);
+    let pushes: Push[] | undefined;
     try {
       pushes = (await github.pages(`${root}/activity?ref=${encodeURIComponent(`refs/heads/${base}`)}`, { auth }, undefined, PUSH_PAGES)) as Push[];
     } catch (error) {
       // Not answered now: asked again at the next pass. Refused, or answered with no history: it won't say.
       if (unanswered(error) || rateLimitedUntil(error) !== undefined) throw error;
-      return undefined;
     }
+    histories.set(base, pushes);
+    return pushes;
+  };
+  /** The commit `base` was at, at `ms`; undefined when GitHub's history of its pushes doesn't say. */
+  const tipAt = async (base: string, ms: number): Promise<string | undefined> => {
+    const pushes = await pushesOf(base);
+    if (!pushes) return undefined;
     // Newest first: the last push before `ms` left the branch there, and the first one after found it there.
     const before = pushes.findIndex((p) => secs(p.timestamp) < secsOf(ms));
     if (before < 0 && pushes.length >= PUSH_PAGES * PAGE) return undefined;
@@ -121,6 +130,7 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
     return tip === NO_COMMIT ? undefined : tip;
   };
   return {
+    pushes: pushesOf,
     async tip(base) {
       try {
         const ref = (await get(`/git/ref/heads/${encodeURIComponent(base)}`)) as { object?: { sha?: unknown } } | null;
@@ -128,7 +138,8 @@ export function baseReads({ github, auth }: At, repo: string): BaseReads {
         return ref.object.sha.toLowerCase();
       } catch (error) {
         // 404: no such branch. 409: a repo with no commit yet.
-        if (error instanceof GithubError && (error.status === 404 || error.status === 409)) return undefined;
+        if (error instanceof GithubError && error.status === 404) return undefined;
+        if (error instanceof GithubError && error.status === 409) return null;
         throw error;
       }
     },
