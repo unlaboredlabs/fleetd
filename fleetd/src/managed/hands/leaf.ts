@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileS
 import { join } from "node:path";
 
 const PREFIX = "op-";
+/** A line of a process's memory maps, for a file that still has a name. */
+const MAPPED = /^\S+ .w.s \S+ \S+ ([1-9]\d*) (?!.* \(deleted\)$)/gm;
 const read = (file: string): string => {
   try {
     return readFileSync(file, "utf8");
@@ -62,13 +64,20 @@ export class Leaf {
       } catch {}
       return;
     }
-    for (const dir of tree(this.dir)) {
-      for (const pid of read(join(dir, "cgroup.procs")).split("\n")) {
-        try {
-          if (Number(pid) > 1) process.kill(Number(pid), name as NodeJS.Signals);
-        } catch {}
-      }
+    for (const pid of this.#pids()) {
+      try {
+        process.kill(pid, name as NodeJS.Signals);
+      } catch {}
     }
+  }
+
+  #pids(): number[] {
+    return tree(this.dir).flatMap((dir) => read(join(dir, "cgroup.procs")).split("\n").map(Number)).filter((pid) => pid > 1);
+  }
+
+  /** The numbers of the files that are in a memory map of one of its processes, shared and to write to. */
+  mapped(): number[] {
+    return this.#pids().flatMap((pid) => [...read(`/proc/${pid}/maps`).matchAll(MAPPED)].map((line) => Number(line[1])));
   }
 
   /** Whether nothing of it runs any more, after `ms` at most. */

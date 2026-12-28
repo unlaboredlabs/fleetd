@@ -58,6 +58,8 @@ export const IN = {
   MODIFY: 0x2,
   ATTRIB: 0x4,
   CLOSE_WRITE: 0x8,
+  CLOSE_NOWRITE: 0x10,
+  OPEN: 0x20,
   MOVED_FROM: 0x40,
   MOVED_TO: 0x80,
   CREATE: 0x100,
@@ -65,6 +67,7 @@ export const IN = {
   Q_OVERFLOW: 0x4000,
   IGNORED: 0x8000,
   ONLYDIR: 0x1000000,
+  ISDIR: 0x40000000,
 } as const;
 
 export function inotify(): number {

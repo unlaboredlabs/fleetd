@@ -122,7 +122,7 @@ export class Place {
     const bin = join(state, "bin");
     mkdirSync(bin, { recursive: true });
     this.#tree = new Tree(files, bin, owner);
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path));
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => new Set([...this.#runs.values()].flatMap((run) => run.leaf.mapped())));
     this.#in = new Incoming(this.#files, this.#tree, join(state, "in"));
   }
 

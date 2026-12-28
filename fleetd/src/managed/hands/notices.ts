@@ -1,15 +1,21 @@
 // What the system says of changes in the folders: only where to look, never what is there. The notice is queued before
-// the one who made the change goes on, so one reading at a command's end knows of all it did.
+// the one who made the change goes on, so one reading at a command's end knows of all it did. All but what was written
+// through a memory map: of that the only notice is that the file was closed, and it can come a few milliseconds after the
+// program has ended. So the files that were opened and not closed yet are known here too, for a look at their time.
 import { readSync } from "node:fs";
 import { closeQuietly, IN, inotify, watch } from "./libc.ts";
 
-/** How much a notice says may have changed: rights and times, what a name stands for, or a file's bytes. */
+/** How much may have changed: rights and times, what a name stands for, a file's bytes, or those with the same time. */
 export const TOUCHED = 0;
 export const NAMED = 1;
 export const WRITTEN = 2;
-export type Change = typeof TOUCHED | typeof NAMED | typeof WRITTEN;
+export const MAPPED = 3;
+export type Change = typeof TOUCHED | typeof NAMED | typeof WRITTEN | typeof MAPPED;
 
-const EVERY = IN.MODIFY | IN.ATTRIB | IN.CLOSE_WRITE | IN.MOVED_FROM | IN.MOVED_TO | IN.CREATE | IN.DELETE | IN.ONLYDIR;
+const CHANGED = IN.MODIFY | IN.ATTRIB | IN.CLOSE_WRITE | IN.MOVED_FROM | IN.MOVED_TO | IN.CREATE | IN.DELETE;
+/** It was closed, or no notice under this name will say so. */
+const LET_GO = IN.CLOSE_WRITE | IN.CLOSE_NOWRITE | IN.MOVED_FROM | IN.DELETE;
+const EVERY = CHANGED | IN.OPEN | IN.CLOSE_NOWRITE | IN.ONLYDIR;
 const HEAD = 16;
 
 export class Notices {
@@ -18,6 +24,8 @@ export class Notices {
   readonly #buffer = Buffer.alloc(256 << 10);
   /** Paths to look at. */
   readonly paths = new Map<string, Change>();
+  /** Files opened that weren't closed since, by their folder's watch and their name. */
+  readonly #open = new Set<string>();
   /** Some notices were lost, or a folder has no watch: only a look at everything finds what changed. */
   lost = false;
   #blind = false;
@@ -31,6 +39,17 @@ export class Notices {
 
   add(path: string, change: Change): void {
     this.paths.set(path, Math.max(change, this.paths.get(path) ?? 0) as Change);
+  }
+
+  /** The files that nobody closed since they were opened. One more may have them open: two notices in a row that say the
+   * same come as one, so they can't be counted. */
+  *open(): Iterable<string> {
+    for (const key of this.#open) {
+      const at = key.indexOf("/");
+      const folder = this.#folders.get(Number(key.slice(0, at)));
+      if (folder === undefined) this.#open.delete(key);
+      else yield `${folder}${key.slice(at)}`;
+    }
   }
 
   read(): void {
@@ -47,13 +66,17 @@ export class Notices {
         const wd = this.#buffer.readInt32LE(at);
         const mask = this.#buffer.readUInt32LE(at + 4);
         const size = this.#buffer.readUInt32LE(at + 12);
-        if (mask & IN.Q_OVERFLOW) this.lost = true;
-        else if (mask & IN.IGNORED) this.#folders.delete(wd);
+        if (mask & IN.Q_OVERFLOW) {
+          this.lost = true;
+          this.#open.clear();
+        } else if (mask & IN.IGNORED) this.#folders.delete(wd);
         else {
           const folder = this.#folders.get(wd);
           const name = this.#buffer.toString("utf8", at + HEAD, this.#buffer.indexOf(0, at + HEAD));
           // Without a name it is of the watched folder itself, and its own folder says the same.
-          if (folder !== undefined && size) this.add(`${folder}/${name}`, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
+          if (mask & IN.OPEN && size && !(mask & IN.ISDIR)) this.#open.add(`${wd}/${name}`);
+          else if (mask & LET_GO) this.#open.delete(`${wd}/${name}`);
+          if (folder !== undefined && size && mask & CHANGED) this.add(`${folder}/${name}`, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
         }
         at += HEAD + size;
       }

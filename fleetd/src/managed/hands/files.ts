@@ -4,12 +4,12 @@
 // none: its row is written with it.
 import type { Stats } from "node:fs";
 import type { State } from "./state.ts";
-import { type Change, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
+import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
 import { split, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
- * a larger file's bytes, as they were last sent. `lot`: the lot of ours with its newest change, 0 if it never had one,
+ * a larger or mapped file's bytes, as they were last sent. `lot`: the lot of ours with its newest change, 0 if it never had one,
  * and `bytes` the one with its newest content. `held`: too much to bring back.
  * `went`: of a folder, the newest lot of ours that said it was gone or something else. */
 export type Row = { dir: string; name: string; kind: Kind; ino: number; size: number; mode: number; mtime: number; ctime: number; young: number; hash: string | null; lot: number; bytes: number; held: number; went: number };
@@ -28,7 +28,7 @@ const YOUNG_MS = 20;
 const TURN_MS = 8;
 
 export const pathOf = (row: { dir: string; name: string }): string => `${row.dir}/${row.name}`;
-export const HASHED_FROM = 64 << 10;
+const HASHED_FROM = 64 << 10;
 
 const kindOf = (st: Stats): Kind | undefined => (st.isFile() ? "file" : st.isDirectory() ? "dir" : st.isSymbolicLink() ? "link" : undefined);
 /** The rows of what is in the folder `$path`, however deep. "0" is what comes after "/". */
@@ -38,10 +38,14 @@ export class Files {
   /** The number that lots up to are sent, or being sent: what changes now belongs to a later one. */
   #sealed: number;
   #busy: Promise<unknown> = Promise.resolve();
+  /** The files that commands had in a memory map since the last look at everything. A write to them comes with no notice, and
+   * often with no new time either, so only their bytes say whether they changed. */
+  #mapped = new Set<number>();
   readonly #get;
   readonly #put;
   readonly #names;
   readonly #inIt;
+  readonly #byIno;
 
   constructor(
     readonly state: State,
@@ -49,6 +53,8 @@ export class Files {
     readonly notices: Notices,
     /** The file's hash, for one of the size it had. */
     readonly hashOf: (path: string) => string | undefined,
+    /** The numbers of the files that commands may write to through a memory map now. */
+    readonly mapped: () => Set<number>,
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
@@ -58,6 +64,7 @@ export class Files {
     );
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE lot > $seen AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
+    this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -123,11 +130,20 @@ export class Files {
     for (let round = 0; round < 2; round++) {
       const at = Date.now();
       this.notices.read();
+      for (const path of this.notices.open()) this.notices.add(path, NAMED);
       if (this.notices.lost && all) {
         this.notices.lost = false;
         this.notices.paths.clear();
         await this.steps(this.#walks(all, () => this.lot()));
-      } else if (this.notices.paths.size) await this.steps(this.#noticed(all));
+      }
+      if (all) {
+        for (const ino of this.mapped()) this.#mapped.add(ino);
+        if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
+        this.#mapped.clear();
+      }
+      if (this.notices.paths.size) await this.steps(this.#noticed(all));
+      // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
+      for (const ino of this.mapped()) this.#mapped.add(ino);
       this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
       if (!all || !this.notices.lost) return;
     }
@@ -199,14 +215,16 @@ export class Files {
       return true;
     }
     const sameTimes = sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
-    if (sameTimes && !(was.young && change !== TOUCHED)) return false;
+    if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) return false;
     if (sameFile && change === TOUCHED) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
     } else {
+      const sameBytes = !!was?.hash && was.size === st.size && this.hashOf(path) === was.hash;
+      if (sameTimes && sameBytes) return false;
       const number = lot();
       next.lot = number;
-      if (!(was?.hash && was.size === st.size && this.hashOf(path) === was.hash)) Object.assign(next, { bytes: number, hash: null });
+      if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
       // Its other names have the new bytes too, and no notice says so.
       if (kind === "file" && st.nlink > 1 && was?.ino === st.ino && was.mtime !== st.mtimeMs) this.notices.lost = true;
     }
@@ -269,6 +287,10 @@ export class Files {
     this.state.db.query("DELETE FROM file WHERE lot > 0 AND lot <= ? AND kind = 'gone'").run(lot);
   }
 
+  /** Whether the hash of what is sent for it is worth keeping: it saves sending the same again. */
+  hashed(row: Row, size: number): boolean {
+    return size >= HASHED_FROM || this.#mapped.has(row.ino);
+  }
   /** The hash of what was sent, if that is still what the row speaks of. */
   sent(row: Row, hash: string): void {
     this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, row.dir, row.name, row.ino, row.bytes);

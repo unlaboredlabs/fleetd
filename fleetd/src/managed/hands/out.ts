@@ -4,7 +4,7 @@
 import { closeSync, readlinkSync, readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
-import { type Files, HASHED_FROM } from "./files.ts";
+import type { Files } from "./files.ts";
 import { split, type Tree } from "./tree.ts";
 
 /** Below the messages' limits, so that other messages of the link aren't held up for long. */
@@ -96,16 +96,17 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
         const parts = Math.max(Math.ceil(size / PIECE_BYTES), 1);
         if (bytes + size > PIECE_BYTES && entries.length) yield cut(false);
+        const keep = files.hashed(row, size);
         let hash = 0n;
         for (let part = 0; part < parts; part++) {
           // One that shrinks meanwhile has emptier parts, and comes again.
           const some = read(file.fd, Math.min(size - part * PIECE_BYTES, PIECE_BYTES));
-          if (size >= HASHED_FROM) hash = hashed(some, hash);
+          if (keep) hash = hashed(some, hash);
           add({ ...entry, size: some.length, ...(parts > 1 ? { part: [part, parts] } : {}) }, some);
           if (part < parts - 1) yield cut(false);
         }
         none.add(path);
-        if (size >= HASHED_FROM) files.sent(row, hash.toString(16));
+        if (keep) files.sent(row, hash.toString(16));
       } finally {
         closeSync(file.fd);
       }
