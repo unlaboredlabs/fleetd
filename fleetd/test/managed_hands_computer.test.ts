@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
+import { BASE } from "../src/shared/managed/files.ts";
 import { testCgroup } from "./cgroup.ts";
 import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
 import { tempHome, waitFor } from "./helpers.ts";
@@ -17,6 +18,9 @@ afterEach(async () => {
   for (const one of done.splice(0).reverse()) await one();
 }, 30_000);
 afterAll(() => cgroup?.done());
+
+/** As the service's record begins a new disk. */
+const begun = () => Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
 
 let computers = 0;
 function setup() {
@@ -60,7 +64,7 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     const pids = at.pids();
     expect(pids).toHaveLength(1);
 
-    const record = new FakeRecord("d1");
+    const record = begun();
     const keeper = new FakeKeeper(record);
     const ran = join(at.dir, "ran");
     const first = await at.dial(line);
@@ -78,6 +82,20 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(record.output("1.1")).toEqual(["said\n", ""]);
     expect(record.text(join(at.work, "out"))).toBe("made\n");
     expect(readFileSync(ran, "utf8")).toBe("1\n");
+  }, 60_000);
+
+  test("begins a new disk with what is in the folder, and gets only what differs from that", async () => {
+    const at = setup();
+    for (const name of ["a", "b"]) writeFileSync(join(at.work, name), name);
+    const { line } = await at.call();
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.edit({ [join(at.work, "b")]: "edited" });
+    keeper.join(onSocket(await at.dial(line)));
+    keeper.begin("1.1", ["/bin/sh", "-c", "cat a b"], { cwd: at.work, env: { PATH: process.env.PATH! }, edits: { after: BASE, to: record.lot } });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.output("1.1")).toEqual(["aedited", ""]);
+    expect([...record.files.keys()]).toEqual([join(at.work, "b")]);
   }, 60_000);
 
   test("is one, however many calls come at once", async () => {
@@ -150,7 +168,7 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
     const { port, key } = JSON.parse(line) as { port: number; key: string };
     const socket = connect(port, "127.0.0.1");
     socket.write(`${key}\n`);
-    const record = new FakeRecord("d1");
+    const record = begun();
     const keeper = new FakeKeeper(record);
     keeper.join(onSocket(socket));
     keeper.edit({ [join(work, "in")]: "in" });

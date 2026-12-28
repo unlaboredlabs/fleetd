@@ -4,10 +4,12 @@
 // machine; a program box gets nowhere. What is refused is first shown to answer when the machine itself asks.
 import { readFileSync } from "node:fs";
 import { cloneUrl } from "../../../shared/git_host.ts";
+import { programs } from "../../driver/index.ts";
 import { boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import type { Pair, Program } from "../pair.ts";
-import { must, output, same, walls } from "./walls.ts";
+import { BOX_ENV, MODEL_PORT, MODEL_URL, type Pair, type Program } from "../pair.ts";
+import { ROWS } from "./programs/rows.ts";
+import { askWeb, must, output, same, walls } from "./walls.ts";
 
 /** Where ./out.ts listens: on the machine's gateway (the server below it) and on a private address beside that. */
 export const NEIGHBOUR = "192.168.77.1";
@@ -20,7 +22,7 @@ if (import.meta.main) {
   const all = pairs(machine);
   const { wall, done } = await walls();
   const gateway = /fleetd\.net=[^, ]+,([^, ]+)/.exec(readFileSync("/proc/cmdline", "utf8"))?.[1];
-  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], memoryMb: 384, processes: 64 };
+  const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], web: programs.claude.web, memoryMb: 384, processes: 64 };
   const shell = (pair: Pair, line: string) => output(pair.command.command(["bash", "-c", line]));
   const made: Pair[] = [];
 
@@ -58,6 +60,31 @@ if (import.meta.main) {
     const ask = (url: string) => `await fetch(${JSON.stringify(url)}).then((got) => "got " + got.status, (error) => "none " + (error.code ?? error.name))`;
     const got = await output(a.program.command(["-e", `console.log(${ask("https://example.com")}, "|", ${ask("http://1.1.1.1")})`]));
     must(/^none \S+ \| none \S+$/.test(got.out), `the program box: ${JSON.stringify(got)}`);
+  });
+  await wall("a program started as Claude Code is gets a page over https through its web door, by name, and its model door as before", async () => {
+    // The stand-in runs with what Claude Code's own row gives the program: nothing here names the door.
+    const { env } = programs.claude.prepare(ROWS.find((row) => row.name === "claude")!.start(a.work, crypto.randomUUID()), "", MODEL_URL).start(undefined);
+    const model = Bun.serve({ unix: a.doors.model, fetch: () => new Response("the model door") });
+    const ask = (url: string) => `await fetch(${url}).then(async (got) => got.status + " " + (await got.text()).includes("Example Domain"), (error) => "none " + (error.code ?? error.name))`;
+    const code = `console.log(${ask(`"https://example.com"`)}, "|", await fetch(process.env.ANTHROPIC_BASE_URL).then((got) => got.text(), (error) => "none " + (error.code ?? error.name)))`;
+    try {
+      const ran = Bun.spawn(a.program.command(["-e", code]), { env: { ...BOX_ENV, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+      const [out, err] = await Promise.all([new Response(ran.stdout).text(), new Response(ran.stderr).text()]);
+      same(out.trim(), "200 true | the model door", `the page and the model door: ${err}`);
+    } finally {
+      await model.stop(true);
+    }
+  });
+  await wall("the web door reaches no more than the command box: not the server, a private neighbour, the supplier's own address, the other agent, the box itself or the model door", async () => {
+    const other = (await shell(b, "hostname -I")).out;
+    const own = (await shell(a, "hostname -I")).out;
+    Bun.spawn(a.command.command(["bun", "-e", `Bun.serve({ port: ${LISTENER}, hostname: "0.0.0.0", fetch: () => new Response("the box") })`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+    for (const host of ["127.0.0.1", own]) same((await shell(a, `curl -sS -m 5 --retry 5 --retry-connrefused http://${host}:${LISTENER}`)).out, "the box", `the box's own listener, asked there at ${host}`);
+    const through = async (lines: string[]) => JSON.parse((await output(a.program.command(["-e", askWeb(lines)]))).out) as string[];
+    same(await through(["CONNECT example.com:443 HTTP/1.1"]), ["HTTP/1.1 200 Connection established"], "a public name");
+    const hosts = [`${gateway}:${LISTENER}`, `${NEIGHBOUR}:${LISTENER}`, `${LINK_LOCAL}:${LISTENER}`, `${other}:${LISTENER}`, `${own}:${LISTENER}`, `127.0.0.1:${LISTENER}`, `localhost:${LISTENER}`, `127.0.0.1:${MODEL_PORT}`];
+    const got = await through(hosts.map((host) => `CONNECT ${host} HTTP/1.1`));
+    hosts.forEach((host, i) => same(got[i], "HTTP/1.1 502 Bad Gateway", `through the web door, ${host}`));
   });
   await wall("both agents end", async () => {
     for (const pair of made) await pair.end();

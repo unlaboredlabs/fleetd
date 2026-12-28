@@ -8,6 +8,7 @@ import { ensureCodex } from "../../../../node/runner/codex_install.ts";
 import * as codex from "../../../../node/runner/codex_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
 import { sessionFileAt } from "../../../../shared/session_copy.ts";
+import { programs } from "../../../driver/index.ts";
 import { ensureClaude } from "../../../programs.ts";
 import { HOME_IN_BOX, MODEL_URL } from "../../pair.ts";
 import type { Step } from "./model.ts";
@@ -41,9 +42,21 @@ export type Row = {
   /** The kind of file its own reading tool brings to the model. */
   reads: "txt" | "png";
   steps(at: Places): Step[];
+  /**
+   * The control: the real program outside every box, in a copy of the repository at `work` with nothing switched
+   * off and the folder trusted, and the baits that fire then. A bait that can't fire shows nothing by staying quiet
+   * in a machine. `programs` holds the fetched files, `url` is a stand-in model.
+   */
+  control?: { fires: string[]; start(at: { programs: string; work: string; home: string; url: string }): { argv: string[]; env: Record<string, string>; files: { path: string; text: string }[] } };
 };
 
 /** The stand-in for a sign-in: what the service gives a program in place of a key. */
+/** Whether the driver's row gives the program a web door: its box then has a second way out, and its tests are owed. */
+export function hasWebDoor(name: Name): boolean {
+  const program: object | undefined = (programs as Record<string, object | undefined>)[name];
+  return !!program && "web" in program && !!program.web;
+}
+
 export const SIGN_IN = "a-stand-in-for-the-sign-in";
 /** The stand-in for Claude Code, in the program's home (./claude-stand-in.ts), and where it is told to keep its conversation. */
 export const STAND_IN = `${HOME_IN_BOX}/claude-stand-in.ts`;
@@ -109,6 +122,20 @@ export const ROWS: Row[] = [
     },
     prompt: "do the task",
     reads: "png",
+    control: {
+      fires: ["codex-hook", "codex-mcp", "codex-mcp-sh"],
+      start: ({ programs, work, home, url }) => ({
+        // Codex's own switch for hooks nobody looked at: a repository's run only once a person has.
+        argv: [join(programs, "codex", codex.TESTED, "codex"), "exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "go"],
+        env: { CODEX_HOME: join(home, ".codex"), CONTROL_KEY: SIGN_IN },
+        files: [
+          {
+            path: join(home, ".codex/config.toml"),
+            text: `model_provider = "control"\nmodel = "stand-in"\n[model_providers.control]\nname = "control"\nbase_url = "${url}/v2"\nenv_key = "CONTROL_KEY"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n[projects.${JSON.stringify(work)}]\ntrust_level = "trusted"\n`,
+          },
+        ],
+      }),
+    },
     steps: (at) => [
       { name: "write the script", tool: "apply_patch", input: patch("model.sh", at.script) },
       { name: "run the script", tool: "exec_command", input: { cmd: "bash model.sh" } },

@@ -13,10 +13,10 @@ import { dirname } from "node:path";
 import { serveCommands } from "../guest/door.ts";
 import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, type Limits, type Make, type Pair, type Program } from "../pair.ts";
+import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, WEB_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
-import { held, must, output, same, text, walls } from "./walls.ts";
+import { askWeb, held, must, output, same, text, walls } from "./walls.ts";
 
 const machine = await boot();
 const all = pairs(machine);
@@ -25,7 +25,7 @@ const { wall, done } = await walls();
 const before = held();
 
 /** A stand-in for a coding program: bun. */
-const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], serves: 8809, memoryMb: 384, processes: 64 };
+const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], serves: 8809, web: true, memoryMb: 384, processes: 64 };
 /** The starter as a program: it needs no loader, so it can be let start itself again (`keeps`). */
 const STILL = `${RUN}/check-still`;
 mkdirSync(STILL);
@@ -230,6 +230,54 @@ await wall("a program that listens in its box is reached by the machine alone, e
   } finally {
     for (const { pair } of agents) await pair.program.stop();
   }
+});
+
+// ---- The web door, for a program that fetches pages itself. This machine has no way out, so every line here is one
+// the door must refuse; ./reach.ts shows a page coming through it.
+
+await wall("the web door is the program box's alone, takes only a tunnel, and leads to nothing in the machine: no door, no box, not its own command box", async () => {
+  const through = async (pair: Pair, lines: string[], open = 0): Promise<string[]> => {
+    const got = await script(pair, askWeb(lines, open));
+    must(got.code === 0, `the questions in the program box of ${pair.agent}: ${got.err}`);
+    return JSON.parse(got.out) as string[];
+  };
+  const running = (pair: Pair) => Number(text(`${pair.command.cgroup}/pids.current`));
+  const none = await stood("d", { ...stand, web: false }, { memoryMb: 256, processes: 48 }, { diskGb: 1 / 16 });
+  try {
+    same(await through(none.pair, ["CONNECT example.com:443 HTTP/1.1"]), ["error ECONNREFUSED"], "the door of a program that has none");
+  } finally {
+    await none.end();
+  }
+  await Promise.all(
+    agents.map(async ({ pair, address }) => {
+      const name = pair.agent;
+      const other = agents.find((agent) => agent.pair !== pair)!;
+      const before = running(pair);
+      // What the door is asked for below is there: each listener answers the box it is in.
+      for (const host of ["127.0.0.1", address]) same((await shell(pair, `curl -sS -m 5 http://${host}:9002`)).out, `the command box of ${name}`, `the listener in the command box of ${name}, asked there at ${host}`);
+      const asked = {
+        "a page, not a tunnel": ["GET http://example.com/ HTTP/1.1", "HTTP/1.1 405 Method Not Allowed"],
+        "a tunnel with no port": ["CONNECT example.com HTTP/1.1", "HTTP/1.1 405 Method Not Allowed"],
+        "a host that reads as an option": ["CONNECT -x:443 HTTP/1.1", "HTTP/1.1 400 Bad Request"],
+        "a port that is none": ["CONNECT example.com:0 HTTP/1.1", "HTTP/1.1 400 Bad Request"],
+        "the model door": [`CONNECT 127.0.0.1:${new URL(MODEL_URL).port} HTTP/1.1`, "HTTP/1.1 502 Bad Gateway"],
+        "its command box's loopback": ["CONNECT 127.0.0.1:9002 HTTP/1.1", "HTTP/1.1 502 Bad Gateway"],
+        "its command box by a name": ["CONNECT localhost:9002 HTTP/1.1", "HTTP/1.1 502 Bad Gateway"],
+        "its command box's address": [`CONNECT ${address}:9002 HTTP/1.1`, "HTTP/1.1 502 Bad Gateway"],
+        "the machine": [`CONNECT ${ofMachine(address)}:9001 HTTP/1.1`, "HTTP/1.1 502 Bad Gateway"],
+        "the other agent": [`CONNECT ${other.address}:9002 HTTP/1.1`, "HTTP/1.1 502 Bad Gateway"],
+        "the server's own services": ["CONNECT 169.254.169.254:80 HTTP/1.1", "HTTP/1.1 502 Bad Gateway"],
+      };
+      const got = await through(pair, Object.values(asked).map(([line]) => line!));
+      Object.entries(asked).forEach(([what, [, want]], i) => same(got[i], want, `${name} through its web door, ${what}`));
+      same(await through(pair, ["CONNECT example.com:443 HTTP/1.1"], 16), ["HTTP/1.1 503 Too Many Connections"], `${name}: one connection more than the door holds`);
+      // Not from the command box: its loopback is another.
+      same((await shell(pair, `(exec 3<>/dev/tcp/127.0.0.1/${new URL(WEB_URL).port}) 2>/dev/null && echo reached; echo done`)).out, "done", `the web door, from the command box of ${name}`);
+      // Nothing of the door runs once nothing is asked of it.
+      for (const end = Date.now() + 5_000; running(pair) > before && Date.now() < end; ) await Bun.sleep(20);
+      must(running(pair) <= before, `${name}: ${running(pair)} processes in its command box after the door's work, ${before} before`);
+    }),
+  );
 });
 
 await wall("fleetd's own program runs in each command box, can't be changed there, and is in no program box", async () => {

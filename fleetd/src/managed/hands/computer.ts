@@ -11,6 +11,9 @@
 // changes nothing; one for another disk stops it first. It is in a cgroup of its own, out of its caller's, so it lives
 // past the call, and whether it runs is that cgroup's to say: no pid is kept that could be another's by now.
 //
+// Before the first call for a disk the work folder is made as the agent's record begins it, a commit of its repository.
+// What is there then is no change: only what differs from that goes either way.
+//
 // It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
 // the user whose the work folder is.
 import { timingSafeEqual } from "node:crypto";
@@ -18,6 +21,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, 
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
+import { BASE } from "../../shared/managed/files.ts";
 import { ID } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { Leaf } from "./leaf.ts";
@@ -184,6 +188,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     const { uid, gid } = statSync(real);
     const place = await Place.open({
       disk,
+      base: BASE,
       state: join(own, "state"),
       files: [{ path: work, dir: real }],
       cgroup: commands,

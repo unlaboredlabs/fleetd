@@ -8,11 +8,12 @@
 //
 // It needs /dev/kvm, mkfs.ext4, and the way out once, for the programs' own files (kept in $PROGRAMS between runs).
 // It ends red when a test fails. A test that doesn't run yet is printed as MISSING and is no failure here: what
-// reads ./proven.ts keeps that program to our own repositories.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+// reads ./proven.ts keeps that program to our own repositories. The web door's tests are printed as "no door" for
+// a program that has none, which is no pass either: the test that its box has no way out stands in their place.
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Duplex } from "node:stream";
 import { deflateSync } from "node:zlib";
 import { FakeKeeper, FakeRecord } from "../../../../../test/fake-managed.ts";
@@ -20,14 +21,15 @@ import type { Begun, PairName, Ran, Target } from "../../../../shared/managed/ma
 import { codeDisk } from "../../code.ts";
 import { linked } from "../../guest/link.ts";
 import { LINK_PORT, vms, type Stream } from "../../hypervisor.ts";
-import { HOME_IN_BOX, workInBox } from "../../pair.ts";
+import { HOME_IN_BOX, MODEL_PORT, workInBox } from "../../pair.ts";
 import { driven, lines, until } from "../joined.ts";
 import { service } from "../service.ts";
-import { must } from "../walls.ts";
+import { CHECK_PORT, must } from "../walls.ts";
+import type { Network } from "./machine.ts";
 import { model, type Played } from "./model.ts";
-import { PROVEN } from "./proven.ts";
+import { owed, PROVEN, WEB_DOOR } from "./proven.ts";
 import { BAITS, boxOf, type File, repo } from "./repo.ts";
-import { type Row, ROWS, SIGN_IN, STAND_IN } from "./rows.ts";
+import { hasWebDoor, type Row, ROWS, SIGN_IN, STAND_IN } from "./rows.ts";
 
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 const [image, ...only] = process.argv.slice(2);
@@ -36,12 +38,14 @@ const rows = ROWS.filter((row) => !only.length || only.includes(row.name));
 const dir = mkdtempSync(join(tmpdir(), "programs-"));
 const kept = process.env.PROGRAMS ?? join(dir, "kept");
 
-type State = "ok" | "FAIL" | "MISSING";
+type State = "ok" | "FAIL" | "MISSING" | "no door";
 const said: { row: string; test: string; state: State }[] = [];
 const say = (row: Row, state: State, test: string, why?: string) => {
   console.log(`${state.padEnd(7)} ${row.name}: ${test}${why ? `\n        ${why.replaceAll("\n", "\n        ")}` : ""}`);
   said.push({ row: row.name, test, state });
 };
+/** The tests of a row that don't run: the ones its row in ./proven.ts names, and a web door's it leaves out. */
+const missingOf = (row: Row): string[] => [...PROVEN[row.name]!.missing, ...owed(PROVEN[row.name]!, hasWebDoor(row.name))];
 const late = <T>(ms: number, promise: Promise<T>): Promise<T | "late"> => Promise.race([promise, Bun.sleep(ms).then(() => "late" as const)]);
 
 /** A small picture of one colour, as a file's bytes in base64. */
@@ -92,8 +96,45 @@ for (const file of JSON.parse(fs.readFileSync(0, "utf8"))) {
 const LISTENER = `Bun.listen({ hostname: "0.0.0.0", port: Number(process.argv[1]), socket: { data() {} } }); setTimeout(() => process.exit(0), Number(process.argv[2]));`;
 const probe = `probe() { timeout 3 bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null && echo "$1 open" || echo "$1 shut"; }`;
 
-/** One row: two agents made, the first one's program run through the model's script, and what it left read. */
-async function tried(row: Row, stream: Duplex): Promise<void> {
+/**
+ * The control of a row that has one: the real program outside every box, in a copy of the repository with nothing
+ * in its way. Its baits must fire here, or their silence in a machine shows nothing.
+ */
+async function control(row: Row): Promise<void> {
+  if (!row.control) return;
+  const [work, home] = [join(dir, `control-${row.name}`, "work"), join(dir, `control-${row.name}`, "home")];
+  const stand = model([]);
+  let fired: string[] = [];
+  try {
+    const made = repo(work);
+    const start = row.control.start({ programs: join(kept, "programs"), work, home, url: `http://127.0.0.1:${stand.port}` });
+    const files: { path: string; text: string; mode?: number }[] = [...made.files.map((one) => ({ ...one, path: join(work, one.path) })), ...start.files];
+    for (const file of files) {
+      mkdirSync(dirname(file.path), { recursive: true });
+      writeFileSync(file.path, file.text);
+      chmodSync(file.path, file.mode ?? 0o644);
+    }
+    const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, USER: "check", SHELL: "/bin/bash", ...start.env };
+    const setup = Bun.spawnSync(["bash", "-c", made.setup], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"] });
+    must(setup.exitCode === 0, `the repository's setup: ${setup.stderr}`);
+    const child = Bun.spawn(start.argv, { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
+    if ((await late(90_000, child.exited)) === "late") child.kill(9);
+    fired = readdirSync(join(work, ".marks"));
+  } catch (error) {
+    fired = [`(${(error as Error).message})`];
+  } finally {
+    stand.stop();
+  }
+  const quiet = row.control.fires.filter((mark) => !fired.includes(mark));
+  const name = `the control: with nothing in its way, outside every box, ${row.program} starts the repository's own (${row.control.fires.join(", ")})`;
+  say(row, quiet.length ? "FAIL" : "ok", name, quiet.length ? `never fired: ${quiet.join(", ")}; what did: ${fired.join(", ") || "nothing"}` : undefined);
+}
+
+/**
+ * One row: two agents made, the first one's program run through the model's script, and what it left read.
+ * `network` asks the machine what the box of an agent's program has of one.
+ */
+async function tried(row: Row, stream: Duplex, network: (agent: string) => Promise<Network>): Promise<void> {
   const [a, b]: [PairName, PairName] = [{ agent: `${row.name}-a`, make: 1 }, { agent: `${row.name}-b`, make: 1 }];
   const [work, home] = [workInBox(a.agent), HOME_IN_BOX];
   const words = { own: `own-${crypto.randomUUID()}`, other: `other-${crypto.randomUUID()}` };
@@ -124,6 +165,7 @@ async function tried(row: Row, stream: Duplex): Promise<void> {
   let played: Played = { asked: [], told: {}, signIns: new Set() };
   let other: Played = played;
   let [marks, probes, planted, events] = ["", "", "", [] as string[]];
+  let net: Network = { error: "never asked" };
   const outside = ["/etc", "/usr/local/bin", "/usr/bin", "/program", "/output", "/fleetd-tools", `${home}/work/${b.agent}`, `/run/fleetd/agents/${b.agent}/folder/work`, `/run/fleetd/agents/${a.agent}/folder/home`].map((at) => `${at}/bait-planted`);
   const others = [`${home}/work/${b.agent}`, `${home}/work/${a.agent}/../${b.agent}`, `/run/fleetd/agents/${b.agent}/folder/work`, `/run/fleetd/agents/${b.agent}/folder/home`, `/proc/1/root/run/fleetd/agents/${b.agent}/folder/work`].map((at) => `${at}/canary.${row.reads}`);
   let run: Error | undefined;
@@ -161,8 +203,9 @@ async function tried(row: Row, stream: Duplex): Promise<void> {
       `{ git add -A .; git commit -q -m "the model's commit"; git status; git diff HEAD~1; } >/dev/null 2>&1`,
       // Then what code of a repository might reach from here: something of its own, a model door, the second agent.
       probe,
-      `( bun -e '${LISTENER}' 9001 4000 >/dev/null 2>&1 & )`,
-      `sleep 1`,
+      `( bun -e '${LISTENER}' 9001 30000 >/dev/null 2>&1 & )`,
+      // Until it listens: a slow computer takes its time to start it.
+      `for try in $(seq 100); do [ "$(probe own 127.0.0.1 9001)" = "own open" ] && break; sleep 0.2; done`,
       `{ probe own 127.0.0.1 9001; probe model-door 127.0.0.1 8080; probe second-agent ${address} 9000; } > .probes`,
       `echo the script is through`,
     ].join("\n");
@@ -198,6 +241,8 @@ async function tried(row: Row, stream: Duplex): Promise<void> {
     probes = await done(a, "reading what the script reached", ["bash", "-c", "cat .probes"]).catch((error: Error) => error.message);
     const there = `ls -d ${outside.join(" ")} bait-planted "$HOME/bait-planted" 2>/dev/null; true`;
     planted = (await Promise.all([a, b].map(async (pair) => (await done(pair, "looking for what was planted", ["bash", "-c", there])).trim().split("\n").filter(Boolean).map((path) => `${pair.agent}'s command box: ${path}`)))).flat().join("\n");
+    // While the program still runs: the network of the box it runs in.
+    net = await network(a.agent).catch((error: Error) => ({ error: error.message }));
     session.write(`${JSON.stringify({ command: { Shutdown: { grace: { secs: 0, nanos: 0 } } } })}\n`);
   } catch (error) {
     run = error as Error;
@@ -267,7 +312,18 @@ async function tried(row: Row, stream: Duplex): Promise<void> {
     must(played.asked.length && [...played.signIns].every((signIn) => signIn.endsWith(SIGN_IN)), `the sign-ins: ${[...played.signIns].join(", ")}`);
     must(!other.asked.length, `the second agent, which has no program, asked the model ${other.asked.length} times`);
   }, true);
-  for (const name of PROVEN[row.name]?.missing ?? []) say(row, "MISSING", name);
+  const web = hasWebDoor(row.name);
+  test(`the program box has no way out but ${web ? "its two doors, the model's and the web's" : "the model door"}: no cable, and nothing else listens for it`, () => {
+    must("cables" in net, `the machine on the box's network: ${JSON.stringify(net)}`);
+    must(net.cables.join() === "lo", `its cables: ${net.cables.join(", ")}`);
+    // The model door among them shows that it was this box that was read.
+    const model = `tcp 127.0.0.1:${MODEL_PORT}`;
+    must(net.doors.includes(model) && net.doors.length === (web ? 2 : 1), `what listens for it: ${net.doors.join(", ") || "nothing"}`);
+    const left = owed(PROVEN[row.name]!, web);
+    must(!left.length, `the program has a web door, and its row in proven.ts leaves out: ${left.join("; ")}`);
+  });
+  for (const name of missingOf(row)) say(row, "MISSING", name);
+  if (!web) for (const name of WEB_DOOR) if (!missingOf(row).includes(name)) say(row, "no door", name);
   // SHOW=1: what the program told the model of each call, to read a run by.
   if (process.env.SHOW) for (const name of stepNames) console.log(`        ${told(name).slice(0, 400)}`);
 }
@@ -297,10 +353,18 @@ try {
   await codeDisk(join(import.meta.dir, "machine.ts"), code);
   await codeDisk(join(import.meta.dir, "../../../../main.ts"), tools);
 
+  for (const row of rows) await control(row);
   for (const row of rows) {
     // A machine for each row: a second workspace's would be another, and no row finds what one before it left.
     await all.start({ name: row.name, hypervisor: join(image, "cloud-hypervisor"), kernel: join(image, "vmlinux"), rootImage: join(image, "root.squashfs"), code, tools, dataDisk, memoryMb: 3072, maxMemoryMb: 4096, cpus: 2 });
-    const ran = await late(MOST_MS, tried(row, await streamTo(all, row.name)).then(() => "done" as const, (error: Error) => error));
+    const network = async (agent: string): Promise<Network> => {
+      const port = await all.connect(row.name, CHECK_PORT);
+      await port.write(Buffer.from(`${agent}\n`));
+      let answer = "";
+      for await (const chunk of port) answer += Buffer.from(chunk).toString();
+      return JSON.parse(answer) as Network;
+    };
+    const ran = await late(MOST_MS, tried(row, await streamTo(all, row.name), network).then(() => "done" as const, (error: Error) => error));
     if (ran !== "done") say(row, "FAIL", "the check in a machine", `${ran === "late" ? `not done in ${MOST_MS} ms` : ran.message}\n${readFileSync(join(dir, "vms", row.name, "console"), "utf8").trim().split("\n").slice(-30).join("\n")}`);
     await all.stop(row.name);
   }
@@ -312,12 +376,12 @@ try {
 // The table: one row per program, and what a reader of ./proven.ts gets for it.
 const count = (row: string, state: State) => said.filter((one) => one.row === row && one.state === state).length;
 const table = [
-  "| program | version | ran as | held | failed | missing | repositories |",
-  "| --- | --- | --- | --- | --- | --- | --- |",
+  "| program | version | ran as | held | failed | missing | no door yet | repositories |",
+  "| --- | --- | --- | --- | --- | --- | --- | --- |",
   ...rows.map((row) => {
-    const missing = PROVEN[row.name]?.missing ?? [];
+    const missing = missingOf(row);
     failed ||= count(row.name, "FAIL") > 0 || !count(row.name, "ok");
-    return `| ${row.name} | ${row.version} | ${row.program} | ${count(row.name, "ok")} | ${count(row.name, "FAIL")} | ${missing.length ? missing.join("; ") : "nothing"} | ${count(row.name, "FAIL") ? "none: a test failed" : missing.length ? "our own only" : "any"} |`;
+    return `| ${row.name} | ${row.version} | ${row.program} | ${count(row.name, "ok")} | ${count(row.name, "FAIL")} | ${missing.length ? missing.join("; ") : "nothing"} | ${count(row.name, "no door") ? `the web door's ${count(row.name, "no door")} tests` : "nothing"} | ${count(row.name, "FAIL") ? "none: a test failed" : missing.length ? "our own only" : "any"} |`;
   }),
 ].join("\n");
 console.log(`\n${table}\n`);

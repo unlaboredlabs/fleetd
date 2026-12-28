@@ -8,6 +8,7 @@ import { StreamMapper } from "../../node/runner/host/mapper.ts";
 import { claudeDriver } from "../../node/runner/host/session.ts";
 import { jsonLines } from "./conversation.ts";
 import { type Program, shell, type Start } from "./program.ts";
+import { WEB_ENV } from "../vm/pair.ts";
 
 function results(message: any): string[] {
   const blocks = message?.content;
@@ -17,6 +18,8 @@ function results(message: any): string[] {
 export const claude = {
   name: "claude", files: `/data/programs/claude/${TESTED}`, start: "claude", keeps: [],
   shares: [".claude/shell-snapshots"], own: ["/tmp/cc-socks"], memoryMb: 2048, processes: 256,
+  // Claude Code fetches pages itself: its box has the web door, and its start names it below.
+  web: true,
   prepare: claudeCode,
 };
 
@@ -53,7 +56,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
         return out;
       };
       return {
-        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl },
+        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
         // With an account Claude also sets beta headers the API requires. Never switch it to key mode.
         signIn: env.CLAUDE_CODE_OAUTH_TOKEN
           ? { header: "authorization", value: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}` }

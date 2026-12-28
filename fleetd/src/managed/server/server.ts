@@ -32,7 +32,7 @@ import { randomBytes } from "node:crypto";
 import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
 import { type Kept, type KeptVm, load, save } from "./kept.ts";
-import { type Nets, SLOTS } from "./net.ts";
+import type { Nets } from "./net.ts";
 import type { Vms, VmStart } from "../vm/hypervisor.ts";
 
 /** How often it looks at the permits. */
@@ -154,7 +154,7 @@ export class Server {
    * orders wait, and until nothing unknown is left there is no room. */
   start(): void {
     const { clock, nets, log } = this.#o;
-    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, slot: 0, vms: [] };
+    this.#kept = load(this.#o.kept, clock.boot) ?? { boot: clock.boot, n: Date.now(), reports: [], order: 0, stay: this.#o.stay, newest: {}, vms: [] };
     // A machine that still runs has its walls back, and none starts without them.
     this.#walled = nets.walls();
     this.#walled.catch((e) => log(`the machines' walls aren't up: ${why(e)}`));
@@ -255,8 +255,6 @@ export class Server {
     if (vm?.state === "ending") return;
     const more = m.memoryMb - (vm ? reserved(vm) : 0);
     if (more > 0 && more > this.#free().memoryMb) return "room";
-    const taken = new Set([...this.#all()].map((other) => other.slot));
-    if (!vm && taken.size >= SLOTS) return "room";
     if (vm) {
       if (vm.wantMb !== m.memoryMb) vm.again = 0;
       vm.wantMb = m.memoryMb;
@@ -264,10 +262,7 @@ export class Server {
       return;
     }
     const { workspace, number } = m;
-    let slot = this.#kept.slot % SLOTS;
-    while (taken.has(slot)) slot = (slot + 1) % SLOTS;
-    this.#kept.slot = slot + 1;
-    const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS, slot };
+    const made: Machine = { workspace, part: m.part, number, name: newName(), state: "starting", runs: true, wantMb: m.memoryMb, hasMb: m.memoryMb, holdsMb: m.memoryMb, until: sent + PERMIT_MS };
     this.#parts.set(part, [...(this.#parts.get(part) ?? []), made]);
     this.#changed();
   }
@@ -352,7 +347,7 @@ export class Server {
     this.#dirty = true;
     this.#flush();
     try {
-      const [files, dataDisk, net] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part), this.#walled.then(() => this.#o.nets.up(vm.name, vm.slot))]), vm);
+      const [files, dataDisk, net] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part), this.#walled.then(() => this.#o.nets.up(vm.name))]), vm);
       const room = this.#o.room();
       const most = Math.max(memoryMb, room.memoryMb - HOST_MB) - VM_MB;
       await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, net, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm);

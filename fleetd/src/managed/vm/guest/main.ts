@@ -19,6 +19,7 @@ import type { Begin, Begun, Make, Program as Start, Ran, Run, Secret } from "../
 import { maskKeyShapes } from "../../../shared/session_copy.ts";
 import { ProgramHost, programs } from "../../driver/index.ts";
 import { Place } from "../../hands/place.ts";
+import { wallOf } from "../../driver/wall.ts";
 import { ensureProgram } from "../../programs.ts";
 import { Repos } from "../../repo/repos.ts";
 import { LINK_PORT } from "../hypervisor.ts";
@@ -117,6 +118,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   let early: ReturnType<typeof linked> | undefined;
   const start = (given: Start) => {
     if (given.cwd !== pair.work && !given.cwd.startsWith(`${pair.work}/`)) throw new Error(`a program starts in its agent's folder, ${pair.work}`);
+    const lacks = wallOf(row.name, given);
+    if (lacks.length) throw new Error(`${row.name} isn't started without what its walls were checked with: ${lacks.join("; ")}`);
     const from = { ...given, env: { ...BOX_ENV, ...given.env, HOME: HOME_IN_BOX } };
     const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, maskBytes, requestMasker: () => requests, serveCommands });
     if (early) program.connect(early);

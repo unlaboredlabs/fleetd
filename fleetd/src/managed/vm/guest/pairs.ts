@@ -7,7 +7,8 @@
 //   - files: a box's root is a bare folder of mount points; only what is named below is shown in it, the image's
 //     programs read-only. No path leads to the machine, to another agent or to the other box's own folders.
 //   - processes: a box sees and signals only its own.
-//   - network: the program box has no cable at all, only its own loopback, on which the one model door listens.
+//   - network: the program box has no cable at all, only its own loopback, on which its model door listens, and
+//     its web door if its program fetches pages itself: that one leads out through the command box's cable.
 //     The command box has a cable to the machine, which passes its packets on by the machine's rules
 //     (./machine.ts) and answers none itself.
 //   - limits: each box's processes are in a group with its memory and process limits.
@@ -19,16 +20,17 @@
 // them, not by their owner.
 import { chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
+import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, WEB_PORT, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
 import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, run, spec, type Machine } from "./machine.ts";
 import { guard } from "./seccomp.ts";
+import { serveWeb } from "./web.ts";
 
 const MS = { RDONLY: 1, NOSUID: 2, NODEV: 4, NOEXEC: 8, REMOUNT: 32, BIND: 4096 } as const;
 /** How a folder shows in a box: read-only, or written but never started from (the program box), or plainly. */
 const READ = MS.RDONLY | MS.NOSUID | MS.NODEV;
 const DATA_ONLY = MS.NOSUID | MS.NODEV | MS.NOEXEC;
 const PLAIN = MS.NOSUID | MS.NODEV;
-/** The boxes' idle first process, and the machine's relay to the model door: nobody. */
+/** The boxes' idle first process, and what makes the web door's connections on a command box's network: nobody. */
 const NOBODY = 65534;
 
 /** The shell under every name a command box has, in one folder: what the program box has in place of programs. */
@@ -38,12 +40,18 @@ const LAUNCH = `${RUN}/launch`;
 const LOADER = "ld-linux-x86-64.so.2";
 const GUARD = `${RUN}/guard`;
 const EMPTY = `${RUN}/empty`;
+/** The rule on a command box's network for what the web door sends: nothing of it stays in the box. */
+const DOOR = `${RUN}/door.nft`;
 /** Each agent's disk, as a file on the machine's, and where it is mounted. */
 const DISKS = `${DATA}/agents`;
 const MOUNTS = `${RUN}/agents`;
 const PAIRS = `${RUN}/pairs`;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+/** A name or an address as the web door passes one on: nothing in it is read as an option of the program that connects. */
+const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
+/** How long a connection through the web door gets to be made, in seconds. */
+const REACH_S = 5;
 /** A path inside a folder: no step out of it. */
 const inside = (path: string) => path !== "" && !path.startsWith("/") && !path.split("/").some((part) => part === "" || part === "." || part === "..");
 
@@ -95,6 +103,7 @@ export function pairs(machine: Machine): Pairs {
   copyFileSync(`/usr/lib/x86_64-linux-gnu/${LOADER}`, `${LAUNCH}/${LOADER}`);
   chmodSync(`${LAUNCH}/${LOADER}`, 0o755);
   for (const box of ["program", "command"] as const) writeFileSync(`${GUARD}/${box}.bpf`, guard(box));
+  writeFileSync(DOOR, `table inet door {\n  chain out {\n    type filter hook output priority 0;\n    oifname "lo" meta skuid ${NOBODY} reject\n  }\n}\n`);
 
   /** A box's root: mount points and links, and nothing else. Root's, so no box changes it. */
   const skeleton = (root: string, box: "program" | "command", resolvers: string[]) => {
@@ -183,8 +192,10 @@ export function pairs(machine: Machine): Pairs {
     const doors: Pair["doors"] = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream`, ...(program.serves ? { served: `${own}/served` } : {}) };
     let device = "";
     let ended: Promise<void> | undefined;
+    let web: Awaited<ReturnType<typeof serveWeb>> | undefined;
 
     const clear = async () => {
+      web?.close();
       // Everything of the agent that runs is in its group: the boxes' first processes too, and a box ends with its.
       if (existsSync(group)) {
         writeFileSync(`${group}/cgroup.kill`, "1");
@@ -282,7 +293,7 @@ export function pairs(machine: Machine): Pairs {
         ...program.own.flatMap((path) => bind(EMPTY, `${own}/command${path}`, READ)),
       ]);
 
-      // The program box's one address: its own loopback, where the model door listens and passes every
+      // The program box's only network: its own loopback, where the model door listens and passes every
       // connection, unread, to the socket the driver serves.
       onNetwork(programBox, [`${TOOL}/ip`, "link", "set", "lo", "up"]);
       Bun.spawn(
@@ -311,6 +322,31 @@ export function pairs(machine: Machine): Pairs {
       run([`${TOOL}/ip`, "link", "add", cable, "type", "veth", "peer", "name", "eth0", "netns", String(commandBox)]);
       run([`${TOOL}/ip`, "-batch", "-"], `addr add ${address(net + 1)}/30 dev ${cable}\nlink set ${cable} up\n`);
       onNetwork(commandBox, [`${TOOL}/ip`, "-batch", "-"], `link set lo up\naddr add ${address(net + 2)}/30 dev eth0\nlink set eth0 up\nroute add default via ${address(net + 1)}\n`);
+
+      // The web door, for a program that fetches pages itself: on the program box's loopback like the model door,
+      // to a socket the machine serves here. Each connection asked for there is made by one process of the
+      // machine's on the command box's network, counted as the box's, as a user who is nobody in it: one rule on
+      // that network keeps it off the box's own addresses, so all it reaches lies beyond the cable, where the
+      // machine's rules for this box judge every packet. It runs no file of the box's.
+      if (program.web) {
+        onNetwork(commandBox, [`${TOOL}/nft`, "-f", DOOR]);
+        web = await serveWeb(`${own}/web`, (host, port) => {
+          if (!HOST.test(host) || !(port > 0 && port < 65536)) throw new Error(`not a host and its port: ${host}:${port}`);
+          return [
+            STARTER,
+            spec(["cgroup", `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox, "n"], ["user", NOBODY, NOBODY], ["cwd", "/"]),
+            ...[`${TOOL}/socat`, "-d", "-d", "-", `TCP4:${host}:${port},connect-timeout=${REACH_S}`],
+          ];
+        });
+        Bun.spawn(
+          [
+            STARTER,
+            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+            ...[`${TOOL}/socat`, `TCP-LISTEN:${WEB_PORT},bind=127.0.0.1,reuseaddr,fork`, `UNIX-CONNECT:${own}/web`],
+          ],
+          { stdio: ["ignore", "ignore", "ignore"], env: {} },
+        );
+      }
 
       const box = (cgroup: string) => ({
         cgroup,
