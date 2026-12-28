@@ -1,14 +1,14 @@
 import { expect, test } from "vitest";
 import { asksBack, inboxCount, inboxDated, inboxHeld, inboxList, inboxNext, inboxStep, type InboxLike } from "./inbox";
 
-const item = (id: string, at: string, more: Partial<InboxLike> = {}): InboxLike => ({ id, kind: "question", at, state: "waiting", ...more });
+const item = (id: string, at: string, more: Partial<InboxLike> = {}): InboxLike => ({ id, at, state: "waiting", ...more });
 const ids = (items: readonly InboxLike[]) => items.map((i) => i.id).join(" ");
 
 const all = [
   item("old", "2026-12-21T09:00:00Z"),
   item("mid", "2026-12-28T10:00:00Z"),
   item("new", "2026-12-28T11:00:00Z"),
-  item("bad", "2026-12-28T08:00:00Z", { kind: "failure" }),
+  item("bad", "2026-12-28T08:00:00Z", { failed: true }),
   item("sent", "2026-12-28T12:00:00Z", { state: "answered" }),
   item("held", "2026-12-28T10:30:00Z", { state: "held" }),
 ];
