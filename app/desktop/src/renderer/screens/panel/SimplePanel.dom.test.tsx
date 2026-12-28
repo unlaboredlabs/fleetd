@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import type { Activity } from "../../../shared/contracts";
-import { AT, card, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
+import { AT, card, event, lane, live, liveLane, project, snapshot } from "../../src/data/fixtures.test-util";
 import { createDataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
@@ -10,39 +10,50 @@ import { markShown, UiProvider } from "../../ui";
 import { domRoot, fakeHub, settle, type Call } from "../dom.test-util";
 import { PanelHandleProvider } from "../shell/panel";
 import { listView, panelPresentation } from "../shell/routes";
+import { usePrList } from "../prs/PrsPane";
 import { ProjectPanel } from "./ProjectPanel";
 import { SimplePanel } from "./SimplePanel";
 
 vi.hoisted(() => vi.stubGlobal("fleetd", { platform: "linux", fixture: null }));
 const dom = domRoot();
 
-const show = async (items: unknown[], automations: unknown[], more: { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[]; files?: boolean; /** The whole panel, reading its own files. */ whole?: boolean; pins?: unknown[]; screens?: unknown[]; /** A read that waits, and who gets its release. */ hold?: string; held?: (go: () => void) => void; panel?: { shown: boolean; toggle: () => void } } = {}) => {
+const REPORT = { name: "menu", newest: { version: 1, title: "Menu", format: "md", by: "Lead", at: AT, bytes: 10 } };
+type More = { prs?: unknown[]; state?: object; orders?: unknown[]; waiting?: unknown[]; admin?: boolean; features?: string[]; calls?: Call[]; files?: boolean; reports?: unknown[]; /** The whole panel, reading its own files. */ whole?: boolean; pins?: unknown[]; screens?: unknown[]; /** A read that waits, and who gets its release. */ hold?: string; held?: (go: () => void) => void; panel?: { shown: boolean; toggle: () => void } };
+
+/** The page `show` last drew on: another view on the same data, and the data itself. */
+let again: (view: ReactNode) => Promise<void>;
+let data: ReturnType<typeof createDataLayer>;
+const show = async (items: unknown[], automations: unknown[], more: More = {}) => {
   const state = { projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, ...more.state };
-  const answers: Record<string, unknown> = {
+  const answers = (): Record<string, unknown> => ({
     orders_board: { orders: more.orders ?? [] },
     chat_history: { messages: more.waiting ?? [], moreBefore: false, moreAfter: false, state },
     chat_message_pins: { pins: more.pins ?? [] },
     browser_sessions: { sessions: more.screens ?? [] },
-    artifacts_list: { artifacts: [{ name: "menu", newest: { version: 1, title: "Menu", format: "md", by: "Lead", at: AT, bytes: 10 } }], files: [] },
+    artifacts_list: { artifacts: more.reports ?? [REPORT], files: [] },
     pr_list: { prs: more.prs ?? [] },
     checklist_get: { projectRef: project, items, updatedAt: AT },
     automation_list: { automations },
     hub_info: { version: "0.9.0", protocol: 1, busy: [], admin: more.admin ?? false, people: 3, me: { personId: "p_me", name: "Sam", role: more.admin ? "owner" : "member", createdAt: AT } },
-  };
+  });
   const { hub, push } = fakeHub(async (tool) => {
     if (tool === more.hold) await new Promise<void>((go) => more.held?.(go));
-    return tool in answers ? { ok: true as const, output: answers[tool] } : { ok: false as const, error: { code: "not_found", message: tool } };
+    const output = answers()[tool];
+    return output !== undefined ? { ok: true as const, output } : { ok: false as const, error: { code: "not_found", message: tool } };
   }, more.calls);
   const layer = createDataLayer(hub);
-  await dom.render(
-    <UiProvider>
-      <DataProvider layer={layer}>
-        <PanelHandleProvider value={more.panel ?? null}>
-          {more.whole ? <ProjectPanel project={project} view={listView("agents")} onWide={() => undefined} /> : <SimplePanel project={project} files={more.files ?? false} />}
-        </PanelHandleProvider>
-      </DataProvider>
-    </UiProvider>,
-  );
+  data = layer;
+  again = async (view) => {
+    await dom.render(
+      <UiProvider>
+        <DataProvider layer={layer}>
+          <PanelHandleProvider value={more.panel ?? null}>{view}</PanelHandleProvider>
+        </DataProvider>
+      </UiProvider>,
+    );
+    for (let i = 0; i < 6; i++) await settle();
+  };
+  await again(more.whole ? <ProjectPanel project={project} view={listView("agents")} onWide={() => undefined} /> : <SimplePanel project={project} files={more.files ?? false} />);
   act(() => {
     push(live(more.features));
     const frame = snapshot(1);
@@ -132,11 +143,55 @@ it("shows its ways to files and pins together, so neither moves as the files are
   act(markShown);
   await show([], [], { whole: true, pins: [pin], features: ["chat_find_pins", "artifacts"], hold: "artifacts_list", held: (go) => (release = go) });
   const ways = () => [...dom.host.querySelectorAll("section button")].map((x) => x.textContent);
-  expect(dom.host.textContent).toContain("Nothing pending");
+  expect(dom.host.querySelector("header")?.nextElementSibling).not.toBeNull();
   expect(ways()).toEqual([]);
   act(release);
   for (let i = 0; i < 6; i++) await settle();
   expect(ways()).toEqual(["Files and reports", "Pinned messages"]);
+});
+
+it("doesn't go by what it read before it was closed: a change now ready to merge, or a first report", async () => {
+  let release = (): void => undefined;
+  const pr = { repo: "acme/shop", number: 7, title: "Price update", state: "open", url: "https://github.com/acme/shop/pull/7", author: { name: "Fleetd" }, review: {}, createdAt: AT, updatedAt: AT, queue: { state: "waiting", canMerge: false } };
+  const pin = { messageId: "M9", seq: 9, author: "lead", text: "The menu", createdAt: AT, pinnedAt: AT, pinnedBy: { personId: "p_me", name: "Sam" } };
+  const more: More = { whole: true, prs: [pr], reports: [], pins: [pin], features: ["chat_find_pins", "artifacts"], held: (go) => (release = go) };
+  const Prs = () => (usePrList(project, true), null);
+  const page = <ProjectPanel project={project} view={listView("agents")} onWide={() => undefined} />;
+  const foot = () => [...dom.host.querySelectorAll("section:last-of-type button")].map((x) => x.textContent);
+  act(markShown);
+  const push = await show([], [], more);
+  expect(dom.host.textContent).toContain("Nothing pending");
+  expect(foot()).toEqual(["Pinned messages"]);
+  await again(<Prs />);
+
+  // Its first report came while it was closed.
+  more.reports = [REPORT];
+  more.hold = "artifacts_list";
+  act(() => push(event(2, "artifacts.changed")));
+  await vi.waitFor(() => expect(data.queryClient.getQueryCache().findAll({ queryKey: ["call", "artifacts_list"] })[0]?.state.isInvalidated).toBe(true));
+  await again(page);
+  expect(dom.host.querySelector("[data-simple]")).not.toBeNull();
+  expect(foot()).toEqual([]);
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(foot()).toEqual(["Files and reports", "Pinned messages"]);
+
+  // And a change became this person's to merge.
+  await again(null);
+  more.prs = [{ ...pr, queue: { state: "ready", canMerge: true } }];
+  more.hold = "pr_list";
+  act(() => {
+    push(event(3, "change.state", { changeId: "X9", state: "ready" }));
+    data.store.setState((s) => ({ chatStates: { [projectKey(project)]: { ...s.chatStates[projectKey(project)], projectRef: project, lastSeq: 0, needsYou: false, leadWorking: false, toMerge: 1 } } }));
+  });
+  await vi.waitFor(() => expect(data.queryClient.getQueryCache().findAll({ queryKey: ["call", "pr_list"] })[0]?.state.isInvalidated).toBe(true));
+  await again(page);
+  await act(() => new Promise((go) => setTimeout(go, 3_150)));
+  expect(foot()).toEqual(["Files and reports", "Pinned messages"]);
+  expect(dom.host.textContent).not.toContain("Nothing pending");
+  act(release);
+  for (let i = 0; i < 6; i++) await settle();
+  expect(dom.host.querySelector("section")?.textContent).toBe("Needs youA change to mergePrice updateOpen change");
 });
 
 it("shows what the bot promised: its open to-dos, and the daily check it makes", async () => {

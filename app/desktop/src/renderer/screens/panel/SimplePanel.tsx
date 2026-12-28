@@ -120,7 +120,10 @@ function useRead(read: boolean): boolean {
   return shown || read;
 }
 
-/** `files`: whether it has any, undefined until the list is read: the two ways at the foot wait for it, as its row is the upper one. */
+/** Whether a read has its answer, and nothing has happened since that is still to be read. */
+export const current = (ask: { data: unknown; isError: boolean; isStale: boolean }): boolean => ask.isError || (ask.data !== undefined && !ask.isStale);
+
+/** `files`: whether it has any, undefined until that is known: the two ways at the foot wait for it, as its row is the upper one. */
 export function SimplePanel({ project, files }: { project: ProjectKey; files: boolean | undefined }) {
   const key = projectKey(project);
   const panel = usePanelHandle();
@@ -162,10 +165,13 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
   const failed = waiting.isError || waiting.data === null || (screensOn && sessions.isError) || (merging && changes.isError);
   const off = !live || !ready || pending;
   const done = (ask: { data: unknown; isError: boolean }) => ask.data !== undefined || ask.isError;
-  const lists = [board, scheduled, checklist, ...(screensOn ? [sessions] : []), ...(merging ? [changes] : [])].every(done);
-  const read = useRead(live && !pending && lists && done(waiting));
-  // Never said over a read still out. What waits on you is read again with each message: with nobody needed it can't change this.
-  const nothing = lists && (state?.needsYou === false || done(waiting)) && !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
+  const asks = [waiting, board, scheduled, checklist, ...(screensOn ? [sessions] : []), ...(merging ? [changes] : [])];
+  const read = useRead(live && !pending && asks.every(done));
+  // What the page kept from before shows at once, but what it lacks counts only once everything was read as it is now.
+  const [known, setKnown] = useState(false);
+  if (!known && live && !pending && files !== undefined && asks.every(current)) setKnown(true);
+  // Never against what the chat's state says already, while what it means is being read.
+  const nothing = known && (!merging || current(changes)) && (state?.needsYou === false || done(waiting)) && !failed && !board.isError && !scheduled.isError && !checklist.isError && !stopped && !count && !work.working.length && !work.todo.length && !upcomingTasks.length && !watch.length;
   const close = () => {
     panel?.toggle();
     document.querySelector<HTMLElement>('[data-opens="panel"]')?.focus();
@@ -281,7 +287,7 @@ export function SimplePanel({ project, files }: { project: ProjectKey; files: bo
             ) : null}
             {board.isError || scheduled.isError || checklist.isError ? <p role="alert">Some tasks couldn’t load.</p> : null}
             {nothing ? <p className={styles.nothing}>Nothing pending</p> : null}
-            {files !== undefined && (files || pins.length) ? (
+            {(known || files !== undefined) && (files || pins.length) ? (
               <section>
                 <ul>
                   {files ? <Opens icon={<FileText />} title="Files and reports" onOpen={() => navigate(panelRoute(project, listView("artifacts")))} /> : null}

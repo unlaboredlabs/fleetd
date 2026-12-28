@@ -17,7 +17,7 @@ import { usePhoneMacs } from "../phone/usePhones";
 import { listOf, sectionOf, SECTIONS, SectionTabs, servedSection, SKILL } from "./Sections";
 import { PANEL_TABS, served, tabEntry, type CountProps, type PanelTab, type PanelTabEntry, type PaneProps } from "./tabs";
 import s from "./panel.module.css";
-import { SimplePanel } from "./SimplePanel";
+import { current, SimplePanel } from "./SimplePanel";
 
 // Each tab's pane and count, loaded once the app has shown and is idle, so the first click on a tab draws its list on
 // the next frame: a plain lazy() suspended on that first render, even with the chunk loaded, and the tab stood blank
@@ -67,7 +67,7 @@ export function ProjectPanel({ project, view: routed, onWide }: { project: Proje
     </div>
   );
   const presentation = panelPresentation(view, simple);
-  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={artifacts.isPending && served("artifacts", features) ? undefined : has} />;
+  if (presentation === "simple") return <SimplePanel key={projectKey(project)} project={project} files={has || !served("artifacts", features) || current(artifacts) ? has : undefined} />;
   if (presentation === "detail" || (presentation === "saved" && back)) return body;
   if (presentation === "saved") {
     return (
