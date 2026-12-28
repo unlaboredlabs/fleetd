@@ -211,7 +211,7 @@ jobs:
         id: scope
         working-directory: ${{ github.workspace }}
         # The app files it reads: what the apps share, and the two screens' code its tests hold the service against, with
-        # what those import (fleetd/test/ci_scope.test.ts fails when one is left out).
+        # what those import (engine/test/ci_scope.test.ts fails when one is left out).
         run: >-
           .github/fleetd-scope.sh engine app/desktop/src/shared
           app/desktop/src/renderer/src/data/effects.ts
