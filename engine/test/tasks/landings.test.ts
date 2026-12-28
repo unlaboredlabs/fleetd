@@ -1,0 +1,746 @@
+// The landing scanner and the bind loop over the real machine link, against two instances: the machine's socket is on
+// the first, and its git commands are answered by fleetd's own `runCmdCheck` on a real checkout, as a node
+// answers them. A commit pushed outside fleetd ends its claim once, whichever instance scans; a scan whose instance
+// dies part way runs again and ends nothing twice; a machine away is skipped and read again once it links; another
+// team with a repo of the same name sees none of it.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Claim, ProjectAddOutput, WorkClaimOutput } from "fleetd/contracts";
+import type { Frame } from "fleetd/fakes/node";
+import { CAP_GIT_HOSTS, CAP_REPOS, type CmdCheck } from "fleetd/shared/node_link";
+import type { RepoFacts, SessionCall } from "fleetd/shared/sessions";
+import { runCmdCheck } from "../../../fleetd/src/node/cmd/index.ts";
+import { inspect as inspectFolder } from "../../../fleetd/src/node/repos/index.ts";
+import type { Instance } from "../../src/instance.ts";
+import { access, type HostClient } from "../../src/hosts/index.ts";
+import { scopeOf } from "../../src/projects/store.ts";
+import { check } from "../../src/tasks/work/follow.ts";
+import { queueBind, scanJob } from "../../src/tasks/work/landings.ts";
+import { LINKED } from "../../src/tasks/work/seams.ts";
+import { queueScan } from "../../src/tasks/work/store.ts";
+import { instance, key, mcpClient, project, type TestDb, startPair } from "../harness.ts";
+import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
+import { testEnv } from "../env.ts";
+import { type Answer, type Machine, online } from "./machine.ts";
+
+type Client = Awaited<ReturnType<typeof mcpClient>>;
+
+let db: TestDb;
+let one: Instance;
+let two: Instance;
+let a: TestTeam;
+let b: TestTeam;
+let agent: Client;
+let ada: Client;
+let bea: Client;
+let machine: Machine;
+let dir: string;
+/** The bare repo every checkout's origin is, the project's checkout, and a person's own clone that pushes. */
+let origin: string;
+let checkout: string;
+let mine: string;
+let scope: { repoKey: string; base: string };
+
+const git = (cwd: string, ...args: string[]): string => gitAt(undefined, cwd, ...args);
+
+/** git run at a time, for the commit it dates. */
+function gitAt(ms: number | undefined, cwd: string, ...args: string[]): string {
+  const date = ms === undefined ? {} : { GIT_COMMITTER_DATE: `@${Math.floor(ms / 1000)} +0000` };
+  const run = Bun.spawnSync(["git", "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main", ...args], {
+    cwd,
+    env: { ...testEnv(), GIT_CONFIG_GLOBAL: "/dev/null", ...date },
+  });
+  if (run.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`);
+  return run.stdout.toString().trim();
+}
+
+/** A commit pushed to origin's main from the person's own clone, outside fleetd: its sha. `ms`: when it was made. */
+async function push(subject: string, file: string, ms?: number): Promise<string> {
+  git(mine, "pull", "--quiet", "--ff-only");
+  await Bun.write(join(mine, file), subject);
+  git(mine, "add", file);
+  gitAt(ms, mine, "commit", "--quiet", "-m", subject);
+  git(mine, "push", "--quiet", "origin", "main");
+  return git(mine, "rev-parse", "HEAD");
+}
+
+/** Commits whose `git show` answer waits on the test, by sha: each holds the first `show` of it. */
+const held = new Map<string, Promise<void>>();
+
+/** Checkouts of a private repo on a machine with no login for its host: git there reaches it only with the token it is given. */
+const privately = new Set<string>();
+
+/** Each git command the machine was asked, with the token it came with. */
+const asks: { cwd: string; git: string; token?: string }[] = [];
+
+/** What the node read of each folder (`inspected`), by path. */
+const facts = new Map<string, RepoFacts>();
+
+/** The folder read by the node's own code, on a machine with no login for its private repo: git there can't ask the host. */
+async function inspected(root: string): Promise<RepoFacts> {
+  git(root, "config", "--unset", `url.${origin}.insteadOf`);
+  git(root, "config", "protocol.https.allow", "never");
+  const read = await inspectFolder(root);
+  pointAt(root, read.remote!.replace(/^https:\/\/|\.git$/g, ""));
+  facts.set(root, read);
+  return read;
+}
+
+/** Answers what an add asks the node: a checkout's facts as the node read them, a clone as git makes it. */
+function answerAdd(call: SessionCall): Answer {
+  if (call.op === "repo_inspect") return { kind: "repo_facts", ...(facts.get(call.path) ?? { exists: false, isGit: false }) } as Answer;
+  if (call.op === "repo_clone") {
+    git(dir, "clone", "--quiet", origin, call.dest);
+    pointAt(call.dest, call.url.replace(/^https:\/\/|\.git$/g, ""));
+    return { kind: "repo_facts", exists: true, isGit: true, remote: call.url, defaultBranch: "main" };
+  }
+  if (call.op === "repo_scan") return { kind: "repos", cloneRoot: dir, repos: [] };
+  return call.op === "project_upsert" ? { kind: "done" } : undefined;
+}
+
+/** Answers the machine's git commands as fleetd's own node does, confined to the test's directory. */
+function answerGit(m: Machine): void {
+  m.node.ws.addEventListener("message", (e) => {
+    if (typeof e.data !== "string") return;
+    const frame = JSON.parse(e.data) as Frame;
+    if (frame.t !== "cmd_check") return;
+    const asked = frame as unknown as CmdCheck;
+    asks.push({ cwd: asked.cwd, git: asked.argv[1]!, ...(asked.token === undefined ? {} : { token: asked.token }) });
+    const sha = asked.argv[1] === "show" ? asked.argv.find((arg) => held.has(arg)) : undefined;
+    const hold = sha === undefined ? undefined : held.get(sha);
+    if (sha !== undefined) held.delete(sha);
+    const refused = privately.has(asked.cwd) && asked.token === undefined && ["ls-remote", "fetch"].includes(asked.argv[1]!);
+    const run = refused ? { ...asked, argv: ["git", "ls-remote", join(dir, "not-there")] } : asked;
+    void (hold ?? Promise.resolve()).then(async () => m.node.send({ t: "cmd_result", ...(await runCmdCheck(run, [dir])) }));
+  });
+}
+
+const claims = (t: TestTeam) => db.admin<{ state: string; data: Claim }[]>`select state, data from work_claims where team_id = ${t.id} order by n`;
+const stateOf = async (t: TestTeam, claimId: string) => (await claims(t)).find((c) => c.data.claimId === claimId)?.state;
+/** How many times the claim was announced as ended. */
+const ended = async (t: TestTeam, claimId: string) =>
+  (await db.admin`select 1 from events where team_id = ${t.id} and type = 'work.ended' and data -> 'data' ->> 'claimId' = ${claimId}`).length;
+const landings = (t: TestTeam) =>
+  db.admin<{ sha: string; route: string; data: { claimIds: string[]; headBranch: string | null } }[]>`select sha, route, data from landings where team_id = ${t.id} order by at_ms, sha`;
+
+/** The machine's instance lives on, however long the file has run: a test's instances don't say so themselves. */
+const alive = () => db.admin`update instances set seen_at = now()`;
+
+/**
+ * Runs both instances' due jobs, round after round, until none of the tasks area's is due; a bind or scan queued for
+ * later (a machine's link settling) is due now.
+ */
+async function settle(): Promise<void> {
+  await alive();
+  for (let i = 0; i < 30; i++) {
+    await db.admin`update jobs set due_at = now() where kind in ('tasks.bind', 'tasks.scan') and due_at > now() and leased_until is null`;
+    const ran = (await Promise.all([one.jobs(), two.jobs()])).reduce((sum, n) => sum + n, 0);
+    const [due] = await db.admin`select 1 from jobs where due_at <= now() and (leased_until is null or leased_until < now()) and kind like 'tasks.%' limit 1`;
+    if (ran === 0 && !due) return;
+  }
+  throw new Error("the jobs never settled");
+}
+
+/** The scope's scan queued now, as a pass queues it. */
+const scanNow = () => one.service.db.transaction(a.id, (tx) => queueScan(tx, scope));
+
+const claim = async (client: Client, title: string, branch: string) => (await client.call<WorkClaimOutput>("work_claim", { repo: origin, title, branch })).claim as Claim;
+
+beforeAll(async () => {
+  // The clock test/link/fixtures.ts shares: where the file before this one left it is not this file's.
+  clock.at = NOW;
+  dir = mkdtempSync(join(tmpdir(), "landings-"));
+  origin = join(dir, "origin.git");
+  checkout = join(dir, "shop");
+  mine = join(dir, "mine");
+  git(dir, "init", "--quiet", "--bare", origin);
+  git(dir, "clone", "--quiet", origin, mine);
+  await Bun.write(join(mine, "README.md"), "shop");
+  git(mine, "add", "README.md");
+  git(mine, "commit", "--quiet", "-m", "first");
+  git(mine, "push", "--quiet", "origin", "main");
+  git(dir, "clone", "--quiet", origin, checkout);
+
+  ({ db, one, two } = await startPair({ clock }));
+  const ports = [one.httpPort, two.httpPort];
+  a = await fresh(db, "acme", ports, one);
+  b = await fresh(db, "bravo", ports, one);
+  await project(db, a.id, "devbox", "shop");
+  await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${checkout}::text)) where team_id = ${a.id}`;
+  agent = await mcpClient([two.httpPort, one.httpPort], "acme", await key(db, a.id, "agent", { role: "operate" }));
+  ada = await mcpClient(ports, "acme", await key(db, a.id, "ada", { role: "admin", human: true }));
+  bea = await mcpClient(ports, "bravo", await key(db, b.id, "bea", { role: "admin", human: true }));
+
+  // The machine links to the first instance: the follower starts the team's pass, which binds the project from its
+  // checkout and starts the watch of its base.
+  // Its commands are answered by git itself (`answerGit`), not by the stand-in's own answer.
+  machine = await online(a, 0, answerAdd, { capabilities: [CAP_GIT_HOSTS, CAP_REPOS], run: () => undefined });
+  answerGit(machine);
+  await check(two.service, a.id);
+  await db.admin`update jobs set due_at = now() where team_id = ${a.id} and kind = 'tasks.landings'`;
+  await settle();
+  const [bound] = await db.admin<{ repo_key: string; base: string }[]>`select repo_key, base from work_projects where team_id = ${a.id}`;
+  scope = { repoKey: bound?.repo_key ?? "", base: bound?.base ?? "" };
+  expect(scope).toEqual({ repoKey: origin.toLowerCase().replace(/\.git$/, ""), base: "main" });
+  expect(await db.admin`select last_sha from landing_watch where team_id = ${a.id}`).toEqual([{ last_sha: git(mine, "rev-parse", "HEAD") }]);
+
+  // The other team has a project on a repo of the same name and base, and no machine linked.
+  await project(db, b.id, "devbox", "shop");
+  await db.admin`insert into work_projects (team_id, machine_id, project_id, repo_key, base, updated_ms) values (${b.id}, 'devbox', 'shop', ${scope.repoKey}, 'main', 0)`;
+});
+afterAll(async () => {
+  machine?.node.close();
+  await Promise.all([one?.stop(), two?.stop()]);
+  await Promise.all([a?.stop(), b?.stop()]);
+  await db?.drop();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("a commit pushed outside fleetd ends its claim once, whichever instance scans, and another team's is untouched", async () => {
+  const ours = await claim(agent, "Dark mode", "feat/dark");
+  const theirs = await claim(bea, "Dark mode", "feat/dark");
+  const sha = await push("Merge branch 'feat/dark'", "dark.css");
+  await scanNow();
+  await settle();
+  expect(await stateOf(a, ours.claimId)).toBe("landed");
+  expect((await claims(a)).find((c) => c.data.claimId === ours.claimId)?.data.end).toMatchObject({ reason: `${sha.slice(0, 7)} landed on main: branch feat/dark`, landing: sha });
+  expect(await landings(a)).toEqual([{ sha, route: "direct_push", data: expect.objectContaining({ claimIds: [ours.claimId], headBranch: "feat/dark" }) }]);
+  // Scanned again through both instances: nothing more lands or ends.
+  await scanNow();
+  await settle();
+  expect(await ended(a, ours.claimId)).toBe(1);
+  expect(await landings(a)).toHaveLength(1);
+  // The other team's repo of the same name: its claim stays, and nothing of it was recorded or watched.
+  expect(await stateOf(b, theirs.claimId)).toBe("active");
+  expect(await landings(b)).toEqual([]);
+  expect(await db.admin`select 1 from landing_watch where team_id = ${b.id}`).toEqual([]);
+});
+
+const race = "error: refs/remotes/origin/main: incorrect old value provided";
+for (const { name, failures, waits, notice } of [
+  { name: "another fetch moved origin/main", failures: [race], waits: [1000], notice: undefined },
+  { name: "the lock persists", failures: [race, race, race], waits: [1000, 4000], notice: "kept finding a lock" },
+  { name: "origin is unreachable", failures: ["fatal: Could not resolve host: example.com"], waits: [], notice: "network there is down" },
+  { name: "credentials were refused", failures: ["Permission denied (publickey)."], waits: [], notice: "credential helper" },
+]) {
+  test(`landing fetch when ${name}`, async () => {
+    clock.at += 3_600_000; // Each case starts outside the previous outage's notice window.
+    const sha = await push(name, "fetch.txt");
+    const slept: number[] = [];
+    let fetches = 0;
+    const job = scanJob({
+      ...LINKED,
+      async sleep(ms) {
+        slept.push(ms);
+      },
+      async git(service, team, machine, cwd, args, repo) {
+        if (args[0] === "fetch") {
+          const out = failures[fetches++];
+          // The other fetch won the race. The retry will find origin/main current.
+          if (out === race && !notice) git(checkout, "fetch", "--quiet", "origin");
+          if (out) return { code: 1, out };
+        }
+        return LINKED.git(service, team, machine, cwd, args, repo);
+      },
+    });
+    const scan = () => job.outside({ service: one.service, team: a.id, clock }, { jobId: "scan", kind: "tasks.scan", data: scope, attempts: 1 });
+    const failing = async () => (await db.admin<{ scan_failing: boolean }[]>`select scan_failing from work_projects where team_id = ${a.id} and project_id = 'shop'`)[0]!.scan_failing;
+    await scan();
+    const lines = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers
+      where team_id = ${a.id} and project_id = 'shop' and at_ms = ${clock.at} and trigger ->> 'text' like '%see what lands%'`;
+    if (notice) {
+      expect(lines).toHaveLength(1);
+      expect(lines[0]!.text).toContain(notice);
+      if (notice !== "credential helper") expect(lines[0]!.text).not.toContain("credential helper");
+      expect(await failing()).toBe(true);
+      expect(fetches).toBe(failures.length);
+      await scan();
+    } else {
+      expect(lines).toEqual([]);
+    }
+    expect(slept).toEqual(waits);
+    expect(fetches).toBe(failures.length + 1);
+    expect(await failing()).toBe(false);
+    expect((await landings(a)).some((row) => row.sha === sha)).toBe(true);
+  });
+}
+
+test("a private GitCafe or Origin repo added to a checkout with no origin/HEAD is bound by the team's token, and its pushes land", async () => {
+  for (const { service } of [one, two]) access(service).hosts = { open: async () => undefined, gitToken: async (_service, _team, repo) => `sealed for ${repo}` };
+  for (const [host, name] of [["git.cafe", "cafe-new"], ["origin.cursor.com", "cursor-new"]] as const) {
+    const repo = `${host}/acme/${name}`;
+    const root = join(dir, name);
+    git(dir, "init", "--quiet", root);
+    git(root, "remote", "add", "origin", `https://${repo}.git`);
+    git(root, "config", `url.${origin}.insteadOf`, `https://${repo}.git`);
+    privately.add(root);
+    await project(db, a.id, "devbox", name);
+    await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = ${name}`;
+    asks.length = 0;
+    await one.service.db.transaction(a.id, (tx) => queueBind(tx, "devbox"));
+    await settle();
+    expect(asks.filter((ask) => ask.cwd === root && ask.git === "ls-remote")[0]).toEqual({ cwd: root, git: "ls-remote", token: `sealed for ${repo}` });
+    expect(await one.service.db.transaction(a.id, (tx) => scopeOf(tx, { machineId: "devbox", projectId: name }))).toEqual({ repoKey: repo, base: "main" });
+
+    const sha = await push(`Start ${name}`, `${name}.txt`);
+    await one.service.db.transaction(a.id, (tx) => queueScan(tx, { repoKey: repo, base: "main" }));
+    await settle();
+    expect(await db.admin`select sha from landings where team_id = ${a.id} and repo_key = ${repo}`).toEqual([{ sha }]);
+  }
+});
+
+test("the base of a GitCafe or Origin repo is read with the team's token for it, one that only reads; GitHub's as before", async () => {
+  const minted: unknown[] = [];
+  let down = false;
+  for (const { service } of [one, two])
+    access(service).hosts = {
+      open: async () => undefined,
+      gitToken: async (_service, team, repo, machineId, reach) => {
+        if (down) throw new Error("the host doesn't answer");
+        minted.push({ team, repo, machineId, reach });
+        return `sealed for ${repo}`;
+      },
+    };
+  for (const [host, name] of [["git.cafe", "cafe"], ["origin.cursor.com", "cursor"], ["github.com", "hub"]] as const) {
+    const repo = `${host}/acme/${name}`;
+    const token = host === "github.com" ? {} : { token: `sealed for ${repo}` };
+    asks.length = 0;
+    // A checkout whose origin is the repo's address there; its git goes to the bare repo instead.
+    const root = join(dir, name);
+    git(dir, "clone", "--quiet", origin, root);
+    git(root, "config", "remote.origin.url", `https://${repo}.git`);
+    git(root, "config", `url.${origin}.insteadOf`, `https://${repo}.git`);
+    await project(db, a.id, "devbox", name);
+    await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = ${name}`;
+    await one.service.db.transaction(a.id, (tx) => queueBind(tx, "devbox"));
+    await settle();
+    const at = { repoKey: repo, base: "main" };
+    const scan = async () => {
+      asks.length = 0;
+      await one.service.db.transaction(a.id, (tx) => queueScan(tx, at));
+      await settle();
+      return asks.filter((ask) => ask.cwd === root);
+    };
+    const landed = async () => (await db.admin<{ sha: string }[]>`select sha from landings where team_id = ${a.id} and repo_key = ${repo} order by sha`).map((l) => l.sha);
+
+    const sha = await push(`Tidy ${name}`, `${name}.txt`);
+    const ran = await scan();
+    // What talks to the host carries the token, and nothing else does.
+    expect(ran.filter((ask) => ["ls-remote", "fetch"].includes(ask.git))).toEqual([{ cwd: root, git: "ls-remote", ...token }, { cwd: root, git: "fetch", ...token }]);
+    expect(ran.filter((ask) => ask.token !== undefined && !["ls-remote", "fetch"].includes(ask.git))).toEqual([]);
+    expect(await landed()).toEqual([sha]);
+
+    // While no token can be had nothing is guessed, and nobody is told their git is broken; the next scan catches up.
+    if (host === "github.com") continue;
+    down = true;
+    const next = await push(`Tidy ${name} again`, `${name}.txt`);
+    expect(await scan()).toEqual([]);
+    expect(await landed()).toEqual([sha]);
+    expect(await db.admin`select 1 from landing_watch where team_id = ${a.id} and repo_key = ${repo} and last_sha = ${sha}`).toHaveLength(1);
+    down = false;
+    await scan();
+    expect(await landed()).toEqual([sha, next].sort());
+  }
+  expect([...new Set(minted.map((m) => JSON.stringify(m)))]).toEqual(["git.cafe/acme/cafe", "origin.cursor.com/acme/cursor"].map((repo) => JSON.stringify({ team: a.id, repo, machineId: "devbox", reach: { read: true, background: true } })));
+});
+
+const DAY = 24 * 60 * 60_000;
+
+/**
+ * GitCafe and Origin connected, with no token left for the background's reads until `rest`, and their API answering
+ * what the bare repo has unless `down`, or nothing while not `connected`: what `project_add`, the binds and the scans
+ * meet. `asked`: each ask for a default branch; `reaches`: whose share of the host's tokens those took.
+ */
+function connected(): { rest: boolean; down: boolean; connected: boolean; asked: string[]; reaches: Set<string> } {
+  const at = { rest: false, down: false, connected: true, asked: [] as string[], reaches: new Set<string>() };
+  const inspected = { ci: { workflows: [], requiredChecks: [] }, merge: { protected: false, rulesets: [], strict: false, requiredReviews: 0, squashAllowed: true }, notes: [], leadNeeds: "" };
+  const client = {
+    inspectRepo: async (repo: string) => ({ repo, defaultBranch: defaultNow(), ...inspected }),
+    defaultBranch: async (repo: string) => {
+      at.asked.push(repo);
+      if (at.down) throw new Error("the host doesn't answer");
+      return defaultNow();
+    },
+    branchTip: async (_repo: string, branch: string) => {
+      if (at.down) throw new Error("the host doesn't answer");
+      return git(origin, "rev-parse", `refs/heads/${branch}`);
+    },
+  } as unknown as HostClient;
+  for (const { service } of [one, two])
+    access(service).hosts = {
+      open: async (_service, _team, _host, repo, background) => {
+        if (!at.connected) return undefined;
+        const { defaultBranch } = client;
+        return repo === undefined ? client : ({ ...client, defaultBranch: (r: string) => (at.reaches.add(background ? "background" : "foreground"), defaultBranch(r)) } as HostClient);
+      },
+      gitToken: async (_service, _team, _repo, _machine, reach) => {
+        if (reach?.background && !at.rest) throw new Error("background reads wait for their share");
+        return "sealed";
+      },
+    };
+  return at;
+}
+
+/** The default branch of the repo at its host. */
+const defaultNow = () => git(origin, "symbolic-ref", "--short", "HEAD");
+
+/** A checkout of the repo there named `name`, whose git goes to the bare repo. */
+function checkoutOf(name: string, host = "git.cafe"): { repo: string; root: string } {
+  const repo = `${host}/acme/${name}`;
+  const root = join(dir, name);
+  git(dir, "clone", "--quiet", origin, root);
+  pointAt(root, repo);
+  return { repo, root };
+}
+function pointAt(root: string, repo: string): void {
+  git(root, "config", "remote.origin.url", `https://${repo}.git`);
+  git(root, "config", `url.${origin}.insteadOf`, `https://${repo}.git`);
+}
+
+/** The commits told of the repo once it was scanned, in the order they landed. */
+async function told(repo: string): Promise<string[]> {
+  await one.service.db.transaction(a.id, (tx) => queueScan(tx, { repoKey: repo, base: "main" }));
+  await settle();
+  const shas = new Set((await db.admin<{ sha: string }[]>`select sha from landings where team_id = ${a.id} and repo_key = ${repo}`).map((l) => l.sha));
+  return git(origin, "rev-list", "--reverse", "main").split("\n").filter((sha) => shas.has(sha));
+}
+
+type Added = ProjectAddOutput & { refused?: unknown };
+/** `project_add` by a person, and what it said the repo's lead needs. */
+async function add(input: { path?: string; url?: string; dest?: string }): Promise<{ added: Added; says: string }> {
+  await alive();
+  if (input.path !== undefined) await inspected(input.path);
+  const added = await ada.call<Added>("project_add", { machineId: "devbox", intro: false, ...input });
+  expect(added.refused).toBeUndefined();
+  return { added, says: added.inspect?.leadNeeds ?? "" };
+}
+
+test("a GitCafe repo added from a checkout a month old: a commit pushed before the add is never told, an older one pushed after it is", async () => {
+  const host = connected();
+  const { repo, root } = checkoutOf("old");
+  // Made and pushed since that checkout's last fetch, right before the add.
+  await push("Five minutes before", "old-before.txt", clock.now() - 5 * 60_000);
+  expect((await add({ path: root })).says).not.toContain("couldn't be read");
+  // Made yesterday, pushed now; an agent's fetch moves the checkout past it before the first scan.
+  const after = await push("Made yesterday", "old-after.txt", clock.now() - DAY);
+  git(root, "fetch", "--quiet", "origin");
+  expect(await told(repo)).toEqual([]);
+  host.rest = true;
+  expect(await told(repo)).toEqual([after]);
+  const next = await push("Made last week", "old-next.txt", clock.now() - 7 * DAY);
+  expect(await told(repo)).toEqual([after, next]);
+});
+
+test("a GitCafe repo added from a checkout with a main of its own and no origin/main: what is pushed before its first scan is told", async () => {
+  const host = connected();
+  const { repo, root } = checkoutOf("bare-main");
+  git(root, "remote", "set-head", "origin", "--delete");
+  git(root, "update-ref", "-d", "refs/remotes/origin/main");
+  await add({ path: root });
+  const after = [await push("One", "bare-main.txt"), await push("Two", "bare-main.txt")];
+  expect(await told(repo)).toEqual([]);
+  host.rest = true;
+  expect(await told(repo)).toEqual(after);
+});
+
+test("a GitCafe repo cloned by the add, and one added to a bot: a push its checkout fetched before its first scan is told", async () => {
+  const host = connected();
+  const { added } = await add({ url: "https://git.cafe/acme/cloned", dest: join(dir, "cloned") });
+  const ended = async () => (await db.admin<{ data: { type: string } }[]>`select data from events where team_id = ${a.id} and data #>> '{data,addId}' = ${added.addId!} and data ->> 'type' in ('project.added', 'project.add_failed')`)[0]?.data.type;
+  await until(async () => (await ended()) !== undefined, "the clone's end");
+  expect(await ended()).toBe("project.added");
+  const { repo, root } = checkoutOf("second");
+  await inspected(root);
+  expect((await ada.call<{ refused?: unknown }>("project_repo_add", { machineId: "devbox", projectId: "shop", path: root })).refused).toBeUndefined();
+  const after = await push("Right after", "cloned.txt");
+  for (const at of [join(dir, "cloned"), root]) git(at, "fetch", "--quiet", "origin");
+  host.rest = true;
+  expect(await told("git.cafe/acme/cloned")).toEqual([after]);
+  expect(await told(repo)).toEqual([after]);
+});
+
+test("a bot's checkout that gets its GitCafe origin later starts where the base was when that was seen", async () => {
+  const host = connected();
+  const root = join(dir, "later");
+  git(dir, "clone", "--quiet", origin, root);
+  git(root, "remote", "remove", "origin");
+  await project(db, a.id, "devbox", "later");
+  await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = 'later'`;
+  git(root, "remote", "add", "origin", "https://git.cafe/acme/later.git");
+  pointAt(root, "git.cafe/acme/later");
+  git(root, "fetch", "--quiet", "origin");
+  git(root, "remote", "set-head", "origin", "main");
+  await one.service.db.transaction(a.id, (tx) => queueBind(tx, "devbox"));
+  await settle();
+  const after = await push("After the origin", "later.txt");
+  host.rest = true;
+  expect(await told("git.cafe/acme/later")).toEqual([after]);
+});
+
+test("a GitCafe that doesn't say where the base is as its repo is added: the add says so, and the first scan's answer is the start", async () => {
+  const host = connected();
+  host.down = true;
+  const { repo, root } = checkoutOf("unread");
+  expect((await add({ path: root })).says).toStartWith("GitCafe couldn't be read just now: what lands is told from fleetd's first read of it on. ");
+  const missed = await push("Before the first read", "unread.txt");
+  host.rest = true;
+  expect(await told(repo)).toEqual([]);
+  const next = await push("After the first read", "unread.txt");
+  expect(await told(repo)).toEqual([next]);
+  expect(missed).not.toBe(next);
+});
+
+test("adding a GitHub repo asks nothing more: its first scan is its start, as before", async () => {
+  connected();
+  const { root } = checkoutOf("onhub");
+  pointAt(root, "github.com/acme/onhub");
+  asks.length = 0;
+  await add({ path: root });
+  expect(asks.filter((ask) => ask.cwd === root)).toEqual([]);
+  expect(await db.admin`select 1 from landing_watch where team_id = ${a.id} and repo_key = 'github.com/acme/onhub'`).toEqual([]);
+});
+
+/** What a folder has checked out or recorded, and what the node, which can't ask the host, then takes for its default branch. */
+const FOLDERS: [name: string, set: (root: string) => void, node: string | undefined][] = [
+  ["main", () => {}, "main"],
+  ["topic", (root) => (forget(root), git(root, "switch", "--quiet", "-c", "topic")), "topic"],
+  ["detached", (root) => (forget(root), git(root, "switch", "--quiet", "--detach")), undefined],
+  ["no-head", (root) => forget(root), "main"],
+  ["old-head", (root) => git(root, "remote", "set-head", "origin", "topic"), "topic"],
+];
+/** Nothing recorded of the remote's HEAD, as after its origin was removed and added again. */
+const forget = (root: string) => git(root, "remote", "set-head", "origin", "--delete");
+
+/** The repo's watches: the base each is of, and where it is. */
+const watches = (repo: string) => db.admin<{ base: string; last_sha: string }[]>`select base, last_sha from landing_watch where team_id = ${a.id} and repo_key = ${repo}`;
+/** Only the project the machine began with: each pass reads every folder there, so those of tests done would slow the next. */
+async function onlyShop(): Promise<void> {
+  for (const table of ["work_projects", "repos", "projects"]) await db.admin.unsafe(`delete from ${table} where team_id = $1 and project_id <> 'shop'`, [a.id]);
+}
+/** The machine's folders read again. */
+async function rebind(): Promise<void> {
+  await one.service.db.transaction(a.id, (tx) => queueBind(tx, "devbox"));
+  await settle();
+}
+
+type Branch = "main" | "topic";
+/** A pass over the folder, `after` minutes (one) and what changed since the last: the base it is then bound to, and how often the host was asked. */
+type Step = { after?: number; host?: Branch; link?: "answers" | "down" | "not connected"; folder?: Branch | "none"; again?: true; base: Branch; asked: 0 | 1 };
+/**
+ * Every case of a folder's base on GitCafe and Origin: whether the host can be asked, whether the folder's origin/HEAD
+ * says the same, and the host's default changing later, with an outage at each point. A row begins with a folder never
+ * seen, the host answering that its default is main, and the folder saying the same.
+ */
+const CASES: [name: string, ...Step[]][] = [
+  // Seen for the first time.
+  ["first seen, the folder agrees", { base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["first seen, the folder says another", { folder: "topic", base: "main", asked: 1 }],
+  ["first seen, the folder says none", { folder: "none", base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["first seen in an outage, the folder agrees", { link: "down", base: "main", asked: 1 }, { base: "main", asked: 1 }, { link: "answers", base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["first seen in an outage, the folder says another", { link: "down", folder: "topic", base: "topic", asked: 1 }, { base: "topic", asked: 1 }, { link: "answers", base: "main", asked: 1 }],
+  ["first seen in an outage, the folder says none", { link: "down", folder: "none", base: "main", asked: 1 }, { link: "answers", base: "main", asked: 1 }],
+  ["first seen in an outage, in which the host's default changes", { link: "down", base: "main", asked: 1 }, { host: "topic", base: "main", asked: 1 }, { link: "answers", base: "topic", asked: 1 }],
+  ["first seen in an outage, in which the folder changes its word", { link: "down", folder: "topic", base: "topic", asked: 1 }, { folder: "main", base: "topic", asked: 1 }, { link: "answers", base: "main", asked: 1 }],
+  ["first seen with the host not connected: the folder's word, until it is", { link: "not connected", folder: "topic", base: "topic", asked: 0 }, { folder: "main", base: "main", asked: 0 }, { folder: "topic", base: "topic", asked: 0 }, { link: "answers", base: "main", asked: 1 }],
+  // Named by the host, whose default stays.
+  ["named by the host, the folder agrees: asked again after an hour", { base: "main", asked: 1 }, { after: 58, base: "main", asked: 0 }, { after: 2, base: "main", asked: 1 }, { after: 58, base: "main", asked: 0 }, { after: 2, base: "main", asked: 1 }],
+  ["named by the host, the folder says another: asked at every pass", { folder: "topic", base: "main", asked: 1 }, { base: "main", asked: 1 }, { after: 61, base: "main", asked: 1 }],
+  ["named by the host, the folder changes its word", { base: "main", asked: 1 }, { folder: "topic", base: "main", asked: 1 }, { folder: "none", base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["named by the host, then an outage longer than an hour", { base: "main", asked: 1 }, { link: "down", base: "main", asked: 0 }, { after: 61, base: "main", asked: 1 }, { base: "main", asked: 1 }, { link: "answers", base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["named by the host, then an outage in which the folder says another", { base: "main", asked: 1 }, { link: "down", folder: "topic", base: "main", asked: 1 }, { after: 61, base: "main", asked: 1 }, { link: "answers", base: "main", asked: 1 }],
+  ["named by the host against the folder, then no longer connected: it stays until the folder changes its word", { folder: "topic", base: "main", asked: 1 }, { link: "not connected", after: 61, base: "main", asked: 0 }, { folder: "main", base: "main", asked: 0 }, { folder: "none", base: "main", asked: 0 }, { link: "answers", base: "main", asked: 1 }],
+  // Named by the host, whose default changes later.
+  ["the host's default changes, the folder still says the old one: seen within the hour", { base: "main", asked: 1 }, { host: "topic", base: "main", asked: 0 }, { after: 60, base: "topic", asked: 1 }, { base: "topic", asked: 1 }],
+  ["the host's default changes, the folder says none: seen within the hour", { folder: "none", base: "main", asked: 1 }, { host: "topic", base: "main", asked: 0 }, { after: 60, base: "topic", asked: 1 }, { base: "topic", asked: 0 }],
+  ["the host's default changes and the folder follows: seen at the next pass", { base: "main", asked: 1 }, { host: "topic", folder: "topic", base: "topic", asked: 1 }, { base: "topic", asked: 0 }],
+  ["the host's default changes to what the folder said all along: seen at the next pass", { folder: "topic", base: "main", asked: 1 }, { host: "topic", base: "topic", asked: 1 }, { base: "topic", asked: 0 }],
+  ["the host's default changes and changes back", { base: "main", asked: 1 }, { host: "topic", after: 60, base: "topic", asked: 1 }, { host: "main", base: "main", asked: 1 }, { base: "main", asked: 0 }],
+  ["the host's default changes just before an outage", { base: "main", asked: 1 }, { host: "topic", link: "down", base: "main", asked: 0 }, { after: 60, base: "main", asked: 1 }, { link: "answers", base: "topic", asked: 1 }],
+  ["the host's default changes and the folder follows, both in an outage", { base: "main", asked: 1 }, { link: "down", base: "main", asked: 0 }, { host: "topic", folder: "topic", base: "main", asked: 1 }, { link: "answers", base: "topic", asked: 1 }, { base: "topic", asked: 0 }],
+  ["the host's default changes in an outage shorter than the hour: seen within the hour", { base: "main", asked: 1 }, { link: "down", host: "topic", after: 20, base: "main", asked: 0 }, { link: "answers", after: 20, base: "main", asked: 0 }, { after: 20, base: "topic", asked: 1 }],
+  ["the host's default changes, then an outage once it was seen", { base: "main", asked: 1 }, { host: "topic", after: 60, base: "topic", asked: 1 }, { link: "down", base: "topic", asked: 1 }, { after: 61, base: "topic", asked: 1 }, { link: "answers", base: "topic", asked: 1 }],
+  ["the host's default changes while it isn't connected: the folder's new word, then the host's", { base: "main", asked: 1 }, { link: "not connected", host: "topic", base: "main", asked: 0 }, { folder: "topic", base: "topic", asked: 0 }, { link: "answers", base: "topic", asked: 1 }],
+  ["the host's default changes while it isn't connected, unknown to the folder: seen within the hour", { base: "main", asked: 1 }, { link: "not connected", host: "topic", base: "main", asked: 0 }, { link: "answers", after: 60, base: "topic", asked: 1 }],
+  // The folder added again.
+  ["added again: the host is asked at the next pass", { folder: "none", base: "main", asked: 1 }, { host: "topic", base: "main", asked: 0 }, { again: true, base: "topic", asked: 1 }],
+  ["added again with the host not connected: what the host said stays", { folder: "topic", base: "main", asked: 1 }, { link: "not connected", again: true, base: "main", asked: 0 }, { link: "answers", base: "main", asked: 1 }],
+];
+/** The branch's scan, run now. */
+async function scanned(repo: string, base: string): Promise<void> {
+  await one.service.db.transaction(a.id, (tx) => queueScan(tx, { repoKey: repo, base }));
+  await settle();
+}
+/** A commit pushed to the branch outside fleetd. */
+function outside(branch: Branch): string {
+  git(mine, "fetch", "--quiet", "origin");
+  const sha = git(mine, "commit-tree", `${git(origin, "rev-parse", "main")}^{tree}`, "-p", git(origin, "rev-parse", branch), "-m", `Outside, to ${branch}`);
+  git(mine, "push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
+  if (branch === "main") git(mine, "reset", "--quiet", "--hard", sha);
+  return sha;
+}
+
+for (const [host, key] of [["GitCafe", "git.cafe"], ["Origin", "origin.cursor.com"]] as const) {
+  for (const [folder, set, node] of FOLDERS) {
+    for (const tipRead of [true, false]) {
+      test(`a private ${host} repo added from a folder (${folder}) follows the host's main${tipRead ? ": a push right after is told" : ", its commit unread: the add says so, and what follows the first read is told"}`, async () => {
+        await onlyShop();
+        const at = connected();
+        git(origin, "branch", "--force", "topic", "main");
+        const { repo, root } = checkoutOf(`${host}-${folder}${tipRead ? "" : "-unread"}`.toLowerCase(), key);
+        set(root);
+        at.down = !tipRead;
+        const { added, says } = await add({ path: root });
+        expect(facts.get(root)?.defaultBranch).toBe(node);
+        expect(says.startsWith(`${host} couldn't be read just now`)).toBe(!tipRead);
+        const start = git(origin, "rev-parse", "main");
+        expect([...(await watches(repo))]).toEqual(tipRead ? [{ base: "main", last_sha: start }] : []);
+        const project = { machineId: "devbox", projectId: added.projectId! };
+        const bound = () => one.service.db.transaction(a.id, (tx) => scopeOf(tx, project));
+        expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+        // The folder read again, by the bind of every pass, while the host answers or not: still main.
+        const after = await push(`After ${folder}`, `${folder}.txt`);
+        await rebind();
+        expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+        at.rest = true;
+        at.down = false;
+        await rebind();
+        expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+        expect(await told(repo)).toEqual(tipRead ? [after] : []);
+        const next = await push(`Next ${folder}`, `${folder}.txt`);
+        expect(await told(repo)).toEqual(tipRead ? [after, next] : [next]);
+        expect((await watches(repo)).map((w) => w.base)).toEqual(["main"]);
+      });
+    }
+  }
+
+  test(`a bot's folder that gets its private ${host} origin later: the host's default branch is its base, the folder's own only while the host can't be read`, async () => {
+    await onlyShop();
+    const at = connected();
+    git(origin, "branch", "--force", "topic", "main");
+    const later = async (name: string, set: (root: string) => void) => {
+      const { repo, root } = checkoutOf(name, key);
+      set(root);
+      await project(db, a.id, "devbox", name);
+      await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = ${name}`;
+      await rebind();
+      return { repo, bound: () => one.service.db.transaction(a.id, (tx) => scopeOf(tx, { machineId: "devbox", projectId: name })) };
+    };
+    for (const [folder, set] of FOLDERS) {
+      const { repo, bound } = await later(`later-${folder}-${host}`.toLowerCase(), set);
+      expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+      expect([...(await watches(repo))]).toEqual([{ base: "main", last_sha: git(origin, "rev-parse", "main") }]);
+    }
+    // Seen first while the host is down: the folder's word serves meanwhile, and the host's replaces it once it answers.
+    at.down = true;
+    for (const [folder, set, node] of FOLDERS) {
+      const { repo, bound } = await later(`later-down-${folder}-${host}`.toLowerCase(), set);
+      const guess = folder === "old-head" ? node : "main";
+      expect(await bound()).toEqual({ repoKey: repo, base: guess! });
+      await rebind();
+      expect(await bound()).toEqual({ repoKey: repo, base: guess! });
+      at.down = false;
+      at.rest = true;
+      await rebind();
+      expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+      expect(await watches(repo)).toContainEqual({ base: "main", last_sha: git(origin, "rev-parse", "main") });
+      const after = await push(`After the outage ${folder}`, `later-${folder}-${key}.txt`);
+      expect(await told(repo)).toEqual([after]);
+      at.down = true;
+      await rebind();
+      expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+    }
+  });
+
+  test(`a private ${host} repo bound before ${host} was connected follows the host's main once it is, and a folder added again keeps the base saved`, async () => {
+    await onlyShop();
+    const at = connected();
+    at.rest = true;
+    git(origin, "branch", "--force", "topic", "main");
+    const { repo, root } = checkoutOf(`${host}-unconnected`.toLowerCase(), key);
+    git(root, "remote", "set-head", "origin", "topic");
+    at.connected = false;
+    const { added } = await add({ path: root });
+    const bound = () => one.service.db.transaction(a.id, (tx) => scopeOf(tx, { machineId: "devbox", projectId: added.projectId! }));
+    expect(await bound()).toEqual({ repoKey: repo, base: "topic" });
+    await rebind();
+    expect(await bound()).toEqual({ repoKey: repo, base: "topic" });
+    at.connected = true;
+    await rebind();
+    expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+    const after = await push("After the host was connected", `unconnected-${key}.txt`);
+    expect(await told(repo)).toEqual([after]);
+    // The host held or gone again: what the folder says never replaces what the host said.
+    at.connected = false;
+    await add({ path: root });
+    expect(await bound()).toEqual({ repoKey: repo, base: "main" });
+  });
+
+  for (const [name, ...steps] of CASES)
+    test(`the base of a private ${host} repo: ${name}`, async () => {
+      await onlyShop();
+      const at = connected();
+      at.rest = true;
+      git(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+      git(origin, "branch", "--force", "topic", "main");
+      try {
+        const id = `case-${CASES.findIndex((c) => c[0] === name)}-${host}`.toLowerCase();
+        const { repo, root } = checkoutOf(id, key);
+        await project(db, a.id, "devbox", id);
+        await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${root}::text)) where team_id = ${a.id} and project_id = ${id}`;
+        const bound = () => one.service.db.transaction(a.id, (tx) => scopeOf(tx, { machineId: "devbox", projectId: id }));
+        let base = "";
+        for (const [n, step] of steps.entries()) {
+          clock.at += (step.after ?? 1) * 60_000;
+          if (step.host) git(origin, "symbolic-ref", "HEAD", `refs/heads/${step.host}`);
+          if (step.link) [at.down, at.connected] = [step.link === "down", step.link !== "not connected"];
+          if (step.folder === "none") forget(root);
+          else if (step.folder) git(root, "remote", "set-head", "origin", step.folder);
+          if (step.again) {
+            expect((await add({ path: root })).added.projectId).toBe(id);
+            expect((await bound())?.base).toBe(base);
+          }
+          at.asked.length = 0;
+          await rebind();
+          base = step.base;
+          expect({ step: n + 1, ...(await bound()), asked: at.asked.length }).toEqual({ step: n + 1, repoKey: repo, base, asked: step.asked });
+        }
+        // What the bot is then told of: a push to that branch, and to no other.
+        await scanned(repo, base);
+        const pushes = { main: outside("main"), topic: outside("topic") };
+        await scanned(repo, base);
+        expect((await db.admin<{ sha: string }[]>`select sha from landings where team_id = ${a.id} and repo_key = ${repo}`).map((l) => l.sha)).toEqual([pushes[base as Branch]]);
+        expect([...at.reaches].filter((reach) => reach !== "background")).toEqual([]);
+      } finally {
+        git(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+      }
+    });
+
+  test(`${host} moves the default back to main`, async () => {
+    await onlyShop();
+    const at = connected();
+    at.rest = true;
+    git(origin, "branch", "--force", "topic", "main");
+    const { root, repo } = checkoutOf(`default-back-${host}`.toLowerCase(), key);
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/topic");
+    try {
+      const { added } = await add({ path: root });
+      const bound = () => one.service.db.transaction(a.id, (tx) => scopeOf(tx, { machineId: "devbox", projectId: added.projectId! }));
+      const pass = async () => {
+        await rebind();
+        await scanned(repo, (await bound())!.base);
+      };
+      await pass();
+      expect((await bound())?.base).toBe("topic");
+      git(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+      git(root, "remote", "set-head", "origin", "-a");
+      await pass();
+      const sha = await push("on new default", `on-new-${key}.txt`);
+      await pass();
+      expect((await db.admin<{ sha: string }[]>`select sha from landings where team_id = ${a.id} and repo_key = ${repo}`).map((l) => l.sha)).toEqual([sha]);
+    } finally {
+      git(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+    }
+  });
+}

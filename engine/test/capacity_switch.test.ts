@@ -1,0 +1,340 @@
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Task } from "fleetd/contracts";
+import { launchIds } from "fleetd/hub/executor/launch_call";
+import { requestId } from "fleetd/hub/tasks/launch";
+import { switched } from "fleetd/hub/tasks/recovery";
+import { companyOf } from "fleetd/shared/ai_models";
+import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_TURN_ACCOUNT } from "fleetd/shared/node_link";
+import { append, type Run } from "../src/area.ts";
+import { ensureChat } from "../src/chat/flow.ts";
+import { add } from "../src/chat/messages.ts";
+import type { Instance } from "../src/instance.ts";
+import { follow } from "../src/leads/follow.ts";
+import { launchProfile, switchIfDue } from "../src/leads/fresh.ts";
+import { ports, STARTS } from "../src/leads/ports.ts";
+import { launchedOf } from "../src/leads/start.ts";
+import { setSwitch } from "../src/projects/ai_models.ts";
+import { replacement } from "../src/projects/capacity.ts";
+import { pickProfile, runsOn, setPick } from "../src/projects/picks.ts";
+import { profiles } from "../src/projects/profiles.ts";
+import { executors } from "../src/tasks/executor/index.ts";
+import { follower } from "../src/tasks/follow.ts";
+import { HANDOFF, handoffJob, ready } from "../src/tasks/handoff.ts";
+import { locked, tasks, write } from "../src/tasks/tasks.ts";
+import { continueId, continues } from "../src/tasks/usage/port.ts";
+import { read } from "../src/tasks/usage/state.ts";
+import { limitHit, TICK, tick } from "../src/tasks/usage/usage.ts";
+import { answered } from "../src/vault/account_stop.ts";
+import { database, instance, project, type TestDb, team, whole } from "./harness.ts";
+
+const start = Date.UTC(2031, 4, 6);
+const reset = start + 3_600_000;
+const clock = { at: start, now: () => clock.at };
+const opus = "claude-opus-5-5";
+const astra = "gpt-6.3-astra";
+const bot = { machineId: "devbox", projectId: "shop" };
+const thread = { machineId: bot.machineId, threadId: "original" };
+const at = new Date(start).toISOString();
+const limited = { ...thread, at, seq: 1, type: "thread.usage_limited", summary: "out", data: { runId: "run", usageClass: "usage_limit", resumeAt: new Date(reset).toISOString() } } as const;
+const credit = { ...thread, at, seq: 2, type: "thread.failed", summary: "out", data: { runId: "run", error: { class: "invalid_request", message: "Your credit balance is too low" } } } as const;
+let db: TestDb;
+let app: Instance;
+
+beforeAll(async () => {
+  db = await database();
+  app = await instance(db, "cloud", { clock });
+});
+afterAll(async () => {
+  await app.stop();
+  await db.drop();
+});
+
+async function setup(name: string, role: "agents" | "leads") {
+  clock.at = start;
+  const id = await team(db, name);
+  const order = await project(db, id, bot.machineId, bot.projectId);
+  const service = app.service;
+  const run = <Result>(work: (run: Run) => Promise<Result>) => whole(service.db, id, (tx) => work({ tx, clock, service, team: id }));
+  await run(async ({ tx }) => {
+    const [link] = await tx`insert into connections (connection_id, instance_id, kind, subject) values (gen_random_uuid(), ${app.id}, 'node', 'devbox') returning connection_id`;
+    const caps = [CAP_CLAUDE_ACCOUNTS, CAP_MODEL_ACCOUNTS, CAP_CODEX, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES];
+    await tx`insert into machine_links (machine_id, connection_id, link_id, seen_ms, runner, capabilities) values ('devbox', ${link!.connection_id}, 1, 0, '{}', ${caps})`;
+    await tx`insert into machines (machine_id, data) values ('devbox', '{"machineId":"devbox","name":"devbox"}')`;
+    await tx`insert into claude_accounts (account, data) values ('openai', ${{ sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: at }}::jsonb)`;
+    await setSwitch(tx, clock, astra, true);
+    await setSwitch(tx, clock, opus, true);
+    await setPick(tx, clock, bot, role, { model: opus, reasoning: "high" });
+    await setPick(tx, clock, bot, role === "agents" ? "leads" : "agents", { model: astra, reasoning: "medium" });
+    const profile = await pickProfile(tx, clock, bot, role);
+    if (role === "agents") {
+      const task: Task = { ...order, taskId: "T1", kind: "write", state: "running", title: "Ship it", prompt: "Ship it", branch: "feature", attempt: 1, profile, threadRef: thread, createdAt: at };
+      await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, pending_message, funding_requesters, data)
+        values (1, 'devbox', 'shop', ${order.workstreamId}, 'running', 'original', 'Keep the tests', '[]', ${task}::jsonb)`;
+    } else {
+      const picked = await STARTS.leadProfile(tx, clock, bot);
+      await tx`insert into leads (machine_id, project_id, thread_id, started_at, session_generation, profile, profile_launched)
+        values ('devbox', 'shop', 'original', ${at}, 1, ${profile}, ${launchedOf(picked)})`;
+      await ensureChat(tx, clock, bot);
+      await add(tx, clock, bot, { author: "human", text: "Please keep my pending request" });
+      await tx`insert into lead_follow (cursor) values (0) on conflict do nothing`;
+    }
+  });
+  return { id, run, service };
+}
+
+async function handoff(id: string, attempt: number, input?: string) {
+  const service = app.service;
+  const executor = executors(service);
+  const calls = spyOn(executor, "call").mockRejectedValue(new Error("unavailable"));
+  const actions = spyOn(executor.views, "actions").mockResolvedValue([]);
+  const messages = spyOn(executor.views, "messages").mockResolvedValue(input ? [{ id: "run", role: "user", text: input, createdAt: at }] : []);
+  try {
+    const job = handoffJob({ actionTexts: async () => [], origin: async () => null, branchPr: async () => undefined, enqueue: async () => undefined });
+    await job.outside({ service, team: id, clock }, { kind: HANDOFF, jobId: "1", attempts: 0, data: { task: "T1", attempt } });
+  } finally {
+    messages.mockRestore();
+    actions.mockRestore();
+    calls.mockRestore();
+  }
+}
+
+test.each([{ recovered: false }, { recovered: true }])("another failed launch keeps instructions and only retries a recovered login: recovered=$recovered", async ({ recovered }) => {
+  const { run, service, id } = await setup(`retry-${recovered}`, "agents");
+  const events = follower(clock, service);
+  await run(async (context) => {
+    const { tx } = context;
+    await tx`insert into claude_accounts (account, data) select 'hub', data from claude_accounts where account = 'openai'`;
+    await tx`insert into thread_accounts (machine_id, thread_id, account) values ('devbox','original','hub'), ('devbox','other','hub'), ('devbox','replacement','openai:hub')`;
+    await append(tx, clock, credit);
+    await limitHit(context, thread.machineId, thread.threadId, credit);
+    await events.apply(tx, credit);
+  });
+  await handoff(id, 2, "Address the review");
+  const queue = tasks(service.db, clock, {
+    connected: async () => true, handoff: ready, resume: { run: () => "unused", send: async () => {} },
+    launch: async () => ({ threadId: "replacement" }),
+  }, { follower: events });
+  const task = (await queue.start(id, "T1"))!;
+  expect(task.threadRef?.threadId).toBe("replacement");
+  await run(async (context) => {
+    const { tx } = context;
+    await setPick(tx, clock, bot, "leads", { model: opus, reasoning: "high" });
+    await tx`insert into claude_accounts (account, data) select 'gemini', data from claude_accounts where account = 'openai'`;
+    await setSwitch(tx, clock, "gemini-4-neon", true);
+    if (recovered) {
+      clock.at++;
+      for (const type of ["thread.started", "thread.completed"]) {
+        const event = { ...thread, threadId: "other", type, at: new Date(clock.at).toISOString(), summary: type, data: { runId: "other-run" } };
+        await append(tx, clock, event);
+        // As the bots' follower does with every turn that completes: the account's stop is over.
+        if (type === "thread.completed") await answered(tx, { ...event, seq: 0 });
+      }
+    }
+    const runId = launchIds(thread.machineId, requestId(task, ["2"])).runId;
+    const failed = { ...credit, threadId: "replacement", data: { ...credit.data, runId } };
+    await append(tx, clock, failed);
+    await limitHit(context, thread.machineId, failed.threadId, failed);
+    expect((await read(tx)).outOfCapacity("devbox@hub", opus, clock.at)).toBe(!recovered);
+    await events.apply(tx, failed);
+    const next = (await locked(tx, 1))!;
+    expect(next.attempt).toBe(3);
+    expect(companyOf((await profiles.byName(tx, next.profile!))!.model)).toBe(recovered ? "claude" : "google");
+  });
+  await handoff(id, 3);
+  await run(async ({ tx }) => {
+    const text = (await ready(tx, (await locked(tx, 1))!))!.text;
+    expect(text.match(/Address the review/g)).toHaveLength(1);
+    expect(text.match(/Keep the tests/g)).toHaveLength(1);
+  });
+});
+
+test.each(["leads", "agents"] as const)("%s: retrying on a spare sign-in does not also hand the request to another model", async (role) => {
+  const { run, service } = await setup(`spare-${role}`, role);
+  await run(async (context) => {
+    const { tx } = context;
+    const account = "p_aaaaaaaa";
+    const spare = `${account}.${"b".repeat(32)}`;
+    const plan = { connectedAt: at, sealedOn: [{ machineId: thread.machineId }] };
+    await tx`insert into people (person_id, name, role, created_ms) values (${account}, 'Ada', 'owner', 0)`;
+    await tx`insert into claude_accounts (account, data) values (${account}, ${plan}::jsonb), (${spare}, ${plan}::jsonb)`;
+    await tx`insert into thread_accounts (machine_id, thread_id, account) values ('devbox', 'original', ${account})`;
+    await tx`update machine_links set capabilities = capabilities || ${[CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT]}::jsonb`;
+    await append(tx, clock, limited);
+    await limitHit(context, thread.machineId, thread.threadId, limited);
+    const clientRequestId = continueId(thread, limited.at);
+    expect(await tx`select 1 from queued_writes where client_request_id = ${clientRequestId}`).toHaveLength(role === "leads" ? 1 : 0);
+    if (role === "leads") {
+      await follow(context);
+      expect((await launchProfile(tx, service, bot)).model).toBe(opus);
+    } else {
+      const events = await tx`select seq, data from events where type in ('thread.usage_limited', 'usage.resumed') order by seq`;
+      const taskEvents = follower(clock, service);
+      for (const event of events) await taskEvents.apply(tx, { ...event.data, seq: Number(event.seq) });
+      expect(await locked(tx, 1)).toMatchObject({ state: "queued", attempt: 2, threadRef: thread, parked: { since: limited.at } });
+    }
+  });
+});
+
+test.each(["leads", "agents"] as const)("%s: a capacity outage never changes provider into or out of Grok Build", async (role) => {
+  const { run } = await setup(`grok-${role}`, role);
+  await run(async ({ tx }) => {
+    await tx`insert into claude_accounts (account, data) select 'xai', data from claude_accounts where account = 'openai'`;
+    const grok = "grok-4.7";
+    await setSwitch(tx, clock, grok, true);
+    const spare = async (model: string) => replacement(tx, clock, limited, bot, role, { model, effort: "high" }, "original", null, undefined,
+      async (choice) => choice.model === (model === grok ? astra : grok));
+    expect(await spare(grok)).toBeUndefined();
+    expect(await spare(astra)).toBeUndefined();
+  });
+});
+
+test.each(["leads", "agents"] as const)("%s: a capacity switch leaves alone a provider whose own key is stopped", async (role) => {
+  const { run, service } = await setup(`stopped-${role}`, role);
+  await run(async (context) => {
+    const { tx } = context;
+    await tx`update claude_accounts set data = data || ${{ stop: { why: "key", provider: "openai", line: "OpenAI key was refused", at, looks: 0 } }}::jsonb where account = 'openai'`;
+    await append(tx, clock, credit);
+    if (role === "leads") {
+      await follow(context);
+      expect((await launchProfile(tx, service, bot)).model).toBe(opus);
+      const [lead] = await tx`select switch_due from leads`;
+      expect(Number(lead!.switch_due)).toBe(0);
+    } else {
+      await follower(clock, service).apply(tx, credit);
+      expect((await locked(tx, 1))!.recovery?.signature).not.toBe("Capacity");
+    }
+  });
+});
+
+test("a pinned writer hands off immediately at the same effort; neither the reset nor a second outage revives the old thread", async () => {
+  const { run, service, id } = await setup("writer", "agents");
+  const sent: string[] = [];
+  continues(service).send = async (_tx, _id, target) => { sent.push(target.threadId); };
+  const events = follower(clock, service);
+  await run(async (context) => {
+    const { tx } = context;
+    await append(tx, clock, limited);
+    await limitHit(context, thread.machineId, thread.threadId, limited);
+    expect((await read(tx)).parked(thread)).toBeDefined();
+    await events.apply(tx, limited);
+    const queued = await locked(tx, 1);
+    expect(queued).toMatchObject({ state: "queued", attempt: 2, recovery: { mode: "fresh", nextAt: at, count: 0 }, threadRef: thread });
+    expect(queued?.parked).toBeUndefined();
+    expect(await profiles.byName(tx, queued!.profile!)).toMatchObject({ model: astra, effort: "high" });
+    expect((await runsOn(tx, bot, "agents")).model).toBe(opus);
+    expect(await ready(tx, queued!)).toBeUndefined();
+    expect(await tx`select 1 from jobs where kind = 'tasks.handoff'`).toHaveLength(1);
+  });
+  await handoff(id, 2, "Finish the rollout");
+  const launches: string[] = [];
+  const queue = tasks(service.db, clock, {
+    connected: async () => true, handoff: ready, resume: { run: () => "unused", send: async () => { throw new Error("must launch fresh"); } },
+    launch: async (_team, task, handoff) => {
+      launches.push(handoff!);
+      expect(task.threadRef?.threadId).toBe(launches.length === 1 ? "original" : "replacement");
+      return { threadId: launches.length === 1 ? "replacement" : "restored" };
+    },
+  }, { follower: events });
+  expect(await queue.start(id, "T1")).toMatchObject({ state: "running", previousThreads: [thread], branch: "feature" });
+  expect(launches[0]).toContain("ran out of capacity");
+  expect(launches[0]).toContain("Finish the rollout");
+  expect(launches[0]).toContain("Keep the tests");
+  await run(async (context) => {
+    expect(await context.tx`select 1 from events where type = 'chat.activity' and data::text like '%ran out of capacity%'`).toHaveLength(1);
+    await events.apply(context.tx, { ...limited, threadId: "replacement" });
+    expect(await locked(context.tx, 1)).toMatchObject({ state: "idle", attempt: 2 });
+    clock.at = reset;
+    await tick(context, limited.data.resumeAt);
+    expect(sent).toEqual([]);
+    const current = (await locked(context.tx, 1))!;
+    expect((await profiles.byName(context.tx, current.profile!))?.model).toBe(astra);
+    const { parked: _parked, ...rest } = current;
+    await write(context.tx, { ...rest, state: "queued", attempt: 3, recovery: switched(current.recovery, reset, "fresh start") });
+    await context.tx`update tasks set handoff = '{"attempt":3,"text":"Continue","doing":"testing"}'`;
+  });
+  const restored = await queue.start(id, "T1");
+  expect(restored).toMatchObject({ state: "running", threadRef: { threadId: "restored" } });
+  await run(async ({ tx }) => expect((await profiles.byName(tx, restored!.profile!))?.model).toBe(opus));
+});
+
+test("a replacement refused after reset but before retirement lets the lead resume once", async () => {
+  const { run, service, id } = await setup("refused-reset", "leads");
+  const due = start + 10_000;
+  const event = { ...limited, data: { ...limited.data, resumeAt: new Date(due).toISOString() } };
+  const sent: string[] = [];
+  continues(service).send = async (_tx, _id, target) => { sent.push(target.threadId); };
+  await run(async (context) => {
+    await append(context.tx, clock, event);
+    await limitHit(context, thread.machineId, thread.threadId, event);
+    await follow(context);
+    expect((await launchProfile(context.tx, service, bot)).model).toBe(astra);
+  });
+  await run(async (context) => {
+    clock.at = due;
+    await tick(context, event.data.resumeAt);
+    expect(sent).toEqual([]);
+  });
+  const gate = spyOn(ports(service).sources, "usageGate").mockResolvedValue("refused");
+  try {
+    expect(await switchIfDue(service, id, bot)).toBeUndefined();
+  } finally {
+    gate.mockRestore();
+  }
+  await run(async (context) => {
+    clock.at = due;
+    await tick(context, event.data.resumeAt);
+    expect(sent).toEqual([thread.threadId]);
+    expect((await launchProfile(context.tx, service, bot)).model).toBe(opus);
+    expect(await context.tx`select 1 from jobs where kind = ${TICK} and data = '{}'::jsonb`).toHaveLength(1);
+    await tick(context, undefined);
+    expect(sent).toEqual([thread.threadId]);
+  });
+});
+
+const pool = { ...limited, data: { ...limited.data, usageClass: "pool_exhausted" } };
+test.each([
+  { reason: "credit", event: credit },
+  { reason: "pool", event: pool },
+  { reason: "model", event: { ...pool, data: { ...pool.data, model: opus } } },
+])("a lead keeps its unanswered input, resumes once and leaves the pin intact: $reason", async ({ reason, event }) => {
+  const { run, service, id } = await setup(reason, "leads");
+  const launches: string[] = [];
+  const sends: string[] = [];
+  const resumes: string[] = [];
+  continues(service).send = async (_tx, _id, target) => { resumes.push(target.threadId); };
+  ports(service).starts = { ...STARTS, retire: async () => [], launch: async (_service, _team, _machine, input) => {
+    expect(input.switchProfile).toMatchObject({ model: astra, effort: "high" });
+    launches.push(input.prompt);
+    return "new-lead";
+  } };
+  ports(service).turns = { ...ports(service).turns, send: async (_run, target) => { sends.push(target.threadId); return { queued: false }; } };
+  await run(async (context) => {
+    await append(context.tx, clock, event);
+    if (event.type === limited.type) await limitHit(context, thread.machineId, thread.threadId, event);
+    await follow(context);
+    if (reason === "model") {
+      clock.at = reset;
+      await tick(context, limited.data.resumeAt);
+      expect((await read(context.tx)).parked(thread)).toBeDefined();
+    }
+  });
+  expect((await switchIfDue(service, id, bot))?.threadId).toBe("new-lead");
+  expect(await switchIfDue(service, id, bot)).toBeUndefined();
+  expect(launches).toHaveLength(1);
+  expect(launches[0]).toContain("Unanswered messages");
+  expect(launches[0]).toContain("Please keep my pending request");
+  expect(sends).toEqual(["new-lead"]);
+  await run(async (context) => {
+    const { tx } = context;
+    expect((await runsOn(tx, bot, "leads")).model).toBe(opus);
+    expect((await launchProfile(tx, service, bot)).model).toBe(astra);
+    if (reason === "pool") expect((await launchProfile(tx, service, bot, undefined, true)).model).toBe(astra);
+    clock.at = reset;
+    await tick(context, undefined);
+    expect((await read(tx)).parked(thread)).toBeUndefined();
+    expect(resumes).toEqual([]);
+    expect((await launchProfile(tx, service, bot)).model).toBe(astra);
+    expect((await launchProfile(tx, service, bot, undefined, true)).model).toBe(opus);
+    expect(await tx`select 1 from events where type = 'chat.activity' and data::text like '%ran out of capacity%'`).toHaveLength(1);
+  });
+});

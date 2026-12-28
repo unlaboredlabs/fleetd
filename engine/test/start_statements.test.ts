@@ -3,8 +3,9 @@
 // stop on purpose deletes the file: the next run writes it anew, and fails once.
 import { expect, test } from "bun:test";
 import type { Socket } from "bun";
+import { area as decisions } from "../src/decisions/area.ts";
 import { start } from "../src/instance.ts";
-import { AREAS, config, database, MIGRATIONS } from "./harness.ts";
+import { config, database, MIGRATIONS } from "./harness.ts";
 
 /** Stands between an instance and Postgres on `url`; `said` is every statement that passed. */
 function recorder(url: string) {
@@ -58,7 +59,7 @@ test("a start and a stop of an instance that isn't alone ask what they asked bef
   const between = recorder(db.directUrl);
   try {
     // Unprepared, so a statement asked twice is seen twice.
-    const one = await start(config({ ...db, directUrl: between.url, pooledUrl: between.url }, "one", { prepare: false }), { areas: AREAS, migrations: MIGRATIONS, timers: false });
+    const one = await start(config({ ...db, directUrl: between.url, pooledUrl: between.url }, "one", { prepare: false }), { areas: [decisions], migrations: MIGRATIONS, timers: false });
     await one.beat();
     await one.stop();
     // Several connections ask at once: which comes first differs from run to run, what is asked doesn't.
