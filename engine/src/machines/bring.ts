@@ -3,7 +3,6 @@
 // next computer it runs on. A repo with a host is cloned again there, so what may not be on the host is counted: commits
 // on any branch or worktree, and stashes. Whatever couldn't be brought or checked is named, and nothing is removed until
 // the person says so (`force`). Copies are only added here, so a removal cut off halfway is simply asked for again.
-import { createHash } from "node:crypto";
 import type { ProjectRef } from "fleetd/contracts";
 import { ToolError } from "fleetd/shared/errors";
 import { awayRemotes } from "fleetd/shared/history_copy";
@@ -39,7 +38,7 @@ type Bot = {
   title: string;
   seen: boolean;
   /** Its own folder there, when it is a repo with no host or none known: `repo` once the workspace knew it as one,
-   * `before` when the bot works elsewhere since, `earlier` those it took the place of. */
+   * `before` when the bot works elsewhere since, `earlier` those it took the place of there. */
   folder?: { repo: boolean; before: boolean; path?: string; earlier: string[] };
   /** Whose history it is, in words: a repo added to a bot is named. */
   history: string;
@@ -90,7 +89,7 @@ async function there(tx: Tx, caller: Call["caller"], m: string): Promise<{ bots:
     const added = own === undefined && row.repo !== null;
     // One of its added repos on no host is a folder of its own here.
     const extras = await tx<{ workspace_root: string }[]>`select workspace_root from project_checkouts c
-      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> '' and updated_ms > 0
+      where bot_machine_id = ${ref.machineId} and bot_project_id = ${ref.projectId} and run_machine_id = ${m} and repo_name <> ''
         and not exists (select 1 from repos r where r.machine_id = c.bot_machine_id and r.project_id = c.bot_project_id and r.name = c.repo_name and r.repo_key is null)`;
     const hosted = [
       ...(own?.repoKey && row.root ? [row.root] : []),
@@ -117,42 +116,22 @@ const reason = (error: unknown): string => {
 
 const counts = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : what === "stash" ? "es" : "s"}`;
 
-/** Runs git in `path` on `m`, for what it says; throws why it couldn't. */
-const gitIn = (call: Omit<Call, "tx">, m: string, path: string, until: number) => async (args: string[]) => {
-  const out = await within(LINKED.git(call.service, call.team, m, path, args), Math.max(0, Math.min(COUNT_MS, until - Date.now())));
-  if (out === undefined) throw new Error("the computer didn't answer");
-  if (out.code !== 0) throw new Error(`git failed there: ${out.out.trim().split("\n").at(-1) ?? ""}`);
-  return out.out;
-};
-
-/**
- * Has the repo in `path` take in what the folder `earlier`, whose place it took (../leads/folders.ts `putBack`), has on
- * its branches, tags and newest stash, so that comes along in its history, the branches as `earlier-<folder>/…`. What
- * can't come that way, in words; nothing when the person deleted that folder.
- */
-async function takeIn(call: Omit<Call, "tx">, m: string, path: string, earlier: string, until: number): Promise<string | undefined> {
-  const git = gitIn(call, m, path, until);
-  const as = createHash("sha256").update(earlier).digest("hex").slice(0, 8);
-  try {
-    const changed = await git(["-C", earlier, "status", "--porcelain"]);
-    await git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", earlier, `+refs/heads/*:refs/heads/earlier-${as}/*`, `+refs/*:refs/fleetd/earlier/${as}/*`]);
-    const loose = Number(await git(["-C", earlier, "rev-list", "--count", "--all", "--not", "--glob=refs/*"]));
-    const stashes = Number(await git(["-C", earlier, "rev-list", "--count", "--walk-reflogs", "--ignore-missing", "refs/stash", "--"]));
-    const only = [
-      ...(changed.trim() ? ["changes that aren't committed"] : []),
-      ...(loose > 0 ? [`${counts(loose, "commit")} on no branch`] : []),
-      ...(stashes > 1 ? [`${counts(stashes - 1, "stash")} below its newest`] : []),
-    ];
-    return only.length === 0 ? undefined : `its earlier folder ${earlier} has ${only.join(" and ")}`;
-  } catch (error) {
-    if (reason(error).includes("No such file or directory")) return undefined;
-    return `whether its earlier folder ${earlier} has work of its own couldn't be checked: ${reason(error)}`;
-  }
+/** The folder `earlier`, whose place `path` took on `m` (../leads/folders.ts `putBack`), in words: nothing of it is copied,
+ * whatever is in it. Undefined only once the person deleted it. */
+async function stillThere(call: Omit<Call, "tx">, m: string, path: string, earlier: string, until: number): Promise<string | undefined> {
+  const out = await within(LINKED.git(call.service, call.team, m, path, ["-c", "alias.there=!LC_ALL=C ls -d --", "there", earlier]), Math.max(0, Math.min(COUNT_MS, until - Date.now()))).catch(() => undefined);
+  if (out && out.code !== 0 && out.out.includes("No such file or directory")) return undefined;
+  return `its earlier folder ${earlier} isn't copied: delete it once nothing in it is needed`;
 }
 
 /** What the repo in `path` on `m` has that may not be on its host, in words; undefined when nothing. */
 async function unpushed(call: Omit<Call, "tx">, m: string, path: string, until: number): Promise<string | undefined> {
-  const git = gitIn(call, m, path, until);
+  const git = async (args: string[]) => {
+    const out = await within(LINKED.git(call.service, call.team, m, path, args), Math.max(0, Math.min(COUNT_MS, until - Date.now())));
+    if (out === undefined) throw new Error("the computer didn't answer");
+    if (out.code !== 0) throw new Error(`git failed there: ${out.out.trim().split("\n").at(-1) ?? ""}`);
+    return out.out;
+  };
   try {
     // What git knows of a remote that is gone, or of one on the computer itself, is on no host.
     const away = awayRemotes(await git(["remote", "-v"]));
@@ -224,22 +203,18 @@ export async function bring(call: Omit<Call, "tx">, m: string): Promise<Brought>
       const before = joined.get(key);
       const copying = forCaller(async () => {
         await before;
-        const { path, earlier } = bot.folder ?? { earlier: [] };
-        const whys: (string | undefined)[] = [];
-        if (path && link?.linked) for (const folder of earlier) whys.push(await takeIn(call, m, path, folder, until));
-        const kept = await keep(call, m, bot, link, copied.has(key));
-        const why = [kept.why, ...whys].filter((x) => x !== undefined).join("; ");
-        return why ? { ...kept, why } : kept;
+        return await keep(call, m, bot, link, copied.has(key));
       });
       joined.set(key, copying);
       void copying.finally(() => joined.get(key) === copying && joined.delete(key)).catch(() => {});
-      const [kept, ...hosted] = await Promise.all([
+      const [kept, ...others] = await Promise.all([
         within(copying, until - Date.now()),
         ...bot.hosted.map((path) => (link?.linked ? unpushed(call, m, path, until) : `whether everything in ${path} is on the repo's host couldn't be checked: ${m} is offline`)),
+        ...(bot.folder?.earlier ?? []).map((earlier) => stillThere(call, m, bot.folder?.path ?? earlier, earlier, until)),
       ]);
       if (kept?.moved) moved = true;
       if (kept && !kept.files) copied.add(key);
-      const whys = [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...hosted].filter((why) => why !== undefined);
+      const whys = [kept ? kept.why : `its files and Git history are still being copied: ${LATER}`, ...others].filter((why) => why !== undefined);
       if (whys.length > 0) told.set(key, whys);
       else told.delete(key);
       return whys;

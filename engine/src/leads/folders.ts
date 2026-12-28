@@ -98,14 +98,14 @@ export async function heldFolder(tx: Tx, projectId: string, on: string): Promise
   return row?.copies?.[0]?.from === on ? row.copies[0].sha256 : undefined;
 }
 
-/** `project_checkouts.updated_ms` of a folder another took the place of (`putBack`). */
-const EARLIER = -1;
+/** Where the folders of the repo `projectId` on `on` that no agent is sent to are noted, among its rows of `hosted_copies`:
+ * those another took the place of (`old`), and those being filled (`new`), one of each bot (`putBack`). */
+const besideAt = (projectId: string, kind: "old" | "new", on: string, key: string) => [...botAt(projectId), kind, on, key].join("/");
 
 /** The folders on `on` that another took the place of when the repo `projectId` was put back there: what is only in them
  * stays only there. */
 export const earlierFolders = async (tx: Tx, projectId: string, on: string): Promise<string[]> =>
-  (await tx<{ path: string }[]>`select distinct workspace_root as path from project_checkouts
-    where run_machine_id = ${on} and node_project_id = ${projectId} and updated_ms = ${EARLIER} order by path`).map((row) => row.path);
+  (await tx<{ path: string }[]>`select copies #>> '{0,path}' as path from hosted_copies where starts_with(at, ${besideAt(projectId, "old", on, "")}) order by at`).map((row) => row.path);
 
 /** Whether `projectId` has any kept tar folder copy in object storage (from either an own machine or fleetd's computers). */
 export async function hasFolderCopy(tx: Tx, projectId: string): Promise<boolean> {
@@ -501,8 +501,7 @@ export async function ensureOnOwnMachine(
    * Puts the repo `x` on no host, added to the bot, on `on` as it is kept. The folder it has there is used while nothing
    * newer is kept, and nothing is ever laid over it. Else the newest copy of its files and its whole Git history go into
    * a new folder, which takes its place only once both are in: a try that fails changes nothing, and the next goes on
-   * with that folder (a `project_checkouts` row `<name>/new`, `updated_ms` minus the copy it is for). The folder before
-   * stays as it is (`<name>/old/<path>`): the lead is told of it, and a removal looks at it (`earlierFolders`).
+   * with that folder. The folder before stays as it is: the lead is told of it, and a removal names it (`earlierFolders`).
    */
   const putBack = async ({ name, ref, history }: (typeof info.added)[number]): Promise<void> => {
     const { projectId } = ref;
@@ -533,28 +532,27 @@ export async function ensureOnOwnMachine(
       return;
     }
 
-    const making = `${name}/new`;
-    const mine = (tx: Tx) => tx`bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id = ${on} and repo_name = ${making}`;
-    const [begun] = await service.db.transaction(team, (tx) =>
-      tx<{ path: string }[]>`select workspace_root as path from project_checkouts where ${mine(tx)} and node_project_id = ${projectId} and updated_ms = ${-kept}`,
-    );
+    const making = besideAt(projectId, "new", on, `${r.machineId}/${r.projectId}`);
+    const [row] = await service.db.transaction(team, (tx) => tx<{ copies: { path: string; kept: number }[] }[]>`select copies from hosted_copies where at = ${making}`);
+    const begun = row?.copies.find((x) => x.kept === kept)?.path;
     // Its own name each time: another bot with the repo may be putting it back there too.
-    const path = begun?.path ?? (await makeFolder(`${slugOr(name, "repo")}-${randomBytes(4).toString("hex")}`));
+    const path = begun ?? (await makeFolder(`${slugOr(name, "repo")}-${randomBytes(4).toString("hex")}`));
     if (!begun) {
-      await service.db.transaction(team, async (tx) => {
-        await tx`delete from project_checkouts where ${mine(tx)}`;
-        await checkout(tx, making, projectId, path, -kept);
-      });
+      await service.db.transaction(team, (tx) => tx`insert into hosted_copies (at, copies) values (${making}, ${[{ path, kept }]})
+        on conflict (team_id, at) do update set copies = excluded.copies`);
     }
-    await opts.allowed?.();
-    if (files && (await restoreFolderToNode(service, team, projectId, on, path, true)) !== "restored") throw new Error(`folder_restore failed for ${projectId} on ${on}`);
-    if (history) {
+    // The history goes in last, so all of it is there when only the answer to that was lost.
+    if (!(begun && history && (await hasHistory(service, team, projectId, history, on, path)))) {
       await opts.allowed?.();
-      await restoreHistory(service, team, projectId, history, on, path);
+      if (files && (await restoreFolderToNode(service, team, projectId, on, path, true)) !== "restored") throw new Error(`folder_restore failed for ${projectId} on ${on}`);
+      if (history) {
+        await opts.allowed?.();
+        await restoreHistory(service, team, projectId, history, on, path);
+      }
     }
     const at = await service.db.transaction(team, async (tx) => {
       await tx`select 1 from projects where machine_id = ${ref.machineId} and project_id = ${projectId} for update`;
-      await tx`delete from project_checkouts where ${mine(tx)}`;
+      await tx`delete from hosted_copies where at = ${making}`;
       // Another bot's try ended meanwhile: its agents work there by now.
       const now = await folderThere(tx);
       const theirs = now !== undefined && now.path !== before?.path;
@@ -562,9 +560,9 @@ export async function ensureOnOwnMachine(
       const to = theirs ? now.path : path;
       if (!original) await checkout(tx, name, projectId, to, since ?? 0);
       if (theirs) return to;
-      if (before) await checkout(tx, `${name}/old/${before.path}`, projectId, before.path, EARLIER);
+      if (before) await tx`insert into hosted_copies (at, copies) values (${besideAt(projectId, "old", on, before.path)}, ${[{ path: before.path }]}) on conflict do nothing`;
       // Of every bot that has the repo: the node knows one folder of it.
-      await tx`update project_checkouts set workspace_root = ${path}, updated_ms = ${since ?? 0} where run_machine_id = ${on} and node_project_id = ${projectId} and updated_ms >= 0`;
+      await tx`update project_checkouts set workspace_root = ${path}, updated_ms = ${since ?? 0} where run_machine_id = ${on} and node_project_id = ${projectId}`;
       if (original) await tx`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${path}::text)) where machine_id = ${on} and project_id = ${projectId}`;
       return to;
     });

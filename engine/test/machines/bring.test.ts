@@ -32,7 +32,7 @@ import { projectForget, repos } from "../../src/projects/store.ts";
 import { follower } from "../../src/tasks/follow.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { s3StandIn } from "../artifacts/s3.ts";
-import { asTeam, envPatch, key, mcpClient, project, startPair, stopTeamsCluster, type TestDb } from "../harness.ts";
+import { asTeam, envPatch, key, mcpClient, project, startPair, stopTeamsCluster, type TestDb, waitUntil } from "../harness.ts";
 import { clock, fresh, type TestTeam } from "../link/fixtures.ts";
 import { standIn } from "../stand_in.ts";
 import { type Answer, type Machine, online, running } from "../tasks/machine.ts";
@@ -699,8 +699,13 @@ test("back on the bot's original computer an added repo gets its kept history an
   expect(readFileSync(join(at, "draft.md"), "utf8")).toBe("since");
   expect(m.calls.filter((call) => call.op === "folder_restore" && call.projectId === "x1" && !call.more)).toHaveLength(1);
 
+  // Nothing there is copied: named each time, whatever is in it, until the person says so or deletes it.
   git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
-  expect((await remove()).refused).toBeUndefined();
+  const why = `Notes: its earlier folder ${root("x1")} isn't copied: delete it once nothing in it is needed.`;
+  for (let i = 0; i < 2; i++) expect((await remove()).refused!.message).toBe(`Nothing was removed yet: some work may be only on devbox. ${why}`);
+  const gone = await remove({ force: true });
+  expect(gone.refused).toBeUndefined();
+  expect(JSON.stringify(gone)).toContain(why.slice(0, -1));
 });
 
 test("files changed but not committed come along to an older folder also when the lead starts fresh there", async () => {
@@ -749,8 +754,8 @@ async function backFromLaptop(change: (there: string) => void = () => {}) {
   return { ...made, only, devbox, last, now, refusing: (when: typeof refuse) => void (refuse = when) };
 }
 
-test("back on the original computer, what was changed or committed in the added repo there meanwhile stays, the lead is told of it, and it comes along with the next removal", async () => {
-  const { t, root, remove, runOn, dataOn, last, now, only, devbox } = await backFromLaptop();
+test("back on the original computer, what was changed or committed in the added repo there meanwhile stays, the lead is told of it, and the next removal names it", async () => {
+  const { t, root, remove, runOn, last, now, only, devbox } = await backFromLaptop();
   const older = root("x1");
   const mine = commit(older, "mine.md", "only here");
   git(older, "checkout", "-q", "--detach");
@@ -767,17 +772,85 @@ test("back on the original computer, what was changed or committed in the added 
   expect(launch!.prompt).toContain(older);
 
   git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
-  expect((await remove()).refused!.message).toContain(`its earlier folder ${older} has changes that aren't committed`);
-  git(older, "checkout", "-q", "--", "README.md");
-  const loose = commit(older, "loose.md", "on no branch");
-  expect((await remove()).refused!.message).toContain(`its earlier folder ${older} has 1 commit on no branch`);
-  git(older, "branch", "kept", loose);
+  expect((await remove()).refused!.message).toContain(`its earlier folder ${older} isn't copied`);
+  rmSync(older, { recursive: true });
+  expect((await remove()).refused).toBeUndefined();
+});
+
+test("a removal writes nothing into the added repo in use: what is committed there on any branch between two tries comes along", async () => {
+  const { t, root, remove, runOn, now, only, dataOn } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  const here = await now();
+  const refs = () => git(here, "for-each-ref", "--format=%(refname)");
+  const were = refs();
+  expect((await remove()).refused!.message).toContain("1 commit in");
+  expect(refs()).toBe(were);
+  git(here, "checkout", "-q", "-b", "earlier-idea");
+  const mine = commit(here, "mine.md", "between the two");
+  git(here, "checkout", "-q", "main");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  rmSync(root("x1"), { recursive: true });
+  clock.at += 1_000;
   expect((await remove()).refused).toBeUndefined();
   await computer(t, "tower");
   await runOn("p1", "tower");
-  const next = (await dataOn("tower"))!;
-  expect(git(next, "rev-parse", "main")).toBe(last);
-  for (const sha of [mine, loose]) expect(git(next, "branch", "--format=%(refname:short)", "--contains", sha)).toContain("earlier-");
+  expect(git((await dataOn("tower"))!, "rev-parse", "earlier-idea")).toBe(mine);
+});
+
+test("an earlier folder whose only work is in a repo inside it is named", async () => {
+  const { root, remove, runOn, only } = await backFromLaptop();
+  newRepo(join(root("x1"), "inner"));
+  git(root("x1"), "add", "inner");
+  git(root("x1"), "commit", "-q", "-m", "a repo inside");
+  await runOn("p1", "devbox");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused!.message).toContain(`its earlier folder ${root("x1")} isn't copied`);
+});
+
+test("once the bot works elsewhere, a computer it came back to is removed as soon as the earlier folder there is deleted", async () => {
+  const { t, root, remove, runOn, only } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  await computer(t, "tower");
+  await runOn("p1", "tower");
+  await leadOn(t, "tower");
+  git(root("x2"), "update-ref", "refs/remotes/origin/main", only);
+  expect((await remove()).refused!.message).toBe(`Nothing was removed yet: some work may be only on devbox. Notes: its earlier folder ${root("x1")} isn't copied: delete it once nothing in it is needed.`);
+  rmSync(root("x1"), { recursive: true });
+  expect((await remove()).refused).toBeUndefined();
+});
+
+test("what the bot's original computer says of the added repo is still taken in once it is back there", async () => {
+  const { t, runOn, now, devbox } = await backFromLaptop();
+  await runOn("p1", "devbox");
+  devbox.say(1, { type: "snapshot", projects: [{ projectId: "x1", title: "data-renamed", workspaceRoot: await now(), updatedAt: "2026-12-28T12:00:00.000Z" }], sessions: [] });
+  devbox.say(2, { type: "caught_up" });
+  await waitUntil(async () => (await db.admin`select 1 from projects where team_id = ${t.id} and project_id = 'x1' and data ->> 'title' = 'data-renamed'`).length > 0, "the new title");
+});
+
+test("an added repo's history sent in pieces, the answer to the last one lost, is there at the next start", async () => {
+  const { t, remove, runOn, dataOn, root } = await withAdded();
+  let last: Answer;
+  await computer(t, "devbox", ALL, async (call) => {
+    if (call.op !== "history_copy" || call.projectId !== "x1") return undefined;
+    if (call.offset) return last;
+    const whole = await historyCopyOf(join(dir, t.name, "devbox"), "x1", root("x1"), call);
+    if (whole.size === 0) return { kind: "history_copy", ...whole };
+    const data = Buffer.from(whole.dataB64, "base64");
+    last = { kind: "history_copy", ...whole, offset: 100, dataB64: data.subarray(100).toString("base64") };
+    return { kind: "history_copy", ...whole, more: true, dataB64: data.subarray(0, 100).toString("base64") };
+  });
+  expect((await remove()).refused).toBeUndefined();
+  let lost = false;
+  await computer(t, "laptop", ALL, async (call) => {
+    if (call.op !== "history_restore" || call.projectId !== "x1" || call.more || lost) return undefined;
+    lost = true;
+    await restoreHistoryPiece(join(dir, t.name, "laptop"), { ...call, data: Buffer.from(call.dataB64, "base64") });
+    return { err: { code: "invalid", message: "the link closed before the answer" } };
+  });
+  await expect(runOn("p1", "laptop")).rejects.toThrow();
+  expect(lost).toBe(true);
+  await runOn("p1", "laptop");
+  expect(git((await dataOn("laptop"))!, "rev-parse", "main")).toBe(git(root("x1"), "rev-parse", "main"));
 });
 
 test("an added repo is put back whole or not at all: one that doesn't take its newest files is tried again, never filled with older ones", async () => {

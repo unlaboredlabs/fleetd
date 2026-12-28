@@ -258,7 +258,7 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
       where machine_id = ${r.machineId} and project_id = ${r.projectId}`;
     const otherCheckoutRows = await tx<{ run_machine_id: string; node_project_id: string }[]>`
       select run_machine_id, node_project_id from project_checkouts
-      where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id <> ${m} and updated_ms >= 0`;
+      where bot_machine_id = ${r.machineId} and bot_project_id = ${r.projectId} and run_machine_id <> ${m}`;
     return {
       checkouts: out,
       extras: { movedLead: lead && lead.on_machine !== m ? { machineId: lead.on_machine, threadId: lead.thread_id } : undefined, otherCheckouts: otherCheckoutRows },

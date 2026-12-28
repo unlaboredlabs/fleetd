@@ -91,6 +91,8 @@ export async function forget(tx: Tx, m: string): Promise<number> {
     "delete from project_asks where from_machine_id = $1",
     "delete from session_places where origin_machine = $1",
     "delete from project_checkouts where run_machine_id = $1",
+    // The folders beside them (src/leads/folders.ts `besideAt`).
+    "delete from hosted_copies where split_part(at, '/', 4) in ('old', 'new') and split_part(at, '/', 5) = $1",
     "delete from vault_items where machine_id = $1",
   ];
   return Number((await tx.unsafe<{ n: string }[]>(oneStatement(deletes), [m]))[0]?.n ?? 0);
