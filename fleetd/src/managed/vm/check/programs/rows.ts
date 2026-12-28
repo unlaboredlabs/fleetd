@@ -8,6 +8,7 @@ import { ensureCodex } from "../../../../node/runner/codex_install.ts";
 import * as codex from "../../../../node/runner/codex_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
 import { sessionFileAt } from "../../../../shared/session_copy.ts";
+import { programs } from "../../../driver/index.ts";
 import { ensureClaude } from "../../../programs.ts";
 import { HOME_IN_BOX, MODEL_URL } from "../../pair.ts";
 import type { Step } from "./model.ts";
@@ -44,6 +45,12 @@ export type Row = {
 };
 
 /** The stand-in for a sign-in: what the service gives a program in place of a key. */
+/** Whether the driver's row gives the program a web door: its box then has a second way out, and its tests are owed. */
+export function hasWebDoor(name: Name): boolean {
+  const program: object | undefined = (programs as Record<string, object | undefined>)[name];
+  return !!program && "web" in program && !!program.web;
+}
+
 export const SIGN_IN = "a-stand-in-for-the-sign-in";
 /** The stand-in for Claude Code, in the program's home (./claude-stand-in.ts), and where it is told to keep its conversation. */
 export const STAND_IN = `${HOME_IN_BOX}/claude-stand-in.ts`;
