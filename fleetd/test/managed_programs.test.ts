@@ -175,9 +175,21 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64")("a download 
   const disk = join(dir, "programs.tar");
   expect(Bun.spawnSync(["tar", "-cf", disk, "-C", made, other, sum]).exitCode).toBe(0);
   const to = join(dir, "got");
-  expect([await kept(sum, to, disk), readFileSync(to, "utf8")]).toEqual([true, bytes]);
-  expect([await kept("0".repeat(64), to, disk), existsSync(to)]).toEqual([false, false]);
-  expect([await kept(sum, to, join(dir, "no disk")), existsSync(to)]).toEqual([false, false]);
+  // GNU's dd, as in the machine's image: where a computer's own is another make, GNU's lies beside it.
+  const dd = ["/usr/bin/gnudd", "/usr/bin/dd"].find((path) => existsSync(path))!;
+  expect([await kept(sum, to, disk, dd), readFileSync(to, "utf8")]).toEqual([true, bytes]);
+  // One that ends on no block's edge comes whole and no longer, read past the cache as it is.
+  const odd = new Uint8Array((2 << 20) + 77).map((_, i) => i % 251);
+  const oddSum = new Bun.CryptoHasher("sha256").update(odd).digest("hex");
+  writeFileSync(join(made, oddSum), odd);
+  expect(Bun.spawnSync(["tar", "-rf", disk, "-C", made, oddSum]).exitCode).toBe(0);
+  expect([await kept(oddSum, to, disk, dd), new Bun.CryptoHasher("sha256").update(readFileSync(to)).digest("hex")]).toEqual([true, oddSum]);
+  rmSync(to);
+  // One that is there and can't be read says so and leaves nothing: it isn't taken as absent, which would fetch it.
+  expect(await kept(sum, to, disk, "/bin/false").catch((e: Error) => e.message)).toBe(`the programs' disk holds ${sum} and it can't be read: dd ended with 1`);
+  expect(existsSync(to)).toBe(false);
+  expect([await kept("0".repeat(64), to, disk, dd), existsSync(to)]).toEqual([false, false]);
+  expect([await kept(sum, to, join(dir, "no disk"), dd), existsSync(to)]).toEqual([false, false]);
 
   // A machine's disks by their place: the programs' is the fifth, and never stands in the tools' place.
   const vm = { name: "v1", rootImage: "/root", code: "/code", dataDisk: "/data", tools: "/tools", programs: disk };

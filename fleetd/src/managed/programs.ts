@@ -5,10 +5,11 @@
 //
 // A server's image may hold the downloads already, and gives them to each machine as its fifth disk: one tar, each
 // download under its SHA-256. A download that is there is read from it, one that isn't is fetched as ever, and both
-// go through the same checks after, so the disk needn't be trusted. It holds only what the makers publish for
-// everyone: every machine of every workspace reads the same one.
+// go through the same checks after, so the disk needn't be trusted. One that is there and can't be read fails the
+// start with the reason. It holds only what the makers publish for everyone: every machine of every workspace reads
+// the same one.
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, rename, rm, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { ensure as ensureOpenCode } from "../node/runner/opencode.ts";
 import { RELEASE as OPENCODE } from "../node/runner/opencode_release.ts";
@@ -59,14 +60,45 @@ const sums = new Map(DOWNLOADS.map(({ url, sha256 }) => [url, sha256]));
 /** The programs' disk: the machine's fifth (./vm/hypervisor.ts). */
 const DISK = "/dev/vde";
 
-/** Reads the download of this sum from the programs' disk into `path`, and says whether it was there. */
-export async function kept(sum: string, path: string, disk = DISK): Promise<boolean> {
+/** Where the download of this sum lies in the programs' disk and how long it is: a tar's 512-byte headers, one by one. */
+async function member(disk: string, sum: string): Promise<{ from: number; size: number } | undefined> {
+  const file = await open(disk, "r");
+  try {
+    const head = Buffer.alloc(512);
+    for (let at = 0; ; ) {
+      if ((await file.read(head, 0, 512, at)).bytesRead < 512) return;
+      const name = head.subarray(0, head.indexOf(0)).toString();
+      const size = parseInt(head.subarray(124, 136).toString(), 8);
+      if (!name || !Number.isSafeInteger(size)) return;
+      if (name === sum) return { from: at + 512, size };
+      at += 512 + Math.ceil(size / 512) * 512;
+    }
+  } finally {
+    await file.close();
+  }
+}
+
+/**
+ * Reads the download of this sum from the programs' disk into `path`, and says whether it was there. One that is
+ * there and can't be read fails with the reason: it isn't fetched instead. `dd` is GNU's, as the machine's image has
+ * it: tests on a computer whose own is another make name GNU's.
+ */
+export async function kept(sum: string, path: string, disk = DISK, dd = "/usr/bin/dd"): Promise<boolean> {
   if (!existsSync(disk)) return false;
-  // Told to seek, tar jumps over the others on a disk too, and it stops at the one asked for.
-  const tar = Bun.spawn(["tar", "-n", "--occurrence=1", "-xOf", disk, sum], { stdin: "ignore", stdout: Bun.file(path), stderr: "ignore" });
-  if ((await tar.exited) === 0) return true;
-  await rm(path, { force: true });
-  return false;
+  const at = await member(disk, sum);
+  if (!at) return false;
+  // Read past the machine's own cache of the disk: measured on a server, 326 MB came in 3.30 s this way and in 6.65 s
+  // through the cache, against 3.83 s downloaded. The machine wasn't short of memory, so why isn't known. Such a read
+  // takes whole blocks only, so the tar's padding comes along and is cut off after.
+  const whole = Math.ceil(at.size / 512) * 512;
+  const read = Bun.spawn([dd, `if=${disk}`, `of=${path}`, "iflag=direct,skip_bytes,count_bytes", `skip=${at.from}`, `count=${whole}`, "bs=1M", "status=none"], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const [code, said] = await Promise.all([read.exited, new Response(read.stderr).text()]);
+  if (code !== 0) {
+    await rm(path, { force: true });
+    throw new Error(`the programs' disk holds ${sum} and it can't be read: ${said.trim() || `dd ended with ${code}`}`);
+  }
+  await truncate(path, at.size);
+  return true;
 }
 
 /** What fetching takes here: the address's file into `path`. Tests stand in a fake. */
