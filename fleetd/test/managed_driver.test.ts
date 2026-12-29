@@ -20,7 +20,7 @@ import * as agy from "../src/node/runner/antigravity_spec.ts";
 import { Masker } from "../src/node/mask.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
 import * as codex from "../src/node/runner/codex_spec.ts";
-import { type Driverward, serviceward } from "../src/shared/managed/driver.ts";
+import { type Asked as WatchRequest, type Driverward, serviceward } from "../src/shared/managed/driver.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { FakeDisk, FakeKeeper, FakePlace, FakeRecord, link } from "./fake-managed.ts";
 
@@ -52,6 +52,7 @@ class Service {
   cut = false;
   plan?: () => Response;
   readonly requests: string[] = [];
+  watch?: (request: WatchRequest, finish: (out: string, code?: number, limit?: "time") => void) => void;
   readonly environments: Record<string, string>[] = [];
   conversation = Buffer.alloc(0);
   notice?: string;
@@ -98,8 +99,16 @@ class Service {
               }
               break;
             case "begin":
+              if (this.watch && m.timeoutMs) {
+                this.watch(m, (text, code = 0, limit) => {
+                  const output = Buffer.from(text);
+                  if (text) send({ t: "output", op: m.op, fd: 1, at: 0 }, output);
+                  send({ t: "end", op: m.op, result: { how: "exit", code }, limit, output: [output.length, 0] });
+                });
+                break;
+              }
               this.environments.push(m.env);
-              if (m.argv.at(-1) !== "mcp-gateway") expect(m.env).toEqual({ LANG: "C" });
+              if (m.argv[3] !== "tool-server") expect(m.env).toEqual({ LANG: "C" });
               if (this.refused.length) {
                 send({ t: "end", op: m.op, result: { how: "not run", why: "edit conflict" }, refused: this.refused.splice(0), output: [0, 0] });
                 break;
@@ -202,7 +211,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       ...base, runtimeMode: "full-access", allowedTools: [], disallowedTools: [], allowedOnly: false, pluginDirs: [],
       strictMcp: true, resume: false, mustResume: false, isolated: true, env: {},
     }) : codex.args(),
-    env: { HOME: "/home/fleetd", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}), ...(auth === "none" ? {} : { [name]: local }) },
+    env: { HOME: "/home/fleetd", TMPDIR: "/tmp", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}), ...(auth === "none" ? {} : { [name]: local }) },
     files: isClaude ? [] : [{ path, text: JSON.stringify(codex.spec({
       ...base, endpoint: endpoint + "/v2", stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
     })) }],
@@ -290,7 +299,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       } },
       command: { command() { throw new Error("unexpected hook lookup"); } },
     },
-    program, start, dir, mask: text => text.replaceAll("private-value", "[hidden]"),
+    program, start, dir, nodeSocket: join(dir, "node.sock"), mask: text => text.replaceAll("private-value", "[hidden]"),
     requestMasker: () => requestMasker,
     maskBytes: bytes => new Masker([["TOKEN", "private-value"]]).maskBytesInPlace(bytes),
     serveCommands: async (_, command) => {
@@ -344,7 +353,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account", ...(compressed ? { "content-encoding": "zstd" } : {}) },
     body: compressed ? zstdCompressSync(Buffer.from(JSON.stringify(body))) : JSON.stringify(body),
   });
-  return { service, server, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
+  return { host, service, server, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
 }
 
 for (const kind of ["claude", "codex"] as const) {
@@ -965,7 +974,8 @@ for (const kind of ["claude", "codex", "antigravity", "grok", "opencode"] as con
       expect((await ran).code).toBe(0);
     }
     const clean = { LANG: "C" };
-    expect(f.service.environments).toEqual([clean, { ...clean, [agy.GATEWAY_ENV]: gatewayEnv }, clean, clean]);
+    const server = { ...clean, FLEETD_MONITOR_SOCK: "/home/fleetd/.fleetd/node/monitor.sock" };
+    expect(f.service.environments).toEqual([server, { ...server, [agy.GATEWAY_ENV]: gatewayEnv }, clean, server]);
   });
 }
 
@@ -1109,3 +1119,80 @@ for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, f
     expect(models(service)).toBe(refuse === Infinity ? 0 : 1);
     if (refuse) expect(between.refused).toBeGreaterThanOrEqual(2);
   }, 15000);
+
+async function monitorFixture() {
+  const { host, service, events } = await fixture("codex");
+  const wakes: string[] = [];
+  const node = createServer(socket => {
+    socket.once("data", data => {
+      const { id, call, threadId } = JSON.parse(data.toString());
+      expect(call).toMatchObject({ op: "monitor_wake", queued: true });
+      wakes.push(call.text);
+      socket.end(JSON.stringify({ t: "lead_result", id, result: { op: call.op, runId: `${threadId}-monitor-${call.wake}` } }) + "\n");
+    });
+  });
+  await new Promise<void>(resolve => node.listen(host.options.nodeSocket, resolve));
+  cleanup.unshift(async () => { node.close(); });
+  const arm = (command: string, timeout_ms = 9999999) => {
+    expect(host.monitor(JSON.stringify({ command, description: command, timeout_ms }))).toMatchObject({ ok: true });
+  };
+  return { host, service, events, arm, wakes };
+}
+
+test("managed Monitors keep TMPDIR and queue one masked wake for a line or a silent end", async () => {
+  const { host, service, events, arm, wakes } = await monitorFixture();
+  expect(host.monitor("bad")).toMatchObject({ ok: false });
+  expect(host.monitor(JSON.stringify({ command: "true", cwd: "relative" }))).toMatchObject({ ok: false });
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => {
+    requests.push(m);
+    finish(m.command === "build" ? "private-value\n" : "");
+  };
+  arm("build");
+  arm("check");
+  await until(() => wakes.length >= 2 && service.order.filter(t => t === "saved").length === 2);
+  for (const m of requests) {
+    expect(m).toMatchObject({ argv: ["/bin/bash", "-c", m.command], cwd: "/work", input: false, merge: false, timeoutMs: 1800000 });
+    expect(m.env).toEqual({ TMPDIR: "/tmp" });
+    expect(m.by).toBeUndefined();
+  }
+  expect(wakes).toEqual(['Monitor "build" output:\n[hidden]', 'Monitor "check" exited (code 0).']);
+  expect(events.some(e => e.WatchEnded?.tool_use_id === "*")).toBe(true);
+});
+
+test("a managed timeout waits for the recorded end even when starting takes longer than the limit", async () => {
+  const { service, arm, wakes, events } = await monitorFixture();
+  const started = Promise.withResolvers<() => void>();
+  service.watch = (m, finish) => {
+    expect(m.timeoutMs).toBe(10);
+    started.resolve(() => finish("", 137, "time"));
+  };
+  arm("build", 10);
+  const end = await started.promise;
+  await Bun.sleep(50);
+  const endedEarly = wakes.length > 0 || events.some(e => e.WatchEnded);
+  end();
+  expect(endedEarly).toBe(false);
+  await until(() => wakes.length > 0);
+  expect(wakes).toEqual(['Monitor "build" timed out after 10ms (arm a new monitor if you still need to wait).']);
+});
+
+test("only literal timers and Mac log followers insist on the command box during a build", async () => {
+  const { service, arm, wakes } = await monitorFixture();
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => {
+    requests.push(m);
+    if (m.command === "mac logs 11 -f") finish("first line\nlast line\n", 23);
+    else finish("");
+  };
+  arm("sleep 240; printf ready");
+  arm("mac logs 11 -f");
+  for (const command of ['sleep 1; printf ready > "$TMPDIR/log"', "sleep 1; printf $(cat result)", "mac logs 11 -f | tail"]) {
+    arm(command);
+  }
+  await until(() => wakes.length >= 5);
+  expect(requests.map(m => m.by)).toEqual(["program", "program", undefined, undefined, undefined]);
+  expect(requests[1]!.argv).toEqual([FLEETD_IN_BOX, "mac", "logs", "11", "-f"]);
+  expect(requests[1]!.env).toMatchObject({ FLEETD_THREAD_ID: "example", FLEETD_NODE_SOCK: "/home/fleetd/.fleetd/node/node.sock", FLEETD_MAC_HOME: "/home/fleetd/.fleetd" });
+  expect(wakes.filter(w => w.startsWith('Monitor "mac logs 11 -f"'))).toEqual(['Monitor "mac logs 11 -f" exited (code 23).\nfirst line\nlast line']);
+});
