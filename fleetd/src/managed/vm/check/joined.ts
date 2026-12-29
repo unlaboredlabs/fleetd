@@ -41,7 +41,7 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
 }
 
 /** The service's side of a driver's link: the conversation is kept, and a command goes to the keeper and comes back. */
-export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[] }): void {
+export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[]; texts?: (string | undefined)[] }): void {
   const end = linked(channel);
   const reader = new Reader(serviceward);
   const send = (message: Driverward, data?: Uint8Array) => void end.send(encode(message, data));
@@ -71,6 +71,7 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
           void until(20_000, "the helper's answer to a gate", () => keeper.gated.has(gate)).then(() => send({ t: "gated", n: m.n, refused: [], kept: [] }), () => {});
         } else if (m.t === "begin") {
           saw.asked.push(m.argv.join(" "));
+          saw.texts?.push(m.command);
           keeper.begin(m.op, m.argv, { cwd: m.cwd, env: m.env, secrets: m.secrets, merge: m.merge, input: m.input, tty: m.tty });
           send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
           void follow(m.op);
