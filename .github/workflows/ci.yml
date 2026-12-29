@@ -778,11 +778,23 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
+      # Each of these two takes about as long as restoring the caches, so they run beside it.
+      - name: Packages
+        id: packages
+        background: true
+        run: npm ci --no-audit --no-fund
+      # React Native's own NDK, which the runner's image lacks. Gradle would install it, holding up the build; it still
+      # does should this fail or name another version (scripts/release.test.ts compares them).
+      - name: NDK
+        id: ndk
+        background: true
+        continue-on-error: true
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.1.12297006" > /dev/null
       - uses: ./.github/actions/mobile-android
         id: tools
         with:
           save: ${{ github.ref == 'refs/heads/main' }}
-      - run: npm ci --no-audit --no-fund
+      - wait: packages
       # A release builds with Google's Gradle plugin on its build script's classpath (Firebase's settings are a repository
       # variable), and that classpath is part of every Gradle result's key and of the folders the C++ is compiled
       # against: without it here, a release found nothing of what this job made. Only the classpath: the app stays one
@@ -795,12 +807,15 @@ jobs:
           sed -i "/^apply plugin: 'com.google.gms.google-services'$/d" android/app/build.gradle
           rm android/app/google-services.json
           ! grep -q "com.google.gms.google-services" android/app/build.gradle
+      - wait: ndk
       - name: Build
         working-directory: app/mobile/android
         run: |
           ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures="$ABIS"
           if [ -n "${CCACHE_DIR:-}" ]; then ccache --show-stats; fi
       # Saved only for inputs no entry has yet: the same inputs compile the same objects.
+      - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
+        run: rm -rf "$EXPO_METRO_CACHE_RESTORE_DIR" && mkdir -p .ccache && mv "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
       - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
         uses: actions/cache/save@v5
         with:

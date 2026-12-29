@@ -75,6 +75,17 @@ describe("the caches a phone build starts from", () => {
     expect(job(ci, "android")).toContain("save: ${{ github.ref == 'refs/heads/main' }}");
   });
 
+  it("hold the JavaScript an update's export has transformed too, saved on main by a job without a secret", () => {
+    const runtime = job(workflow, "runtime");
+    expect(runtime).not.toMatch(/secrets\./u);
+    expect(runtime.match(/^.*\n.*actions\/cache(?:\/save)?@/gmu)).toEqual([expect.stringMatching(/^ {6}- if: github\.ref == 'refs\/heads\/main' && [^\n]+\n.*\/save@$/u)]);
+  });
+
+  it("find React Native's own NDK installed: ci.yml's Android build names its version", () => {
+    const version = readFileSync(new URL("../node_modules/react-native/gradle/libs.versions.toml", import.meta.url), "utf8").match(/^ndkVersion = "(.+)"$/mu)![1];
+    expect(job(ci, "android")).toContain(`"ndk;${version}"`);
+  });
+
   it("and the script that builds with them come from the workflow's own commit: a release of an earlier one lacks them", () => {
     for (const name of ["ios", "android"]) {
       const release = job(workflow, name);
