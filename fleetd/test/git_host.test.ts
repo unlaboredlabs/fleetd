@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import {
-  cloneUrl, commitUrl, fileUrl, githubPrLink, githubRemoteRepo, githubRepo, githubRepoOfKey, hostOf, nameOf, ownerOf,
-  parsePrUrl, parseRepo, pathOf, prUrl, repoKeyOf, repoOfKey, repoToAdd, runUrl, webHostOf,
+  changeLabel, changeRef, cloneUrl, commitUrl, fileUrl, githubPrLink, githubRemoteRepo, githubRepo, githubRepoOfKey, hostOf, nameOf, onePrUrl, ownerOf,
+  ownNumber, parsePrUrl, parseRepo, pathOf, prLabel, prUrl, repoKeyOf, repoOfKey, repoToAdd, runUrl, webHostOf,
 } from "../src/shared/git_host.ts";
+import { prKey } from "../src/hub/reviews/verdict_input.ts";
 import { targetOf, targetUrl } from "../src/hub/tasks/ci_rules.ts";
 import { parsePrUrl as trainPr } from "../src/hub/train/states.ts";
 import { repoOf } from "../src/hub/projects/discover.ts";
@@ -129,3 +130,33 @@ for (const [remote, key] of [
     }
   });
 }
+
+test("a change without a pull request has its own number, address and label", () => {
+  const n = ownNumber(12);
+  const url = prUrl("Acme/Shop", n);
+  expect(url).toBe("fleetd://github.com/Acme/Shop/pull/1000000012");
+  expect(parsePrUrl(url)).toEqual({ repo: "Acme/Shop", number: n });
+  expect(targetOf(url)).toEqual({ kind: "pr", repo: "Acme/Shop", number: n });
+  expect([changeLabel(n), prLabel(url), changeLabel(12), prLabel(prUrl("Acme/Shop", 12))]).toEqual(["C12", "C12", "#12", "PR #12"]);
+  // One key however it is written, the one stored rows are found by, and it reads back as the same change.
+  expect(prKey(url)).toBe("github.com/acme/shop/pull/1000000012");
+  expect(onePrUrl(`https://${prKey(url)}`)).toBe(url.toLowerCase());
+  // A pull request's address is never fleetd's, and fleetd's never another host's.
+  for (const bad of ["fleetd://github.com/acme/shop/pull/12", "fleetd://evil.test/acme/shop/pull/1000000012", "fleetd://github.com/acme/pull/1000000012"]) {
+    expect(parsePrUrl(bad)).toBeUndefined();
+  }
+});
+
+test("a change is named by its label, its repo said where a bot has several", () => {
+  const one = ["acme/shop"];
+  const two = ["acme/shop", "git.cafe/acme/api"];
+  expect(changeRef("C12", one)).toEqual({ repo: "acme/shop", number: ownNumber(12) });
+  expect(changeRef("#12", one)).toEqual({ repo: "acme/shop", number: 12 });
+  expect(changeRef("C12", two)).toBeUndefined();
+  for (const text of ["acme/shop C12", "Acme/Shop c12", prUrl("acme/shop", ownNumber(12))]) {
+    expect(changeRef(text, two)).toEqual({ repo: "acme/shop", number: ownNumber(12) });
+  }
+  expect(changeRef("acme/shop#12", two)).toEqual({ repo: "acme/shop", number: 12 });
+  expect(changeRef("git.cafe/acme/api #3", two)).toEqual({ repo: "git.cafe/acme/api", number: 3 });
+  for (const text of ["other/repo C12", "C0", "C", "12", "fix C12 now"]) expect(changeRef(text, two)).toBeUndefined();
+});

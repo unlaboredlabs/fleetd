@@ -8822,6 +8822,134 @@ export type PrChip = {
   workstreamId: WorkstreamId;
 };
 
+/** How a repo's changes land: through pull requests on its host, or by fleetd without them. */
+export type KnownLanding = "pull_requests" | "fleetd";
+/** KnownLanding, or a value from a newer hub. */
+export type Landing = KnownLanding | (string & {});
+
+/** What a person may do to a change. */
+export type KnownChangeAct = "comment" | "hold" | "release" | "merge" | "urgent" | "withdraw" | "undo" | "open_on_host";
+/** KnownChangeAct, or a value from a newer hub. */
+export type ChangeAct = KnownChangeAct | (string & {});
+
+/** How the changes of one of a bot's repos land. */
+export type RepoLanding = {
+  repo: GitRepo;
+  how: Landing;
+  /** The caller may change it: an owner or admin of the workspace. */
+  canSet: boolean;
+  /** Who chose it last; absent: nobody has. */
+  set?: { at: Timestamp; by: PersonRef };
+  /** Why "fleetd" can't be chosen now; absent: it can. */
+  cant?: RepoLandingCant;
+  /** What to show under the choice, a line each. */
+  notes?: string[];
+  /** Titles of the other bots with this repo: it changes for them too. */
+  sharedWith?: string[];
+};
+
+/** Why a repo's changes can't land without pull requests now. */
+export type RepoLandingCant = {
+  /** `rule_needs_pr`, `other_rule`, `no_push`, `checks_dont_start`, `rules_unread` or `host`; others may come. */
+  why: string;
+  /** It in plain words, with the fix. */
+  line: string;
+  /** The page to fix it on. */
+  url?: string;
+};
+
+/** Who did something to a change: one of these. */
+export type ChangeWho = {
+  person?: PersonRef;
+  agent?: PrAuthor;
+  /** An account on the git host nobody here is known by. */
+  login?: string;
+};
+
+/** A hold on a change: it doesn't merge until a person lets it go. */
+export type ChangeHold = {
+  at: Timestamp;
+  /** Absent when only its label on the host says it. */
+  by?: ChangeWho;
+  why?: string;
+};
+
+/** A conversation about a change, on a line of its diff or on the whole of it. */
+export type ChangeThread = {
+  id: string;
+  /** Absent: on the whole change. */
+  path?: string;
+  line?: number;
+  /** The first of several lines; `line` is the last. */
+  startLine?: number;
+  /** The side of the diff `line` counts on; absent: new. */
+  side?: "old" | "new";
+  /** Its line is gone from the diff. */
+  outdated?: boolean;
+  /** Absent while it is open; an open one of a person holds the change. */
+  resolved?: { at: Timestamp; by: ChangeWho };
+  /** Oldest first. */
+  comments: ChangeComment[];
+};
+
+/** One comment of a thread. */
+export type ChangeComment = {
+  id: string;
+  at: Timestamp;
+  by: ChangeWho;
+  /** Secrets are replaced by `[secret]`. */
+  text: string;
+};
+
+/** What is kept of a change for good, and what its export holds. */
+export type ChangeRecord = {
+  writtenBy: ChangeWho;
+  /** The person whose order it is. */
+  orderedBy?: PersonRef;
+  baseBranch: string;
+  /** Every review it had, oldest first. */
+  reviewers: ChangeReviewer[];
+  /** The checks of the commit that landed, or of its newest one. */
+  checks: ChangeCheck[];
+  /** Who let it land: a person, or the rule by which fleetd did. */
+  allowedBy?: { at: Timestamp; person?: PersonRef; rule?: string };
+  /** Its commit on the base; `undoneBy` is the number of the change that took it out again. */
+  landed?: { at: Timestamp; sha: CommitSha; undoneBy?: number };
+  /** Oldest first. */
+  history: ChangeStep[];
+};
+
+/** One review a change had. */
+export type ChangeReviewer = {
+  who: ChangeWho;
+  model?: string;
+  verdict: ReviewVerdictKind;
+  at: Timestamp;
+  /** The commit that was read. */
+  headSha: CommitSha;
+};
+
+/** One check of a change, by the commit it ran on. */
+export type ChangeCheck = {
+  name: string;
+  /** As the host says it ("success", "failure", "skipped"…), or "not_started". Only "success" is green. */
+  result: string;
+  sha: CommitSha;
+  at?: Timestamp;
+  url?: string;
+};
+
+/** One thing that happened to a change. */
+export type ChangeStep = {
+  at: Timestamp;
+  /** Absent: fleetd itself. */
+  who?: ChangeWho;
+  /** Its kind, for an icon; others may come. */
+  what: string;
+  /** It in plain words. */
+  text: string;
+};
+
 export type PrDiffInput = {
   limit?: number;
   number: number;
@@ -8884,6 +9012,12 @@ export type PrGetInput = {
 };
 
 export type PrGetOutput = {
+  /** What the caller may do to it now. Absent from older hubs. */
+  can?: ChangeAct[];
+  /** Absent from older hubs. */
+  record?: ChangeRecord;
+  /** What people and agents said on it, oldest first. Absent from older hubs. */
+  threads?: ChangeThread[];
   additions?: number;
   baseBranch?: string;
   /** The PR's description, at most 8000 characters. Secrets are replaced by `[secret]`. */
@@ -9163,6 +9297,10 @@ export type PrReviewEntry = {
 
 /** One PR as the list shows it. */
 export type PrRow = {
+  /** Absent: nothing holds it. */
+  hold?: ChangeHold;
+  /** The pull request a change of fleetd's own was opened as on its host. */
+  hostPr?: { number: number; url: GitPrUrl };
   author: PrAuthor;
   /** Its head branch. */
   branch?: string;
@@ -10059,6 +10197,8 @@ export type ProjectSetOutput = {
 };
 
 export type ProjectSettings = {
+  /** How the changes of each of its repos land. Absent from older hubs. */
+  landing?: RepoLanding[];
   ownMachinesOnly?: boolean;
   /** Its agents' variables, by name. A secret's value is never here. */
   env: ProjectEnvVar[];
@@ -10129,6 +10269,11 @@ export type ProjectSettingsGetOutput = {
 };
 
 export type ProjectSettingsSetInput = {
+  /**
+   * How this repo's changes land from now on, for every bot with it; those under way end as they began. The key of an
+   * owner or admin only.
+   */
+  landing?: { how: Landing; repo: GitRepo };
   /** Its bot's color, from the palette; grey is the default. */
   avatarColor?: BotColor;
   /** Its bot's body, from the shapes; pebble is the default. */

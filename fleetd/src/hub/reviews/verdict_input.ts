@@ -149,7 +149,7 @@ export function prKey(url: string): string {
   }
   if (u.host === "") return trimmed.toLowerCase();
   const key = `${u.host}${u.pathname}`.toLowerCase().replace("/pulls/", "/pull/").replace(/\/+$/, "");
-  return onePrUrl(`https://${key}`).slice("https://".length);
+  return onePrUrl(`https://${key}`).replace(/^[a-z]+:\/\//, "");
 }
 
 const SHA = /^[0-9a-f]{40}$/;
