@@ -135,7 +135,10 @@ describe("the caches a phone build starts from", () => {
 
   it("are main's last night's for the nightly simulator app, or none", () => {
     const nightly = job(read("workflows/mac.yml"), "mobile");
-    expect(nightly).not.toMatch(/secrets\.|actions\/cache/u);
+    expect(nightly).not.toMatch(/secrets\.|actions\/cache(?!\/restore@)/u);
+    // The pods' downloads are the ones main's archive saved: another path or key would never find them.
+    const pods = (text: string) => text.match(/path: \|\n((?: *~\/Library\/Caches\/.*\n)+ *key: ios-pods-.*)$/mu)![1]!.replace(/^ +/gmu, "");
+    expect(pods(nightly)).toBe(pods(actions.ios));
     expect(nightly).toMatch(/^ {6}- name: Pack the compiled files\n {8}id: pack\n {8}if: github\.ref == 'refs\/heads\/main' && inputs\.metro == ''\n/mu);
     // For Intel Macs' simulators too: people download the app.
     expect(read("release/ios-build.sh")).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=/u);
@@ -249,13 +252,13 @@ if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
     const native = paths.filter((p) => !/^node_modules\/|^assets\/|^\.gitignore$/u.test(p));
     expect(native).toContain("patches/file");
     for (const [platform, action] of Object.entries(actions)) {
-      const key = action.match(/^ *key: (?:ios-cas|ccache)-.*$/mu)![0];
+      const key = action.match(/^ *key: (?:ios-cas2|ccache)-.*$/mu)![0];
       const globs = [...key.matchAll(/'([^']+)'/gu)].map((m) => m[1]!);
       const covers = (path: string) => globs.some((g) => (g.endsWith("/**") ? path.startsWith(g.slice(0, -2)) : path === g));
       expect(native.filter((p) => !covers(`app/mobile/${p}`)), platform).toEqual([]);
       for (const file of ["package-lock.json", "package.json", "app.config.ts"]) expect(globs).toContain(`app/mobile/${file}`);
     }
     // Xcode with its SDKs, and the build's settings.
-    expect(actions.ios).toMatch(/key: ios-cas-\$\{\{ steps\.xcode\.outputs\.version \}\}.*'\.github\/release\/ios-build\.sh'/u);
+    expect(actions.ios).toMatch(/key: ios-cas2-\$\{\{ steps\.xcode\.outputs\.version \}\}.*'\.github\/release\/ios-build\.sh'/u);
   }, 30_000);
 });

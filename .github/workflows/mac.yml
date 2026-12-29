@@ -243,7 +243,7 @@ jobs:
         run: |
           kept="$RUNNER_TEMP/kept.zip"
           fetch() {
-            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ios-simulator-compiled&per_page=100" --jq '
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ios-simulator-compiled-2&per_page=100" --jq '
               [.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
                 and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].id // empty') || return
             [ -n "$id" ] || return
@@ -272,6 +272,13 @@ jobs:
             -o "$RUNNER_TEMP/actions-test"
           "$RUNNER_TEMP/actions-test"
       - run: npm ci --no-audit --no-fund
+      # The pods' downloads, as main's archive saved them (.github/actions/mobile-ios-cache): only read here.
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/Library/Caches/ReactNative
+          key: ios-pods-${{ hashFiles('app/mobile/package-lock.json') }}
       # Installs the pods too.
       - run: npx expo prebuild --platform ios --clean
       - name: Build
@@ -318,7 +325,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: ios-simulator-compiled
+          name: ios-simulator-compiled-2
           path: ${{ runner.temp }}/ios-simulator-compiled.tzst
           compression-level: 0
           retention-days: 3
