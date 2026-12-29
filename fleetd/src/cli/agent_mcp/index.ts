@@ -16,7 +16,7 @@ import { VERSION } from "../../shared/version.ts";
 import { checkArguments } from "./check.ts";
 import { at, isObject, rustJson } from "./json.ts";
 import { browserResult, errorResult, toolResult, type ToolResult } from "./results.ts";
-import { callerCwd, NODE_RESTARTING, nodeSocketPath, osError, sendToNode } from "./socket.ts";
+import { callerCwd, CUT_WORDS, NODE_RESTARTING, nodeSocketPath, osError, sendToNode } from "./socket.ts";
 import { storeSecret } from "./store.ts";
 import { sealJobFile } from "../job_secret.ts";
 import { snapshotHash, toolList, toolsFor, SNAPSHOT, useSnapshot, type Role, type Snapshot } from "./tools.ts";
@@ -114,6 +114,9 @@ export function sendCall(call: Call, deps: LeadDeps): Promise<Record<string, unk
   if (deps.thread) frame.threadId = deps.thread;
   return deps.send(nodeSocketPath(deps.sock), frame);
 }
+
+/** What an agent hears of a step on its screen whose connection was cut before the answer. */
+const CUT_STEP = "The connection was cut before this step's answer came. It may have run: look at the screen as it is now before you repeat it.";
 
 /** Why the node could not be asked, as the tool's error. */
 function unreachableResult(unreachable: unknown): ToolResult {
@@ -386,6 +389,8 @@ async function toolCall(role: Role, params: unknown, deps: LeadDeps) {
   try {
     answer = await sendCall(call, deps);
   } catch (unreachable) {
+    // A click or a fill done twice does harm: never "try again" for one that may have been done.
+    if (unreachable === CUT_WORDS && isBrowserOp(call.op)) return errorResult(CUT_STEP);
     return unreachableResult(unreachable);
   }
   // A machine or server from before clean browsers answers with the bot's signed-in one: ended, never handed over.
