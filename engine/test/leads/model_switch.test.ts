@@ -18,7 +18,7 @@ import { once } from "../../src/leads/once.ts";
 import { check, follow } from "../../src/leads/follow.ts";
 import { retrySwitches, switchIfDue, switchJob } from "../../src/leads/fresh.ts";
 import { FLUSH_JOB, wakeLead } from "../../src/leads/lead_wakes.ts";
-import { locked, lockWait, relaunch } from "../../src/leads/start.ts";
+import { locked, lockWait, relaunch, startAhead } from "../../src/leads/start.ts";
 import { PROJECT_PROPOSE_TOOL } from "../../src/projects/proposal.ts";
 import { DIRECTORY_ROWS } from "../../src/leads/ports.ts";
 import { liveSince } from "../../src/tasks/executor/store.ts";
@@ -972,6 +972,52 @@ for (const kind of ["writer result", "saved pick", "refused pick"]) test(`switch
     expect(sent().map(send => [first, follow, control].filter(text => send.text.includes(text)))).toEqual([[first], [follow], [control]]);
   } finally {
     await db.admin`delete from model_accounts where team_id = ${t.id} and account = 'p_aaaaaaaa' and provider in ('google', 'openai')`;
+    await db.admin`update machine_links set load = '{}' where team_id = ${t.id}`;
+  }
+});
+
+for (const [what, line, state] of [
+  ["a merge", "train", "open"],
+  ["an automation's finding", "request", undefined],
+  ["an open order's result", "task_result", "open"],
+  ["a done order's result", "task_result", "done"],
+] as const) test(`a sleeping lead started ahead on a limited account, its and its agents' models changed since, takes ${what} once on the new ones`, async () => {
+  const { projectRef: bot, workstreamId } = await project(db, t.id, ref.machineId, `ahead-limited-${line}-${state}`);
+  const select = (part: string, model: string) => person.call("ai_picks_set", { ...bot, part, pick: { model, reasoning: "high" } });
+  await select("leads", gemini);
+  await startAhead(one.service, t.id, bot);
+  await settle();
+  const mine = () => launches.filter((call) => call.projectId === bot.projectId);
+  const old = mine().at(-1)!.sessionId;
+  expect(sessions.get(old)?.model).toBe(gemini);
+  report(node, { ...sessions.get(old)!, asleep: true });
+  await until(async () => (await db.admin`select 1 from threads where team_id = ${t.id} and thread_id = ${old} and data ->> 'asleep' = 'true'`).length > 0);
+  const limits = [{ account: "google:p_aaaaaaaa", limitType: "quota", status: "rejected", resetsAt: "2031-05-07T15:55:00Z" }];
+  await one.service.db.transaction(t.id, async (tx) => {
+    await tx`insert into model_accounts (provider, account, data) values ('google', 'p_aaaaaaaa', ${sealOn(ref.machineId)}::jsonb)`;
+    await setThreadAccountKey(tx, ref.machineId, old, "google:p_aaaaaaaa");
+    await tx`update machine_links set load = ${{ limits }}::jsonb`;
+    await tx`update workstreams set state = ${state ?? "open"}, data = data || ${{ state: state ?? "open", startedBy: { personId: "p_aaaaaaaa" } }}::jsonb where 'W' || n = ${workstreamId}`;
+  });
+  try {
+    await select("leads", opus);
+    await select("agents", sonnet);
+    await settle();
+    expect(mine().at(-1)!.sessionId).toBe(old);
+    const text = `- News while limited: ${what}.`;
+    await one.service.db.transaction(t.id, (tx) => wakeLead(tx, clock, bot, { kind: "line", line, text, ...(state ? { workstreamId } : {}) }));
+    // The wake, then its try again half a minute on, and one more that finds nothing left.
+    for (let i = 0; i < 3; i++) {
+      await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${FLUSH_JOB} and data -> 'projectRef' = ${bot}::jsonb`;
+      await settle();
+    }
+    const now = mine().at(-1)!;
+    expect(now.model).toBe(opus);
+    const said = [...mine().map((call) => [call.sessionId, call.prompt]), ...sends.map((call) => [call.sessionId, call.text])].filter(([, words]) => words?.includes(text));
+    expect(said.map(([session]) => session)).toEqual([now.sessionId]);
+    expect(await db.admin`select 1 from lead_triggers where team_id = ${t.id} and project_id = ${bot.projectId} and not quiet`).toHaveLength(0);
+  } finally {
+    await db.admin`delete from model_accounts where team_id = ${t.id} and provider = 'google' and account = 'p_aaaaaaaa'`;
     await db.admin`update machine_links set load = '{}' where team_id = ${t.id}`;
   }
 });

@@ -187,7 +187,7 @@ export async function switchCapacity({ tx, clock, service, team }: Run, lead: St
 const markOf = async (tx: Tx, r: ProjectRef): Promise<number> => Number((await rowOf(tx, r))?.switch_due ?? 0);
 
 /** A deferred pick leaves the previous session serving; an idle refresh must not bypass the compatibility gate. */
-async function switchOwnsRefresh(tx: Tx, r: ProjectRef): Promise<boolean> {
+export async function switchOwnsRefresh(tx: Tx, r: ProjectRef): Promise<boolean> {
   const row = await rowOf(tx, r);
   return !!row && (Number(row.switch_due) === 1 || Number(row.switch_due) === 3 || row.switch_candidate !== null || row.switch_error !== null);
 }
