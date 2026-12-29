@@ -210,6 +210,7 @@ export const RULES: Record<string, RowRule> = {
   ...each("usage_review_runs usage_run_spans usage_runs_new", through("time_spans", { id: "$span_id" })),
 
   ...each("bot_limits bot_people", team("the limits themselves, which the condition of every other table is worked out from")),
+  ...each("hidden_kept hidden_stamps", team("what the condition of every other table reads, kept between transactions: what `fleetd.hidden` holds, which names no row of a bot")),
   ...each("people person_avatars profile_guide profiles status_sources providers_removed", team("the workspace's people and settings, the same for every bot")),
   ...each("agent_keys app_builds app_presence node_keys pair_codes pair_failures pair_wrong_codes push_devices push_relay removed_node_keys", team("a person's or a computer's key, device or code, and when it was last there")),
   ...each("connections enroll_tokens machine_links machine_roles machine_roles_settings machines node_updates personal_computer_links personal_computers shell_cursors slot_machine_caps", team("a computer of the workspace and its links, which every bot may run on")),
