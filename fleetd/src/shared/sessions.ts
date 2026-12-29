@@ -545,6 +545,8 @@ export type SessionChanges = {
   pushed?: { branch: string; head: string };
   branch?: string;
   worktreePath?: string;
+  /** Where its branch began, from a machine that knows it only once the launch is answered. */
+  base?: WorktreeBase;
   paths: string[];
 };
 
