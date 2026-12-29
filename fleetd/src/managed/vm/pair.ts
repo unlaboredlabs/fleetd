@@ -7,10 +7,12 @@
 // processes, network), groups with limits and the guards on what may be started and asked of the kernel, not the
 // user, so one copy of a repository can lie under every agent's folder without a second owner.
 
+import { HOME } from "../../shared/managed/files.ts";
+
 /** The one user of every box. The machine's own programs are root, which no box can become. */
 export const BOX_USER = { uid: 1000, gid: 1000 } as const;
 /** HOME in both boxes: the program's own folder in its box, the command box's home in the other. */
-export const HOME_IN_BOX = "/home/fleetd";
+export const HOME_IN_BOX = HOME;
 /** Where an agent's working folder shows in both boxes, unless its pair names another place. */
 export const workInBox = (agent: string): string => `${HOME_IN_BOX}/work/${agent}`;
 /** What a process in a box needs of an environment to find its way: whoever starts one adds its own to these. */

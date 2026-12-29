@@ -662,7 +662,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
       await at.place.close();
       const tmp = join(at.dir, "tmp");
       mkdirSync(tmp);
-      const options = { state: join(at.dir, "other"), files: [{ path: "/work", dir: at.work }, { path: "/tmp", dir: tmp }], tmp: most, stays: "these stay" };
+      const options = { state: join(at.dir, "other"), files: [{ path: "/work", dir: at.work }, { path: "/tmp", dir: tmp }], part: most, stays: "stays" };
       await at.open(options);
       const join_ = (also: string[] | undefined = ["/tmp"]) => {
         at.keeper = new FakeKeeper(at.record, also.length ? { also } : {});
@@ -693,7 +693,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     test("what is too much of it stays, each thing whole, and the agent hears of it", async () => {
       const at = await temporary();
       at.join();
-      expect(await at.run("1.1", `${file("small", 100)}; mkdir clone; ${file("clone/a", 600)}; ${file("clone/b", 500)}; mkdir many; touch many/1 many/2 many/3 many/4 many/5 many/6; echo in > ${at.work}/in`)).toEqual({ stays: ["/tmp/clone", "/tmp/many"], said: "fleetd: these stay: /tmp/clone, /tmp/many\n" });
+      expect(await at.run("1.1", `${file("small", 100)}; mkdir clone; ${file("clone/a", 600)}; ${file("clone/b", 500)}; mkdir many; touch many/1 many/2 many/3 many/4 many/5 many/6; echo in > ${at.work}/in`)).toEqual({ stays: ["/tmp/clone", "/tmp/many"], said: "fleetd: /tmp stays: /tmp/clone, /tmp/many\n" });
       expect([at.has(), at.record.text("/work/in"), at.record.owner()]).toEqual([["/tmp/small"], "in\n", "box"]);
       // It is said when it changes, and stays while it is there.
       expect(await at.run("1.2", "echo more > ../work/more")).toEqual({ stays: ["/tmp/clone", "/tmp/many"], said: "" });
@@ -710,7 +710,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
       expect(await at.run("1.5", "rm clone/a; echo d > clone/d")).toEqual({ stays: undefined, said: "" });
       expect(at.has()).toEqual(["/tmp/clone/b", "/tmp/clone/c", "/tmp/clone/d", "/tmp/small", "/tmp/x"]);
       // One that was there and grows too large isn't left there as it was.
-      expect(await at.run("1.6", file("clone/d", 900))).toEqual({ stays: ["/tmp/clone"], said: "fleetd: these stay: /tmp/clone\n" });
+      expect(await at.run("1.6", file("clone/d", 900))).toEqual({ stays: ["/tmp/clone"], said: "fleetd: /tmp stays: /tmp/clone\n" });
       expect(at.has()).toEqual(["/tmp/small", "/tmp/x"]);
     });
 
@@ -722,6 +722,108 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
       at.join();
       expect((await at.run("1.2", "echo b > b")).stays).toEqual(["/tmp/large"]);
       expect(at.has()).toEqual(["/tmp/a", "/tmp/b"]);
+    });
+  });
+
+  describe("a bot's home", () => {
+    const HOME = "/home/fleetd";
+    /** A place with one, in which the bot's own folder lies as it does on a computer. `before`: what a new disk comes with. */
+    async function homely(before = "true", most = { bytes: 100_000, things: 20 }) {
+      const at = await setup();
+      await at.place.close();
+      const home = join(at.dir, "home");
+      const work = join(home, "src/bot");
+      mkdirSync(work, { recursive: true });
+      expect(Bun.spawnSync(["/bin/sh", "-c", before], { cwd: home }).exitCode).toBe(0);
+      const options = { state: join(at.dir, "other"), files: [{ path: `${HOME}/src/bot`, dir: work }, { path: HOME, dir: home }], part: most, stays: "stays" };
+      await at.open(options);
+      const copy = new Copy(HOME);
+      const join_ = (also: string[] = [HOME]) => {
+        at.keeper = new FakeKeeper(at.record, { also });
+        const [a, b] = link();
+        at.place.join(b);
+        at.keeper.join(copy.beside(a, at.record));
+      };
+      const run = async (op: string, script: string) => {
+        at.begin(op, `cd ${home}\n${script}`);
+        await at.end(op);
+        return { stays: at.op(op).end!.stays, said: at.record.output(op)[1] };
+      };
+      const has = () => [...at.record.files.keys()].map((path) => path.slice(HOME.length + 1)).sort();
+      return { ...at, home, work, copy, options, join: join_, run, has, at };
+    }
+    const file = (name: string, bytes: number) => `mkdir -p $(dirname ${name}); head -c ${bytes} /dev/zero > ${name}`;
+
+    test("goes both ways with its rights and links, beside the bot's folder and not through it", async () => {
+      const at = await homely();
+      at.join();
+      expect(await at.run("1.1", `umask 077; mkdir .ssh; echo key > .ssh/id; umask 022; ln -s /etc/hostname .host; echo env > src/bot/.env; mkdir src/other; echo o > src/other/o; mkdir -p .config/gh; echo c > .config/gh/config.yml`)).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual([".config/gh/config.yml", ".ssh/id", "src/bot/.env", "src/other/o"]);
+      expect(at.copy.tree().map(([path, kind, mode]) => `${path} ${kind} ${mode.toString(8)}`)).toEqual([".config dir 755", ".config/gh dir 755", ".config/gh/config.yml file 644", ".host link 0", ".ssh dir 700", ".ssh/id file 600", "src dir 755", "src/bot dir 755", "src/bot/.env file 644", "src/other dir 755", "src/other/o file 644"]);
+      at.at.keeper.edit({ [`${HOME}/.ssh/id`]: "new", [`${HOME}/.aws/credentials`]: "aws", [`${HOME}/src/bot/.env`]: null });
+      await at.run("1.2", "cat .ssh/id .aws/credentials > both; ls -A src/bot >> both");
+      expect(at.record.text(`${HOME}/both`)).toBe("newaws");
+    });
+
+    test("nothing of it goes that fleetd or a coding program keeps there, nor a cache", async () => {
+      const at = await homely();
+      at.join();
+      const left = [".fleetd/s/x", "src/.fleetd-copy/x", ".claude/projects/p.jsonl", ".claude.json", ".codex/auth.json", ".gemini/oauth.json", ".grok/auth.json", ".config/opencode/x", ".local/share/opencode/auth.json", ".git-credentials", ".config/gh/hosts.yml", ".cache/x", ".npm/x", ".cargo/registry/x", "go/pkg/x", ".config/google-chrome/Default/Cookies", ".Xauthority"];
+      const goes = [".gitconfig", ".npmrc", ".cargo/credentials.toml", ".config/gcloud/token", ".local/bin/mine", ".claims"];
+      expect(await at.run("1.1", [...left, ...goes].map((path) => `mkdir -p $(dirname ${path}); echo x > ${path}`).join("\n"))).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(goes.toSorted());
+    });
+
+    test("small things go first, so a large one can't push a sign-in out; what is too much stays, by name", async () => {
+      const at = await homely("true", { bytes: 3 << 20, things: 200 });
+      at.join();
+      expect(await at.run("1.1", file(".local/share/big/a", 2 << 20))).toEqual({ stays: undefined, said: "" });
+      expect(await at.run("1.2", `${file("clone/a", 2 << 20)}; ${file(".local/share/big/b", 900_000)}; echo k > .netrc; echo t > .local/bin`)).toEqual({ stays: [`${HOME}/clone`], said: `fleetd: ${HOME} stays: ${HOME}/clone\n` });
+      expect(at.has()).toEqual([".local/bin", ".local/share/big/a", ".local/share/big/b", ".netrc"]);
+      // Many files count as much as large ones, and what is there already gives way to a sign-in too.
+      expect(await at.run("1.3", `mkdir many; cd many; touch $(seq 250); cd ..; ${file(".aws/credentials", 100)}`)).toEqual({ stays: [`${HOME}/clone`, `${HOME}/many`], said: `fleetd: ${HOME} stays: ${HOME}/many\n` });
+      expect(at.has()).toEqual([".aws/credentials", ".local/bin", ".local/share/big/a", ".local/share/big/b", ".netrc"]);
+      // A place opened again knows of it.
+      await at.place.close();
+      await at.open(at.options);
+      at.join();
+      expect(await at.run("1.4", "rm -r many clone; echo x > x")).toEqual({ stays: undefined, said: "" });
+    });
+
+    test("what a new disk came with is no news, and isn't taken away; a thing of it that changed goes whole", async () => {
+      const at = await homely("echo rc > .bashrc; mkdir -p .config/tool .nvm; echo 1 > .config/tool/a; echo 2 > .config/tool/b; echo n > .nvm/n");
+      at.join();
+      await at.run("1.1", "true");
+      expect(at.has()).toEqual([]);
+      expect(readFileSync(join(at.home, ".bashrc"), "utf8")).toBe("rc\n");
+      await at.run("1.2", "echo 3 > .config/tool/b; rm .bashrc");
+      expect(at.has()).toEqual([".config/tool/a", ".config/tool/b"]);
+      at.at.keeper.edit({ [`${HOME}/.nvm/n`]: "theirs" });
+      await at.run("1.3", "cat .nvm/n > got");
+      expect(at.record.text(`${HOME}/got`)).toBe("theirs");
+    });
+
+    test("a keeper that doesn't name it hears nothing of it, and the next one that does gets all but what came", async () => {
+      const at = await homely("echo rc > .bashrc");
+      at.join(["/tmp"]);
+      expect(await at.run("1.1", "echo k > .netrc; echo in > src/bot/in")).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(["src/bot/in"]);
+      at.join();
+      await at.run("1.2", "true");
+      expect(at.has()).toEqual([".netrc", "src/bot/in"]);
+    });
+
+    test("the way to the bot's folder can't be taken away by a lot", async () => {
+      const at = await homely();
+      at.join();
+      let closed = false;
+      const [a, b] = link();
+      at.place.join(b);
+      a.listen({ bytes: () => {}, closed: () => void (closed = true) });
+      a.send(encode({ t: "hello", protocol: PROTOCOL, holder: 99, disk: "d1", us: 0, own: 0, also: [HOME] }));
+      a.send(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, entries: [{ path: `${HOME}/src`, kind: "gone", size: 0 }] }));
+      await waitFor(() => closed, 5_000, "the link to end");
+      expect(existsSync(at.work)).toBe(true);
     });
   });
 

@@ -10,7 +10,7 @@
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
 import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { answer, type Lot, named, take, TMP } from "../../shared/managed/files.ts";
+import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files } from "./files.ts";
@@ -55,9 +55,9 @@ export type Options = {
   outputBytes?: number;
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
   returnBytes?: number;
-  /** The most of the temporary folder that is passed on, if it is one of `files`. */
-  tmp?: { bytes: number; things: number };
-  /** What the agent is told of the rest, before its paths. */
+  /** The most that is passed on of each of `files` that is kept in part (`also`). */
+  part?: { bytes: number; things: number };
+  /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
 };
 
@@ -65,7 +65,7 @@ const TICK_MS = 100;
 const OUTPUT_BYTES = 1 << 30;
 const RETURN_BYTES = 512 << 20;
 /** It goes along with every command, and every byte of it is kept in the record. */
-const TMP_MOST = { bytes: 128 << 20, things: 10_000 };
+const PART_MOST = { bytes: 128 << 20, things: 10_000 };
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
@@ -267,7 +267,7 @@ export class Place {
       return link.close();
     }
     this.#state.set({ holder: m.holder });
-    this.#files.also(!!m.also?.includes(TMP));
+    this.#files.also(m.also ?? []);
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
     const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], wake: resolve };
@@ -276,6 +276,7 @@ export class Place {
     old?.wake();
     this.#in.drop();
     const mine = m.disk === meta.disk;
+    const also = ALSO.filter((path) => this.#tree.roots.includes(path));
     void this.#say(link, {
       t: "ready",
       protocol: PROTOCOL,
@@ -285,7 +286,7 @@ export class Place {
       own: meta.own,
       open: this.#state.open().map(({ op }) => op),
       left: this.#state.left(),
-      ...(this.#tree.roots.includes(TMP) ? { also: [TMP] } : {}),
+      ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
     if (!mine) return;
@@ -404,18 +405,18 @@ export class Place {
       const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
       return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
     });
-    const stays = this.#state.meta.also ? this.#files.stays() : [];
+    const stays = this.#files.stays();
     return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
   }
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
-   * another user may read, and what is too much of the temporary folder. */
+   * another user may read, and what is too much of a folder that is kept in part. */
   #sayFiles(name: string): void {
     const unread = this.#files.unread();
     const stayed = this.#files.stayed();
     const lines = [
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
-      ...(stayed.length && this.#state.meta.also ? [`fleetd: ${this.options.stays}: ${named(stayed).join(", ")}`] : []),
+      ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
     ];
     if (!lines.length) return;
     const run = this.#runs.get(name);
@@ -469,7 +470,7 @@ export class Place {
   async #look(running: ReadonlySet<string>): Promise<boolean> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.leaf.running());
     await this.#files.look(true);
-    this.#files.fit(this.options.tmp ?? TMP_MOST);
+    this.#files.fit(this.options.part ?? PART_MOST);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
     if (held || !waiting.length) return held;
     const { own } = this.#state.meta;

@@ -26,7 +26,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, re
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
-import { BASE, TMP } from "../../shared/managed/files.ts";
+import { BASE, HOME, keepsHome, TMP, under } from "../../shared/managed/files.ts";
 import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_DIR } from "../../node/sandbox/remote/bootstrap.ts";
@@ -222,13 +222,13 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       disk,
       base: BASE,
       state: join(own, "state"),
-      files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : [])],
-      stays: "/tmp holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
+      files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
+      stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
       cgroup: commands,
       output: { path: output, dir: output },
       // Here everything comes back.
       returnBytes: Number.POSITIVE_INFINITY,
-      launch: as(uid, gid, parts),
+      launch: as(uid, gid, work, parts),
       ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),
     });
     const key = Buffer.from(crypto.randomUUID());
@@ -269,10 +269,11 @@ function greet(socket: Socket, key: Buffer, place: Place): void {
 /** With what a command needs to find its way here, as BOX_ENV is in the command box: what it came with stands over that,
  * and the image's variables over both, as in any session here. With `parts.root` as the user, too: what is root's until
  * then is found by its full path, never on the command's own. */
-function as(uid: number, gid: number, { root }: Parts): Launch {
+function as(uid: number, gid: number, work: string, { root }: Parts): Launch {
   const user = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(uid));
   if (!user) throw new Error(`the work folder is of user ${uid}, whom this computer does not know`);
-  const own = { ...BOX_ENV, HOME: user[5]!, USER: user[0]!, LOGNAME: user[0]! };
+  // A session's home on a computer of ours, which needn't be its user's own.
+  const own = { ...BOX_ENV, HOME: under(work, [HOME]) ? HOME : user[5]!, USER: user[0]!, LOGNAME: user[0]! };
   let text = "";
   try {
     text = readFileSync(IMAGE_ENV, "utf8");

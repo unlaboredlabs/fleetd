@@ -32,10 +32,16 @@ export function owner(onComputer: Iterable<{ ended: boolean; left: boolean }>): 
   return "box";
 }
 
-/** The one folder that is kept in step besides the working folder: the temporary one, and `$TMPDIR` on both sides. Its
- * files are passed on only between two ends that both name it (`also` in `hello` and `ready`), and only a few of them:
- * what is too large stays where it was made (`End.stays`), and is gone for the other side. */
+/** Folders that are kept in step besides the working folder: the temporary one, and `$TMPDIR` on both sides; and for a bot
+ * the home its commands have, with its sign-ins and settings. Their files are passed on only between two ends that both
+ * name the folder (`also` in `hello` and `ready`), and only a few of them: what is too large stays where it was made
+ * (`End.stays`), and is gone for the other side. */
 export const TMP = "/tmp";
+export const HOME = "/home/fleetd";
+export const ALSO = [TMP, HOME] as const;
+/** Whether whoever works in this folder has the home kept in step: a bot, whose own folder is its for good. An agent's is
+ * below `work`, made for one job. */
+export const keepsHome = (work: string): boolean => work.startsWith(`${HOME}/`) && !work.startsWith(`${HOME}/work/`);
 
 /** The record's first line: what its files are built on. A new disk that is made with that holds our lots up to here. */
 export const BASE = 1;
