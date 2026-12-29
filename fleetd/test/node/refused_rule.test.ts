@@ -103,6 +103,58 @@ test("the note finds a rule's command by a path, in quotes, after a tab, behind 
   }
 });
 
+test("the note covers a chain claude compares whole", () => {
+  for (const command of [
+    "git status --short; for f in README.md; do echo ${f%.md}; done; grep -c core.hooksPath README.md",
+    "git status --short; case a in a) echo core.hooksPath;; esac",
+    "git status --short; a=(1 2); grep -c core.hooksPath README.md",
+    "git status --short; f() { echo core.hooksPath; }; f",
+    "git status --short; x=a; echo ${x//a/b} core.hooksPath",
+    "git status --short; echo `echo b`; grep -c core.hooksPath README.md",
+    "git status --short; cat <(echo core.hooksPath)",
+    "# The hooks\nGIT_TRACE=1 nice -n 5 git log $(date +%s); a=(1 2); grep -c core.hooksPath README.md",
+    "git add x; for f in a; do cat > ${f%.md} <<'EOF'\ncore.hooksPath\nEOF\ndone",
+    `git commit -qF - <<'EOF'\n${"x".repeat(10_000)}\ncore.hooksPath\nEOF`,
+  ]) {
+    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+  }
+});
+
+test("the note finds a substitution in an unquoted heredoc and a here-string's text", () => {
+  for (const command of [
+    "cat <<EOF\n$(git config core.hooksPath)\nEOF",
+    "cat <<-EOF\n\tIt's \"`git config core.hooksPath`\"\n\tEOF",
+    "git status --short <<< core.hooksPath",
+    'git hash-object --stdin <<< "core.hooksPath"',
+  ]) {
+    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+  }
+  for (const command of ["cat <<'EOF'\n$(git config core.hooksPath)\nEOF", "git status --short <<EOF\ncore.hooksPath $(echo hi)\nEOF", 'cat <<< "claude example"']) {
+    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
+  }
+});
+
+test("a wrapper's options are read by what each takes: a value, a command, or nothing", () => {
+  for (const command of ['env -i echo "claude example"', 'sudo -n echo "claude example"', 'env -u claude echo "x"', "stdbuf -oL echo 'claude x'"]) {
+    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
+    expect(note(`git log --grep=core.hooksPath; ${command}`, "worker")).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it");
+  }
+  for (const command of [
+    'env --split-string="git log --grep=core.hooksPath"',
+    'env -S"git log --grep=core.hooksPath"',
+    'env -i -S "git log --grep=core.hooksPath"',
+    "env - A=b git config core.hooksPath",
+    "sudo -nu bob git config core.hooksPath",
+    "taskset -c 0,1 nice -5 git config core.hooksPath",
+    "taskset 0x3 git config core.hooksPath",
+    "flock /tmp/l -c 'git push --no-verify'",
+    "script -q -c 'git push --no-verify' /dev/null",
+    "timeout -k 5 -- 90s git push --no-verify",
+  ]) {
+    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+  }
+});
+
 test("quoted text, a comment and a heredoc's lines are no command: the note names the rule that refused, or none", () => {
   const refused = note('git config core.hooksPath; echo "example; git push --no-verify"', "worker");
   expect(refused).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it");
