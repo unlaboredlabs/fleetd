@@ -70,7 +70,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
       // The usual endpoint relay runs on the machine. Its only destination is this pair's
       // authenticated loopback bridge to the service, after the program passed its gate.
       const bridge = modelDoor(undefined, doors.upstream, { header: "authorization", value: "Bearer " + auth.key }, async () => true);
-      const relay = opencodeRelay({ auth, hostedRelay, connection: { ...connection, reach: undefined, address: `http://127.0.0.1:${bridge.port}/x` } }, requestMasker);
+      const relay = opencodeRelay({ auth, hostedRelay, managed: true, connection: { ...connection, reach: undefined, address: `http://127.0.0.1:${bridge.port}/x` } }, requestMasker);
       return {
         args: ["serve", "--stdio", "--port", String(port)],
         env: { ...env, PATH: "/usr/bin:/usr/local/bin", OPENCODE_PASSWORD: api.password, ...WEB_ENV },
