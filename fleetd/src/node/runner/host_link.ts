@@ -24,6 +24,8 @@ export type Registration = {
   boundaryJoins?: true;
   /** It knows background work's groups (../../shared/lead_groups.ts). A host without it is given none for that work. */
   routineJoins?: true;
+  /** It takes each run once: one that may not have reached it can be sent again. */
+  takesOnce?: true;
   hostPid: number;
   hostStart?: number | null;
   scope?: string;

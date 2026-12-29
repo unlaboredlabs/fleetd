@@ -382,6 +382,23 @@ for (const kind of ["claude", "codex"] as const) {
   }, 15000);
 }
 
+test("a message given again stops nothing and is read once", async () => {
+  const f = await fixture("claude");
+  const again = () => f.client.send({ Send: { text: "hold", run_id: "again", mode: "now" } });
+  again();
+  await until(() => f.seen().includes("hold"));
+  void f.command();
+  await until(() => !!f.service.end);
+  again();
+  f.send("hold steering", "boundary");
+  await until(() => f.seen().includes("steering"));
+  expect(f.service.stopped).toBeUndefined();
+  f.client.send("Interrupt");
+  await until(() => !!f.service.stopped);
+  f.service.stopped!();
+  f.service.end!();
+}, 15000);
+
 test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
   const f = await fixture("claude");
   f.service.refused.push("/work/one");
