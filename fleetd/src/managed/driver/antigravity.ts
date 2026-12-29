@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ACP_ENV, args, ENDPOINT_ENV, FILE_STORAGE, KEY_ENV, spawnEnv, TESTED, type AcpSpec } from "../../node/runner/antigravity_spec.ts";
+import { ACP_ENV, ENDPOINT_ENV, FILE_STORAGE, KEY_ENV, spawnEnv, TESTED, type AcpSpec } from "../../node/runner/antigravity_spec.ts";
 import { acpDriver } from "../../node/runner/host/session.ts";
 import { snapshot } from "./sqlite.ts";
 import { type Program, put, shell, type Start, wrapToolServers } from "./program.ts";
@@ -85,7 +85,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
     },
     start() {
       return {
-        args: [...args(auth, join(env.HOME!, ".gemini")), ...(token ? ["--cloud_code_endpoint", modelUrl] : [])],
+        args: [...start.args, ...(token ? ["--cloud_code_endpoint", modelUrl] : [])],
         env: { ...spawnEnv(env, auth), [FILE_STORAGE[0]]: FILE_STORAGE[1] },
         signIn,
         driver: acpDriver(start.sessionId, spec, "", env),

@@ -776,7 +776,7 @@ for (const outcome of ["failed", "stopped", "background"]) {
 
 test("Antigravity on a Google sign-in holds a stand-in that never expires, and its calls are saved, cut and counted as a key's", async () => {
   const f = await fixture("antigravity", undefined, "account");
-  expect(f.argv).toEqual(["acp", "--cloud_code_endpoint", "http://127.0.0.1:8080"]);
+  expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini", "--cloud_code_endpoint", "http://127.0.0.1:8080"]);
   const { token } = JSON.parse(readFileSync(join(f.dir, "home/.gemini/antigravity-cli/antigravity-oauth-token"), "utf8"));
   expect(token).toEqual({ access_token: expect.any(String), token_type: "Bearer", refresh_token: "none", expiry: "2099-01-01T00:00:00Z" });
   f.send("first");
