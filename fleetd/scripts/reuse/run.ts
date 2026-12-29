@@ -6,14 +6,14 @@ import { anything, MARK, type Reads, readsOf, tracer } from "./trace.ts";
 
 export type Ran = { code: number; ms: number; output: string; reads?: Reads };
 
-/** Whether the suite in `dir` has one preload, and mark_preload.ts is its first import: code that ran before that look could have listed any folder. */
+/** Whether the suite in `dir` has one preload, and mark_preload.ts is its first import, a static one: code that ran before that look could have listed any folder. */
 function marked(dir: string): boolean {
   try {
     const { test } = Bun.TOML.parse(readFileSync(join(dir, "bunfig.toml"), "utf8")) as { test?: { preload?: string | string[] } };
     const [file, ...more] = [test?.preload ?? []].flat();
     if (!file || more.length > 0) return false;
     const [first] = new Bun.Transpiler({ loader: "tsx" }).scanImports(readFileSync(join(dir, file), "utf8"));
-    return first !== undefined && resolve(dir, dirname(file), first.path) === join(import.meta.dir, "mark_preload.ts");
+    return first?.kind === "import-statement" && resolve(dir, dirname(file), first.path) === join(import.meta.dir, "mark_preload.ts");
   } catch {
     return false;
   }

@@ -159,6 +159,7 @@ const other = (preload: string, bunfig: string) => (repo: string) => {
 };
 test.each([
   ["another preload", other(MARKED, '[test]\npreload = ["./other.ts", "./test/preload.ts"]\n')],
+  ...["await import", "require"].map((how) => [`the preload before its ${how} of the look`, write("suite/test/preload.ts", `[...new Bun.Glob("*").scanSync("seeds")];\n${MARKED.replace(/import (.*);/, `${how}($1);`)}`)] as const),
   ["a module the preload imports", other(`import "../other.ts";\n${MARKED}`, '[test]\npreload = ["./test/preload.ts"]\n')],
 ])("a folder listed by %s before the first look counts", async (_, change) => {
   const { read } = await run((await changed(change)).repo);

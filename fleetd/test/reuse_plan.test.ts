@@ -175,10 +175,13 @@ test("the plan knows every test file CI's suites have, and the job they run in",
 });
 
 test("a test file is whatever Bun takes for one, whatever its ending", () => {
-  const endings = ["a.test.ts", "a_test.ts", "a.spec.ts", "a_spec.tsx", "a.test.js", "a.spec.mts", "a.Spec.ts", "a_Test.ts", "a.TEST.TS"];
+  const endings = ["a.test.ts", "a_test.ts", "a.spec.ts", "a_spec.tsx", "a.test.js", "a.spec.mts"];
   const named = (dir: string, names: string[]) => testsOf(tree(Object.fromEntries(names.map((name) => [`${dir}/${name}`, "1"])))).map((each) => each.file.slice(dir.length + 1));
   expect(named("fleetd/src/x", [...endings, "a.ts", "atest.ts", "a.test.json"])).toEqual(endings);
   expect([...new Set(named("engine/test/x", [...endings, "a.ts"]))]).toEqual(endings);
+  expect(named("fleetd/test", ["blackbox/a.test.ts", "BlackBox/a.test.ts"])).toEqual(["BlackBox/a.test.ts"]);
+  // Bun finds these too, but not by the name a job would start them by.
+  for (const file of ["a.TEST.TS", "a.Spec.ts", "a_Test.ts"]) for (const dir of ["fleetd/src", "engine/test"]) expect(() => named(dir, [file])).toThrow(`${dir}/${file}: no job would run this test`);
 });
 
 test("every result hangs on the lockfile the job installs its packages by, though the test opened none", () => {
