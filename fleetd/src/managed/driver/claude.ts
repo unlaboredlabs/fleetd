@@ -71,13 +71,16 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
     command(argv) {
       const script = shell(argv);
       if (script === undefined) return { by: "program" };
-      // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in.
-      // The rest around it changes with its versions: a text not found is "", which goes to the computer and is counted.
-      const last = lastEval(script);
-      if (last && /^\s*(?:<\s*\S+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*\S+\s*$/.test(last.then)) return { command: last.runs ?? "" };
+      // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in, in a
+      // file only it names so. A repository's own hook comes this way too, and doesn't end so: all of it counts.
+      // The rest around the text changes with its versions: a text not found is "", which goes to the computer and is counted.
+      if (/>\|?\s*[^\s'"`;&|$()<>]*\/claude-\w+-cwd\s*$/.test(script)) {
+        const last = lastEval(script);
+        return { command: last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "" };
+      }
       // At its start it saves what a login shell sets up, for the commands after it.
       if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };
-      return { command: last || /-cwd\s*$/.test(script) ? "" : script };
+      return { command: script };
     },
   };
 }
