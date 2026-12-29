@@ -82,7 +82,7 @@ export type Options = {
   kept: string;
   room: () => Room;
   /** The pinned files every machine starts from, fetched when they aren't there (./files.ts). */
-  files: () => Promise<Pick<VmStart, "hypervisor" | "kernel" | "rootImage" | "code" | "tools">>;
+  files: () => Promise<Pick<VmStart, "hypervisor" | "kernel" | "rootImage" | "code" | "tools" | "programs">>;
   disks: Disks;
   /** Until when it stays, on its clock, as it was joined: FIRST_STAY_MS after its start, the time the joining line
    * gave, or null for a server of our own, which has none. A `stay` order gives another. */
