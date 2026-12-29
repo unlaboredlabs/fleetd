@@ -9,8 +9,8 @@
 // The address may fail for minutes while a machine waits for its file. So a download that brings nothing is begun
 // again at once on a new connection, one that was answered with something else after a pause, and each time it is
 // said why: a machine's start waits for its files (./server.ts), and they come as soon as the address does. Only a
-// file that came whole and is another one isn't asked for again: no waiting mends a pin, and it is the whole file
-// each time.
+// file that came whole and is another one isn't asked for again while this program runs: no waiting mends a pin, and
+// it is the whole file each time. Every start then fails with that reason.
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -99,7 +99,7 @@ async function fetch1(dir: string, path: string, file: Pinned, stallMs: number):
 
 /** All of `pins` at once: `() => paths`, begun by the first call. A file that doesn't come is asked for again until
  * it does, and `log` hears each time which file, why and the how manieth try it was: whoever waits for the paths
- * waits as long as it takes. A file that came and is another one fails the call instead, and the next call asks anew. */
+ * waits as long as it takes. A file that came and is another one fails the call instead, and every call after it. */
 export function pinned<K extends string>(dir: string, pins: Record<K, Pinned>, log: (why: string) => void, times = { stallMs: STALL_MS, pauseMs: PAUSE_MS }): () => Promise<Record<K, string>> {
   // What a program that died left half fetched.
   if (existsSync(dir)) for (const file of readdirSync(dir)) if (file.endsWith(PART)) rmSync(join(dir, file), { force: true });
@@ -114,16 +114,7 @@ export function pinned<K extends string>(dir: string, pins: Record<K, Pinned>, l
       }
     }
   };
-  // By file, so that one which failed is asked for anew while the others go on as they are.
-  const coming = new Map<K, Promise<string>>();
-  const one = (name: K, file: Pinned): Promise<string> => {
-    let path = coming.get(name);
-    if (!path) {
-      path = sure(file);
-      coming.set(name, path);
-      path.catch(() => coming.delete(name));
-    }
-    return path;
-  };
-  return async () => Object.fromEntries(await Promise.all((Object.entries(pins) as [K, Pinned][]).map(async ([name, file]) => [name, await one(name, file)] as const))) as Record<K, string>;
+  // Kept as it ends, also when it failed: a machine that is ordered again doesn't fetch the other file once more.
+  let all: Promise<Record<K, string>> | undefined;
+  return () => (all ??= Promise.all((Object.entries(pins) as [K, Pinned][]).map(async ([name, file]) => [name, await sure(file)] as const)).then((paths) => Object.fromEntries(paths) as Record<K, string>));
 }

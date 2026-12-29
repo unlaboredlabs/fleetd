@@ -912,13 +912,23 @@ test("a download that goes silent, answers late or is answered with something el
   const late = join(folder(), "late");
   await pinned(late, { late: pin("late", small) }, (line) => said.push(line), times)();
   expect([asked.late, said.splice(0)]).toEqual([2, [`${pin("late", small).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]]);
-  // All of it came and it is another file: that is said to who asked, and asked for again only by the next who asks.
+  // All of it came and it is another file: that isn't asked for again, however often the service orders the machine.
   const wrong = pinned(join(folder(), "wrong"), { wrong: pin("wrong", small) }, (line) => said.push(line), times);
-  await expect(wrong()).rejects.toThrow(`${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`);
-  await Bun.sleep(30);
-  expect([asked.wrong, said]).toEqual([1, []]);
-  await expect(wrong()).rejects.toThrow("what came isn't the pinned file");
-  expect(asked.wrong).toBe(2);
+  const r = rig();
+  let starts = 0;
+  r.files.get = () => {
+    // This pool orders a machine again as soon as it is gone: three starts, then it lets go.
+    if (++starts === 3) r.pool.end(W1);
+    return wrong() as unknown as ReturnType<typeof r.files.get>;
+  };
+  const server = r.program();
+  await server.start();
+  r.join(server);
+  r.pool.want(W1);
+  await Bun.sleep(50);
+  const why = `${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`;
+  expect(r.log).toEqual([`the machines' files aren't here: ${why}`, `w1/1#1 didn't start: ${why}`, `w1/1#1 didn't start: ${why}`]);
+  expect([asked.wrong, said, r.said]).toEqual([1, [], [`w1/1#1 files: ${why}`]]);
 });
 
 test.skipIf(process.platform !== "linux")("the server's own clock and room are read from its kernel", () => {
