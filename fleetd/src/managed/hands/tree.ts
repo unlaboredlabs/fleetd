@@ -5,7 +5,7 @@
 // any moment. Every call on a file therefore goes the same way, to read, write, list or remove: its folder is held open,
 // found by the kernel below ours without following a link, the file is named from the folder held, and the call is made
 // as the user whose the files are (./user.ts).
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { closeQuietly, denied, EXCHANGE, folderBeneath, NOREPLACE, O_CLOEXEC, O_PATH, rename, self } from "./libc.ts";
 import { type Owner, User } from "./user.ts";
@@ -22,8 +22,18 @@ const failure = (path: string, what: string, code: string): Error => Object.assi
 export const gone = (path: string): Error => failure(path, "isn't there any more", "ENOENT");
 const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as NodeJS.ErrnoException).code ?? "");
 
-/** Whether what was taken from its place, and is at `at` now, is what its taker knew of. It never throws. */
-export type Known = (at: string) => Generator<void, boolean>;
+/** Whether what was taken from its place `path`, and is at `at` now, is what its taker knew of. It never throws. */
+export type Known = (path: string, at: string) => Generator<void, boolean>;
+
+/** The one thing in the bin that isn't to be removed: it was taken from its place, and whether it may go is still to be
+ * seen. Beside it is a note of what that takes, written before, so that a process after this one can end it. */
+const TAKEN = "taken";
+const NOTE = "note";
+/** `ours`: what was put in its place, and may be found in either. */
+type Note = { path: string; ours?: Ours };
+type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
+/** To put something back. Each time it doesn't go, a command changed something on its way in the moment before. */
+const TRIES = 100;
 
 const hold = (dir: string): number => openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
 /** This process has more to do. */
@@ -36,8 +46,6 @@ export class Tree {
   readonly #user: User | undefined;
   readonly #bin: number;
   #binned = 0;
-  /** What is in the bin and may go back to its place. */
-  #out: string | undefined;
   #emptying: Promise<void> | undefined;
   #closed = false;
 
@@ -221,36 +229,103 @@ export class Tree {
 
   /** Takes away what is named `path`, with all that is in it, if that is all `known`. */
   *clear(path: string, known: Known): Generator<void> {
+    yield* this.settle(known);
     const { folder, at } = this.#at(path) ?? {};
     if (folder === undefined || at === undefined) return;
-    const name = `${Date.now()}-${++this.#binned}`;
-    const out = `${self(this.#bin)}/${name}`;
-    this.#out = name;
+    this.#note({ path });
     try {
-      try {
-        this.#call(() => renameSync(at, out), folder, at);
-      } catch (e) {
-        if (isCode(e, "ENOENT")) return;
-        throw e;
-      }
-      this.forget();
-      if (yield* known(out)) return;
-      this.#back(out, path);
-    } finally {
-      this.#out = undefined;
+      this.#call(() => renameSync(at, this.#inBin(TAKEN)), folder, at);
+    } catch (e) {
+      if (isCode(e, "ENOENT")) return;
+      throw e;
     }
-    throw gone(path);
+    if (!(yield* this.#judge({ path }, known, this.#letGo()))) throw gone(path);
   }
 
-  /** Back to its place, or beside what has that by now. */
-  #back(from: string, path: string): void {
-    for (let n = 0; ; n++) {
-      const { folder, at } = this.#there(n ? `${path}.${n}` : path);
+  #inBin(name: string): string {
+    return `${self(this.#bin)}/${name}`;
+  }
+  #note(note: Note): void {
+    writeFileSync(this.#inBin(NOTE), JSON.stringify(note), { mode: 0o600 });
+  }
+  /** The folder held, which is the caller's to close from here on. */
+  #letGo(): number {
+    const { fd } = this.#held!;
+    this.#held = undefined;
+    return fd;
+  }
+
+  /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it. */
+  *settle(known: Known): Generator<void> {
+    if (!this.peek(this.#inBin(TAKEN))) return;
+    const note = JSON.parse(readFileSync(this.#inBin(NOTE), "utf8")) as Note;
+    if (!(yield* this.#judge(note, known)) && this.peek(this.#inBin(TAKEN))) this.#discard();
+  }
+
+  /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
+  *#judge(note: Note, known: Known, folder?: number): Generator<void, boolean> {
+    try {
+      const all = yield* known(note.path, this.#inBin(TAKEN));
+      if (all) this.#discard();
+      else this.#back(note, folder);
+      return all;
+    } finally {
+      closeQuietly(folder);
+    }
+  }
+
+  #discard(): void {
+    const taken = this.#inBin(TAKEN);
+    if (this.peek(taken)?.isDirectory()) this.#call(() => renameSync(taken, this.#inBin(`${Date.now()}-${++this.#binned}`)), taken);
+    else this.as(() => unlinkSync(taken));
+  }
+
+  /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
+   * wherever that is by now. What stays is ours, if no command changed it, or nothing. */
+  #back({ path, ours }: Note, folder?: number): void {
+    const { dir, name } = split(path);
+    const taken = this.#inBin(TAKEN);
+    const isOurs = (at: string, where: number) => {
+      const st = this.#call(() => lstatSync(at, { throwIfNoEntry: false }), where);
+      return !!st && !!ours && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
+    };
+    let to = folder;
+    for (let tries = 1, n = 0; this.peek(taken) && !isOurs(taken, this.#bin); tries++) {
+      if (tries > TRIES) throw new Error(`what was ${path} can't be put back`);
       try {
-        return this.#call(() => rename(from, at, NOREPLACE), folder, from);
+        const into = (to ??= this.#folder(this.#again(dir)));
+        if (into === undefined) continue;
+        const at = `${self(into)}/${name}${n ? `.${n}` : ""}`;
+        const swaps = isOurs(at, into);
+        try {
+          this.#call(() => rename(taken, at, swaps ? EXCHANGE : NOREPLACE), into, taken);
+        } catch (e) {
+          if (!isCode(e, "EEXIST")) throw e;
+          n++;
+        }
       } catch (e) {
-        if (!isCode(e, "EEXIST")) throw e;
+        if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
+        // Ours went from there in this moment, or the folder did.
+        to = undefined;
+        this.forget();
       }
+    }
+  }
+
+  /** The folder `path`, made again if it went. One that a command has put something else in the place of is made beside that. */
+  #again(path: string): string {
+    if (this.roots.includes(path)) return path;
+    const { dir, name } = split(path);
+    const up = this.#again(dir);
+    for (let n = 0; ; n++) {
+      const at = `${up}/${name}${n ? `.${n}` : ""}`;
+      const st = this.stat(at);
+      if (st && !st.isDirectory()) continue;
+      if (!st) {
+        this.make(at);
+        this.mode(at, 0o755);
+      }
+      return at;
     }
   }
 
@@ -262,7 +337,7 @@ export class Tree {
     const kept = new Set<string>();
     let until = performance.now() + TURN_MS;
     for (;;) {
-      const name = readdirSync(self(this.#bin)).find((one) => one !== this.#out && !kept.has(one));
+      const name = readdirSync(self(this.#bin)).find((one) => one !== TAKEN && one !== NOTE && !kept.has(one));
       if (!name) return;
       try {
         for (const _ of this.#remove(this.#bin, Buffer.from(name))) {
@@ -295,38 +370,32 @@ export class Tree {
     this.#call(() => rmdirSync(at), dir);
   }
 
-  /** Moves a file or link that is ready to `path`, and into the place of what is there if that is all `known`. */
-  *put(from: string, path: string, known: Known): Generator<void> {
+  /** Moves a file or link that is ready to `path`, and into the place of what is there if that is all `known`. False if a
+   * command had its way with ours in that moment: what is there stands. */
+  *put(from: string, path: string, known: Known): Generator<void, boolean> {
+    yield* this.settle(known);
     const { folder, at } = this.#there(path);
-    const { ino, mtimeMs } = lstatSync(from);
     try {
-      return this.#call(() => rename(from, at, NOREPLACE), folder);
+      this.#call(() => rename(from, at, NOREPLACE), folder);
+      return true;
     } catch (e) {
       if (!isCode(e, "EEXIST")) throw e;
     }
-    const swap = () => {
-      const to = this.#there(path);
-      this.#call(() => rename(from, to.at, EXCHANGE), to.folder, to.at, from);
-    };
-    swap();
-    this.forget();
-    if (yield* known(from)) {
-      if (lstatSync(from).isDirectory()) this.#call(() => renameSync(from, `${self(this.#bin)}/${Date.now()}-${++this.#binned}`), from);
-      else this.as(() => unlinkSync(from));
-      return;
-    }
-    let back = false;
+    const { ino, mtimeMs, mode } = lstatSync(from);
+    const note = { path, ours: { ino, mtimeMs, mode } };
+    const taken = this.#inBin(TAKEN);
+    this.#note(note);
+    this.as(() => renameSync(from, taken));
     try {
-      swap();
-      const now = lstatSync(from);
-      back = now.ino === ino && now.mtimeMs === mtimeMs;
-      // A command has put something else in the place of ours: that stays.
-      if (!back) swap();
-    } catch {
-      // Or it removed ours.
+      this.#call(() => rename(taken, at, EXCHANGE), folder, at, taken);
+    } catch (e) {
+      this.as(() => renameSync(taken, from));
+      throw e;
     }
-    if (back) throw gone(path);
-    throw new Error(`what was to be ${path} is gone`);
+    if (yield* this.#judge(note, known, this.#letGo())) return true;
+    if (!this.peek(taken)) return false;
+    this.as(() => renameSync(taken, from));
+    throw gone(path);
   }
 
   /** Makes a folder. Its own folder is there, and nothing has its name. */

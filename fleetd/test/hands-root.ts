@@ -1,11 +1,13 @@
 // A place that is root's, and commands of another user in it (managed_hands_computer.test.ts): what that user may do with
 // the files, this process does as that user, and no more. Run as root, on a cgroup of its own.
 import assert from "node:assert/strict";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { launchHere } from "../src/managed/hands/run.ts";
+import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, FakeRecord, link } from "./fake-managed.ts";
 import { tree } from "./hands-copy.ts";
 import { waitFor } from "./helpers.ts";
@@ -96,8 +98,26 @@ async function check(sudo: boolean): Promise<void> {
       assert.deepEqual([...record.refused.values()], [[file("roots/in/new"), file("roots")]]);
       assert.deepEqual([tree(file("roots")).map(([path]) => path), theirs(file("roots")), theirs(file("open"))], [["in", "in/x"], [0, 0], PLAIN]);
     }
+    // What goes back is that user's too, and so is the folder made for it as its own went in that moment.
+    keeper.edit({ [file("back/x")]: "x" });
+    await answered();
+    const { clear } = Tree.prototype;
+    const { known } = Files.prototype;
+    Tree.prototype.clear = function (...args) {
+      Tree.prototype.clear = clear;
+      appendFileSync(file("back/x"), " more");
+      return clear.apply(this, args);
+    };
+    Files.prototype.known = function (...args) {
+      Files.prototype.known = known;
+      rmSync(file("back"), { recursive: true });
+      return known.apply(this, args);
+    };
+    keeper.edit({ [file("back/x")]: null });
+    await answered();
+    assert.deepEqual([readFileSync(file("back/x"), "utf8"), theirs(file("back/x")), theirs(file("back"))], ["x more", PLAIN, PLAIN]);
     // And nothing of all that stays where this process keeps its own.
-    await waitFor(() => tree(join(base, "state/bin")).length === 0 && tree(join(base, "state/in")).length === 0, 5_000, "the bin to be empty");
+    await waitFor(() => tree(join(base, "state/bin")).every(([name]) => name === "note") && tree(join(base, "state/in")).length === 0, 5_000, "the bin to be empty");
     assert.equal(statSync(join(base, "state")).uid, 0);
     assert.match(readFileSync("/proc/self/status", "utf8"), /^Uid:(\t0){4}\nGid:(\t0){4}$/m);
   } finally {
