@@ -85,6 +85,8 @@ export async function probe(ask: Ask): Promise<Seen> {
     // What every program does: a shell, git, a search. Where they ran is in their own answer.
     "sh": start(["sh", "-c", "cat /proc/self/cgroup; exit 7"]),
     "git": start(["git", "-C", work, "commit", "-q", "--allow-empty", "-m", `from the ${ask.box} box`]),
+    // As Claude Code does: it looks up git's path first, and starts that.
+    "git by its path": start([Bun.which("git") ?? "none", "--version"]),
     "rg on the folder's PATH": start(["rg", "--version"], { ...process.env, PATH: `${work}/bin:${process.env.PATH}` } as Record<string, string>),
   };
   const net: Record<string, string> = {};
