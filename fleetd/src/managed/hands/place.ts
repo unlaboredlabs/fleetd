@@ -135,7 +135,8 @@ export class Place {
       leaf.remove();
     }
     await this.#files.alone(async () => {
-      await this.#files.steps(this.#tree.settle(this.#in.known));
+      // No work of its own: it only ends what was begun, and then the bin can go before anything needs room.
+      await this.#files.steps([]);
       await this.#tree.empty();
       if (!(await this.#files.first())) this.#notices.lost = true;
       await this.#look(new Set());

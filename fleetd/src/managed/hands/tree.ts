@@ -34,6 +34,14 @@ type Note = { path: string; ours?: Ours };
 type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
 /** To put something back. Each time it doesn't go, a command changed something on its way in the moment before. */
 const TRIES = 100;
+const NAME_BYTES = 255;
+/** `name`, or the `n`th one beside it. What is too long for that loses its last letters. */
+function beside(name: string, n: number): string {
+  if (!n) return name;
+  const letters = [...name];
+  while (Buffer.byteLength(`${letters.join("")}.${n}`) > NAME_BYTES) letters.pop();
+  return `${letters.join("")}.${n}`;
+}
 
 const hold = (dir: string): number => openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
 /** This process has more to do. */
@@ -229,7 +237,6 @@ export class Tree {
 
   /** Takes away what is named `path`, with all that is in it, if that is all `known`. */
   *clear(path: string, known: Known): Generator<void> {
-    yield* this.settle(known);
     const { folder, at } = this.#at(path) ?? {};
     if (folder === undefined || at === undefined) return;
     this.#note({ path });
@@ -255,7 +262,8 @@ export class Tree {
     return fd;
   }
 
-  /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it. */
+  /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it.
+   * It comes before anything else is looked at: what is `known` must still speak of the time it was taken. */
   *settle(known: Known): Generator<void> {
     if (!this.peek(this.#inBin(TAKEN))) return;
     const note = JSON.parse(readFileSync(this.#inBin(NOTE), "utf8")) as Note;
@@ -291,11 +299,11 @@ export class Tree {
     };
     let to = folder;
     for (let tries = 1, n = 0; this.peek(taken) && !isOurs(taken, this.#bin); tries++) {
-      if (tries > TRIES) throw new Error(`what was ${path} can't be put back`);
+      if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
       try {
         const into = (to ??= this.#folder(this.#again(dir)));
         if (into === undefined) continue;
-        const at = `${self(into)}/${name}${n ? `.${n}` : ""}`;
+        const at = `${self(into)}/${beside(name, n)}`;
         const swaps = isOurs(at, into);
         try {
           this.#call(() => rename(taken, at, swaps ? EXCHANGE : NOREPLACE), into, taken);
@@ -318,7 +326,7 @@ export class Tree {
     const { dir, name } = split(path);
     const up = this.#again(dir);
     for (let n = 0; ; n++) {
-      const at = `${up}/${name}${n ? `.${n}` : ""}`;
+      const at = `${up}/${beside(name, n)}`;
       const st = this.stat(at);
       if (st && !st.isDirectory()) continue;
       if (!st) {
@@ -373,7 +381,6 @@ export class Tree {
   /** Moves a file or link that is ready to `path`, and into the place of what is there if that is all `known`. False if a
    * command had its way with ours in that moment: what is there stands. */
   *put(from: string, path: string, known: Known): Generator<void, boolean> {
-    yield* this.settle(known);
     const { folder, at } = this.#there(path);
     try {
       this.#call(() => rename(from, at, NOREPLACE), folder);
