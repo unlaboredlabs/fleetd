@@ -49,7 +49,7 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
 });
 
 /** publish.sh run for build 0.9.12 of `two` (a CLI build in dist/), on a repo whose origin has build-0.9.12 at `tagged`
- * (none when undefined), against a stand-in gh that logs each call and holds no release: its status, output and gh's
+ * (none when undefined), against a stand-in gh that logs each call and holds no other release: its status, output and gh's
  * calls. `refuses` is the write GitHub refuses the token, a release's creation, a draft's publishing or the edge and nightly tags' move, and
  * `main` where main is by then: at `two`, or past it, with the same workflows or others. */
 function publishAs(
@@ -69,12 +69,12 @@ function publishAs(
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   if (tagged !== undefined) run(["git", "push", "-q", "origin", `${{ one, two }[tagged]}:refs/tags/build-0.9.12`]);
   Bun.write(join(dir, "dist/fleetd-bun-linux-x64"), "cli\n");
-  // gh: every call logged; no release exists but the draft it made, so each other read fails as GitHub's does, and a release's asset list is empty.
+  // gh: every call logged; no release exists but a tagged build's, which is out, and the draft it made, so each other read fails as GitHub's does, and a release's asset list is empty.
   // bun (rollout.ts) logged beside it.
   writeFileSync(
     join(dir, "bin/gh"),
     `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\n` +
-      `case "$*" in *isDraft*) grep -q "^release create $3 --draft" "${dir}/gh.log" && echo true && exit; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
+      `case "$*" in *isDraft*) ${tagged === undefined ? "" : "echo false; exit; "}grep -q "^release create $3 --draft" "${dir}/gh.log" && echo true && exit; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
       `case "$2" in\n` +
       `  */commits/main) echo ${main === "two" ? two : "main"}; exit;;\n` +
       `  */compare/${two}...main) echo ahead; exit;;\n  */compare/*) echo identical; exit;;\n` +

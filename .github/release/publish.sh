@@ -301,16 +301,27 @@ if [ "$numbered" = true ]; then
     echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
     exit 0
   }
-  # A draft of this number is what a run that was cut off left: it never took the number, so it may be another
-  # commit's, and it goes. Only GitHub's own "not found" says there is none.
-  if ! draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
-    if ! grep -q "release not found" "$prev/own.err"; then
-      cat "$prev/own.err" >&2
-      echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
-      exit 1
+  # state: `draft` is true for a draft, false for a release that is out, and nothing when GitHub says there is none. Any
+  # other answer ends the publish, such as two at once: a try cut off after it answered (net.sh), and the next one's.
+  state() {
+    if draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
+      if [ "$draft" = true ] || [ "$draft" = false ]; then return 0; fi
+    elif grep -q "release not found" "$prev/own.err"; then
+      draft=""
+      return 0
     fi
-    draft=""
+    cat "$prev/own.err" >&2
+    echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
+    exit 1
+  }
+  state
+  # A draft has no tag, so with the tag there the build is out: gh says "not found" also when its read of one failed.
+  if [ -n "$tagged" ] && [ "$draft" != false ]; then
+    echo "::error::$own has its tag, but GitHub doesn't show its release as out, so nothing was published; run it again"
+    exit 1
   fi
+  # A draft of this number is what a run that was cut off left: it never took the number, so it may be another
+  # commit's, and it goes.
   if [ "$draft" = true ]; then
     gh release delete "$own" --yes
     draft=""
@@ -318,12 +329,17 @@ if [ "$numbered" = true ]; then
   if [ -z "$draft" ]; then
     out="$(gh release create "$own" --draft --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
       --notes "fleetd $BUILD, built from main at $RELEASE_SHA." 2>&1)" || refused "$out"
-    draft=true
-    # A draft is found through GitHub's search for it, which can lag its creation by a moment.
+    # A draft is found through GitHub's search for it, which can lag its creation by a moment. Only what GitHub calls a
+    # draft is written to and deleted below: a create that was cut off counts as done once any release is there (net.sh).
     for _ in 1 2 3 4 5; do
-      if gh release view "$own" --json isDraft >/dev/null 2>&1; then break; fi
+      state
+      if [ -n "$draft" ]; then break; fi
       sleep 2
     done
+    if [ "$draft" != true ]; then
+      echo "::error::GitHub doesn't show $own as this run's draft, so nothing was published; run it again"
+      exit 1
+    fi
   fi
   # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
   if [ "$draft" = false ]; then green; fi

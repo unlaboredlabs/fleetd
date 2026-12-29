@@ -75,6 +75,35 @@ test.concurrent("a publish run again never deletes the build that is out, also w
   expect(refused.calls.filter((c) => c.startsWith("ask release delete build-0.9.12"))).toEqual([]);
 });
 
+test.concurrent("a publish run again leaves the build that is out alone when GitHub first says there is none, or answers twice", async () => {
+  const red = { WAIT_FOR_CI: "true", CI: "failure" };
+  // GitHub's first answer about 0.9.12 is "release not found", though it is out.
+  const missed = (dir: string) => {
+    out(dir);
+    const gh = readFileSync(join(dir, "bin/gh"), "utf8");
+    const miss = `if [[ "$call" == "release view build-0.9.12 --json isDraft"* && ! -e "$root/missed" ]]; then : > "$root/missed"; echo "release not found" >&2; exit 1; fi\n`;
+    writeFileSync(join(dir, "bin/gh"), gh.replace('case "$cmd" in', () => `${miss}case "$cmd" in`));
+  };
+  const tagged = (dir: string) => {
+    missed(dir);
+    writeFileSync(join(dir, ".git/hooks/post-commit"), "#!/bin/sh\ngit push -q origin HEAD:refs/tags/build-0.9.12\n", { mode: 0o755 });
+  };
+  const [cut, tag, twice] = await Promise.all([
+    // Its create is cut off then, and net.sh finds a release of that name: the one that is out.
+    publish("missed", ["before 1 release create build-0.9.12"], { ...red, SIM_HANG: "1" }, missed),
+    publish("missed-tagged", [], red, tagged),
+    publish("answered-twice", ["after 1 release view build-0.9.12 --json isDraft"], red, out),
+  ]);
+  expect(cut.log).toContain("GitHub doesn't show build-0.9.12 as this run's draft");
+  expect(tag.log).toContain("build-0.9.12 has its tag, but GitHub doesn't show its release as out");
+  expect(twice.log).toContain("couldn't read whether build-0.9.12 is there already");
+  for (const p of [cut, tag, twice]) {
+    expect([p.status, p.releases["build-0.9.12"], consistent(p).builds]).toEqual([1, OUT, ["0.9.11"]]);
+    expect(p.calls.filter((c) => /^ask (release (delete|edit|upload)|api -X|workflow) /.test(c))).toEqual([]);
+  }
+  expect([tag, twice].flatMap((p) => p.calls.filter((c) => c.startsWith("ask release create")))).toEqual([]);
+});
+
 test.concurrent("a publish run again puts nothing on the build that is out before CI passed", async () => {
   const [red, passed] = await Promise.all([publish("out-red", [], { WAIT_FOR_CI: "true", CI: "failure" }, out), publish("out-green", [], { WAIT_FOR_CI: "true", CI: "success" }, out)]);
   expect([red.status, red.releases["build-0.9.12"]]).toEqual([1, OUT]);

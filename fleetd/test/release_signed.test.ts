@@ -195,10 +195,11 @@ async function publish(more: Record<string, string>, was: Record<string, Uint8Ar
   mkdirSync(join(dir, "was/edge"), { recursive: true });
   for (const [name, bytes] of Object.entries(was)) writeFileSync(join(dir, "was/edge", name), bytes);
   // gh: a download gives the files was/<tag>/ holds of the ones asked for, and fails as GitHub's does when it holds
-  // none (no release yet); an upload lands in releases/<tag>/.
+  // none (no release yet); an upload lands in releases/<tag>/. The
+  // build's own release is a draft once it was created.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\ncase "$*" in *--json*) exit 0;; esac\n` +
+    `#!/bin/sh\ncase "$*" in *" create "*" --draft "*) : > "${dir}/draft"; exit 0;; *isDraft*) [ ! -e "${dir}/draft" ] || { echo true; exit 0; }; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
       `if [ "$2" = download ]; then tag="$3"; shift 3; dest=.; names=""; got=1\n` +
       `  while [ $# -gt 0 ]; do case "$1" in -p) names="$names $2"; shift 2;; -D) dest="$2"; shift 2;; *) shift;; esac; done\n` +
       `  for n in $names; do if [ -f "${dir}/was/$tag/$n" ]; then mkdir -p "$dest"; cp "${dir}/was/$tag/$n" "$dest/"; got=0; fi; done\n` +
