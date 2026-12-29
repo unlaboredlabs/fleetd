@@ -18,7 +18,8 @@ function results(message: any): string[] {
 
 export const claude = {
   name: "claude", files: `/data/programs/claude/${TESTED}`, start: "claude", keeps: [],
-  shares: [".claude/shell-snapshots"], own: ["/tmp/cc-socks"], memoryMb: 2048, processes: 256,
+  // Its commands load its shell snapshots, and read the output it saved whole when that was too long to show.
+  shares: [".claude/shell-snapshots", ".claude/projects"], own: ["/tmp/cc-socks"], memoryMb: 2048, processes: 256,
   // Claude Code fetches pages itself: its box has the web door, and its start names it below.
   web: true,
   prepare: claudeCode,
