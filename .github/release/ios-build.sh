@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# The iPhone app's Release archive for devices, for ci.yml's `mobile (ios build)`, unsigned, and mobile-release.yml's
-# `ios`, signed. One script, so both compile with the same settings and paths: main's check leaves the compiled files
-# in Xcode's compilation cache (.xcode-cas), and the release finds them there instead of compiling them again.
+# The iPhone app built with Xcode's compilation cache (.xcode-cas). Run from app/mobile after `expo prebuild`:
 #
-# Run from app/mobile after `expo prebuild`: ios-archive.sh <archive> [xcodebuild setting]...
+#   ios-build.sh archive <archive> [xcodebuild setting]...
+#     Its Release archive for devices, for ci.yml's `mobile (ios build)`, unsigned, and mobile-release.yml's `ios`,
+#     signed: both compile with the same settings and paths, so the release finds what main's check compiled.
+#   ios-build.sh simulator <Release or Debug> [xcodebuild setting]...
+#     The app for the simulators of Apple silicon and Intel Macs, for Nightly's `mobile (ios)`: into
+#     build/Build/Products/<configuration>-iphonesimulator.
 #
 # ExpoModulesJSI is the one pod that builds itself in an xcodebuild of its own, out of the cache's reach (70 s). Its
 # script (expo-modules-jsi/apple/scripts/build-xcframework.sh) keeps a slice whose recorded hash of its sources, React
@@ -12,18 +15,35 @@
 #
 # A build that fails on something else than the source is made once more without the cache.
 set -euo pipefail
-archive="$1"
-shift
+kind="$1"
+case "$kind" in
+archive)
+  archive="$2"
+  slice=ios-arm64
+  args=(-configuration Release -destination 'generic/platform=iOS' -archivePath "$archive")
+  action=archive
+  ;;
+simulator)
+  archive=
+  slice=ios-arm64_x86_64-simulator
+  args=(-configuration "$2" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator')
+  action=build
+  ;;
+*)
+  echo "ios-build.sh: archive or simulator, not $kind" >&2
+  exit 2
+  ;;
+esac
+shift 2
 cas="${GITHUB_WORKSPACE:?}/.xcode-cas"
-jsi=node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework/ios-arm64
+jsi="node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework/$slice"
 log="$RUNNER_TEMP/build.log"
 
-archive() {
-  rm -rf build "$archive"
-  xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd -configuration Release \
-    -destination 'generic/platform=iOS' -derivedDataPath build -archivePath "$archive" \
+build() {
+  rm -rf build ${archive:+"$archive"}
+  xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd "${args[@]}" -derivedDataPath build \
     COMPILATION_CACHE_CAS_PATH="$cas/cas" COMPILATION_CACHE_LIMIT_SIZE=3G COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
-    "$@" archive > "$log" 2>&1
+    "$@" "$action" > "$log" 2>&1
 }
 # The compiler's errors in the source, each once. One in a file under build/ is about what the build put there itself.
 errors() { grep -E '^/.+:[0-9]+:([0-9]+:)? error: ' "$log" | grep -vF "$PWD/build/" | sort -u | head -n 20; }
@@ -43,12 +63,12 @@ if [ -s "$cas/jsi/.build-hash" ] && (cd "$cas/jsi" && shasum -a 256 --status -c 
   mkdir -p "$(dirname "$jsi")"
   cp -R "$cas/jsi" "$jsi"
 fi
-if ! archive COMPILATION_CACHE_ENABLE_CACHING=YES "$@"; then
+if ! build COMPILATION_CACHE_ENABLE_CACHING=YES "$@"; then
   if [ "$cached" = true ] && [ -z "$(errors)" ]; then
     tail -n 40 "$log"
-    echo "::warning::The archive failed with what the cache held: building again without it."
+    echo "::warning::The build failed with what the cache held: building again without it."
     rm -rf "$cas" "$jsi/.build-hash"
-    archive COMPILATION_CACHE_ENABLE_CACHING=NO "$@" && failed=false || failed=true
+    build COMPILATION_CACHE_ENABLE_CACHING=NO "$@" && failed=false || failed=true
   else
     failed=true
   fi

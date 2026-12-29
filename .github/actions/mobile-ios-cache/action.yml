@@ -1,10 +1,10 @@
-# What an iPhone build starts from, restored: Xcode's compilation cache (.xcode-cas, which release/ios-archive.sh
+# What an iPhone build starts from, restored: Xcode's compilation cache (.xcode-cas, which release/ios-build.sh
 # builds with) and the pods' downloads. Read only, whoever runs it: the job that saves them is ci.yml's
 # `mobile (ios build)`, on main, which holds no secret, so a release restores nothing else's work (GitHub keeps a pull
 # request's caches from main's runs too). Xcode looks a compiled file up by everything that made it, so an entry of
 # other inputs is as safe as an exact one, and one that is missing or cut off only makes the build slower.
 #
-# The keys: Xcode's version (its SDKs with it), the build's settings (ios-archive.sh), and what the native project is
+# The keys: Xcode's version (its SDKs with it), the build's settings (ios-build.sh), and what the native project is
 # made of. Not the commit: an entry of about 500 MB per commit would push every other cache out of the repository's 10 GB.
 name: iPhone build's cache
 description: Restores Xcode's compilation cache and the pods' downloads for app/mobile, and names their keys
@@ -38,7 +38,7 @@ runs:
       uses: actions/cache/restore@v5
       with:
         path: .xcode-cas
-        key: ios-cas-${{ steps.xcode.outputs.version }}${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/release/ios-archive.sh', '.github/actions/mobile-ios-cache/action.yml') }}
+        key: ios-cas-${{ steps.xcode.outputs.version }}${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/release/ios-build.sh', '.github/actions/mobile-ios-cache/action.yml') }}
         restore-keys: ios-cas-${{ steps.xcode.outputs.version }}
     - id: pods
       uses: actions/cache/restore@v5

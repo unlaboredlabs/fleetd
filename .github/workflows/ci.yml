@@ -131,7 +131,7 @@ jobs:
           ios_paths=(app/mobile/ios app/mobile/modules app/mobile/plugins app/mobile/patches app/mobile/app.config.ts
             app/mobile/package.json app/mobile/package-lock.json ':(glob)app/mobile/**/*.swift' ':(glob)app/mobile/**/*.m'
             ':(glob)app/mobile/**/*.mm' ':(glob)app/mobile/**/*.h' ':(glob)app/mobile/**/Podfile*' .github/release/ios-sdk.sh
-            .github/release/ios-archive.sh .github/actions/mobile-ios-cache)
+            .github/release/ios-build.sh .github/actions/mobile-ios-cache)
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             base=
             if [ -n "${BEFORE//0/}" ]; then
@@ -880,7 +880,7 @@ jobs:
           retention-days: 14
 
   ios:
-    # The iOS app archived as TestFlight gets it (.github/release/ios-archive.sh, mobile-release.yml's own): Release,
+    # The iOS app archived as TestFlight gets it (.github/release/ios-build.sh, mobile-release.yml's own): Release,
     # for devices, on the same Xcode 27 image, unsigned (CODE_SIGNING_ALLOWED=NO; nothing here reads a secret), its
     # JavaScript bundled in. On a push to main (and a manual run) only, never a pull request's (ci.no-macos-on-prs):
     # after a merge that changed the native inputs (scope's `ios`), so a native module, pod, plugin or config
@@ -911,7 +911,7 @@ jobs:
       # Installs the pods too.
       - run: npx expo prebuild --platform ios --clean
       - name: Archive
-        run: ../../.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive" CODE_SIGNING_ALLOWED=NO
+        run: ../../.github/release/ios-build.sh archive "$RUNNER_TEMP/fleetd.xcarchive" CODE_SIGNING_ALLOWED=NO
       - name: iOS SDK
         run: ../../.github/release/ios-sdk.sh "$RUNNER_TEMP/fleetd.xcarchive/Products/Applications/fleetd.app/Info.plist"
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cas-hit != 'true'
