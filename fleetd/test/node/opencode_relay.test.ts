@@ -344,6 +344,44 @@ test("the end of an answer still gives what waited, and a line that isn't JSON i
   expect(joined(text)).toBe("so s");
 });
 
+const hosted = { hostedRelay: true, auth: { kind: "key", key: KEY } };
+const managed = { ...hosted, managed: true };
+
+const cutThenDone = (n: number): Reply => n === 1 ? { lines: ['{"type":"content_block_delta","delta":{"text":"half"}}'] } : { text: "done" };
+
+test("after a cut only the service can retry a managed OpenCode step", async () => {
+  const { ep, relay, post } = setup("messages", cutThenDone, { spec: managed });
+  await post().catch(() => {});
+  expect((await post()).status).toBe(400);
+  expect(ep.asked).toHaveLength(1);
+  expect(relay.failure()).toMatchObject({ class: "network", message: "Stand-in dropped its answer halfway" });
+  relay.turn();
+  expect((await post()).status).toBe(200);
+  expect(ep.asked).toHaveLength(2);
+  expect(relay.failure()).toBeUndefined();
+});
+
+test("OpenCode on a personal or hosted computer can still retry a dropped answer", async () => {
+  for (const spec of [{}, hosted]) {
+    const { ep, relay, post } = setup("messages", cutThenDone, { spec });
+    await post().catch(() => {});
+    expect(relay.failure()?.class).toBe("network");
+    expect((await post()).status).toBe(200);
+    expect(ep.asked).toHaveLength(2);
+    expect(relay.failure()).toBeUndefined();
+  }
+});
+
+for (const [status, reason, cls, message] of [
+  [502, "The endpoint gave no answer", "overloaded", "Stand-in answered with an error of its own (HTTP 502): The endpoint gave no answer"],
+  [503, "Busy", "overloaded", "Stand-in answered with an error of its own (HTTP 503): Busy"],
+  [429, "Slow down", "rate_limit", "Stand-in is at its limit: Slow down"],
+] as const) test(`managed OpenCode ends the turn with the endpoint's reason for HTTP ${status}`, async () => {
+  const { relay, post } = setup("chat", () => ({ status, body: { error: { message: reason } } }), { spec: managed });
+  expect((await post()).status).toBe(400);
+  expect(relay.failure()).toMatchObject({ class: cls, apiStatus: status, message });
+});
+
 // OpenCode took one for a step done and asked again at once, 14 times a second for as long as the endpoint did it.
 for (const kind of KINDS) {
   test(`${kind}: an answer whose stream closes before it says it is whole was dropped, and one that says so wasn't`, async () => {

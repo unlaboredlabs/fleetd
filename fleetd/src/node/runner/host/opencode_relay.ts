@@ -4,9 +4,9 @@
 // `connectionFetch`).
 //
 // It also knows what OpenCode doesn't pass on: the tokens of every call, the summaries of a shrinking conversation
-// included, and why a call failed. OpenCode tries a failed call again in silence for as long as an endpoint tells it to
-// wait, a dead address without end: here only a busy endpoint and a short limit are its to wait for. Any other failure
-// ends the turn at once (`giveUp`), and the turn ends in the words kept here (`failure`), not in OpenCode's.
+// included, and why a call failed. OpenCode can retry a busy endpoint or wait out a short limit. For managed agents
+// the service decides when to retry. When the relay ends a turn (`giveUp`), the driver reports the reason kept here
+// (`failure`).
 import { AddressRefused, callHeaders, refusal, silence } from "../../../shared/connection_probe.ts";
 import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS, saysDollars } from "../../../shared/connections.ts";
 import { LONG_COOLDOWN_MS, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
@@ -160,7 +160,7 @@ function comeBack(headers: Headers, text: string, now: number): number | undefin
  * one with the launch (`spec.auth`). `writing`: told now and then (`ALIVE_MS`) while an answer comes in, with the tokens
  * of the turn so far: OpenCode says nothing of a long thought or of a tool's input until it is whole, and the hub's stall
  * watchdog would take a slow model at work for a stuck one. */
-export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "hostedRelay">, masker?: RequestMasker, key?: () => ConnectionKey | undefined, writing?: (soFar: RunUsage) => void): OpencodeRelay {
+export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "hostedRelay"> & { managed?: true }, masker?: RequestMasker, key?: () => ConnectionKey | undefined, writing?: (soFar: RunUsage) => void): OpencodeRelay {
   const { connection } = spec;
   const { name, model } = connection;
   const kind = KINDS.find((k) => k === connection.kind);
@@ -233,7 +233,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         const long = reset !== undefined && reset - now > SHORT_WAIT_MS;
         const usage = textLimit(text, now)?.class === "usage_limit" || (reset !== undefined && reset - now >= LONG_COOLDOWN_MS);
         fail(usage ? "usage_limit" : "rate_limit", `${name} is at its limit${because}`, { apiStatus, resetAt: at(reset) });
-        return !long;
+        return !long && !spec.managed;
       }
       case "model":
         fail("invalid_request", `${name} doesn't know the model ${model.id}${because}`, { apiStatus });
@@ -242,7 +242,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
     if (status >= 500) fail("overloaded", `${name} answered with an error of its own (HTTP ${status})${because}`, { apiStatus });
     else fail("invalid_request", `${name} refused the request (HTTP ${status})${because}`, { apiStatus });
     // A conversation too long for the model is OpenCode's to shrink, from the endpoint's own words.
-    return true;
+    return status < 500 || !spec.managed;
   };
   const at = (ms: number | undefined) => (ms === undefined ? undefined : timestamp(ms));
 
@@ -289,7 +289,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         const post = () => connectionFetch(address, connection.reach)(address + KIND_PATH[kind], { method: "POST", headers, body, signal: request.signal, timeout: CALL_MS } as Parameters<Fetcher>[1]);
         // The service runs a request with the same id once, so one lost on the way there is sent again.
         answer = await post().catch((error: NodeJS.ErrnoException) => {
-          if (!spec.hostedRelay || request.signal.aborted || (error.code !== "ECONNRESET" && error.code !== "EPIPE")) throw error;
+          if (!spec.hostedRelay || spec.managed || request.signal.aborted || (error.code !== "ECONNRESET" && error.code !== "EPIPE")) throw error;
           return post();
         });
       } catch (error) {
@@ -371,6 +371,8 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
         // One that isn't called a stream needn't say that it is whole.
         if (!whole && !error && !/event-stream/iu.test(type)) came();
         if (whole || (broke && !error)) return clean.end();
+        // OpenCode retries a broken stream as a new call. Keep that retry local until the next turn.
+        if (spec.managed) over = true;
         // OpenCode takes a half answer for a step done and asks again at once, for ever: it hears of a drop instead.
         if (!broke) fail("network", `${name} dropped its answer halfway`);
         return undefined;
