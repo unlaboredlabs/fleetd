@@ -480,7 +480,7 @@ for (const kind of ["claude", "codex"] as const) {
 }
 
 /** A tool result is in the program's log and its question to the model is out, while the service still saves. */
-async function question(kind: "claude" | "codex", service = new Service(), run_id: string = crypto.randomUUID()) {
+async function question(kind: "claude" | "codex", service = new Service(), run_id: string = crypto.randomUUID(), model = "model-1") {
   const f = await fixture(kind, service);
   f.client.send({ Send: { text: "hold", run_id, mode: "plain" } });
   await until(() => f.seen().includes("hold"));
@@ -489,7 +489,7 @@ async function question(kind: "claude" | "codex", service = new Service(), run_i
     : { payload: { type: "function_call_output", call_id: "call", output: "built" } };
   appendFileSync(f.native, JSON.stringify(result) + "\n");
   service.hold = true;
-  const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload] };
+  const body = { model, ...(kind === "claude" ? { messages: [result.message] } : { input: [result.payload] }) };
   let answered = false;
   const stop = new AbortController();
   const answer = f.request(body, undefined, false, stop.signal).finally(() => answered = true);
@@ -507,9 +507,12 @@ const spent = {
   codex: () => said({ type: "response.completed", response: { usage: { input_tokens: 14, input_tokens_details: { cached_tokens: 7, cache_write_tokens: 2 }, output_tokens: 40 } } }),
 };
 const took = {
-  claude: { inputTokens: 5, cacheReadInputTokens: 7, cacheCreationInputTokens: 2, outputTokens: 40 },
-  codex: { inputTokens: 14, cacheReadInputTokens: 7, cacheCreationInputTokens: 2, outputTokens: 40 },
+  claude: { model: "model-1", inputTokens: 5, cacheReadTokens: 7, cacheWriteTokens: 2, runOutputTokens: 40 },
+  codex: { model: "model-1", inputTokens: 14, cacheReadTokens: 7, cacheWriteTokens: 2, runOutputTokens: 40 },
 };
+/** What Usage counts apart from the runs' own, by the run it is for. */
+const counted = (events: Record<string, any>[]) => events.flatMap(e => e.Spans ?? []).filter(s => s.kind === "run" && s.runId.endsWith("-leftover"))
+  .map(s => [s.runId.slice(0, -"-leftover".length - 37), s.extra]);
 
 for (const kind of ["claude", "codex"] as const) {
   test(`${kind}: a save and the model's answer take as long as the longer of the two`, async () => {
@@ -597,9 +600,8 @@ for (const kind of ["claude", "codex"] as const) {
     await given.promise;
     await expect(f.answer).rejects.toThrow();
     f.save();
-    if (kind === "codex") return;
-    await until(() => f.events.some(e => e.RunEnded));
-    expect(f.events.find(e => e.RunEnded)!.RunEnded).toMatchObject({ run_id: "run", outcome: "Interrupted", usage: took[kind] });
+    await until(() => counted(f.events).length > 0);
+    expect(counted(f.events)).toEqual([["run", took[kind]]]);
   }, 15000);
 
   test(`${kind}: an answer to a program that doesn't drop its call is held back after a stop too`, async () => {
@@ -634,32 +636,64 @@ for (const kind of ["claude", "codex"] as const) {
     expect((await failed).status).toBe(502);
   }, 15000);
 
-  test(`${kind}: a run counts what a thrown-away answer took, once`, async () => {
-    const service = new Service();
-    service.reply = spent[kind];
-    service.refused.push("/work/a");
-    let f: Awaited<ReturnType<typeof fixture>>;
-    if (kind === "claude") {
-      // The program ends that attempt, and the same run goes on with the warning and a second question.
-      f = await fixture(kind, service);
-      f.client.send({ Send: { text: "hold edit, try model", run_id: "run", mode: "plain" } });
-      await until(() => f.events.some(e => e.RunEnded));
-      expect(models(service)).toBe(2);
-    } else {
-      const asked = await question(kind, service);
-      f = asked;
-      asked.save();
-      expect((await asked.answer).status).toBe(409);
-      f.client.send({ Send: { text: "failure", run_id: "run", mode: "boundary" } });
-      await until(() => f.events.some(e => e.RunEnded?.outcome.Failed));
+  test(`${kind}: what a thrown-away answer took is counted once, for its own run, even when it ends after that`, async () => {
+    for (const late of [false, true]) {
+      const service = new Service();
+      const given = Promise.withResolvers<void>();
+      if (!late) given.resolve();
+      service.reply = async () => (await given.promise, spent[kind]());
+      service.refused.push("/work/a");
+      const f = await question(kind, service, "run");
+      f.save();
+      expect((await f.answer).status).toBe(409);
+      service.refused = [];
+      f.client.send({ Send: { text: "finish", run_id: "after", mode: "boundary" } });
+      await until(() => f.events.some(e => e.RunEnded?.run_id === "after"));
+      if (late) expect(counted(f.events)).toEqual([]);
+      given.resolve();
+      await until(() => counted(f.events).length > 0);
+      await Bun.sleep(50);
+      expect(counted(f.events)).toEqual([["run", took[kind]]]);
     }
-    service.refused = [];
-    f.client.send({ Send: { text: "finish", run_id: "after", mode: "plain" } });
-    await until(() => f.events.some(e => e.RunEnded?.run_id === "after"));
-    const counted = f.events.flatMap(e => e.RunEnded ?? []).filter(e => e.usage?.outputTokens);
-    expect(counted).toMatchObject([{ run_id: "run", usage: took[kind] }]);
+  }, 15000);
+
+  test(`${kind}: a thrown-away answer that is still coming ends with a stop and with the session`, async () => {
+    for (const end of ["stop", "session"]) {
+      const service = new Service();
+      let ended = false;
+      service.reply = request => {
+        request.signal.addEventListener("abort", () => ended = true);
+        return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+      };
+      service.refused.push("/work/a");
+      const f = await question(kind, service, "run");
+      f.save();
+      expect((await f.answer).status).toBe(409);
+      await Bun.sleep(50);
+      expect(ended).toBe(false);
+      if (end === "stop") f.client.send("Interrupt");
+      else f.server.stop();
+      await until(() => ended && counted(f.events).length > 0);
+      expect(counted(f.events)).toEqual([["run", took[kind]]]);
+    }
   }, 15000);
 }
+
+test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
+  const usage = [
+    [{ type: "response.completed", response: { usage: { input_tokens: 300_000, output_tokens: 40 } } }, { inputTokens: 300_000, longInputTokens: 300_000, longOutputTokens: 40 }],
+    [{ usageMetadata: { promptTokenCount: 14, cachedContentTokenCount: 7, candidatesTokenCount: 30, thoughtsTokenCount: 10 } }, { inputTokens: 7, cacheReadTokens: 7, runOutputTokens: 40 }],
+  ] as const;
+  for (const [event, extra] of usage) {
+    const service = new Service();
+    service.reply = () => said(event);
+    service.refused.push("/work/a");
+    const f = await question("codex", service, "run", "gpt-6.3-astra");
+    f.save();
+    await until(() => counted(f.events).length > 0);
+    expect(counted(f.events)).toMatchObject([["run", extra]]);
+  }
+});
 
 test("a message given again stops nothing and is read once", async () => {
   const f = await fixture("claude");
@@ -1133,6 +1167,22 @@ test("OpenCode delivers a steer without starting a second turn and cancels an ou
   expect(f.seen()).not.toContain("/reply");
   expect(f.service.order).not.toContain("model");
 });
+
+test("OpenCode answers a steering message whose question met an edit conflict", async () => {
+  const f = await fixture("opencode");
+  f.client.send({ Send: { text: "hold first", run_id: "first", mode: "plain" } });
+  await until(() => f.seen().includes("hold first"));
+  f.client.send({ Send: { text: "please also do this", run_id: "steer", mode: "boundary" } });
+  await until(() => f.events.some(e => e.PermissionRequest));
+  f.service.refused.push("/work/other");
+  const ask = f.events.find(e => e.PermissionRequest)!.PermissionRequest;
+  f.client.send({ Answer: { request_id: ask.request_id, decision: { behavior: "allow" }, by: null } });
+  await until(() => f.events.filter(e => e.RunEnded).length === 2);
+  expect(f.service.requests).toHaveLength(1);
+  for (const text of ["hold first", "please also do this", "Read them again: /work/other"]) expect(f.service.requests[0]).toContain(text);
+  expect(f.events.flatMap(e => e.RunEnded ?? []).some(e => e.outcome.Failed)).toBe(false);
+  expect(f.events.flatMap(e => e.RunEnded ?? []).some(e => e.outcome.Completed)).toBe(true);
+}, 15000);
 
 /** One question, which leaves while what it rests on is saved, and one save more at the turn's end. */
 function expectOrder(service: Service) {

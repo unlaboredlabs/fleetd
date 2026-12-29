@@ -6,6 +6,8 @@ import type { SignIn } from "./program.ts";
 export interface Question {
   send: Promise<boolean | string>;
   saved: Promise<"saved" | "conflict" | "stopped">;
+  /** Hears of an answer that is thrown away: in the end what it took, and how to end it before. */
+  unused?(usage: Promise<RunUsage | undefined>, stop: () => void): void;
 }
 
 const first = (...counts: unknown[]) => counts.find(n => typeof n === "number") as number | undefined ?? 0;
@@ -25,7 +27,7 @@ async function tokens(body: ReadableStream<Uint8Array>): Promise<RunUsage | unde
         const said = event.message?.usage ?? event.response?.usage ?? event.usage ?? {};
         const google = (event.response ?? event).usageMetadata;
         usage = {
-          inputTokens: first(said.input_tokens, google?.promptTokenCount, usage?.inputTokens),
+          inputTokens: first(said.input_tokens, google && first(google.promptTokenCount) - first(google.cachedContentTokenCount), usage?.inputTokens),
           outputTokens: first(said.output_tokens, google && first(google.candidatesTokenCount) + first(google.thoughtsTokenCount), usage?.outputTokens),
           cacheReadInputTokens: first(said.cache_read_input_tokens, said.input_tokens_details?.cached_tokens, google?.cachedContentTokenCount, usage?.cacheReadInputTokens),
           cacheCreationInputTokens: first(said.cache_creation_input_tokens, said.input_tokens_details?.cache_write_tokens, usage?.cacheCreationInputTokens),
@@ -47,8 +49,8 @@ function hold(answer: Response) {
 
 // Each question leaves at once, and its answer waits here until everything the question rests on is saved. Several can
 // share the same connection. Only the fixed upstream socket can carry a request out of the VM, and the service supplies
-// credentials there. `unused` hears of each question, and in the end what its answer took if that was thrown away.
-export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, ask: (request: Request) => Question, relay?: { url: string; token: string }, unready?: (why: { code: number; message: string }) => void, unused?: (usage: Promise<RunUsage | undefined>) => void) {
+// credentials there.
+export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, ask: (request: Request) => Question, relay?: { url: string; token: string }, unready?: (why: { code: number; message: string }) => void) {
   const forward = async (request: Request, signIn: SignIn, body: true | string, signal: AbortSignal): Promise<Response> => {
     const { pathname, search } = new URL(request.url);
     const headers = new Headers(request.headers);
@@ -98,7 +100,7 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       const denied = () => signIn.grok
         ? Response.json({ error: { message: "A network issue interrupted the Grok response." } }, { status: 400 })
         : new Response(null, { status: 409, headers: { "x-should-retry": "false" } });
-      const { send: sending, saved } = ask(request);
+      const { send: sending, saved, unused } = ask(request);
       const send = await sending;
       if (send === false || request.signal.aborted) return denied();
       const call = new AbortController();
@@ -107,17 +109,15 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       const held = forward(request, signIn, send, call.signal).then(hold);
       // One that fails is told in its turn.
       held.catch(() => {});
-      const lost = Promise.withResolvers<RunUsage | undefined>();
-      unused?.(lost.promise);
       let how: "saved" | "conflict" | "stopped" | undefined;
       try {
         how = await saved;
         if (request.signal.aborted) how = "stopped";
       } finally {
-        // One thrown away is read to its end, where it says what it took. A stop ends it.
+        // One thrown away is read to its end, where it says what it took, unless the agent is stopped.
         if (how === "stopped") stop();
         else if (how !== "saved") request.signal.removeEventListener("abort", stop);
-        lost.resolve(held.then(({ usage }) => how === "saved" ? undefined : usage, () => undefined));
+        if (how !== "saved") unused?.(held.then(({ usage }) => usage, () => undefined), stop);
       }
       return how === "saved" ? (await held).answer : denied();
     },
