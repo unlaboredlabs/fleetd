@@ -31,7 +31,7 @@ export type Auth = { kind: "key"; key: string; endpoint?: string } | { kind: "si
 
 export function signInUrl(text: string): string | undefined {
   const url = printedUrl(text);
-  return url && /^https:\/\/(?:cursor\.com\/api\/auth\/login\?|(?:auth\.x\.ai|grok\.com)\/)/u.test(url) ? url : undefined;
+  return url && /^https:\/\/(?:cursor\.com\/(?:api\/auth\/login|loginDeepControl)\?|(?:auth\.x\.ai|grok\.com)\/)/u.test(url) ? url : undefined;
 }
 
 export function signinSecrets(text: string): [string, string][] {
