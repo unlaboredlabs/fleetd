@@ -153,7 +153,7 @@ async function gitOf(service: Service, team: string, task: Task & { threadRef: T
       const out = await cmdCheck(service, team, thread.machineId, { cwd, argv, timeoutSec: GIT_TIMEOUT_SEC }).catch(() => undefined);
       return out && out.exitCode === 0 ? out.outputTail : undefined;
     };
-    const base = task.base;
+    const base = task.base ?? changes?.base;
     const files: TaskFile[] = [];
     if (base !== undefined) {
       for (const batch of pathBatches(changes?.paths ?? [], KEPT_ROOM)) {
