@@ -143,13 +143,27 @@ if (mode === "listen") {
     sh("nft delete table inet fleetd_vms");
     out.without = walls();
 
+    // Another table that drops what the server passes on, as a firewall that came with the server does: behind it a
+    // machine has no way out, whatever the walls let by. The walls go up and say so; with it gone, they say nothing.
+    // (One for IPv6 alone meets nothing a machine sends, and isn't named.)
+    sh("nft 'add table ip filter; add chain ip filter FORWARD { type filter hook forward priority filter; policy drop; }; add table ip6 filter; add chain ip6 filter FORWARD { type filter hook forward priority filter; policy drop; }'");
+    const said = await network.walls().then(
+      () => "nothing",
+      (error: Error) => error.message,
+    );
+    // (The walls were taken away just before: that they are there again is read off the kernel, since behind the
+    // other table a machine reaches nothing either way.)
+    const behind = { "the walls say": said, "a machine reaches the internet": walls().internet, "the walls are up": Bun.spawnSync(["nft", "list", "table", "inet", "fleetd_vms"]).exitCode === 0 };
+    sh("nft delete table ip filter");
+    // The one for IPv6 stays to the end.
+    out.stranger = { ...behind, "with it gone, the walls say": await network.walls().then(() => "nothing", (error: Error) => error.message) };
+
     // A machine that went leaves the kernel's memory of what it began, and an answer to it still comes. The next
     // machine isn't given its address while the kernel remembers, so the answer leads to nobody; and the next one's
     // own connection to the same place, from the same port, leaves the server from another port than the first's,
     // which the kernel still keeps. Once the kernel has forgotten (here it is made to, as time does), the address is
     // given again. (Then the first's address put on the next one's tap by hand, behind the same walls: the answer
     // arrives.)
-    await network.walls();
     const after = async (n: number, given: boolean) => {
       const one = `v${n}a0000000000000000000000`;
       const two = `v${n}b0000000000000000000000`;
