@@ -73,8 +73,10 @@ nothing else to set. Its test says **through Tailscale**. If Tailscale isn't con
 
 ## Servers from your own setup {#your-own}
 
-Agents also get the MCP servers from their machine's own Claude Code setup (`~/.claude.json`, or a repo's
-`.mcp.json`). fleetd's own tools are always there and can't be replaced.
+Agents on your own machine also get the MCP servers from its Claude Code setup (`~/.claude.json`, or a repo's
+`.mcp.json`). On fleetd's computers those servers don't start: [add the server in Connections](#add) instead.
+
+fleetd's own tools are always there and can't be replaced.
 
 ## From an MCP client {#tools}
 
