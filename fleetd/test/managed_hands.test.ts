@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Place } from "../src/managed/hands/place.ts";
 import { type Fault, type Faults } from "./fake-managed.ts";
@@ -200,6 +200,38 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     await at.end("1.2");
     await waitFor(() => at.op("1.1").home, 5_000);
     expect([at.has("late"), at.record.owner()]).toEqual(["late\n", "box"]);
+  });
+
+  test("counts a container that a command started, which no cgroup of the command's has, as left running until it is gone", async () => {
+    const name = `box-${process.pid}`;
+    const at = await setup({ containers: [name] });
+    at.join();
+    // As Docker does it: a process that isn't the command's, made because it asked.
+    symlinkSync("/bin/sh", join(at.dir, name));
+    const container = () => {
+      const child = Bun.spawn([join(at.dir, name), "-c", "read _; exit"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+      done.push(() => child.kill("SIGKILL"));
+      return child;
+    };
+    const before = container();
+    await Bun.sleep(30);
+    at.begin("1.1", "echo nothing of mine runs");
+    expect(await at.end("1.1")).toEqual(OK);
+
+    at.begin("1.2", "touch up; until [ -e is-up ]; do sleep 0.02; done; echo up");
+    await waitFor(() => existsSync(at.file("up")), 5_000);
+    const app = container();
+    await Bun.sleep(30);
+    at.write("is-up", "");
+    expect(await at.end("1.2")).toEqual({ ...OK, left: "running" });
+    at.begin("1.3", "echo the next command is there with it");
+    expect(await at.end("1.3")).toEqual(OK);
+    // The computer has the files, so every command goes there, a lone `sleep 20` too (./managed_placement.test.ts).
+    expect([at.op("1.2").home, at.record.owner()]).toEqual([false, "computer"]);
+
+    app.kill("SIGKILL");
+    await waitFor(() => at.op("1.2").home, 5_000);
+    expect([at.record.owner(), before.exitCode]).toEqual(["box", null]);
   });
 
   test("stops a command, and all that it started", async () => {
