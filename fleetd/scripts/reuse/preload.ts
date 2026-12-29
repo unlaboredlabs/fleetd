@@ -1,13 +1,21 @@
 // Preloaded by a traced test run (`bun test --preload`): the test file gets mark.ts as its first import, on its own first
 // line, so no line moves. Bun runs this after the suite's own preload, so what comes next is the search for the test's modules.
+// When all is done it looks at every module there was: of a file imported for its path alone Bun reads nothing but its name.
 import { plugin } from "bun";
+import { afterAll } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { SEARCH } from "./trace.ts";
+import { MARK, SEARCH } from "./trace.ts";
 
 const mark = JSON.stringify(join(import.meta.dir, "mark.ts"));
 
-existsSync(SEARCH);
+// A test may put another in its place.
+const look = existsSync;
+look(SEARCH);
+afterAll(() => {
+  for (const path of Object.keys(require.cache)) look(path);
+  look(MARK);
+});
 plugin({
   name: "reuse-mark",
   setup(build) {

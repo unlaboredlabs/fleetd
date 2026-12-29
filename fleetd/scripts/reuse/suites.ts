@@ -75,14 +75,14 @@ const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts", "fle
 
 export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
 
-const FOUND = new RegExp(`^(?:fleetd|engine)/.*${TESTS}`, "i");
+const FOUND = new RegExp(`^(?:fleetd|engine)/.*${TESTS}`, "is");
 /** The binary's own tests, which fleetd-build runs. */
 const BINARY = "fleetd/test/blackbox/";
 
 export function testsOf(tree: Tree): Test[] {
   const all: Test[] = [];
   for (const file of tree.paths()) {
-    if (FOUND.test(file) && !file.startsWith(BINARY) && !SUITES.some((suite) => suite.files.test(file))) throw new Error(`${file}: no job would run this test. Write the end of its name in small letters, as in a.test.ts.`);
+    if (FOUND.test(file) && !file.startsWith(BINARY) && !SUITES.some((suite) => suite.files.test(file))) throw new Error(`${file}: no job would run this test. Write its name on one line and the end of it in small letters, as in a.test.ts.`);
     for (const suite of SUITES) {
       if (!suite.files.test(file)) continue;
       for (const { ending, env } of suite.variants) all.push({ name: file + ending, file, suite, env, how: SUDO.has(file) ? "sudo" : UNTRACED.has(file) ? "untraced" : undefined });

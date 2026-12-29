@@ -2,7 +2,7 @@
 // test runs once, traced for real, and then one thing of it changes at a time. Here, not beside the other tests: those run
 // under the trace themselves, and a traced program can't trace.
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type Inputs, inputs, Tree } from "../../scripts/reuse/record.ts";
@@ -186,6 +186,10 @@ test.each([
   ["another name for a moment", "mv ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w && mv $TMPDIR/w ../shared/word.txt"],
   ["its own folder in /proc by another spelling", "cd ../shared && cat /proc//self/cwd/word.txt"],
   ["a folder it has open, from /proc", "exec 9< ../shared; cd /proc && cat self/fd/9/word.txt"],
+  ["the folder it is given as its input", "cat /dev/stdin/word.txt < ../shared"],
+  ["a link in shared memory", "l=$(mktemp -d /dev/shm/reuse-XXXXXX) && ln -s $PWD/../shared $l/to && cat $l/to/word.txt; rm -r $l"],
+  ["a link named self to another program", "cd ../shared && ln -s /proc/$$ $TMPDIR/self && (cd ../suite && cat $TMPDIR/self/cwd/word.txt)"],
+  ["its own folder after another program moved that", "mkdir ../mine && cd ../mine && : < /dev/null && mv ../mine ../shared/mine && read x < ../word.txt && echo $x"],
   ["a link to a program's own folder", "ln -s /proc/self/cwd $TMPDIR/l && cd ../shared && cat $TMPDIR/l/word.txt"],
   ["a folder that is its standard input", "cat /dev/stdin/word.txt 0< ../shared"],
   ["a folder that is its standard error", "cat /dev/stderr/word.txt 2< ../shared"],
@@ -220,6 +224,12 @@ test("a link on the way to a file is an input of its own", async () => {
   expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
 });
 
+test("a folder a path only passes through is an input", async () => {
+  const { read } = await reads("cat src/../../shared/word.txt");
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/src");
+});
+
 test.each([
   ["past a link's ..", "ln -s $PWD/src $TMPDIR/l && test ! -e $TMPDIR/l/../../shared/optional/input", "shared/optional/input"],
   ["through a link", "ln -s ../shared temp-link && test ! -e temp-link/optional && rm temp-link", "shared/optional"],
@@ -227,6 +237,36 @@ test.each([
   const { read } = await reads(`${how} && echo word`);
   if ("why" in read) throw new Error(read.why);
   expect(read.inputs).toContain(missing);
+});
+
+test.each([
+  ["by the test", 'import path from "../src/named.swift" with { type: "file" };\n', "path"],
+  ["by the ending alone", 'import path from "../src/named.swift";\n', "path"],
+  ["by a module it imports", 'import { path } from "../src/names.ts";\n', "path"],
+  ["by a name made at run time", 'import "../src/b.ts";\n', '(await import("../src/" + "named.swift", { with: { type: "file" } })).default'],
+])("the test runs again once a file imported %s for its path has gone or has another name", async (_, first, path) => {
+  const { repo, tree } = await changed((repo) => {
+    put(repo, "suite/src/named.swift", "swift\n");
+    put(repo, "suite/src/names.ts", 'import path from "./named.swift" with { type: "file" };\nexport { path };\n');
+    put(repo, TEST, `${first}import { expect, test } from "bun:test";\ntest("names it", async () => { expect(${path}).toEndWith("/named.swift"); });\n`);
+  });
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  if ("why" in read) throw new Error(read.why);
+  const now = async () => (commit(repo), (await Tree.read(repo)).hash(read.inputs));
+  put(repo, "suite/src/new.ts", "export {};\n");
+  expect(await now()).toBe(tree.hash(read.inputs));
+  renameSync(join(repo, "suite/src/named.swift"), join(repo, "suite/src/other.swift"));
+  expect(await now()).not.toBe(tree.hash(read.inputs));
+  rmSync(join(repo, "suite/src/other.swift"));
+  expect(await now()).not.toBe(tree.hash(read.inputs));
+});
+
+test("the folders its modules were found in count for a run that ended before the look at all of them", async () => {
+  const { ran, read } = await run((await changed(write(TEST, `${FILES[TEST]}test("ends", () => { process.exit(0); });\n`))).repo);
+  expect(ran.code).toBe(0);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/src/");
 });
 
 test("a new file beside a module the test or its preload imports changes nothing", async () => {

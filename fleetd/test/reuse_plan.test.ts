@@ -179,16 +179,18 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   };
   const all = [{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }, { id: 2, name: "passes-main-2", run: 10, of: OWN, store: Store.empty() }];
   const { api } = github(all);
-  expect((await keep(store(), api, 10)).holds("a.test.ts", "s", now)).toBe(true);
+  expect((await keep(store(), api, 10, [1, 2])).holds("a.test.ts", "s", now)).toBe(true);
   const broken: Api[] = [
     async (path) => (path.endsWith("/2/zip") ? new Response("bad gateway", { status: 502 }) : api(path)),
     async (path) => (path.endsWith("/2/zip") ? Promise.reject(new Error("timeout")) : api(path)),
+    async (path) => (path.endsWith("/2/zip") ? new Response("<html>") : api(path)),
     async () => new Response("", { status: 503 }),
   ];
   // Its warning would show on CI's page.
   using _ = spyOn(console, "log").mockImplementation(() => {});
-  for (const each of broken) {
-    const kept = await keep(store(), each, 10);
+  // A job that died left none, and nothing says so but the plan.
+  for (const [each, planned] of [...broken.map((each) => [each, [1, 2]] as const), [api, [1, 2, 3]] as const]) {
+    const kept = await keep(store(), each, 10, [...planned]);
     expect(kept.holds("a.test.ts", "s", now)).toBe(false);
     // What failed before is still known: a pass on the same inputs doesn't undo it.
     expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
@@ -214,7 +216,7 @@ test("a test file is whatever Bun takes for one, whatever its ending", () => {
   expect([...new Set(named("engine/test/x", [...endings, "a.ts"]))]).toEqual(endings);
   expect(named("fleetd/test", ["blackbox/a.test.ts", "BlackBox/a.test.ts"])).toEqual(["BlackBox/a.test.ts"]);
   // Bun finds these too, but not by the name a job would start them by.
-  for (const file of ["a.TEST.TS", "a.Spec.ts", "a_Test.ts"]) for (const dir of ["fleetd/src", "engine/test"]) expect(() => named(dir, [file])).toThrow(`${dir}/${file}: no job would run this test`);
+  for (const file of ["a.TEST.TS", "a.Spec.ts", "a_Test.ts", "a\nb.test.ts"]) for (const dir of ["fleetd/src", "engine/test"]) expect(() => named(dir, [file])).toThrow(`${dir}/${file}: no job would run this test`);
 });
 
 test("every result hangs on the lockfile the job installs its packages by, though the test opened none", () => {

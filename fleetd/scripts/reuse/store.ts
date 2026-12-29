@@ -35,12 +35,18 @@ export class Store {
   /** The store in `bytes`; an empty one for a file that can't be read or is another version's. */
   static from(bytes: Uint8Array | undefined): Store {
     try {
-      const data = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(bytes as Uint8Array<ArrayBuffer>))) as Data;
-      if (data.version === VERSION) return new Store(data);
+      return Store.read(bytes as Uint8Array);
     } catch {
       // None kept yet, or a broken one: every test runs.
+      return Store.empty();
     }
-    return Store.empty();
+  }
+
+  /** The store in `bytes`, which must be one. */
+  static read(bytes: Uint8Array): Store {
+    const data = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(bytes as Uint8Array<ArrayBuffer>))) as Data;
+    if (data.version !== VERSION) throw new Error(`results of version ${data.version}`);
+    return new Store(data);
   }
 
   bytes(): Uint8Array {

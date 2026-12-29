@@ -2,7 +2,8 @@
 // and everything it starts, and writes down each path they look at.
 import { join } from "node:path";
 
-/** The look mark.ts takes once a test's modules are all found and the first of them starts, and mark_preload.ts once a preload's are. */
+/** The look mark.ts takes once a test's modules are all found and the first of them starts, and mark_preload.ts once a preload's are.
+ * preload.ts takes it again at the very end, after a look at every module of the run. */
 export const MARK = "/.reuse-mark";
 /** The look preload.ts takes when the suite's preload has ended and the search for the test's modules begins (trace.c has it too). */
 export const SEARCH = `${MARK}-search`;
@@ -45,8 +46,11 @@ export const anything = (): Reads => ({ ...nothing(), git: true, net: new Set(["
 export function readsOf(records: string, marked: boolean): Reads | undefined {
   const reads = nothing();
   // The folders the command's own process lists before a MARK are only how modules are found by name, which each module's own
-  // path stands for (record.ts). Where that look never comes, in a preload or in the test, each counts.
+  // path stands for (record.ts). Where that look never comes, in a preload or in the test, each counts. So does each when the
+  // one at the end doesn't: a file imported for its path alone is found in such a list and never opened.
   const early = new Set<string>();
+  const found = new Set<string>();
+  let looks = 0;
   const count = () => {
     for (const dir of early) reads.lists.add(dir);
     early.clear();
@@ -67,8 +71,13 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
         break;
       case "l": reads.lists.add(what); break;
       case "e": early.add(what); break;
-      case "k": if (clears) early.clear(); break;
-      case "f": count(); clears = true; break;
+      case "k":
+        looks++;
+        if (!clears) break;
+        for (const dir of early) found.add(dir);
+        early.clear();
+        break;
+      case "f": count(); clears = true; looks = 0; break;
       case "g": reads.git = true; break;
       case "n": reads.net.add(what); break;
       case "s": reads.sudo = true; break;
@@ -77,5 +86,6 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
     }
   }
   count();
+  if (looks < 2) for (const dir of found) reads.lists.add(dir);
   return ended ? reads : undefined;
 }

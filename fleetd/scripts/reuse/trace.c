@@ -194,6 +194,7 @@ struct thread {
 };
 static struct thread *threads[4096];
 static unsigned long now = 1, known;
+static int loose;
 
 /** Forgets every thread. Nobody says when one ends, and its number is given again some day: long after so many new ones. */
 static void forget_threads(void) {
@@ -370,7 +371,11 @@ static int link_of(char *to, struct thread *t, const char *on) {
   to[n] = 0;
   const char *name = strrchr(on, '/');
   // Another mount of /proc: a sandbox still being laid out.
-  if ((strcmp(name, "/self") == 0 || strcmp(name, "/thread-self") == 0) && lies_in_proc(path)) return snprintf(to, LONG, "/proc%s", name) > 0;
+  char *last = strrchr(path, '/');
+  *last = 0;
+  int entry = lies_in_proc(path);
+  *last = '/';
+  if (entry && (strcmp(name, "/self") == 0 || strcmp(name, "/thread-self") == 0)) return snprintf(to, LONG, "/proc%s", name) > 0;
   if (to[0] != '/' || !below(on, "/proc")) return 1;
   struct stat file, same;
   int there = stat(path, &file) == 0;
@@ -408,6 +413,8 @@ static int follow(char *at, struct thread *t, const char *given, enum look look)
     if (*next) *next++ = 0;
     next += strspn(next, "/");
     if (!join(on, at, name)) return put('u', "a path too long to follow"), 0;
+    // Gone, or a link by now, it leads elsewhere.
+    if (strcmp(name, "..") == 0) seen(t, at, LOOK, 1);
     errno = EINVAL;
     if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && link_of(to, t, on)) {
       seen(t, on, LOOK, 1);
@@ -457,6 +464,13 @@ static int path_call(char *at, pid_t tid, int dirfd, uint64_t name, enum look lo
   return follow(at, t, given, look);
 }
 
+/** Another name for what is at `name`. Once that was a folder, no program's own place is remembered: it may be inside. */
+static void takes(pid_t tid, int dirfd, uint64_t name) {
+  char at[LONG], path[LONG];
+  struct stat is;
+  if (path_call(at, tid, dirfd, name, TAKES, 0) && outside(path, thread_of(tid), at, 1) && stat(path, &is) == 0 && S_ISDIR(is.st_mode)) loose = 1;
+}
+
 static void connects(pid_t tid, uint64_t from, uint64_t size) {
   struct sockaddr_storage to = {0};
   struct iovec mine = {&to, size < sizeof to ? size : sizeof to}, theirs = {(void *)(uintptr_t)from, mine.iov_len};
@@ -484,7 +498,7 @@ static void call(pid_t tid, const struct seccomp_data *data) {
   if (known > 4096) forget_threads(), now++;
   // What this thread's last call moved has moved by now.
   struct thread *t = thread_of(tid);
-  if (t->moving) t->moving = 0, now++;
+  if (t->moving || loose) t->moving = 0, now++;
   const uint64_t *arg = (const uint64_t *)data->args;
   size_t which = 0;
   while (which < CALLS - 1 && calls[which].nr != (int)data->nr) which++;
@@ -514,10 +528,11 @@ static void call(pid_t tid, const struct seccomp_data *data) {
       if (path_call(path, tid, AT_FDCWD, arg[1], LOOK, 0) && outside(at, t, path, 0)) listed(t, at);
       break;
     }
-    case NAMES: path_call(path, tid, AT_FDCWD, arg[0], TAKES, 0); path_call(path, tid, AT_FDCWD, arg[1], MAKES, 0); break;
+    case NAMES: takes(tid, AT_FDCWD, arg[0]); path_call(path, tid, AT_FDCWD, arg[1], MAKES, 0); break;
     case NAMESAT:
-      path_call(path, tid, (int)arg[0], arg[1], TAKES, 0);
-      path_call(path, tid, (int)arg[2], arg[3], data->nr == SYS_renameat2 && arg[4] & RENAME_EXCHANGE ? TAKES : MAKES, 0);
+      takes(tid, (int)arg[0], arg[1]);
+      if (data->nr == SYS_renameat2 && arg[4] & RENAME_EXCHANGE) takes(tid, (int)arg[2], arg[3]);
+      else path_call(path, tid, (int)arg[2], arg[3], MAKES, 0);
       break;
     case CONNECT: connects(tid, arg[1], arg[2]); break;
     case MOVES:

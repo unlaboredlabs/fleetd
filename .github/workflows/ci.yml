@@ -387,6 +387,7 @@ jobs:
           restore-keys: fleetd-passes-
       - env:
           GITHUB_TOKEN: ${{ github.token }}
+          PLANNED: ${{ needs.fleetd-plan.outputs.tests }}
         run: bun fleetd/scripts/reuse/keep.ts "$RUNNER_TEMP/store.gz"
       - uses: actions/cache/save@v5
         with:
