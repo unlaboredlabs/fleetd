@@ -2,9 +2,9 @@
 //
 // The address may fail for minutes while an agent's start waits for its program. So a download that brings nothing is
 // begun again at once on a new connection, one that was answered with something else after a pause, and each time it
-// is said why. After GIVE_UP_MS without the file it fails with the last reason and how often it was tried: the start
-// then fails with a cause, and the next one asks anew. Whether what came is the right file is its caller's to check,
-// and a wrong one is not asked for again.
+// is said why. After `giveUpMs` without the file it fails with the last reason and how often it was tried, also in
+// the middle of a download that still comes, but slowly: the start then fails with a cause, and the next one asks
+// anew. Whether what came is the right file is its caller's to check, and a wrong one is not asked for again.
 import { rmSync } from "node:fs";
 
 export type Times = { stallMs: number; pauseMs: number; giveUpMs: number };
@@ -18,10 +18,13 @@ const MOST_STALL_MS = 30_000;
 const MOST_PAUSE_MS = 10_000;
 /** Nothing came: the next try needs no pause, the wait was one. */
 class Silent extends Error {}
+/** The time for the whole of it is over. */
+class Over extends Error {}
 
-/** `url` into the file `path`, once. Leaves no file when it fails. */
-async function once(url: string, path: string, stallMs: number): Promise<void> {
+/** `url` into the file `path`, once, in at most `leftMs`. Leaves no file when it fails. */
+async function once(url: string, path: string, stallMs: number, leftMs: number): Promise<void> {
   const stop = new AbortController();
+  const over = setTimeout(() => stop.abort(new Over("not all of it came in time")), leftMs);
   let timer: Timer | undefined;
   const wait = () => {
     clearTimeout(timer);
@@ -49,6 +52,7 @@ async function once(url: string, path: string, stallMs: number): Promise<void> {
     throw stop.signal.aborted ? stop.signal.reason : e;
   } finally {
     clearTimeout(timer);
+    clearTimeout(over);
     stop.abort();
   }
 }
@@ -58,15 +62,17 @@ export async function fetched(url: string, path: string, log: (line: string) => 
   // Whose address it is, never its path or what follows.
   const from = new URL(url).host;
   const began = performance.now();
+  const left = () => times.giveUpMs - (performance.now() - began);
   for (let tries = 1; ; tries += 1) {
     try {
-      return await once(url, path, Math.min(MOST_STALL_MS, times.stallMs * tries));
+      return await once(url, path, Math.min(MOST_STALL_MS, times.stallMs * tries), left());
     } catch (e) {
       const why = `${from}: ${e instanceof Error ? e.message : String(e)}`;
-      const spent = performance.now() - began;
-      if (spent >= times.giveUpMs) throw new Error(`${why}, after ${tries} tries in ${Math.round(spent / 1000)} s`);
+      const pause = e instanceof Silent ? 0 : Math.min(MOST_PAUSE_MS, times.pauseMs * tries);
+      // A pause that reaches the end isn't begun: no try could follow it.
+      if (e instanceof Over || left() <= pause) throw new Error(`${why}, after ${tries} tries in ${Math.round((performance.now() - began) / 1000)} s`);
       log(`a program's download: ${why}, try ${tries}`);
-      if (!(e instanceof Silent)) await Bun.sleep(Math.min(MOST_PAUSE_MS, times.pauseMs * tries));
+      await Bun.sleep(pause);
     }
   }
 }

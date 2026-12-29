@@ -43,7 +43,7 @@ test("starts share one verified Claude download and repair a changed file", asyn
 });
 
 /** An address that fails in its own way the first `bad` times it is asked, then serves the program. */
-function address(bad: number, how: "silent" | "503" | "late" | "wrong") {
+function address(bad: number, how: "silent" | "503" | "late" | "wrong" | "slow") {
   let asked = 0;
   const from = Bun.serve({
     port: 0,
@@ -52,6 +52,19 @@ function address(bad: number, how: "silent" | "503" | "late" | "wrong") {
       if (++asked > bad) return new Response(bytes);
       if (how === "503") return new Response("", { status: 503 });
       if (how === "wrong") return new Response("another file");
+      // Slow: it never stops coming, and never ends.
+      if (how === "slow") {
+        let open = true;
+        return new Response(
+          new ReadableStream({
+            async pull(to) {
+              await Bun.sleep(50);
+              if (open) to.enqueue(new Uint8Array(1));
+            },
+            cancel: () => void (open = false),
+          }),
+        );
+      }
       // Late: longer than the first try waits. Silent: a start, and nothing after it.
       if (how === "late") return await Bun.sleep(450), new Response(bytes);
       return new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(bytes.slice(0, 3))) }));
@@ -88,9 +101,17 @@ test("a program's download that never comes fails the start with its last reason
   try {
     const began = performance.now();
     const failed = await ensureClaude(dir, never.get, sum).catch((e: Error) => e.message);
-    expect(performance.now() - began).toBeGreaterThanOrEqual(1_000);
+    // It ends where the next pause would reach the end, not before most of the time is spent.
+    expect(performance.now() - began).toBeGreaterThan(500);
     expect(never.said.length).toBeGreaterThan(2);
     expect(failed).toMatch(new RegExp(`^${never.host}: its address answers 503, after ${never.said.length + 1} tries in \\d s$`));
+    // One that still comes when the time is over is cut there, or it would never end: an agent's end waits behind
+    // its start.
+    const slow = address(Infinity, "slow");
+    const cut = await ensureClaude(dir, slow.get, sum).catch((e: Error) => e.message);
+    expect(cut).toMatch(new RegExp(`^${slow.host}: not all of it came in time, after 1 tries in \\d s$`));
+    expect(slow.said).toEqual([]);
+    slow.stop();
     await expect(ensureClaude(dir, wrong.get, sum)).rejects.toThrow("checksum");
     expect([wrong.asked(), wrong.said]).toEqual([1, []]);
     expect(existsSync(target)).toBe(false);
