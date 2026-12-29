@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
-import { FLEETD_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
-import { checkHooks } from "../src/managed/driver/command.ts";
+import { FLEETD_IN_BOX, HOME_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
+import { checkHooks, hooks, repoHooks } from "../src/managed/driver/command.ts";
+import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
 import { HostLink } from "../src/node/runner/host.ts";
@@ -513,7 +514,73 @@ test("the command box checks executable hooks from the repository root without r
     mkdirSync(join(dir, ".hooks"));
     writeFileSync(join(dir, ".hooks", "pre-push"), "#!/bin/sh\ntouch ran", { mode: 0o700 });
     writeFileSync(join(dir, ".hooks", "pre-commit"), "#!/bin/sh\ntouch ran", { mode: 0o600 });
-    expect(run(["/bin/sh", "-c", checkHooks], join(dir, "src"))).toBe("push\n");
+    const hooked = () => repoHooks(run(["/bin/sh", "-c", checkHooks], join(dir, "src")));
+    expect(hooked()).toBeUndefined();
+    chmodSync(join(dir, ".hooks", "pre-push"), 0o600);
+    expect(hooked()).toEqual([]);
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fleetd's own hooks don't count, the repo's beneath them do, and so does any that isn't word for word fleetd's", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hooks-")));
+  const run = (...argv: string[]) => {
+    const child = Bun.spawnSync(argv, { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir } });
+    expect(child.exitCode).toBe(0);
+    return child.stdout.toString();
+  };
+  // The command box, whose home is `dir` here.
+  const command = { command: (argv: string[]) => ["/bin/sh", "-c", `test "$HOME" = "${HOME_IN_BOX}" && cd "${dir}" && HOME="${dir}" exec "$@"`, "box", ...argv] };
+  const hooked = () => hooks({ command }, dir, "git checkout -b topic && git commit -m update");
+  const write = (path: string, text = "#!/bin/sh\ntouch ran\n") => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { mode: 0o755 });
+  };
+  try {
+    run("git", "init", "-q");
+    const git = join(dir, ".git");
+    const trailer = trailerFiles(git, "T12", []);
+    const gate = gateFiles(git, []);
+    const files = [...trailer.files, ...gate.files, gate.config];
+    for (const f of files) write(f.path, f.text);
+    run("git", "config", "extensions.worktreeConfig", "true");
+    run("git", "config", "--worktree", "core.hooksPath", trailer.dir);
+    expect(await hooked()).toEqual([]);
+
+    // What the repo's code changes in fleetd's folders, or puts there.
+    for (const f of files) {
+      write(f.path, `${f.text}touch ran\n`);
+      expect(await hooked()).toBeUndefined();
+      write(f.path, f.text);
+    }
+    const added = join(trailer.dir, "reference-transaction");
+    write(added);
+    expect(await hooked()).toBeUndefined();
+    rmSync(added);
+    // The same files under the same name, but in a folder of the repo's.
+    run("git", "config", "--worktree", "core.hooksPath", join(dir, "fleetd-hooks"));
+    for (const f of trailer.files) write(f.path.replace(trailer.dir, join(dir, "fleetd-hooks")), f.text);
+    expect(await hooked()).toBeUndefined();
+    run("git", "config", "--worktree", "core.hooksPath", trailer.dir);
+    expect(await hooked()).toEqual([]);
+
+    // The repo's own, beneath fleetd's: whichever it is, no git action that runs hooks stays, as one line can have several.
+    for (const name of ["commit-msg", "post-checkout", "post-merge", "post-rewrite"]) {
+      write(join(git, "hooks", name));
+      expect(await hooked()).toBeUndefined();
+      rmSync(join(git, "hooks", name));
+    }
+    expect(await hooked()).toEqual([]);
+    write(join(dir, ".team", "pre-commit"));
+    run("git", "config", "--global", "core.hooksPath", "~/.team");
+    expect(await hooked()).toBeUndefined();
+    write(join(dir, ".husky", "pre-push"));
+    run("git", "config", "core.hooksPath", ".husky");
+    expect(await hooked()).toBeUndefined();
+    run("git", "config", "core.hooksPath", ".none");
+    expect(await hooked()).toEqual([]);
     expect(existsSync(join(dir, "ran"))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
