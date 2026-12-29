@@ -1,11 +1,12 @@
 // A model of the merge train's world for property tests (train_model.test.ts): the real Train, over the fake GitHub
 // of train_kit.ts (a real bare git origin) and its fake host, driven by a list of events: writers' pushes, a CI result
 // on any head the train asked about, the `hold` label on and off, a person merging by hand, main moving on (in
-// conflict or not, and once inside the window between the train's last check and its merge), review findings, and a
-// hub restart on the same store, between passes or as a crash at any GitHub write the train makes. The train waits for
-// CI inside its own sleeps, so each sleep is where the next event happens, as events come while it waits. Once the
-// events run out, CI ends: every head still in CI finishes (red where its tree has FAIL.txt) and the train runs until
-// nothing moves. The rules are checked at each merge the train makes and once at the end (`Model.violations`).
+// conflict or not, and once inside the window between the train's last check and its merge), a review that takes its
+// time or has findings, and a hub restart on the same store, between passes or as a crash at any GitHub write the train
+// makes. The train waits for CI inside its own sleeps, so each sleep is where the next event happens, as events come
+// while it waits. Once the events run out, CI ends: every head still in CI finishes (red where its tree has FAIL.txt)
+// and the train runs until nothing moves. The rules are checked at each merge the train makes and once at the end
+// (`Model.violations`).
 import { batchHeads } from "../../src/hub/train/text.ts";
 import { Train, type TrainOptions } from "../../src/hub/train/service.ts";
 import type { MergeMode } from "../../src/shared/contracts.ts";
@@ -31,6 +32,8 @@ export type Op =
   | { k: "window" }
   /** PR `pr`'s review finds blocking findings (or they are resolved). */
   | { k: "review"; pr: number; blocking: boolean }
+  /** PR `pr`'s reviewer is at work from here on, until a `review` ends it: its CI and main go on meanwhile. */
+  | { k: "reviewing"; pr: number }
   /** The hub restarts between passes, on the same store. */
   | { k: "restart" }
   /** The hub dies at the `at`-th next write the train makes to GitHub, before or after GitHub did it. */
@@ -78,6 +81,10 @@ export class Model {
   readonly untested: [number, string][] = [];
   /** Each merged commit the train watches, and whether as untested. */
   private readonly watched = new Map<string, boolean>();
+  /** The PRs whose reviewer is still at work. */
+  private readonly atWork = new Set<number>();
+  /** Each patch a review passed, as `<pr> <patch id>`, git's own of the head it was given. */
+  private readonly passed = new Set<string>();
   /** Each `change.ci_failed`, as [pr, head]. */
   readonly reds: [number, string][] = [];
 
@@ -95,6 +102,13 @@ export class Model {
     k.gh.runs = (sha) => this.runs(sha);
     // Every file but person/ merges itself; one under person/ waits for a person.
     k.host.who = { merges: "people", rules: { itself: ["**"], person: ["person/**"] } };
+    const review = k.gate.review.bind(k.gate);
+    k.gate.review = async (c) => {
+      if (this.atWork.has(c.prNumber)) return { kind: "pending" };
+      const verdict = await review(c);
+      if (verdict.kind === "ready") this.passed.add(`${c.prNumber} ${this.patch(c.headSha)}`);
+      return verdict;
+    };
     const append = k.host.appendEvent.bind(k.host);
     k.host.appendEvent = (r, type, summary, data) => {
       if (type === "change.state") {
@@ -230,8 +244,9 @@ export class Model {
   }
 
   /**
-   * Before the train's merge of `sha` as PR `n`: its own CI green, and no member held or waiting for a person. In
-   * "Merge, then verify" too: the model names no check to leave for after the merge, so `ci` gates both modes.
+   * Before the train's merge of `sha` as PR `n`: its own CI green, and no member held, waiting for a person or with a
+   * patch no review passed. In "Merge, then verify" too: the model names no check to leave for after the merge, so
+   * `ci` gates both modes.
    */
   private merging({ n, sha }: { n: number; sha: string }): void {
     const ci = this.ci.get(sha);
@@ -241,6 +256,8 @@ export class Model {
       const p = this.k.gh.pulls.get(m)!;
       if (p.labels.includes("hold")) this.violations.push(`merged #${m}, held by its hold label`);
       if (this.person(m)) this.violations.push(`merged #${m}, which waits for a person`);
+      const head = m === n ? sha : this.k.gh.headOf(p.branch)!;
+      if (!this.passed.has(`${m} ${this.patch(head)}`)) this.violations.push(`merged #${m} at ${head.slice(0, 12)}, a patch no review passed`);
     }
   }
 
@@ -259,6 +276,12 @@ export class Model {
     list.push(how);
     this.landings.set(pr, list);
     this.trace.push(`  #${pr} landed: ${how.slice(0, 40)}`);
+  }
+
+  /** Git's patch id of what the head `sha` changes against main. */
+  private patch(sha: string): string {
+    const diff = git(this.k.origin, ["diff", `main...${sha}`]);
+    return Bun.spawnSync(["git", "patch-id", "--stable"], { env: GIT_ENV, stdin: Buffer.from(`${diff}\n`) }).stdout.toString().split(" ")[0]!;
   }
 
   /** Whether PR `n` changes a file under person/ (each of its heads does, or none). */
@@ -394,11 +417,15 @@ export class Model {
         return;
       case "review": {
         const c = this.train.records.latestFor(REPO, op.pr);
+        this.atWork.delete(op.pr);
         if (!c) return;
         if (op.blocking) k.gate.blocking.add(c.changeId);
         else k.gate.blocking.delete(c.changeId);
         return;
       }
+      case "reviewing":
+        this.atWork.add(op.pr);
+        return;
       case "crash":
         this.armed = { left: op.at, done: op.done };
         return;
@@ -454,6 +481,7 @@ export class Model {
     }
     this.trace.push("CI ends");
     this.armed = undefined;
+    this.atWork.clear();
     let quiet = 0;
     for (let n = 0; n < 60 && quiet < 3; n++) {
       this.endCi();

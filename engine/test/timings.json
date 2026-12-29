@@ -239,6 +239,7 @@
   "test/tasks/work_sources.test.ts": 2451,
   "test/tasks/worktrees.test.ts": 4929,
   "test/train/amend.test.ts": 5503,
+  "test/train/base_in.test.ts": 20000,
   "test/train/cancel_run.test.ts": 1211,
   "test/train/changes.test.ts": 2168,
   "test/train/council.test.ts": 5397,

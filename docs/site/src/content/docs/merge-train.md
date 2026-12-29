@@ -67,8 +67,8 @@ While fleetd merges, each bot also picks how the train merges, under **Rules ›
 
 - **Test, then merge** (the default): ready PRs merge in groups of up to 8. CI runs on their combined code first, so
   main stays green. If a group fails, its PRs go one at a time.
-- **Merge, then verify**: each PR merges as soon as its own CI passes on the latest main, up to 4 at a time. If main
-  then goes red, fleetd finds the PR that broke it and reverts it.
+- **Merge, then verify**: each PR merges as soon as its own CI passes on a main at most 30 minutes old, up to 4 at a time.
+  If main then goes red, fleetd finds the PR that broke it and reverts it.
 
 In **Test, then merge**, a PR someone merges by hand on GitHub just as fleetd merges can leave main with code no CI
 ran on. fleetd notices: it watches main's CI on that merge as it does in **Merge, then verify**, and reverts the
@@ -82,8 +82,9 @@ changes it for all of them. Who merges stays each bot's own, and a `hold` label 
 
 ### Merge, then verify {#verify}
 
-1. fleetd updates the PR with the latest main and waits for its CI.
-2. It merges the moment CI passes.
+1. fleetd updates the PR with the latest main before its review, and its CI runs beside the review.
+2. It merges the moment both pass, however often main moved meanwhile. If its main is over 30 minutes old by then,
+   fleetd updates it and waits for its CI once more.
 3. It then watches main's own CI.
 
 When a check fails on main, fleetd re-runs the failed jobs of its run once. If it passes, it was flaky and nothing
@@ -112,9 +113,12 @@ offers repo admins a button to turn just that rule off.
 The train merges only into the repo's default branch. A PR that targets another branch can be reviewed, but waits
 until it targets the default branch. For a stack, the train retargets each PR once the one below it lands.
 
-1. **Review.** A fresh reviewer agent reads the PR. Blocking problems go back to the agent that wrote it.
-2. **Update.** fleetd brings the PR up to date with its base branch.
-3. **CI.** It waits for the repo's checks. A failed check is re-run once, to rule out a flaky test.
+1. **Update.** fleetd brings the PR up to date with its base branch, when it joins and at each push by its agent.
+2. **Review and CI, side by side.** A fresh reviewer agent reads the PR while the repo's checks run on the same commit.
+   Blocking problems go back to the agent that wrote it.
+3. **Checks.** It waits for the checks that still run. A failed check is re-run once, to rule out a flaky test. The PR
+   is updated and checked again first if it no longer has the base branch it must merge on: in **Test, then merge**
+   whenever that branch moved, in **Merge, then verify** after 30 minutes.
 4. **Merge.** It posts the `fleetd/train` status and squash-merges.
 
 Conflicts and red CI go back to the agent that wrote the PR. A pushed fix goes back in line by itself.

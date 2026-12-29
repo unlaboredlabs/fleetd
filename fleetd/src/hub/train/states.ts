@@ -67,6 +67,8 @@ export const WAIT_CI = "ci";
 export const WAIT_RULES = "rules";
 /** Git has to bring its branch up to date and can't now, with no machine online with the repo (regen.ts), at its head. */
 export const WAIT_REBASE = "rebase";
+/** Its head holds its base as it was then (base_in.ts): `in` until it goes to CI with it, once; then `used`. */
+export const WAIT_BASE_IN = "base_in";
 /** Its merge landed, but not as checked (`UNEXPECTED_LANDING`): its repo's line stops until its lead enqueues it again. */
 export const WAIT_LANDING = "landing";
 /** The merge asked for it at its head, until its answer is known: the base it was checked on (landing.ts `asking`). */
