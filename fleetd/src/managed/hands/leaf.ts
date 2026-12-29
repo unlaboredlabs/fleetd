@@ -26,6 +26,9 @@ const tree = (dir: string): string[] => {
 export class Leaf {
   readonly name: string;
   readonly dir: string;
+  /** The time its processes had run for when `mapped` looked last, and what they had mapped then. */
+  #ran = "";
+  #maps: number[] = [];
 
   constructor(parent: string, op: string) {
     this.name = PREFIX + op;
@@ -75,9 +78,15 @@ export class Leaf {
     return tree(this.dir).flatMap((dir) => read(join(dir, "cgroup.procs")).split("\n").map(Number)).filter((pid) => pid > 1);
   }
 
-  /** The numbers of the files that are in a memory map of one of its processes, shared and to write to. */
+  /** The numbers of the files that its processes may have written to through a memory map since this was asked last: those
+   * they had mapped then or have now, and none if no process of it ran at all. */
   mapped(): number[] {
-    return this.#pids().flatMap((pid) => [...read(`/proc/${pid}/maps`).matchAll(MAPPED)].map((line) => Number(line[1])));
+    const ran = /^usage_usec \d+/.exec(read(join(this.dir, "cpu.stat")))?.[0] ?? "";
+    if (ran && ran === this.#ran) return [];
+    this.#ran = ran;
+    const before = this.#maps;
+    this.#maps = this.#pids().flatMap((pid) => [...read(`/proc/${pid}/maps`).matchAll(MAPPED)].map((line) => Number(line[1])));
+    return [...before, ...this.#maps];
   }
 
   /** Whether nothing of it runs any more, after `ms` at most. */

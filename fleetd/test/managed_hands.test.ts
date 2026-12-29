@@ -1,10 +1,11 @@
 // Where commands run (src/managed/hands), against the keeper of the test pair, with real processes and files.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { type Options, Place } from "../src/managed/hands/place.ts";
+import { Tree } from "../src/managed/hands/tree.ts";
 import { answer } from "../src/shared/managed/files.ts";
 import { type Begin, keeperward, type Placeward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -118,7 +119,7 @@ const once = (t: string, fault: Fault): Faults => {
 /** Random runs: a number chooses what happens in one, though never quite when. */
 const SEED = Number(process.env.SEED ?? Math.ceil(Math.random() * 1_000_000));
 const SEEDS = Number(process.env.SEEDS ?? 3);
-const OK = { result: { how: "exit", code: 0 } };
+const OK = { result: { how: "exit" as const, code: 0 } };
 
 describe.skipIf(!cgroup)("a place where commands run", () => {
   test("runs a command and brings back what it wrote, before its end", async () => {
@@ -335,11 +336,30 @@ describe.skipIf(!cgroup)("a place where commands run", () => {
     at.keeper.input("1.1", "", true);
     expect(await at.end("1.1")).toMatchObject(OK);
     expect(at.record.output("1.1")[0].replaceAll("\r", "")).toBe("24 80\none\ngot one\ntwo\n50 132\non\n");
-    at.begin("1.2", "sleep 60", { tty: { cols: 80, rows: 24 }, input: true });
-    await waitFor(() => at.ran().includes("1.2"), 5_000);
+    // A shell that is just starting a program can miss a Ctrl-C, so not before that program answers.
+    at.begin("1.2", "cat", { tty: { cols: 80, rows: 24 }, input: true });
+    at.keeper.input("1.2", "one\n");
+    await waitFor(() => at.record.output("1.2")[0].replaceAll("\r", "") === "one\none\n", 5_000);
     at.keeper.input("1.2", "\x03");
     expect(await at.end("1.2")).toMatchObject({ result: { how: "signal", signal: "SIGINT" } });
-  });
+  }, 30_000);
+
+  // Ctrl-C does so once, right after its signal: the command may have ended by then.
+  test("sees a command end whose terminal is emptied in that moment", async () => {
+    const at = await setup();
+    at.join();
+    writeFileSync(
+      join(at.dir, "empty.ts"),
+      `import { dlopen } from "bun:ffi";
+      const { symbols } = dlopen("libc.so.6", { tcflush: { args: ["int", "int"], returns: "int" } });
+      const TCOFLUSH = 1;
+      symbols.tcflush(1, TCOFLUSH);
+      await Bun.write("emptying", "");
+      for (const end = performance.now() + 700; performance.now() < end; ) symbols.tcflush(1, TCOFLUSH);`,
+    );
+    at.begin("1.1", `trap "" HUP; ${process.execPath} ${at.dir}/empty.ts & until [ -e emptying ]; do sleep 0.01; done`, { tty: { cols: 80, rows: 24 } });
+    expect(await at.end("1.1")).toMatchObject(OK);
+  }, 30_000);
 
   test("takes more input than a command reads", async () => {
     const at = await setup();
@@ -560,11 +580,35 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     expect(at.record.refused.size).toBe(0);
   });
 
+  test("reads a file that a program has mapped again only if that ran since", async () => {
+    const at = await setup();
+    at.join();
+    const size = 30_000_000;
+    at.begin("1.1", `mkfifo ../go; exec '${process.execPath}' -e 'const fs = require("node:fs"); fs.writeFileSync("map", "-".repeat(${size})); globalThis.m = Bun.mmap("map"); m[5] = 65; fs.writeFileSync("../ready", ""); fs.readFileSync("../go"); m[5] = 66; fs.writeFileSync("../ready2", ""); await Bun.sleep(60_000)'`);
+    await waitFor(() => existsSync(at.file("../ready")), 10_000);
+    await at.gate();
+    expect(at.has("map")?.slice(0, 7)).toBe("-----A-");
+    const read = () => Number(/^rchar: (\d+)/.exec(readFileSync("/proc/self/io", "utf8"))![1]);
+    // It may still be busy with itself at first.
+    for (let i = 0, much = size; much > size / 2; i++) {
+      expect(i).toBeLessThan(100);
+      await Bun.sleep(20);
+      const before = read();
+      await at.gate();
+      much = read() - before;
+    }
+    writeFileSync(at.file("../go"), "");
+    await waitFor(() => existsSync(at.file("../ready2")), 10_000);
+    await at.gate();
+    expect(at.has("map")?.slice(0, 7)).toBe("-----B-");
+  }, 30_000);
+
   test("sees what git does, and brings an old pack back by its time alone", async () => {
     const at = await setup();
     const { b, step, sent } = await relay(at.place);
+    // Without what a commit goes on doing in the background, with a lock of its own.
     const git = (script: string) => Bun.$`/bin/sh -c ${script}`.cwd(at.work).env({ ...process.env, GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@b", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@b", GIT_CONFIG_GLOBAL: "/dev/null" }).quiet();
-    await git("git init -q -b main .; head -c 3000000 /dev/urandom | base64 > data; git add .; git commit -qm one; git gc -q");
+    await git("git init -q -b main .; git config maintenance.auto false; head -c 3000000 /dev/urandom | base64 > data; git add .; git commit -qm one; git gc -q");
     await step();
     const pack = (await git("ls .git/objects/pack/*.pack")).stdout.toString().trim();
     // What git does as an object it is to write is in a pack already.
@@ -683,6 +727,87 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     at.join();
     await alike(at);
     expect(at.read("d/a")).toBe("file\n");
+  });
+
+  // What a command did in the moment between the last look and our own step, which a test can only be sure to hit from inside.
+  for (const [what, step, ready, act, edit, there] of [
+    ["a folder moved to where ours makes one", "make", { "x/theirs": "t" }, (at) => renameSync(at("x"), at("d")), { "d/ours": "o" }, { "d/theirs": "t", "d/ours": "o" }],
+    ["a folder moved to where ours puts a file", "put", { "x/theirs": "t" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { "d/theirs": "t" }],
+    ["a file moved to where ours puts one", "put", { x: "t" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { d: "t" }],
+    ["a file moved over one that ours puts anew", "put", { x: "t", d: "old" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { d: "t" }],
+    ["a file written to that ours puts anew", "put", { d: "old" }, (at) => appendFileSync(at("d"), " more"), { d: "o" }, { d: "old more" }],
+    ["a file made in a folder that ours puts a file for", "put", { "d/old": "old" }, (at) => writeFileSync(at("d/theirs"), "t"), { d: "o" }, { "d/old": "old", "d/theirs": "t" }],
+    ["a file made in a folder that ours removes", "clear", { "d/old": "old" }, (at) => writeFileSync(at("d/theirs"), "t"), { d: null }, { "d/old": "old", "d/theirs": "t" }],
+    ["a file written to deep in a folder that ours removes", "clear", { "d/e/f/old": "old" }, (at) => appendFileSync(at("d/e/f/old"), " more"), { d: null }, { "d/e/f/old": "old more" }],
+    ["a file moved over one that ours removes", "clear", { x: "t", d: "old" }, (at) => renameSync(at("x"), at("d")), { d: null }, { d: "t" }],
+  ] satisfies [string, "make" | "put" | "clear", Record<string, string>, (at: (name: string) => string) => void, Record<string, string | null>, Record<string, string>][]) {
+    test(`${what} in that very moment isn't lost`, async () => {
+      const at = await setup();
+      at.join();
+      const named = (files: Record<string, string | null>) => Object.fromEntries(Object.entries(files).map(([name, text]) => [at.file(name), text]));
+      at.edit(named(ready));
+      await at.gate();
+      const spy = Tree.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const own = spy[step]!;
+      done.push(() => (spy[step] = own));
+      let acted = 0;
+      spy[step] = function (this: unknown, ...args) {
+        if (!acted++) act(at.file);
+        return own.apply(this, args);
+      };
+      at.edit(named(edit));
+      await waitFor(() => acted > 0 && at.record.us === at.record.lot, 5_000, "the edit to be answered");
+      const files = tree(at.work).filter(([, kind]) => kind === "file").map(([name]) => [name, at.read(name)]);
+      expect(Object.fromEntries(files)).toEqual(there);
+      await alike(at);
+    });
+  }
+
+  test("what stays though its removal was refused refuses only once that is said again", async () => {
+    const at = await setup();
+    at.join();
+    at.edit({ [at.file("d/a")]: "a", [at.file("d/b")]: "b" });
+    at.begin("1.1", "echo new > d/x; echo ok > ok; sleep 60 & wait");
+    at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
+    await waitFor(() => existsSync(at.file("ok")), 5_000);
+    await Bun.sleep(400);
+    // Nobody changed the second there, and nothing of ours says so by then.
+    at.edit({ [at.file("d")]: null, [at.file("d/b")]: "edited" });
+    await waitFor(() => at.record.us === at.record.lot, 5_000);
+    expect([...at.record.refused.values()]).toEqual([[at.file("d")]]);
+    expect(at.read("d/b")).toBe("edited");
+    // Our next lot has said all of it, and was lost: from here on it does.
+    at.edit({ [at.file("d/a")]: "edited" });
+    await waitFor(() => at.record.refused.size === 2, 5_000);
+    at.join();
+    await alike(at);
+    expect(tree(at.work).map(([path]) => path)).toEqual(["d", "d/a", "d/b", "d/x", "ok"]);
+  });
+
+  // As this test's own user, whose rights are all there is. With another's to go by, test/hands-root.ts has more.
+  test.skipIf(process.getuid?.() === 0)("names what can't be read, once, and brings it back when it can", async () => {
+    const at = await setup();
+    at.join();
+    at.edit({ [at.file("known/deep/a")]: "a", [at.file("still")]: "still" });
+    await at.gate();
+    done.push(() => Bun.spawnSync(["chmod", "-R", "u+rwX", at.work]));
+    at.begin("1.1", "echo f > f; mkdir -p new/e; echo x > new/e/x; echo changed > known/deep/a; chmod 000 f still new known; printf said >&2");
+    expect(await at.end("1.1")).toEqual(OK);
+    expect(at.record.output("1.1")).toEqual(["", `said\nfleetd: can't be read, so not brought back: ${["f", "known", "new"].map(at.file).join(", ")}\n`]);
+    expect([at.has("f"), at.has("known/deep/a"), at.has("still"), at.has("new/e/x")]).toEqual([undefined, "a", "still", undefined]);
+    // An edit can't get there either, and what is there stands.
+    at.edit({ [at.file("known/deep/b")]: "b", [at.file("known/deep/a")]: null, [at.file("ok")]: "ok" });
+    at.begin("1.2", "cat ok", { edits: { after: at.record.lot, to: at.record.lot } });
+    expect(await at.end("1.2")).toEqual(OK);
+    expect([...at.record.refused.values()]).toEqual([[at.file("known/deep/b"), at.file("known/deep/a")]]);
+    at.begin("1.3", "chmod 600 f; chmod 700 new known");
+    expect(await at.end("1.3")).toEqual(OK);
+    // Which is said, as the record has it gone.
+    expect([at.record.output("1.2"), at.record.output("1.3")]).toEqual([["ok", `fleetd: can't be read, so not brought back: ${at.file("known")}\n`], ["", ""]]);
+    expect([at.has("f"), at.has("known/deep/a"), at.has("new/e/x")]).toEqual(["f\n", "changed\n", "x\n"]);
+    at.begin("1.4", "chmod 600 still");
+    await at.end("1.4");
+    await alike(at);
   });
 
   test("a folder that went and was made again doesn't take a file of who hadn't heard", async () => {
