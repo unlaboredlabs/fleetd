@@ -21,7 +21,7 @@
 import { chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, WEB_PORT, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
-import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, run, spec, type Machine } from "./machine.ts";
+import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, capture, run, spec, type Machine } from "./machine.ts";
 import { guard } from "./seccomp.ts";
 import { serveWeb } from "./web.ts";
 
@@ -184,6 +184,18 @@ export function pairs(machine: Machine): Pairs {
     const mount = `${MOUNTS}/${agent}`;
     const own = `${PAIRS}/${agent}`;
     const cable = `vb${number}`;
+    // The cable's four addresses: the machine's is the second, the box's the third.
+    const net = 0x0aff0000 + number * 4;
+    const address = (value: number) => [value >>> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255].join(".");
+    let captured = false;
+    const network: Pair["command"]["network"] = {
+      address: address(net + 1),
+      resolvers: `${own}/command/run/resolv.conf`,
+      capture: (on) => {
+        if (on !== captured) capture(cable, network.address, on);
+        captured = on;
+      },
+    };
     const files: Files = {
       layer: `${mount}/layer`,
       dir: `${mount}/folder`,
@@ -209,6 +221,8 @@ export function pairs(machine: Machine): Pairs {
       }
       // The command box's cable goes with its network, a moment after its last process.
       await until(() => !existsSync(`/sys/class/net/${cable}`), `the cable of agent ${agent}`);
+      // The next box on a cable of this number isn't let in anywhere this one was.
+      network.capture(false);
       await order.emptied?.();
       if (device) {
         // A box that is just going may still hold the disk for a moment.
@@ -323,8 +337,6 @@ export function pairs(machine: Machine): Pairs {
         );
       }
       // The command box's cable: one end in the machine, the other the box's only way anywhere.
-      const net = 0x0aff0000 + number * 4;
-      const address = (value: number) => [value >>> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255].join(".");
       run([`${TOOL}/ip`, "link", "add", cable, "type", "veth", "peer", "name", "eth0", "netns", String(commandBox)]);
       run([`${TOOL}/ip`, "-batch", "-"], `addr add ${address(net + 1)}/30 dev ${cable}\nlink set ${cable} up\n`);
       onNetwork(commandBox, [`${TOOL}/ip`, "-batch", "-"], `link set lo up\naddr add ${address(net + 2)}/30 dev eth0\nlink set eth0 up\nroute add default via ${address(net + 1)}\n`);
@@ -396,6 +408,7 @@ export function pairs(machine: Machine): Pairs {
         },
         command: {
           ...box(`${group}/command`),
+          network,
           command: (argv, where = {}) => {
             if (where.cgroup !== undefined && dirname(where.cgroup) !== `${group}/command`) throw new Error(`agent ${agent}: a group outside its command box`);
             return [

@@ -18,6 +18,10 @@ export type Room = {
   open(to: End): Duplex | undefined;
   /** The secrets now. */
   secrets(values: Secret[]): void;
+  /** The workspace's private network in the command box, on with its suffix or off. */
+  tailnet(suffix: string | null): Promise<void>;
+  /** There is a new stream to the service. */
+  joined(): void;
   /** Before the boxes end: nothing of the room goes on after. */
   close(): Promise<void>;
 };
@@ -32,10 +36,10 @@ export type Plan = {
   fill?: (files: Files) => Promise<void>;
   emptied?: () => Promise<void>;
   /** Once the boxes are there. `door` opens a channel from this pair to the service. */
-  stand(pair: Pair, door: (to: Door, near: Duplex) => void): Promise<Room>;
+  stand(pair: Pair, door: (to: Door, near: Duplex) => boolean): Promise<Room>;
 };
 
-export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (pair: PairName, to: Door, near: Duplex) => void): Asked {
+export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (pair: PairName, to: Door, near: Duplex) => boolean): Asked {
   const there = new Map<string, { make: number; pair: Pair; room: Room; close(): void }>();
   const turns = new Map<string, Promise<void>>();
   /** One thing at a time for an agent, in the order asked. */
@@ -66,7 +70,7 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
       const { stand, ...rest } = await plan(make);
       const pair = await all.make({ agent: make.agent, work: make.work, ...rest });
       const name = { agent: make.agent, make: make.make };
-      const upstream = createServer((socket) => door(name, "model", socket.on("error", () => {})));
+      const upstream = createServer((socket) => void door(name, "model", socket.on("error", () => {})));
       try {
         await new Promise<void>((resolve, reject) => upstream.once("error", reject).listen(pair.doors.upstream, resolve));
         there.set(make.agent, { make: make.make, pair, close: () => void upstream.close(), room: await stand(pair, (to, near) => door(name, to, near)) });
@@ -85,6 +89,14 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
       const was = there.get(agent);
       if (was?.make !== make) throw new Error(`agent ${agent} has no pair of number ${make}`);
       was.room.secrets(values);
+    },
+    tailnet: async ({ agent, make }, suffix) => {
+      const was = there.get(agent);
+      if (was?.make !== make) throw new Error(`agent ${agent} has no pair of number ${make}`);
+      await was.room.tailnet(suffix);
+    },
+    joined: () => {
+      for (const { room } of there.values()) room.joined();
     },
     open: ({ agent, make }, to) => {
       const was = there.get(agent);

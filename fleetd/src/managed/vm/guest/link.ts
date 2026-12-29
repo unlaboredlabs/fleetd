@@ -15,6 +15,10 @@ export type Asked = {
   make(make: Make): Promise<void>;
   end(pair: PairName): Promise<void>;
   secrets(pair: PairName, values: Secret[]): void;
+  /** The workspace's private network in the pair's command box, on with its suffix or off. */
+  tailnet(pair: PairName, suffix: string | null): Promise<void>;
+  /** A stream from the service is there. */
+  joined(): void;
   /** The machine's end of a channel to one end of a pair. Undefined (no such pair, no such end) ends the channel. */
   open(pair: PairName, to: End): Duplex | undefined;
 };
@@ -22,8 +26,8 @@ export type Asked = {
 export type Link = {
   /** A stream from the service. It takes the place of the one before, whose channels end with it. */
   join(stream: Duplex): void;
-  /** A connection a pair made towards the service, `near` the machine's end of it: ended at once while no stream is. */
-  door(pair: PairName, to: Door, near: Duplex): void;
+  /** A connection a pair made towards the service, `near` the machine's end of it: false, and ended, while no stream is. */
+  door(pair: PairName, to: Door, near: Duplex): boolean;
 };
 
 /** The first channel number the machine gives its own channels; from NODE_CHANNELS up they are the service's. */
@@ -99,6 +103,26 @@ export function ends(): [Duplex, Duplex] {
   return [a, b];
 }
 
+/** The most a channel's first line holds: a program's start has its settings and its prompt. */
+const FIRST_LINE = 16 << 20;
+/** A channel's first line, and what came after it in the same piece. The channel is left paused. */
+export function firstLine(near: Duplex): Promise<{ line: string; rest: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const before: Buffer[] = [];
+    let size = 0;
+    const none = () => reject(new Error("the channel ended before its first line"));
+    const take = (chunk: Buffer) => {
+      const at = chunk.indexOf(10);
+      size += at < 0 ? chunk.length : at;
+      if (size > FIRST_LINE) return near.destroy();
+      if (at < 0) return void before.push(chunk);
+      near.off("data", take).off("close", none).pause();
+      resolve({ line: Buffer.concat([...before, chunk.subarray(0, at)]).toString(), rest: chunk.subarray(at + 1) });
+    };
+    near.on("data", take).on("close", none).on("error", () => {});
+  });
+}
+
 /** One end of a channel as the link a driver or a helper speaks on: whole messages out, any pieces in. */
 export function linked(near: Duplex) {
   let over = false;
@@ -160,7 +184,10 @@ export function link(asked: Asked): Link {
       });
     } else if (q.ask === "end") await asked.end(named(q));
     else if (q.ask === "secrets") asked.secrets(named(q), secrets(q.values, "values"));
-    else throw new Error("a machine isn't asked that");
+    else if (q.ask === "tailnet") {
+      if (q.suffix !== null && !(typeof q.suffix === "string" && /^[a-z0-9.-]{0,253}$/i.test(q.suffix))) throw new Error("suffix: a domain, or null");
+      await asked.tailnet(named(q), q.suffix);
+    } else throw new Error("a machine isn't asked that");
     return true;
   };
   return {
@@ -189,10 +216,15 @@ export function link(asked: Asked): Link {
       });
       mux = mine;
       next = FIRST;
+      asked.joined();
     },
     door(pair, to, near) {
-      if (!mux) return void near.destroy();
+      if (!mux) {
+        near.destroy();
+        return false;
+      }
       mux.open(next++, { agent: pair.agent, make: pair.make, to } as unknown as MuxTarget, new Pieces(near));
+      return true;
     },
   };
 }

@@ -27,9 +27,10 @@ import { LINK_PORT } from "../hypervisor.ts";
 import { BOX_ENV, HOME_IN_BOX, MODEL_URL, OUTPUT_IN_BOX, type Pair, type Program } from "../pair.ts";
 import { agents, type Plan, type Room } from "./agents.ts";
 import { serveCommands } from "./door.ts";
-import { ends, link, linked, type Link } from "./link.ts";
+import { ends, firstLine, link, linked, type Link } from "./link.ts";
 import { DATA, boot, listen } from "./machine.ts";
 import { pairs } from "./pairs.ts";
+import { tailnet } from "./tailnet.ts";
 
 /** A coding program: its box (../pair.ts) and how it is driven. */
 export type Row = Program & { prepare: (typeof programs)["claude"]["prepare"] };
@@ -43,31 +44,11 @@ export type Table = {
 const COMMAND_MB = 1024;
 const COMMAND_PROCESSES = 512;
 const DISK_GB = 16;
-/** The most a channel's first line holds: a program's start has its settings and its prompt. */
-const FIRST_LINE = 16 << 20;
 /** The most of a `guest` command's output that is passed on, and how long it gets unless it says. */
 const GUEST_OUTPUT = 16 << 20;
 const GUEST_MS = 60_000;
 /** How long a program gets to end when its pair does, before its box is ended under it. */
 const LAST_MS = 3_000;
-
-/** A channel's first line, and what came after it in the same piece. The channel is left paused. */
-function firstLine(near: Duplex): Promise<{ line: string; rest: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const before: Buffer[] = [];
-    let size = 0;
-    const none = () => reject(new Error("the channel ended before its first line"));
-    const take = (chunk: Buffer) => {
-      const at = chunk.indexOf(10);
-      size += at < 0 ? chunk.length : at;
-      if (size > FIRST_LINE) return near.destroy();
-      if (at < 0) return void before.push(chunk);
-      near.off("data", take).off("close", none).pause();
-      resolve({ line: Buffer.concat([...before, chunk.subarray(0, at)]).toString(), rest: chunk.subarray(at + 1) });
-    };
-    near.on("data", take).on("close", none).on("error", () => {});
-  });
-}
 
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -111,6 +92,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   const node = createServer((socket) => door("node", socket.on("error", () => {})));
   await new Promise<void>((resolve, reject) => node.once("error", reject).listen(join(tools, "node.sock"), resolve));
   chmodSync(join(tools, "node.sock"), 0o666);
+
+  const network = tailnet(pair.command, (near) => door("tailnet", near));
 
   // The program: one host at a time, in a folder of the machine's own beside the pair's doors.
   const dir = join(dirname(pair.doors.model), "host");
@@ -242,8 +225,11 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       requests = new Masker(values);
       binary = undefined;
     },
+    tailnet: network.set,
+    joined: network.joined,
     close: async () => {
       node.close();
+      await network.set(null).catch(() => {});
       early?.close();
       const last = host;
       host = undefined;
