@@ -3,7 +3,8 @@
 // The notices say where to look, and only the difference between the disk and the row is a change. So our own writing is
 // none: its row is written with it.
 import type { Stats } from "node:fs";
-import { HOME, TMP } from "../../shared/managed/files.ts";
+import { HOME } from "../../shared/managed/files.ts";
+import { type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
 import type { State } from "./state.ts";
@@ -29,82 +30,9 @@ const STAYS = 5;
 const INSIDE = 6;
 const CAME = 7;
 const unreadable = (held: number | undefined): boolean => held === UNREAD || held === SAID;
-/** A folder of which only some is passed on (`fit`). */
-type Part = {
-  path: string;
-  /** Its bit in `meta.also`. */
-  bit: number;
-  /** What of it is never passed on. */
-  not: RegExp;
-  /** The one thing that `path` in it is of, which goes as a whole or not at all. */
-  thing(path: string): string;
-  /** Things that take less than this on a disk go before all others. */
-  small: number;
-};
 /** With which rows are of what is in it, but for a folder of ours that lies inside. */
 type Kept = Part & { rows: string };
 const BLOCK = 4_096;
-
-const below = (folder: string, ...names: string[]): RegExp => new RegExp(`^${folder}/(${names.join("|")})`);
-const PARTS: Part[] = [
-  {
-    path: TMP,
-    bit: 1,
-    // fleetd's own, what programs fetch again by themselves, and the profiles and logs of those that run.
-    not: below(TMP, "\\.fleetd-", "\\.X", "\\.org\\.chromium", "org\\.chromium", "cc-", "bunx-", "node-compile-cache$", "v8-compile-cache-", "agent-browser-", "playwright", "puppeteer", "claude-[^/]*-cwd$", "claude-[^/]*/[^/]*/[^/]*/tasks$"),
-    thing: (path) => path.split("/", 3).join("/"),
-    small: 0,
-  },
-  {
-    path: HOME,
-    bit: 2,
-    not: below(
-      HOME,
-      // fleetd's own and the coding programs': their sign-ins, settings and conversations are put there anew, each time.
-      "\\.fleetd",
-      "(src|bots)/\\.fleetd-",
-      "\\.claude",
-      "\\.codex$",
-      "\\.gemini$",
-      "\\.antigravity",
-      "\\.grok$",
-      "\\.opencode$",
-      "\\.config/(opencode|claude|anthropic)$",
-      "\\.local/(share|state)/(opencode|claude)$",
-      "\\.local/bin/(opencode|claude|codex|agy|grok)$",
-      // Taken from a computer each time it sleeps, too.
-      "\\.git-credentials$",
-      "\\.config/gh/hosts\\.yml$",
-      // What programs fetch again by themselves.
-      "\\.cache$",
-      "\\.npm$",
-      "\\.yarn$",
-      "\\.pnpm-store$",
-      "\\.local/share/pnpm/store$",
-      "\\.bun/install/cache$",
-      "\\.cargo/(registry|git)$",
-      "\\.gradle/caches$",
-      "\\.m2/repository$",
-      "go/pkg$",
-      // The profiles and sockets of what runs with a screen.
-      "\\.config/(google-chrome|chromium)",
-      "\\.mozilla$",
-      "\\.agent-browser$",
-      "\\.local/share/Trash$",
-      "\\.X",
-      "\\.ICEauthority$",
-      "\\.dbus$",
-    ),
-    // Programs keep theirs a step or two down. A checkout beside the bot's is one down too, and `tmp` was its temporary folder.
-    thing(path) {
-      const names = path.slice(HOME.length + 1).split("/");
-      const deep = names[0] === ".local" ? 3 : names[0]!.startsWith(".") || ["src", "bots", "tmp"].includes(names[0]!) ? 2 : 1;
-      return `${HOME}/${names.slice(0, deep).join("/")}`;
-    },
-    // Sign-ins and settings.
-    small: 1 << 20,
-  },
-];
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
