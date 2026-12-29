@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
+import { GOOGLE_ENV } from "../src/managed/driver/antigravity.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
 import { checkHooks, hooks, repoHooks } from "../src/managed/driver/command.ts";
 import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
@@ -45,6 +46,8 @@ class Service {
   });
   readonly order: string[] = [];
   grokReply?: "cut" | "refuse";
+  cut = false;
+  plan?: () => Response;
   readonly requests: string[] = [];
   readonly environments: Record<string, string>[] = [];
   conversation = Buffer.alloc(0);
@@ -137,7 +140,8 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   const endpoint = "http://127.0.0.1:8080";
   const local = crypto.randomUUID();
   const apiKey = isClaude && auth === "key";
-  const name = isGrok ? grok.KEY_ENV : isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
+  const google = isAgy && auth === "account";
+  const name = isGrok ? grok.KEY_ENV : google ? GOOGLE_ENV : isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
   const start: Start = {
     ...base, program: "/program/" + kind, transcript: file,
     args: isClaude ? claude.args({
@@ -158,10 +162,10 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   }
   if (isAgy) {
     start.args = agy.args({ kind: "key", key: local }, "/home/fleetd/.gemini");
-    start.env = { HOME: "/home/fleetd", [agy.KEY_ENV]: local, [agy.ENDPOINT_ENV]: endpoint + "/g", [agy.ACP_ENV]: path };
+    start.env = { HOME: "/home/fleetd", [name]: local, ...(google ? {} : { [agy.ENDPOINT_ENV]: endpoint + "/g" }), [agy.ACP_ENV]: path };
     start.files = [{ path, text: JSON.stringify(agy.spec({
       ...base, mcpConfig: JSON.stringify({ mcpServers: { fleetd: { command: FLEETD_IN_BOX, args: ["agent-mcp"] }, ...extra } }),
-      auth: { kind: "key", key: local }, model: "gemini-4-neon", stateFile: "", approval: false, ask: [], deny: [], allow: [],
+      auth: google ? { kind: "signin" } : { kind: "key", key: local }, model: "gemini-4-neon", stateFile: "", approval: false, ask: [], deny: [], allow: [],
     })) }];
   }
   if (kind === "opencode") {
@@ -178,7 +182,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   const launch = program.start;
   program.start = (...args) => {
     const prepared = launch(...args);
-    expect(prepared.env[name]).toBe(start.env[name]);
+    expect(prepared.env[name]).toBe(google ? undefined : start.env[name]);
     if (kind === "opencode") expect(prepared.env).toMatchObject(WEB_ENV);
     if (isClaude && !apiKey) expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
     return prepared;
@@ -189,12 +193,13 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     unix: model,
     async fetch(request) {
       service.requests.push(await request.clone().text());
+      if (new URL(request.url).pathname === "/v1internal:loadCodeAssist") return service.plan?.() ?? Response.json({});
       expect(request.headers.has("content-encoding")).toBe(false);
       if (isAgy) {
-        expect(request.headers.get("x-goog-api-key")).toBe(local);
+        expect(request.headers.get("x-goog-api-key")).toBe(google ? null : local);
         expect(service.conversation.includes("call-1:*************:ok")).toBe(true);
       }
-      expect(request.headers.get("authorization")).toBe(apiKey || isAgy ? null : `Bearer ${local}`);
+      expect(request.headers.get("authorization")).toBe(apiKey || (isAgy && !google) ? null : `Bearer ${local}`);
       expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
       if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
       if (kind === "opencode") {
@@ -211,6 +216,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
         if (service.grokReply === "refuse") return Response.json({ error: { message: "The request was refused." } }, { status: 403 });
         return new Response(service.grokReply === "cut" ? 'data: {"type":"response.created"}\n\n' : 'data: {"type":"response.completed"}\n\n', { headers: { "content-type": "text/event-stream" } });
       }
+      if (google) return new Response(`data: {"response":{"candidates":[${service.cut ? "" : '{"finishReason":"STOP"}'}]}}\n\n`, { headers: { "content-type": "text/event-stream" } });
       if (isAgy) return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { "content-type": "text/event-stream" } });
       return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
     },
@@ -768,11 +774,47 @@ for (const outcome of ["failed", "stopped", "background"]) {
   });
 }
 
-test("managed Antigravity refuses account sign-in before writing any program file", () => {
+test("Antigravity on a Google sign-in holds a stand-in that never expires, and its calls are saved, cut and counted as a key's", async () => {
+  const f = await fixture("antigravity", undefined, "account");
+  expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini", "--cloud_code_endpoint", "http://127.0.0.1:8080"]);
+  const { token } = JSON.parse(readFileSync(join(f.dir, "home/.gemini/antigravity-cli/antigravity-oauth-token"), "utf8"));
+  expect(token).toEqual({ access_token: expect.any(String), token_type: "Bearer", refresh_token: "none", expiry: "2099-01-01T00:00:00Z" });
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  // Its plan check comes before there is a conversation to save; a repeat with another request id after a tool ran is refused.
+  expect(f.seen()).toContain("plan 200");
+  expect(f.seen()).toContain("again 409");
+  expect(f.service.order.slice(0, 4)).toEqual(["hello", "gate", "talk", "model"]);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  f.service.requests.shift();
+  expectMasked(f.service);
+  const service = new Service();
+  service.cut = true;
+  const cut = await fixture("antigravity", service, "account");
+  cut.send("first");
+  await until(() => cut.events.some(e => e.RunEnded));
+  expect(cut.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue") });
+});
+
+for (const [code, status, message, failed] of [
+  [401, 401, "Google no longer accepts this sign-in. Sign in with Google again.", "auth"],
+  [400, 400, "A network issue interrupted the renewal of the Google sign-in.", "network"],
+] as const) test(`Antigravity without its plan ends the turn with the service's reason (${code}), and the next has a new program`, async () => {
+  const service = new Service();
+  service.plan = () => Response.json({ error: { code, message } }, { status });
+  const f = await fixture("antigravity", service, "account");
+  f.send("first");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: failed, message: expect.stringContaining(message) });
+  expect(f.seen()).toContain("plan 400");
+  await f.server.done;
+});
+
+test("managed Antigravity refuses a start with no sign-in before writing any program file", () => {
   expect(() => programs.antigravity.prepare({
     cwd: "/work", sessionId: "id", program: "antigravity", args: ["acp"], transcript: "",
     env: { [agy.ACP_ENV]: "spec" }, files: [{ path: "spec", text: "{}" }],
-  }, "/host", "http://localhost")).toThrow("Use a regular agent for Google sign-in");
+  }, "/host", "http://localhost")).toThrow("either a Gemini API key or a Google sign-in");
 });
 
 test("Antigravity refuses a database link and an invalid conversation id", async () => {

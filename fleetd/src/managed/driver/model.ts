@@ -1,9 +1,9 @@
-import { geminiAnswer } from "./gemini.ts";
+import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
 
 // Each HTTP request crosses its own gate. Several can share the same connection. Only the fixed
 // upstream socket can carry a request out of the VM, and the service supplies credentials there.
-export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, allow: (request: Request) => Promise<boolean | string>, relay?: { url: string; token: string }) {
+export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, allow: (request: Request) => Promise<boolean | string>, relay?: { url: string; token: string }, unready?: (why: { code: number; message: string }) => void) {
   return Bun.serve({
     ...(path ? { unix: path } : { hostname: "127.0.0.1", port: 0 }),
     async fetch(request, server) {
@@ -42,7 +42,15 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
         try { message = JSON.parse(text).error.message; } catch {}
         return Response.json({ error: { message: message || "Grok refused the request." } }, { status: 400 });
       }
-      return signIn.header === "x-goog-api-key" ? geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal) : call;
+      if (!signIn.google && signIn.header !== "x-goog-api-key") return call;
+      const answer = await geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal, signIn.google);
+      if (signIn.google && !answer.ok && answer.status !== 404 && !GOOGLE_MODEL.test(pathname)) {
+        try {
+          const { error } = JSON.parse(await answer.clone().text()) as { error: { code: number; message: string } };
+          if (error.message) unready?.(error);
+        } catch {}
+      }
+      return answer;
     },
     error: () => new Response("Could not save this step or reach the model.", { status: 502 }),
   });
