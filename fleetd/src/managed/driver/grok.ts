@@ -7,7 +7,7 @@ import type { RunnerEvent } from "../../node/runner/host/events.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import { BOX_ENV, PROGRAM_IN_BOX } from "../vm/pair.ts";
 import { conversation } from "./grok-conversation.ts";
-import { helperLaunch, home, socket } from "./grok-helper.ts";
+import { Ending, helperLaunch, home, socket } from "./grok-helper.ts";
 import { type Program, shell, type Start, wrapToolServers } from "./program.ts";
 
 export const grok = {
@@ -31,11 +31,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
     GROK_AGENT_HOST_BUNDLE: home + "/helper/bin/host.cjs", GROK_AGENT_HOST_NODE: "/usr/bin/true", GROK_AGENT_HOST_SOCKET: socket, GROK_AGENT_HOST_READY_TIMEOUT_SECS: "60",
   };
   let child: ChildProcess | undefined;
-  let failure: string | undefined;
-  const fail = (why: string) => {
-    failure ??= why;
-    child?.kill();
-  };
+  const ending = new Ending(() => child);
   return {
     conversation: conversation(dir, spec.stateFile, spec.cwd),
     start() {
@@ -44,6 +40,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
       // ACP wraps a refusal in "Internal error" and a second JSON error object.
       // The service and the visible error item need the same plain explanation.
       const explain = (events: RunnerEvent[]) => {
+        const failure = ending.why;
         for (const e of events) {
           if ("Item" in e && e.Item.kind.type === "error" && failure) {
             e.Item.kind.failure = { class: "other", message: failure };
@@ -68,6 +65,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
         return out;
       };
       driver.exited = (exit, now) => {
+        ending.exited();
         const events = exited(exit, now);
         explain(events);
         return events;
@@ -75,10 +73,10 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
       return {
         cwd: PROGRAM_IN_BOX, args: args(spec.model, spec.effort as Effort).filter(arg => arg !== "--trust"),
         env, signIn: { header: "authorization", value: "Bearer " + key, grok: true }, driver,
-        attach(c) { child = c; if (failure) c.kill(); return c; },
+        attach(c) { child = c; if (ending.why) ending.end(); return c; },
       };
     },
-    helper: helperLaunch(spec.model, endpoint, key, () => child, fail),
+    helper: helperLaunch(spec.model, endpoint, key, () => child, ending.fail),
     command(argv) {
       const command = shell(argv);
       return command === undefined ? { by: "program" } : { command };
