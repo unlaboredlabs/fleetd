@@ -195,12 +195,15 @@ jobs:
       # The JavaScript files Metro has transformed, by what made each: an update transforms only what is new. The files
       # an export used are written to a folder of their own, and saved from there on main. Metro's own keys miss the
       # version of every package that transforms, and an image's other sizes (@2x), whose hashes are written into the
-      # image's module: so an entry is reused only while all of those are the same.
+      # image's module: so an entry is reused only while all of those are the same, names included (hashFiles leaves
+      # them out, and a size renamed to @2x.android is gone from iOS).
+      - id: javascript
+        run: echo "key=$(git ls-files -s package-lock.json metro.config.js patches assets | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v5
         id: metro
         with:
           path: .metro
-          key: metro-export-${{ hashFiles('app/mobile/package-lock.json', 'app/mobile/metro.config.js', 'app/mobile/patches/**', 'app/mobile/assets/**') }}
+          key: metro-export-${{ steps.javascript.outputs.key }}
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:

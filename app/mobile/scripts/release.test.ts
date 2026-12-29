@@ -2,7 +2,7 @@
 // (app.config.ts), and only a build from main is given it.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,12 +81,45 @@ describe("the caches a phone build starts from", () => {
     expect(runtime.match(/^.*\n.*actions\/cache(?:\/save)?@/gmu)).toEqual([expect.stringMatching(/^ {6}- if: github\.ref == 'refs\/heads\/main' && [^\n]+\n.*\/save@$/u)]);
   });
 
-  it("reuse no JavaScript once a package, a patch, Metro's config or any size of an image has changed", () => {
-    const inputs = "hashFiles('app/mobile/package-lock.json', 'app/mobile/metro.config.js', 'app/mobile/patches/**', 'app/mobile/assets/**') }}\n";
-    expect(actions.android).toContain(`METRO: metro-\${{ ${inputs}`);
-    expect(actions.android).toContain('EXPO_METRO_CACHE_RESTORE_DIR=$GITHUB_WORKSPACE/.ccache/$METRO"');
-    expect(job(workflow, "runtime")).toContain(`key: metro-export-\${{ ${inputs}`);
-    expect(job(workflow, "runtime")).not.toContain("restore-keys");
+  it("reuse no JavaScript once a package, a patch, Metro's config or any size of an image has changed or been renamed", () => {
+    const runtime = job(workflow, "runtime");
+    expect(runtime).toContain("key: metro-export-${{ steps.javascript.outputs.key }}\n");
+    expect(runtime).not.toContain("restore-keys");
+    const dir = mkdtempSync(join(tmpdir(), "metro-key-"));
+    const app = join(dir, "app/mobile");
+    for (const folder of ["assets", "patches"]) mkdirSync(join(app, folder), { recursive: true });
+    const files = ["package-lock.json", "metro.config.js", "patches/a.patch", "assets/dither.png", "assets/dither@2x.png"];
+    for (const file of files) writeFileSync(join(app, file), file);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    // The steps themselves, run in a checkout: the name each gives the kept JavaScript.
+    const steps = {
+      update: [runtime.match(/^ {6}- id: javascript\n {8}run: (.+)$/mu)![1]!, app],
+      android: [actions.android.match(/^ {6}run: \|\n((?: {8}.*\n)*.*EXPO_METRO_CACHE_RESTORE_DIR=.*\n)/mu)![1]!, dir],
+    };
+    const names = () => {
+      execFileSync("git", ["add", "-A", "app"], { cwd: dir });
+      return Object.values(steps).map(([step, cwd]) => {
+        const out = join(dir, "out");
+        writeFileSync(out, "");
+        execFileSync("bash", ["-e", "-c", step!], { cwd, env: { ...process.env, CCACHE_DIR: "", GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, GITHUB_ENV: out, GITHUB_OUTPUT: out } });
+        const name = readFileSync(out, "utf8").trim();
+        expect(name).toMatch(/^(?:key=|EXPO_METRO_CACHE_RESTORE_DIR=.*\/\.ccache\/metro-)[0-9a-f]{64}$/u);
+        return name;
+      });
+    };
+    const seen = [names()];
+    expect(names()).toEqual(seen[0]);
+    const differs = (what: string) => {
+      const now = names();
+      for (const before of seen) now.forEach((name, i) => expect(name, `${Object.keys(steps)[i]}: ${what}`).not.toBe(before[i]));
+      seen.push(now);
+    };
+    for (const file of files) {
+      writeFileSync(join(app, file), "new");
+      differs(file);
+    }
+    renameSync(join(app, "assets/dither@2x.png"), join(app, "assets/dither@2x.android.png"));
+    differs("a size of an image for one system only");
   });
 
   it("are saved by an Android build that had none and no ccache either", () => {
