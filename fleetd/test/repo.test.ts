@@ -86,8 +86,7 @@ test("Scope alone starts each job whose result is kept, and main keeps what ever
     expect(planned, id).toContain(id);
     expect(jobs[job]!.if, id).toContain(`'"${id}"')`);
     expect(jobs["fleetd-keep"]!.needs, id).toContain(job);
-    // `site` depends on every file.
-    if (id !== "site") expect(jobs[job]!.steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([["actions/checkout@v7", undefined], ["./.github/actions/only", id]]);
+    expect(jobs[job]!.steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([["actions/checkout@v7", undefined], ["./.github/actions/only", id]]);
   }
 });
 
