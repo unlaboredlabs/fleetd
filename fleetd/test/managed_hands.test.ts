@@ -777,7 +777,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     test("nothing of it goes that fleetd or a coding program keeps there, nor a cache", async () => {
       const at = await homely();
       at.join();
-      const left = [".fleetd/s/x", "src/.fleetd-copy/x", ".claude/projects/p.jsonl", ".claude.json", ".codex/auth.json", ".gemini/oauth.json", ".grok/auth.json", ".config/opencode/x", ".local/share/opencode/auth.json", ".git-credentials", ".config/gh/hosts.yml", ".cache/x", ".npm/x", ".cargo/registry/x", "go/pkg/x", ".config/google-chrome/Default/Cookies", ".Xauthority"];
+      const left = [".fleetd/s/x", "src/.fleetd-copy/x", ".claude/projects/p.jsonl", ".claude.json", ".codex/auth.json", ".gemini/oauth.json", ".grok/auth.json", ".config/opencode/x", ".local/share/opencode/auth.json", ".git-credentials", ".gitconfig.lock", ".config/gh/hosts.yml", ".cache/x", ".npm/x", ".cargo/registry/x", "go/pkg/x", ".config/google-chrome/Default/Cookies", ".Xauthority"];
       const goes = [".gitconfig", ".npmrc", ".cargo/credentials.toml", ".config/gcloud/token", ".local/bin/mine", ".claims"];
       expect(await at.run("1.1", [...left, ...goes].map((path) => `mkdir -p $(dirname ${path}); echo x > ${path}`).join("\n"))).toEqual({ stays: undefined, said: "" });
       expect(at.has()).toEqual(goes.toSorted());

@@ -53,6 +53,8 @@ export const PARTS: Part[] = [
       // Taken from a computer each time it sleeps, too.
       "\\.git-credentials$",
       "\\.config/gh/hosts\\.yml$",
+      // Git's lock on its settings, there for the moment it writes them.
+      "\\.gitconfig\\.lock$",
       // What programs fetch again by themselves.
       "\\.cache$",
       "\\.npm$",
