@@ -1,6 +1,6 @@
 // Runs a command and writes down what it and every program it starts look at below one folder (trace.ts reads that).
 //
-//   trace [-u <user>] <folder> <mark> <out> <command>...
+//   trace [-u <user>] <folder> <out> <command>...
 //
 // strace shows the same, but stops a program twice for each call and writes it down wherever its path leads: a test that
 // starts git a thousand times took two to three times as long. This is asked once (seccomp's user notification), before a
@@ -8,8 +8,7 @@
 // is an input either way.
 //
 // Each record is a letter, the path below <folder>, and a zero byte:
-//   r  looked at      c  opened to be made      l  its names listed      e  listed by the command itself before <mark>, or after f
-//   k  the command looked at <mark>             f  at <mark>-search: what it lists now is e again
+//   r  looked at      c  opened to be made      l  its names listed
 //   g  something of .git opened                 m  given another name, or another file its name
 //   n  an address connected to outside this computer                     s  sudo started
 //   u  something this can't place               x  the command ended by itself
@@ -72,10 +71,9 @@ static const struct { int nr; enum kind kind; } calls[] = {
 };
 #define CALLS (sizeof calls / sizeof *calls)
 
-static const char *folder, *mark;
+static const char *folder;
 static FILE *out;
 static pid_t command;
-static int marked;
 
 static void die(const char *what) {
   perror(what);
@@ -289,16 +287,12 @@ static pid_t group_of(pid_t tid) {
   return group;
 }
 
-static int commands_own(pid_t tid) {
-  return tid == command || group_of(tid) == command;
-}
-
 static void listed(struct thread *t, const char *path) {
   char at[LONG];
   if (!named_here(at, t, path)) return;
   const char *in = below(at, folder);
   if (!in || (strncmp(in, ".git", 4) == 0 && (in[4] == '/' || in[4] == 0))) return;
-  put(!marked && commands_own(t->tid) ? 'e' : 'l', in);
+  put('l', in);
 }
 
 /** Folders no link leads from into <folder>. */
@@ -441,12 +435,6 @@ static int follow(char *at, struct thread *t, const char *given, enum look look)
 static int path_call(char *at, pid_t tid, int dirfd, uint64_t name, enum look look, int exec) {
   char given[PATH_MAX], path[LONG], link[48];
   if (name == 0 || !text(tid, name, given) || given[0] == 0) return 0;
-  size_t is = strlen(mark);
-  if (strncmp(given, mark, is) == 0 && (given[is] == 0 || strcmp(given + is, "-search") == 0) && commands_own(tid)) {
-    marked = given[is] == 0;
-    put(marked ? 'k' : 'f', "");
-    return 0;
-  }
   struct thread *t = thread_of(tid);
   if (!place(t)) return 0;
   strcpy(at, "/");
@@ -649,13 +637,13 @@ int main(int argc, char **argv) {
     if (!user) die(argv[2]);
     argv += 2, argc -= 2;
   }
-  if (argc < 5) {
-    fputs("trace [-u <user>] <folder> <mark> <out> <command>...\n", stderr);
+  if (argc < 4) {
+    fputs("trace [-u <user>] <folder> <out> <command>...\n", stderr);
     return 125;
   }
-  folder = argv[1], mark = argv[2];
-  out = fopen(argv[3], "we");
-  if (!out) die(argv[3]);
+  folder = argv[1];
+  out = fopen(argv[2], "we");
+  if (!out) die(argv[2]);
   struct stat set;
   if (stat("/proc/self/ns/mnt", &set) != 0) die("/proc/self/ns/mnt");
   here = set.st_ino;
@@ -671,7 +659,7 @@ int main(int argc, char **argv) {
   if (command == 0) {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     close(told[0]), close(go[1]);
-    start(argv + 4, user, told[1], go[0]);
+    start(argv + 3, user, told[1], go[0]);
   }
   close(told[1]), close(go[0]);
   // The command's end is this one's: a signal meant for both must not end this first.

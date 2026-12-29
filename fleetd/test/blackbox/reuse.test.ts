@@ -10,8 +10,6 @@ import { type Ran, traced } from "../../scripts/reuse/run.ts";
 import { Store } from "../../scripts/reuse/store.ts";
 import { testEnv, where } from "../../scripts/reuse/suites.ts";
 
-const MARKED = `import ${JSON.stringify(join(import.meta.dir, "../../scripts/reuse/mark_preload.ts"))};\n`;
-
 const FILES: Record<string, string> = {
   ".gitignore": "node_modules\nleft.txt\n",
   ".github/workflows/ci.yml": "env:\n  A: 1\njobs:\n  tests:\n    timeout-minutes: 5\n  other:\n    timeout-minutes: 5\n",
@@ -26,9 +24,10 @@ const FILES: Record<string, string> = {
   "suite/test/fixture.txt": "fixture\n",
   "suite/src/folder/index.ts": "export const folder = 0;\n",
   "suite/seeds/one.txt": "one\n",
-  "suite/test/preload.ts": `${MARKED}import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n`,
+  "suite/test/preload.ts": 'import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n',
   "suite/bunfig.toml": '[test]\npreload = ["./test/preload.ts"]\n',
   "shared/word.txt": "word\n",
+  "docs/page.md": "word\n",
   "suite/test/a.test.ts": `import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { pkg } from "pkg";
@@ -125,6 +124,7 @@ const changes: [string, string, string][] = [
   ["a fixture", "suite/test/fixture.txt", "another\n"],
   ["a file a program it starts reads", "shared/word.txt", "another\n"],
   ["a migration it imports", "suite/migrations/0001.sql", "create table b (id int);\n"],
+  ["a new file beside a module it imports", "suite/src/new.ts", "export {};\n"],
   ["a new migration in the folder it lists", "suite/migrations/0002.sql", "create table b (id int);\n"],
   ["a file it found missing", "suite/settings.json", "{}\n"],
   ["the lockfile", "suite/bun.lock", '{ "lockfileVersion": 2 }\n'],
@@ -139,32 +139,6 @@ const changes: [string, string, string][] = [
 ];
 test.each(changes)("the test runs again after a change of %s", async (_, path, text) => {
   expect(await holds(write(path, text))).toBe(false);
-});
-
-test("a preload that takes no first look counts for every folder listed before it ended", async () => {
-  const { repo, tree } = await changed(write("suite/test/preload.ts", FILES["suite/test/preload.ts"]!.replace(MARKED, "")));
-  const { ran, read } = await run(repo);
-  expect(ran.code).toBe(0);
-  if ("why" in read) throw new Error(read.why);
-  expect(read.inputs).toContain("suite/seeds/");
-  expect(read.inputs).toContain("suite/test/");
-  expect(tree.has("suite/seeds/one.txt")).toBe(true);
-});
-
-const LISTS = 'import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n';
-const other = (preload: string, bunfig: string) => (repo: string) => {
-  put(repo, "suite/other.ts", LISTS);
-  put(repo, "suite/test/preload.ts", preload);
-  put(repo, "suite/bunfig.toml", bunfig);
-};
-test.each([
-  ["another preload", other(MARKED, '[test]\npreload = ["./other.ts", "./test/preload.ts"]\n')],
-  ...["await import", "require"].map((how) => [`the preload before its ${how} of the look`, write("suite/test/preload.ts", `[...new Bun.Glob("*").scanSync("seeds")];\n${MARKED.replace(/import (.*);/, `${how}($1);`)}`)] as const),
-  ["a module the preload imports", other(`import "../other.ts";\n${MARKED}`, '[test]\npreload = ["./test/preload.ts"]\n')],
-])("a folder listed by %s before the first look counts", async (_, change) => {
-  const { read } = await run((await changed(change)).repo);
-  if ("why" in read) throw new Error(read.why);
-  expect(read.inputs).toContain("suite/seeds/");
 });
 
 /** What the test's shell command `how` read, where it said `says`. */
@@ -255,7 +229,6 @@ test.each([
   expect(ran.output).toContain(" 1 pass");
   if ("why" in read) throw new Error(read.why);
   const now = async () => (commit(repo), (await Tree.read(repo)).hash(read.inputs));
-  put(repo, "suite/src/new.ts", "export {};\n");
   expect(await now()).toBe(tree.hash(read.inputs));
   renameSync(join(repo, "suite/src/named.swift"), join(repo, "suite/src/other.swift"));
   expect(await now()).not.toBe(tree.hash(read.inputs));
@@ -280,24 +253,53 @@ test.each([
   expect(ran.output).toContain(" 1 pass");
   if ("why" in read) throw new Error(read.why);
   const now = async () => (commit(repo), (await Tree.read(repo)).hash(read.inputs));
-  put(repo, "suite/src/new.ts", "export {};\n");
   expect(await now()).toBe(tree.hash(read.inputs));
   renameSync(join(repo, "suite/src/named.swift"), join(repo, "suite/src/other.swift"));
   expect(await now()).not.toBe(tree.hash(read.inputs));
 });
 
-test("the test runs again once a file it found by its name alone has one beside it that is found first", async () => {
+const find = (name: string, how = "Bun.resolveSync(ASKED, import.meta.dir)") => how.replace("ASKED", JSON.stringify(name));
+test.each<[string, Record<string, string>, string, string, (repo: string) => void]>([
+  ["a module of the same name goes first", { "src/asked.js": "" }, find("../src/asked"), "/asked.js", write("suite/src/asked.ts", "")],
+  ["one with two endings goes first", { "src/asked.ts": "" }, find("../src/asked.js"), "/asked.ts", write("suite/src/asked.js.ts", "")],
+  ["it becomes a link", { "src/named.swift": "", "src/other.swift": "" }, find("../src/named.swift"), "/named.swift", (repo: string) => (rmSync(join(repo, "suite/src/named.swift")), symlinkSync("other.swift", join(repo, "suite/src/named.swift")))],
+  ["its link leads elsewhere", { "src/named.swift": "", "src/other.swift": "", "src/link.swift": "-> named.swift" }, find("../src/link.swift"), "/named.swift", (repo: string) => (rmSync(join(repo, "suite/src/link.swift")), symlinkSync("other.swift", join(repo, "suite/src/link.swift")))],
+  ["its folder becomes a link", { "src/deep/named.swift": "" }, find("../src/deep/named.swift"), "/deep/named.swift", (repo: string) => (renameSync(join(repo, "suite/src/deep"), join(repo, "suite/src/moved")), symlinkSync("moved", join(repo, "suite/src/deep")))],
+  ["a tsconfig.json's first place for it has it", { "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./src/*", "./lib/*"] } } }', "lib/asked.ts": "" }, find("@/asked"), "lib/asked.ts", write("suite/src/asked.ts", "")],
+  ["so it has, in a folder that wasn't there", { "tsconfig.json": '{ "compilerOptions": { "paths": { "@/*": ["./src/deep/*", "./lib/*"] } } }', "lib/asked.ts": "" }, find("@/asked"), "lib/asked.ts", write("suite/src/deep/asked.ts", "")],
+  ["so has one that is extended", { "tsconfig.json": '{ "extends": "./base.json" } // here', "base.json": '{ "compilerOptions": { "paths": { "@/*": ["./src/*", "./lib/*"] } } }', "lib/asked.ts": "" }, find("@/asked"), "lib/asked.ts", write("suite/src/asked.ts", "")],
+  ["the first of the folders it named has it", { "lib/asked.ts": "" }, find("./asked", 'require.resolve(ASKED, { paths: [import.meta.dir + "/../src", import.meta.dir + "/../lib"] })'), "lib/asked.ts", write("suite/src/asked.ts", "")],
+  ["one in capitals goes first", { "src/asked.js": "" }, find("../src/asked"), "/asked.js", write("suite/src/Asked.ts", "")],
+  ["its folder's main module is there", { "src/pack/package.json": '{ "main": "start.js" }', "src/pack/index.js": "" }, find("../src/pack"), "/index.js", write("suite/src/pack/start.js", "")],
+  ["its folder's main module is there, further down", { "src/pack/package.json": '{ "main": "lib/start.js" }', "src/pack/index.js": "" }, find("../src/pack"), "/index.js", write("suite/src/pack/lib/start.js", "")],
+  ["so it is, beside others", { "src/pack/package.json": '{ "main": "lib/start.js" }', "src/pack/index.js": "", "src/pack/lib/other.js": "" }, find("../src/pack"), "/index.js", write("suite/src/pack/lib/start.js", "")],
+  ["its folder says which module is its main one", { "src/pack/other.js": "", "src/pack/index.js": "" }, find("../src/pack"), "/index.js", write("suite/src/pack/package.json", '{ "main": "other.js" }')],
+])("the test runs again once a file it found by its name alone is another: %s", async (_, files, path, end, change) => {
   const { repo, tree } = await changed((repo) => {
-    put(repo, "suite/src/asked.js", "export {};\n");
-    put(repo, TEST, 'import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", () => { expect(Bun.resolveSync("../src/asked", import.meta.dir)).toEndWith("/asked.js"); });\n');
+    for (const [name, text] of Object.entries(files)) {
+      if (text.startsWith("-> ")) symlinkSync(text.slice(3), join(repo, "suite", name));
+      else put(repo, `suite/${name}`, text);
+    }
+    put(repo, TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", async () => { expect(${path}).toEndWith("${end}"); });\n`);
   });
   const { ran, read } = await run(repo);
   expect(ran.output).toContain(" 1 pass");
   if ("why" in read) throw new Error(read.why);
-  put(repo, "suite/src/asked.ts", "export {};\n");
+  change(repo);
   commit(repo);
   expect((await run(repo)).ran.code).toBe(1);
   expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test("nothing is kept of a run that may have found a file git doesn't have", async () => {
+  const { repo } = await changed((repo) => {
+    put(repo, ".gitignore", "left.swift\n");
+    put(repo, TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", () => { expect(${find("../src/left.swift")}).toEndWith("/left.swift"); });\n`);
+  });
+  put(repo, "suite/src/left.swift", "");
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  expect(read).toEqual({ why: "a file git doesn't have: suite/src/left.swift" });
 });
 
 test.each([
@@ -352,11 +354,6 @@ test.each([
   const { ran, read } = await run((await changed(write(TEST, FILES[TEST] + asks))).repo);
   expect(ran.output).toContain(" 2 pass");
   expect("inputs" in read).toBe(kept);
-});
-
-test("a new file beside a module the test or its preload imports changes nothing", async () => {
-  expect(await holds(write("suite/src/new.ts", "export {};\n"))).toBe(true);
-  expect(await holds(write("suite/test/new.test.ts", "export {};\n"))).toBe(true);
 });
 
 test("another job's lines in the workflow change nothing", async () => {
