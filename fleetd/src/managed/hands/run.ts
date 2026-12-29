@@ -9,6 +9,7 @@ import { closeSync, fchownSync, fstatSync, openSync, readdirSync, readlinkSync, 
 import { concat } from "../../shared/bytes.ts";
 import { type Command, fresh, type Result, type Two } from "../../shared/managed/operation.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
+import { type Container, containersSince, stillRuns, uptime } from "./containers.ts";
 import { Leaf } from "./leaf.ts";
 import { another, closeQuietly, pipe } from "./libc.ts";
 import type { Owner } from "./user.ts";
@@ -49,6 +50,9 @@ export class Run {
   #stdin: Stdin | undefined;
   #terminal: Bun.Terminal | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #began = uptime();
+  /** The containers that were started while it ran, once it has ended. */
+  #containers: Container[] = [];
 
   /** Starts it. Throws if it can't be, and then nothing of it runs. */
   constructor(
@@ -60,6 +64,8 @@ export class Run {
       /** The files for its output. */
       files: [string, string];
       memory?: number;
+      /** The names of the processes that each stand for a container (./containers.ts), where commands can start any. */
+      containers?: readonly string[];
       /** The most it may write, both streams together. */
       outputBytes: number;
       /** More output is there. */
@@ -227,7 +233,15 @@ export class Run {
 
   /** Whether something it started is still there, a moment after its end. */
   async left(): Promise<boolean> {
-    return !(await this.leaf.empty(GRACE_MS));
+    await this.leaf.empty(GRACE_MS);
+    const { containers } = this.options;
+    if (containers) this.#containers = containersSince(this.#began, containers);
+    return this.running();
+  }
+
+  /** Whether any of it runs, once `left` has looked. */
+  running(): boolean {
+    return this.leaf.running() || this.#containers.some((one) => stillRuns(one, this.options.containers!));
   }
 
   /** Nothing of it runs any more. */

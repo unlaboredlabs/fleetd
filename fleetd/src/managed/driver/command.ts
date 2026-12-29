@@ -109,9 +109,10 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
         if (!closed) answer.exit(130);
         return;
       }
-      // Never forward the program's model, proxy or messaging settings to a shell or the record.
+      // Never forward the program's model, proxy or messaging settings to a shell or the record. The names by which a
+      // tool knows that an agent runs it are no settings: `bun test`, for one, prints only the failures then.
       const env = Object.fromEntries(Object.entries(shell.env).filter(([name]) =>
-        !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|XAI_|GROK_|CURSOR_|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
+        !/^(?!(?:CLAUDECODE|CODEX_CI|CODEX_THREAD_ID|OPENCODE)$)(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|XAI_|GROK_|CURSOR_|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
       // Only the configured gateway needs the other servers. Never inherit its
       // configuration in an ordinary shell, even one whose command mentions the gateway.
       if (argv[0] === "/bin/sh" && argv[1] === "-c" && argv[2] === 'exec "$@"' && argv[3] === "tool-server") {

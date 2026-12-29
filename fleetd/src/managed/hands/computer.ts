@@ -31,6 +31,7 @@ import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
 import { BOX_ENV } from "../vm/pair.ts";
+import { CONTAINERS } from "./containers.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
@@ -49,10 +50,12 @@ export type Parts = {
   root: boolean;
   /** Whether it may lay the agent's own /tmp over the machine's. */
   tmp: boolean;
+  /** Where the system names what everyone's session on it has: one NAME=value a line. */
+  system: string;
 };
 
 const CGROUPS = "/sys/fs/cgroup";
-export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true });
+export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment" });
 /** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there, which stays the machine's. */
 const OVER_TMP = `/usr/bin/mkdir -p "$1" "$0/\${1##*/}" && /usr/bin/mount --bind "$1" "$0/\${1##*/}" && /usr/bin/mount --rbind "$0" ${TMP} && shift && exec "$@"`;
 
@@ -225,6 +228,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
       stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
       cgroup: commands,
+      containers: CONTAINERS,
       output: { path: output, dir: output },
       // Here everything comes back.
       returnBytes: Number.POSITIVE_INFINITY,
@@ -266,19 +270,27 @@ function greet(socket: Socket, key: Buffer, place: Place): void {
   socket.on("error", () => {}).on("close", () => clearTimeout(late)).on("data", read);
 }
 
-/** With what a command needs to find its way here, as BOX_ENV is in the command box: what it came with stands over that,
- * and the image's variables over both, as in any session here. With `parts.root` as the user, too: what is root's until
- * then is found by its full path, never on the command's own. */
-function as(uid: number, gid: number, work: string, { root }: Parts): Launch {
+/** What such a file names, read and never run. A line that is nothing of the kind is none. */
+function named(file: string): Record<string, string> {
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {}
+  return Object.fromEntries([...text.matchAll(/^([A-Za-z_]\w*)=(["']?)(.*)\2$/gm)].map(([, name, , value]) => [name, value]));
+}
+
+/** With what a command needs to find its way here, as BOX_ENV is in the command box, over what the system names: that
+ * says where Rust, say, keeps its toolchains, and its folders come after ours in PATH. What the command came with stands
+ * over both, and the image's variables over all, as in any session here. With `parts.root` as the user, too: what is
+ * root's until then is found by its full path, never on the command's own. */
+function as(uid: number, gid: number, work: string, { root, system }: Parts): Launch {
   const user = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(uid));
   if (!user) throw new Error(`the work folder is of user ${uid}, whom this computer does not know`);
   // A session's home on a computer of ours, which needn't be its user's own.
-  const own = { ...BOX_ENV, HOME: under(work, [HOME]) ? HOME : user[5]!, USER: user[0]!, LOGNAME: user[0]! };
-  let text = "";
-  try {
-    text = readFileSync(IMAGE_ENV, "utf8");
-  } catch {}
-  const image = Object.fromEntries([...text.matchAll(/^([A-Za-z_]\w*)=(.*)$/gm)].map(([, name, value]) => [name, value]));
+  const its = named(system);
+  const path = new Set([...BOX_ENV.PATH.split(":"), ...(its.PATH ?? "").split(":").filter((folder) => folder.startsWith("/"))]);
+  const own = { ...its, ...BOX_ENV, PATH: [...path].join(":"), HOME: under(work, [HOME]) ? HOME : user[5]!, USER: user[0]!, LOGNAME: user[0]! };
+  const image = named(IMAGE_ENV);
   return ({ argv, env, cwd, tty }, leaf) => {
     const all = { ...own, ...env, ...image };
     if (!root) return launchHere({ argv, env: all, cwd, tty }, leaf);

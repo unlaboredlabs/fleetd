@@ -51,6 +51,9 @@ export type Options = {
   output: Root;
   /** The most memory one command gets. */
   memory?: number;
+  /** The names of the processes that each stand for a container, where commands can start any: one that a command left
+   * running counts as any other program it left. */
+  containers?: readonly string[];
   /** The most a command may write, both streams together: it is ended there. */
   outputBytes?: number;
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
@@ -356,6 +359,7 @@ export class Place {
           owner: options.owner,
           files: [this.#output(command.op, 1), this.#output(command.op, 2)],
           memory: options.memory,
+          containers: options.containers,
           outputBytes: options.outputBytes ?? OUTPUT_BYTES,
           more: () => this.#asked?.wake(),
           room: () => this.#taken(command.op),
@@ -466,7 +470,7 @@ export class Place {
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. True if something is held back. */
   async #look(running: ReadonlySet<string>): Promise<boolean> {
-    const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.leaf.running());
+    const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     await this.#files.look(true);
     this.#files.fit(this.options.part);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
@@ -486,7 +490,7 @@ export class Place {
     if (this.#ticking || this.#closed) return;
     this.#ticking = true;
     try {
-      const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.leaf.running());
+      const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
         for (const [op, run] of gone) this.#over(op, run);

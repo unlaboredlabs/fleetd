@@ -118,6 +118,30 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(await run("1.2", { PATH: "/usr/bin:/its/own", LANG: "C" })).toEqual(["/usr/bin:/its/own", homedir, username, username, "/usr/bin/bash", "C"]);
   }, 60_000);
 
+  test("gives a command what the system names for everyone, as Rust's place, after what is ours", async () => {
+    const at = setup();
+    const rust = join(at.dir, "cargo/bin");
+    mkdirSync(rust, { recursive: true });
+    // `ls` is the system's too, and that one is found first.
+    for (const name of ["rustdoc", "ls"]) writeFileSync(join(rust, name), "#!/bin/sh\necho rust\n", { mode: 0o755 });
+    writeFileSync(join(at.dir, "kept.environment"), [
+      `PATH="${rust}:/usr/sbin:/usr/bin:its/own:"`, "RUSTUP_HOME=/usr/local/rustup", "HOME=/root", "LANG=C", "QUOTED='a b'",
+      "# a word", "", "no line", "=none", "RAN=$(id)", "",
+    ].join("\n"));
+    const { line } = await at.call();
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(await at.dial(line)));
+    const run = async (op: string, env: Record<string, string>) => {
+      keeper.begin(op, ["/bin/sh", "-c", "/usr/bin/env sh -c 'printenv PATH RUSTUP_HOME HOME LANG QUOTED RAN; rustdoc; ls -d /'"], { cwd: at.work, env });
+      await waitFor(() => !!record.ops.get(op)!.end, 10_000, `the end of ${op}`);
+      return record.output(op)[0]!.trim().split("\n");
+    };
+    const path = `/usr/local/bin:/usr/bin:${rust}:/usr/sbin`;
+    expect(await run("1.1", {})).toEqual([path, "/usr/local/rustup", homedir, "C.UTF-8", "a b", "$(id)", "rust", "/"]);
+    expect(await run("1.2", { RUSTUP_HOME: "/its/own" })).toEqual([path, "/its/own", homedir, "C.UTF-8", "a b", "$(id)", "rust", "/"]);
+  }, 60_000);
+
   test("is one, however many calls come at once", async () => {
     const at = setup();
     const calls = await Promise.all([at.call(), at.call(), at.call()]);
