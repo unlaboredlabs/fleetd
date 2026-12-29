@@ -14,11 +14,14 @@
 //    it was told of, nor one that was ended.
 //
 // A server that costs money by the hour also has a time to `stay`, so that one nobody reaches any more ends by itself.
-import { BadMessage, id, list, noData, oneOf, protocol, record, unknownMessage, whole } from "./wire.ts";
+import { BadMessage, id, list, maybe, noData, oneOf, protocol, record, string, unknownMessage, whole } from "./wire.ts";
 
 export const PERMIT_MS = 30_000;
 export const REPLACE_AFTER_MS = 45_000;
 export const REPORT_EVERY_MS = 10_000;
+/** The most a server says of one machine in a report (`Report.said`), and for how long after it happened. */
+export const SAID_CHARS = 500;
+export const SAID_MS = 60_000;
 /** The stop time every server begins with, from its boot. */
 export const FIRST_STAY_MS = 600_000;
 
@@ -59,6 +62,12 @@ export type Report = {
      * the same number lets it go on. */
     state: "starting" | "ready" | "frozen" | "ending";
   })[];
+  /** What the server has to say of a machine it was asked for, for whoever reads the service's log: why its start
+   * waits or failed (the step and the reason: which file, what its address answered, how often it was tried), or that
+   * it ended by itself. Nothing acts on it. The server's own words only, never a line of the machine's, a whole
+   * address or a key. One per machine, the newest, for SAID_MS; longer than SAID_CHARS it is cut, not refused. Left
+   * out when there is nothing to say, and a service that doesn't know it takes the report without it. */
+  said?: (Vm & { why: string })[];
 };
 
 /** A run that wasn't done: "number", an older number than it knows or one that was ended; "permit", the report it names is
@@ -106,6 +115,12 @@ export function poolward(m: In, data: Uint8Array): Poolward {
           const one = record(v, what);
           return { ...vm(one), memoryMb: whole(one.memoryMb, `${what}.memoryMb`), state: oneOf(one.state, ["starting", "ready", "frozen", "ending"], `${what}.state`) };
         }),
+        ...maybe(m, "said", (said, what) =>
+          list(said, what, (v, at) => {
+            const one = record(v, at);
+            return { ...vm(one), why: string(one.why, `${at}.why`).slice(0, SAID_CHARS) };
+          }),
+        ),
       };
     }
     case "refused":
