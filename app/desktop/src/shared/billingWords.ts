@@ -18,7 +18,7 @@ export const planLine = (state: BillingState, nowMs: number): string | null => {
 
 /**
  * `cents` of computer time as hours of the smallest computer `rates` has, rounded down to two figures as the pricing
- * page says them ("500 hours", "4,300 hours"); undefined with no rate.
+ * page says them ("750 hours", "6,500 hours"); undefined with no rate.
  */
 export const hoursWord = (cents: number, rates: BillingState["rates"]): string | undefined => {
   const least = Math.min(...rates.map((r) => r.centsPerHour).filter((c) => c > 0));
@@ -28,7 +28,7 @@ export const hoursWord = (cents: number, rates: BillingState["rates"]): string |
   return `${(Math.floor(h / step) * step).toLocaleString("en-US")} hours`;
 };
 
-/** What a plan gives, as the pricing page says it: "$50 a month, $60 of computer time (1,000 hours on the smallest
+/** What a plan gives, as the pricing page says it: "$50 a month, $60 of computer time (1,500 hours on the smallest
  * computer), 100 agents at once" (the hours with the rates, the agents when the cloud says). */
 export const planTerms = (offer: BillingState["plans"][number], currency: string, rates: BillingState["rates"] = []): string => {
   const hours = hoursWord(offer.creditsCents, rates);
@@ -43,7 +43,7 @@ export const planTerms = (offer: BillingState["plans"][number], currency: string
 export const planChoice = (offer: BillingState["plans"][number], currency: string): string =>
   `${money(offer.priceCents, currency)} a month` + (offer.agentsAtOnce === undefined ? "" : ` · ${offer.agentsAtOnce} agents at once`);
 
-/** A size's rate: "$0.06 an hour". */
+/** A size's rate: "$0.04 an hour". */
 export const rateWord = (centsPerHour: number, currency: string): string => `${money(centsPerHour, currency)} an hour`;
 
 /** A list's words: "50%", "50% and 80%", "50%, 80% and 100%". */

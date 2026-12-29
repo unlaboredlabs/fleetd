@@ -27,12 +27,12 @@ are bought, and limits set, in the desktop or web app.
 
 | Plan | Per month | Computer time included | Agents at once |
 |---|---|---|---|
-| Solo | $20 | $30 (500 hours) | 25 |
-| Team | $50 | $60 (1,000 hours) | 100 |
-| Scale | $200 | $260 (4,300 hours) | 300 |
+| Solo | $20 | $30 (750 hours) | 25 |
+| Team | $50 | $60 (1,500 hours) | 100 |
+| Scale | $200 | $260 (6,500 hours) | 300 |
 
 - Leads don't count toward agents at once. With credits and no plan, it's 25.
-- Hours are on the smallest computer, at $0.06 an hour; a bigger one uses the same dollars faster.
+- Hours are on the smallest computer, at $0.04 an hour; a bigger one uses the same dollars faster.
 - Included time is used before credits, and doesn't roll over.
 - A plan change applies from the next month. Cancelling stops renewal at the end of the paid month.
 - Prices are in US dollars, plus VAT where it applies, shown at checkout.
@@ -52,9 +52,9 @@ Each computer is billed by the second, only while it runs, with nothing rounded 
 
 | Size | Per hour |
 |---|---|
-| 2 CPU, 4 GB | $0.06 |
-| 4 CPU, 8 GB | $0.12 |
-| 8 CPU, 16 GB | $0.24 |
+| 2 CPU, 4 GB | $0.04 |
+| 4 CPU, 8 GB | $0.08 |
+| 8 CPU, 16 GB | $0.16 |
 
 ## Spend warnings {#warnings}
 
