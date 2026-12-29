@@ -59,19 +59,11 @@ export function note(command: string, role: string): string | undefined {
   );
 }
 
-/** The hook's answer to a PreToolUse event: the note and no decision, or undefined. */
+/** The hook's answer to a PreToolUse event: the note and no decision, or undefined. ../../../cli/refused_hook.ts prints
+ * it. */
 export function hookAnswer(event: string, role: string): string | undefined {
   const { tool_name: tool, tool_input: input } = JSON.parse(event) as { tool_name?: unknown; tool_input?: { command?: unknown } };
   if (tool !== "Bash" || typeof input?.command !== "string") return undefined;
   const additionalContext = note(input.command, role);
   return additionalContext && JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } });
-}
-
-/** `fleetd refused-hook <role>`: prints the hook's answer, if any. Never fails the call. */
-export async function runHook(role: string): Promise<number> {
-  try {
-    const answer = hookAnswer(await Bun.stdin.text(), role);
-    if (answer !== undefined) process.stdout.write(`${answer}\n`);
-  } catch {}
-  return 0;
 }
