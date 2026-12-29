@@ -706,7 +706,8 @@ jobs:
           # (it may hold several), and in full when that one is unknown. A pull request's is `false`: it never builds.
           ios_paths=(app/mobile/ios app/mobile/modules app/mobile/plugins app/mobile/patches app/mobile/app.config.ts
             app/mobile/package.json app/mobile/package-lock.json ':(glob)app/mobile/**/*.swift' ':(glob)app/mobile/**/*.m'
-            ':(glob)app/mobile/**/*.mm' ':(glob)app/mobile/**/*.h' ':(glob)app/mobile/**/Podfile*' .github/release/ios-sdk.sh)
+            ':(glob)app/mobile/**/*.mm' ':(glob)app/mobile/**/*.h' ':(glob)app/mobile/**/Podfile*' .github/release/ios-sdk.sh
+            .github/release/ios-archive.sh .github/actions/mobile-ios-cache)
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             base=
             if [ -n "${BEFORE//0/}" ]; then
@@ -721,7 +722,7 @@ jobs:
           else
             echo "ios=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          scope app "mobile" app/mobile app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
+          scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
             app/desktop/src/renderer/src/data/chat-contract.ts \
             app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
             app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
@@ -757,29 +758,16 @@ jobs:
 
   android:
     # A release APK, debug-signed (installable with adb or by opening it on the phone). A push to main and a manual run
-    # build it for arm64 phones and x86_64 emulators; a pull request (and the train's batch) for x86_64 alone, what the
-    # hub's Android emulators install: the same code compiled once, not twice. mobile-release.yml keeps every ABI.
-    # Gradle's build cache and ccache (the native code) are main's: a pull request reads them, main saves. ccache's entry
-    # is keyed by what its native code is built from (the dependencies, patches, Expo config and plugins), not by commit:
-    # one entry of about 460 MB per commit filled the repository's 10 GB of caches and evicted every other one.
+    # build it for every processor type, as mobile-release.yml does, whose native code this job has then compiled
+    # already; a pull request (and the train's batch) for x86_64 alone, what the hub's Android emulators install.
+    # Gradle's caches and ccache (.github/actions/mobile-android) are main's: a pull request and a release read them.
     name: mobile (android)
     needs: mobile-scope
     if: ${{ !cancelled() && needs.mobile-scope.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      ABIS: ${{ github.event_name == 'pull_request' && 'x86_64' || 'arm64-v8a,x86_64' }}
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      # The compiler by its content, not its file's time: with the default (its time), a run hit none of the 362 objects
-      # in the cache it restored; with this, every one.
-      CCACHE_COMPILERCHECK: content
-      # The libraries' native builds use precompiled headers, which ccache caches only with these; `expo prebuild`
-      # writes the android project anew each run, so its headers' times say nothing.
-      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
-      # CMake reads these as every project's compiler launcher: the libraries' native code and the app's.
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      ABIS: ${{ github.event_name == 'pull_request' && 'x86_64' || 'armeabi-v7a,arm64-v8a,x86,x86_64' }}
     defaults:
       run:
         working-directory: app/mobile
@@ -790,38 +778,34 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/setup-java@v5
+      - uses: ./.github/actions/mobile-android
+        id: tools
         with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-      - name: ccache
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends ccache
-          ccache --version | head -n 1
-      - uses: actions/cache/restore@v5
-        id: ccache
-        with:
-          path: .ccache
-          key: ccache-android-${{ hashFiles('app/mobile/package-lock.json', 'app/mobile/patches/**', 'app/mobile/app.config.ts', 'app/mobile/plugins/**') }}
-          restore-keys: ccache-android-
+          save: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci --no-audit --no-fund
-      - run: npx expo prebuild --platform android --clean --no-install
+      # A release builds with Google's Gradle plugin on its build script's classpath (Firebase's settings are a repository
+      # variable), and that classpath is part of every Gradle result's key and of the folders the C++ is compiled
+      # against: without it here, a release found nothing of what this job made. Only the classpath: the app stays one
+      # without Firebase, since the line that applies the plugin goes again.
+      - name: Android project
+        run: |
+          echo '{}' > "$RUNNER_TEMP/google-services.json"
+          FLEETD_GOOGLE_SERVICES_FILE="$RUNNER_TEMP/google-services.json" npx expo prebuild --platform android --clean --no-install
+          grep -q "com.google.gms:google-services" android/build.gradle
+          sed -i "/^apply plugin: 'com.google.gms.google-services'$/d" android/app/build.gradle
+          rm android/app/google-services.json
+          ! grep -q "com.google.gms.google-services" android/app/build.gradle
       - name: Build
         working-directory: app/mobile/android
         run: |
-          ccache --zero-stats
           ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures="$ABIS"
-          ccache --show-stats
+          if [ -n "${CCACHE_DIR:-}" ]; then ccache --show-stats; fi
       # Saved only for inputs no entry has yet: the same inputs compile the same objects.
-      - if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: .ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          key: ${{ steps.tools.outputs.key }}
       - uses: actions/upload-artifact@v7
         with:
           name: fleetd-android-apk
@@ -830,16 +814,14 @@ jobs:
           retention-days: 14
 
   ios:
-    # The iOS app compiled as TestFlight gets it (mobile-release.yml's archive): Release, for devices, on the same
-    # Xcode 27 image, unsigned (CODE_SIGNING_ALLOWED=NO; nothing here reads a secret), its JavaScript bundled in. On a
-    # push to main (and a manual run) only, never a pull request's (ci.no-macos-on-prs): after a merge that changed the
-    # native inputs (mobile-scope's `ios`), so a native module, pod, plugin or config that breaks the iOS build turns
-    # main's run red, the train bisects and reverts its PR, and Mobile release on merge, which starts only on a green
-    # run, sends TestFlight nothing broken. Writers changing native code compile on the agents' Mac before their PR.
-    # `xcode-27` is GitHub's standard Xcode 27 image, free here (`xcode-27-xlarge` is the paid one). A cold build takes
-    # about half an hour; Xcode's compilation cache (Swift and C alike, by content, so a fresh `expo prebuild` still
-    # hits it) and CocoaPods' downloads carry over from main's last build, keyed by Xcode and what the native project
-    # is built from (not by commit, which would fill the repository's 10 GB of caches), saved for inputs new to it.
+    # The iOS app archived as TestFlight gets it (.github/release/ios-archive.sh, mobile-release.yml's own): Release,
+    # for devices, on the same Xcode 27 image, unsigned (CODE_SIGNING_ALLOWED=NO; nothing here reads a secret), its
+    # JavaScript bundled in. On a push to main (and a manual run) only, never a pull request's (ci.no-macos-on-prs):
+    # after a merge that changed the native inputs (mobile-scope's `ios`), so a native module, pod, plugin or config
+    # that breaks the iOS build turns main's run red, the train bisects and reverts its PR, and Mobile release on
+    # merge, which starts only on a green run, sends TestFlight nothing broken. Writers changing native code compile on
+    # the agents' Mac before their PR. `xcode-27` is GitHub's standard Xcode 27 image, free here (`xcode-27-xlarge` is
+    # the paid one). What it compiled is kept for the next one and for the release (.github/actions/mobile-ios-cache).
     name: mobile (ios build)
     needs: mobile-scope
     if: >-
@@ -847,8 +829,6 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: xcode-27
     timeout-minutes: 60
-    env:
-      CAS: ${{ github.workspace }}/.xcode-cas
     defaults:
       run:
         working-directory: app/mobile
@@ -859,42 +839,22 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - name: Xcode
-        id: xcode
-        run: |
-          xcodebuild -version
-          echo "version=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/mobile-ios-cache
         id: cache
-        with:
-          path: |
-            .xcode-cas
-            ~/Library/Caches/CocoaPods
-          key: ios-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/mobile/package-lock.json', 'app/mobile/patches/**', 'app/mobile/app.config.ts', 'app/mobile/plugins/**', 'app/mobile/modules/**') }}
-          restore-keys: ios-build-${{ steps.xcode.outputs.version }}-
       - run: npm ci --no-audit --no-fund
       # Installs the pods too.
       - run: npx expo prebuild --platform ios --clean
-      - name: Build
-        run: |
-          set -o pipefail
-          xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$CAS" \
-            build > "$RUNNER_TEMP/build.log" 2>&1 || {
-            # The compiler's errors on the PR, where its author sees them, not only at the end of a long log.
-            grep -E '^/.+:[0-9]+:([0-9]+:)? error: ' "$RUNNER_TEMP/build.log" | sort -u | head -n 20 |
-              sed -E -e "s#^$GITHUB_WORKSPACE/##" -e 's#^([^:]+):([0-9]+):([0-9]+:)? error: (.*)$#::error file=\1,line=\2::\4#' || true
-            tail -n 200 "$RUNNER_TEMP/build.log"
-            exit 1
-          }
-          tail -n 20 "$RUNNER_TEMP/build.log"
+      - name: Archive
+        run: ../../.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive" CODE_SIGNING_ALLOWED=NO
       - name: iOS SDK
-        run: ../../.github/release/ios-sdk.sh build/Build/Products/Release-iphoneos/fleetd.app/Info.plist
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: ../../.github/release/ios-sdk.sh "$RUNNER_TEMP/fleetd.xcarchive/Products/Applications/fleetd.app/Info.plist"
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cas-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: |
-            .xcode-cas
-            ~/Library/Caches/CocoaPods
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: .xcode-cas
+          key: ${{ steps.cache.outputs.cas-key }}
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.pods-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.cache.outputs.pods-path }}
+          key: ${{ steps.cache.outputs.pods-key }}

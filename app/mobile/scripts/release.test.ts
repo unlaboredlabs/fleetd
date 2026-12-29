@@ -1,13 +1,15 @@
 // mobile-release.yml's builds and the over-the-air updates they take (D219): the update certificate turns them on
 // (app.config.ts), and only a build from main is given it.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createFingerprintAsync } from "@expo/fingerprint";
 import { describe, expect, it } from "vitest";
 
+const mobile = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string) => readFileSync(new URL(`../../../.github/${path}`, import.meta.url), "utf8");
 const workflow = readFileSync(new URL("../../../.github/workflows/mobile-release.yml", import.meta.url), "utf8");
 
@@ -51,4 +53,91 @@ describe("what a release sends fleetd's makers", () => {
       });
     }
   });
+});
+
+describe("the caches a phone build starts from", () => {
+  const ci = read("workflows/ci.yml");
+  const actions = { ios: read("actions/mobile-ios-cache/action.yml"), android: read("actions/mobile-android/action.yml") };
+  // A job of a workflow, from its key to the next one's.
+  const job = (yaml: string, name: string) => yaml.match(new RegExp(`^  ${name}:\\n(?:(?:    .*)?\\n)+`, "mu"))![0];
+
+  it("are written by ci.yml on main alone: a job that holds the signing keys only reads them", () => {
+    for (const [name, action] of [["ios", "mobile-ios-cache"], ["android", "mobile-android"]] as const) {
+      const release = job(workflow, name);
+      expect(release).toContain(`uses: ./.github/actions/${action}\n`);
+      expect(release, name).not.toMatch(/uses: (?:actions\/cache(?:\/save)?@|gradle\/)|^ *save:/mu);
+      expect(actions[name], action).not.toMatch(/uses: actions\/cache(?:\/save)?@/u);
+      const saves = job(ci, name).split(/^ {6}- /mu).filter((step) => step.includes("actions/cache/save@"));
+      expect(saves.length, name).toBeGreaterThan(0);
+      for (const step of saves) expect(step).toMatch(/^if: github\.ref == 'refs\/heads\/main' && /u);
+    }
+    expect(actions.android).toContain("cache-read-only: ${{ inputs.save != 'true' ||");
+    expect(job(ci, "android")).toContain("save: ${{ github.ref == 'refs/heads/main' }}");
+  });
+
+  it("hold what a release looks for: ci.yml builds Android for the same processors, with the same Gradle plugins", () => {
+    // Gradle's keys and the C++ compiler's include folders both change with the build script's classpath.
+    const android = job(ci, "android");
+    expect(android).toContain("|| 'armeabi-v7a,arm64-v8a,x86,x86_64' }}");
+    expect(android).toMatch(/FLEETD_GOOGLE_SERVICES_FILE=\S+ npx expo prebuild --platform android --clean/u);
+    expect(job(workflow, "android")).not.toContain("reactNativeArchitectures");
+  });
+
+  it("cost an iPhone build its time at most: one that fails on what the cache held is made again without it", () => {
+    const script = fileURLToPath(new URL("../../../.github/release/ios-archive.sh", import.meta.url));
+    const jsi = "node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework/ios-arm64";
+    // A checkout with a stand-in for xcodebuild: it notes whether it was given the kept slice and the cache, makes the
+    // slice when it wasn't, and fails with `failure` while the cache is on.
+    const checkout = (failure = "") => {
+      const dir = mkdtempSync(join(tmpdir(), "archive-"));
+      mkdirSync(join(dir, "bin"));
+      writeFileSync(join(dir, "bin/xcodebuild"), `#!/usr/bin/env bash
+slice=kept; [ -s ${jsi}/.build-hash ] || { slice=built; mkdir -p ${jsi}; echo hash > ${jsi}/.build-hash; echo code > ${jsi}/binary; }
+caching=NO; case " $* " in *" COMPILATION_CACHE_ENABLE_CACHING=YES "*) caching=YES; mkdir -p "$GITHUB_WORKSPACE/.xcode-cas/cas";; esac
+echo "$caching $slice $(cat ${jsi}/binary)" >> "$GITHUB_WORKSPACE/builds"
+if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
+`, { mode: 0o755 });
+      return (fails = failure) => {
+        const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAILURE: fails.replace("$PWD", dir) };
+        writeFileSync(join(dir, "builds"), "");
+        execFileSync("rm", ["-rf", join(dir, "node_modules")]);
+        const { status } = spawnSync(script, [join(dir, "app.xcarchive")], { cwd: dir, env });
+        return { dir, ok: status === 0, builds: readFileSync(join(dir, "builds"), "utf8").trim().split("\n") };
+      };
+    };
+    const build = checkout();
+    expect(build()).toMatchObject({ ok: true, builds: ["YES built code"] });
+    const { dir, ...second } = build();
+    expect(second).toEqual({ ok: true, builds: ["YES kept code"] });
+    writeFileSync(join(dir, ".xcode-cas/jsi/binary"), "damaged");
+    expect(build()).toMatchObject({ ok: true, builds: ["YES built code"] });
+    expect(build("error: cannot read the cache")).toMatchObject({ ok: true, builds: ["YES kept code", "NO built code"] });
+
+    // The same with a file the build put there itself; the source's own error is the author's, at once.
+    const other = checkout();
+    other();
+    expect(other("$PWD/build/x.swiftinterface:1:2: error: Invalid UTF-8")).toMatchObject({ ok: true, builds: ["YES kept code", "NO built code"] });
+    other();
+    expect(other("$PWD/modules/tint/ios/Tint.swift:1:2: error: no such name")).toMatchObject({ ok: false, builds: ["YES kept code"] });
+    // Nothing was restored: nothing to blame on the cache.
+    expect(checkout("error: no such scheme")()).toMatchObject({ ok: false, builds: ["YES built code"] });
+  }, 30_000);
+
+  it("are saved anew when anything the native app is built from changes", async () => {
+    // What the runtime versions are made of: a new kind of native input shows up there first. Not the images (nothing
+    // compiles them) nor what npm installs (the lockfile names it).
+    const { sources } = await createFingerprintAsync(mobile, { platforms: ["ios", "android"], silent: true });
+    const paths = sources.flatMap((s) => (s.type === "contents" ? [] : [s.type === "dir" ? `${s.filePath}/file` : s.filePath]));
+    const native = paths.filter((p) => !/^node_modules\/|^assets\/|^\.gitignore$/u.test(p));
+    expect(native).toContain("patches/file");
+    for (const [platform, action] of Object.entries(actions)) {
+      const key = action.match(/^ *key: (?:ios-cas|ccache)-.*$/mu)![0];
+      const globs = [...key.matchAll(/'([^']+)'/gu)].map((m) => m[1]!);
+      const covers = (path: string) => globs.some((g) => (g.endsWith("/**") ? path.startsWith(g.slice(0, -2)) : path === g));
+      expect(native.filter((p) => !covers(`app/mobile/${p}`)), platform).toEqual([]);
+      for (const file of ["package-lock.json", "package.json", "app.config.ts"]) expect(globs).toContain(`app/mobile/${file}`);
+    }
+    // Xcode with its SDKs, and the build's settings.
+    expect(actions.ios).toMatch(/key: ios-cas-\$\{\{ steps\.xcode\.outputs\.version \}\}.*'\.github\/release\/ios-archive\.sh'/u);
+  }, 30_000);
 });
