@@ -8,8 +8,9 @@ import { dirname, join, relative, resolve } from "node:path";
 
 const REPO = resolve(import.meta.dir, "../..");
 const SCOPE = ".github/fleetd-scope.sh";
-/** What reads the whole repo rather than a path: it can't be scoped, so a PR outside the paths isn't checked by it. */
-const WHOLE_REPO = ["fleetd/test/no_navi_names.test.ts"];
+/** What reads the whole repo rather than a path: it can't be scoped, so a PR outside the paths isn't checked by it.
+ * tests.ts is what CI's fleetd-tests job runs, which has no scope: its plan goes by what each test read. */
+const WHOLE_REPO = ["fleetd/test/no_navi_names.test.ts", "fleetd/scripts/reuse/tests.ts"];
 
 /** The script's `paths=( … )`, comments left out. */
 function scopePaths(): string[] {

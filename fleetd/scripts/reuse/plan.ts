@@ -1,0 +1,99 @@
+// CI's plan: which test files have to run, and in how many jobs.
+//
+//   bun fleetd/scripts/reuse/plan.ts <store.gz> <out>
+//
+// A test file runs unless a kept result holds for everything it read (record.ts): one main keeps, one of this pull
+// request's earlier runs, or one of the pull requests a batch or a push to main names (adopt.ts). `<store.gz>`: main's, where
+// there is one. Writes what it took over from pull requests to `<out>`, and the jobs to $GITHUB_OUTPUT as `tests`:
+// `[{"part":1,"engine":true,"names":"a b"}]`, empty when nothing has to run. TEST_REUSE=off runs everything.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { adopt, type Api, github, numbers } from "./adopt.ts";
+import { Tree } from "./record.ts";
+import { Store } from "./store.ts";
+import { type Test, testsOf, where } from "./suites.ts";
+import { JOB } from "./tests.ts";
+
+/** Test files a job runs at once (tests.ts). */
+const LANES = 4;
+/** Jobs at most: GitHub starts about 60 at once for all of this repository's runs. */
+const MOST = 9;
+/** One more job is worth its set-up while the tests take longer than this. */
+const LONG_MS = 45_000;
+/** What a test file nobody has timed is taken to need. */
+const UNKNOWN_MS = 5_000;
+
+export type Part = { part: number; engine: boolean; names: string };
+
+/** `tests` over as few jobs as keep them under LONG_MS, or as end no later than more would; each job's slowest first. */
+export function parts(tests: { name: string; ms: number; engine: boolean }[]): Part[] {
+  if (tests.length === 0) return [];
+  const sorted = tests.toSorted((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : 1));
+  const over = (jobs: number) => {
+    const lanes = Array.from({ length: jobs * LANES }, (_, i) => ({ job: i % jobs, ms: 0 }));
+    const lists: (typeof tests)[] = Array.from({ length: jobs }, () => []);
+    for (const test of sorted) {
+      const lane = lanes.reduce((least, l) => (l.ms < least.ms ? l : least));
+      lane.ms += test.ms;
+      lists[lane.job]!.push(test);
+    }
+    return { lists: lists.filter((list) => list.length > 0), ms: Math.max(...lanes.map((lane) => lane.ms)) };
+  };
+  const all = Array.from({ length: MOST }, (_, i) => over(i + 1));
+  const best = Math.min(...all.map((split) => split.ms));
+  const split = all.find((each) => each.ms <= Math.max(LONG_MS, best * 1.1))!;
+  return split.lists.map((list, i) => ({ part: i + 1, engine: list.some((test) => test.engine), names: list.map((test) => test.name).join(" ") }));
+}
+
+/**
+ * `tests` as main has them: a test file always in the job of the same number. The merge train finds the merge that turned
+ * a check on main red by that check's name on the commits before (engine/src/train/verify.ts), so a test that went
+ * red in one job and then, a merge later, in another would have the later merge reverted.
+ */
+export function fixed(tests: { name: string; ms: number; engine: boolean }[]): Part[] {
+  const place = ({ name }: { name: string }) => Number(BigInt(Bun.hash(name)) % BigInt(MOST)) + 1;
+  const ordered = tests.toSorted((a, b) => b.ms - a.ms || (a.name < b.name ? -1 : 1));
+  return Array.from({ length: MOST }, (_, i) => ordered.filter((test) => place(test) === i + 1))
+    .map((list, i) => ({ part: i + 1, engine: list.some((test) => test.engine), names: list.map((test) => test.name).join(" ") }))
+    .filter((part) => part.names !== "");
+}
+
+/** The tests of `tree` no result of `store` holds for. */
+export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
+
+type Event = { pull_request?: { number: number; title: string; head: { ref: string } }; commits?: { message: string }[] };
+
+/** The pull requests whose runs may have tested what this event brings. */
+export function from(event: Event): number[] {
+  const pull = event.pull_request;
+  // The subject alone: a commit's text may name any pull request.
+  if (!pull) return numbers((event.commits ?? []).map((commit) => commit.message.split("\n")[0]).join("\n"));
+  return [...new Set([pull.number, ...(pull.head.ref.endsWith("train/batch") ? numbers(pull.title) : [])])];
+}
+
+/** Everything the runs of `pulls` left; one that can't be read is as one that left nothing. */
+async function adopted(api: Api, pulls: number[]): Promise<Store> {
+  const store = Store.empty();
+  const found = await Promise.all(
+    pulls.slice(0, 20).map((number) => adopt(api, number).catch((error: unknown) => void console.log(`#${number}: ${error instanceof Error ? error.message : error}`))),
+  );
+  for (const one of found) if (one) store.merge(one.store);
+  return store;
+}
+
+if (import.meta.main) {
+  const [kept, out] = process.argv.slice(2);
+  if (!kept || !out) throw new Error("bun fleetd/scripts/reuse/plan.ts <store.gz> <out>");
+  const env = process.env;
+  const repo = join(import.meta.dir, "../../..");
+  const off = env.TEST_REUSE === "off";
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")) as Event;
+  const [tree, theirs] = await Promise.all([Tree.read(repo), off ? Store.empty() : adopted(github(env), from(event))]);
+  writeFileSync(out, theirs.bytes());
+  const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined).merge(theirs);
+  const tests = testsOf(tree);
+  const run = off ? tests : toRun(tests, store, where(repo, JOB), tree);
+  const jobs = (env.GITHUB_REF === "refs/heads/main" ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));
+  appendFileSync(env.GITHUB_OUTPUT!, `tests=${JSON.stringify(jobs)}\n`);
+  console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? " (TEST_REUSE=off)" : ""}; ${theirs.size} results of pull requests taken over`);
+}

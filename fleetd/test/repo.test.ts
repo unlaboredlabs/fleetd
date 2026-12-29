@@ -32,23 +32,21 @@ test("desktop and QA require success from every scheduled part and a positive de
   }
 });
 
-test("the backend gate accepts skipped jobs only after scope ruled them out", () => {
+test("fleetd's check passes only when the build and every planned test job did, or had nothing to do", () => {
   const gate = workflow("ci.yml").jobs.fleetd!;
-  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-engine", "fleetd-tests"]);
-  const check = (scope: string, fleetd: string, engine: string, build: string, teams: string, tests: string) =>
+  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-plan", "fleetd-tests"]);
+  const check = (env: Partial<Record<"SCOPE" | "FLEETD" | "BUILD" | "PLAN" | "PLANNED" | "TESTS", string>>) =>
     spawnSync("bash", ["-e", "-c", gate.steps![0]!.run], {
-      env: { SCOPE: scope, FLEETD: fleetd, ENGINE: engine, BUILD: build, TEAMS: teams, TESTS: tests },
+      env: { SCOPE: "success", FLEETD: "true", BUILD: "success", PLAN: "success", PLANNED: '[{"part":1}]', TESTS: "success", ...env },
     }).status;
-  expect(check("success", "false", "false", "skipped", "skipped", "skipped")).toBe(0);
-  expect(check("success", "false", "true", "skipped", "success", "skipped")).toBe(0);
-  expect(check("success", "true", "true", "success", "success", "success")).toBe(0);
+  expect(check({})).toBe(0);
+  expect(check({ PLANNED: "[]", TESTS: "skipped" })).toBe(0);
+  expect(check({ FLEETD: "false", BUILD: "skipped", PLANNED: "[]", TESTS: "skipped" })).toBe(0);
   for (const status of ["failure", "cancelled", "skipped", ""]) {
-    expect(check(status, "false", "false", "skipped", "skipped", "skipped")).toBe(1);
-    expect(check("success", "true", "true", status, "success", "success")).toBe(1);
-    expect(check("success", "true", "true", "success", status, "success")).toBe(1);
-    expect(check("success", "true", "true", "success", "success", status)).toBe(1);
+    for (const job of ["SCOPE", "BUILD", "PLAN", "TESTS"] as const) expect(check({ [job]: status })).toBe(1);
   }
-  expect(check("success", "", "", "skipped", "skipped", "skipped")).toBe(1);
+  expect(check({ FLEETD: "", BUILD: "skipped" })).toBe(1);
+  expect(check({ PLANNED: "", TESTS: "skipped" })).toBe(1);
 });
 
 test("the train's fast checks are Linux jobs of ci.yml, including the perf budgets and every Linux QA gate", () => {
