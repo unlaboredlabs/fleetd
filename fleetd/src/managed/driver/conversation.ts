@@ -17,6 +17,8 @@ interface Log {
   accepts(file: string): boolean;
   results(request: unknown): string[];
   recorded(line: unknown): string[];
+  /** What the program goes on from, when not all of what it saved. */
+  resumed?(text: string): string;
 }
 
 // A header identifies the native file to restore (Codex includes the thread id and date in its path).
@@ -45,7 +47,9 @@ class LineLog implements Conversation {
     if (at < 1 || bytes.at(-1) !== 10) throw new Error("incomplete conversation");
     const file = JSON.parse(bytes.toString("utf8", 0, at));
     if (typeof file !== "string" || !this.log.accepts(file)) throw new Error("unexpected conversation file");
-    await put(this.home, file, bytes.subarray(at + 1));
+    const lines = bytes.subarray(at + 1);
+    await put(this.home, file, this.log.resumed ? this.log.resumed(lines.toString()) : lines);
+    // When some was left out, the next save doesn't begin with all of this, so it replaces it.
     this.#size = bytes.length;
     this.#hash = hash(bytes);
     return file;
