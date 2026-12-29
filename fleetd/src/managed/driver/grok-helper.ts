@@ -153,7 +153,8 @@ export function helperLaunch(model: string, endpoint: string, key: string, progr
         ], { cwd: PROGRAM_IN_BOX, helper: { files: folder, start: "node/bin/node" } });
         const helper = Bun.spawn(cmd, {
           env: {
-            ...BOX_ENV, FLEETD_GROK_PIPE: "1", GROK_HOME: home, GROK_MEMORY: "0", GROK_SUBAGENTS: "0", GROK_GOAL: "0",
+            // Its commands have what it has: without TMPDIR their "$TMPDIR/x" was "/x".
+            ...BOX_ENV, TMPDIR: "/tmp", FLEETD_GROK_PIPE: "1", GROK_HOME: home, GROK_MEMORY: "0", GROK_SUBAGENTS: "0", GROK_GOAL: "0",
             CURSOR_PRIVATE_INFERENCE_BASE_URL: endpoint, CURSOR_PRIVATE_INFERENCE_MODEL: model, CURSOR_PRIVATE_INFERENCE_API_KEY: key,
           },
           stdio: ["ignore", "pipe", "ignore"],
