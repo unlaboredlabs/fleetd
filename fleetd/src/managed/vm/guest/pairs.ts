@@ -255,7 +255,8 @@ export function pairs(machine: Machine): Pairs {
         await until(() => !populated(group), `processes of agent ${agent}`);
         ungroup(group);
       }
-      // Whatever was to enter its boxes joined its group first: it has ended, or can't join any more.
+      // Whatever was to enter its boxes joins its group first: it has ended, or finds no group to join. Only a start
+      // held up until this agent's next pair has made the group again could still join it.
       for (const first of firsts) first.close();
       // The command box's cable goes with its network, a moment after its last process.
       await until(() => !existsSync(`/sys/class/net/${cable}`), `the cable of agent ${agent}`);
