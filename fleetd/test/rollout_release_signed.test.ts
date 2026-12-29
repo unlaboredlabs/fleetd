@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
+import { REAL_TIME } from "./real_time.ts";
 import { signFile, testKey } from "./release_signing.ts";
 import { KEY, ROOT, setup } from "./rollout_release_kit.ts";
 
-const { fresh, rollout } = setup();
+const { fresh, rollout } = setup(REAL_TIME);
 
 test("the rollout is read from its signed file: a rollout.json that holds anything else is written again from it, never signed", async () => {
   const f = fresh("mend");

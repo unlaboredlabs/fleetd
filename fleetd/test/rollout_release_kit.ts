@@ -7,7 +7,6 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
-import { REAL_TIME } from "./real_time.ts";
 import { signerEnv, testKey } from "./release_signing.ts";
 
 export const ROOT = resolve(import.meta.dir, "../..");
@@ -103,7 +102,7 @@ if (cmd === "view") {
 } else fail("unknown " + cmd);
 `;
 
-export function setup() {
+export function setup(realTime: boolean) {
   // Each write waits 3 s nightly or 10 ms here, where a stand-in gh crosses no write.
   setDefaultTimeout(60_000);
   const home = tempHome();
@@ -119,7 +118,7 @@ export function setup() {
 
   // fleetd's own repo signs every rollout it writes: with a key made here, and the list that names it.
   const signer = signerEnv(home.dir, KEY.key, [KEY.cert]);
-  const env = { ...process.env, ...signer, PATH: `${bin}:${process.env.PATH ?? ""}`, FLEETD_CLOUD_VERSION_URL: `http://127.0.0.1:${cloud.port}/version`, GITHUB_REPOSITORY: "unlaboredlabs/fleetd", ROLLOUT_GH_RETRY_MS: "10", ...(REAL_TIME ? {} : { ROLLOUT_SETTLE_MS: "10" }) };
+  const env = { ...process.env, ...signer, PATH: `${bin}:${process.env.PATH ?? ""}`, FLEETD_CLOUD_VERSION_URL: `http://127.0.0.1:${cloud.port}/version`, GITHUB_REPOSITORY: "unlaboredlabs/fleetd", ROLLOUT_GH_RETRY_MS: "10", ...(realTime ? {} : { ROLLOUT_SETTLE_MS: "10" }) };
   /** Run apart from this process, whose fake cloud answers meanwhile. */
   const rollout = async (args: string[], cwd = ROOT, more: Record<string, string> = {}) => {
     const child = Bun.spawn(["bun", join(ROOT, ".github/release/rollout.ts"), ...args], { cwd, env: { ...env, ...more }, stdout: "pipe", stderr: "pipe" });

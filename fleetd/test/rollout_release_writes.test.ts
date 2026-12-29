@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
+import { REAL_TIME } from "./real_time.ts";
 import { testKey } from "./release_signing.ts";
 import { ROOT, setup } from "./rollout_release_kit.ts";
 
-const { fresh, rollout } = setup();
+const { fresh, rollout } = setup(REAL_TIME);
 
 test("a write another run's signed file crossed is made again: the build is in both files when add ends", async () => {
   const f = fresh("crossed");

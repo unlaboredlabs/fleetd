@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
+import { REAL_TIME } from "./real_time.ts";
 import { signFile } from "./release_signing.ts";
 import { KEY, ROOT, setup } from "./rollout_release_kit.ts";
 
-const { fresh, home, releases, rollout } = setup();
+const { fresh, home, releases, rollout } = setup(REAL_TIME);
 
 test("a build number listed for one commit is never listed for another: the publish fails, rollout.json stays", async () => {
   mkdirSync(join(releases, "edge"), { recursive: true });
