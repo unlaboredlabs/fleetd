@@ -51,7 +51,7 @@ test("an agent whose commit is refused for the `git config` read chained after i
     // No `permissionDecision`: the rule refuses, the hook only says so.
     expect(Object.keys(notes[0]!).sort()).toEqual(["additionalContext", "hookEventName"]);
     const text = notes[0]!.additionalContext as string;
-    expect(text).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it: no person and no approval check did");
+    expect(text).toContain("the likely cause is a fixed rule of fleetd's: `Bash(git *core.hooksPath*)` (");
     expect(text).toContain("pre-push check");
     expect(text).toContain("A chained command is refused whole: none of its parts ran, and the other parts can be run on their own.");
     expect(await said(hooks, "git commit -qm x && git push")).toEqual([]);
@@ -72,109 +72,44 @@ test("every Bash rule of every role has its note", () => {
   }
 });
 
-test("the note finds a rule's command where claude does: in a substitution, after a wrapper, an assignment or a shell word", () => {
+test("the note finds a rule's words in any shell form", () => {
   for (const command of [
-    'cat .fleetd/pre-push.json; echo "hooks: $(git config core.hooksPath)"',
-    "nice -n 15 git push --no-verify",
-    "timeout -s INT 90 git push -q --no-verify origin HEAD",
-    "GIT_TRACE=1 git -c core.hooksPath=/dev/null push",
-    "for d in a b; do git -C $d config core.hookspath; done",
-    "cd x && claude",
+    'echo "hooks: $(git config core.hooksPath)"',
+    "env -iS 'git log --grep=core.hooksPath'",
+    `env --split-string="'git' log --grep=core.hooksPath"`,
+    "/usr/bin/git\tconfig core.hooksPath",
+    "function f { git log --grep=core.hooksPath; }",
+    "git commit -qF - <<'EOF'\ncore.hooksPath\nEOF",
   ]) {
-    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+    expect({ command, note: note(command, "worker") }).toEqual({ command, note: expect.stringContaining("`Bash(git *core.hooksPath*)`") });
+  }
+  for (const command of ["cd x && claude", "bin/claude --version", '"$HOME/.local/bin/claude" -p hi']) {
+    expect({ command, note: note(command, "lead") }).toEqual({ command, note: expect.stringContaining("`Bash(claude *)`") });
   }
 });
 
-test("the note finds a rule's command by a path, in quotes, after a tab, behind any wrapper, after xargs and in a case branch", () => {
-  for (const command of [
-    "node_modules/.bin/claude --version",
-    '"$HOME/.local/bin/claude" --version',
-    "/usr/bin/git config core.hooksPath",
-    "git\tconfig core.hooksPath",
-    'git config "core.hooksPath"',
-    "setsid git push --no-verify",
-    "sudo -u bob /usr/bin/git config core.hooksPath",
-    "flock -w 5 /tmp/l git push --no-verify",
-    "echo x | xargs git config core.hooksPath",
-    "case x in y) git config core.hooksPath;; esac",
-    "git commit -qm 'it''s; done' 2>&1 && git config core.hooksPath",
-  ]) {
-    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+test("a command a person or another rule may have refused gets a likely cause, never a denial that they did", () => {
+  for (const [command, role, rule] of [
+    ["env -i echo ok; echo 'claude --version'", "lead", "`Bash(env *claude -*)`"],
+    ["git add README.md; grep core.hooksPath README.md", "worker", "`Bash(git *core.hooksPath*)`"],
+  ] as const) {
+    const text = note(command, role)!;
+    expect(text).toStartWith("If this command was denied and the denial gives no reason, the likely cause is");
+    expect(text).toContain(rule);
+    expect(text).toEndWith("If a person or another rule gave a reason, or the command ran, ignore this.");
+    expect(text).not.toMatch(/no person|no approval|refused it/);
   }
 });
 
-test("the note covers a chain claude compares whole", () => {
-  for (const command of [
-    "git status --short; for f in README.md; do echo ${f%.md}; done; grep -c core.hooksPath README.md",
-    "git status --short; case a in a) echo core.hooksPath;; esac",
-    "git status --short; a=(1 2); grep -c core.hooksPath README.md",
-    "git status --short; f() { echo core.hooksPath; }; f",
-    "git status --short; x=a; echo ${x//a/b} core.hooksPath",
-    "git status --short; echo `echo b`; grep -c core.hooksPath README.md",
-    "git status --short; cat <(echo core.hooksPath)",
-    "# The hooks\nGIT_TRACE=1 nice -n 5 git log $(date +%s); a=(1 2); grep -c core.hooksPath README.md",
-    "git add x; for f in a; do cat > ${f%.md} <<'EOF'\ncore.hooksPath\nEOF\ndone",
-    `git commit -qF - <<'EOF'\n${"x".repeat(10_000)}\ncore.hooksPath\nEOF`,
-  ]) {
-    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
-  }
-});
-
-test("the note finds a substitution in an unquoted heredoc and a here-string's text", () => {
-  for (const command of [
-    "cat <<EOF\n$(git config core.hooksPath)\nEOF",
-    "cat <<-EOF\n\tIt's \"`git config core.hooksPath`\"\n\tEOF",
-    "git status --short <<< core.hooksPath",
-    'git hash-object --stdin <<< "core.hooksPath"',
-  ]) {
-    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
-  }
-  for (const command of ["cat <<'EOF'\n$(git config core.hooksPath)\nEOF", "git status --short <<EOF\ncore.hooksPath $(echo hi)\nEOF", 'cat <<< "claude example"']) {
-    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
-  }
-});
-
-test("a wrapper's options are read by what each takes: a value, a command, or nothing", () => {
-  for (const command of ['env -i echo "claude example"', 'sudo -n echo "claude example"', 'env -u claude echo "x"', "stdbuf -oL echo 'claude x'"]) {
-    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
-    expect(note(`git log --grep=core.hooksPath; ${command}`, "worker")).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it");
-  }
-  for (const command of [
-    'env --split-string="git log --grep=core.hooksPath"',
-    'env -S"git log --grep=core.hooksPath"',
-    'env -i -S "git log --grep=core.hooksPath"',
-    "env - A=b git config core.hooksPath",
-    "sudo -nu bob git config core.hooksPath",
-    "taskset -c 0,1 nice -5 git config core.hooksPath",
-    "taskset 0x3 git config core.hooksPath",
-    "flock /tmp/l -c 'git push --no-verify'",
-    "script -q -c 'git push --no-verify' /dev/null",
-    "timeout -k 5 -- 90s git push --no-verify",
-  ]) {
-    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
-  }
-});
-
-test("quoted text, a comment and a heredoc's lines are no command: the note names the rule that refused, or none", () => {
-  const refused = note('git config core.hooksPath; echo "example; git push --no-verify"', "worker");
-  expect(refused).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it");
-  for (const command of [
-    'echo "example; git config core.hooksPath"',
-    "echo 'example; git config core.hooksPath'",
-    "echo example\\; git config core.hooksPath",
-    "setsid echo git config core.hooksPath",
-    "command -v claude",
-    "BIN=/opt/claude bun test",
-    "ls # ; git config core.hooksPath",
-    "git commit -qF - <<'EOF'\nIt's read by\ngit config core.hooksPath\nEOF\ngit status",
-    "cat <<EOF\r\nx\r\ngit config core.hooksPath\r\nEOF\r\n",
-  ]) {
-    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
-  }
+test("the note names every rule a command matches, each reason once", () => {
+  const text = note("git push --no-verify; git config core.hooksPath; claude", "worker")!;
+  expect(text).toContain("`Bash(git push *--no-verify*)`, `Bash(git *core.hooksPath*)` (");
+  expect(text).toContain("`Bash(claude *)`");
+  expect(text.split("pre-push check passed")).toHaveLength(2);
 });
 
 test("a command no rule refuses gets no note, and one that names no rule's word starts no fleetd", async () => {
-  for (const command of ["git commit -qm x && git push", "grep -rn claude src", "grep core.hooksPath README.md", "ls ~/.claude"]) {
+  for (const command of ["git commit -qm x && git push", "grep core.hooksPath README.md", "ls ~/.claude", "cat src/claude.ts"]) {
     expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
   }
   // The rule against skipping the pre-push check is a task agent's alone.
