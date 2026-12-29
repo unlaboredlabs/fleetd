@@ -891,7 +891,14 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
   const { text: state, idleSince, deferredRed } = await digestToSend(tx, clock, sources, r, idleShown, false, { person, personalComputerOwner });
   // A lead started ahead whose bot got its repos since: the repos as they are now go ahead of its first wake.
   const note = await aheadNote(tx, service, lead);
-  if (note === false) return "usage";
+  if (note === false) {
+    // A switch that is due owns the lead's next session, and a sleeping lead's switch waits for something to do: this
+    // wake, as a person's message does (./chat.ts `queueMessage`). Not `payerWait`: that drops a closed order's news.
+    await waitingToSwitch(tx, r, "");
+    await tx`update lead_triggers set trigger = trigger || ${{ switchWait: true }}::jsonb
+      where n = any(${tx.array(rows.map((row) => Number(row.n)), "int8")}) and not quiet and not trigger ? 'switchWait'`;
+    return "usage";
+  }
   if (note || deferredRed.length || lines.length) retry = undefined;
   if (retry !== undefined) triggers.push({ kind: "line", line: "cut_off", text: RETRY_LINE, retrySeq: retry });
   const wake = renderWake(set, [state, ...deferredRed, ...lines].join("\n"), triggers);

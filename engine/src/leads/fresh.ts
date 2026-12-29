@@ -840,7 +840,7 @@ export async function switchIfDue(service: Service, team: string, r: ProjectRef,
       if (!waiting && !row.switch_id && !goesOn && !row.model_rejected && !stop && (await leadAsleep(tx, r)) && !(await tx`select 1 where
         exists (select 1 from queued_writes where machine_id = ${thread.machineId} and thread_id = ${thread.threadId} and send_schedule -> 'retrySeq' is null)
         or exists (select 1 from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId} and held = 1 and data ? 'payerWait')
-        or exists (select 1 from lead_triggers where machine_id = ${r.machineId} and project_id = ${r.projectId} and not quiet and trigger ? 'payerWait')`).length) return;
+        or exists (select 1 from lead_triggers where machine_id = ${r.machineId} and project_id = ${r.projectId} and not quiet and (trigger ? 'payerWait' or trigger ? 'switchWait'))`).length) return;
       if (!row.switch_id) {
         const refusal = await launchRefusal(tx, service, r, "switched", { project, launchModel: profile.model }, undefined, (await startedAgainText(tx, r)).origin);
         if (refusal) {
