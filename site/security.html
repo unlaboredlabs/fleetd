@@ -66,11 +66,11 @@
   </nav>
   <article class="doc" aria-labelledby="h">
     <h1 id="h">Security</h1>
-    <p class="when">Updated November 28, 2026</p>
+    <p class="when">Updated December 29, 2026</p>
     <p>How fleetd cloud (app.fleetd.dev) is run and what protects your workspace: where it runs, how your data is encrypted, what fleetd’s staff can see, what agents can reach, and what we do when something goes wrong. If you run fleetd yourself, read <a href="/docs/security">Security in the docs</a> instead: your workspace then runs on your own machines and none of this applies.</p>
 
     <ul class="facts">
-      <li><span>Hosting</span><span>Servers in Nuremberg, Germany. Database in Frankfurt, Germany. Files in Cloudflare R2’s EU jurisdiction.</span></li>
+      <li><span>Hosting</span><span>Servers in Nuremberg, Germany. Agents’ coding programs on servers in France and Italy. Database in Frankfurt, Germany. Files in Cloudflare R2’s EU jurisdiction.</span></li>
       <li><span>Way in</span><span>No SSH, no open inbound port. Only Cloudflare Tunnel reaches the servers.</span></li>
       <li><span>Encryption</span><span>TLS 1.2 or newer in transit. Vault items and stored tokens sealed with AES-256-GCM under your workspace’s own keys.</span></li>
       <li><span>Backups</span><span>The database copied daily and files every 6 hours, sealed, kept 30 days, with a restore drill that checks every row.</span></li>
@@ -82,6 +82,7 @@
 
     <h2 id="hosting">Where fleetd cloud runs</h2>
     <p>fleetd cloud is one service, the same for every workspace, on three servers at Hetzner in Nuremberg, Germany. The database is Postgres at PlanetScale, on AWS in Frankfurt, Germany, with no copy in another region. Files, server logs and backups are in Cloudflare R2, in its EU jurisdiction. Every provider, what it gets and where, is on <a href="/subprocessors">Subprocessors</a>.</p>
+    <p>Agents’ coding programs run on other servers, rented from Cubicle in France and Italy (<a href="#computers">Where agents run</a>). What this page says about our servers is about the three at Hetzner.</p>
     <p>The servers, database and files are in the EU for every workspace, and you can’t pick another region. Some providers process data outside the EU (see <a href="/subprocessors">Subprocessors</a>), and so can a sleeping computer’s saved disk (<a href="#computers">Where agents run</a>).</p>
 
     <h2 id="servers">The servers</h2>
@@ -137,14 +138,15 @@
     <h2 id="computers">Where agents run</h2>
     <ul>
       <li><b>On fleetd’s computers</b>, each bot gets a computer of its own, which no other bot or workspace shares. Before a computer goes to sleep, the logins fleetd put on it are removed, and a computer asleep too long is deleted. fleetd’s computers are run by a supplier, on machines in the EU (Germany, Finland and France). A sleeping computer’s saved disk, with the bot’s files and checkout, can be stored outside the EU.</li>
-      <li><b>Agents on fleetd’s computers hold your workspace’s Claude key.</b> To call Claude, each agent has the workspace’s Anthropic API key (or the Claude sign-in its bot uses) on its computer, and agents can reach the internet. An agent tricked by something it reads, such as a booby-trapped file, issue or web page, could send that key out. Give fleetd an API key made only for it, with a spend limit at Anthropic, and if you think it leaked, revoke it at Anthropic and add a new one in Settings › AI &amp; models › Providers › Claude.</li>
+      <li><b>An agent’s coding program</b>, such as Claude Code, runs apart from that computer, on a server rented from Cubicle in France or Italy, with a copy of the code. Tests, builds and browsers run on the computer. Each workspace has a virtual machine of its own on those servers, which no other workspace shares. Agents of one workspace can share it, each kept apart in its own space. What must last is kept by fleetd cloud, and a server is deleted a few minutes after the last agent on it is done.</li>
+      <li><b>Bots on fleetd’s computers hold your workspace’s Claude key.</b> To call Claude, a bot has the workspace’s Anthropic API key (or the Claude sign-in it uses) on its computer, and so does an agent whose coding program runs on a computer. Both can reach the internet. An agent whose coding program runs on a server at Cubicle doesn’t have the key: fleetd cloud adds it to the agent’s calls to Claude. A bot or agent that has the key and is tricked by something it reads, such as a booby-trapped file, issue or web page, could send that key out. Give fleetd an API key made only for it, with a spend limit at Anthropic, and if you think it leaked, revoke it at Anthropic and add a new one in Settings › AI &amp; models › Providers › Claude.</li>
       <li><b>On your own machines</b>, agents run as your own user, directly on the machine, with no sandbox. They can reach what that user can. Use a machine or user set aside for agents if that matters to you.</li>
     </ul>
 
     <h2 id="models">AI models and your content</h2>
     <ul>
       <li><b>We don’t use your content to train AI models</b>, and we don’t sell it (<a href="/terms#content">Terms</a>, <a href="/privacy">Privacy Policy</a>).</li>
-      <li>fleetd itself sends your content to no model. Agents call the model provider from their computer, with your workspace’s own key or a member’s own subscription.</li>
+      <li>fleetd itself sends your content to no model. Agents call the model provider, through fleetd cloud or from their computer, with your workspace’s own key or a member’s own subscription.</li>
       <li><b>With an Anthropic API key</b>, Anthropic’s commercial terms apply: by default it doesn’t train on what you send.</li>
       <li><b>With a person’s Claude subscription</b> (Pro or Max), Anthropic’s consumer terms apply, and whether Anthropic may train on that work depends on that person’s own privacy setting at claude.ai. For company work, use a workspace API key, or have each person check that setting.</li>
     </ul>
