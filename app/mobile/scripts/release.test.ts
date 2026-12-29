@@ -133,6 +133,39 @@ describe("the caches a phone build starts from", () => {
     expect(existsSync(join(restored, "transform"))).toBe(true);
   });
 
+  it("are main's last night's for the nightly simulator app, or none", () => {
+    const nightly = job(read("workflows/mac.yml"), "mobile");
+    expect(nightly).not.toMatch(/secrets\.|actions\/cache/u);
+    expect(nightly).toMatch(/^ {6}- name: Pack the compiled files\n {8}id: pack\n {8}if: github\.ref == 'refs\/heads\/main' && inputs\.metro == ''\n/mu);
+    // For Intel Macs' simulators too: people download the app.
+    expect(read("release/ios-build.sh")).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=/u);
+
+    const step = nightly.match(/^ {6}- name: Last night's compiled files\n(?:.*\n)*? {8}run: \|\n((?: {10}.*\n)+)/mu)![1]!;
+    const artifact = (id: number, branch: string, repository = 1, expired = false) => ({ id, expired, workflow_run: { head_branch: branch, repository_id: 1, head_repository_id: repository } });
+    // A stand-in for gh, which answers with the list, and with each artifact's own zip.
+    const restore = (artifacts: object[], damaged = false) => {
+      const dir = mkdtempSync(join(tmpdir(), "kept-"));
+      mkdirSync(join(dir, "bin"));
+      mkdirSync(join(dir, "repo"));
+      writeFileSync(join(dir, "list.json"), JSON.stringify({ artifacts }));
+      writeFileSync(join(dir, "bin/gh"), `#!/usr/bin/env bash
+case "$2" in
+*/zip) id=\${2%/zip}; id=\${id##*/}; mkdir -p ${dir}/$id/.xcode-cas/cas; echo $id > ${dir}/$id/.xcode-cas/cas/from
+  tar --zstd -cf ${dir}/$id/kept.tzst -C ${dir}/$id .xcode-cas; ${damaged ? `truncate -s 60 ${dir}/$id/kept.tzst;` : ""} python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2], "kept.tzst"); z.close()' ${dir}/$id.zip ${dir}/$id/kept.tzst; cat ${dir}/$id.zip;;
+*) jq -r "$4" ${dir}/list.json;;
+esac
+`, { mode: 0o755 });
+      const { status } = spawnSync("bash", ["-e", "-c", step], { cwd: dir, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: join(dir, "repo"), RUNNER_TEMP: dir } });
+      expect(status).toBe(0);
+      const from = join(dir, "repo/.xcode-cas/cas/from");
+      return existsSync(from) ? readFileSync(from, "utf8").trim() : existsSync(join(dir, "repo/.xcode-cas")) ? "remains" : null;
+    };
+    expect(restore([artifact(9, "main", 2), artifact(8, "feature"), artifact(7, "main", 1, true), artifact(6, "main"), artifact(5, "main")])).toBe("6");
+    expect(restore([artifact(9, "main", 2), artifact(8, "feature")])).toBeNull();
+    expect(restore([])).toBeNull();
+    expect(restore([artifact(6, "main")], true)).toBeNull();
+  });
+
   it("find React Native's own NDK installed: ci.yml's Android build names its version", () => {
     const version = readFileSync(new URL("../node_modules/react-native/gradle/libs.versions.toml", import.meta.url), "utf8").match(/^ndkVersion = "(.+)"$/mu)![1];
     expect(job(ci, "android")).toContain(`"ndk;${version}"`);
@@ -145,9 +178,9 @@ describe("the caches a phone build starts from", () => {
       expect(app, name).toContain("ref: ${{ inputs.sha || github.sha }}");
       expect(tools, name).toContain("path: .workflow\n");
       expect(tools, name).not.toMatch(/^ *ref:/mu);
-      expect(release, name).not.toMatch(/uses: \.\/\.github\/|\/\.\.\/\.github\/release\/ios-archive\.sh/u);
+      expect(release, name).not.toMatch(/uses: \.\/\.github\/|\/\.\.\/\.github\/release\/ios-build\.sh/u);
     }
-    expect(job(workflow, "ios")).toContain("../../.workflow/.github/release/ios-archive.sh ");
+    expect(job(workflow, "ios")).toContain("../../.workflow/.github/release/ios-build.sh archive ");
   });
 
   it("hold what a release looks for: ci.yml builds Android for the same processors, with the same Gradle plugins", () => {
@@ -159,7 +192,7 @@ describe("the caches a phone build starts from", () => {
   });
 
   it("cost an iPhone build its time at most: one that fails on what the cache held is made again without it", () => {
-    const script = fileURLToPath(new URL("../../../.github/release/ios-archive.sh", import.meta.url));
+    const script = fileURLToPath(new URL("../../../.github/release/ios-build.sh", import.meta.url));
     const jsi = "node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework/ios-arm64";
     // A checkout with a stand-in for xcodebuild: it notes whether it was given the kept slice and the cache, makes the
     // slice when it wasn't, and fails with `failure` while the cache is on.
@@ -178,7 +211,7 @@ if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
         const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAILURE: fails.replace("$PWD", dir) };
         writeFileSync(join(dir, "builds"), "");
         execFileSync("rm", ["-rf", join(dir, "node_modules")]);
-        const { status } = spawnSync(script, [join(dir, "app.xcarchive")], { cwd: dir, env });
+        const { status } = spawnSync(script, ["archive", join(dir, "app.xcarchive")], { cwd: dir, env });
         return { dir, ok: status === 0, builds: readFileSync(join(dir, "builds"), "utf8").trim().split("\n") };
       };
     };
@@ -223,6 +256,6 @@ if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
       for (const file of ["package-lock.json", "package.json", "app.config.ts"]) expect(globs).toContain(`app/mobile/${file}`);
     }
     // Xcode with its SDKs, and the build's settings.
-    expect(actions.ios).toMatch(/key: ios-cas-\$\{\{ steps\.xcode\.outputs\.version \}\}.*'\.github\/release\/ios-archive\.sh'/u);
+    expect(actions.ios).toMatch(/key: ios-cas-\$\{\{ steps\.xcode\.outputs\.version \}\}.*'\.github\/release\/ios-build\.sh'/u);
   }, 30_000);
 });
