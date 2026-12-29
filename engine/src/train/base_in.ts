@@ -1,0 +1,75 @@
+// The base taken into a PR before its review, so that its review and its final checks run side by side: a PR behind
+// its base is brought up to date as it is admitted (./reviews.ts `admitJob`), when it joins and at each push by its
+// writer, and its reviewer reads the very commit whose checks run. The base moving on during the review starts nothing
+// again. After the review the PR goes through CI as it stands: in "Merge, then verify" with those checks, unless its
+// base was taken in BASE_IN_MS ago by the time it merges, or its host says it conflicts or must be up to date; in
+// "Test, then merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review
+// of the very patch (`gateReady`) and green checks on the very commit are asked for right before every merge.
+import { rebasesWithGit } from "fleetd/hub/train/host_rules";
+import type { Change } from "fleetd/contracts";
+import { hostOf } from "fleetd/shared/git_host";
+import { pullNow } from "../github/told.ts";
+import { supported } from "../github/unsupported.ts";
+import type { Service, Tx } from "../area.ts";
+import type { TrainDeps } from "./changes.ts";
+import { GithubUnavailable, type Pull } from "./host.ts";
+import { isHeld, rulesOf } from "./merge.ts";
+import { baseHold } from "./restack.ts";
+import { mergeDecision } from "./who_merges.ts";
+
+/**
+ * The `train_waits` kind of a head that holds its base as it was at `since_ms`: `in` until it goes to CI, once; then
+ * `used`, and taken again (its checks failed, say) it is brought up to date as any PR is.
+ */
+export const BASE_IN = "base_in";
+/** How old the base in a PR may be when it merges: longer, and it is brought up to date and tested again. */
+export const BASE_IN_MS = 30 * 60_000;
+
+/** A head as it goes to review: `since`, when its base was taken in, or none where it may be behind. */
+export type Admitted = { sha: string; since?: number };
+
+/**
+ * The queued Change's PR brought up to date with its base. Its head stays as it is where nothing is to be taken in, a
+ * person merges it, it is held, its approval would go, or its host refuses: it is reviewed and goes on as it did
+ * before. Undefined when the head moved meanwhile: a push by its writer wins, and the new head is admitted instead.
+ */
+export async function takeBaseIn(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<Admitted | undefined> {
+  const { repo } = change;
+  const sha = pull.head.sha.toLowerCase();
+  if (isHeld(pull) || baseHold(pull) !== undefined) return { sha };
+  const read = <T>(work: (tx: Tx) => Promise<T>) => service.db.transaction(team, work);
+  const now = service.clock.now();
+  const since = await read((tx) => baseIn(tx, { ...change, headSha: sha }, now));
+  if (since !== undefined) return { sha, since };
+  const rules = await rulesOf(deps, service, team, repo, pull.base.ref);
+  // Where a push drops an approval the base is merged in, as a rebase would drop it: git only rebases.
+  const merge = rules.approval && rules.dismissStale;
+  if (rules.unread || (merge && rebasesWithGit(repo))) return { sha };
+  if ((await mergeDecision(deps, service, team, read, { ...change, headSha: sha })).by === "person") return { sha };
+  try {
+    const update = supported(await deps.github.rebase(service, team, repo, pull, merge), "bring a branch up to date");
+    if (update.kind === "current") return { sha, since: now };
+    if (update.kind === "rebased") return { sha: update.sha, since: now };
+  } catch (error) {
+    if (error instanceof GithubUnavailable) throw error;
+    console.info(`train: ${change.changeId} goes to review as it is, ${hostOf(repo).name} not bringing it up to date: ${(error as Error).message}`);
+  }
+  return (await pullNow(deps.github, service, team, repo, change.prNumber)).head.sha.toLowerCase() === sha ? { sha } : undefined;
+}
+
+/** When the Change's head took its base in, if it hasn't gone to CI with it yet and may still. */
+export async function baseIn(tx: Tx, change: Change, now: number): Promise<number | undefined> {
+  const [row] = await tx<{ since_ms: string }[]>`select since_ms from train_waits
+    where change_id = ${change.changeId} and kind = ${BASE_IN} and head = ${change.headSha} and state = 'in' and since_ms > ${now - BASE_IN_MS}`;
+  return row && Number(row.since_ms);
+}
+
+/** Keeps when the head admitted took its base in; none, and what an earlier head had goes. */
+export async function keepBaseIn(tx: Tx, change: Change, { sha, since }: Admitted): Promise<void> {
+  await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${BASE_IN}`;
+  if (since !== undefined) await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${change.changeId}, ${BASE_IN}, ${change.repo}, ${sha}, ${since}, 'in')`;
+}
+
+/** Whether the base in the Change is too old to merge on: its row goes, so it is brought up to date next. */
+export const baseTooOld = async (tx: Tx, change: Change, now: number): Promise<boolean> =>
+  (await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${BASE_IN} and since_ms <= ${now - BASE_IN_MS} returning 1`).length > 0;

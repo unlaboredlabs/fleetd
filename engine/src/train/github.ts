@@ -229,7 +229,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
     rebase: (service, team, repo, pull, merge = false) =>
       call(service, team, repo, async (g, auth): Promise<BranchUpdate> => {
         if (pull.mergeable_state === "dirty") return { kind: "conflict" };
-        if (pull.mergeable_state === undefined || pull.mergeable_state === "unknown") return { kind: "unknown" };
+        // GitHub still working out whether it conflicts (a PR just opened, say) says so as it refuses the update.
         // Behind its base whatever the base's protection says (GitHub's `behind` is only for bases that require it):
         // the commits the base gained since the branch's merge base, as `gh pr update-branch` decides.
         const compared = (await g.rest("GET", `/repos/${repo}/compare/${encodeURIComponent(pull.head.sha)}...${encodeURIComponent(pull.base.ref)}`, { auth, reads: true })) as { ahead_by?: number } | null;
