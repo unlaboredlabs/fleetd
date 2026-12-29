@@ -1,11 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
 import { GOOGLE_ENV } from "../src/managed/driver/antigravity.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
+import { service as serviceEnd } from "../src/managed/vm/check/service.ts";
+import { type Asked, ends, link as machineLink } from "../src/managed/vm/guest/link.ts";
 import { checkHooks, hooks, repoHooks } from "../src/managed/driver/command.ts";
 import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
@@ -125,8 +128,51 @@ class Service {
   }
 }
 
+/** The machine's stream to the service between a driver and the model: the real one, its other end a stand-in. */
+class Between {
+  /** How many more connections the service refuses, how many it did, and whether it is cut in the next answer. */
+  refuse = 0;
+  refused = 0;
+  cut = false;
+  #model = "";
+  #service?: ReturnType<typeof serviceEnd>;
+  readonly #line = machineLink({ joined() {} } as unknown as Asked, 1500);
+  readonly #server = createServer((socket) => void this.#line.door({ agent: "a", make: 1 }, "model", socket.on("error", () => {})));
+
+  async open(upstream: string, model: string) {
+    this.#model = model;
+    await new Promise<void>((go) => this.#server.listen(upstream, go));
+    this.join();
+  }
+  join() {
+    const [machine, far] = ends();
+    this.#service = serviceEnd(far, (_, channel) => {
+      channel.on("error", () => {});
+      if (this.refuse > 0) {
+        this.refuse--;
+        this.refused++;
+        return void channel.destroy();
+      }
+      const model = createConnection(this.#model).on("error", () => {});
+      channel.on("close", () => model.destroy());
+      channel.pipe(model).pipe(channel);
+      if (this.cut) model.once("data", () => setTimeout(() => {
+        this.cut = false;
+        this.leave();
+        this.join();
+      }, 20));
+    });
+    this.#line.join(machine);
+  }
+  leave() { this.#service!.cut(); }
+  close() {
+    this.leave();
+    this.#server.close();
+  }
+}
+
 type Kind = "opencode" | "claude" | "codex" | "antigravity" | "grok";
-async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key") {
+async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key", between?: Between) {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
   const home = join(dir, "home");
   mkdirSync(home);
@@ -188,7 +234,8 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     return prepared;
   };
   const doors = { served: join(dir, "served"), upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
-  const model = doors.upstream;
+  const model = between ? join(dir, "at-the-service") : doors.upstream;
+  await between?.open(doors.upstream, model);
   const upstream = Bun.serve({
     unix: model,
     async fetch(request) {
@@ -254,6 +301,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   server.event = e => { events.push(e); publish(e); };
   const client = await HostLink.connect(dir);
   cleanup.push(async () => {
+    between?.close();
     await upstream.stop(true);
     server.stop();
     await server.done;
@@ -979,3 +1027,77 @@ test("managed Grok Build refuses account sign-in before writing any program file
     env: { [grok.ACP_ENV]: "spec" }, files: [{ path: "spec", text: '{"authMethod":"cached_token"}' }],
   }, "/host", "http://localhost")).toThrow("workspace’s xAI key");
 });
+
+const models = (service: Service) => service.order.filter(m => m === "model").length;
+const long = { input: [{ type: "message", role: "user", content: "x".repeat(400_000) }] };
+
+test("Codex: a model call the service refuses, or that finds no stream, waits and arrives once and whole", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  for (const there of [true, false]) {
+    f.service.requests.length = f.service.order.length = 0;
+    if (there) between.refuse = 2;
+    else between.leave();
+    const pending = f.request(long);
+    if (!there) {
+      expect(await Promise.race([pending, Bun.sleep(400)])).toBeUndefined();
+      between.join();
+    }
+    const answer = await pending;
+    expect(answer.status).toBe(200);
+    expect(Buffer.from((await answer.body!.getReader().read()).value!).toString()).toBe("half");
+    expect(f.service.requests).toEqual([JSON.stringify(long)]);
+    expect(models(f.service)).toBe(1);
+  }
+  expect(between.refused).toBe(2);
+});
+
+test("Codex: a model call refused for too long fails in plain words, one given up isn't sent, and one cut in its answer isn't repeated", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  between.refuse = Infinity;
+  const answer = await f.request(long);
+  expect([answer.status, await answer.text()]).toEqual([502, "Could not save this step or reach the model."]);
+  expect(between.refused).toBeGreaterThan(2);
+  expect(models(f.service)).toBe(0);
+  between.refused = 0;
+  const socket = createConnection(join(f.dir, "upstream")).on("error", () => {});
+  socket.write("POST /model?a=1 HTTP/1.1\r\nhost: a\r\ncontent-length: 400000\r\n\r\n" + "x".repeat(400_000));
+  await until(() => between.refused > 0);
+  socket.end();
+  await Bun.sleep(50);
+  between.refuse = 0;
+  await Bun.sleep(700);
+  expect(f.service.requests).toEqual([]);
+  between.cut = true;
+  await expect(f.request(long).then(r => r.text())).rejects.toThrow();
+  await Bun.sleep(700);
+  expect(between.cut).toBe(false);
+  expect(models(f.service)).toBe(1);
+}, 15000);
+
+for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, false], ["refused for too long ends the turn in plain words", Infinity, false], ["cut in its answer isn't repeated", 0, true]] as const)
+  test(`Antigravity: a model call ${what}`, async () => {
+    const between = new Between();
+    const service = new Service();
+    service.cut = cut;
+    // Its plan check is a call of its own, on a connection of its own here, so that what follows meets its next one.
+    service.plan = () => {
+      Object.assign(between, { refuse, cut });
+      return Response.json({}, { headers: { connection: "close" } });
+    };
+    const f = await fixture("antigravity", service, "account", between);
+    f.send("first");
+    await until(() => f.events.some(e => e.RunEnded));
+    const { outcome } = f.events.find(e => e.RunEnded)!.RunEnded;
+    if (refuse === 2) expect(outcome.Failed).toBeUndefined();
+    else expect(outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue interrupted the Gemini response.") });
+    await Bun.sleep(700);
+    expect(between.cut).toBe(false);
+    expect(models(service)).toBe(refuse === Infinity ? 0 : 1);
+    if (refuse) expect(between.refused).toBeGreaterThanOrEqual(2);
+  }, 15000);
