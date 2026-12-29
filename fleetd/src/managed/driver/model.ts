@@ -13,6 +13,7 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       server.timeout(request, 0);
       // Only a new message can resolve an edit conflict. Retrying this same call delays the warning.
       const allowed = await allow(request);
+      if (allowed === false && signIn.grok) return Response.json({ error: { message: "A network issue interrupted the Grok response." } }, { status: 400 });
       if (allowed === false || request.signal.aborted) return new Response(null, { status: 409, headers: { "x-should-retry": "false" } });
       const { pathname, search } = new URL(request.url);
       const headers = new Headers(request.headers);
@@ -32,6 +33,15 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
         unix: relay ? undefined : upstream, method: request.method, headers, body: typeof allowed === "string" ? allowed : request.body, redirect: "manual",
         signal: request.signal, timeout: false, decompress: false,
       });
+      if (signIn.grok && pathname.endsWith("/responses")) {
+        const response = await call;
+        if (response.ok) return response;
+        // A 400 ends Grok's own retry loop. Keep the provider's refusal for ACP.
+        const text = await response.text();
+        let message = text;
+        try { message = JSON.parse(text).error.message; } catch {}
+        return Response.json({ error: { message: message || "Grok refused the request." } }, { status: 400 });
+      }
       return signIn.header === "x-goog-api-key" ? geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal) : call;
     },
     error: () => new Response("Could not save this step or reach the model.", { status: 502 }),

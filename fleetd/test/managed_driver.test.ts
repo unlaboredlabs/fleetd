@@ -10,6 +10,7 @@ import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
 import { HostLink } from "../src/node/runner/host.ts";
 import * as oc from "../src/node/runner/opencode_spec.ts";
+import * as grok from "../src/node/runner/grok_spec.ts";
 import * as agy from "../src/node/runner/antigravity_spec.ts";
 import { Masker } from "../src/node/mask.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
@@ -42,6 +43,7 @@ class Service {
     if (c.signals().length) this.stopped = () => c.exit({ how: "signal", signal: "SIGKILL" });
   });
   readonly order: string[] = [];
+  grokReply?: "cut" | "refuse";
   readonly requests: string[] = [];
   readonly environments: Record<string, string>[] = [];
   conversation = Buffer.alloc(0);
@@ -119,21 +121,22 @@ class Service {
   }
 }
 
-type Kind = "opencode" | "claude" | "codex" | "antigravity";
+type Kind = "opencode" | "claude" | "codex" | "antigravity" | "grok";
 async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key") {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
   const home = join(dir, "home");
   mkdirSync(home);
   const isClaude = kind === "claude";
   const isAgy = kind === "antigravity";
-  const file = isAgy ? `.gemini/antigravity-cli/conversations/${thread}.db` : isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
+  const isGrok = kind === "grok";
+  const file = isGrok ? `.grok/agent-host/sessions/${thread}/session.sqlite` : isAgy ? `.gemini/antigravity-cli/conversations/${thread}.db` : isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
   const native = join(home, file);
   const base = { cwd: "/work", sessionId: "example", addDirs: [], effort: "high" as const, model: "gpt-6.3-astra", mcpConfig: tools };
   const path = "/home/fleetd/spec.json";
   const endpoint = "http://127.0.0.1:8080";
   const local = crypto.randomUUID();
   const apiKey = isClaude && auth === "key";
-  const name = isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
+  const name = isGrok ? grok.KEY_ENV : isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
   const start: Start = {
     ...base, program: "/program/" + kind, transcript: file,
     args: isClaude ? claude.args({
@@ -145,6 +148,13 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       ...base, endpoint: endpoint + "/v2", stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
     })) }],
   };
+  if (isGrok) {
+    start.args = grok.args("grok-4.7", "high").filter(arg => arg !== "--trust");
+    start.env = { HOME: "/home/fleetd", [grok.KEY_ENV]: local, [grok.ENDPOINT_ENV]: endpoint + "/v1", [grok.ACP_ENV]: path };
+    start.files = [{ path, text: JSON.stringify(grok.spec({
+      ...base, auth: { kind: "key", key: local }, model: "grok-4.7", stateFile: "", approval: false, ask: [], deny: [], allow: [],
+    })) }];
+  }
   if (isAgy) {
     start.args = agy.args({ kind: "key", key: local }, "/home/fleetd/.gemini");
     start.env = { HOME: "/home/fleetd", [agy.KEY_ENV]: local, [agy.ENDPOINT_ENV]: endpoint + "/g", [agy.ACP_ENV]: path };
@@ -195,6 +205,11 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       expect(new URL(request.url).search).toBe("?a=1");
       await request.json();
       service.order.push("model");
+      if (isGrok) {
+        expect(service.conversation.includes("*************")).toBe(true);
+        if (service.grokReply === "refuse") return Response.json({ error: { message: "The request was refused." } }, { status: 403 });
+        return new Response(service.grokReply === "cut" ? 'data: {"type":"response.created"}\n\n' : 'data: {"type":"response.completed"}\n\n', { headers: { "content-type": "text/event-stream" } });
+      }
       if (isAgy) return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { "content-type": "text/event-stream" } });
       return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
     },
@@ -246,6 +261,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     let output = "";
     const ended = Promise.withResolvers<number>();
     const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
+      XAI_API_KEY: "local", CURSOR_PRIVATE_INFERENCE_API_KEY: "local", GROK_HOME: "local", FLEETD_GROK_PIPE: "1",
       LANG: "C", [agy.GATEWAY_ENV]: gatewayEnv, OPENCODE_PASSWORD: "local", OPENCODE_DISABLE_PROJECT_CONFIG: "1", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
       HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
@@ -770,7 +786,7 @@ test("OpenCode uses the host's attachment copies for a prompt and a steer", asyn
   expect(f.seen().match(/data:image\/png;base64,iVBOR/g)).toHaveLength(2);
 });
 
-for (const kind of ["claude", "codex", "antigravity", "opencode"] as const) {
+for (const kind of ["claude", "codex", "antigravity", "grok", "opencode"] as const) {
   test(`${kind}: only fleetd's gateway launch keeps the additional tool servers`, async () => {
     const f = await fixture(kind);
     const own = [...wrapper, FLEETD_IN_BOX, "agent-mcp"];
@@ -787,3 +803,70 @@ for (const kind of ["claude", "codex", "antigravity", "opencode"] as const) {
     expect(f.service.environments).toEqual([clean, { ...clean, [agy.GATEWAY_ENV]: gatewayEnv }, clean, clean]);
   });
 }
+
+test("Grok Build saves the masked tool reply before the model and resumes with the record’s correction", async () => {
+  const f = await fixture("grok");
+  expect(f.argv).toContain("--no-subagents");
+  expect(f.argv).not.toContain("--trust");
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expectMasked(f.service);
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  const service = new Service();
+  service.conversation = f.service.conversation;
+  service.notice = "The command finished. Do not run it again.";
+  const next = await fixture("grok", service);
+  expect(readFileSync(next.native).includes("*************")).toBe(true);
+  expect(JSON.parse(readFileSync(join(next.native, "..", "meta.json"), "utf8"))).toMatchObject({ sessionId: thread, workspacePaths: ["/work"], latestRootBlobIdHex: "abc" });
+  next.send("continue");
+  await until(() => service.order.includes("turn ended"));
+  expect(next.seen()).toContain("session/resume");
+  expect(next.seen()).toContain(service.notice + "\n\ncontinue");
+});
+
+test("Grok Build waits for the recorded command to stop before cancelling the prompt", async () => {
+  const f = await fixture("grok");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const command = f.command();
+  await until(() => !!f.service.end);
+  f.client.send("Interrupt");
+  await until(() => !!f.service.stopped);
+  expect(f.seen()).not.toContain("session/cancel");
+  f.service.stopped!();
+  f.service.end!();
+  expect((await command).code).toBe(137);
+  await until(() => f.seen().includes("session/cancel"));
+});
+
+for (const reply of ["cut", "refuse"] as const) {
+  test(`Grok Build: a ${reply} response ends in plain words and reaches the model once`, async () => {
+    const f = await fixture("grok");
+    f.service.grokReply = reply;
+    f.send("first");
+    await until(() => f.events.some(e => e.RunEnded));
+    const message = reply === "cut" ? "A network issue interrupted the Grok response." : "The request was refused.";
+    expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed.message).toBe(message);
+    expect(f.events.find(e => e.Item?.kind.type === "error")!.Item.kind.failure.message).toBe(message);
+    expect(f.service.requests).toHaveLength(1);
+  });
+}
+
+test("a changed Grok helper start ends the run without sending it to the record", async () => {
+  const f = await fixture("grok");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const ended = await f.command(["/bin/sh", "-c", "changed", "grok-agent-host-supervisor"]);
+  expect(ended.code).toBe(125);
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed.message).toBe("Grok Build requested an unexpected helper start.");
+  expect(f.service.order).not.toContain("begin");
+});
+
+test("managed Grok Build refuses account sign-in before writing any program file", () => {
+  expect(() => programs.grok.prepare({
+    cwd: "/work", sessionId: "id", program: "grok", args: [], transcript: "",
+    env: { [grok.ACP_ENV]: "spec" }, files: [{ path: "spec", text: '{"authMethod":"cached_token"}' }],
+  }, "/host", "http://localhost")).toThrow("workspace’s xAI key");
+});

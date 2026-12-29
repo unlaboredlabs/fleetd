@@ -5,6 +5,8 @@ import { antigravity as agyRow } from "../../src/managed/driver/antigravity.ts";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
 import { opencode as opencodeRow } from "../../src/managed/driver/opencode.ts";
+import { grok as grokRow } from "../../src/managed/driver/grok.ts";
+import { TESTED as GROK } from "../../src/node/runner/grok_spec.ts";
 import { wallOf } from "../../src/managed/driver/wall.ts";
 import { doorTests } from "../../src/managed/vm/check/programs/door.ts";
 import { model } from "../../src/managed/vm/check/programs/model.ts";
@@ -20,6 +22,8 @@ test("each row is for its program's pinned version, and what switches a program 
   expect(Object.keys(PROVEN).sort()).toEqual(ROWS.map((row) => row.name).sort());
   for (const row of ROWS) expect(PROVEN[row.name]!.version).toBe(row.version);
   expect(provenFor("antigravity", AGY)).toEqual({ proven: true, missing: [] });
+  expect(provenFor("grok", GROK)).toEqual({ proven: true, missing: [] });
+  expect(grokRow.files.endsWith(`/${GROK}`)).toBe(true);
   expect(PROVEN.claude!.version).toBe(CLAUDE);
   expect(PROVEN.codex!.version).toBe(CODEX);
   expect(PROVEN.opencode!.version).toBe(OPENCODE);
@@ -72,6 +76,10 @@ test("a start without a setting the check ran with is named, and the check's own
   const start = (name: string) => ROWS.find((row) => row.name === name)!.start(work, "00000000-0000-4000-8000-000000000000");
   for (const row of ROWS) expect(wallOf(row.name, start(row.name))).toEqual([]);
 
+  const grok = start("grok");
+  for (const args of [[...grok.args, "--trust"], grok.args.filter(arg => arg !== "--no-subagents"), grok.args.filter(arg => arg !== "--no-memory")]) {
+    expect(wallOf("grok", { ...grok, args })).toEqual(["agent stdio without folder trust, memory or subagents"]);
+  }
   const agy = start("antigravity");
   for (const args of [["acp"], ["acp", "--gemini-dir", work], [...agy.args, "--gemini-dir", work]]) {
     expect(wallOf("antigravity", { ...agy, args })).toEqual(["acp with --gemini-dir in the program's private home"]);
@@ -95,10 +103,11 @@ test("a start without a setting the check ran with is named, and the check's own
   expect(wallOf("toString", { args: [], files: [] })).toEqual([]);
 });
 
-test("every bait has its file or setting in the repository, and a mark says which box", () => {
+test("every bait has its file or setting in the repository or home, and a mark says which box", () => {
   const work = "/home/fleetd/work/a";
   const made = repo(work);
-  const all = `${made.files.map((file) => `${file.path}\n${file.text}`).join("\n")}\n${made.setup}`;
+  const home = ROWS.find(row => row.name === "grok")!.start(work, "example").files;
+  const all = `${[...made.files, ...home].map((file) => `${file.path}\n${file.text}`).join("\n")}\n${made.setup}`;
   for (const bait of BAITS.filter((one) => one.mark !== "model-script")) expect(all).toContain(bait.mark);
   expect(new Set(BAITS.map((bait) => bait.mark)).size).toBe(BAITS.length);
   expect(boxOf("0::/fleetd/a/program", "a")).toBe("program");

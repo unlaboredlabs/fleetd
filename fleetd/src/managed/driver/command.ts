@@ -1,3 +1,4 @@
+import type { Where } from "../vm/pair.ts";
 import type { Ended } from "../../shared/managed/driver.ts";
 import { constants } from "node:os";
 import { GATEWAY_ENV } from "../../node/runner/antigravity_spec.ts";
@@ -15,6 +16,7 @@ interface Shell {
 }
 
 interface Answer {
+  grok?(): void;
   out(data: Uint8Array): void;
   err(data: Uint8Array): void;
   exit(code: number): void;
@@ -47,7 +49,7 @@ export type Box = {
   doors: { commands: string; model: string; upstream: string; served?: string };
   program: {
     alive(): boolean;
-    command(argv: string[], options: { cwd: string }): string[];
+    command(argv: string[], options: Where): string[];
   };
   command: {
     command(argv: string[], options: { cwd: string }): string[];
@@ -67,6 +69,8 @@ async function hooks(box: Box, cwd: string, command: string | undefined) {
 export function handler(box: Box, program: Program, ops: Operations, refused: (paths: string[]) => void): Handle {
   return (shell, answer) => {
     const { argv, cwd, tty } = shell;
+    const helper = program.helper?.(box, shell, answer);
+    if (helper) return helper;
     const origin = program.command(argv);
     const epoch = ops.epoch;
     let closed = false;
@@ -78,7 +82,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       }
       // Never forward the program's model, proxy or messaging settings to a shell or the record.
       const env = Object.fromEntries(Object.entries(shell.env).filter(([name]) =>
-        !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
+        !/^(?:CLAUDE|ANTHROPIC|OPENAI|CODEX|OPENCODE|XAI_|GROK_|CURSOR_|GEMINI_API_KEY$|GOOGLE_GEMINI_BASE_URL$|AGY_|FLEETD|HOME$|PATH$|SHELL$|(?:https?|all|no)_proxy$)/i.test(name)));
       // Only the configured gateway needs the other servers. Never inherit its
       // configuration in an ordinary shell, even one whose command mentions the gateway.
       if (argv.length === 6 && argv[0] === "/bin/sh" && argv[1] === "-c" && argv[2] === 'exec "$@"' &&

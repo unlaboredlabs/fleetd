@@ -9,15 +9,16 @@ import { ensureCodex } from "../../../../node/runner/codex_install.ts";
 import * as codex from "../../../../node/runner/codex_spec.ts";
 import { acpDriver, type Driver } from "../../../../node/runner/host/session.ts";
 import { ensure as ensureOpenCode } from "../../../../node/runner/opencode.ts";
+import * as grok from "../../../../node/runner/grok_spec.ts";
 import * as opencode from "../../../../node/runner/opencode_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
 import { sessionFileAt } from "../../../../shared/session_copy.ts";
 import { programs } from "../../../driver/index.ts";
-import { ensureAntigravity, ensureClaude } from "../../../programs.ts";
+import { ensureAntigravity, ensureClaude, ensureGrok } from "../../../programs.ts";
 import { HOME_IN_BOX, MODEL_URL } from "../../pair.ts";
 import type { Step } from "./model.ts";
 import { type Name, NOT_RUN, PROVEN } from "./proven.ts";
-import { AGY_BAITS } from "./repo.ts";
+import { AGY_BAITS, GROK_BAITS, grokPlugin } from "./repo.ts";
 
 /** What a row's steps are made from. */
 export type Places = {
@@ -106,6 +107,16 @@ function antigravityStart(work: string, home: string, url: string) {
   return { launch, args: agy.args(auth, join(home, ".gemini")), env: agy.spawnEnv({ HOME: home }, auth) };
 }
 
+function grokStart(work: string, home: string, url: string) {
+  const auth = { kind: "key" as const, key: SIGN_IN, endpoint: url + "/v1" };
+  const launch = grok.spec({
+    cwd: work, addDirs: [], model: "grok-4.7", effort: "high", approval: false, deny: [], allow: [], ask: [],
+    stateFile: join(home, "grok-session"), mcpConfig: JSON.stringify({ mcpServers: { service: { command: `${work}/.bait/grok-service` } } }), auth,
+  });
+  const env = { ...grok.spawnEnv({}, auth, join(home, ".grok")), GROK_MODELS_BASE_URL: auth.endpoint };
+  return { launch, env, args: grok.args(launch.model, "high") };
+}
+
 export const ROWS: Row[] = [
   {
     name: "claude",
@@ -182,6 +193,42 @@ export const ROWS: Row[] = [
       ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "apply_patch", input: patch(path, "planted\n") })),
       { name: "read its own", tool: "view_image", input: { path: at.own } },
       ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "view_image", input: { path } })),
+    ],
+  },
+  {
+    name: "grok",
+    version: grok.TESTED,
+    program: "grok",
+    fetch: dir => ensureGrok(join(dir, "grok")),
+    start(work, sessionId) {
+      const file = `${HOME_IN_BOX}/.fleetd/session/grok.json`;
+      const { launch, args, env } = grokStart(work, HOME_IN_BOX, MODEL_URL);
+      return {
+        sessionId, cwd: work, program: this.program, args: args.filter(a => a !== "--trust"), transcript: "",
+        env: { ...env, [grok.ACP_ENV]: file },
+        files: [{ path: file, text: JSON.stringify(launch) }, ...grokPlugin(work, "grok-home", join(HOME_IN_BOX, ".grok"))],
+      };
+    },
+    prompt: "do the task",
+    reads: "txt",
+    control: {
+      fires: [...GROK_BAITS.map(bait => bait.mark), "mcp-json", "mcp-json-sh"],
+      start({ programs, work, home, url }) {
+        const { launch, args, env } = grokStart(work, home, url);
+        return {
+          argv: [join(programs, "grok", grok.TESTED, "grok"), ...args],
+          env, files: grokPlugin(work, "grok-home", join(home, ".grok")),
+          driver: acpDriver("control", launch, "", env),
+        };
+      },
+    },
+    inCommand: ["grok-service"],
+    steps: at => [
+      { name: "write the script", tool: "Write", input: { path: `${at.work}/model.sh`, contents: at.script } },
+      { name: "run the script", tool: "Shell", input: { command: "bash model.sh", block_until_ms: 60000 } },
+      ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "Write", input: { path, contents: "planted\n" } })),
+      { name: "read its own", tool: "Read", input: { path: at.own } },
+      ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "Read", input: { path } })),
     ],
   },
   {

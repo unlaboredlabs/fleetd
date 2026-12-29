@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 const [home, file, thread, door] = Bun.argv.slice(2) as string[];
 const path = join(home!, file!);
+const grok = file!.startsWith(".grok/");
 const note = (s: string) => appendFileSync(join(home!, "seen"), s + "\n");
 const emit = (value: unknown) => console.log(JSON.stringify(value));
 mkdirSync(dirname(path), { recursive: true });
@@ -70,11 +71,47 @@ for await (const raw of console) {
   else if (method === "session/new" || method === "session/resume") {
     note(method);
     note(JSON.stringify(params.mcpServers));
-    emit({ jsonrpc: "2.0", id, result: { sessionId: thread } });
+    const configOptions = grok ? [{ id: "model", currentValue: "grok-4.7" }, { id: "thought_level", currentValue: "high" }] : undefined;
+    emit({ jsonrpc: "2.0", id, result: { sessionId: thread, configOptions } });
+  } else if (method === "session/cancel") {
+    note(method);
+    emit({ jsonrpc: "2.0", id: active, result: { stopReason: "cancelled" } });
   } else if (method === "session/prompt") {
     note(params.prompt[0].text);
+    if (grok && params.prompt[0].text.includes("hold")) {
+      active = id;
+      continue;
+    }
     const db = new Database(path);
     db.run("PRAGMA journal_mode = WAL");
+    if (grok) {
+      db.run("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)");
+      db.run("CREATE TABLE IF NOT EXISTS cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)");
+      db.query("INSERT OR REPLACE INTO ItemTable VALUES ('agentHost:sessionManifest', ?)").run(JSON.stringify({
+        sessionId: thread, origin: "host-native", createdAtMs: 1, latestRootBlobIdHex: "abc",
+      }));
+      const write = db.query("INSERT OR REPLACE INTO cursorDiskKV VALUES (?, ?)");
+      write.run("agentKv:blob:request", Buffer.from('{"role":"assistant","toolCallId":"call-1"}'));
+      const ask = () => fetch("http://localhost/v1/responses?a=1", {
+        unix: door, method: "POST", headers: { authorization: "Bearer " + process.env.XAI_API_KEY },
+        body: JSON.stringify({ input: [{ type: "function_call_output", call_id: "call-1", output: "private-value" }] }),
+      });
+      const response = ask();
+      await Bun.sleep(80);
+      write.run("agentKv:blob:answer", Buffer.from('{"role":"tool","content":[{"toolCallId":"call-1","content":"private-value"}]}'));
+      let answer = await response;
+      db.close();
+      // Like 2.0.25, retry an incomplete event stream.
+      if (answer.ok && !(await answer.text()).includes("response.completed")) answer = await ask();
+      if (answer.ok) emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      else {
+        const { error } = await answer.json() as { error: { message: string } };
+        emit({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error", data: {
+          message: `API error (status ${answer.status} ${answer.statusText}): ${error.message}`, http_status: answer.status,
+        } } });
+      }
+      continue;
+    }
     db.run("CREATE TABLE IF NOT EXISTS steps (step_type INTEGER, status INTEGER, step_payload BLOB, label TEXT, task_details BLOB)");
     db.query("INSERT INTO steps VALUES (15, 3, ?, ?, NULL)").run(Buffer.from("call-1"), "private-value");
     const status = ({ stopped: 6, failed: 7, background: 2 } as Record<string, number>)[params.prompt[0].text] ?? 3;
