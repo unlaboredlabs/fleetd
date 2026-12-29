@@ -10,7 +10,7 @@
 // Each record is a letter, the path below <folder>, and a zero byte:
 //   r  looked at      c  opened to be made      l  its names listed      e  listed by the command itself before <mark>, or after f
 //   k  the command looked at <mark>             f  at <mark>-search: what it lists now is e again
-//   g  something of .git opened
+//   g  something of .git opened                 m  given another name, or another file its name
 //   n  an address connected to outside this computer                     s  sudo started
 //   u  something this can't place               x  the command ended by itself
 //
@@ -25,6 +25,7 @@
 #include <limits.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/magic.h>
 #include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
@@ -41,6 +42,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -259,7 +261,7 @@ static int named_here(char *to, struct thread *t, const char *path) {
   return rest && snprintf(to, LONG, "%s/%s", home->at[1] ? home->at : "", rest) < LONG;
 }
 
-enum look { LOOK, OPENS, MAKES, LISTS };
+enum look { LOOK, OPENS, MAKES, TAKES };
 
 /** Puts down `path` if it is in <folder>: 1 then. `there`: it exists. */
 static int see(const char *path, enum look look, int there) {
@@ -269,21 +271,24 @@ static int see(const char *path, enum look look, int there) {
   while (git && !((git == in || git[-1] == '/') && (git[4] == '/' || git[4] == 0))) git = strstr(git + 1, ".git");
   // Whether there is a .git never changes; what is in it does with any commit.
   if (git) {
-    if (look != LOOK && look != LISTS && there) put('g', "");
-  } else put(look == MAKES ? 'c' : 'r', in);
+    if (look != LOOK && there) put('g', "");
+  } else put(look == MAKES ? 'c' : look == TAKES ? 'm' : 'r', in);
   return 1;
 }
 
-/** The command's own process has this thread. */
-static int commands_own(pid_t tid) {
+/** The process that has this thread. */
+static pid_t group_of(pid_t tid) {
   char name[64], line[256];
   int group = 0;
-  if (tid == command) return 1;
   snprintf(name, sizeof name, "/proc/%d/status", tid);
   FILE *file = fopen(name, "re");
   while (file && fgets(line, sizeof line, file) && sscanf(line, "Tgid: %d", &group) != 1) {}
   if (file) fclose(file);
-  return group == command;
+  return group;
+}
+
+static int commands_own(pid_t tid) {
+  return tid == command || group_of(tid) == command;
 }
 
 static void listed(struct thread *t, const char *path) {
@@ -302,27 +307,6 @@ static int system_path(const char *path) {
   return 0;
 }
 
-/** Where `path` (as /proc shows it for `t`) really leads, past every link; 0 when nothing is there. */
-static int real(char *to, struct thread *t, const char *path) {
-  int fd;
-  if (!t->elsewhere) fd = open(path, O_PATH | O_CLOEXEC);
-  else {
-    char name[64];
-    const char *in = below(path, t->root);
-    snprintf(name, sizeof name, "/proc/%d/root", t->tid);
-    int root = open(name, O_PATH | O_CLOEXEC);
-    struct open_how how = {.flags = O_PATH | O_CLOEXEC, .resolve = RESOLVE_IN_ROOT};
-    fd = root < 0 ? -1 : (int)syscall(SYS_openat2, root, in && *in ? in : ".", &how, sizeof how);
-    if (root >= 0) close(root);
-  }
-  if (fd < 0) return 0;
-  char name[32];
-  snprintf(name, sizeof name, "fd/%d", fd);
-  int found = leads(to, getpid(), name);
-  close(fd);
-  return found;
-}
-
 static int text(pid_t tid, uint64_t from, char *to) {
   for (size_t n = 0; n < PATH_MAX;) {
     size_t most = 4096 - (from + n) % 4096;
@@ -336,19 +320,9 @@ static int text(pid_t tid, uint64_t from, char *to) {
   return 0; // Too long a name for the kernel too.
 }
 
-/** Makes a path to the caller's own folder of /proc, or its open files in /dev, one that means the same here. */
-static void own_proc(char *path, pid_t tid) {
-  static const char *const all[][2] = {{"/proc/self", ""}, {"/proc/thread-self", ""}, {"/dev/fd", "/fd"}};
-  for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
-    const char *rest = below(path, all[i][0]);
-    char to[LONG];
-    if (rest && snprintf(to, sizeof to, "/proc/%d%s%s%s", tid, all[i][1], *rest ? "/" : "", rest) < PATH_MAX) strcpy(path, to);
-  }
-}
-
 /** `path` goes through one of /proc's links to where a program is or a file it has open. */
 static int leads_out(const char *path) {
-  return below(path, "/proc") && (strstr(path, "/cwd") || strstr(path, "/root") || strstr(path, "/fd/"));
+  return below(path, "/dev/fd") || (below(path, "/proc") && (strstr(path, "/cwd") || strstr(path, "/root") || strstr(path, "/fd/")));
 }
 
 static int goes_up(const char *path) {
@@ -357,51 +331,128 @@ static int goes_up(const char *path) {
   return 0;
 }
 
-static void path_call(pid_t tid, int dirfd, uint64_t name, enum look look, int exec) {
-  char given[PATH_MAX], dir[LONG], path[LONG], asked[LONG], at[LONG], link[32];
-  if (name == 0 || !text(tid, name, given) || given[0] == 0) return;
+/** `path`, as /proc shows it for `t`, from `t`'s own root; NULL when it lies outside that. */
+static const char *inside(const struct thread *t, const char *path) {
+  const char *in = below(path, t->root);
+  return !in ? NULL : *in ? in - 1 : "/";
+}
+
+/** The other way round: `at`, from `t`'s own root, as /proc shows it (`open`: as this program can open it). */
+static int outside(char *to, const struct thread *t, const char *at, int open) {
+  if (open && t->elsewhere) return snprintf(to, LONG, "/proc/%d/root%s", t->tid, at) < LONG;
+  return snprintf(to, LONG, "%s%s", t->root[1] ? t->root : "", at) < LONG;
+}
+
+/** `path` leads into a /proc, wherever that is mounted. */
+static int lies_in_proc(const char *path) {
+  struct statfs fs;
+  return statfs(path, &fs) == 0 && fs.f_type == PROC_SUPER_MAGIC;
+}
+
+/**
+ * Where the link `on` leads, both from `t`'s own root. 0, with errno, when it is none. /proc/self is the caller's, not this
+ * program's. A link there to an open file goes to that very file, so the name it shows must be the same one.
+ */
+static int link_of(char *to, struct thread *t, const char *on) {
+  char path[LONG], named[LONG];
+  const char *own = below(on, "/proc/self"), *thread = below(on, "/proc/thread-self");
+  errno = EINVAL;
+  if ((own && !*own) || (thread && !*thread)) return 0;
+  if (own || thread) {
+    // A sandbox may count its threads from 1 again.
+    if (t->elsewhere && own && strncmp(own, "task/", 5) == 0 && leads_out(on)) put('u', "a thread of a sandbox, by its number");
+    if (snprintf(path, sizeof path, "/proc/%d/%s", own ? group_of(t->tid) : t->tid, own ? own : thread) >= (int)sizeof path) return 0;
+  } else if (!outside(path, t, on, 1)) return 0;
+  ssize_t n = readlink(path, to, LONG - 1);
+  if (n < 0) return 0;
+  to[n] = 0;
+  const char *name = strrchr(on, '/');
+  // Another mount of /proc: a sandbox still being laid out.
+  if ((strcmp(name, "/self") == 0 || strcmp(name, "/thread-self") == 0) && lies_in_proc(path)) return snprintf(to, LONG, "/proc%s", name) > 0;
+  if (to[0] != '/' || !below(on, "/proc")) return 1;
+  struct stat file, same;
+  int there = stat(path, &file) == 0;
+  errno = ENOENT;
+  // One nobody can name any more was seen when it was opened, and so was a program that runs.
+  if (!there || file.st_nlink == 0 || !(S_ISDIR(file.st_mode) || S_ISREG(file.st_mode)) || strcmp(name, "/exe") == 0) return 0;
+  const char *in = inside(t, to);
+  int known = in && outside(named, t, in, 1) && stat(named, &same) == 0 && same.st_dev == file.st_dev && same.st_ino == file.st_ino;
+  // A folder of a /proc that has since moved is as good as the same one of the /proc there is now.
+  if (known || (in && below(in, "/proc") && lies_in_proc(path))) {
+    memmove(to, in, strlen(in) + 1);
+    return 1;
+  }
+  put('u', "an open file whose name leads elsewhere");
+  errno = ENOENT;
+  return 0;
+}
+
+static void seen(struct thread *t, const char *at, enum look look, int there) {
+  char path[LONG], named[LONG];
+  if (outside(path, t, at, 0) && named_here(named, t, path)) see(named, look, there);
+}
+
+/**
+ * Follows `given` from the folder `at` as the kernel does for `t`, and puts down every link it meets and what is at the end, or is
+ * missing there. `at` is that place then. 0 when nothing is there.
+ */
+static int follow(char *at, struct thread *t, const char *given, enum look look) {
+  char rest[LONG], on[LONG], to[LONG];
+  int links = 0;
+  if (given[0] == '/') strcpy(at, "/");
+  strcpy(rest, given);
+  for (char *name = rest + strspn(rest, "/"), *next; *name; name = next) {
+    next = name + strcspn(name, "/");
+    if (*next) *next++ = 0;
+    next += strspn(next, "/");
+    if (!join(on, at, name)) return put('u', "a path too long to follow"), 0;
+    errno = EINVAL;
+    if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 && link_of(to, t, on)) {
+      seen(t, on, LOOK, 1);
+      if (++links > 40) return 0; // The kernel gives up here too.
+      if (to[0] == '/') strcpy(at, "/");
+      if (snprintf(on, sizeof on, "%s/%s", to, next) >= (int)sizeof on) return put('u', "a path too long to follow"), 0;
+      strcpy(rest, on);
+      next = rest + strspn(rest, "/");
+    } else if (errno == EINVAL) strcpy(at, on);
+    else {
+      if (errno == ENOTDIR) seen(t, at, LOOK, 1);
+      else if (errno != ENOENT && t->elsewhere) put('u', "a sandbox this can't look into");
+      seen(t, on, *next ? LOOK : look, 0);
+      if (*next && join(at, on, next)) seen(t, at, look, 0);
+      return 0;
+    }
+  }
+  seen(t, at, look, 1);
+  return 1;
+}
+
+/** Puts down what a call looks at; `at`: where that is, from the thread's own root. 0 when there is nothing. */
+static int path_call(char *at, pid_t tid, int dirfd, uint64_t name, enum look look, int exec) {
+  char given[PATH_MAX], path[LONG], link[48];
+  if (name == 0 || !text(tid, name, given) || given[0] == 0) return 0;
   size_t is = strlen(mark);
   if (strncmp(given, mark, is) == 0 && (given[is] == 0 || strcmp(given + is, "-search") == 0) && commands_own(tid)) {
     marked = given[is] == 0;
     put(marked ? 'k' : 'f', "");
-    return;
+    return 0;
   }
   struct thread *t = thread_of(tid);
-  if (!place(t)) return;
-  own_proc(given, tid);
-  if (given[0] == '/') {
-    if (!join(path, "/", given) || snprintf(asked, sizeof asked, "%s%s", t->root[1] ? t->root : "", given) >= (int)sizeof asked) return;
-    if (t->root[1]) {
-      strcpy(at, path);
-      if (!join(dir, t->root, at + 1)) return;
-      strcpy(path, dir);
-    }
-  } else {
-    if (dirfd == AT_FDCWD) strcpy(dir, t->cwd);
-    else {
-      snprintf(link, sizeof link, "fd/%d", dirfd);
-      if (!leads(dir, tid, link)) return; // No such handle: the call fails.
-    }
-    if (!join(path, dir, given) || snprintf(asked, sizeof asked, "%s/%s", dir, given) >= (int)sizeof asked) return;
+  if (!place(t)) return 0;
+  strcpy(at, "/");
+  if (given[0] != '/' && dirfd == AT_FDCWD) {
+    const char *in = inside(t, t->cwd);
+    if (!in) return put('u', "a program outside its own root"), 0;
+    strcpy(at, in);
+  } else if (given[0] != '/') {
+    snprintf(link, sizeof link, "/proc/thread-self/fd/%d", dirfd);
+    if (!link_of(at, t, link)) return 0; // No such handle: the call fails.
   }
-  // `<link>/..` is the folder above where the link leads, not the one the link is in: only the path as it was asked for says.
-  int up = goes_up(given);
-  if (!up) strcpy(asked, path);
+  if (!join(path, at, given)) return put('u', "a path too long to follow"), 0;
   if (exec && strcmp(strrchr(path, '/'), "/sudo") == 0 && access(path, X_OK) == 0) put('s', "");
-  int seen = named_here(at, t, path) && below(at, folder);
-  if (!seen && !up && !t->elsewhere && system_path(path) && !leads_out(path)) return;
-  char led[LONG], there[LONG];
-  int found = real(led, t, asked);
-  if (seen) see(at, look, found);
-  if (found) {
-    if (strcmp(led, path) != 0 && named_here(there, t, led)) see(there, look, 1);
-    return;
-  }
-  // Nothing by that name: it is still looked for in a folder, which a link may lead to.
-  char *last = strrchr(asked, '/');
-  if ((seen && !up) || last == asked) return;
-  *last = 0;
-  if (real(led, t, asked) && strcmp(led, asked) != 0 && join(at, led, last + 1) && named_here(there, t, at)) see(there, look, 0);
+  // `<link>/..` is the folder above where the link leads: `path`, without it, says nothing then.
+  if (!t->elsewhere && !t->root[1] && !goes_up(given) && system_path(path) && !leads_out(path)) return 0;
+  return follow(at, t, given, look);
 }
 
 static void connects(pid_t tid, uint64_t from, uint64_t size) {
@@ -437,36 +488,38 @@ static void call(pid_t tid, const struct seccomp_data *data) {
   while (which < CALLS - 1 && calls[which].nr != (int)data->nr) which++;
   char path[LONG], link[32];
   switch (calls[which].kind) {
-    case PATH0: path_call(tid, AT_FDCWD, arg[0], LOOK, 0); break;
-    case AT: path_call(tid, (int)arg[0], arg[1], LOOK, 0); break;
-    case OPEN0: path_call(tid, AT_FDCWD, arg[0], arg[1] & O_CREAT ? MAKES : OPENS, 0); break;
-    case OPENAT: path_call(tid, (int)arg[0], arg[1], arg[2] & O_CREAT ? MAKES : OPENS, 0); break;
+    case PATH0: path_call(path, tid, AT_FDCWD, arg[0], LOOK, 0); break;
+    case AT: path_call(path, tid, (int)arg[0], arg[1], LOOK, 0); break;
+    case OPEN0: path_call(path, tid, AT_FDCWD, arg[0], arg[1] & O_CREAT ? MAKES : OPENS, 0); break;
+    case OPENAT: path_call(path, tid, (int)arg[0], arg[1], arg[2] & O_CREAT ? MAKES : OPENS, 0); break;
     case OPENAT2: {
       struct open_how how = {0};
       struct iovec mine = {&how, sizeof how}, theirs = {(void *)(uintptr_t)arg[2], sizeof how};
       if (process_vm_readv(tid, &mine, 1, &theirs, 1, 0) <= 0) break;
-      path_call(tid, (int)arg[0], arg[1], how.flags & O_CREAT ? MAKES : OPENS, 0);
+      if (how.resolve & RESOLVE_IN_ROOT) put('u', "a path from a root of its own");
+      path_call(path, tid, (int)arg[0], arg[1], how.flags & O_CREAT ? MAKES : OPENS, 0);
       break;
     }
-    case CREAT: path_call(tid, AT_FDCWD, arg[0], MAKES, 0); break;
-    case EXEC: path_call(tid, AT_FDCWD, arg[0], OPENS, 1); break;
-    case EXECAT: path_call(tid, (int)arg[0], arg[1], OPENS, 1); break;
+    case CREAT: path_call(path, tid, AT_FDCWD, arg[0], MAKES, 0); break;
+    case EXEC: path_call(path, tid, AT_FDCWD, arg[0], OPENS, 1); break;
+    case EXECAT: path_call(path, tid, (int)arg[0], arg[1], OPENS, 1); break;
     case LIST:
       snprintf(link, sizeof link, "fd/%d", (int)arg[0]);
       if (place(t) && leads(path, tid, link)) listed(t, path);
       break;
-    case WATCH:
-      path_call(tid, AT_FDCWD, arg[1], LOOK, 0);
-      if (text(tid, arg[1], path) && place(t)) {
-        char at[LONG];
-        if (join(at, t->cwd, path)) listed(t, at);
-      }
+    case WATCH: {
+      char at[LONG];
+      if (path_call(path, tid, AT_FDCWD, arg[1], LOOK, 0) && outside(at, t, path, 0)) listed(t, at);
       break;
-    case NAMES: path_call(tid, AT_FDCWD, arg[0], LOOK, 0); path_call(tid, AT_FDCWD, arg[1], MAKES, 0); break;
-    case NAMESAT: path_call(tid, (int)arg[0], arg[1], LOOK, 0); path_call(tid, (int)arg[2], arg[3], MAKES, 0); break;
+    }
+    case NAMES: path_call(path, tid, AT_FDCWD, arg[0], TAKES, 0); path_call(path, tid, AT_FDCWD, arg[1], MAKES, 0); break;
+    case NAMESAT:
+      path_call(path, tid, (int)arg[0], arg[1], TAKES, 0);
+      path_call(path, tid, (int)arg[2], arg[3], data->nr == SYS_renameat2 && arg[4] & RENAME_EXCHANGE ? TAKES : MAKES, 0);
+      break;
     case CONNECT: connects(tid, arg[1], arg[2]); break;
     case MOVES:
-      if (data->nr == SYS_chdir) path_call(tid, AT_FDCWD, arg[0], LOOK, 0);
+      if (data->nr == SYS_chdir) path_call(path, tid, AT_FDCWD, arg[0], LOOK, 0);
       now++;
       t->moving = 1;
       break;

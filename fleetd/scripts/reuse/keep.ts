@@ -5,19 +5,30 @@
 // Only main's own runs save it, to the cache every run reads.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { github, left } from "./adopt.ts";
+import { type Api, github, left } from "./adopt.ts";
 import { Tree } from "./record.ts";
 import { Store } from "./store.ts";
 import { testsOf } from "./suites.ts";
 
-const [kept] = process.argv.slice(2);
-if (!kept) throw new Error("bun fleetd/scripts/reuse/keep.ts <store.gz>");
-const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined);
-const before = store.size;
-const names = new Set(testsOf(await Tree.read(join(import.meta.dir, "../../.."))).map((test) => test.name));
-// Without this run's results the next run runs its tests again: nothing for main to be red over.
-const ran = await left(github(process.env), Number(process.env.GITHUB_RUN_ID), "main").catch((error: unknown) => (console.log(`::warning::nothing kept of this run: ${error}`), Store.empty()));
-const all = store.merge(ran).tidy(Date.now(), (test) => names.has(test));
-const bytes = all.bytes();
-writeFileSync(kept, bytes);
-console.log(`${before} results before, ${all.size} now, ${bytes.length} bytes`);
+/** Adds to `store` what main's run `run` left. When that can't all be read, a test may have failed that passed before, so no
+ * pass is kept and the next run runs every test: nothing for main to be red over. */
+export async function keep(store: Store, api: Api, run: number): Promise<Store> {
+  try {
+    return store.merge(await left(api, run, "main"));
+  } catch (error) {
+    console.log(`::warning::no pass kept, as this run's results can't all be read: ${error}`);
+    return store.unpass();
+  }
+}
+
+if (import.meta.main) {
+  const [kept] = process.argv.slice(2);
+  if (!kept) throw new Error("bun fleetd/scripts/reuse/keep.ts <store.gz>");
+  const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined);
+  const before = store.size;
+  const names = new Set(testsOf(await Tree.read(join(import.meta.dir, "../../.."))).map((test) => test.name));
+  const all = (await keep(store, github(process.env), Number(process.env.GITHUB_RUN_ID))).tidy(Date.now(), (test) => names.has(test));
+  const bytes = all.bytes();
+  writeFileSync(kept, bytes);
+  console.log(`${before} results before, ${all.size} now, ${bytes.length} bytes`);
+}

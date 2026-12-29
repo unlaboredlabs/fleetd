@@ -1,9 +1,10 @@
 // CI's plan (scripts/reuse/): whose results it takes, which tests it runs and in how many jobs. That a result holds only for
 // the same inputs is shown on a real run in test/blackbox/reuse.test.ts.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
+import { keep } from "../scripts/reuse/keep.ts";
 import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
 import { Store } from "../scripts/reuse/store.ts";
@@ -166,6 +167,33 @@ test("a failure on the same inputs keeps a test running, however many passes fol
   for (let i = 0; i < 9; i++) store.add(result("a.test.ts", tree({ a: `${i}` }), ["a"]), 1);
   expect(store.holds("a.test.ts", "s", tree({ a: "8" }))).toBe(true);
   expect(store.holds("a.test.ts", "s", now)).toBe(false);
+});
+
+test("main keeps no pass when a part of its run's results can't be read: it may be the one with a failure", async () => {
+  const now = tree({ a: "1" });
+  const store = () => {
+    const kept = Store.empty();
+    kept.add(result("a.test.ts", now, ["a"]), 1);
+    kept.add(result("b.test.ts", now, ["a"], false), 1);
+    return kept;
+  };
+  const all = [{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }, { id: 2, name: "passes-main-2", run: 10, of: OWN, store: Store.empty() }];
+  const { api } = github(all);
+  expect((await keep(store(), api, 10)).holds("a.test.ts", "s", now)).toBe(true);
+  const broken: Api[] = [
+    async (path) => (path.endsWith("/2/zip") ? new Response("bad gateway", { status: 502 }) : api(path)),
+    async (path) => (path.endsWith("/2/zip") ? Promise.reject(new Error("timeout")) : api(path)),
+    async () => new Response("", { status: 503 }),
+  ];
+  // Its warning would show on CI's page.
+  using _ = spyOn(console, "log").mockImplementation(() => {});
+  for (const each of broken) {
+    const kept = await keep(store(), each, 10);
+    expect(kept.holds("a.test.ts", "s", now)).toBe(false);
+    // What failed before is still known: a pass on the same inputs doesn't undo it.
+    expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
+    expect(kept.size).toBe(2);
+  }
 });
 
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {

@@ -14,6 +14,8 @@ export type Reads = {
   lists: Set<string>;
   /** Files it made itself, before any look at them. */
   made: Set<string>;
+  /** What it gave another name. */
+  moved: Set<string>;
   /** It opened something of .git, which any commit may change. */
   git: boolean;
   /** Where it connected outside this computer. */
@@ -34,7 +36,7 @@ async function build(to: string): Promise<string> {
   return to;
 }
 
-const nothing = (): Reads => ({ paths: new Set(), lists: new Set(), made: new Set(), git: false, net: new Set(), sudo: false, unknown: new Set() });
+const nothing = (): Reads => ({ paths: new Set(), lists: new Set(), made: new Set(), moved: new Set(), git: false, net: new Set(), sudo: false, unknown: new Set() });
 
 /** What a run without a trace may have read: all there is, here and on the network. */
 export const anything = (): Reads => ({ ...nothing(), git: true, net: new Set(["wherever it leads"]) });
@@ -59,6 +61,10 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
         reads.paths.add(what);
         break;
       case "r": reads.paths.add(what); break;
+      case "m":
+        reads.paths.add(what);
+        reads.moved.add(what);
+        break;
       case "l": reads.lists.add(what); break;
       case "e": early.add(what); break;
       case "k": if (clears) early.clear(); break;

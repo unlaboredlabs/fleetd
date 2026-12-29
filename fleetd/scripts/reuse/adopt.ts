@@ -51,7 +51,7 @@ export async function adopt(api: Api, number: number): Promise<{ store: Store; r
   return undefined;
 }
 
-/** What run `run` left under `passes-<name>-<part>`. */
+/** All that run `run` left under `passes-<name>-<part>`: a part that can't be read may be the one with a failure, so then it throws. */
 export async function left(api: Api, run: number, name: string): Promise<Store> {
   const store = Store.empty();
   const parts = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run) && new RegExp(`^passes-${name}-\\d+$`).test(a.name));
@@ -60,7 +60,8 @@ export async function left(api: Api, run: number, name: string): Promise<Store> 
 }
 
 /** The file that is artifact `id`: uploaded as it is, so nothing is zipped whatever the address says. */
-async function content(api: Api, id: number): Promise<Uint8Array | undefined> {
+async function content(api: Api, id: number): Promise<Uint8Array> {
   const answer = await api(`/actions/artifacts/${id}/zip`);
-  return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : undefined;
+  if (!answer.ok) throw new Error(`artifact ${id}: ${answer.status}`);
+  return new Uint8Array(await answer.arrayBuffer());
 }

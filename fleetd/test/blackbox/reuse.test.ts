@@ -2,7 +2,7 @@
 // test runs once, traced for real, and then one thing of it changes at a time. Here, not beside the other tests: those run
 // under the trace themselves, and a traced program can't trace.
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type Inputs, inputs, Tree } from "../../scripts/reuse/record.ts";
@@ -167,6 +167,16 @@ test.each([
   expect(read.inputs).toContain("suite/seeds/");
 });
 
+/** What the test's shell command `how` read, where it said `says`. */
+const reads = async (how: string, says = "word\n", more: (repo: string) => void = () => {}) => {
+  const { repo, tree } = await changed((repo) => {
+    more(repo);
+    put(repo, TEST, `import { expect, test } from "bun:test";\ntest("reads", () => { expect(Bun.spawnSync(["sh", "-c", ${JSON.stringify(how)}]).stdout.toString()).toBe(${JSON.stringify(says)}); });\n`);
+  });
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  return { repo, tree, read };
+};
 
 test.each([
   ["a hard link to it", "ln ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w"],
@@ -174,12 +184,44 @@ test.each([
   ["a folder it has open", "cat /dev/fd/9/word.txt 9< ../shared"],
   ["the folder above where a link leads", "ln -s $PWD/src $TMPDIR/l && cat $TMPDIR/l/../../shared/word.txt"],
   ["another name for a moment", "mv ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w && mv $TMPDIR/w ../shared/word.txt"],
+  ["its own folder in /proc by another spelling", "cd ../shared && cat /proc//self/cwd/word.txt"],
+  ["a folder it has open, from /proc", "exec 9< ../shared; cd /proc && cat self/fd/9/word.txt"],
+  ["a link to a program's own folder", "ln -s /proc/self/cwd $TMPDIR/l && cd ../shared && cat $TMPDIR/l/word.txt"],
 ])("a file read through %s is one it read", async (_, how) => {
-  const { repo } = await changed(write(TEST, `import { expect, test } from "bun:test";\ntest("reads", () => { expect(Bun.spawnSync(["sh", "-c", ${JSON.stringify(how)}]).stdout.toString()).toBe("word\\n"); });\n`));
-  const { ran, read } = await run(repo);
-  expect(ran.output).toContain(" 1 pass");
+  const { read } = await reads(how);
   if ("why" in read) throw new Error(read.why);
   expect(read.inputs).toContain("shared/word.txt");
+});
+
+test("nothing is kept of a run that gave a folder of the repository another name for a moment", async () => {
+  const { read } = await reads("mv ../shared $TMPDIR/w && cat $TMPDIR/w/word.txt && mv $TMPDIR/w ../shared");
+  expect(read).toEqual({ why: "a folder of the repository was moved: shared" });
+  // One it made itself is nobody else's.
+  expect((await reads("mkdir ../mine && mv ../mine $TMPDIR/w && cat ../shared/word.txt")).read).toHaveProperty("inputs");
+});
+
+test("a link on the way to a file is an input of its own", async () => {
+  const { repo, tree, read } = await reads("cat link/../word.txt", "word\n", (repo) => {
+    put(repo, "shared/inner/a", "");
+    put(repo, "other/inner/a", "");
+    put(repo, "other/word.txt", "wrong\n");
+    symlinkSync("../shared/inner", join(repo, "suite/link"));
+  });
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("shared/word.txt");
+  rmSync(join(repo, "suite/link"));
+  symlinkSync("../other/inner", join(repo, "suite/link"));
+  commit(repo);
+  expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test.each([
+  ["past a link's ..", "ln -s $PWD/src $TMPDIR/l && test ! -e $TMPDIR/l/../../shared/optional/input", "shared/optional/input"],
+  ["through a link", "ln -s ../shared temp-link && test ! -e temp-link/optional && rm temp-link", "shared/optional"],
+])("a file found missing %s is an input", async (_, how, missing) => {
+  const { read } = await reads(`${how} && echo word`);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain(missing);
 });
 
 test("a new file beside a module the test or its preload imports changes nothing", async () => {
