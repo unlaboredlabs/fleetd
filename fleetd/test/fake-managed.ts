@@ -509,7 +509,7 @@ export type RecordedOp = {
   input: Uint8Array;
   closed: boolean;
   signals: string[];
-  end?: Pick<End, "result" | "limit" | "over" | "left">;
+  end?: Pick<End, "result" | "limit" | "over" | "left" | "stays">;
   /** Nothing of it is left on the place. */
   home: boolean;
 };
@@ -553,7 +553,7 @@ export class FakeKeeper {
   /** Takes the workspace over from the one that had it. */
   constructor(
     readonly record: FakeRecord,
-    readonly options: { entriesAPiece?: number } = {},
+    readonly options: { entriesAPiece?: number; also?: string[] } = {},
   ) {
     this.holder = ++record.holder;
   }
@@ -583,7 +583,7 @@ export class FakeKeeper {
       },
     });
     const { disk, us, own } = this.record;
-    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own } satisfies Placeward));
+    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own, ...(this.options.also && { also: this.options.also }) } satisfies Placeward));
   }
 
   /** The place's disk is gone and another is ordered: what had been sent there may have run, and isn't run again. */

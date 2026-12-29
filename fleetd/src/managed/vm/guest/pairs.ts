@@ -187,7 +187,7 @@ export function pairs(machine: Machine): Pairs {
       home: `${mount}/folder/home`,
       output: `${mount}/folder/output`,
       private: `${mount}/private`,
-      tmp: `${mount}/tmp`,
+      tmp: `${mount}/folder/tmp`,
     };
     const doors: Pair["doors"] = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream`, ...(program.serves ? { served: `${own}/served` } : {}) };
     let device = "";
@@ -228,8 +228,9 @@ export function pairs(machine: Machine): Pairs {
       folder(mount, 0o700);
       for (const dir of [files.layer, files.dir]) folder(dir, 0o755);
       folder(files.private, 0o700, BOX_USER);
-      folder(files.tmp, 0o1777);
       await order.fill?.(files);
+      // Files move between these in one step, so all of them are where `fill` mounted something.
+      folder(files.tmp, 0o1777);
       for (const dir of [files.work, files.home]) if (!existsSync(dir)) folder(dir, 0o755, BOX_USER);
       if (!existsSync(files.output)) folder(files.output, 0o755);
       if (!existsSync(files.state)) folder(files.state, 0o700);

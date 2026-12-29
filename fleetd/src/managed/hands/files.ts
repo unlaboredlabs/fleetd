@@ -3,6 +3,8 @@
 // The notices say where to look, and only the difference between the disk and the row is a change. So our own writing is
 // none: its row is written with it.
 import type { Stats } from "node:fs";
+import { TMP } from "../../shared/managed/files.ts";
+import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
 import type { State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
@@ -20,6 +22,12 @@ export type Row = { dir: string; name: string; kind: Kind; ino: number; size: nu
 const MUCH = 1;
 const UNREAD = 2;
 const SAID = 3;
+/** In the temporary folder: it changed, and `fit` has still to say whether it goes; or it stays here. */
+const WAITS = 4;
+const STAYS = 5;
+const unreadable = (held: number | undefined): boolean => held === UNREAD || held === SAID;
+/** Never passed on: fleetd's own, what programs fetch again by themselves, and the profiles and logs of those that run. */
+const LEFT_OUT = /^\/tmp\/(\.fleetd-|\.X|\.org\.chromium|org\.chromium|cc-|bunx-|node-compile-cache$|v8-compile-cache-|agent-browser-|playwright|puppeteer|claude-[^/]*-cwd$|claude-[^/]*\/[^/]*\/[^/]*\/tasks$)/;
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
@@ -40,6 +48,7 @@ const HASHED_FROM = 64 << 10;
 const kindOf = (st: Stats): Kind | undefined => (st.isFile() ? "file" : st.isDirectory() ? "dir" : st.isSymbolicLink() ? "link" : undefined);
 /** The rows of what is in the folder `$path`, however deep. "0" is what comes after "/". */
 const IN_IT = "(dir = $path OR (dir > $path || '/' AND dir < $path || '0'))";
+const IN_TMP = IN_IT.replaceAll("$path", `'${TMP}'`);
 
 export class Files {
   /** The number that lots up to are sent, or being sent: what changes now belongs to a later one. */
@@ -50,6 +59,10 @@ export class Files {
   readonly #mapped = new Set<number>();
   /** All that ever were in there. */
   readonly #maps = new Set<number>();
+  /** Whether the temporary folder is one of the folders. */
+  readonly #tmp: boolean;
+  /** What stays there that the agent hasn't heard of. */
+  readonly #stay = new Set<string>();
   readonly #get;
   readonly #put;
   readonly #names;
@@ -67,12 +80,13 @@ export class Files {
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
+    this.#tmp = tree.roots.includes(TMP);
     this.#get = db.query<Row, [string, string]>("SELECT * FROM file WHERE dir = ? AND name = ?");
     this.#put = db.query<null, Row>(
       "INSERT OR REPLACE INTO file(dir, name, kind, ino, size, mode, mtime, ctime, young, hash, lot, bytes, held, went) VALUES ($dir, $name, $kind, $ino, $size, $mode, $mtime, $ctime, $young, $hash, $lot, $bytes, $held, $went)",
     );
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
-    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held = ${UNREAD}) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
+    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
   }
 
@@ -112,7 +126,7 @@ export class Files {
 
   /** Whether the row is of a change that who has our lots up to `seen` hasn't heard of. */
   newer(row: Row, seen: number): boolean {
-    return row.lot > seen || row.held === UNREAD;
+    return row.lot > seen || row.held === UNREAD || row.held === WAITS;
   }
 
   /** One thing in the folder `path` that is there and is that. */
@@ -213,8 +227,8 @@ export class Files {
     const list = this.tree.names(path, (folder) => this.notices.watch(path, folder));
     const held = this.get(path)?.held ?? 0;
     // Nothing new is known of one that was so before.
-    if (!list) return held ? undefined : this.#unread(path, lot());
-    if (held) this.state.db.query("UPDATE file SET held = 0 WHERE dir = $dir AND name = $name").run(split(path));
+    if (!list) return unreadable(held) ? undefined : this.#unread(path, lot());
+    if (unreadable(held)) this.state.db.query("UPDATE file SET held = 0 WHERE dir = $dir AND name = $name").run(split(path));
     const names = new Set(list);
     const folders: string[] = [];
     for (const name of names) {
@@ -227,6 +241,7 @@ export class Files {
 
   /** Compares one name with its row. Goes into a folder that may be another than it was; with `into` false it only says it is one. */
   *#one(path: string, change: Change, all: boolean, lot: () => number, into = true): Generator<void, boolean> {
+    if (this.#leftOut(path)) return false;
     const { dir, name } = split(path);
     const row = this.#get.get(dir, name) ?? undefined;
     let st: Stats | undefined;
@@ -253,16 +268,20 @@ export class Files {
     const sameFile = was?.ino === st.ino && was.size === st.size;
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
+    const waits = this.#tmp && (dir === TMP || dir.startsWith(`${TMP}/`));
     if (kind === "dir") {
-      if (was?.mode !== mode) next.lot = next.bytes = lot();
+      if (was?.mode !== mode) {
+        next.lot = next.bytes = lot();
+        if (waits) next.held = WAITS;
+      }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
       // A new folder may well get the number of the one before it.
-      if (into && (change !== TOUCHED || was?.ino !== st.ino || was.held)) yield* this.#walk(path, all, lot);
+      if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot);
       return true;
     }
     const sameTimes = sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) return false;
-    const unread = !!was && was.held >= UNREAD;
+    const unread = unreadable(was?.held);
     if (sameFile && change === TOUCHED && !unread) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
@@ -279,6 +298,7 @@ export class Files {
       if (!this.tree.readable(path, st)) next.held = UNREAD;
       else if (unread) next.held = 0;
     }
+    if (waits && next.held !== UNREAD) next.held = WAITS;
     this.#put.run(next);
     return false;
   }
@@ -326,6 +346,7 @@ export class Files {
     }
   }
   *#same(path: string, at: string): Generator<void, boolean> {
+    if (this.#leftOut(path)) return true;
     const row = this.get(path);
     const there = row?.kind === "gone" ? undefined : row;
     const st = this.tree.peek(at);
@@ -346,7 +367,9 @@ export class Files {
   put(path: string, like: Like, young = 0): void {
     const st = this.tree.stat(path);
     const is = st && kindOf(st) === like.kind && (Object.keys(like) as (keyof Like)[]).every((key) => key === "kind" || like[key] === (key === "mode" ? st.mode & 0o777 : st[key]));
-    const row = { ...split(path), kind: like.kind, hash: null, lot: 0, bytes: 0, held: 0, went: 0 };
+    // A folder that stays here takes the keeper's file, and stays.
+    const held = like.kind === "dir" && this.get(path)?.held === STAYS ? STAYS : 0;
+    const row = { ...split(path), kind: like.kind, hash: null, lot: 0, bytes: 0, held, went: 0 };
     if (is) return void this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
     // Something else was done to it in this moment, and the keeper has what we put there.
     this.#put.run({ ...row, ino: 0, size: 0, mode: like.mode ?? 0, mtime: 0, ctime: 0, young: 0 });
@@ -386,7 +409,7 @@ export class Files {
 
   /** Those that are there and that `names` doesn't have. */
   others(names: ReadonlySet<string>): string[] {
-    const rows = this.state.db.query<{ dir: string; name: string }, []>("SELECT dir, name FROM file WHERE kind != 'gone' ORDER BY dir, name").all();
+    const rows = this.state.db.query<{ dir: string; name: string }, []>(`SELECT dir, name FROM file WHERE kind != 'gone' AND held != ${STAYS} ORDER BY dir, name`).all();
     return rows.map(pathOf).filter((path) => !names.has(path));
   }
 
@@ -406,7 +429,68 @@ export class Files {
 
   /** What has changed in a lot past `after`; a folder comes before what is in it. */
   changes(after: number): string[] {
-    return this.state.db.query<{ dir: string; name: string }, [number]>("SELECT dir, name FROM file WHERE lot > ? AND lot > 0 AND (held = 0 OR kind = 'dir') ORDER BY dir, name").all(after).map(pathOf);
+    const goes = `(held = 0 OR (kind = 'dir' AND held < ${WAITS}) OR (held = ${STAYS} AND dir = '${TMP}'))${this.#tmp && !this.state.meta.also ? ` AND NOT ${IN_TMP}` : ""}`;
+    return this.state.db.query<{ dir: string; name: string }, [number]>(`SELECT dir, name FROM file WHERE lot > ? AND lot > 0 AND ${goes} ORDER BY dir, name`).all(after).map(pathOf);
+  }
+  /** What the other side is to have in its place: the same, nothing, or what it has, until `fit` or `weigh` says more. */
+  goes(row: Row): "as it is" | "gone" | undefined {
+    if (row.kind === "gone" || row.held === STAYS) return "gone";
+    return row.held && (row.kind !== "dir" || row.held === WAITS) ? undefined : "as it is";
+  }
+
+  #leftOut(path: string): boolean {
+    return this.#tmp && LEFT_OUT.test(path);
+  }
+
+  /** Whether the keeper takes what changes in the temporary folder. One that does after one that didn't gets all of it. */
+  also(takes: boolean): void {
+    if (!this.#tmp || takes === !!this.state.meta.also) return;
+    if (takes) this.keep(TMP);
+    this.state.set({ also: takes ? 1 : 0 });
+  }
+
+  /** Decides what of the temporary folder goes to the other side, by the things that lie in it directly, each whole or not
+   * at all: first those that are there already, then the smallest. The rest stays here. */
+  fit(most: { bytes: number; things: number }): void {
+    const { db } = this.state;
+    if (!this.#tmp || !db.query(`SELECT 1 FROM file WHERE held = ${WAITS} LIMIT 1`).get()) return;
+    const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean }>();
+    for (const row of db.query<Pick<Row, "dir" | "name" | "size" | "held">, []>(`SELECT dir, name, size, held FROM file WHERE kind != 'gone' AND ${IN_TMP}`).iterate()) {
+      const path = pathOf(row).split("/", 3).join("/");
+      const one = all.get(path) ?? { path, bytes: 0, things: 0, there: false, waits: false };
+      one.bytes += row.size;
+      one.things++;
+      if (row.held === WAITS) one.waits = true;
+      else if (row.held !== STAYS) one.there = true;
+      all.set(path, one);
+    }
+    let { bytes, things } = most;
+    db.transaction(() => {
+      for (const one of [...all.values()].sort((a, b) => Number(b.there) - Number(a.there) || a.bytes - b.bytes)) {
+        const at = { path: one.path, ...split(one.path) };
+        const whole = `kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`;
+        if (one.bytes <= bytes && one.things <= things) {
+          bytes -= one.bytes;
+          things -= one.things;
+          if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held IN (${WAITS}, ${STAYS}) AND ${whole}`).run({ lot: this.#next(), ...at }).changes) this.lot();
+        } else if (one.there || one.waits) {
+          db.query(`UPDATE file SET held = ${STAYS} WHERE ${whole}`).run(at);
+          db.query("UPDATE file SET lot = ? WHERE dir = ? AND name = ?").run(this.lot(), at.dir, at.name);
+          this.#stay.add(one.path);
+        }
+      }
+    })();
+  }
+  /** What stays here of the temporary folder. */
+  stays(): string[] {
+    if (!this.#tmp) return [];
+    return this.state.db.query<{ name: string }, []>(`SELECT name FROM file WHERE dir = '${TMP}' AND held = ${STAYS} ORDER BY kind, name LIMIT ${LIMITS.names}`).all().map(({ name }) => `${TMP}/${name}`);
+  }
+  /** Those of them that changed, once each time. */
+  stayed(): string[] {
+    const paths = [...this.#stay].sort();
+    this.#stay.clear();
+    return paths;
   }
 
   /**
@@ -415,7 +499,7 @@ export class Files {
    */
   weigh(most: number): boolean {
     const { db, meta } = this.state;
-    const waiting = `kind = 'file' AND lot > 0 AND (held = ${MUCH} OR (held = 0 AND lot > $got AND bytes > $got))`;
+    const waiting = `kind = 'file' AND lot > 0 AND (held = ${MUCH} OR (held = 0 AND lot > $got AND bytes > $got))${this.#tmp ? ` AND NOT ${IN_TMP}` : ""}`;
     const { bytes } = db.query<{ bytes: number | null }, { got: number }>(`SELECT sum(size) AS bytes FROM file WHERE ${waiting}`).get({ got: meta.got })!;
     const over = (bytes ?? 0) - most;
     let left: string | undefined;
