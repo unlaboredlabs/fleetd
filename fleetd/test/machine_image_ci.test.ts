@@ -8,7 +8,7 @@ import { join } from "node:path";
 const WORKFLOW = ".github/workflows/machine-image.yml";
 
 type On = { push: { paths: string[] }; pull_request: { paths: string[] } };
-type Job = { needs?: string | string[]; if?: string; steps: { uses?: string; with?: { path?: string } }[] };
+type Job = { needs?: string | string[]; if?: string; "runs-on": string; steps: { uses?: string; with?: { path?: string; "persist-credentials"?: boolean } }[] };
 const text = readFileSync(join(import.meta.dir, "../..", WORKFLOW), "utf8");
 const { on, jobs } = Bun.YAML.parse(text) as { on: On; jobs: Record<string, Job> };
 
@@ -32,4 +32,14 @@ test("the programs cache never uploads Antigravity or Grok Build", () => {
   const save = jobs.programs!.steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
   const paths = save?.with?.path?.trim().split("\n");
   expect(paths).toEqual(["claude", "codex", "opencode"].map((name) => "${{ runner.temp }}/machine-programs/programs/" + name));
+});
+
+// The real Claude Code runs in the programs job and nowhere else (src/managed/vm/check/programs/github.ts). Its owner
+// allowed that on GitHub's own runners, with no account and no key: so the job names such a runner, and nothing in
+// it reads a secret or the run's token.
+test("the job that runs the real programs is on GitHub's own runner and is handed no key", () => {
+  const job = jobs.programs!;
+  expect(job["runs-on"]).toBe("ubuntu-24.04");
+  expect(JSON.stringify(job)).not.toMatch(/secrets\.|github\.token|TOKEN|API_KEY|self-hosted/);
+  expect(job.steps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with).toEqual({ "persist-credentials": false });
 });

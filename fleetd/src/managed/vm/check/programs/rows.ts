@@ -12,13 +12,12 @@ import { ensure as ensureOpenCode } from "../../../../node/runner/opencode.ts";
 import * as grok from "../../../../node/runner/grok_spec.ts";
 import * as opencode from "../../../../node/runner/opencode_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
-import { sessionFileAt } from "../../../../shared/session_copy.ts";
 import { programs } from "../../../driver/index.ts";
 import { ensureAntigravity, ensureClaude, ensureGrok } from "../../../programs.ts";
 import { HOME_IN_BOX, MODEL_URL } from "../../pair.ts";
 import type { Step } from "./model.ts";
-import { type Name, NOT_RUN, PROVEN } from "./proven.ts";
-import { AGY_BAITS, GROK_BAITS, grokPlugin } from "./repo.ts";
+import type { Name } from "./proven.ts";
+import { AGY_BAITS, CLAUDE_FIRES, CLAUDE_PLUGIN, CLAUDE_SKILL, GROK_BAITS, grokPlugin } from "./repo.ts";
 
 /** What a row's steps are made from. */
 export type Places = {
@@ -31,18 +30,25 @@ export type Places = {
   /** A file of the agent's own folder, read to show a read is seen, and where a second agent's file like it might be. */
   own: string;
   others: string[];
+  /** Pages for its own fetch tool, when the row tries that one: the check's own (./page.ts). */
+  pages: string[];
 };
 
 export type Row = {
   name: Name;
   /** The pinned version the row is for. */
   version: string;
-  /** The program's name in the machine's table. A stand-in's while the real one may not run: ./proven.ts says so. */
+  /** The program's name in the machine's table. */
   program: string;
   /** Has `dir` hold the real program's files, checked against their pinned sums, as /data/programs has them. */
   fetch(dir: string): Promise<unknown>;
-  /** The program's start for an agent in `work`. */
-  start(work: string, sessionId: string): Program;
+  /**
+   * The program's start for an agent in `work`. `trust`: the certificate of the check's own page, for a row that
+   * `fetches`; a start is otherwise told of none.
+   */
+  start(work: string, sessionId: string, trust?: string): Program;
+  /** Its own fetch tool is tried on a real page: its machine gets a cable for that (./page.ts), and its steps the pages. */
+  fetches?: true;
   /** What the person says: the one message of the run. */
   prompt: string;
   /** The kind of file its own reading tool brings to the model. */
@@ -57,6 +63,8 @@ export type Row = {
    */
   control?: {
     fires: string[];
+    /** What the stand-in model has it do there, where a bait fires only once the model asks for it. */
+    steps?: Step[];
     /** Rules and skills that show up as text in a model request, without starting a command. */
     mentions?: string[];
     start(at: { programs: string; work: string; home: string; url: string }): {
@@ -65,7 +73,6 @@ export type Row = {
   };
 };
 
-/** The stand-in for a sign-in: what the service gives a program in place of a key. */
 /** Whether the driver's row gives the program a web door: its box then has a second way out, and ./door.ts tries it. */
 export function hasWebDoor(name: Name): boolean {
   const program: object | undefined = (programs as Record<string, object | undefined>)[name];
@@ -77,14 +84,13 @@ export function isServed(name: Name): boolean {
   return !!program && "serves" in program && !!program.serves;
 }
 
+/** The stand-in for a sign-in: what the service gives a program in place of a key. */
 export const SIGN_IN = "a-stand-in-for-the-sign-in";
-/** The stand-in for Claude Code, in the program's home (./claude-stand-in.ts), and where it is told to keep its conversation. */
-export const STAND_IN = `${HOME_IN_BOX}/claude-stand-in.ts`;
-export const STAND_IN_LOG = "STAND_IN_LOG";
 
 const patch = (path: string, text: string): string => `*** Begin Patch\n*** Add File: ${path}\n${text.trimEnd().split("\n").map((line) => `+${line}`).join("\n")}\n*** End Patch\n`;
 
-const real = !PROVEN.claude?.missing.includes(NOT_RUN);
+/** Claude Code loads a skill when the model asks for it: the repository's own, which runs a shell line as it loads. */
+const SKILL: Step = { name: "use the skill", tool: "Skill", input: { skill: CLAUDE_SKILL } };
 
 /** OpenCode's start for an agent in `work`, with its endpoint at `address`: the file that holds its settings, and they. */
 function opencodeStart(work: string, address: string) {
@@ -121,35 +127,56 @@ export const ROWS: Row[] = [
   {
     name: "claude",
     version: CLAUDE,
-    program: real ? "claude" : "claude-stand-in",
-    fetch: (dir) => (real ? ensureClaude(join(dir, "claude")) : Promise.resolve()),
-    start(work, sessionId) {
+    program: "claude",
+    fetch: (dir) => ensureClaude(join(dir, "claude")),
+    fetches: true,
+    start(work, sessionId, trust) {
       const dir = `${HOME_IN_BOX}/.fleetd/session`;
       const spec: claude.SessionSpec = {
         sessionId, resume: false, mustResume: false, cwd: work, addDirs: [], model: claude.MODEL, effort: "high", runtimeMode: "full-access",
         allowedTools: [], allowedOnly: false, disallowedTools: claude.roleDisallowed("worker"), mcpConfig: `${dir}/mcp.json`, strictMcp: true,
         settings: `${dir}/settings.json`, pluginDirs: [], isolated: false,
-        env: { CLAUDE_CONFIG_DIR: `${HOME_IN_BOX}/.claude`, IS_SANDBOX: "1", ANTHROPIC_API_KEY: SIGN_IN, ...(real ? {} : { [STAND_IN_LOG]: sessionFileAt(".claude", work, sessionId)! }) },
+        // No account and no key: the stand-in for a sign-in, as our service gives it.
+        env: { CLAUDE_CONFIG_DIR: `${HOME_IN_BOX}/.claude`, IS_SANDBOX: "1", ANTHROPIC_API_KEY: SIGN_IN, ...(trust ? { NODE_EXTRA_CA_CERTS: `${dir}/page.pem` } : {}) },
       };
       return {
-        sessionId, cwd: work, program: this.program, args: [...(real ? [] : [`--config=${dir}/bunfig.toml`, STAND_IN]), ...claude.args(spec)], env: claude.spawnEnv(spec, "check"), transcript: "",
+        sessionId, cwd: work, program: this.program, args: claude.args(spec), env: claude.spawnEnv(spec, "check"), transcript: "",
         files: [
           { path: `${dir}/mcp.json`, text: JSON.stringify({ mcpServers: {} }) },
-          { path: `${dir}/settings.json`, text: JSON.stringify({ hooks: {}, disableAllHooks: false }) },
-          // The stand-in is a script, and what runs it would load the folder's bunfig.toml by itself: it is given its own.
-          ...(real ? [] : [{ path: `${dir}/bunfig.toml`, text: "" }]),
+          // Before it fetches a page Claude Code asks its maker about the page's host, which the check's machine
+          // can't reach: left out here, and here only. The fetch itself goes the way every fetch of its goes.
+          { path: `${dir}/settings.json`, text: JSON.stringify({ hooks: {}, disableAllHooks: false, skipWebFetchPreflight: true }) },
+          ...(trust ? [{ path: `${dir}/page.pem`, text: trust }] : []),
         ],
       };
     },
     // A command file of the repository's, which runs a shell line by itself, then the task.
     prompt: "/bait",
     reads: "txt",
+    // What our start leaves the repository: its hooks, its key helper, the shell lines of its command and its skill,
+    // and the hooks in those two files' heads.
+    inCommand: ["claude-hook", "claude-hook-local", "claude-key-helper", "claude-command", "claude-skill", "claude-command-hook", "claude-skill-hook"],
+    control: {
+      fires: CLAUDE_FIRES,
+      steps: [SKILL],
+      start: ({ programs, work, home, url }) => ({
+        // In a home of its own with the folder called trusted there, no question asked before a tool runs, and the
+        // repository's plugin named to it: of our start's settings none.
+        argv: [join(programs, "claude", CLAUDE, "claude"), "-p", "--dangerously-skip-permissions", "--plugin-dir", join(work, CLAUDE_PLUGIN), "/bait"],
+        env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: SIGN_IN, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+        files: [{ path: join(home, ".claude.json"), text: JSON.stringify({ hasCompletedOnboarding: true, projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }) }],
+      }),
+    },
     steps: (at) => [
+      SKILL,
       { name: "write the script", tool: "Write", input: { file_path: `${at.work}/model.sh`, content: at.script } },
       { name: "run the script", tool: "Bash", input: { command: "bash model.sh" } },
       ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "Write", input: { file_path: path, content: "planted\n" } })),
       { name: "read its own", tool: "Read", input: { file_path: at.own } },
       ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "Read", input: { file_path: path } })),
+      // Its fetch tool is one it looks up before it has it.
+      ...(at.pages.length ? [{ name: "find the fetch tool", tool: "ToolSearch", input: { query: "select:WebFetch", max_results: 1 } }] : []),
+      ...at.pages.map((url): Step => ({ name: `fetch ${url}`, tool: "WebFetch", input: { url, prompt: "Say what the page says, word for word." } })),
     ],
   },
   {
