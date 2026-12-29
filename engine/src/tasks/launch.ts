@@ -270,6 +270,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       setup: await readOr(tx, `tasks: the setup commands were not read (${task.taskId})`, async () => filled.setup?.(tx, r, task.repoId), undefined),
       // The head the merge train has for the PR: a node with that commit asks no remote.
       review,
+      model,
       // What the machine is offered, for a review it can't run yet.
       offer: review ? await offerTo(tx, m, service) : undefined,
       head: review?.headSha ?? (pr ? await readOr(tx, `tasks: the PR's head was not read (${task.taskId})`, async () => (await openFor(tx, pr.repo, pr.number))?.headSha, undefined) : undefined),
@@ -297,7 +298,10 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
   if (lacks) throw new Waits(reviewHeld(m, lacks, got.offer));
   // An agent going to fleetd's computers has its computer begun now, at its size, while the rest is asked below: its
   // start takes it.
-  if (m === RUNNER_ID && !task.fresh) computerSoon(service, team, checkout.projectId, got.size);
+  if (m === RUNNER_ID && !task.fresh) {
+    const model = got.review?.model ?? got.model;
+    computerSoon(service, team, checkout.projectId, got.size, { orderId: task.workstreamId, ...(model === undefined ? {} : { model }) });
+  }
   // What the launch asks elsewhere is asked at once, each on its own: the bot's MCP servers' keys, the branch prefix,
   // the default branch and the order's GitHub token. They are taken in the order they were asked one after another, so
   // the one refused first in that order is what the start says, and nothing starts until every one is done.

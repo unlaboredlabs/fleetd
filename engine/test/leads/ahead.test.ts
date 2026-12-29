@@ -5,7 +5,7 @@
 // it starts fresh at the first message, in the right role; lead_start starts one that hasn't run a turn for real. A
 // machine without launch_ahead, and a team whose fleetd computers are held, start nothing early. The machine is the
 // fake node of fleetd's own tests with sessions (../tasks/machine.ts): no `claude` runs, and the clock is the test's.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { ChatSendOutput, ProjectAddOutput } from "fleetd/contracts";
 import { CAP_ASSISTANT, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_REPOS, CAP_USAGE_TAGS } from "fleetd/shared/node_link";
 import type { SessionCall } from "fleetd/shared/sessions";
@@ -22,7 +22,7 @@ import { add as addRepo } from "../../src/projects/repos.ts";
 import { setPick } from "../../src/projects/picks.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
 import * as store from "../../src/tasks/executor/store.ts";
-import { instance, jobsUntil, key, mcpClient, type TestDb, stopTeamsCluster, startPair } from "../harness.ts";
+import { instance, jobsUntil, key, mcpClient, refreshInstances, type TestDb, stopTeamsCluster, startPair } from "../harness.ts";
 import { standIn } from "../stand_in.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, type Machine, online, running, session, snapshot } from "../tasks/machine.ts";
@@ -43,6 +43,9 @@ beforeAll(async () => {
   clock.at = NOW;
   ({ db, one, two } = await startPair({ clock }));
 });
+// The instances have no timers, so nothing renews their rows while the cases run: on a slow computer the file takes
+// longer than an instance may go unseen (src/liveness.ts), and from then on the machine's link counts as gone.
+beforeEach(() => refreshInstances(db));
 afterAll(() => stopTeamsCluster(teams, db, one, two));
 
 /**
