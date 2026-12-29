@@ -15,8 +15,10 @@ const REPLY_GRACE_SEC = 30;
 const UPDATE_WAIT_SEC = 600;
 /** A node's `claude install`, a minute past its own limit (45 minutes, for a slow link). */
 const CLAUDE_WAIT_SEC = 45 * 60 + 60;
-/** A node's login: 30 s for its URL, or a minute to end once it has the code, and a grace. */
+/** A node's login: a minute to end once it has the code, and a grace. */
 const LOGIN_WAIT_SEC = 90;
+/** Claude's sign-in page: the node may install Claude Code first, then has 30 s for the page. */
+export const CLAUDE_PAGE_WAIT_SEC = 600;
 /** A node's rejoin: it enrols at the new hub first, which has a minute to answer (node/rejoin.ts), and a grace. */
 const REJOIN_WAIT_SEC = 90;
 /** Antigravity's sign-in may install agy first (about 280 MB). */
@@ -303,6 +305,7 @@ function defaultWait(frame: HubFrame): number {
         case "claude":
           return CLAUDE_WAIT_SEC;
         case "claude_login":
+          return CLAUDE_PAGE_WAIT_SEC;
         case "claude_login_code":
         case "antigravity_login_code":
           return LOGIN_WAIT_SEC;

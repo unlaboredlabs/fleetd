@@ -366,7 +366,7 @@ export function planMachineAdd(facts: Facts, input: MachineAddInput): MachinePla
   if (binaryChanges) {
     let command = writeCommand(l.bin, "755");
     if (l.legacyShare.length > 0) command += ` && rm -rf ${l.legacyShare.map(q).join(" ")}`;
-    steps.push({ title: `install fleetd ${input.version}`, command, stdin: { kind: "binary" } });
+    steps.push({ title: input.version === "0.0.0" ? "install this build of fleetd" : `install fleetd ${input.version}`, command, stdin: { kind: "binary" } });
   }
   const text = renderUnit(platform, nodeSpec);
   const existingUnit = facts.files.get(unitFile("node"));

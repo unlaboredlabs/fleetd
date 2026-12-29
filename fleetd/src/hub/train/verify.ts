@@ -7,9 +7,9 @@
 // the train lands before any other PR; its writer hears it was reverted, and the lead hears once. Before it reverts, the
 // failure must repeat: a test its first red run named (or, for a gate job, the test jobs it reports) fails again on
 // the train's re-run (`confirm`). One that doesn't, or a different test failing each time, is flaky: a line in the
-// log, and nothing opens. What it can't pin down or confirm (no green run within `WALK` commits, no re-run to compare,
-// a commit with no PR, a revert GitHub refuses, a failure that may only repeat a job cut off at its time limit) opens
-// the usual fix order.
+// log, and nothing opens; while a log can't be read, neither is said. What it can't pin down or confirm (no green run
+// within `WALK` commits, no re-run to compare, a commit with no PR, a revert GitHub refuses, a failure that may only
+// repeat a job cut off at its time limit) opens the usual fix order.
 import { prUrl } from "../../shared/git_host.ts";
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
 import { prNote } from "./events.ts";
@@ -189,8 +189,8 @@ export type Reran = { name: string; runId: number };
  * as before, unless it waited on test jobs of its own workflow run (they finished before it started) that are red
  * again too: then it is theirs, and repeats when one of their tests does. `flaky`, logged, when it doesn't; `order`
  * when `check` has no newer run to compare, or names no test and may only report a job cut off at its time limit
- * (`cutOffBefore`); `waiting` while a re-run is still going. A log not read counts as
- * repeated: it never makes a real failure look flaky.
+ * (`cutOffBefore`); `waiting` while a re-run is still going, or a log that would tell can't be read: nothing is
+ * confirmed or flaky on that, and the next pass reads it again, until the watch ends.
  */
 async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Promise<Blame | undefined> {
   const { repo, sha } = w;
@@ -200,6 +200,7 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     return "order";
   }
   const mine = await compare(t, repo, own.runId, check);
+  if (mine === undefined) return "waiting";
   if (mine.repeats && mine.before.length > 0) return undefined;
   if (mine.repeats === false) {
     console.info(flakyLine(check.name, repo, sha, mine.before, mine.after));
@@ -219,6 +220,7 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
   }
   const before: string[] = [];
   const after: string[] = [];
+  let unread = false;
   for (const r of reran) {
     const now = runs.find((x) => x.name === r.name);
     if (r === own || now === undefined || now.id === r.runId || workflowRun(now) !== workflowRun(check)) continue;
@@ -233,11 +235,16 @@ async function confirm(t: Train, w: Watch, check: CheckRun, reran: Reran[]): Pro
     }
     if (!(Date.parse(first?.completed_at ?? "") <= started)) continue;
     const theirs = await compare(t, repo, r.runId, now);
+    if (theirs === undefined) {
+      unread = true;
+      continue;
+    }
     if (theirs.repeats === true) return undefined;
     if (theirs.repeats === undefined) continue;
     before.push(...theirs.before.filter((n) => !before.includes(n)));
     after.push(...theirs.after.filter((n) => !after.includes(n)));
   }
+  if (unread) return "waiting";
   if (mine.repeats || before.length === 0) {
     if (cut === undefined) return undefined;
     console.info(`train: ${check.name} red on ${repo}@${short(sha)} may only report ${cut}, cut off at its time limit; a fix order instead`);
@@ -271,16 +278,17 @@ async function firstRun(t: Train, w: Watch, r: Reran): Promise<CheckRun | undefi
 
 /**
  * The tests a check's first red run (job `first`) named, `before`, against those its newer red run `again` names,
- * `after`: `repeats` when one fails again, or the newer run names none or its log can't be read; undefined when the
- * first named none.
+ * `after`: `repeats` when one fails again, or the newer run names none, or no job is behind it to read a log of;
+ * undefined there when the first named none. Undefined itself when a log can't be read: that tells neither.
  */
-async function compare(t: Train, repo: string, first: number, again: CheckRun): Promise<{ repeats: boolean | undefined; before: string[]; after: string[] }> {
+async function compare(t: Train, repo: string, first: number, again: CheckRun): Promise<{ repeats: boolean | undefined; before: string[]; after: string[] } | undefined> {
   const before = await testsOf(t, repo, first);
-  if (before === undefined) return { repeats: true, before: [], after: [] };
+  if (before === undefined) return jobOf(again) === undefined ? { repeats: true, before: [], after: [] } : undefined;
   if (before.length === 0) return { repeats: undefined, before, after: [] };
   const after = await testsOf(t, repo, jobOf(again));
   // A re-run red naming no test (a lost runner, a job timeout) can't show the tests passed: it counts as repeated.
-  if (after === undefined || after.length === 0) return { repeats: true, before, after: after ?? [] };
+  if (after === undefined) return undefined;
+  if (after.length === 0) return { repeats: true, before, after };
   return { repeats: (repeated(before, after) ?? []).length > 0, before, after };
 }
 
@@ -290,7 +298,8 @@ async function testsOf(t: Train, repo: string, job: number | undefined): Promise
   try {
     return failedTests(supported(await hostApi(t, repo).jobLog(repo, job), "show the log of a check"));
   } catch (error) {
-    console.warn(`train: the log of job ${job} on ${repo} not read to confirm a failure; it counts as repeated: ${(error as Error).message}`);
+    const message = (error as Error).message;
+    t.warnHourly(["verify.log", repo, String(job)], message, `train: the log of job ${job} on ${repo} not read to confirm a failure: ${message}`);
     return undefined;
   }
 }

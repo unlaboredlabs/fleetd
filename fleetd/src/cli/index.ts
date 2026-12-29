@@ -149,7 +149,7 @@ async function longRunning(command: string, rest: string[]): Promise<number | un
 }
 
 /** Runs `argv` (without the binary's name) and returns the exit code. */
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], usage = usageText): Promise<number> {
   keepRunningBinary();
   const [command, sub] = argv;
   const rest = argv.slice(1);
@@ -166,6 +166,10 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "gated-host") return (await import("../node/gated/host.ts")).main();
     if (command === "machine-shell") return (await import("../node/cmd/machine.ts")).shell(rest);
     if (command === "sandbox-guest") return (await import("../node/sandbox/guest.ts")).main(rest);
+    if (command === "managed-commands") {
+      const { computer, main: managed } = await import("../managed/hands/computer.ts");
+      return await managed(rest, computer([...(await import("../node/util.ts")).selfArgv(), command]));
+    }
     if (command === "mcp-probe") return await (await import("./mcp_probe.ts")).run(rest);
     if (command === "github-token") return await (await import("./github_token.ts")).run(rest);
     if (command === "box-frames") return await (await import("../node/desktop/box_frames.ts")).main(rest);
@@ -202,7 +206,7 @@ export async function main(argv: string[]): Promise<number> {
       case "help":
       case "--help":
       case "-h":
-        process.stdout.write(usageText());
+        process.stdout.write(usage());
         return 0;
       case "pair":
         return emit(await (await import("./pair.ts")).pairCommand(rest));
@@ -224,10 +228,10 @@ export async function main(argv: string[]): Promise<number> {
       case "hub":
         if (sub === "key") return emit((await import("./hub_key.ts")).hubKey(argv.slice(2)));
         if (sub === "stop" || sub === "restart") return await (await import("./workspace.ts")).serviceCommand(sub, argv.slice(2));
-        process.stderr.write(`fleetd: unknown workspace command '${sub ?? ""}'\n\n${usageText()}`);
+        process.stderr.write(`fleetd: unknown workspace command '${sub ?? ""}'\n\n${usage()}`);
         return 2;
       default:
-        process.stderr.write(`fleetd: unknown command '${command}'\n\n${usageText()}`);
+        process.stderr.write(`fleetd: unknown command '${command}'\n\n${usage()}`);
         return 2;
     }
   } catch (error) {

@@ -593,8 +593,8 @@ export class Masker {
   /** Where `text` shows its forms and pieces, all found in the text as it is, those that overlap made one (the one that
    * starts first, and of two there the longer, names it): a run of a key's lines, some whole and some cut, is one mark
    * with no short leftover between them. */
-  #spans(text: string): [start: number, end: number, shown: string][] {
-    const all = this.#fragments.spans(text);
+  #spans(text: string, fragments = true): [start: number, end: number, shown: string][] {
+    const all = fragments ? this.#fragments.spans(text) : [];
     if (this.patterns.length > 0) {
       const quick = this.#getQuickRe();
       if (!quick || quick.test(text)) {
@@ -713,18 +713,40 @@ export class Masker {
     return value;
   }
 
+  /** A saved value can cover a whole object or a bare number in a tool's JSON text.
+   * Leave matches inside string literals to jsonValue, which decodes escapes and protects pictures. */
+  #jsonText(text: string): string {
+    // Match complete values here. An unrelated large integer can share digits with a key.
+    const spans = this.#spans(text, false);
+    if (!spans.length) return text;
+    const strings = text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"/g);
+    let field = strings.next().value;
+    const outside = spans.filter(([start, end]) => {
+      while (field && field.index + field[0].length <= start) field = strings.next().value;
+      return !field || start <= field.index || end >= field.index + field[0].length;
+    });
+    if (!outside.length) return text;
+    return this.#marked(text, outside.map(([start, end, shown]) => [start, end, JSON.stringify(shown)]));
+  }
+
   /** Like `value`, and also recursively parses and masks strings that hold nested JSON objects/arrays (e.g. Codex tool outputs),
    * returning the original value untouched (by reference) when nothing inside it was masked. */
   jsonValue<T>(value: T): T {
     if (typeof value === "string") {
       const trimmed = value.trim();
       if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+        const text = this.#jsonText(value);
         try {
-          const parsed = JSON.parse(value);
+          const parsed = JSON.parse(text);
+          if (typeof parsed === "string") return parsed as T;
           const masked = this.jsonValue(parsed);
-          if (masked === parsed) return value;
+          if (masked === parsed) return text as T;
           return JSON.stringify(masked) as T;
-        } catch {}
+        } catch {
+          // A match across part of a token can break the JSON. Falling back to raw
+          // text then risks exposing another value hidden behind a JSON escape.
+          if (text !== value) return HIDDEN as T;
+        }
       }
       return this.#string(value) as T;
     }

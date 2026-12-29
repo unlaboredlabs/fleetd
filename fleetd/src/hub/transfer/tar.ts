@@ -164,6 +164,8 @@ class Feed {
 export type TarEntry = {
   path: string;
   size: number;
+  /** First byte of the body in the archive, for readers keeping a copy on disk. */
+  offset: number;
   /** The entry's bytes, in chunks. What the caller leaves unread is skipped before the next entry. */
   body(): AsyncGenerator<Uint8Array>;
 };
@@ -187,6 +189,7 @@ export async function bodyBytes(entry: TarEntry, max: number): Promise<Uint8Arra
  */
 export async function* tarEntries(source: AsyncIterable<Uint8Array>): AsyncGenerator<TarEntry> {
   const feed = new Feed(source);
+  let offset = BLOCK;
   try {
     for (;;) {
       const block = await feed.exactly(BLOCK);
@@ -202,10 +205,11 @@ export async function* tarEntries(source: AsyncIterable<Uint8Array>): AsyncGener
           yield chunk;
         }
       };
-      yield { ...header, body };
+      yield { ...header, offset, body };
       for await (const _ of body()) void _;
       const padding = await feed.exactly(pad(header.size));
       if (!padding || !isZero(padding)) throw new TarError(`the padding after ${header.path} isn't empty`);
+      offset += header.size + padding.length + BLOCK;
     }
     for (let first = true; ; first = false) {
       const rest = await feed.some(64 * 1024);

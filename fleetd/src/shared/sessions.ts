@@ -459,7 +459,20 @@ export type SessionCall =
    * when `more` is false, verifies `sha256` and extracts safely into `path` (stripping `stripPrefix` when given).
    * Answers `done`. Only nodes listing CAP_FOLDER_RESTORE take it.
    */
-  | { op: "folder_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean; stripPrefix?: string };
+  | { op: "folder_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean; stripPrefix?: string }
+  /**
+   * A bot's repo with its whole Git history as one Git bundle (shared/history_copy.ts), in pieces: every branch, tag,
+   * stash and worktree's commit. The first call names no `sha256`: the node packs it, at most `maxBytes`, and answers
+   * its first piece, or none when `tips` says the caller has it all. A later one goes on at `offset` of that `sha256`.
+   * Only nodes listing CAP_GIT_HISTORY take it.
+   */
+  | { op: "history_copy"; projectId: ProjectId; maxBytes: number; tips?: string; offset?: number; sha256?: string }
+  /**
+   * Puts such a bundle back as the `.git` of the folder at `path`, whose files are there already, in pieces as
+   * `folder_restore`, or into the repo that folder has. Answers whether its repo has this history: nothing more is to be
+   * sent then. A call with no bytes and `more` only asks. Only nodes listing CAP_GIT_HISTORY take it.
+   */
+  | { op: "history_restore"; projectId: ProjectId; path: string; offset: number; sha256: string; dataB64: string; more: boolean };
 
 export type SessionCallOp = SessionCall["op"];
 
@@ -664,7 +677,25 @@ export type SessionOutput =
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
   | ({ kind: "session_copy" } & SessionCopy)
-  | ({ kind: "folder_copy" } & FolderCopy);
+  | ({ kind: "folder_copy" } & FolderCopy)
+  | ({ kind: "history_copy" } & HistoryCopy)
+  | { kind: "history_restore"; hasGit: boolean };
+
+/**
+ * `history_copy`'s answer: a piece of the bundle from `offset`, with the whole's `size` and `sha256`. `size` 0: there is
+ * nothing to bring (no repo there, or no commit in it). `tips` is the hash of every ref it holds: the caller's own means
+ * it has them all, and no bytes come. `left`: what of the repo the bundle can't hold, in words.
+ */
+export type HistoryCopy = {
+  projectId: ProjectId;
+  tips: string;
+  offset: number;
+  size: number;
+  sha256: string;
+  dataB64: string;
+  more: boolean;
+  left?: string;
+};
 
 /**
  * `session_copy`'s answer: the masked bytes of the session's transcript from `offset` (0 when the copy held is no longer

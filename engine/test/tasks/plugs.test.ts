@@ -36,7 +36,7 @@ test("with no fleetd computers, a start is the board's own: no room there, no wo
   expect(await plugs.goesThere(tx, task, { machineId: "devbox", threadId: "t" })).toBeUndefined();
   expect(await plugs.waitWords(tx, task, "devbox", "devbox is full")).toBe("devbox is full");
   expect(await plugs.sealRefused(tx, task)).toBeUndefined();
-  expect(plugs.computerSoon(service, "team", "bot", { cpu: 2, memGb: 4 })).toBeUndefined();
+  expect(plugs.computerSoon(service, "team", "bot", { cpu: 2, memGb: 4 }, { orderId: "W1" })).toBeUndefined();
   expect(await plugs.slotWait(tx, 0, task, "devbox is full: 4 of 4")).toBeUndefined();
   expect(await plugs.sizeRefused(tx, 0, { cpu: 64, memGb: 256 })).toBeUndefined();
 });

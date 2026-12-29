@@ -1,4 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { linkedRuns, repeats } from "../src/hub/train/main_ci.ts";
 import { commitHas, gitOut, Kit, REPO } from "./train_kit.ts";
 
 let kits: Kit[] = [];
@@ -25,6 +26,7 @@ function kit(red: (sha: string) => boolean): Kit {
     if (id === undefined) {
       id = 10 + ids.size;
       ids.set(head, id);
+      if (!k.gh.jobLogs.has(id)) k.gh.jobLogs.set(id, "");
     }
     return [
       {
@@ -285,6 +287,208 @@ test.each([
   { ends: ["stopped", "success"], newer: true, did: [0, [], []] },
 ] as { ends: End[]; newer?: boolean; did: [number, number[], string[]] }[])("a job on main and the check that only repeats it: $ends, newer merge: $newer", async ({ ends, newer, did }) => {
   expect(await decided(cutKit(ends), newer)).toEqual(did);
+});
+
+/** How a job's runs on the merged commit end, one after another: `ok`, `cut` off at its time limit, or red with this in its log. */
+type Ends = string[];
+const TEST = "(fail) guard > counts the commits [5028.00ms]";
+const OTHER = "(fail) breaker > follows [12.00ms]";
+/** What `edge` prints as it reports CI's red run: with its link in the error, in plain output before it, or nowhere. */
+const EXIT = "##[error]Process completed with exit code 1.";
+const PLAIN = `CI ended failure on 0123456789ab (https://github.com/${REPO}/actions/runs/1111)\n${EXIT}`;
+const LINKED = `##[error]${PLAIN}`;
+const UNLINKED = `##[error]CI ended failure on 0123456789ab\n${EXIT}`;
+
+/**
+ * A kit whose main has, on its newest merged commit, a CI with the job `tests` (red at minute 6, as a rule) beside `edge`,
+ * a job of another workflow that waits for CI, first in GitHub's list: red at minute 16 with an error that links CI's run,
+ * as .github/release/wait-ci.sh prints it, while CI isn't green. `cli` is a job of `edge`'s workflow; `engine`, cut off, one of CI's: running
+ * it again alone makes a new attempt of CI, into which GitHub carries `tests` over: a new id, its old times, not run.
+ * `compile` is of a workflow of its own; `nightly`, of a scheduled one whose other job goes on for ever. A run takes 2 minutes.
+ */
+function reportedKit({ tests = [TEST, "ok"], edge = [], says = LINKED, cli, compile, engine, nightly, before }: { tests?: Ends; edge?: Ends; says?: string; cli?: Ends; compile?: Ends; engine?: Ends; nightly?: true; before?: Ends } = {}): Kit {
+  const k = kit(() => false);
+  const runs = k.gh.runs!;
+  const [CI, EDGE, COMPILE, NIGHTLY] = [1111, 2222, 3333, 4444];
+  type Job = { name: string; run: number; ends: Ends; n: number; shown: Record<string, unknown>[] };
+  let jobs: Job[] = [];
+  let seen = 0;
+  let read = 0;
+  const show = (j: Job, id: number, startMs: number, endMs: number, end: string) => {
+    const conclusion = end === "ok" ? "success" : end === "cut" ? "cancelled" : "failure";
+    if (end === "cut") k.gh.cutOff.add(id);
+    k.gh.jobLogs.set(id, conclusion === "failure" ? end : "");
+    j.shown.push({ id, name: j.name, status: "completed", conclusion, started_at: new Date(startMs).toISOString(), completed_at: new Date(endMs).toISOString(), html_url: `https://github.com/${REPO}/actions/runs/${j.run}/job/${id}` });
+  };
+  const ended = (run: Record<string, unknown>) => Date.parse(run.completed_at as string) <= k.clock.ms;
+  /** What `j`'s next run ends as: what is written for it, else what it reads of CI. */
+  const next = (j: Job) => {
+    if (j.name !== "edge" || j.n < j.ends.length) return j.ends[Math.min(j.n++, j.ends.length - 1)]!;
+    const red = jobs.some((x) => x.run === CI && (x.shown.at(-1)!.conclusion !== "success" || !ended(x.shown.at(-1)!)));
+    return red ? says : "ok";
+  };
+  const again = (j: Job) => show(j, (j.shown.at(-1)!.id as number) + 1, k.clock.ms, k.clock.ms + 2 * 60_000, next(j));
+  let merged: string | undefined;
+  const last = before ? "b.txt" : "a.txt";
+  k.gh.runs = (sha) => {
+    const [ci] = runs(sha) as Record<string, unknown>[];
+    const head = headSha(k, sha);
+    if (merged === undefined && has(k, "main", last)) merged = gitOut(k.origin, ["rev-parse", "main"]);
+    if (head !== merged) {
+      // `before`: `tests` on the merge before, stopped as this one was pushed; run again, it ends so. `edge` skipped it.
+      const stopped = before && merged !== undefined && has(k, head, "a.txt") && !has(k, head, last);
+      const at = (name: string, id: number, conclusion: string) => ({ ...ci, id, name, conclusion, html_url: `https://github.com/${REPO}/actions/runs/${ci!.id as number}/job/${id}` });
+      if (stopped) return [ci!, k.gh.reruns.includes(90) ? at("tests", 91, before[0] === "ok" ? "success" : "failure") : at("tests", 90, "cancelled")];
+      return [ci!, ...["tests", "engine", "edge", "cli", "compile"].map((name, i) => at(name, (ci!.id as number) * 100 + i, "success"))];
+    }
+    if (jobs.length === 0) {
+      seen = k.clock.ms - 16 * 60_000;
+      const add = (name: string, run: number, id: number, minute: number, ends: Ends | undefined) => {
+        if (!ends) return;
+        const j: Job = { name, run, ends, n: 0, shown: [] };
+        jobs.push(j);
+        show(j, id, seen + (minute - 1) * 60_000, seen + minute * 60_000, next(j));
+      };
+      add("engine", CI, 1000, 15, engine);
+      add("tests", CI, 2000, 6, tests);
+      add("compile", COMPILE, 3000, 9, compile);
+      add("cli", EDGE, 4000, 3, cli);
+      add("edge", EDGE, 5000, 16, edge);
+      jobs = [...jobs].reverse();
+    }
+    for (const line of k.gh.log.slice(read)) {
+      const [, what] = /^rerun (?:failed jobs of run )?(\d+)$/.exec(line) ?? [];
+      const of = jobs.find((j) => j.shown.some((r) => String(r.id) === what));
+      if (of) {
+        again(of);
+        for (const j of jobs.filter((x) => x !== of && x.run === of.run)) j.shown.push({ ...j.shown.at(-1)!, id: (j.shown.at(-1)!.id as number) + 1 }), k.gh.jobLogs.set(j.shown.at(-1)!.id as number, k.gh.jobLogs.get(j.shown.at(-2)!.id as number)!);
+      } else for (const j of jobs.filter((x) => String(x.run) === what && x.shown.at(-1)!.conclusion !== "success")) again(j);
+    }
+    read = k.gh.log.length;
+    const extra = nightly ? [["fast", 6000, "failure"], ["slow", 6001, null]].map(([name, id, conclusion]) => ({ id, name, status: conclusion ? "completed" : "in_progress", conclusion, started_at: new Date(seen).toISOString(), completed_at: conclusion ? new Date(seen + 60_000).toISOString() : null, html_url: `https://github.com/${REPO}/actions/runs/${NIGHTLY}/job/${id}` })) : [];
+    return [...extra, ...jobs.flatMap((j) => j.shown.map((r) => (ended(r) ? r : { ...r, status: "in_progress", conclusion: null, completed_at: null }))), ci!];
+  };
+  if (nightly) k.gh.runEvents.push([NIGHTLY, "schedule"]);
+  return k;
+}
+
+// On 2026-12-28 the re-run of `edge / ci` read the failure of a job that had not run again, and a sound merge got a revert:
+// a check whose error links another workflow run is run again only once that one passed, and never blames a merge itself.
+test.each([
+  { what: "passes when run again", kit: { engine: ["cut", "ok"] }, did: [[], []], asked: [1000, 1111, 2222] },
+  { what: "fails again", kit: { engine: ["cut", "ok"], tests: [TEST, TEST] }, did: [[1], []], asked: [1000, 1111] },
+  { what: "fails on another test", kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [1111] },
+  { what: "isn't run again, as GitHub refuses", refused: true, kit: {}, did: [[], ["tests"]], asked: [] },
+  { what: "passes, a job beside the check red first", kit: { cli: ["##[error]no space left", "ok"] }, did: [[], []], asked: [1111, 2222] },
+  { what: "passes, the check itself cut off first", kit: { edge: ["cut"] }, did: [[], []], asked: [5000, 1111, 2222] },
+  // `edge` goes red on its own once CI is green: its merge's failure.
+  { what: "passes, and the check then fails by itself", kit: { edge: [`##[error]CI ended failure (https://github.com/${REPO}/actions/runs/1111)`, "##[error]no space left"] }, did: [[1], []], asked: [1111, 2222] },
+  // Nothing else on the commit keeps a real failure from its revert.
+  { what: "fails again, a nightly there still going", kit: { nightly: true, tests: [TEST, TEST] }, did: [[1], []], asked: [1111] },
+  { what: "is flaky, a build broken beside it", kit: { tests: [TEST, OTHER], compile: ["error TS2304", "error TS2304"] }, did: [[1], []], asked: [3333, 1111] },
+  // The merge before has yet to be bisected as the job is red again.
+  { what: "fails again since the merge before", kit: { tests: [TEST, TEST], before: [TEST] }, did: [[1], []], asked: [1111, 90] },
+  { what: "fails on another test, the merge before green", kit: { tests: [TEST, OTHER], before: ["ok"] }, did: [[], []], asked: [1111, 90] },
+  { what: "passes, the link in plain output", kit: { says: PLAIN }, did: [[], []], asked: [1111, 2222] },
+  // Nothing tells a report that names no run from a failure of its own: judged as one, the merge is taken back.
+  { what: "passes, the check linking no run", kit: { says: UNLINKED }, did: [[1], []], asked: [2222, 1111] },
+  // A log GitHub doesn't give settles nothing: its job goes again once, then waits, unjudged, until it is read or the watch ends.
+  { what: "passes, the check's log not to be had at first", unread: 6, kit: {}, did: [[], []], asked: [2222, 1111] },
+  { what: "fails on another test, the check's log never to be had", unread: Infinity, held: true, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [2222, 1111] },
+  { what: "fails again, the check's log never to be had", unread: Infinity, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [2222, 1111] },
+  // Nor does one hold back the job that really failed, or that job itself: CI and the check would wait for each other.
+  { what: "fails again, the log of a job beside it never to be had", unread: Infinity, of: 100, kit: { tests: [TEST, TEST], engine: ["##[error]lost runner", "ok"] }, did: [[1], []], asked: [1111] },
+  { what: "passes, its own log never to be had", unread: Infinity, of: 200, kit: {}, did: [[], []], asked: [1111, 2222] },
+  { what: "fails again, its first log never to be had, a build beside the check broken", unread: Infinity, of: 2000, kit: { tests: [TEST, TEST], cli: ["error TS2304", "error TS2304"] }, did: [[1], []], asked: [1111, 2222] },
+  // And no merge is taken back on one: the job's first and second log are both read before it counts as failed again.
+  { what: "fails on another test, its first log not to be had at first", unread: 6, of: 2000, kit: { tests: [TEST, OTHER] }, did: [[], []], asked: [1111] },
+  { what: "fails again, its first log not to be had at first", unread: 6, of: 2000, kit: { tests: [TEST, TEST] }, did: [[1], []], asked: [1111] },
+  { what: "fails again, its first log never to be had", unread: Infinity, of: 2000, held: true, kit: { tests: [TEST, TEST] }, did: [[], []], asked: [1111] },
+  { what: "fails on another test, its second log not to be had at first", unread: 6, of: 2001, kit: { tests: [TEST, OTHER], edge: ["ok"] }, did: [[], []], asked: [1111] },
+] as { what: string; refused?: true; unread?: number; of?: number; held?: true; kit: Parameters<typeof reportedKit>[0] & { before?: Ends }; did: [number[], string[]]; asked: number[] }[])("a check that reports another workflow's run, whose red job $what", async ({ refused, unread, of = 500, held, kit: given, did, asked }) => {
+  const k = reportedKit(given);
+  if (unread) failing(k, `jobs/${of}`, unread);
+  if (refused) failing(k, "runs/1111/rerun-failed-jobs", Infinity);
+  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
+  await k.enqueue(1);
+  await drain(k, given!.before ? 1 : 14);
+  if (given!.before) {
+    k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+    await k.enqueue(2);
+    await drain(k, 14);
+  }
+  const orders = k.host.orders.map((o) => /`(tests|engine|edge|cli|compile)`/.exec(JSON.stringify(o))![1]!);
+  expect([k.gh.reverted, orders]).toEqual(did);
+  expect(k.gh.log.flatMap((l) => /^rerun (?:failed jobs of run )?(\d+)$/.exec(l)?.[1] ?? []).map(Number)).toEqual(asked);
+  if (!held) return;
+  // The watch's six hours end the wait.
+  expect(k.train.records.watches(REPO)).not.toEqual([]);
+  k.clock.ms += 6 * 60 * 60_000;
+  await drain(k, 1);
+  expect([k.train.records.watches(REPO), k.gh.reverted, k.host.orders]).toEqual([[], [], []]);
+});
+
+// The same test fails on two merges, and the one whose CI ends first has no readable log: only that one is left unjudged,
+// and the first merge is taken back on the other's.
+test.each([[2000, [2000, 1000]], [1000, [1000, 2000]]])("a log not to be had on one merge (job %i) holds back no other merge's failure", async (unread, asked) => {
+  const k = kit(() => false);
+  const runs = k.gh.runs!;
+  let done = unread === 1000;
+  const merges = new Map<string, number>();
+  k.gh.runs = (sha) => {
+    const [r] = runs(sha) as Record<string, unknown>[];
+    const head = headSha(k, sha);
+    if (!merges.has(head) && head === gitOut(k.origin, ["rev-parse", "main"]) && has(k, head, "a.txt")) merges.set(head, has(k, head, "b.txt") ? 2000 : 1000);
+    const run = merges.get(head);
+    if (!run) return [r!];
+    const at = (id: number) => ({ ...r, id, conclusion: "failure", html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${id}` });
+    if (run === 1000 && !done) return [{ ...at(run), status: "in_progress", conclusion: null, completed_at: null }];
+    for (const id of [run, run + 1]) k.gh.jobLogs.set(id, TEST);
+    return [at(run), ...(k.gh.failedReruns.includes(run) ? [at(run + 1)] : [])];
+  };
+  failing(k, `jobs/${unread}/logs`, Infinity);
+  k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
+  await k.enqueue(1);
+  await drain(k, 3);
+  k.pr(2, "fleetd/T2-b", { "b.txt": "b\n" });
+  await k.enqueue(2);
+  await drain(k, 4);
+  expect(k.change(2).state).toBe("merged");
+  done = true;
+  await drain(k, 14);
+  expect([k.gh.failedReruns, k.gh.reverted, k.host.orders]).toEqual([asked, [1], []]);
+});
+
+test("a check that reports another run waits for it only while the watch has something to do there", () => {
+  const at = (name: string, run: number, conclusion: string | null, start = 1, end = 6) => ({ id: run * 10, name, status: conclusion ? "completed" : "in_progress", conclusion, started_at: new Date(start * 60_000).toISOString(), completed_at: new Date(end * 60_000).toISOString(), html_url: `https://github.com/${REPO}/actions/runs/${run}/job/${run * 10}` });
+  const edge = at("edge", 2, "failure", 16, 17);
+  const comes = (ci: typeof edge, { linked = [1], reran = false, failed = [ci].filter((r) => r.conclusion === "failure"), event = "push", seen = [] as [string, string][], ordered = [] as string[] } = {}) =>
+    repeats(linked, edge, reran, [edge, ci], failed, [[1, event], [2, "push"]], seen.map(([name, did]) => ({ name, did })), new Set(ordered));
+  const red = at("tests", 1, "failure");
+  expect(comes(red)).toBe("waits");
+  expect(comes(at("tests", 1, null))).toBe("waits");
+  // Run again and red again, it isn't settled yet: it may still be bisected.
+  expect(comes(red, { seen: [["tests", "reran"]] })).toBe("waits");
+  expect(comes(red, { linked: [] })).toBeUndefined();
+  expect(comes(red, { linked: [2, 9] })).toBeUndefined();
+  expect(comes(at("tests", 1, null), { event: "schedule" })).toBeUndefined();
+  // Each way the watch ends on the red job ends the wait, as does one it doesn't judge.
+  for (const did of ["flaky", "reverted", "fixing", "skipped", "told"]) expect(comes(red, { seen: [["tests", did]] })).toBe("left");
+  expect(comes(red, { ordered: ["tests"] })).toBe("left");
+  expect(comes(red, { failed: [] })).toBe("left");
+  // Green: run again, and a failure since is its own; one that began before that never read it.
+  expect(comes(at("tests", 1, "success"))).toBeUndefined();
+  expect(comes(at("tests", 1, "success"), { reran: true })).toBeUndefined();
+  expect(comes(at("tests", 1, "success", 15, 30), { reran: true })).toBe("left");
+});
+
+test("only a job's error lines, and the last its failing step says before its exit, name the run it reports", () => {
+  const url = `https://github.com/${REPO}/actions/runs`;
+  expect(linkedRuns(`2026-12-28T15:01:00.1798996Z ##[error]CI ended failure on 0123456789ab (${url}/52317578811): this build publishes nothing`)).toEqual([52317578811]);
+  expect(linkedRuns(`Waiting for CI\nCI ended failure (${url}/1)\nNothing to publish\n${EXIT}\nSee ${url}/2`)).toEqual([1]);
+  // A link further up in the step, in an earlier step or in the step's own script is no reason.
+  expect(linkedRuns(`CI: ${url}/1\n${"compiling\n".repeat(5)}${EXIT}`)).toEqual([]);
+  expect(linkedRuns(`CI: ${url}/1\n##[group]Run make # ${url}/2\nmake # ${url}/3\n##[endgroup]\nmake: no rule\n${EXIT}`)).toEqual([]);
 });
 
 test("a job someone stopped is not run again", async () => {

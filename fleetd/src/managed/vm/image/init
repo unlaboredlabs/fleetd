@@ -1,0 +1,16 @@
+#!/bin/sh
+# The machine's first process, and with the two native programs the only code of ours in its image. It makes the
+# mounts a program needs to run at all (Bun doesn't start without /proc), takes the machine's program from the
+# second disk (one bundled file, as the server gave it) and hands over to the starter, which runs that program,
+# takes in the machine's orphans and turns the machine off when the program ends. So the image stays the same bytes
+# while the program changes with fleetd.
+set -e
+mount=/fleetd/bin/mount
+$mount -t proc -o nosuid,nodev,noexec proc /proc
+$mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+$mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs /run
+$mount -t tmpfs -o nosuid,nodev tmpfs /tmp
+# The root is read a little at a time: reading far ahead on a compressed root costs more at a start than it saves.
+echo 16 > /sys/block/vda/queue/read_ahead_kb
+cat /dev/vdb > /run/machine.js
+exec /fleetd/starter fork /usr/local/bin/bun /run/machine.js

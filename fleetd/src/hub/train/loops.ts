@@ -12,7 +12,7 @@ import { prsGithub } from "../prs/index.ts";
 import { openBlocking } from "../reviews/read.ts";
 import { statusInputs } from "../status/rows.ts";
 import { type TaskHooks, taskHooks } from "../tasks/ports.ts";
-import { stateOf, upstream, writerOf } from "./next.ts";
+import { stateOf, upstream, upstreamForOthers, writerOf } from "./next.ts";
 import { keepPushes } from "./pushes.ts";
 
 /** Trains in a project_get outcome (api limits `TRAINS`). */
@@ -40,6 +40,7 @@ export function start(hub: Hub): void {
       },
       merges: {
         upstream: (url) => upstream(train, url),
+        others: (by, url) => upstreamForOthers(train, by, url),
         writer: (url) => writerOf(train, url),
         state: (url) => stateOf(train, url),
         mainFailing: (repo) => {

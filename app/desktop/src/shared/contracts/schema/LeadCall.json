@@ -4025,12 +4025,13 @@
         "status": {
           "enum": [
             "fixed",
-            "open"
+            "open",
+            "note"
           ],
           "type": "string"
         },
         "why": {
-          "description": "What shows it is fixed or still open.",
+          "description": "Why it is fixed, still open or a non-blocking note.",
           "maxLength": 1000,
           "minLength": 1,
           "type": "string"
@@ -4090,7 +4091,7 @@
           "description": "The head reviewed. The hub fills it in when left out: the head a train review round was given, else the PR's\nhead now; none for a judge, which reviews criteria rather than a PR."
         },
         "resolved": {
-          "description": "In round 2+, your fixed/open answer for each earlier must-fix id listed in the prompt.",
+          "description": "In round 2+, your fixed, open or note answer for each earlier must-fix id listed in the prompt.",
           "items": {
             "$ref": "#/$defs/ReviewResolution"
           },
@@ -5094,7 +5095,7 @@
       "description": "`wait_ci`: a task asks to be woken when a GitHub Actions run (its URL) or the checks on a PR's head (the PR's URL)\nfinish, or with `merged`, when the PR merges. Its thread then continues with one line: the outcome and the failing\njobs, or the merge (or why the PR won't merge).",
       "properties": {
         "merged": {
-          "description": "A PR's only: wait for it to merge, not for its checks. Woken when it merges, when it fails on the merge train\n(CI, review, refused) and when it is closed unmerged.",
+          "description": "A PR's only: wait for it to merge, not for its checks. Woken when it merges and when nobody works on it any more:\nclosed, off the train, on hold, its order closed or its writer gone. Not for a failure its writer is fixing.",
           "type": "boolean"
         },
         "url": {

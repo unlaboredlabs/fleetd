@@ -2,7 +2,7 @@
 // `I::deserialize(&input)` does: the schema is the one crates/fleetd-contracts
 // renders (schema/McpTools.json, `<tool>.input`). A decode checks types, required fields, bounds, lengths, patterns
 // and enums, fills defaults, drops fields the contract doesn't name, and fails with the detail serde would give
-// ("missing field `projectRef`", "expected at most 200 characters"), which the transports word as `invalid`. What the
+// ("missing field `projectRef`", "title has 201 characters, maximum 200"), which the transports word as `invalid`. What the
 // schema can't say stays the handler's to check: a brand's own check beyond its pattern (`brand!(…, check = …)`, an
 // artifact name's 64 bytes) and a struct's `checked!` rules.
 // Read as text and joined to the shared defs (src/shared/contract_schema.ts says why).
@@ -220,6 +220,24 @@ function typed(kind: string, s: Schema, name: string | undefined): Decoder {
   }
 }
 
+// Build the field path only on failure. Use schema keys and array indices, never values from the call.
+class TooLong extends DecodeError {
+  constructor(readonly actual: number, readonly max: number, readonly path = "") {
+    super(`${path || "value"} has ${actual} characters, maximum ${max}`);
+  }
+}
+
+function field(decode: Decoder, value: unknown, key: string | number): unknown {
+  try {
+    return decode(value);
+  } catch (error) {
+    if (!(error instanceof TooLong)) throw error;
+    const prefix = typeof key === "number" ? `[${key}]` : key;
+    const dot = error.path && !error.path.startsWith("[") ? "." : "";
+    throw new TooLong(error.actual, error.max, prefix + dot + error.path);
+  }
+}
+
 function object(s: Schema, name: string | undefined): Decoder {
   const props = Object.entries(s.properties ?? {}).map(([key, p]) => ({
     key,
@@ -244,7 +262,7 @@ function object(s: Schema, name: string | undefined): Decoder {
         if (p.hasDefault) out[p.key] = structuredClone(p.fallback);
         continue;
       }
-      out[p.key] = p.decode(value);
+      out[p.key] = field(p.decode, value, p.key);
     }
     if (extra || closed) {
       for (const [key, value] of Object.entries(input)) {
@@ -263,7 +281,7 @@ function array(s: Schema): Decoder {
     if (!Array.isArray(v)) return invalidType(v, "a sequence");
     if (s.minItems !== undefined && v.length < s.minItems) return fail(`expected at least ${s.minItems} items`);
     if (s.maxItems !== undefined && v.length > s.maxItems) return fail(`expected at most ${s.maxItems} items`);
-    const out = v.map(item);
+    const out = v.map((value, i) => field(item, value, i));
     if (s.uniqueItems && new Set(out.map((x) => JSON.stringify(x))).size !== out.length) return fail("expected unique items");
     return out;
   };
@@ -284,7 +302,7 @@ function string(s: Schema): Decoder {
     if (min !== undefined && v.length < min) {
       return fail(min === 1 ? "expected a non-empty string" : `expected at least ${min} characters`);
     }
-    if (max !== undefined && v.length > max) return fail(`expected at most ${max} characters`);
+    if (max !== undefined && v.length > max) throw new TooLong(v.length, max);
     if (pattern !== undefined && !regex(pattern).test(v)) {
       if (pattern === SINGLE_LINE) return fail("expected a single line");
       // A brand's words (prim.rs `brand!`).

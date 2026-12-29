@@ -118,6 +118,37 @@ export const sealTo = (publicKey: Uint8Array, plain: Uint8Array): Uint8Array => 
 /** The key the team's vault items are sealed under, held shared until the transaction ends. */
 export const vaultKey = async (at: At): Promise<TeamKey> => (await teamKey(at, "vault", true, "share")) as TeamKey;
 
+// What an area keeps locked with the vault's items is bound to the team and to what it is (`what`), never to a row.
+const withVaultAad = ({ config }: Service, team: string, what: string) => Buffer.from(`${config.masterKey.sealedAs}/with-vault/1|${team}|${what}`);
+
+/**
+ * Whether `error` is a master key saying it can't give a team's vault key now. The service's own is a file that is
+ * always there; one kept behind a passphrase or in a keyring (a self-hosted workspace's) is shut until it is opened,
+ * and what is kept with the vault then waits as its items do.
+ */
+export const vaultShut = (error: unknown): boolean =>
+  error instanceof ToolError && (error.reason === "vault_locked" || error.reason === "vault_key_missing" || error.reason === "vault_key_bad");
+
+/** `plain` sealed under a vault key of the team: `sealWithVault` with the key at hand, as within `rotateVaultKey`'s `rewrap`. */
+export const sealUnderVault = (service: Service, what: string, key: TeamKey, plain: Uint8Array): Uint8Array => gcmSeal(key.key, plain, withVaultAad(service, key.team, what));
+
+/** What `sealUnderVault` made with `key`; undefined when it isn't: sealed another way, another team's, or damage. */
+export const openUnderVault = (service: Service, what: string, key: TeamKey, sealed: Uint8Array): Uint8Array | undefined =>
+  gcmOpen(key.key, sealed, withVaultAad(service, key.team, what)) ?? undefined;
+
+/**
+ * Sealed under the team's vault key, for what an area keeps locked with the vault's items (`what` names it), in a
+ * bytea column of the caller's own table. Throws what the master key throws while it is shut (`vaultShut`). A caller
+ * that also locks rows of its own asks for this first: a rotation takes the vault key, then those rows.
+ */
+export const sealWithVault = async (at: At, what: string, plain: Uint8Array): Promise<Uint8Array> => sealUnderVault(at.service, what, await vaultKey(at), plain);
+
+/** What `sealWithVault` made; undefined when it isn't, or the team has no vault key. */
+export async function openWithVault(at: At, what: string, sealed: Uint8Array): Promise<Uint8Array | undefined> {
+  const key = await teamKey(at, "vault", false, "share");
+  return key && openUnderVault(at.service, what, key, sealed);
+}
+
 /**
  * Replaces the team's vault key (`vault_rotate`): `rewrap` is handed the old and the new one to put every item under
  * the new, in this transaction; the old key is gone when it commits. Whoever seals an item meanwhile waits, then

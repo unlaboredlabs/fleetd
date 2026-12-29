@@ -125,13 +125,15 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   if (reason === "blocking_limit" || (error === "rate_limit" && planText)) return ["usage_limit", resetMs(text, undefined, now)];
   const found = textLimit(text, now);
   if (found) return [found.class, found.resetMs];
-  if (limited || reason === "rapid_refill_breaker") return ["rate_limit", resetMs(text, undefined, now)];
+  if (limited) return ["rate_limit", resetMs(text, undefined, now)];
   const server = error === "overloaded" || error === "server_error";
   if (error === "overloaded" || (status !== undefined && status >= 500 && status < 600) || OVERLOADED.test(text)) return ["overloaded", undefined];
   if ((server && status === undefined) || NETWORK.test(text)) return ["network", undefined];
   if (
     error === "invalid_request" ||
     reason === "prompt_too_long" ||
+    // Refilled right after three compactions in a row: a full context, never a limit (it parked the agent as one).
+    reason === "rapid_refill_breaker" ||
     reason === "image_error" ||
     CONTEXT_FULL.test(text) ||
     (status !== undefined && status >= 400 && status < 500)

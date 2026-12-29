@@ -738,7 +738,7 @@ async function setupSteps(opts: InitOptions, ui: Ui, list: Checklist, idle: stri
     summary.connected = (await walk(opts, ui, list, client, model)) === "done";
   }
   const required = all.filter((step) => step.need?.kind === "required" && step.status !== "done" && step.id !== "claude");
-  steps.show(list, required.filter((step) => !/\bclaude is not logged in\b/i.test(String(step.said ?? ""))));
+  steps.show(list, required.filter((step) => !steps.waitsForLogin(step)));
   const failing = steps.unowned(checks, all).filter((check) => check.status === "fail");
   if (failing.length > 0) tally(list, showChecks(list, failing, idle), "other checks");
 }
@@ -758,12 +758,14 @@ export function finish(list: Checklist, summary: Summary) {
     return;
   }
   if (!summary.connected && summary.workers.length && needs.length) needs.push(finishModel);
+  // A bot that answers already is no reason to wait for the rest: nothing else says how to write to it from here.
+  const meanwhile = summary.chat && summary.connected ? `\n   Meanwhile, chat with ${summary.project?.title ?? "your bot"}: ${summary.chat}` : "";
   if (list.failures().length > 0) {
-    list.outro(needs, "Fix those, then run fleetd init again; it keeps what's done.");
+    list.outro(needs, `Fix those, then run fleetd init again; it keeps what's done.${meanwhile}`);
     return;
   }
   if (list.todos.length > 0) {
-    list.outro(needs, "Then run fleetd init again; it keeps what's done.");
+    list.outro(needs, `Then run fleetd init again; it keeps what's done.${meanwhile}`);
     return;
   }
   const lines: string[] = [];

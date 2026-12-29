@@ -91,7 +91,7 @@ test("git given the workspace's token asks GitHub with it, not the machine's own
 
 test("a clone with an unreadable or invalid workspace token refuses before asking git", async () => {
   const boxKey = loadOrCreateBoxKey(home);
-  const ctx: CallContext = { home, boxKey, claudeBin: "", projectRoot: () => home, sessionCwd: () => undefined, runnerEnv: () => ({}), send: () => {} };
+  const ctx: CallContext = { home, boxKey, claudeBin: "", claude: async () => "", projectRoot: () => home, sessionCwd: () => undefined, runnerEnv: () => ({}), send: () => {} };
   const run = (token: string) => nodeCall(ctx, { op: "repo_clone", addId: "add", url: "https://github.com/acme/storefront", dest: "relative", token });
   await expect(run("unreadable")).rejects.toThrow("relink");
   await expect(run(Buffer.from(boxKey.seal(Buffer.from("invalid"))).toString("base64"))).rejects.toThrow("GitHub App");

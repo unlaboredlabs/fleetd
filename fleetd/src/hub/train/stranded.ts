@@ -2,7 +2,7 @@ import type { Change, ProjectRef, Task } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { isoMs, parseMs } from "../store/time.ts";
 import { numberOf, TaskRecords } from "../tasks/records.ts";
-import { isBack } from "./back.ts";
+import { conflicting, isBack } from "./back.ts";
 import { oneLine } from "./events.ts";
 import { conflicts, held, type Pull, TRAIN_CONTEXT } from "./github.ts";
 import { hostApi } from "./host_api.ts";
@@ -32,7 +32,8 @@ function reason(records: ChangeRecords, change: Change, now: number, conflict: b
   return why;
 }
 
-function writerReason(records: ChangeRecords, change: Change, writer: Task | undefined, now: number, conflict: boolean): string | undefined {
+/** Why the PR's ended `writer` won't push to it by itself; undefined while it works on it, or something will wake it. */
+export function writerReason(records: ChangeRecords, change: Pick<Change, "projectRef" | "prUrl">, writer: Task | undefined, now: number, conflict: boolean): string | undefined {
   const { machineId, projectId } = change.projectRef;
   const db = records.db.conn;
   if (!writer) return "no writer";
@@ -51,6 +52,12 @@ function writerReason(records: ChangeRecords, change: Change, writer: Task | und
   return waits.length ? "waiting on this PR cannot unblock it" : "writer ended without a push or a live wait";
 }
 
+/** Whether the PR conflicts with its base, as last read: GitHub then runs no CI on it, so a wait on its checks never ends. */
+export function inConflict(records: ChangeRecords, change: Change): boolean {
+  const wait = records.wait(change.changeId, STRANDED);
+  return conflicting(change) || (wait?.head === change.headSha && (JSON.parse(wait.state) as State).conflict === true);
+}
+
 export async function observeStranded(train: Train, change: Change, pull: Pull, blocked: boolean): Promise<void> {
   const { records } = train;
   const now = train.nowMs();
@@ -58,10 +65,11 @@ export async function observeStranded(train: Train, change: Change, pull: Pull, 
   const state = prior?.head === change.headSha ? JSON.parse(prior.state) as State : undefined;
   const back = records.wait(change.changeId, WAIT_BACK);
   const since = back?.head === change.headSha ? back.sinceMs : parseMs(change.updatedAt);
-  const conflict = conflicts(pull) || (change.state === "needs_rebase" && change.lastError?.startsWith("conflicts with ") === true);
+  const conflict = conflicts(pull) || conflicting(change);
   if (!blocked || !isBack(change) || (timedOut(change) && back?.head !== change.headSha) || pull.draft || held(pull) ||
       since === undefined || now - since < BACK_IDLE_MS || !reason(records, change, now, conflict)) {
-    if (state && !state.inactive) records.setWait(change.changeId, STRANDED, change.headSha, JSON.stringify({ ...state, inactive: true }));
+    // `inConflict` reads the flag of an inactive one too.
+    if (state && (!state.inactive || (state.conflict === true) !== conflict)) records.setWait(change.changeId, STRANDED, change.headSha, JSON.stringify({ ...state, conflict, inactive: true }));
     return;
   }
   const key = blocker(change);

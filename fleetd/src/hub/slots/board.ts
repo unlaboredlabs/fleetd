@@ -644,11 +644,14 @@ export class Board {
     return same(c.projectRef, r) && (this.ownMax(r) !== undefined || claimMachine(c) === m);
   }
 
-  /** The project's max agents for a slot on machine `m`. */
-  private maxOn(r: ProjectRef, m: MachineId): number {
+  /** The project's max agents for a slot on machine `m`; one that names its provider goes there whatever the team picked
+   * (`freePlace`), so on another machine than its project's it is held to that provider's limit. */
+  private maxOn(r: ProjectRef, m: MachineId, provider?: string): number {
     const own = this.ownMax(r);
     if (own !== undefined) return own;
-    return m === r.machineId ? this.defaultMax(r) : this.machineCap(m);
+    if (m === r.machineId) return this.defaultMax(r);
+    const named = this.canHost(m, provider ?? "") ? this.hosted_.find((l) => l.provider === provider) : undefined;
+    return named ? named.max : this.machineCap(m);
   }
 
   /** What holds a task of the project back from a slot on machine `m` now. `fresh`: it would start a new agent. */
@@ -659,7 +662,7 @@ export class Board {
     const place = this.freePlace({ ...c, projectRef: r }, m);
     if (place === undefined) return "machine";
     if (fresh && this.needsDisk(place) && this.diskRoom(m) === 0) return "disk";
-    if (running >= this.maxOn(r, m)) return "project";
+    if (running >= this.maxOn(r, m, c.provider)) return "project";
     return undefined;
   }
 
@@ -684,7 +687,7 @@ export class Board {
       case "disk":
         return `disk: no room for another agent on ${name} until the new worktrees settle or space frees`;
       case "project":
-        return `Max agents: ${running} of ${this.maxOn(r, m)} running`;
+        return `Max agents: ${running} of ${this.maxOn(r, m, c.provider)} running`;
     }
   }
 
@@ -734,7 +737,7 @@ export class Board {
     const r = c.projectRef;
     const m = claimMachine(c);
     const [used, , running] = this.held(r, m);
-    if (running >= this.maxOn(r, m)) return "project";
+    if (running >= this.maxOn(r, m, c.provider)) return "project";
     const place = this.freePlace(c, m);
     if (place === undefined || (c.threadId === undefined && this.needsDisk(place) && this.diskRoom(m) === 0)) return "machine";
     if (this.cap_ !== undefined && used >= this.cap_) return "fleet";

@@ -84,6 +84,9 @@ const regex = (pattern: string) => {
 };
 
 class Checker {
+  // Probe paths use /* for array items. Keep the actual positions for errors.
+  private readonly indices: number[] = [];
+
   constructor(
     private readonly tool: string,
     private readonly probes: Record<string, Probe>,
@@ -138,8 +141,12 @@ class Checker {
     const min = typeof schema.minLength === "number" ? schema.minLength : 0;
     if (chars < min) return min === 1 ? "expected a non-empty string" : `expected at least ${min} characters`;
     const maxUtf16 = this.probe(path).maxUtf16;
-    if (typeof schema.maxLength === "number" && (maxUtf16 ? value.length : chars) > schema.maxLength) {
-      return maxUtf16 ?? `expected at most ${schema.maxLength} characters`;
+    const length = maxUtf16 ? value.length : chars;
+    if (typeof schema.maxLength === "number" && length > schema.maxLength) {
+      let i = 0;
+      const field = path.slice(1).replaceAll("/*", () => `[${this.indices[i++]}]`).replaceAll("/", ".");
+      if (maxUtf16) return `${field} has ${length} characters. ${maxUtf16}`;
+      return `${field} has ${length} characters, maximum ${schema.maxLength}`;
     }
     const template = this.probe(path).pattern;
     if (typeof schema.pattern !== "string") {
@@ -161,8 +168,10 @@ class Checker {
 
   private array(schema: Schema, value: unknown[], path: string): string | undefined {
     if (isObject(schema.items)) {
-      for (const item of value) {
+      for (const [index, item] of value.entries()) {
+        this.indices.push(index);
         const why = this.value(schema.items, item, `${path}/*`, false);
+        this.indices.pop();
         if (why) return why;
       }
     }

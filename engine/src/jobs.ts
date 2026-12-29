@@ -128,7 +128,8 @@ export const WAIT_WHILE_IDLE: ReadonlySet<string> = new Set([
   "tasks.sweep",
   // A machine whose instance went with its socket, marked offline within 45 s of its last heartbeat (src/link/rows.ts).
   "link.silence",
-  // The metrics' catch-up and the hosts' sweep, and the spans past retention: no new events while idle (src/status).
+  // The metrics' catch-up and the hosts' sweep, and agent time's upkeep: no new events while idle (src/status). What is
+  // past its time goes by a job that doesn't wait, `status.time_prune`.
   "status.metrics",
   "status.time",
   // The landing scanner's pass, through the team's machines (src/tasks/work/landings.ts).
@@ -207,6 +208,16 @@ export async function jobNow(tx: Tx, kind: string, data: unknown): Promise<void>
 }
 
 /**
+ * `kinds` (joined with commas) as an array written in the statement's own text, not a value of it: a prepared
+ * statement's text goes to the database once per connection, its values at every run, and the loop names every kind it
+ * runs several times a job (3 KB each). The lists are the code's own, a few per instance, so its statements stay few.
+ */
+function kindsIn(sql: Pick<Tx, "unsafe">, kinds: string) {
+  if (!/^[\w.,-]*$/.test(kinds)) throw new Error("a job kind holds letters, digits, dots, dashes and underscores only");
+  return sql.unsafe(`'{${kinds}}'::text[]`);
+}
+
+/**
  * Takes up to `limit` due jobs for `leaseSeconds`, of `kinds` only when given, due by `dueBy` (the database's time as
  * text) when given. SKIP LOCKED: two instances claiming at once never wait for each other and never get the same
  * job. A job whose lease ran out (its instance died) is due again.
@@ -214,23 +225,25 @@ export async function jobNow(tx: Tx, kind: string, data: unknown): Promise<void>
  * The pick is a MATERIALIZED step of its own, run once: a pick written as `where … in (select … limit n for update
  * skip locked)` may be run again for each row the UPDATE scans (a small table's plan does), and each run then skips
  * the rows the statement already took and answers the next tied one, so one claim took every job due at that time.
+ * Jobs due at the same time (one transaction's) go in the order they lie in the table, so as a rule the one added
+ * first, and not in the order of their kinds' names, which the plan's index would give.
  */
 export async function claimJobs(tx: Tx, limit: number, leaseSeconds: number, kinds?: readonly string[] | string, dueBy?: string, controlFirst = false, beginKinds: readonly string[] | string = ""): Promise<Claimed[]> {
-  // No kind holds a comma (src/registry.ts), and a text parameter passes any pooler.
+  // No kind holds a comma (src/registry.ts).
   const only = kinds === undefined ? null : typeof kinds === "string" ? kinds : kinds.join(",");
   const readyKinds = typeof beginKinds === "string" ? beginKinds : beginKinds.join(",");
   // No second claim round trip for every ordinary team. Prioritize only the first pick in a batch, so even
   // a steady stream of controls cannot starve the rest of the queue.
   const first = controlFirst
-    ? tx`(kind = any (string_to_array(${[...controls].join(",")}, ','))) desc, (kind = any (string_to_array(${[...soonKinds].join(",")}, ','))) desc,`
+    ? tx`(kind = any (${kindsIn(tx, [...controls].join(","))})) desc, (kind = any (${kindsIn(tx, [...soonKinds].join(","))})) desc,`
     : tx``;
   return await tx<Claimed[]>`
     with picked as materialized (
-      select team_id, job_id, started_at is null and kind = any(string_to_array(${readyKinds}, ',')) as ready from jobs
+      select team_id, job_id, started_at is null and kind = any (${kindsIn(tx, readyKinds)}) as ready from jobs
       where due_at <= now() ${dueBy === undefined ? tx`` : tx`and due_at <= ${dueBy}::timestamptz`}
         and (leased_until is null or leased_until < now())
-        and (${only}::text is null or kind = any (string_to_array(${only}, ',')))
-      order by ${first} due_at limit ${limit} for update skip locked)
+        ${only === null ? tx`` : tx`and kind = any (${kindsIn(tx, only)})`}
+      order by ${first} due_at, ctid limit ${limit} for update skip locked)
     update jobs set leased_until = now() + make_interval(secs => ${leaseSeconds}), claim = gen_random_uuid(),
       attempts = jobs.attempts + picked.ready::int, started_at = case when picked.ready then now() else jobs.started_at end
     from picked where jobs.team_id = picked.team_id and jobs.job_id = picked.job_id
@@ -394,8 +407,8 @@ export function jobsLoop(service: Service, onActivity?: () => void): JobsLoop {
       // answers their teams alone: the look's cost follows the jobs
       // due, never the number of teams.
       const rows = await service.db.sql<{ team: string; message: boolean; at: string }[]>`
-        select team, false as message, now()::text as at from fleetd_due_teams(string_to_array(${allKindsCsv}, ',')) as team
-        union all select team, true, now()::text from fleetd_due_teams(string_to_array(${messageKinds.join(",")}, ',')) as team`;
+        select team, false as message, now()::text as at from fleetd_due_teams(${kindsIn(service.db.sql, allKindsCsv)}) as team
+        union all select team, true, now()::text from fleetd_due_teams(${kindsIn(service.db.sql, messageKinds.join(","))}) as team`;
       due = rows.filter((row) => !row.message).map((row) => row.team).sort();
       waiting = rows.filter((row) => row.message).map((row) => row.team);
       at = rows[0]?.at ?? "";
@@ -518,7 +531,7 @@ async function runTeam(
     const released = await tx`
       delete from leases where name = ${TEAM_LEASE} and holder = ${holder}
         and (select due_at from jobs where due_at <= ${dueBy === undefined ? tx`statement_timestamp()` : tx`${dueBy}::timestamptz`}
-          and (leased_until is null or leased_until < statement_timestamp()) and kind = any(string_to_array(${eligibleCsv()}, ','))
+          and (leased_until is null or leased_until < statement_timestamp()) and kind = any (${kindsIn(tx, eligibleCsv())})
           order by due_at limit 1) is null
       returning 1`;
     if (released.length) afterCommit(tx, () => { release = false; });
@@ -533,7 +546,7 @@ async function runTeam(
             select 1 from jobs where job_id <> ${job.jobId}
               and due_at <= ${dueBy === undefined ? tx`statement_timestamp()` : tx`${dueBy}::timestamptz`}
               and (leased_until is null or leased_until < statement_timestamp())
-              and kind = any(string_to_array(${eligibleCsv()}, ','))
+              and kind = any (${kindsIn(tx, eligibleCsv())})
           )
         returning 1
       )
@@ -857,7 +870,7 @@ async function releaseKey(service: Service, tx: Tx, key: string, job: Claimed): 
   if (keyedKinds.length === 0) return;
   const parked = await tx<Job[]>`
     select job_id as "jobId", kind, data, attempts from jobs
-    where kind = any (string_to_array(${keyedKinds.join(",")}, ',')) and job_id <> ${job.jobId}
+    where kind = any (${kindsIn(tx, keyedKinds.join(","))}) and job_id <> ${job.jobId}
       and due_at <= statement_timestamp() and claim is null and started_at is null
       and leased_until > statement_timestamp() and leased_until <= statement_timestamp() + make_interval(secs => ${KEY_WAIT_SECONDS})
       and (error_kind is null or error_kind <> 'waiting')`;

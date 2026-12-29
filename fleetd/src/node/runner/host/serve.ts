@@ -213,11 +213,16 @@ export function register(dir: string, r: Registration): void {
 export async function host(dir: string, sessionId: string, program: string, args: string[], marker: string, bounds: Bounds = BOUNDS): Promise<Server> {
   const server = new Server(bounds);
   const session = await startSession(program, args, sessionId, marker, (e) => server.event(e));
+  serveSession(server, dir, session, marker);
+  return server;
+}
+
+/** Serve a session that already has a program, with the same registration and reconnects. */
+export function serveSession(server: Server, dir: string, session: Session, marker: string): void {
   server.serve(session);
   server.listen(dir);
   const own = process.pid;
-  register(dir, { protocol: PROTOCOL, leadGroup: true, liveOrderMask: true, doneAtLastEvent: true, boundaryJoins: true, routineJoins: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
-  return server;
+  register(dir, { protocol: PROTOCOL, leadGroup: true, liveOrderMask: true, doneAtLastEvent: true, boundaryJoins: true, routineJoins: true, takesOnce: true, hostPid: own, hostStart: startOf(own) ?? null, pid: session.pid, start: startOf(session.pid) ?? null, marker, refused: null });
 }
 
 const USAGE = `usage: fleetd ${COMMAND} <dir> <session id> -- <program> <args…>`;

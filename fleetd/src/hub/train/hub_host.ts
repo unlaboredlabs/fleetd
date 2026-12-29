@@ -210,6 +210,13 @@ export class HubHost implements TrainHost {
       [machineId, projectId, change.workstreamId, after, `T${after}`]);
   }
 
+  prTask(r: ProjectRef, prUrl: string): string | undefined {
+    return this.hub.db.all<{ id: string }>(
+      `SELECT 'T' || n AS id FROM tasks WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.kind') = 'write'
+       AND (lower(json_extract(data, '$.pr')) = ?3 OR lower(json_extract(data, '$.result.prUrl')) = ?3) ORDER BY n DESC LIMIT 1`,
+      [r.machineId, r.projectId, prUrl.toLowerCase()])[0]?.id;
+  }
+
   notStarted(taskId: string): { title: string; why: string } | undefined {
     const task = seams.task<Task>(this.hub.db.conn, taskId);
     if (task?.state === "queued") return { title: task.title, why: `It is queued: ${task.queuedReason ?? "it waits for a slot"}.` };

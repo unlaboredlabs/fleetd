@@ -1,10 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempHome } from "../helpers.ts";
 import { acpDriver } from "../../src/node/runner/host/session.ts";
 import { writeAtomic } from "../../src/node/secrets/files.ts";
 import { catalogOf, companyOf, defaultEnabled, listModels, modelKey } from "../../src/shared/ai_models.ts";
 import { effortsOf } from "../../src/shared/efforts.ts";
+import * as grokInstall from "../../src/node/runner/grok_install.ts";
+import { cancelGrok, grokLogin } from "../../src/node/runner/grok_login.ts";
 import { args, grokModel, loginEnv, signInUrl, spec, spawnEnv } from "../../src/node/runner/grok_spec.ts";
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
@@ -18,6 +21,35 @@ const options = {
   approval: false, deny: [], allow: [], ask: [], stateFile: "grok-session",
 } satisfies Parameters<typeof spec>[0];
 const launch = spec(options);
+
+const loginUrl = "https://cursor.com/loginDeepControl?challenge=sample&uuid=test&mode=example&redirectTarget=demo&surface=test&supportsSelectedTeamLogin=false";
+const loginOutput = `Open this URL in a browser to sign in:\n\n  ${loginUrl}\n\nWaiting for the sign-in to finish...\n`;
+
+test("Grok accepts the device sign-in link only at the exact Cursor address", () => {
+  expect(signInUrl(loginOutput)).toBe(loginUrl);
+  for (const url of [
+    "http://cursor.com/loginDeepControl?challenge=test",
+    "https://cursor.com.invalid/loginDeepControl?challenge=test",
+    "https://login.cursor.com/loginDeepControl?challenge=test",
+    "https://cursor.com/loginDeepControlExtra?challenge=test",
+    "https://cursor.com/loginDeepControl/?challenge=test",
+    "https://cursor.com/loginDeepControl",
+  ]) expect(signInUrl(`${url}\n`)).toBeUndefined();
+});
+
+test("Grok login returns the device link printed on stderr", async () => {
+  const home = tempHome();
+  const binary = join(home.dir, "grok");
+  const install = spyOn(grokInstall, "ensure").mockResolvedValue(binary);
+  try {
+    writeFileSync(binary, `#!/bin/sh\nprintf '%s' '${loginOutput}' >&2\n`, { mode: 0o700 });
+    expect(await grokLogin(home.dir, {})).toEqual({ loginUrl });
+  } finally {
+    cancelGrok(home.dir);
+    install.mockRestore();
+    home.done();
+  }
+});
 
 test("Grok subscription sessions use the cached sign-in, never inherited keys, endpoints or interactive login", () => {
   const home = tempHome();

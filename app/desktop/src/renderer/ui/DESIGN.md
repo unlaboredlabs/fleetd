@@ -51,6 +51,11 @@ breaks a rule changes this page in the same PR and says why.
   sentence says what a tab or a group is: that is the tab's tooltip, which focus and a screen reader get too. A row is
   its title and where it stands; an id, a branch or a repo is its tooltip's or the opened view's. An empty list is the
   app's one empty state (below). Three stacked rows of switches read as menus to work through before the list (D439).
+- **A simple bot's panel is its profile** (`screens/panel/SimplePanel.tsx`), 320 px wide: its bot at 88 px and its name
+  centred, settings and Close as round icon buttons in the top row, and one column of groups under quiet labels. Only
+  what waits on you is a card, one for each thing asked, and a live screen's picture; everything else is open rows. All
+  of it stands on one left edge, 20 px in. The groups show together once the page's first read is in, so none pushes
+  another down, and with nothing on it says so in two quiet words.
 - **One empty state** (`EmptyState`), wherever a list, a tab or a page has nothing yet, and for an error in the same
   place: centred a third of the way down, a mark (the list's open ring on a tile, or the bot), one headline, one quiet
   line of what will show there (never only "nothing"), and at most the one action that gets out of it. The chat's own

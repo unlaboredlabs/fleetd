@@ -325,7 +325,7 @@ test.each(["untouched", "edited"])("a finished worktree with a build and the rep
     mkdirSync(join(path, "target/debug/.fingerprint"), { recursive: true });
     writeFileSync(join(path, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55");
     writeFileSync(join(path, "target/debug/tool"), "built");
-    // As app/native/rune.sh leaves .rune: one commit, its patches staged, the tree noted, no remote's branches.
+    // Fetch one commit, stage the build script's patch and record the resulting tree.
     const clone = join(path, "target/fetched");
     git(from, "init", "-q", clone);
     expect(git(clone, "fetch", "-q", "--depth", "1", `file://${from}`, "HEAD").status).toBe(0);

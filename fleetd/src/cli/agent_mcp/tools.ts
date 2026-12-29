@@ -76,7 +76,7 @@ export function forGitHost(git: GitTools, personalComputer = false): Snapshot {
       return [{ ...t, description: words.view, inputSchema: { ...t.inputSchema, properties, required: ["action", "url"] } }];
     }
     if (t.name === "wait_ci") return [{
-      ...t, description: `Pass the PR URL on ${words.name} to wake when checks finish, or merged: true to wake on merge, train failure or closure. End your turn after calling. The train sends your own PR's failures back automatically.`,
+      ...t, description: `Pass the PR URL on ${words.name} to wake when checks finish, or merged: true to wake on merge, or once nobody works on the PR any more. End your turn after calling. The train sends your own PR's failures back automatically.`,
       inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties as object, url: { type: "string", description: "The PR URL." } } },
     }];
     if (t.name === "monitor" || t.name === "close") return [{ ...t, description: t.description.replaceAll("GitHub", words.name) }];

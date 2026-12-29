@@ -157,8 +157,40 @@ test("short reads, redaction, independent reviewers and lead-only decisions surv
   for (const args of [{ pr, index: true }, { pr, item }, { pr, cursor: "x" }]) {
     await expect(call("T3", args)).rejects.toThrow("independently");
   }
-  await expect(call("T4", { item })).rejects.toThrow("stale");
   await expect(call("T1", { pr: "99", item })).rejects.toThrow("not one of");
   await expect(call("T1", { pr, item, index: true })).rejects.toThrow("one of");
   await expect(call("T1", { pr, item }, true)).rejects.toThrow("does not support review pages");
+});
+
+test("a long must-fix opened by its id alone reads on to its end", async () => {
+  const { call, run, save } = lab();
+  delete run.pending;
+  const evidence = "界".repeat(3500);
+  run.settled = [{ bucket: "must", id: "M1", claim: "wrong total 1", why: "reviewer", by: "reviewer", evidence }];
+  save();
+  let chunk = await call("T1", { item: "M1" });
+  let joined = chunk.part;
+  expect(chunk.nextCall).toBeDefined();
+  while (chunk.nextCall) joined += (chunk = await call("T1", chunk.nextCall)).part;
+  expect(JSON.parse(joined)).toMatchObject({ id: "M1", evidence });
+});
+
+test("a finding opens by the item or id an agent was shown, without the PR again", async () => {
+  const { report, call, run, save } = lab();
+  report("T2", findings);
+  delete run.pending;
+  run.settled = [{ bucket: "must", id: "M1", claim: "wrong total 1", why: "reviewer", by: "reviewer" }];
+  save();
+  // T4 has no PR of its own: it lists another's, then names only the item.
+  const { index } = await call("T4", { pr, index: true });
+  const { item } = index.find((row: Row) => row.kind === "finding");
+  let chunk = await call("T4", { item });
+  let joined = chunk.part;
+  while (chunk.nextCall) joined += (chunk = await call("T4", chunk.nextCall)).part;
+  expect(JSON.parse(joined)).toMatchObject({ claim: "wrong total 1" });
+  const open = index.find((row: Row) => row.kind === "open");
+  expect(await call("T4", { pr, item: "M1" })).toEqual(await call("T4", { pr, item: open.item }));
+  await expect(call("T4", { pr, item: "M2" })).rejects.toThrow("stale");
+  await expect(call("T4", { item: "M1" })).rejects.toThrow("stale");
+  await expect(call("other", { item })).rejects.toThrow("not one of");
 });

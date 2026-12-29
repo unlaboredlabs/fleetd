@@ -13,6 +13,7 @@ import { isoMs } from "../store/time.ts";
 import { Mutex } from "../train/mutex.ts";
 import * as checks from "./checks.ts";
 import { type MachineSetup, readHubSetup, restartCommand } from "./config.ts";
+import { runCmd } from "./run_cmd.ts";
 import { type DoctorSources, hubSources } from "./sources.ts";
 
 export type { DoctorCheck } from "../../shared/contracts.ts";
@@ -43,29 +44,6 @@ export function machineOf(checkId: string): string | undefined {
   const slash = checkId.indexOf("/");
   const scope = slash < 0 ? "" : checkId.slice(0, slash);
   return scope === "hub" ? undefined : scope;
-}
-
-/** `<cmd> <args>` with a 30 s timeout. */
-export async function runCmd(cmd: string, args: string[]): Promise<checks.CmdOutcome> {
-  if (Bun.which(cmd) === null) return { ran: false, error: "ENOENT" };
-  let proc: ReturnType<typeof Bun.spawn<"ignore", "pipe", "pipe">>;
-  try {
-    proc = Bun.spawn([cmd, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    return { ran: false, error: code === "ENOENT" ? "ENOENT" : (error as Error).message };
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"timeout">((resolve) => (timer = setTimeout(() => resolve("timeout"), 30_000)));
-  const done = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  const result = await Promise.race([done, timeout]);
-  clearTimeout(timer);
-  if (result === "timeout") {
-    proc.kill();
-    return { ran: false, error: `${cmd} timed out after 30 s` };
-  }
-  const [stdout, stderr, exitCode] = result;
-  return { ran: true, exitCode: exitCode ?? 1, stdout, stderr };
 }
 
 /** GET `<url>/healthz`, following no redirect: a refused connection, a timeout and a non-2xx answer all fail. */

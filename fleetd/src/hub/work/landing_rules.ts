@@ -2,6 +2,7 @@
 // and records what landed, bind.ts reads a project's repo and base, train/github.ts reads GitHub's merged PRs): their
 // caps, a landing and the lead's words for it, why a fetch failed, a commit as git prints it, where its message says it
 // came from, which claims it ends, and a merged PR as GitHub answers it. Exported as `fleetd/hub/work/landing_rules`.
+import { REFUSED } from "../../node/cmd/refusal.ts";
 import { githubRepoOfKey, prUrl as buildPrUrl, repoOfKey } from "../../shared/git_host.ts";
 import type { Claim, LandingRoute } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
@@ -91,7 +92,14 @@ export const gitOk = (o: GitOut) => o.code === 0;
  */
 export const LOCK_RETRY_MS = [1_000, 4_000];
 
-export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "other"; why: string };
+/**
+ * Why a base wasn't read. Of git on a machine: `gone` when the folder isn't there any more, `not_run` when the machine
+ * ran no git in it. Of a host asked as fleetd's App, with no machine between (a bot on fleetd's own computers):
+ * `no_app` when the App doesn't reach the repo, `no_branch` when the base is gone from it, `unanswered`,
+ * `rate_limited` when the App has asked too often, `refused` in the host's words, and `not_read` on a host other than
+ * GitHub, which isn't read that way.
+ */
+export type FetchError = { kind: "offline" | "busy" | "no_ssh" | "auth" | "no_access" | "gone" | "not_run" | "no_app" | "no_branch" | "unanswered" | "rate_limited" | "refused" | "not_read" | "other"; why: string };
 
 /** Why a fetch failed, from git's output (node/worktree.rs `FetchError::of_text`), and its words. */
 export function fetchError(text: string): FetchError {
@@ -100,6 +108,11 @@ export function fetchError(text: string): FetchError {
   const at = text.indexOf(" failed: ");
   const rest = at < 0 ? text : text.slice(at + " failed: ".length);
   const line = (rest.split("\n").find((l) => l.trim() !== "") ?? "").trim();
+  // The node's own words for a command it never started, before any of git's.
+  if (text.startsWith(REFUSED)) {
+    const why = text.slice(REFUSED.length).trim();
+    return { kind: why.endsWith("does not exist on this machine") ? "gone" : "not_run", why };
+  }
   // The network first: a dropped or refused connection says nothing about access, whatever git adds after it.
   if (
     has([
@@ -158,9 +171,40 @@ export function scanFailedLine(scope: WorkScope, machine: string, root: string, 
       return `${unseen}git on ${machine} can't reach origin from ${root} (fetch failed: ${error.why}). ${until} it can (an SSH key in ssh-agent, or a credential helper).`;
     case "no_access":
       return `${unseen}origin doesn't show the repo to git on ${machine} from ${root} (${error.why}): check the remote's address and that its login can read the repo.`;
+    case "gone":
+      return `${unseen}its folder ${root} doesn't exist on ${machine} any more. ${until} it is back there.`;
+    case "not_run":
+      return `${unseen}${machine} runs no git in ${root} (${error.why}). ${until} it does.`;
+    case "no_app":
+      return `${unseen}fleetd's GitHub App doesn't reach the repo. ${until} it does: add the repo to the App's installation on GitHub.`;
+    case "no_branch":
+      return `${unseen}the repo has no branch ${scope.base} now. ${until} it is back.`;
+    case "unanswered":
+      return `${unseen}GitHub doesn't answer fleetd. ${until} it does.`;
+    case "rate_limited":
+      return `${unseen}fleetd has spent the requests GitHub allows it for now. ${until} GitHub allows more.`;
+    case "refused":
+      return `${unseen}${error.why}. ${until} it lets fleetd's GitHub App read the repo.`;
+    case "not_read":
+      return `${unseen}fleetd reads the branch itself only on GitHub, or from a checkout on a computer of yours. ${until} a bot on a computer of yours works in the repo too.`;
     case "other":
       return `${unseen}git on ${machine} failed to read origin from ${root} (${error.why}). ${until} it can.`;
   }
+}
+
+/** The lead's line when the scanner reads `scope`'s base again but can't tell all that landed there since `since`. */
+export const unsureLine = (scope: WorkScope, since: string) =>
+  `fleetd reads ${scope.base} of ${scope.repoKey} again, but can't tell all that landed there since ${since}: a merge or push made outside fleetd since then may be missing from what it told you. Check the branch's history.`;
+
+/** How many landings a read tells one by one; of more, it tells the count and this many of the newest. */
+export const LANDINGS_TOLD = 5;
+/** What a read found landed outside the train, for one lead: how many, the newest ones' lines, and `unsureLine`'s when it applies. */
+export type HeldLandings = { count: number; newest: string[]; unsure?: string };
+
+/** The lead's lines on what one read found. */
+export function landingLines(scope: WorkScope, { count, newest, unsure }: HeldLandings): string[] {
+  const many = `${count} commits reached ${scope.base} of ${scope.repoKey} outside the merge train since fleetd last told you of any. All are recorded; the newest ${newest.length}:`;
+  return [...(unsure === undefined ? [] : [unsure]), ...(count > newest.length ? [[many, ...newest].join("\n  ")] : newest)];
 }
 
 /** The lead's line: "abc1234 "feat: dark mode" was pushed straight to main by ada@example.com; it ended claim C7." */

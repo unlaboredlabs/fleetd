@@ -1,0 +1,87 @@
+import { TESTED } from "../../node/runner/claude_pins.ts";
+import { join } from "node:path";
+import { withoutSavedRequest } from "../../node/sessions/saved_request.ts";
+import { sessionFileAt } from "../../shared/session_copy.ts";
+import { coldOf } from "../../node/runner/host/cold.ts";
+import { attachedImages } from "../../node/runner/host/attached_images.ts";
+import { classify } from "../../node/runner/host/failure.ts";
+import { StreamMapper } from "../../node/runner/host/mapper.ts";
+import { claudeDriver } from "../../node/runner/host/session.ts";
+import { jsonLines } from "./conversation.ts";
+import { type Program, shell, type Start } from "./program.ts";
+import { WEB_ENV } from "../vm/pair.ts";
+
+function results(message: any): string[] {
+  const blocks = message?.content;
+  return Array.isArray(blocks) ? blocks.flatMap(b => b.type === "tool_result" ? [b.tool_use_id] : []) : [];
+}
+
+export const claude = {
+  name: "claude", files: `/data/programs/claude/${TESTED}`, start: "claude", keeps: [],
+  // Its commands load its shell snapshots, and read the output it saved whole when that was too long to show.
+  shares: [".claude/shell-snapshots", ".claude/projects"], own: ["/tmp/cc-socks"], memoryMb: 2048, processes: 256,
+  // Claude Code fetches pages itself: its box has the web door, and its start names it below.
+  web: true,
+  prepare: claudeCode,
+};
+
+function claudeCode(options: Start, attachments: string, modelUrl: string): Program {
+  const { sessionId, cwd, env } = options;
+  const file = sessionFileAt(".claude", cwd, sessionId);
+  if (!file) throw new Error("Claude Code needs a shorter working directory");
+  return {
+    conversation: jsonLines({
+      accepts: (name) => name === file,
+      file: async (home) => await Bun.file(join(home, file)).exists() ? file : undefined,
+      results: (body: any) => results(body?.messages?.at(-1)),
+      recorded: (line: any) => results(line.message),
+      // Else it sends the tools as they were when it began.
+      resumed: (text) => withoutSavedRequest(text)?.text ?? text,
+    }),
+    start(restored) {
+      const args = [...options.args];
+      const at = args.findIndex(arg => arg === "--resume" || arg === "--session-id");
+      if (at < 0 || args[at + 1] !== sessionId) throw new Error("missing Claude session id");
+      args[at] = restored ? "--resume" : "--session-id";
+      const mapper = new StreamMapper(sessionId, classify, undefined, coldOf(env), undefined, !!restored);
+      const driver = claudeDriver(mapper);
+      // A steer can stay queued until a later stdout line. Attach the images when its user line goes out.
+      const attach = <T extends { replies: unknown[] } | undefined>(out: T): T => {
+        for (const line of out?.replies ?? []) {
+          const user = line as { type: string; message: { content: unknown } };
+          if (user.type !== "user" || typeof user.message.content !== "string") continue;
+          const text = user.message.content;
+          const images = attachedImages(attachments, text).map(url => {
+            const [mime, data] = url.slice(5).split(";base64,");
+            return { type: "image", source: { type: "base64", media_type: mime, data } };
+          });
+          if (images.length) user.message.content = [{ type: "text", text }, ...images];
+        }
+        return out;
+      };
+      return {
+        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
+        // With an account Claude also sets beta headers the API requires. Never switch it to key mode.
+        signIn: env.CLAUDE_CODE_OAUTH_TOKEN
+          ? { header: "authorization", value: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}` }
+          : env.ANTHROPIC_API_KEY ? { header: "x-api-key", value: env.ANTHROPIC_API_KEY } : undefined,
+        driver: { ...driver, send: (...args) => attach(driver.send(...args)), line: (...args) => attach(driver.line(...args)) },
+      };
+    },
+    command(argv) {
+      const script = shell(argv);
+      if (script === undefined) return { by: "program" };
+      // Claude puts the model's text in one shell-quoted argument to eval, then records the new cwd.
+      const wrapper = /&&\s+eval (.+?)(?: < \/dev\/null)? && pwd -P >\| \S+$/s.exec(script);
+      const arg = wrapper?.[1];
+      if (!arg) {
+        if (script.includes(".claude/shell-snapshots/") && !script.includes("eval ")) return { by: "program" };
+        return { command: script };
+      }
+      if (/^[\w./:-]+$/.test(arg)) return { command: arg };
+      if (!arg.startsWith("'") || !arg.endsWith("'")) return { command: "" };
+      const parts = arg.slice(1, -1).split(/'(?:\\'|"'")'/);
+      return { command: parts.some(part => part.includes("'")) ? "" : parts.join("'") };
+    },
+  };
+}

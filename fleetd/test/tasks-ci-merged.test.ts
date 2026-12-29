@@ -61,7 +61,9 @@ class Reads implements CiReads {
   reads = new Map<string, Read>();
   merges = new Map<string, Merge>();
   read = async (t: Target) => this.reads.get(targetUrl(t)) ?? { kind: "running" };
-  merge = async (_: ProjectRef, t: Target) => this.merges.get(targetUrl(t)) ?? { kind: "pending" };
+  /** Whether each merge read was for the PR's own writer. */
+  asked: boolean[] = [];
+  merge = async (_: ProjectRef, t: Target, own: boolean) => (this.asked.push(own), this.merges.get(targetUrl(t)) ?? { kind: "pending" });
   writers = new Map<string, string>();
   writer = (t: Target) => this.writers.get(targetUrl(t));
   main: string[] = [];
@@ -123,7 +125,7 @@ test("an ended task waiting on two PRs to merge is woken as they merge", async (
   k.hub.shutdown.abort();
 });
 
-test("a merge wait wakes early when its PR closes unmerged or fails on the train", async () => {
+test("a merge wait wakes early when its PR closes unmerged or is nobody's work any more, once for each case", async () => {
   const k = await ended();
   await k.waitMerged(PR);
   await k.waitMerged(PR2);
@@ -134,12 +136,12 @@ test("a merge wait wakes early when its PR closes unmerged or fails on the train
     `A PR you waited on to merge (wait_ci merged) won't merge: ${PR2}: it was closed without merging. Ask your lead what to build on instead.`,
   ]);
   expect(await k.poll(reads)).toBe(0);
-  reads.merges.set(PR, { kind: "failed", why: "its CI failed" });
+  reads.merges.set(PR, { kind: "failed", why: "it is on hold (its `hold` label)" });
   expect(await k.poll(reads)).toBe(1);
   await k.finishTurn();
-  const woke = k.sent();
-  expect(woke.length).toBe(1);
-  expect(woke[0]?.startsWith(`A PR you waited on to merge (wait_ci merged) failed on the merge train: ${PR}: its CI failed.`)).toBe(true);
+  expect(k.sent()).toEqual([
+    `A PR you waited on to merge (wait_ci merged) won't merge as things stand: ${PR}: it is on hold (its \`hold\` label). Ask your lead who takes it on, or what to build on instead; you still wait on it, and are woken when it merges.`,
+  ]);
   expect(await k.poll(reads)).toBe(0);
   // Asked again while it still fails, it isn't told again.
   await k.waitMerged(PR);
@@ -147,13 +149,25 @@ test("a merge wait wakes early when its PR closes unmerged or fails on the train
   reads.merges.set(PR, { kind: "pending" });
   expect(await k.poll(reads)).toBe(0);
   await k.finishTurn();
-  reads.merges.set(PR, { kind: "failed", why: "its CI failed" });
+  reads.merges.set(PR, { kind: "failed", why: "it is on hold (its `hold` label)" });
   expect(await k.poll(reads)).toBe(1);
   reads.merges.set(PR, { kind: "merged" });
   expect(await k.poll(reads)).toBe(1);
   await k.finishTurn();
   expect(k.sent().length).toBe(2);
   expect(await k.poll(reads)).toBe(0);
+  k.hub.shutdown.abort();
+});
+
+test("a writer's merge wait on its own PR still wakes it when the PR fails on the train", async () => {
+  const k = await ended();
+  await k.waitMerged(PR);
+  const reads = new Reads();
+  reads.writers.set(PR, "T1");
+  reads.merges.set(PR, { kind: "failed", why: "its CI failed" });
+  expect(await k.poll(reads)).toBe(1);
+  expect(k.sent()[0]).toStartWith(`A PR you waited on to merge (wait_ci merged) failed on the merge train: ${PR}: its CI failed.`);
+  expect(reads.asked).toEqual([true]);
   k.hub.shutdown.abort();
 });
 

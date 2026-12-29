@@ -436,8 +436,7 @@ export function resolve(a: AddArgs, exe: string): Resolved {
     ...(derived ? { gitIdentityDerived: true } : {}),
     binaryDigest,
     binaryTarget: localTarget(),
-    // As the Rust binary names it: its crate version.
-    version: "0.0.0",
+    version: VERSION,
     hubHasNodeKey: false,
     service: !a.noService,
     ...(a.claudeConfigDir === undefined ? {} : { claudeConfigDir: a.claudeConfigDir }),
@@ -716,7 +715,7 @@ export async function execute(
   const ok =
     r.input.mac || (claude !== "" && loggedIn((await runner.run(r.target, loginStatusCommand(plan.layout, claude, r.claudeConfigDir))).stdout));
   const notes = [...plan.notes];
-  if (!ok && claude !== "" && !r.input.mac) {
+  if (!ok && claude !== "" && !r.input.mac && !r.input.claudeLater) {
     const login = loginCommand(claude, r.claudeConfigDir);
     notes.push(
       `claude on ${machineId} is not logged in, so agents can't start there. Fix: ${r.local ? login : `ssh -t ${r.host} ${q(login)}`}`,

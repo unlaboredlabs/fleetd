@@ -1,0 +1,267 @@
+// The keeper's lots on their way in. The pieces are kept aside until the last one is here, so a hand-over cut halfway
+// changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
+// of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
+// leaves nothing behind that the same lot, sent again, doesn't put right.
+import { appendFileSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, symlinkSync } from "node:fs";
+import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
+import { BadMessage } from "../../shared/managed/wire.ts";
+import { type Files, pathOf, type Row } from "./files.ts";
+import { closeQuietly, denied, O_CLOEXEC, self } from "./libc.ts";
+import { NAMED } from "./notices.ts";
+import { dress, gone, type Known, split, type Tree } from "./tree.ts";
+import type { Owner } from "./user.ts";
+
+/** What the system says when a folder isn't there any more, or something else is. */
+const MOVED = new Set(["ENOENT", "ENOTDIR", "EISDIR", "EEXIST", "ENOTEMPTY"]);
+/** For one entry. Each time it doesn't go, a command changed something on its way in the moment before. */
+const TRIES = 100;
+
+/** An entry, and where its content or link is ready to be moved from. */
+type Ready = { entry: Entry; from?: string };
+
+export class Incoming {
+  /** The folder `aside`, held open: only root can go to it by its path. */
+  #aside: number | undefined;
+  #lot: { no: number; next: number; ready: Ready[] } | undefined;
+
+  constructor(
+    readonly files: Files,
+    readonly tree: Tree,
+    /** A folder of its own, on the mount of the folders. */
+    readonly aside: string,
+    /** Whose what is made there is to be. */
+    readonly owner: Owner | undefined,
+  ) {
+    this.drop();
+  }
+
+  readonly known: Known = (path, at) => this.files.known(path, at);
+
+  /** Forgets a lot that isn't whole. */
+  drop(): void {
+    this.#lot = undefined;
+    rmSync(this.aside, { recursive: true, force: true });
+    mkdirSync(this.aside, { mode: 0o700 });
+    if (this.owner) chownSync(this.aside, this.owner.uid, this.owner.gid);
+    closeQuietly(this.#aside);
+    this.#aside = openSync(this.aside, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+  }
+
+  close(): void {
+    closeQuietly(this.#aside);
+  }
+
+  /** One more piece. True when it was the last, and all the others are here. */
+  add(lot: Lot, data: Uint8Array): boolean {
+    if (lot.piece === 0) {
+      this.drop();
+      this.#lot = { no: lot.no, next: 0, ready: [] };
+    }
+    const have = this.#lot;
+    if (have?.no !== lot.no || have.next !== lot.piece) return false;
+    have.next++;
+    let at = 0;
+    for (const entry of lot.entries) this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+    return lot.last;
+  }
+
+  #keep(ready: Ready[], entry: Entry, content: Uint8Array): void {
+    const { roots } = this.tree;
+    const next = `${self(this.#aside!)}/${ready.length}`;
+    if (!under(entry.path, roots)) throw new BadMessage(`${entry.path} isn't in a folder that is kept in step`);
+    if (roots.some((root) => under(root, [entry.path]))) {
+      if (entry.kind !== "dir") throw new BadMessage(`${entry.path} can only be a folder`);
+      return;
+    }
+    if (entry.kind === "file") {
+      const [part, parts] = entry.part ?? [0, 1];
+      const before = ready.at(-1);
+      let from = next;
+      if (part) {
+        if (before?.entry.path !== entry.path || before.entry.part?.[0] !== part - 1 || before.entry.part[1] !== parts) throw new BadMessage(`part ${part} of ${entry.path} follows no part`);
+        from = before.from!;
+        before.entry = entry;
+      } else ready.push({ entry, from });
+      this.tree.as(() => {
+        appendFileSync(from, content, { mode: 0o600 });
+        if (part === parts - 1) dress(from, entry.mode!, entry.mtime!);
+      });
+    } else if (entry.kind === "link") {
+      this.tree.as(() => symlinkSync(Buffer.from(content), next));
+      ready.push({ entry, from: next });
+    } else ready.push({ entry });
+  }
+
+  /** Moves the whole lot into place, but for the paths it returns. Those and its number are the caller's to keep. */
+  async apply(lot: Lot): Promise<string[]> {
+    const { files, tree } = this;
+    const { ready } = this.#lot!;
+    await files.look(true);
+    for (const { entry } of ready) {
+      if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
+      // Removed here past what the sender had seen: that is refused below, as any other change is.
+      if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+    }
+    const refused: string[] = [];
+    await files.steps(this.#moves(lot, ready, refused));
+    files.forgetGone(lot.seen);
+    this.drop();
+    return refused;
+  }
+
+  *#moves(lot: Lot, ready: Ready[], refused: string[]): Generator<void> {
+    const { files, tree } = this;
+    const last: Entry[] = [];
+    const keep = (path: string): void => {
+      refused.push(path);
+      files.keep(path);
+    };
+    for (const { entry, from } of ready) if (!(yield* this.#tried(entry.path, lot, () => this.#take(entry, from, lot, last)))) keep(entry.path);
+    if (lot.after === 0) {
+      const names = new Set<string>();
+      // With a file come the folders it is in.
+      for (const { entry } of ready) for (let { path } = entry; path && !names.has(path); path = split(path).dir) names.add(path);
+      for (const path of files.others(names)) {
+        const clear = function* (this: Incoming): Generator<void, boolean> {
+          if (files.get(path)) yield* this.#clear(path, lot.seen);
+          return true;
+        };
+        // It is no path of the lot, so it isn't refused either: the keeper hears that it is here.
+        if (!(yield* this.#tried(path, lot, clear.bind(this)))) files.keep(path);
+      }
+    }
+    // A folder that can't be written to gets its rights last, the innermost first.
+    for (const { path, mode } of last.reverse()) {
+      const dress = function* (): Generator<void, boolean> {
+        tree.mode(path, mode!);
+        files.put(path, { kind: "dir", mode });
+        return true;
+      };
+      if (!(yield* this.#tried(path, lot, dress))) keep(path);
+    }
+  }
+
+  /** Does `work` on what the index knows to be at `path`, and again when a command changed something there in the moment
+   * before. False if it says so, or something there isn't to be changed. */
+  *#tried(path: string, lot: Lot, work: () => Generator<void, boolean>): Generator<void, boolean> {
+    for (let tries = 1; ; tries++) {
+      yield;
+      // Whatever runs here may have changed something since the last one.
+      yield* this.files.caughtUp();
+      try {
+        return yield* work();
+      } catch (e) {
+        // A folder on the way may have gone in this moment: then the notices have it now.
+        this.tree.forget();
+        if (denied(e) || (tries === TRIES && lot.after)) return false;
+        if (tries === TRIES || !MOVED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
+        this.files.notices.add(path, NAMED);
+      }
+    }
+  }
+
+  /** Puts one entry into its place, or says false if what is there stands. */
+  *#take(entry: Entry, from: string | undefined, lot: Lot, last: Entry[]): Generator<void, boolean> {
+    const stands = lot.after === 0 ? undefined : this.#stands(entry, from, lot.seen);
+    // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
+    if (!stands) return yield* this.#move(entry, from, lot.seen, last);
+    return stands !== "other";
+  }
+
+  *#move(entry: Entry, from: string | undefined, seen: number, last: Entry[]): Generator<void, boolean> {
+    const { files, tree } = this;
+    const { path, kind } = entry;
+    if (kind === "gone") {
+      yield* this.#clear(path, seen);
+      return true;
+    }
+    yield* this.#way(split(path).dir, seen);
+    if (kind === "dir") {
+      const mode = entry.mode!;
+      if (!tree.stat(path)?.isDirectory()) yield* this.#make(path, seen);
+      const can = (mode & 0o700) === 0o700;
+      if (can) tree.mode(path, mode);
+      else last.push(entry);
+      files.put(path, can ? { kind, mode } : { kind });
+    } else if (kind === "same") {
+      const { ino, size, mtime: mtimeMs } = files.get(path) ?? {};
+      const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs });
+      files.put(path, { kind: "file", ino: 0, ...now }, 1);
+    } else {
+      const { ino, size, mtimeMs } = lstatSync(from!);
+      if (!(yield* tree.put(from!, path, this.known))) {
+        files.notices.add(path, NAMED);
+        return false;
+      }
+      if (files.get(path)?.kind === "dir") files.drop(path, seen);
+      files.put(path, { kind, ino, size, mtimeMs, ...(kind === "file" ? { mode: entry.mode! } : {}) });
+    }
+    return true;
+  }
+
+  /** Takes away what the index knows to be there, and nothing that came there since. */
+  *#clear(path: string, seen: number): Generator<void> {
+    yield* this.tree.clear(path, this.known);
+    this.files.drop(path, seen);
+  }
+
+  /** The folders to `dir`: the lot's sender has them, or it wouldn't have something in them. */
+  *#way(dir: string, seen: number): Generator<void> {
+    if (this.tree.has(dir)) return;
+    yield* this.#way(split(dir).dir, seen);
+    yield* this.#make(dir, seen);
+    this.tree.mode(dir, 0o755);
+    this.files.put(dir, { kind: "dir", mode: 0o755 });
+  }
+
+  *#make(path: string, seen: number): Generator<void> {
+    const { files, tree } = this;
+    // One that was here until this moment took files along that only a look finds gone.
+    if (files.get(path)?.kind === "dir") throw gone(path);
+    yield* this.#clear(path, seen);
+    tree.make(path);
+    tree.names(path, (folder) => files.notices.watch(path, folder));
+  }
+
+  /** Whether something changed here past `seen` that can't be along with this entry (`meets`), or made the same of it. */
+  #stands(entry: Entry, from: string | undefined, seen: number): "same" | "other" | undefined {
+    const { files } = this;
+    const newer = (row: Row | undefined): row is Row => !!row && files.newer(row, seen);
+    const row = files.get(entry.path);
+    if (newer(row) && !this.#same(row, entry, from)) return "other";
+    if (entry.kind !== "dir" && files.changedIn(entry.path, seen)) return "other";
+    for (let { dir } = split(entry.path); dir; { dir } = split(dir)) {
+      const folder = files.get(dir);
+      // One that went and is there again: the lot that says it went takes this entry's file along.
+      if (newer(folder) && (folder.kind !== "dir" || folder.went > seen)) return entry.kind === "gone" ? "same" : "other";
+    }
+    return newer(row) ? "same" : undefined;
+  }
+
+  /** Both sides made the same of it. */
+  #same(row: Row, entry: Entry, from: string | undefined): boolean {
+    if (row.kind === "file" && entry.kind === "file") {
+      const here = this.tree.open(pathOf(row));
+      if (!here) return false;
+      const there = openSync(from!, "r");
+      try {
+        return sameBytes(here.fd, there);
+      } finally {
+        closeSync(here.fd);
+        closeSync(there);
+      }
+    }
+    if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(readlinkSync(from!, "buffer"));
+    return row.kind === entry.kind && (row.kind === "gone" || row.kind === "dir");
+  }
+}
+
+function sameBytes(a: number, b: number): boolean {
+  if (fstatSync(a).size !== fstatSync(b).size) return false;
+  const [one, other] = [Buffer.allocUnsafe(256 << 10), Buffer.allocUnsafe(256 << 10)];
+  for (;;) {
+    const n = readSync(a, one);
+    if (n !== readSync(b, other) || one.compare(other, 0, n, 0, n) !== 0) return false;
+    if (!n) return true;
+  }
+}

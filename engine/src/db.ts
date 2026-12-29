@@ -40,6 +40,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ReservedSQL, SQL } from "bun";
 import { currentTrace, step } from "fleetd/shared/timing";
+import { carried, measuring } from "./db_traffic.ts";
 import { KeptConnections } from "./kept_connections.ts";
 import { BEAT_MS } from "./liveness.ts";
 import { conflicted, failure } from "./log.ts";
@@ -157,6 +158,9 @@ export const forJob = <T>(kind: string, work: () => T): T => runFor.run(`job ${k
 /** Runs `work` for a call of the tool `name`: its transactions that hold their connection long say which tool. */
 export const forTool = <T>(name: string, work: () => T): T => runFor.run(`tool ${name}`, work);
 
+/** A transaction opened at `site`, measured by the job or tool it runs for, else by the line that opened it. */
+const measured = <T>(site: Error, open: () => T): T => measuring(() => runFor.getStore() ?? (openedAt(site).match(/src\/[^ )]+?:\d+/)?.[0] ?? "unknown"), open);
+
 /**
  * Connections an instance keeps for people's own requests, beside DATABASE_POOL_MAX's (src/config.ts `POOL_MAX`).
  * An app that opens or reconnects asks dozens of things at once: keeping a dedicated pool larger than a handful avoids
@@ -235,21 +239,45 @@ export function afterCommit(tx: Tx, fn: (db: Db, team: string) => void): void {
 function answered(tx: Tx): Tx {
   return new Proxy(tx, {
     apply(target, self, args) {
-      return statement(Reflect.apply(target, self, args));
+      return statement(Reflect.apply(target, self, args), args);
     },
     get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, receiver);
       if (prop !== "unsafe" || typeof value !== "function") return value;
       return function (this: unknown, ...args: unknown[]) {
-        return statement(Reflect.apply(value, this, args));
+        return statement(Reflect.apply(value, this, args), args);
       };
     },
   });
 }
 
-/** A statement just made: answered, and when a call is being timed, one of its steps from now until it is answered. */
-function statement<T>(made: T): T {
+/** A client whose statements are of no team, each on its own: measured for the traffic's counts as a team's are. */
+const plainly = (sql: SQL): SQL => {
+  const one = (make: () => unknown, args: readonly unknown[]) =>
+    measured(new Error(), () => {
+      const made = make();
+      if (made instanceof Promise) carried(made, args);
+      return made;
+    });
+  return new Proxy(sql, {
+    apply: (target, self, args) => one(() => Reflect.apply(target, self, args), args),
+    get(target, prop) {
+      if (prop === "unsafe") return (...args: Parameters<SQL["unsafe"]>) => one(() => target.unsafe(...args), args);
+      if (prop === "begin") {
+        return (...args: [...options: string[], work: (tx: Tx) => unknown]) => {
+          const work = args.pop() as (tx: Tx) => unknown;
+          return measured(new Error(), () => Reflect.apply(target.begin, target, [...args, (tx: Tx) => work(answered(tx))]));
+        };
+      }
+      return Reflect.get(target, prop, target);
+    },
+  });
+};
+
+/** A statement just made from `args`: answered, measured for the traffic's counts (src/db_traffic.ts), and when a call is being timed, one of its steps from now until it is answered. */
+function statement<T>(made: T, args: readonly unknown[]): T {
   if (made instanceof Promise) {
+    carried(made, args);
     const trace = currentTrace();
     if (trace) {
       const start = trace.now();
@@ -357,23 +385,24 @@ export function connect(
   }
 
   const db: Db = {
-    sql,
+    sql: plainly(sql),
     // The call's stack and its viewer are taken here, before any turn: whoever gives the turn may run for another, and the
     // work and what it opens are the opener's.
     one: (team, statement) => {
       const site = new Error();
       const who = viewer();
-      return tried(() => turned(() => viewing(who, () => as(team, who, statement, true, site))), site);
+      return measured(site, () => tried(() => turned(() => viewing(who, () => as(team, who, statement, true, site))), site));
     },
     transaction: (team, work) => {
       const site = new Error();
       const who = viewer();
-      return tried(() => turned(() => viewing(who, () => as(team, who, work, false, site))), site);
+      return measured(site, () => tried(() => turned(() => viewing(who, () => as(team, who, work, false, site))), site));
     },
     async plain(statement) {
+      const site = new Error();
       const { tx, release } = await reserve();
       try {
-        return await statement(tx);
+        return await measured(site, () => statement(tx));
       } finally {
         release();
       }
@@ -383,7 +412,7 @@ export function connect(
       if (prepare) turns.exit(() => kept.warm(name, (on) => viewing(who, () => front.run({ on, busy: false }, call))));
     },
     async live(statement) {
-      if (!own || !direct) return await statement(sql);
+      if (!own || !direct) return await statement(plainly(sql));
       const on = own;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
@@ -398,7 +427,7 @@ export function connect(
         }, liveTimeoutMs);
       });
       try {
-        const result = await Promise.race([statement(on), late]).finally(() => clearTimeout(timer));
+        const result = await Promise.race([statement(plainly(on)), late]).finally(() => clearTimeout(timer));
         if (pooled) console.info("db: the liveness connection is open again");
         pooled = false;
         return result;
@@ -406,7 +435,7 @@ export function connect(
         if (!unopened(error)) throw error;
         if (!pooled) console.warn(`db: the liveness connection couldn't be opened, so the instance's row and leases go through the shared pool: ${error instanceof Error ? error.message : String(error)}`);
         pooled = true;
-        return await statement(sql);
+        return await statement(plainly(sql));
       }
     },
     close: async () => {

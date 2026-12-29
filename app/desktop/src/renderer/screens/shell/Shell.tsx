@@ -25,7 +25,7 @@ import { homeProject, nextWanting, projectId, routeOf, stepProject, type Sidebar
 import { useSidebarProjects } from "./data";
 import { useIconCount } from "./reads";
 import { dropRows, publishRows, useHubRows } from "./hubRows";
-import { goBack, navigate, setRouteHubs, useHubSaid, useNamesHub, useRoute, type Routed } from "./navigation";
+import { currentRoute, goBack, navigate, setRouteHubs, useHubSaid, useNamesHub, useRoute, type Routed } from "./navigation";
 import { PANEL_TABS, served } from "../panel/tabs";
 import { HOME, listView, panelRoute, toHash, type ProjectKey, type Screen } from "./routes";
 import { PanelHandleProvider, PanelSlot, panelUp, useProjectPanel } from "./panel";
@@ -268,17 +268,16 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
   // (start/firstOpen.tsx). Its chat, with the frame around it, loads unseen meanwhile only while a model may be missing,
   // so neither flashes before the other: the hub says so only of a machine degraded or none online
   // (status/row_rules.ts), so with every machine online the chat draws at once, as it does for a workspace this app has
-  // opened before. Going to a screen other than a chat ends the asking.
+  // opened before. Get started reached, however it was (an empty workspace's home opens it too: setup/FirstRun.tsx),
+  // ends the asking: Skip for now shows the chat.
   const scope = useHub();
-  // "ask" while it's asked; "start" once Get started is on its way, the chat still unseen until the route is there.
-  const [firstOpen, setFirstOpen] = useState<"ask" | "start" | false>(() => (asksFirst(scope, base.id === "home", readLast(route.at) !== null) ? "ask" : false));
-  const firstOpenDone = useCallback((start: boolean) => setFirstOpen(start ? "start" : false), []);
+  const [asks, setAsks] = useState(() => asksFirst(scope, base.id === "home", readLast(route.at) !== null));
+  const asked = useCallback(() => setAsks(false), []);
+  if (asks && base.id === "start") setAsks(false);
   const onChat = (base.id === "home" || base.id === "project") && projects?.some((p) => p.hub === route.at) === true;
-  const asking = firstOpen === "ask" && onChat;
+  const asking = asks && onChat && lost === null;
   const mayLackModel = useData((st) => !st.fresh || !Object.values(st.machines).some((m) => m.status === "online") || Object.values(st.machines).some((m) => m.status === "degraded"));
-  const unseen = firstOpen !== false && onChat && (firstOpen === "start" || mayLackModel);
-  // Get started reached: the chat is seen again whenever it's next opened.
-  if (firstOpen === "start" && !onChat) setFirstOpen(false);
+  const unseen = asking && mayLackModel;
   // Its composer couldn't take the focus while it loaded unseen: once the chat shows, it does.
   const wasUnseen = useRef(false);
   useEffect(() => {
@@ -302,7 +301,8 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
     [route, homeRow?.key],
   );
   useEffect(() => {
-    if (home !== null && !sheet) navigate(home, { replace: true });
+    // Never over Get started, when the same commit just went there (FirstOpen's effect runs first): nothing would ask again.
+    if (home !== null && !sheet && currentRoute().id !== "start") navigate(home, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeRow?.key]);
   const back = useSettingsBack(sheet);
@@ -557,7 +557,8 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
                 <PersonalComputerLine />
               </Suspense>
             ) : null}
-            {chrome ? <ConnectionBanner /> : null}
+            {/* Get started too: without it a workspace out of reach left the window blank. */}
+            {chrome || shown.id === "start" ? <ConnectionBanner /> : null}
             {chrome && movedBanner ? (
               <Suspense fallback={null}>
                 <MovedBanner />
@@ -582,7 +583,7 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
               </div>
             ) : (
               <>
-                {asking ? <FirstOpen onDone={firstOpenDone} /> : null}
+                {asking ? <FirstOpen onDone={asked} /> : null}
                 <ChatPool hub={route.at} active={shown.id === "project" ? shown : null} />
                 {shown.id === "project" ? null : (
                   // Keyed by the screen, so going elsewhere after an error opens that screen, not the card.

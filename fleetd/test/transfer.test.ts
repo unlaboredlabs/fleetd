@@ -355,6 +355,7 @@ describe("an import that can't go through changes nothing", () => {
     const a = await start(from);
     await fill(from, a);
     await exportOf(from);
+    stop(a); // Compare the source before and after the refused import with no background writes.
     const { p: to } = await fresh();
     return { from, to, before: stateOf(to) };
   }

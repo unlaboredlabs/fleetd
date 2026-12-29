@@ -6,12 +6,22 @@ import { send } from "../src/hub/executor/sessions.ts";
 import { registerLeadCalls } from "../src/hub/leads/calls.ts";
 import { slots } from "../src/hub/slots/index.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
-import { LeadRelay } from "../src/node/lead/channel.ts";
+import { agentTools, LeadRelay } from "../src/node/lead/channel.ts";
+import type { Snapshot } from "../src/cli/agent_mcp/tools.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome } from "./helpers.ts";
 
 const home = hubHome();
+test("a workspace on its own machines offers no hosted jobs or agent placement", () => {
+  for (const own of [false, true, false]) {
+    const snapshot = agentTools(undefined, undefined, undefined, false, own).snapshot as Snapshot;
+    expect(snapshot.tools.some((t) => t.name === "job_run")).toBe(!own);
+    const spawn = snapshot.tools.find((t) => t.name === "spawn_agent")!;
+    expect(JSON.stringify(spawn).includes("hosted")).toBe(!own);
+    expect("placement" in (spawn.inputSchema.properties as object)).toBe(!own);
+  }
+});
 const { hub } = build(home.dir, { host: "127.0.0.1", port: 0 });
 afterAll(() => {
   hub.db.close();

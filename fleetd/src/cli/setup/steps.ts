@@ -75,6 +75,15 @@ export function line(step: any): [State, string, string | undefined] {
   }
 }
 
+/** The step says only that a computer has no Claude login, which connecting a model settles, not the step's own guide. */
+export const waitsForLogin = (step: any) => /\bclaude is not logged in\b/i.test(String(step.said ?? ""));
+
+/** The steps without what the open model step says already. */
+export function saidOnce(steps: any[]): any[] {
+  const open = steps.some((step) => step.id === "claude" && step.status !== "done");
+  return open ? steps.filter((step) => step.id === "claude" || !waitsForLogin(step)) : steps;
+}
+
 export function show(list: Checklist, steps: any[]) {
   for (const step of steps) {
     const [state, detail, fix] = line(step);

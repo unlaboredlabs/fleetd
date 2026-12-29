@@ -65,7 +65,7 @@ function shellDecision(cmd: string, policy: Policy) {
   return any(policy.ask) || (policy.approval && !allowed) ? "ask" : "accept";
 }
 
-function files(item: Wire): Call[] {
+export function files(item: Wire): Call[] {
   const calls: Call[] = [];
   for (const change of item.changes ?? []) {
     for (const path of [change.path, change.kind?.move_path]) {

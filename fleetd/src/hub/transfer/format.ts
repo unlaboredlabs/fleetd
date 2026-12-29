@@ -31,7 +31,7 @@ export const PART_BYTES = 8 * 1024 * 1024;
 /** No part's rows are larger than this unpacked: a guard against a part that isn't one. */
 const PART_MAX = 1024 * 1024 * 1024;
 const HEADER_MAX = 1024 * 1024;
-const MANIFEST_MAX = 1024 * 1024 * 1024;
+export const MANIFEST_MAX = 1024 * 1024 * 1024;
 
 export const tablePartPath = (table: string, n: number) => `tables/${table}/${String(n).padStart(6, "0")}.jsonl.gz`;
 export const filePartPath = (n: number) => `files/${String(n).padStart(8, "0")}`;

@@ -12,7 +12,8 @@
 //   the node says how its dial went the same way (`{"op":"tailnetDialed","channel"[,"error"]}`), and one per tailnet
 //   name lookup (`{"tailnetDns":{"name","type"}}`), on which the node sends the answer and ends it.
 // - DATA: bytes of a channel, at most CHUNK of them a frame.
-// - END: the sender sends nothing more on the channel (a half-close). A channel is done once both sides ended it.
+// - END: the sender sends nothing more on the channel (a half-close). A channel is done once both sides ended it. One
+//   byte with it (REFUSED) says that the channel wasn't taken: nothing sent on it was read, so it may be sent again.
 // - CREDIT: a u32: the receiver handed that many more of the channel's bytes on. A sender keeps at most WINDOW bytes
 //   of a channel unacknowledged, and stops reading the channel's end until credit comes back, so one slow reader holds
 //   back only its own channel.
@@ -39,6 +40,8 @@ export type HostInfo = { protocol: number; refused: Refusal | null | undefined }
 
 export const FRAME = { OPEN: 1, DATA: 2, END: 3, CREDIT: 4 } as const;
 const HEADER = 9;
+/** What an END carries for a channel that was refused. A side of before this passes over it. */
+const REFUSED = Uint8Array.of(1);
 /** The most bytes of a channel in one DATA frame. */
 export const CHUNK = 64 * 1024;
 /** The most bytes of a channel in flight unacknowledged, each way. */
@@ -89,13 +92,23 @@ export class Frames {
   }
 }
 
-type Channel = { local: Duplex; credit: number; sentEnd: boolean; gotEnd: boolean };
+type Channel = {
+  local: Duplex;
+  credit: number;
+  sentEnd: boolean;
+  gotEnd: boolean;
+  /** Until the other side took the channel: all that was sent on it, and what is done should it be refused. */
+  untaken?: { sent: Buffer[]; refused: (sent: Buffer) => void };
+  /** Lets go of `local`, which stays open. */
+  off: () => void;
+};
 
 /** What one side of a link does with what the other sends. */
 export type MuxHooks = {
   /** A control message. */
   control: (message: Record<string, unknown>) => void;
-  /** The other side opened `channel` to `target`: its local end, or undefined to refuse it (it is ended at once). */
+  /** The other side opened `channel` to `target`: its local end, or undefined (or one already destroyed) to refuse it:
+   * it is ended at once, and the other side is told that nothing of it was read. */
   open: (channel: number, target: Target) => Duplex | undefined;
   /** The link is gone, with every channel on it. */
   closed: (why: string) => void;
@@ -132,14 +145,17 @@ export class Mux {
     this.#send(frame(FRAME.DATA, CONTROL, bytes));
   }
 
-  /** Opens `channel` to `target` on the other side, `local` its end here. */
-  open(channel: number, target: Target, local: Duplex): void {
+  /** Opens `channel` to `target` on the other side, `local` its end here. `refused`: when the other side says it didn't
+   * take the channel, `local` is left open and paused, and this is given what was read of it, instead of its end. */
+  open(channel: number, target: Target, local: Duplex, refused?: (sent: Buffer) => void): void {
     if (this.#closed) {
       local.destroy();
       return;
     }
+    // First its end, which reads nothing before the next tick: an answer may come while the frame is written.
+    this.#attach(channel, local, refused);
+    if (refused) local.resume();
     this.#send(frame(FRAME.OPEN, channel, Buffer.from(JSON.stringify(target))));
-    this.#attach(channel, local);
   }
 
   /** Ends the link and every channel on it. */
@@ -157,8 +173,8 @@ export class Mux {
     if (!this.#closed) this.link.write(bytes);
   }
 
-  #attach(id: number, local: Duplex): void {
-    const c: Channel = { local, credit: WINDOW, sentEnd: false, gotEnd: false };
+  #attach(id: number, local: Duplex, refused?: (sent: Buffer) => void): void {
+    const c: Channel = { local, credit: WINDOW, sentEnd: false, gotEnd: false, off: () => {}, ...(refused && { untaken: { sent: [], refused } }) };
     this.#channels.set(id, c);
     const end = () => {
       if (c.sentEnd || this.#closed) return;
@@ -166,15 +182,16 @@ export class Mux {
       this.#send(frame(FRAME.END, id));
       this.#done(id, c);
     };
-    local.on("data", (chunk: Buffer) => {
+    const data = (chunk: Buffer) => {
       if (c.sentEnd) return;
+      c.untaken?.sent.push(chunk);
       for (let at = 0; at < chunk.length; at += CHUNK) this.#send(frame(FRAME.DATA, id, chunk.subarray(at, at + CHUNK)));
       c.credit -= chunk.length;
       if (c.credit <= 0 || this.link.writableNeedDrain) local.pause();
-    });
-    local.on("end", end);
-    local.on("close", end);
-    local.on("error", () => local.destroy());
+    };
+    const error = () => local.destroy();
+    local.on("data", data).on("end", end).on("close", end).on("error", error);
+    c.off = () => void local.off("data", data).off("end", end).off("close", end).off("error", error);
   }
 
   #done(id: number, c: Channel): void {
@@ -219,12 +236,16 @@ export class Mux {
             return;
           }
           const local = this.hooks.open(f.channel, target);
-          if (local) this.#attach(f.channel, local);
-          else this.#send(frame(FRAME.END, f.channel));
+          if (local && !local.destroyed) this.#attach(f.channel, local);
+          else {
+            local?.on("error", () => {});
+            this.#send(frame(FRAME.END, f.channel, REFUSED));
+          }
           break;
         }
         case FRAME.DATA: {
           if (!c || c.gotEnd) break;
+          c.untaken = undefined;
           const n = f.payload.length;
           // Credit once the bytes left this process: a reader that doesn't read holds back its own channel only.
           const copy = Buffer.from(f.payload);
@@ -234,12 +255,20 @@ export class Mux {
         }
         case FRAME.END:
           if (!c) break;
+          if (f.payload[0] === REFUSED[0] && c.untaken && !c.sentEnd) {
+            this.#channels.delete(f.channel);
+            c.off();
+            c.local.pause();
+            c.untaken.refused(Buffer.concat(c.untaken.sent));
+            break;
+          }
           c.gotEnd = true;
           if (!c.local.destroyed) c.local.end();
           this.#done(f.channel, c);
           break;
         case FRAME.CREDIT:
           if (!c || f.payload.length !== 4) break;
+          c.untaken = undefined;
           c.credit = Math.min(WINDOW, c.credit + f.payload.readUInt32BE(0));
           if (c.credit > 0 && !c.sentEnd && !this.link.writableNeedDrain) c.local.resume();
           break;

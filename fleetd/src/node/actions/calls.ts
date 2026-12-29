@@ -48,6 +48,8 @@ export type CallContext = {
   home: string;
   boxKey?: NodeBoxKey;
   claudeBin: string;
+  /** Its claude, installed first where there is none. */
+  claude(): Promise<string>;
   /** The project's folder; throws not_found for a project this machine doesn't have. */
   projectRoot(projectId: string): string;
   /** The working directory this node started a session in. */
@@ -313,7 +315,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
     case "claude_signin": {
       let out: { loginUrl?: string; fingerprint?: string };
       try {
-        out = await claudeSignin(home, ctx.runnerEnv(), ctx.claudeBin, call.personId, call.code?.trim() || undefined);
+        out = await claudeSignin(home, ctx.runnerEnv(), () => ctx.claude(), call.personId, call.code?.trim() || undefined);
       } catch (error) {
         if (error instanceof CallRefusal) throw error;
         throw invalid((error as Error).message);

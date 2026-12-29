@@ -1,0 +1,281 @@
+// `fleetd managed-commands` (src/managed/hands/computer.ts): the process that holds the place on an agent's computer.
+import { Database } from "bun:sqlite";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { basename, join } from "node:path";
+import { mountOf } from "../src/managed/hands/computer.ts";
+import { Leaf } from "../src/managed/hands/leaf.ts";
+import { onSocket } from "../src/managed/hands/socket.ts";
+import { BASE } from "../src/shared/managed/files.ts";
+import { PROTOCOL } from "../src/shared/managed/wire.ts";
+import { testCgroup } from "./cgroup.ts";
+import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
+import { tempHome, waitFor } from "./helpers.ts";
+
+const cgroup = testCgroup();
+/** Whose the tests are, as the system has it: HOME may be another here. */
+const [username = "", , , , , homedir = ""] = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(process.getuid!())) ?? [];
+const done: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const one of done.splice(0).reverse()) await one();
+}, 30_000);
+afterAll(() => cgroup?.done());
+
+/** As the service's record begins a new disk. */
+const begun = () => Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
+
+let computers = 0;
+function setup() {
+  const home = tempHome();
+  done.push(home.done);
+  const dir = realpathSync(home.dir);
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const own = join(cgroup!.dir, `computer-${++computers}`);
+  const helper = new Leaf(own, "helper");
+  const pids = () => readFileSync(join(helper.dir, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean);
+  done.push(async () => {
+    for (const leaf of [helper, ...Leaf.left(join(own, "run"))]) {
+      leaf.signal("SIGKILL");
+      await leaf.empty(10_000);
+      leaf.remove();
+    }
+    new Leaf(own, "helper").remove();
+    // The two that stand empty between them.
+    for (const name of ["run", ""]) Bun.spawnSync(["rmdir", join(own, name)]);
+  });
+  const call = async (disk = "d1") => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string; error?: string } };
+  };
+  const dial = async ({ port, key }: { port: number; key: string }) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("error", () => {});
+    socket.write(`${key}\n`);
+    return socket;
+  };
+  return { dir, work, helper, pids, call, dial, state: (disk = "d1") => join(dir, "kept/disks", disk, "state/state.sqlite") };
+}
+
+describe.skipIf(!cgroup)("the process that holds the place on a computer", () => {
+  test("is started once, and lives past the call and the link", async () => {
+    const at = setup();
+    const { code, err, line } = await at.call();
+    expect([code, err]).toEqual([0, ""]);
+    const pids = at.pids();
+    expect(pids).toHaveLength(1);
+
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    const ran = join(at.dir, "ran");
+    const first = await at.dial(line);
+    keeper.join(onSocket(first));
+    keeper.begin("1.1", ["/bin/sh", "-c", `echo 1 >> ${ran}; until [ -e ${at.dir}/go ]; do sleep 0.02; done; echo made > out; echo said`], { cwd: at.work, env: { PATH: process.env.PATH! } });
+    await waitFor(() => Bun.file(ran).size > 0, 10_000, "the command");
+    first.destroy();
+    writeFileSync(join(at.dir, "go"), "");
+
+    expect(await at.call()).toEqual({ code: 0, err: "", line });
+    expect(at.pids()).toEqual(pids);
+    keeper.join(onSocket(await at.dial(line)));
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.result).toEqual({ how: "exit", code: 0 });
+    expect(record.output("1.1")).toEqual(["said\n", ""]);
+    expect(record.text(join(at.work, "out"))).toBe("made\n");
+    expect(readFileSync(ran, "utf8")).toBe("1\n");
+  }, 60_000);
+
+  test("begins a new disk with what is in the folder, and gets only what differs from that", async () => {
+    const at = setup();
+    for (const name of ["a", "b"]) writeFileSync(join(at.work, name), name);
+    const { line } = await at.call();
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.edit({ [join(at.work, "b")]: "edited" });
+    keeper.join(onSocket(await at.dial(line)));
+    keeper.begin("1.1", ["/bin/sh", "-c", "cat a b"], { cwd: at.work, env: { PATH: process.env.PATH! }, edits: { after: BASE, to: record.lot } });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.output("1.1")).toEqual(["aedited", ""]);
+    expect([...record.files.keys()]).toEqual([join(at.work, "b")]);
+  }, 60_000);
+
+  test("gives a command, and what that starts, the computer's own way to its programs and home", async () => {
+    const at = setup();
+    const { line } = await at.call();
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(await at.dial(line)));
+    // By env: a shell has a way of its own to programs, which what it starts doesn't get.
+    const script = "/usr/bin/env sh -c 'printenv PATH HOME USER LOGNAME SHELL LANG'";
+    const run = async (op: string, env: Record<string, string>) => {
+      keeper.begin(op, ["/bin/sh", "-c", script], { cwd: at.work, env });
+      await waitFor(() => !!record.ops.get(op)!.end, 10_000, `the end of ${op}`);
+      return record.output(op)[0]!.trim().split("\n");
+    };
+    expect(await run("1.1", {})).toEqual(["/usr/local/bin:/usr/bin", homedir, username, username, "/usr/bin/bash", "C.UTF-8"]);
+    expect(await run("1.2", { PATH: "/usr/bin:/its/own", LANG: "C" })).toEqual(["/usr/bin:/its/own", homedir, username, username, "/usr/bin/bash", "C"]);
+  }, 60_000);
+
+  test("is one, however many calls come at once", async () => {
+    const at = setup();
+    const calls = await Promise.all([at.call(), at.call(), at.call()]);
+    expect(calls.map(({ code }) => code)).toEqual([0, 0, 0]);
+    expect(new Set(calls.map(({ line }) => line.key)).size).toBe(1);
+    expect(at.pids()).toHaveLength(1);
+  }, 60_000);
+
+  test("is stopped for another disk, and closes its own first", async () => {
+    const at = setup();
+    const { line } = await at.call();
+    const pids = at.pids();
+    const other = await at.call("d2");
+    expect(other.code).toBe(0);
+    expect(other.line.key).not.toBe(line.key);
+    expect(at.pids()).toHaveLength(1);
+    expect(at.pids()).not.toEqual(pids);
+    const db = new Database(at.state());
+    expect(db.query("SELECT closed FROM meta").get()).toEqual({ closed: 1 });
+    db.close();
+  }, 60_000);
+
+  test("of another protocol ends its command, which the next one tells of, and is stopped if that takes too long", async () => {
+    const at = setup();
+    const said = join(at.dir, "kept/said");
+    const speaksOther = () => writeFileSync(said, JSON.stringify({ ...JSON.parse(readFileSync(said, "utf8")), protocol: PROTOCOL + 1 }));
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    const ran = join(at.dir, "ran");
+    const begin = (op: string) => {
+      keeper.begin(op, ["/bin/sh", "-c", `echo ${op} >> ${ran}; until [ -e ${at.dir}/go ]; do sleep 0.02; done; echo made > out; echo said`], { cwd: at.work, env: { PATH: process.env.PATH! } });
+      return waitFor(() => existsSync(ran) && readFileSync(ran, "utf8").endsWith(`${op}\n`), 10_000, "the command");
+    };
+    const first = await at.dial((await at.call()).line);
+    keeper.join(onSocket(first));
+    await begin("1.1");
+    first.destroy();
+    speaksOther();
+    const pids = at.pids();
+    for (let n = 0; n < 2; n++) expect(await at.call()).toMatchObject({ code: 1, line: { error: "a command still runs under another release of fleetd" } });
+    expect(at.pids()).toEqual(pids);
+
+    writeFileSync(join(at.dir, "go"), "");
+    let next = await at.call();
+    for (; next.code === 1; next = await at.call()) await Bun.sleep(20);
+    expect(next.code).toBe(0);
+    expect(at.pids()).toHaveLength(1);
+    expect(at.pids()).not.toEqual(pids);
+    const second = await at.dial(next.line);
+    keeper.join(onSocket(second));
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.result).toEqual({ how: "exit", code: 0 });
+    expect(record.output("1.1")).toEqual(["said\n", ""]);
+    expect(record.text(join(at.work, "out"))).toBe("made\n");
+    expect(readFileSync(ran, "utf8")).toBe("1.1\n");
+
+    rmSync(join(at.dir, "go"));
+    await begin("1.2");
+    second.destroy();
+    speaksOther();
+    expect((await at.call()).code).toBe(1);
+    const long = new Date(Date.now() - 11 * 60_000);
+    utimesSync(join(at.dir, "kept/other"), long, long);
+    const last = await at.call();
+    expect(last.code).toBe(0);
+    keeper.join(onSocket(await at.dial(last.line)));
+    await waitFor(() => !!record.ops.get("1.2")!.end, 10_000, "the second end");
+    expect(record.ops.get("1.2")!.end!.result).toMatchObject({ how: "signal" });
+    expect(readFileSync(ran, "utf8")).toBe("1.1\n1.2\n");
+  }, 60_000);
+
+  test("comes back after it was killed, and says when its disk can't", async () => {
+    const at = setup();
+    const { line } = await at.call();
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    const again = await at.call();
+    expect(again.code).toBe(0);
+    expect(again.line.key).not.toBe(line.key);
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    // As after a computer that went down hard, and came back.
+    const db = new Database(at.state());
+    db.run("UPDATE meta SET kernel = 'another'");
+    db.close();
+    for (let i = 0; i < 2; i++) expect(await at.call()).toMatchObject({ code: 3, line: { lost: expect.any(String) } });
+    expect((await at.call("d2")).code).toBe(0);
+  }, 60_000);
+
+  test("takes no connection without its key", async () => {
+    const at = setup();
+    const { line } = await at.call();
+    for (const key of ["", line.key.slice(1), `${line.key.slice(1)}0`, "x".repeat(1_000)]) {
+      const socket = await at.dial({ port: line.port, key });
+      let closed = false;
+      socket.on("close", () => (closed = true));
+      await waitFor(() => closed, 5_000, "it to be closed");
+      expect(socket.bytesRead).toBe(0);
+    }
+  }, 60_000);
+});
+
+// The command itself, which needs root: only where the machine is thrown away after.
+test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd managed-commands runs an agent's commands as the user whose the folder is", async () => {
+  // Not in /tmp: the commands have another one there.
+  const home = mkdtempSync(join(homedir, "fleetd-bun-test-"));
+  const work = join(realpathSync(home), "work");
+  mkdirSync(work);
+  const call = async () => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "managed-commands", "--disk", "d1", "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+    return { line: (await new Response(child.stdout).text()).trim(), code: await child.exited };
+  };
+  const all = "/sys/fs/cgroup/fleetd-commands";
+  try {
+    const { line, code } = await call();
+    expect([line, code]).toEqual([expect.stringContaining('"port"'), 0]);
+    expect(await call()).toEqual({ line, code: 0 });
+    const { port, key } = JSON.parse(line) as { port: number; key: string };
+    const socket = connect(port, "127.0.0.1");
+    socket.write(`${key}\n`);
+    const record = begun();
+    const keeper = new FakeKeeper(record, { also: ["/tmp"] });
+    keeper.join(onSocket(socket));
+    keeper.edit({ [join(work, "in")]: "in" });
+    const run = async (op: string, script: string, tty = false) => {
+      keeper.begin(op, ["/bin/sh", "-c", script], { cwd: work, env: { PATH: process.env.PATH! }, ...(tty && { tty: { cols: 80, rows: 24 }, merge: true }) });
+      await waitFor(() => !!record.ops.get(op)!.end, 20_000, `the end of ${op}`);
+      return [record.ops.get(op)!.end!.result, record.output(op)[0]];
+    };
+    const [uid, gid] = [process.getuid!(), process.getgid!()];
+    expect(await run("1.1", "id -u; id -g; stat -c '%u %g' in; cat /proc/self/cgroup; umask; echo made > out")).toEqual([
+      { how: "exit", code: 0 },
+      `${uid}\n${gid}\n${uid} ${gid}\n0::/fleetd-commands/run/op-1.1\n0022\n`,
+    ]);
+    expect(record.text(join(work, "out"))).toBe("made\n");
+    expect(await run("1.4", "/usr/bin/env sh -c 'printenv HOME USER'")).toEqual([{ how: "exit", code: 0 }, `${homedir}\n${username}\n`]);
+    expect(await run("1.2", "id -u; test -t 0 && echo terminal > /dev/tty", true)).toEqual([{ how: "exit", code: 0 }, `${uid}\r\nterminal\r\n`]);
+    // What a computer's user can do today, a command can: here, sudo.
+    expect(await run("1.3", "sudo -n id -u; sudo -n sh -c 'umask 077; mkdir roots; echo x > roots/x'")).toEqual([{ how: "exit", code: 0 }, "0\n"]);
+    expect(record.text(join(work, "roots/x"))).toBe("x\n");
+    // The agent's /tmp is on its disk and kept in step. The machine's own is as it was, and fleetd's things there are in both.
+    const name = basename(home);
+    expect(await run("1.5", `echo t > /tmp/${name}; ls -d /tmp/.fleetd-box`)).toEqual([{ how: "exit", code: 0 }, "/tmp/.fleetd-box\n"]);
+    expect(record.text(`/tmp/${name}`)).toBe("t\n");
+    expect(existsSync(`/tmp/${name}`)).toBe(false);
+  } finally {
+    Bun.spawnSync(["sudo", "-n", "sh", "-c", `for g in ${all}/run/op-* ${all}/op-helper; do echo 1 > $g/cgroup.kill; done; sleep 0.5; rmdir ${all}/run/* ${all}/op-helper ${all}/run ${all}; rm -rf "$1"`, "sh", home]);
+  }
+}, 90_000);
+
+test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("in a folder of another user, it does what that user may do", async () => {
+  const child = Bun.spawn(["sudo", "-n", process.execPath, join(import.meta.dir, "hands-root.ts"), cgroup!.dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect([out, err, code]).toEqual(["all of it\n", "", 0]);
+}, 90_000);
+
+test("its things are on the mount of the work folder", () => {
+  const mounts = ["/", "/home", "/home/a\\040b", "/home/a", "/proc"].map((at, i) => `${i} 1 0:1 / ${at} rw - ext4 /dev/x rw`).join("\n");
+  expect(["/srv/w", "/home/w", "/home/a b/w", "/home/ab/w"].map((folder) => mountOf(folder, mounts))).toEqual(["/", "/home", "/home/a b", "/home"]);
+  expect(() => mountOf("/home/a", mounts)).toThrow("a mount of its own");
+});

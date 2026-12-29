@@ -1,0 +1,417 @@
+# The workspace machine's image (fleetd/src/managed/vm): builds its Linux and its read-only root from their pinned
+# inputs, runs the walls check in real machines, two side by side, as two workspaces on one server would be, and from
+# main publishes the two files for the servers to fetch.
+#
+# It runs only when the machine's files or this file change, on a pull request and on main, and by hand. It is never a
+# required check: a pull request that doesn't touch those files has no run of it and waits for none.
+#
+# A second job then runs the coding programs themselves in machines of that image, each against a repository made to
+# try it (fleetd/src/managed/vm/check/programs): one row per program, in the run's summary. A test of it that fails
+# holds the image back like a wall that fell; a test that is listed as missing doesn't, it only keeps that program to
+# our own repositories (proven.ts there). Every row is the program itself. Claude Code's runs nowhere but in that job,
+# on GitHub's own runner (github.ts there refuses it on any other computer), against the check's stand-in model, in a
+# home made for the run: the job holds no account and no key, and is given none.
+#
+# Beside them, the walls a server puts around its machines' network (fleetd/src/managed/server/net.ts) are tried with
+# the programs a server has: an older `nft` reads less than a runner's, and takes a rule the newer one wrote for
+# granted as a mistake. The test is the one every pull request runs where it can (fleetd/test/managed_net.test.ts);
+# here it runs in Debian 12 with that system's own nft, ip and conntrack, the oldest a server of ours has, and may
+# not be skipped.
+#
+# The build is fleetd/src/managed/vm/image/build.ts, which fails when what it made is not the image its pins name. The
+# built folder is kept between runs under a key of everything the build reads, so an unchanged image isn't built
+# again: build.ts then only sums the files it finds.
+#
+# Published: one release of this repo, `managed-files`, holds each file under its SHA-256 as its name, so its address
+# is https://github.com/unlaboredlabs/fleetd/releases/download/managed-files/<sha256>. A server knows the sums and
+# sizes from the pins compiled into it and checks what it fetched, so the release needn't be trusted, and a name that
+# is there is never replaced. Only a run on main publishes, and only once every other job of that run held: the
+# machine's walls, each program's row and the server's walls. It publishes with the run's own token: no key of ours,
+# and a pull request's run (a fork's too) has no job that can write.
+#
+# What is published is ours to publish: the kernel we build and a root of Ubuntu's packages with bun, node and gh, all
+# free software. The hypervisor stays at its makers' address (pins.ts), and no coding program is in the image: a
+# machine fetches those itself. Beside each file lies `<sha256>.source.tar`, uploaded before it: for the kernel its
+# source as released and the configuration it was built with (GPL-2.0); for the root every package's source as Ubuntu
+# published it, the list of packages, each one's copyright file and the licence texts. The build's own recipe is this
+# repository at the commit the run's summary names.
+name: Machine image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - fleetd/src/managed/**
+      - fleetd/src/shared/managed/**
+      # The framing of the machine's stream, which lies with today's agents' code. The rest of what the machine's
+      # program loads from outside its folders (a coding program's runner) is left out: it runs inside the walls and
+      # makes none of them.
+      - fleetd/src/node/sandbox/mux.ts
+      - fleetd/src/node/runner/host_link.ts
+      # The coding programs' pinned versions and sums, and how each is started: the programs' check runs on them.
+      - fleetd/src/node/runner/antigravity_spec.ts
+      - fleetd/src/node/runner/host/acp.ts
+      - fleetd/src/node/runner/claude_pins.ts
+      - fleetd/src/node/runner/claude_spec.ts
+      - fleetd/src/node/runner/codex_release.ts
+      - fleetd/src/node/runner/codex_install.ts
+      - fleetd/src/node/runner/codex_spec.ts
+      - fleetd/src/node/runner/opencode_release.ts
+      - fleetd/src/node/runner/opencode.ts
+      - fleetd/src/node/runner/opencode_spec.ts
+      - fleetd/src/node/runner/grok_spec.ts
+      # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
+      - app/desktop/src/shared/toolOptions.ts
+      - fleetd/src/shared/tool_options.ts
+      - fleetd/src/node/runner/host/codex.ts
+      - fleetd/src/sandbox/providers/recipe.ts
+      # The test of the server's walls.
+      - fleetd/test/managed_net.test.ts
+      - fleetd/test/managed_net_main.ts
+      # Ubuntu's day and the pins of bun, node and gh, which the image shares with the agents' computers.
+      - fleetd/src/sandbox/image/Dockerfile
+      - .github/workflows/machine-image.yml
+  pull_request:
+    # As above (fleetd/test/machine_image_ci.test.ts).
+    paths:
+      - fleetd/src/managed/**
+      - fleetd/src/shared/managed/**
+      - fleetd/src/node/sandbox/mux.ts
+      - fleetd/src/node/runner/host_link.ts
+      - fleetd/src/node/runner/antigravity_spec.ts
+      - fleetd/src/node/runner/host/acp.ts
+      - fleetd/src/node/runner/claude_pins.ts
+      - fleetd/src/node/runner/claude_spec.ts
+      - fleetd/src/node/runner/codex_release.ts
+      - fleetd/src/node/runner/codex_install.ts
+      - fleetd/src/node/runner/codex_spec.ts
+      - fleetd/src/node/runner/opencode_release.ts
+      - fleetd/src/node/runner/opencode.ts
+      - fleetd/src/node/runner/opencode_spec.ts
+      - fleetd/src/node/runner/grok_spec.ts
+      # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
+      - app/desktop/src/shared/toolOptions.ts
+      - fleetd/src/shared/tool_options.ts
+      - fleetd/src/node/runner/host/codex.ts
+      - fleetd/src/sandbox/providers/recipe.ts
+      - fleetd/test/managed_net.test.ts
+      - fleetd/test/managed_net_main.ts
+      - fleetd/src/sandbox/image/Dockerfile
+      - .github/workflows/machine-image.yml
+  workflow_dispatch:
+
+# A newer push to a pull request takes the place of its running check. A run on main is never cut off.
+concurrency:
+  group: machine-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: machine image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      kept: ${{ steps.kept.outputs.cache-primary-key }}
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          # As ci.yml's fleetd job's.
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: echo "IMAGE=$RUNNER_TEMP/machine-image" >> "$GITHUB_ENV"
+      - name: The image built before from these inputs
+        id: kept
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/machine-image
+          key: machine-image-${{ hashFiles('fleetd/src/managed/vm/image/**', 'fleetd/src/managed/vm/native/**', 'fleetd/src/sandbox/image/Dockerfile') }}
+      - name: Build
+        run: |
+          docker version --format 'docker {{.Server.Version}}'
+          docker buildx version
+          echo "$(nproc) processors, $(free -m | awk '/^Mem:/ { print $2 }') MB"
+          bun src/managed/vm/image/build.ts "$IMAGE"
+          ls -l "$IMAGE"
+          (cd "$IMAGE" && sha256sum -- *)
+      # Kept as soon as it is built, so a walls check that fails doesn't cost the build again.
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/machine-image
+          key: ${{ steps.kept.outputs.cache-primary-key }}
+      - name: Open /dev/kvm to this job
+        working-directory: ${{ github.workspace }}
+        run: |
+          ls -l /dev/kvm || { echo "::error::This runner has no /dev/kvm: no machine can start on it, so no wall was checked."; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm --settle
+          ls -l /dev/kvm
+          [ -r /dev/kvm ] && [ -w /dev/kvm ]
+      - name: The walls, in two machines side by side
+        env:
+          # For each program checked in a machine. A machine inside a runner's own is slower than on a server.
+          MOST_MS: "600000"
+        run: bun src/managed/vm/check/run.ts "$IMAGE" --two
+      # One machine on a real network: what each kind of box reaches of it and what it doesn't. The check makes a
+      # cable and passes packets on, so it gets a network of its own to change, a container. That one is made of the
+      # machine's own root, which has `ip` and `nft` as pinned (in /fleetd/bin, where the machine keeps its own
+      # tools): nothing is fetched to run it. What it asks of the outside (two public name servers, a few public
+      # sites) is the check's own to say.
+      - name: The way out, on a real network
+        working-directory: ${{ github.workspace }}
+        env:
+          MOST_MS: "600000"
+        run: |
+          sudo mkdir -p /mnt/machine-root
+          sudo mount -o loop,ro "$IMAGE/root.squashfs" /mnt/machine-root
+          sudo tar -C /mnt/machine-root -c . | docker import - machine-root
+          sudo umount /mnt/machine-root
+          docker run --rm --cap-add NET_ADMIN --device /dev/kvm --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+            -e MOST_MS -e PATH=/fleetd/bin:/usr/local/bin:/usr/bin -v "$PWD":/repo:ro -v "$IMAGE":/image:ro -v "$(command -v bun)":/usr/local/bin/bun:ro \
+            -w /repo/fleetd machine-root bun src/managed/vm/check/out.ts /image
+
+  # The coding programs in machines of that image, each with a repository made to try it and a stand-in model on this
+  # runner: no account, no key, and nothing here can write. A program's own files are fetched from its maker and
+  # checked against the sums pinned beside its version. Antigravity and Grok Build stay on this runner, out of the cache.
+  programs:
+    name: machine image (programs)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: |
+          echo "IMAGE=$RUNNER_TEMP/machine-image" >> "$GITHUB_ENV"
+          echo "PROGRAMS=$RUNNER_TEMP/machine-programs" >> "$GITHUB_ENV"
+      - name: The image the walls check ran on
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/machine-image
+          key: ${{ needs.image.outputs.kept }}
+          fail-on-cache-miss: true
+      - name: The programs fetched before at these pins
+        id: fetched
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          # Fetch Antigravity and Grok Build on the runner. Never upload either binary.
+          path: |
+            ${{ runner.temp }}/machine-programs/programs/claude
+            ${{ runner.temp }}/machine-programs/programs/codex
+            ${{ runner.temp }}/machine-programs/programs/opencode
+          key: machine-programs-${{ hashFiles('fleetd/src/node/runner/claude_pins.ts', 'fleetd/src/node/runner/codex_release.ts', 'fleetd/src/node/runner/opencode_release.ts', 'fleetd/src/sandbox/providers/recipe.ts', 'fleetd/src/managed/vm/check/programs/proven.ts') }}
+      - name: Open /dev/kvm to this job
+        working-directory: ${{ github.workspace }}
+        run: |
+          ls -l /dev/kvm || { echo "::error::This runner has no /dev/kvm: no machine can start on it, so nothing was checked."; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm --settle
+          [ -r /dev/kvm ] && [ -w /dev/kvm ]
+      # Claude Code's row needs `sudo` once, for a cable from its machine to the page the check serves on this runner.
+      - name: Each program, with a repository made to try it
+        id: check
+        env:
+          # For one program's whole run in its machine.
+          MOST_MS: "600000"
+        run: |
+          df -h "$RUNNER_TEMP" | tail -1
+          free -m | sed -n 2p
+          bun src/managed/vm/check/programs/run.ts "$IMAGE"
+      # Keep only the named programs. Each use checks them against their pinned sums again.
+      - if: always() && steps.fetched.outputs.cache-hit != 'true' && steps.check.outputs.fetched == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          # Fetch Antigravity and Grok Build on the runner. Never upload either binary.
+          path: |
+            ${{ runner.temp }}/machine-programs/programs/claude
+            ${{ runner.temp }}/machine-programs/programs/codex
+            ${{ runner.temp }}/machine-programs/programs/opencode
+          key: ${{ steps.fetched.outputs.cache-primary-key }}
+
+  server-walls:
+    name: server walls (Debian 12)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+        working-directory: fleetd
+      # The container is root of namespaces of its own, which the test makes; nothing of the runner's network is
+      # touched. The packages are Debian 12's as they are that day, as on a server set up that day.
+      - name: The walls test with Debian 12's nft, ip and conntrack
+        run: |
+          docker run --rm --privileged -e WALLS_MUST_RUN=1 \
+            -v "$GITHUB_WORKSPACE:/repo:ro" -v "$(command -v bun):/usr/local/bin/bun:ro" -w /repo/fleetd \
+            debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c sh -ec '
+              apt-get -qq -o Acquire::Retries=5 update
+              apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends nftables iproute2 conntrack > /dev/null
+              nft --version && conntrack --version && ip -V
+              bun test test/managed_net.test.ts'
+
+  # After every other job, and only when each of them held: a job that failed leaves this one out.
+  publish:
+    name: machine image (publish)
+    needs: [image, programs, server-walls]
+    if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # One at a time, so two runs never upload the same name, and none is cut off halfway.
+    concurrency:
+      group: machine-image-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      RELEASE: managed-files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+        working-directory: fleetd
+      - run: echo "IMAGE=$RUNNER_TEMP/machine-image" >> "$GITHUB_ENV"
+      - name: The image whose walls held
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/machine-image
+          key: ${{ needs.image.outputs.kept }}
+          fail-on-cache-miss: true
+      # build.ts sums what was kept, and builds anew what isn't the pinned image: only that one is published.
+      - name: It is the pinned one
+        working-directory: fleetd
+        run: bun src/managed/vm/image/build.ts "$IMAGE"
+      # A file is there when its address answers, which is what a server asks.
+      - name: What is published already
+        run: |
+          set -euo pipefail
+          cd "$IMAGE"
+          : > "$RUNNER_TEMP/there"
+          for file in vmlinux root.squashfs; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            for name in "$sum" "$sum.source.tar"; do
+              code=$(curl -sIL --retry 5 -o /dev/null -w '%{http_code}' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name")
+              case $code in
+                200) echo "$name" >> "$RUNNER_TEMP/there" ;;
+                404) ;;
+                *)
+                  echo "::error::$name: its address answered $code"
+                  exit 1
+                  ;;
+              esac
+            done
+          done
+          echo "$(wc -l < "$RUNNER_TEMP/there") of 4 files are there"
+      # Without the token: this step fetches from outside. Each fetched file is checked: the kernel's source against
+      # the build's own pin, a package's source against Ubuntu's signed index of the image's day, which apt reads from
+      # the snapshot of that day, and then the files from Ubuntu's archive, or the snapshot for a version the archive
+      # has dropped since.
+      - name: The sources of what isn't
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/publish work=$RUNNER_TEMP/sources
+          mkdir -p "$out" "$work"
+          cd "$IMAGE"
+          while read -r what a b; do
+            case $what in
+              ubuntu) day=$a ;;
+              linux) linux=$a linux_sum=$b ;;
+              bun) bun=$a ;;
+              node | gh) ;;
+              *)
+                echo "::error::The image has a new input, $what. Say above under which licence it may be published, and add its source or licence text here."
+                exit 1
+                ;;
+            esac
+          done < inputs.txt
+          pack() { tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/$1.source.tar" -C "$2" .; }
+
+          kernel=$(sha256sum vmlinux | cut -d' ' -f1)
+          if ! grep -qxF "$kernel" "$RUNNER_TEMP/there"; then
+            mkdir "$work/kernel"
+            curl -fsSL --retry 5 -o "$work/kernel/${linux##*/}" "$linux"
+            echo "$linux_sum  $work/kernel/${linux##*/}" | sha256sum -c -
+            cp kernel.config "$work/kernel/"
+            pack "$kernel" "$work/kernel"
+            cp vmlinux "$out/$kernel"
+          fi
+
+          root=$(sha256sum root.squashfs | cut -d' ' -f1)
+          if ! grep -qxF "$root" "$RUNNER_TEMP/there"; then
+            apt=$work/apt
+            mkdir -p "$work/root/ubuntu" "$apt/lists/partial" "$apt/cache/archives/partial"
+            cp packages.txt inputs.txt notices.tar "$work/root/"
+            # bun's archive has no licence text: the one of its release, which names what is linked into it.
+            tag=${bun%/*} && tag=${tag##*/}
+            curl -fsSL --retry 5 -o "$work/root/bun-LICENSE.md" "https://raw.githubusercontent.com/oven-sh/bun/$tag/LICENSE.md"
+            printf 'Types: deb-src\nURIs: mirror+file:%s\nSuites: noble noble-updates noble-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$apt/mirrors" > "$apt/ubuntu.sources"
+            get=(apt-get -o "Dir::Etc::SourceList=$apt/ubuntu.sources" -o Dir::Etc::SourceParts=/dev/null -o "Dir::State::Lists=$apt/lists" -o "Dir::Cache=$apt/cache" -o Acquire::Languages=none -o Acquire::Retries=5 -o Debug::NoLocking=1)
+            printf 'https://snapshot.ubuntu.com/ubuntu/%s/\n' "$day" > "$apt/mirrors"
+            "${get[@]}" update
+            printf 'http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://snapshot.ubuntu.com/ubuntu/%s/\tpriority:2\n' "$day" > "$apt/mirrors"
+            awk '{ print $3 "=" $4 }' packages.txt | sort -u > "$work/wanted"
+            (cd "$work/root/ubuntu" && xargs "${get[@]}" source --download-only --only-source < "$work/wanted")
+            # Every package's source is there: its description, named without the version's epoch.
+            while IFS="=" read -r name version; do
+              [ -s "$work/root/ubuntu/${name}_${version#*:}.dsc" ] || { echo "::error::no source came for $name $version"; exit 1; }
+            done < "$work/wanted"
+            echo "$(wc -l < "$work/wanted") source packages, $(du -sh "$work/root/ubuntu" | cut -f1)"
+            pack "$root" "$work/root"
+            cp root.squashfs "$out/$root"
+          fi
+          ls -l "$out"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/publish"
+          if [ -n "$(ls)" ]; then
+            gh release view "$RELEASE" > /dev/null 2>&1 ||
+              gh release create "$RELEASE" --prerelease --latest=false --target "$GITHUB_SHA" --title "Files for workspace machines" \
+                --notes "What a server fetches to run workspace machines, each file under its SHA-256 as its name; this is no release of fleetd. Beside a file, \`<sha256>.source.tar\` holds the sources and licence texts of what is in it. .github/workflows/machine-image.yml in this repository makes them and says more."
+            # A file's sources first, so it is never there without them. --clobber: what an upload that was cut off
+            # left under a name, which no address answers for.
+            for file in *.source.tar *; do
+              grep -qxF "$file" "$RUNNER_TEMP/there" || gh release upload "$RELEASE" "$file" --clobber
+              echo "$file" >> "$RUNNER_TEMP/there"
+            done
+          fi
+          cd "$IMAGE"
+          {
+            echo "Built from $GITHUB_SHA. A file's sources and licence texts are at its address with .source.tar added."
+            echo
+            echo "| file | bytes | SHA-256 | address |"
+            echo "|---|---|---|---|"
+            for file in vmlinux root.squashfs; do
+              sum=$(sha256sum "$file" | cut -d' ' -f1)
+              echo "| $file | $(stat -c %s "$file") | $sum | $GITHUB_SERVER_URL/$GH_REPO/releases/download/$RELEASE/$sum |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

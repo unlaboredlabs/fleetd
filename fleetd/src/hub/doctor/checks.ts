@@ -406,11 +406,19 @@ export type MachineView = {
   agentsMac?: boolean;
 };
 
+/** Claude Code isn't on the machine and its node installs it once Claude is signed in to or used there: then the node
+ * reports no problem with it, as it does where it can't. */
+const comesByItself = (info: RunnerInfo) => info.version === undefined && (info.installsOnUse === true || (info.login === "logged_out" && info.problem === undefined));
+
+/** Signing in there installs Claude Code first, so there is no command to run on the machine. */
+const CONNECT_CLAUDE = manual("Connect Claude in Settings › AI & models");
+
 /**
  * The one fix for a machine whose runner is unusable, from the cause its probe reports: the runner missing, a
  * protocol break, logged out. Two causes at once become one ordered sentence; undefined when it reports no cause.
  */
 export function runnerFix(machineId: string, info: RunnerInfo): DoctorFix | undefined {
+  if (comesByItself(info)) return CONNECT_CLAUDE;
   const name = guide.name;
   const install: [string, string] | undefined =
     info.version === undefined
@@ -470,7 +478,9 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
       ? manual(`On ${machineId}, ${guide.loginFix(true)} (${name} goes through ${info.proxy})`)
       : manual(`Log ${name} in on ${machineId}`, guide.loginFix(false));
   let version: DoctorCheck;
-  if (info.version === undefined) {
+  if (comesByItself(info)) {
+    version = machineEntry(machineId, versionCheck, "ok", `${guide.product} isn't on ${machineId} yet: fleetd installs it there once Claude is connected.`);
+  } else if (info.version === undefined) {
     version = machineEntry(
       machineId,
       versionCheck,
@@ -490,8 +500,12 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
         )
       : machineEntry(machineId, versionCheck, "ok", `${name} ${info.version.trim()} is supported.`);
   }
-  const login =
-    info.login === "logged_in"
+  const login = comesByItself(info)
+    ? info.installsOnUse === true
+      ? // Whose account it holds isn't known here, so it is no login that every agent there can use.
+        machineEntry(machineId, loginCheck, "unknown", `${machineId} has no Claude login of its own: agents there use a Claude account connected in fleetd.`)
+      : machineEntry(machineId, loginCheck, "unknown", `${machineId} has no Claude login. Only Claude's models need one.`, CONNECT_CLAUDE)
+    : info.login === "logged_in"
       ? machineEntry(machineId, loginCheck, "ok", `${machineId}: ${setup}.`)
       : info.login === "logged_out"
         ? machineEntry(machineId, loginCheck, "fail", `${machineId}: ${setup}, so agents can't start there.`, loginFix())
@@ -508,7 +522,8 @@ export function runnerChecks(machineId: string, info: RunnerInfo): DoctorCheck[]
             manual(`Put the tested ${name} on ${machineId}`, guide.pinTested),
           )
         : machineEntry(machineId, "runner_conformance", "unknown", `fleetd on ${machineId} has not tested its ${name} yet.`);
-  const out = [version, login, conformance];
+  // What isn't there yet can't have been tested.
+  const out = comesByItself(info) ? [version, login] : [version, login, conformance];
   const selfUpdate = selfUpdateEntry(machineId, name, info);
   if (selfUpdate) out.push(selfUpdate);
   return out;

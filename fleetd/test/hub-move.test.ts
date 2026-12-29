@@ -2,7 +2,8 @@
 // pause and its undo, the upload in pieces with a cut waited out and a dropped upload sent again, each way it stops
 // (a cut too long, a team with data, too big, an older cloud, the sign-in gone, the cloud's import failing, a restart)
 // leaving the hub as it was and its pause lifted, and the machines' hand-off: a code over each linked node's link, a
-// machine offline handed over once it links, a node too old updated first. Never the real cloud.
+// machine offline handed over once it links, a node too old updated first; and the connected tools' sign-ins, which
+// rest from the pause on. Never the real cloud.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,7 +15,10 @@ import { checkExport, exportKey } from "../src/hub/transfer/import.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { CAP_REJOIN } from "../src/shared/node_link.ts";
 import type { HubMove, Machine } from "../src/shared/contracts.ts";
-import { open, place, stateOf, type Opened, type Place } from "./transfer-kit.ts";
+import { importInto, open, place, stateOf, type Opened, type Place } from "./transfer-kit.ts";
+import { getRow, openOwn, putRow, renewDue, renewNow, sealOwn } from "../src/hub/mcp_oauth/index.ts";
+import { start as startSignIns } from "../src/hub/mcp_oauth/loops.ts";
+import { mcpServers } from "../src/hub/mcp_servers/index.ts";
 import { MOVE_HISTORY, SPLIT_BEFORE_LIST } from "../src/hub/transfer/tables.ts";
 import { tempHome } from "./helpers.ts";
 import { loadOrCreateBoxKey } from "../src/shared/sealed_box.ts";
@@ -492,4 +496,239 @@ test("a move begun on a build that kept no table list, taken up here, still send
   await until(k, () => (m.kept.history as { state: string }).state === "done", "the history again");
   expect(k.cloud.c.loaded.length).toBe(sent + 1);
   expect(k.cloud.c.loaded.at(-1)?.rows).toEqual({ events: 5 });
+});
+
+// ---- The connected tools' sign-ins rest while the workspace moves and once it has moved (mcp_oauth) ----
+
+/** A service a tool is signed in to: its token endpoint only. Each renewal it grants replaces the refresh token. */
+function signInService() {
+  const s = {
+    renewals: [] as string[],
+    /** Awaited before each answer: a service slow to answer. */
+    wait: undefined as Promise<void> | undefined,
+    /** Refresh tokens the service has ended. */
+    ended: new Set<string>(),
+    n: 0,
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const form = new URLSearchParams(await req.text());
+      const refresh = form.get("refresh_token") ?? "";
+      s.renewals.push(refresh);
+      await s.wait;
+      if (s.ended.has(refresh)) return Response.json({ error: "invalid_grant", error_description: "revoked" }, { status: 400 });
+      s.ended.add(refresh);
+      s.n++;
+      return Response.json({ access_token: `at-${s.n}`, refresh_token: `rt-${s.n}`, token_type: "Bearer", expires_in: 3600 });
+    },
+  });
+  return { s, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+}
+
+const TEAM_TOOL = { kind: "global" } as const;
+let service: ReturnType<typeof signInService> | undefined;
+afterEach(() => {
+  service?.stop();
+  service = undefined;
+});
+
+/** The workspace's tool "tracker", signed in to a service of the test's, its token due for renewal. */
+function signedIn(k: Kit) {
+  service = signInService();
+  const { url } = service;
+  const hub = k.o.hub;
+  const server = { scope: TEAM_TOOL, name: "tracker", enabled: true, roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http", url: `${url}/mcp` }, env: [], headers: [], oauth: { status: "connected", issuer: url, signingIn: false } };
+  hub.db.conn.query("INSERT INTO mcp_servers (machine_id, project_id, name, data) VALUES ('', '', 'tracker', ?)").run(JSON.stringify(server));
+  const client = { resource: `${url}/mcp`, issuer: url, authorizationEndpoint: `${url}/authorize`, tokenEndpoint: `${url}/token`, clientId: "fleetd-client", registered: true, redirectUri: "http://127.0.0.1/oauth/mcp" };
+  putRow(hub, { scope: TEAM_TOOL, name: "tracker", record: { client, expiresMs: k.o.clock.ms - 1000, lifetimeMs: 3_600_000, pushed: true } as never, access: sealOwn(hub, "at-0"), refresh: sealOwn(hub, "rt-0") });
+  return service.s;
+}
+
+/** The refresh token the workspace keeps for the tool. */
+const refreshOf = (hub: Opened["hub"]) => openOwn(hub, getRow(hub, TEAM_TOOL, "tracker")!.refresh!);
+/** Later than the token lasts: its renewal is due again. */
+const later = (k: Kit) => (k.o.clock.ms += 2 * 3_600_000);
+const signIn = (k: Kit) => mcpServers(k.o.hub).get(TEAM_TOOL, "tracker")?.oauth;
+
+test("a renewal under way when the move begins is saved before the file is packed, and from the pause on nothing is renewed here", async () => {
+  const k = await kit();
+  const s = signedIn(k);
+  let answer!: () => void;
+  s.wait = new Promise<void>((r) => (answer = r));
+  const round = renewDue(k.o.hub);
+  for (let i = 0; s.renewals.length === 0; i++) {
+    if (i > 2000) throw new Error("the renewal never reached the service");
+    await Bun.sleep(1);
+  }
+  try {
+    start(k);
+    // The move waits for the service's answer: nothing is packed or sent with the old sign-in.
+    await until(k, () => k.cloud.c.calls.includes("GET /transfer/v1/imports/check"), "the check before the pack");
+    await Bun.sleep(30);
+    expect(mover(k.o.hub).status().phase).toBe("packing");
+    expect(k.cloud.c.calls.some((c) => c.startsWith("POST /transfer/v1/imports"))).toBe(false);
+    expect(existsSync(join(k.p.home, "move"))).toBe(false);
+  } finally {
+    s.wait = undefined;
+    answer();
+    await round;
+  }
+  expect((await until(k, ended)).phase).toBe("done");
+  expect(refreshOf(k.o.hub)).toBe("rt-1");
+  // What went up carries the sign-in the renewal left, the one the service still takes.
+  const there = place();
+  try {
+    const file = join(there.dir, "moved.tar");
+    writeFileSync(file, Buffer.concat([...k.cloud.c.pieces.entries()].sort(([a], [b]) => a - b).map(([, piece]) => piece)));
+    await importInto(there, file, { passphrase: "a-passphrase-the-hub-made-itself-000000000" });
+    const o = await open(there);
+    try {
+      expect(refreshOf(o.hub)).toBe("rt-1");
+    } finally {
+      o.close();
+    }
+  } finally {
+    there.done();
+  }
+  // Moved: the loop's round and an agent's turned-away token both leave the sign-in to the cloud.
+  later(k);
+  await renewDue(k.o.hub);
+  expect(await renewNow(k.o.hub, TEAM_TOOL, "tracker")).toBe("later");
+  expect(s.renewals).toEqual(["rt-0"]);
+  expect(refreshOf(k.o.hub)).toBe("rt-1");
+});
+
+/** The cloud answers nothing until the returned function is called: a move kept under way. */
+function cloudHeld(k: Kit): () => void {
+  const deps = k.o.hub.peek<MoveDeps>("hub_move_deps")!;
+  const answer = deps.fetch!;
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  deps.fetch = async (url, init) => {
+    await gate;
+    return answer(url, init);
+  };
+  return go;
+}
+
+test("while the move is under way nothing is renewed, and a move that fails, is stopped or is undone lets the sign-ins be renewed here again", async () => {
+  // Refused by the team: the pause lifts with the failure.
+  const failed = await kit();
+  const f = signedIn(failed);
+  failed.cloud.c.check = { empty: false, why: "bots" };
+  let go = cloudHeld(failed);
+  start(failed);
+  expect(await renewNow(failed.o.hub, TEAM_TOOL, "tracker")).toBe("later");
+  await renewDue(failed.o.hub);
+  expect(f.renewals).toEqual([]);
+  go();
+  expect((await until(failed, ended)).paused).toBeUndefined();
+  await renewDue(failed.o.hub);
+  expect(f.renewals).toEqual(["rt-0"]);
+  service?.stop();
+
+  // Stopped by the person.
+  const stopped = await kit();
+  const c = signedIn(stopped);
+  go = cloudHeld(stopped);
+  start(stopped);
+  await renewDue(stopped.o.hub);
+  expect(c.renewals).toEqual([]);
+  mover(stopped.o.hub).cancel();
+  go();
+  expect((await until(stopped, ended)).paused).toBeUndefined();
+  await renewDue(stopped.o.hub);
+  expect(c.renewals).toEqual(["rt-0"]);
+  service?.stop();
+
+  // Moved, then undone.
+  const undone = await kit();
+  const u = signedIn(undone);
+  start(undone);
+  await until(undone, ended);
+  await renewDue(undone.o.hub);
+  expect(u.renewals).toEqual([]);
+  await undone.o.call(undone.o.device().caller, "hub_move_resume");
+  await renewDue(undone.o.hub);
+  expect(u.renewals).toEqual(["rt-0"]);
+  expect(refreshOf(undone.o.hub)).toBe("rt-1");
+});
+
+test("a workspace restarted halfway through its move renews again once the move has ended, and one restarted after it moved still rests", async () => {
+  // Halfway: the pause is kept until the start has ended the move (`recover`), and lifts with it.
+  const k = await kit();
+  const s = signedIn(k);
+  mover(k.o.hub).start({ url: TEAM, key: KEY, team: "acme" });
+  mover(k.o.hub).cancel();
+  await until(k, ended);
+  const m = mover(k.o.hub);
+  (m as unknown as { kept: unknown }).kept = { team: "acme", url: TEAM, since: "2026-10-17T10:00:00.000Z", key: (await sealedKeyOf(k)) ?? "", runId: RUN };
+  (m as unknown as { phase: string }).phase = "idle";
+  k.cloud.c.runState = "uploading";
+  await renewDue(k.o.hub);
+  expect(s.renewals).toEqual([]);
+  m.recover();
+  await until(k, (x) => x.phase === "failed", "the restart's end");
+  await renewDue(k.o.hub);
+  expect(s.renewals).toEqual(["rt-0"]);
+  service?.stop();
+
+  // Moved, then started again: the renewal loop's first round runs before the move's own start, and still rests.
+  const moved = await kit();
+  const t = signedIn(moved);
+  start(moved);
+  expect((await until(moved, ended)).phase).toBe("done");
+  moved.o.close();
+  moved.o = await open(moved.p);
+  moved.o.hub.area("hub_move_deps", () => ({ fetch: moved.cloud.fetch, sleep: async () => Bun.sleep(0), passphrase: () => "unused", version: "1.2.3", cutMs: 60_000, pollMs: 1_000, kdfN: 1024 }) satisfies MoveDeps);
+  later(moved);
+  startSignIns(moved.o.hub);
+  await Bun.sleep(50);
+  expect(await renewNow(moved.o.hub, TEAM_TOOL, "tracker")).toBe("later");
+  expect(t.renewals).toEqual([]);
+  expect(refreshOf(moved.o.hub)).toBe("rt-0");
+});
+
+test("after an Undo, a sign-in the cloud renewed in between is refused here and reads signed out by the service's name", async () => {
+  const k = await kit();
+  const s = signedIn(k);
+  start(k);
+  await until(k, ended);
+  // The cloud workspace renewed it meanwhile: the service has ended the token this copy keeps.
+  s.ended.add("rt-0");
+  await k.o.call(k.o.device().caller, "hub_move_resume");
+  await renewDue(k.o.hub);
+  expect(s.renewals).toEqual(["rt-0"]);
+  expect(signIn(k)).toMatchObject({ status: "signed_out", problem: "`127.0.0.1` ended the sign-in (revoked), so you need to sign in again." });
+});
+
+test("a move stopped during the check before the pack ends at once: it doesn't wait for a renewal under way", async () => {
+  const k = await kit();
+  const s = signedIn(k);
+  let answer!: () => void;
+  s.wait = new Promise<void>((r) => (answer = r));
+  const round = renewDue(k.o.hub);
+  for (let i = 0; s.renewals.length === 0; i++) {
+    if (i > 2000) throw new Error("the renewal never reached the service");
+    await Bun.sleep(1);
+  }
+  try {
+    const go = cloudHeld(k);
+    start(k);
+    mover(k.o.hub).cancel();
+    go();
+    // The check is answered after the Stop: the service still holds the renewal's answer, and the pause is lifted.
+    const stopped = await until(k, ended, "the stopped move's end");
+    expect(s.renewals).toEqual(["rt-0"]);
+    expect(refreshOf(k.o.hub)).toBe("rt-0");
+    expect(stopped.paused).toBeUndefined();
+    expect(mover(k.o.hub).hold()).toBeUndefined();
+  } finally {
+    s.wait = undefined;
+    answer();
+    await round;
+  }
+  expect(refreshOf(k.o.hub)).toBe("rt-1");
 });

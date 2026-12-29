@@ -25,7 +25,9 @@ function tempDir(prefix = "fleetd-unpushed-"): string {
   return d;
 }
 
-function git(cwd: string, ...args: string[]): string {
+const git = (cwd: string, ...args: string[]): string => gitWith(cwd, args);
+
+function gitWith(cwd: string, args: string[], input?: string): string {
   const out = Bun.spawnSync(["git", "-C", cwd, ...args], {
     env: {
       ...process.env,
@@ -35,7 +37,7 @@ function git(cwd: string, ...args: string[]): string {
       GIT_COMMITTER_EMAIL: "devbox@example.test",
       GIT_TERMINAL_PROMPT: "0",
     },
-    stdin: "ignore",
+    stdin: input === undefined ? "ignore" : Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -107,6 +109,27 @@ echo "check.sh: pushable $tree"
 
   const gitDir = git(wt, "rev-parse", "--path-format=absolute", "--git-dir");
   return { root, bare, mainRepo, wt, gitDir, branch };
+}
+
+type Commit = [ref: string, from: string | undefined, files: Record<string, string>];
+
+/**
+ * A writer's repo on `branch` with `commits` in it, oldest first: the ref each goes on, the ref a new one starts from, and
+ * the files it writes. One `git fast-import` makes them all, tracking refs too, as a fetch would leave them: with a
+ * clone, commits, a rebase, pushes and a fetch instead, a test here started 88 git processes.
+ */
+function repoOf(branch: string, commits: Commit[]): string {
+  const wt = tempDir();
+  git(wt, "init", "-b", "main");
+  git(wt, "remote", "add", "origin", join(wt, "never-reached.git"));
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const stream = commits.map(([ref, from, files], i) =>
+    `commit ${ref}\ncommitter devbox <devbox@example.test> ${1_700_000_000 + i} +0000\n${data(`commit ${i}`)}` +
+    (from === undefined ? "" : `from ${from}\n`) +
+    Object.entries(files).map(([path, text]) => `M 100644 inline ${path}\n${data(text)}`).join(""));
+  gitWith(wt, ["fast-import", "--quiet"], stream.join(""));
+  git(wt, "switch", branch);
+  return wt;
 }
 
 // A real session host and Git remote. The socket acknowledges each wake like the hub but
@@ -418,36 +441,27 @@ rl.on("line", (line) => {
     "one commit", "two commits", "same file", "nearby edits", "pruned branch", "pruned squash",
     "partial revert", "pruned partial revert",
   ])("only new work needs a push after a train merge (%s)", (scenario) => {
-    const sameFile = scenario === "same file" || scenario === "nearby edits";
-    const { root, bare, wt, branch } = makeWriterRepo(undefined, sameFile ? "2\n3\n4\n5\n6\nend\n" : "");
+    const branch = "fleetd/T10581-fix";
+    const [writer, main, pushed] = [`refs/heads/${branch}`, "refs/remotes/origin/main", `refs/remotes/origin/${branch}`];
     const partialRevert = scenario.endsWith("partial revert");
     const count = scenario === "two commits" || scenario === "pruned squash" || partialRevert ? 2 : 1;
-    const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "origin/main"), sessionPid: process.pid, marker: "m" };
-    if (count === 2) {
-      writeFileSync(join(wt, partialRevert ? "second.txt" : "file.txt"), "pr-round-2\n");
-      git(wt, "add", "-A");
-      git(wt, "commit", "-m", "PR commit 2");
-      git(wt, "push", "origin", branch);
-    }
-
-    const train = join(root, "train");
-    git(root, "clone", bare, train);
-    if (scenario === "nearby edits") writeFileSync(join(train, "file.txt"), "initial\n2\nanother PR\n4\n5\n6\nend\n");
-    else if (sameFile) writeFileSync(join(train, "file.txt"), "initial\n2\n3\n4\n5\n6\nanother PR\n");
-    else writeFileSync(join(train, "other.txt"), "another PR\n");
-    git(train, "add", "-A");
-    git(train, "commit", "-m", "Advance main");
-    git(train, "switch", branch);
-    git(train, "rebase", "main");
-    git(train, "push", "--force-with-lease", "origin", branch);
-    git(train, "switch", "main");
-    git(train, "merge", "--squash", branch);
-    git(train, "commit", "-m", "Land PR");
-    git(train, "push", "origin", "main");
-
-    // The writer still has the original commit. Its tracking refs now see the rebase and the squash.
-    if (scenario.startsWith("pruned")) git(train, "push", "origin", "--delete", branch);
-    git(wt, "fetch", "--prune", "origin");
+    // file.txt is a first line, the writer's to change, and a tail, which another PR changed in two of these.
+    const sameFile = scenario === "same file" || scenario === "nearby edits";
+    const tail = sameFile ? "2\n3\n4\n5\n6\nend\n" : "";
+    const moved = scenario === "nearby edits" ? "2\nanother PR\n4\n5\n6\nend\n" : sameFile ? "2\n3\n4\n5\n6\nanother PR\n" : "";
+    const second = (rest: string): Commit[2] => partialRevert ? { "second.txt": "pr-round-2\n" } : { "file.txt": `pr-round-2\n${rest}` };
+    const rounds = (rest: string) => [{ "file.txt": `pr-round-1\n${rest}` }, second(rest)].slice(0, count);
+    const onto = (ref: string, base: string, rest: string) => rounds(rest).map((files, i): Commit => [ref, i === 0 ? base : undefined, files]);
+    // The writer still has its original commits. Its tracking refs see the train's rebase of them, unless the merged
+    // branch was pruned, and their squash on main.
+    const wt = repoOf(branch, [
+      ["refs/heads/main", undefined, { "file.txt": `initial\n${tail}` }],
+      ...onto(writer, "refs/heads/main", tail),
+      [main, "refs/heads/main", sameFile ? { "file.txt": `initial\n${moved}` } : { "other.txt": "another PR\n" }],
+      ...(scenario.startsWith("pruned") ? [] : onto(pushed, main, moved)),
+      [main, undefined, Object.assign({}, ...rounds(moved))],
+    ]);
+    const input = { cwd: wt, sessionStartHead: git(wt, "rev-parse", "main"), sessionPid: process.pid, marker: "m" };
     expect(git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")).toBe(String(count));
     expect(inspectUnpushed(input)).toBeUndefined();
 

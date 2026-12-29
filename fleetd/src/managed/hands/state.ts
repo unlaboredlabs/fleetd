@@ -1,0 +1,175 @@
+// What a place keeps through a restart of its own, in one SQLite file outside the folders it watches.
+//
+// Nothing here waits for the disk to have it, and the files of the commands never do either: written is written for any
+// other process, whatever becomes of this one. Only a machine that goes down hard loses it. Such a disk is `Lost` as a
+// whole, even if most of it is there, and the agent goes on from the record on another one.
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import type { End, Two } from "../../shared/managed/operation.ts";
+
+/** This disk isn't what it was when its place last ran, or is another's: it can't be used under this name again. */
+export class Lost extends Error {}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta(
+  one INTEGER PRIMARY KEY CHECK(one = 1),
+  disk TEXT NOT NULL,
+  kernel TEXT NOT NULL,
+  closed INTEGER NOT NULL DEFAULT 0,
+  boot INTEGER NOT NULL DEFAULT 0,
+  indexed INTEGER NOT NULL DEFAULT 0,
+  holder INTEGER NOT NULL DEFAULT 0,
+  us INTEGER NOT NULL,
+  own INTEGER NOT NULL DEFAULT 0,
+  got INTEGER NOT NULL DEFAULT 0,
+  also INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE TABLE IF NOT EXISTS op(
+  op TEXT PRIMARY KEY,
+  asked TEXT NOT NULL,
+  passed1 INTEGER,
+  passed2 INTEGER,
+  end TEXT,
+  saved INTEGER NOT NULL DEFAULT 0,
+  left INTEGER NOT NULL DEFAULT 0
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS refused(no INTEGER PRIMARY KEY, paths TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS file(
+  dir TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ino INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  mode INTEGER NOT NULL DEFAULT 0,
+  mtime REAL NOT NULL DEFAULT 0,
+  ctime REAL NOT NULL DEFAULT 0,
+  young INTEGER NOT NULL DEFAULT 0,
+  hash TEXT,
+  lot INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  held INTEGER NOT NULL DEFAULT 0,
+  went INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(dir, name)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS file_changed ON file(lot, dir, name) WHERE lot > 0;
+CREATE INDEX IF NOT EXISTS file_young ON file(young) WHERE young = 1;
+CREATE INDEX IF NOT EXISTS file_held ON file(held) WHERE held = 1;
+CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
+CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
+`;
+
+/** `closed`: its place was closed, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
+ * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
+ * took the changes of too, a bit for each (./files.ts). A disk that was made before there was this has none. */
+type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number };
+/** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
+ * `end`: until that is saved; `ended` stays true. */
+export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };
+type OpRow = { op: string; asked: string; passed1: number | null; passed2: number | null; end: string | null; saved: number; left: number };
+
+const kernel = (): string => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+const op = (r: OpRow): Op => ({
+  op: r.op,
+  asked: r.asked,
+  ...(r.passed1 === null ? {} : { passed: [r.passed1, r.passed2!] }),
+  ...(r.end === null ? {} : { end: JSON.parse(r.end) as End }),
+  ended: r.end !== null || r.saved === 1,
+  saved: r.saved === 1,
+  left: r.left === 1,
+});
+
+/** Whether a command there has no end yet, asked by another process than the place, which may be another release's. */
+export function busy(file: string): boolean {
+  const db = new Database(file, { readonly: true });
+  try {
+    return db.query("SELECT 1 FROM op WHERE end IS NULL AND saved = 0").get() !== null;
+  } finally {
+    db.close();
+  }
+}
+
+export class State {
+  readonly db: Database;
+  #meta: Meta;
+
+  /** `base`: the newest lot of the keeper's that a new disk was made with. */
+  constructor(file: string, disk: string, base: number) {
+    this.db = new Database(file, { create: true, strict: true });
+    this.db.run("PRAGMA journal_mode = WAL");
+    this.db.run("PRAGMA synchronous = FULL");
+    this.db.run(SCHEMA);
+    this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
+    this.#meta = this.db.query("SELECT * FROM meta").get() as Meta;
+    const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : this.#meta.kernel !== kernel() && !this.#meta.closed ? "its machine went down while it was in use" : undefined;
+    if (why) {
+      this.db.close();
+      throw new Lost(why);
+    }
+    // From here on the disk is in use, and that is written before anything is changed.
+    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel() });
+    this.db.run("PRAGMA synchronous = OFF");
+  }
+
+  get meta(): Readonly<Meta> {
+    return this.#meta;
+  }
+  set(some: Partial<Meta>): void {
+    const names = Object.keys(some) as (keyof Meta)[];
+    this.db.query(`UPDATE meta SET ${names.map((n) => `${n} = ?`).join(", ")}`).run(...names.map((n) => some[n]!));
+    this.#meta = { ...this.#meta, ...some };
+  }
+
+  op(name: string): Op | undefined {
+    const row = this.db.query("SELECT * FROM op WHERE op = ?").get(name) as OpRow | null;
+    return row ? op(row) : undefined;
+  }
+  /** Those that aren't saved yet. */
+  open(): Op[] {
+    return (this.db.query("SELECT * FROM op WHERE saved = 0").all() as OpRow[]).map(op);
+  }
+  /** Those that left something here. */
+  left(): string[] {
+    return (this.db.query("SELECT op FROM op WHERE left = 1").all() as { op: string }[]).map((r) => r.op);
+  }
+  begun(name: string, asked: string): void {
+    this.db.query("INSERT INTO op(op, asked) VALUES (?, ?)").run(name, asked);
+  }
+  passed(name: string, [out, err]: Two): void {
+    this.db.query("UPDATE op SET passed1 = ?, passed2 = ? WHERE op = ?").run(out, err, name);
+  }
+  ended(end: End): void {
+    this.db.query("UPDATE op SET end = ?, left = ? WHERE op = ?").run(JSON.stringify(end), end.left ? 1 : 0, end.op);
+  }
+  saved(name: string): void {
+    this.db.query("UPDATE op SET saved = 1, end = NULL WHERE op = ?").run(name);
+  }
+  /** What it left is gone, and what it changed is in the lots up to `lot`. An end that isn't saved yet says so. */
+  home(name: string, lot: number): void {
+    const { end } = this.op(name)!;
+    this.db.query("UPDATE op SET left = 0 WHERE op = ?").run(name);
+    if (end) this.ended({ ...end, left: undefined, lot });
+  }
+
+  /** The keeper's lot `no` is in its place, but for these paths. They are kept: a command may ask for it again long after. */
+  took(no: number, paths: readonly string[]): void {
+    this.db.transaction(() => {
+      if (paths.length) this.db.query("INSERT OR REPLACE INTO refused VALUES (?, ?)").run(no, JSON.stringify(paths));
+      this.set({ us: no });
+    })();
+  }
+  refused(after: number, to = Number.MAX_SAFE_INTEGER): { no: number; refused: string[] }[] {
+    const rows = this.db.query("SELECT no, paths FROM refused WHERE no > ? AND no <= ? ORDER BY no").all(after, to) as { no: number; paths: string }[];
+    return rows.map(({ no, paths }) => ({ no, refused: JSON.parse(paths) as string[] }));
+  }
+
+  /** `closed` only when the whole disk is written: the next machine may use it. */
+  close(closed = false): void {
+    if (closed) {
+      this.db.run("PRAGMA synchronous = FULL");
+      this.set({ closed: 1 });
+      this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    this.db.close();
+  }
+}

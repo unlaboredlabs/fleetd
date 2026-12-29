@@ -1,0 +1,438 @@
+// The folders whose files are kept in step, and the way to one file in them.
+//
+// This process runs beside the box that commands run in, not inside it: they have the same user there, and could end it or
+// change its notes of what already ran. So it has rights they don't, and they can put a link in the place of a folder at
+// any moment. Every call on a file therefore goes the same way, to read, write, list or remove: its folder is held open,
+// found by the kernel below ours without following a link, the file is named from the folder held, and the call is made
+// as the user whose the files are (./user.ts).
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { BadMessage } from "../../shared/managed/wire.ts";
+import { closeQuietly, denied, EXCHANGE, folderBeneath, NOREPLACE, O_CLOEXEC, O_PATH, rename, self } from "./libc.ts";
+import { type Owner, User } from "./user.ts";
+
+/** A folder as messages name it, and where it is for this process. */
+export type Root = { path: string; dir: string };
+
+export const split = (path: string): { dir: string; name: string } => {
+  const at = path.lastIndexOf("/");
+  return { dir: path.slice(0, at), name: path.slice(at + 1) };
+};
+
+const failure = (path: string, what: string, code: string): Error => Object.assign(new Error(`${path} ${what}`), { code });
+export const gone = (path: string): Error => failure(path, "isn't there any more", "ENOENT");
+const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as NodeJS.ErrnoException).code ?? "");
+
+/** Whether what was taken from its place `path`, and is at `at` now, is what its taker knew of. It never throws. */
+export type Known = (path: string, at: string) => Generator<void, boolean>;
+
+/** The one thing in the bin that isn't to be removed: it was taken from its place, and whether it may go is still to be
+ * seen. Beside it is a note of what that takes, written before, so that a process after this one can end it. */
+const TAKEN = "taken";
+const NOTE = "note";
+/** `ours`: what was put in its place, and may be found in either. */
+type Note = { path: string; ours?: Ours };
+type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
+/** To put something back. Each time it doesn't go, a command changed something on its way in the moment before. */
+const TRIES = 100;
+const NAME_BYTES = 255;
+/** `name`, or the `n`th one beside it. What is too long for that loses its last letters. */
+function beside(name: string, n: number): string {
+  if (!n) return name;
+  const letters = [...name];
+  while (Buffer.byteLength(`${letters.join("")}.${n}`) > NAME_BYTES) letters.pop();
+  return `${letters.join("")}.${n}`;
+}
+
+const hold = (dir: string): number => openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+/** This process has more to do. */
+const TURN_MS = 8;
+
+export class Tree {
+  readonly #roots: { path: string; fd: number }[];
+  /** The folder used last: files come folder by folder. */
+  #held: { path: string; fd: number } | undefined;
+  readonly #user: User | undefined;
+  readonly #bin: number;
+  #binned = 0;
+  #emptying: Promise<void> | undefined;
+  #closed = false;
+
+  /** What is taken away goes to `bin` in one move, out of reach by any path, before it is removed there. Without an
+   * `owner` everything is this process's own. */
+  constructor(roots: readonly Root[], bin: string, owner?: Owner) {
+    this.#roots = roots.map(({ path, dir }) => ({ path, fd: hold(dir) }));
+    this.#bin = hold(bin);
+    this.#user = owner && new User(owner);
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.#emptying;
+    this.forget();
+    for (const { fd } of this.#roots) closeQuietly(fd);
+    closeQuietly(this.#bin);
+  }
+
+  /** Folders may have moved: the next one is looked for anew. */
+  forget(): void {
+    closeQuietly(this.#held?.fd);
+    this.#held = undefined;
+  }
+
+  get roots(): string[] {
+    return this.#roots.map(({ path }) => path);
+  }
+
+  /** As the user whose the files are, on what no command can reach. */
+  as<T>(work: () => T): T {
+    return this.#user ? this.#user.as(work) : work();
+  }
+
+  /** One call on something in the folders, as that user. What only the rights of `things` keep from it is done all the
+   * same if they are its own: it could change them. */
+  #call<T>(work: () => T, ...things: (number | string)[]): T {
+    try {
+      return this.as(work);
+    } catch (e) {
+      const user = this.#user;
+      if (!user || !denied(e)) throw e;
+      const own = (thing: number | string) => (typeof thing === "number" ? fstatSync(thing) : lstatSync(thing, { throwIfNoEntry: false }))?.uid === user.owner.uid;
+      if (!user.owner.sudo && !things.every(own)) throw e;
+      return user.as(work, true);
+    }
+  }
+
+  /** Holds the folder `path` below the folder `fd`. */
+  #below(fd: number, path: string): number | undefined {
+    try {
+      return this.as(() => folderBeneath(fd, path));
+    } catch (e) {
+      if (!this.#user || !denied(e)) throw e;
+    }
+    // One on the way forbids it: from one to the next, as it may be the user's own.
+    let at: number | undefined = fd;
+    for (const name of path.split("/")) {
+      const from: number = at;
+      try {
+        at = this.#call(() => folderBeneath(from, name), from);
+      } finally {
+        if (from !== fd) closeSync(from);
+      }
+      if (at === undefined) return undefined;
+    }
+    return at;
+  }
+
+  /** The folder `path` itself, held, or undefined when there is none. */
+  #folder(path: string): number | undefined {
+    if (this.#held?.path !== path) {
+      const root = this.#roots.find((r) => path === r.path || path.startsWith(`${r.path}/`));
+      if (!root) throw new BadMessage(`${path} isn't in a folder that is kept in step`);
+      const fd = this.#below(root.fd, path.slice(root.path.length + 1) || ".");
+      if (fd === undefined) return undefined;
+      this.forget();
+      this.#held = { path, fd };
+    }
+    return this.#held!.fd;
+  }
+
+  /** What is named `path`, from its folder, held. Undefined without that. */
+  #at(path: string): { folder: number; at: string } | undefined {
+    const { dir, name } = split(path);
+    const folder = this.#folder(dir);
+    return folder === undefined ? undefined : { folder, at: `${self(folder)}/${name}` };
+  }
+  /** The same where the folder must be there. */
+  #there(path: string): { folder: number; at: string } {
+    const there = this.#at(path);
+    if (!there) throw gone(split(path).dir);
+    return there;
+  }
+
+  has(folder: string): boolean {
+    return this.#folder(folder) !== undefined;
+  }
+
+  stat(path: string): Stats | undefined {
+    const there = this.#at(path);
+    return there && this.#call(() => lstatSync(there.at, { throwIfNoEntry: false }), there.folder);
+  }
+
+  link(path: string): Buffer | undefined {
+    const there = this.#at(path);
+    try {
+      return there && this.#call(() => readlinkSync(there.at, "buffer"), there.folder);
+    } catch (e) {
+      // Nothing, or no link any more.
+      if (isCode(e, "ENOENT", "EINVAL")) return undefined;
+      throw e;
+    }
+  }
+
+  /** The names in the folder `path`, once `first` was done with it. Undefined when it says nobody may know. */
+  names(path: string, first?: (folder: string) => void): string[] | undefined {
+    try {
+      const folder = this.#folder(path);
+      if (folder === undefined) return [];
+      return this.#call(() => {
+        first?.(self(folder));
+        return readdirSync(`${self(folder)}/.`);
+      }, folder);
+    } catch (e) {
+      if (denied(e)) return undefined;
+      if (isCode(e, "ENOENT", "ENOTDIR")) return [];
+      throw e;
+    }
+  }
+
+  /** Holds a file, which opens nothing: a pipe or device has something happen when it is opened. Undefined when it is no file. */
+  #file(path: string): { held: number; stat: Stats } | undefined {
+    const there = this.#at(path);
+    if (!there) return undefined;
+    let held: number;
+    try {
+      held = this.#call(() => openSync(there.at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC), there.folder);
+    } catch (e) {
+      if (isCode(e, "ENOENT")) return undefined;
+      throw e;
+    }
+    const stat = fstatSync(held);
+    if (stat.isFile()) return { held, stat };
+    closeSync(held);
+    return undefined;
+  }
+
+  /** Opens a file to read. Undefined when it is none any more, or can't be read. */
+  open(path: string): { fd: number; stat: Stats } | undefined {
+    try {
+      const file = this.#file(path);
+      if (!file) return undefined;
+      try {
+        return { fd: this.#call(() => openSync(self(file.held), constants.O_RDONLY | O_CLOEXEC), file.held), stat: file.stat };
+      } finally {
+        closeSync(file.held);
+      }
+    } catch (e) {
+      if (denied(e)) return undefined;
+      throw e;
+    }
+  }
+
+  /** Whether the bytes of a file can be read, which its rights and whose it is mostly say already. */
+  readable(path: string, { uid, mode }: Stats): boolean {
+    const owner = this.#user?.owner;
+    if (owner?.sudo || (owner ? uid === owner.uid : uid === process.getuid?.() && mode & 0o400)) return true;
+    const file = this.open(path);
+    closeQuietly(file?.fd);
+    return file !== undefined;
+  }
+
+  /** What is at `at`, which was taken from its place, and the names in it. */
+  peek(at: string): Stats | undefined {
+    return this.#call(() => lstatSync(at, { throwIfNoEntry: false }), `${split(at).dir}/.`);
+  }
+  list(at: string): string[] {
+    return this.#call(() => readdirSync(`${at}/.`), at);
+  }
+
+  /** Takes away what is named `path`, with all that is in it, if that is all `known`. */
+  *clear(path: string, known: Known): Generator<void> {
+    const { folder, at } = this.#at(path) ?? {};
+    if (folder === undefined || at === undefined) return;
+    this.#note({ path });
+    try {
+      this.#call(() => renameSync(at, this.#inBin(TAKEN)), folder, at);
+    } catch (e) {
+      if (isCode(e, "ENOENT")) return;
+      throw e;
+    }
+    if (!(yield* this.#judge({ path }, known, this.#letGo()))) throw gone(path);
+  }
+
+  #inBin(name: string): string {
+    return `${self(this.#bin)}/${name}`;
+  }
+  #note(note: Note): void {
+    writeFileSync(this.#inBin(NOTE), JSON.stringify(note), { mode: 0o600 });
+  }
+  /** The folder held, which is the caller's to close from here on. */
+  #letGo(): number {
+    const { fd } = this.#held!;
+    this.#held = undefined;
+    return fd;
+  }
+
+  /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it.
+   * It comes before anything else is looked at: what is `known` must still speak of the time it was taken. */
+  *settle(known: Known): Generator<void> {
+    if (!this.peek(this.#inBin(TAKEN))) return;
+    const note = JSON.parse(readFileSync(this.#inBin(NOTE), "utf8")) as Note;
+    if (!(yield* this.#judge(note, known)) && this.peek(this.#inBin(TAKEN))) this.#discard();
+  }
+
+  /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
+  *#judge(note: Note, known: Known, folder?: number): Generator<void, boolean> {
+    try {
+      const all = yield* known(note.path, this.#inBin(TAKEN));
+      if (all) this.#discard();
+      else this.#back(note, folder);
+      return all;
+    } finally {
+      closeQuietly(folder);
+    }
+  }
+
+  #discard(): void {
+    const taken = this.#inBin(TAKEN);
+    if (this.peek(taken)?.isDirectory()) this.#call(() => renameSync(taken, this.#inBin(`${Date.now()}-${++this.#binned}`)), taken);
+    else this.as(() => unlinkSync(taken));
+  }
+
+  /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
+   * wherever that is by now. What stays is ours, if no command changed it, or nothing. */
+  #back({ path, ours }: Note, folder?: number): void {
+    const { dir, name } = split(path);
+    const taken = this.#inBin(TAKEN);
+    const isOurs = (at: string, where: number) => {
+      const st = this.#call(() => lstatSync(at, { throwIfNoEntry: false }), where);
+      return !!st && !!ours && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
+    };
+    let to = folder;
+    for (let tries = 1, n = 0; this.peek(taken) && !isOurs(taken, this.#bin); tries++) {
+      if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
+      try {
+        const into = (to ??= this.#folder(this.#again(dir)));
+        if (into === undefined) continue;
+        const at = `${self(into)}/${beside(name, n)}`;
+        const swaps = isOurs(at, into);
+        try {
+          this.#call(() => rename(taken, at, swaps ? EXCHANGE : NOREPLACE), into, taken);
+        } catch (e) {
+          if (!isCode(e, "EEXIST")) throw e;
+          n++;
+        }
+      } catch (e) {
+        if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
+        // Ours went from there in this moment, or the folder did.
+        to = undefined;
+        this.forget();
+      }
+    }
+  }
+
+  /** The folder `path`, made again if it went. One that a command has put something else in the place of is made beside that. */
+  #again(path: string): string {
+    if (this.roots.includes(path)) return path;
+    const { dir, name } = split(path);
+    const up = this.#again(dir);
+    for (let n = 0; ; n++) {
+      const at = `${up}/${beside(name, n)}`;
+      const st = this.stat(at);
+      if (st && !st.isDirectory()) continue;
+      if (!st) {
+        this.make(at);
+        this.mode(at, 0o755);
+      }
+      return at;
+    }
+  }
+
+  /** Removes what was taken away, a few milliseconds at a time. What can't be is tried again with the next. */
+  empty(): Promise<void> {
+    return (this.#emptying ??= this.#empty().finally(() => (this.#emptying = undefined)));
+  }
+  async #empty(): Promise<void> {
+    const kept = new Set<string>();
+    let until = performance.now() + TURN_MS;
+    for (;;) {
+      const name = readdirSync(self(this.#bin)).find((one) => one !== TAKEN && one !== NOTE && !kept.has(one));
+      if (!name) return;
+      try {
+        for (const _ of this.#remove(this.#bin, Buffer.from(name))) {
+          if (performance.now() < until) continue;
+          await new Promise(setImmediate);
+          if (this.#closed) return;
+          until = performance.now() + TURN_MS;
+        }
+      } catch {
+        kept.add(name);
+      }
+    }
+  }
+
+  /** Removes what is named `name` in the folder `dir`, held open. A command may still be in it, and work there. */
+  *#remove(dir: number, name: Buffer): Generator<void> {
+    const at = Buffer.concat([Buffer.from(`${self(dir)}/`), name]);
+    if (!this.#call(() => lstatSync(at), dir).isDirectory()) return this.#call(() => unlinkSync(at), dir);
+    const folder = this.#call(() => folderBeneath(dir, name), dir);
+    if (folder === undefined) throw gone(name.toString());
+    try {
+      if (!this.#user) chmodSync(self(folder), 0o700);
+      for (const one of this.#call(() => readdirSync(`${self(folder)}/.`, "buffer"), folder)) {
+        yield* this.#remove(folder, one);
+        yield;
+      }
+    } finally {
+      closeSync(folder);
+    }
+    this.#call(() => rmdirSync(at), dir);
+  }
+
+  /** Moves a file or link that is ready to `path`, and into the place of what is there if that is all `known`. False if a
+   * command had its way with ours in that moment: what is there stands. */
+  *put(from: string, path: string, known: Known): Generator<void, boolean> {
+    const { folder, at } = this.#there(path);
+    try {
+      this.#call(() => rename(from, at, NOREPLACE), folder);
+      return true;
+    } catch (e) {
+      if (!isCode(e, "EEXIST")) throw e;
+    }
+    const { ino, mtimeMs, mode } = lstatSync(from);
+    const note = { path, ours: { ino, mtimeMs, mode } };
+    const taken = this.#inBin(TAKEN);
+    this.#note(note);
+    this.as(() => renameSync(from, taken));
+    try {
+      this.#call(() => rename(taken, at, EXCHANGE), folder, at, taken);
+    } catch (e) {
+      this.as(() => renameSync(taken, from));
+      throw e;
+    }
+    if (yield* this.#judge(note, known, this.#letGo())) return true;
+    if (!this.peek(taken)) return false;
+    this.as(() => renameSync(taken, from));
+    throw gone(path);
+  }
+
+  /** Makes a folder. Its own folder is there, and nothing has its name. */
+  make(path: string): void {
+    const { folder, at } = this.#there(path);
+    this.#call(() => mkdirSync(at, 0o700), folder);
+  }
+
+  /** Gives a folder its rights. */
+  mode(path: string, mode: number): void {
+    const folder = this.#folder(path);
+    if (folder !== undefined) this.#call(() => chmodSync(self(folder), mode), folder);
+  }
+
+  /** Gives a file its mode and time, if it still is what it was: a command may write to it or swap it at any moment. Says what it is then. */
+  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs"> | undefined {
+    const file = this.#file(path);
+    if (!file) return undefined;
+    try {
+      const { ino, size, mtimeMs } = file.stat;
+      if (ino !== was.ino || size !== was.size || mtimeMs !== was.mtimeMs) return undefined;
+      this.#call(() => dress(self(file.held), mode, mtime), file.held);
+      return { ino, size, mtimeMs: fstatSync(file.held).mtimeMs };
+    } finally {
+      closeSync(file.held);
+    }
+  }
+}
+
+export function dress(at: string, mode: number, mtime: number): void {
+  chmodSync(at, mode);
+  utimesSync(at, mtime / 1000, mtime / 1000);
+}

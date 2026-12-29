@@ -42,8 +42,9 @@ export type AcpSpec = {
   ask: string[];
   /** Where the agent's own session id is kept, for the next start's resume. */
   stateFile: string;
-  /** The context, in tokens, past which the host has agy compact its conversation (./host/acp.ts `#over`): the role's
-   * size, as Claude's sessions of the role compact (./claude/compact.ts `compactAt`). None: agy's own, near 540k. */
+  /** The context, in tokens, past which the host has agy compact its conversation where agy doesn't by itself
+   * (./host/acp.ts `#over`): the role's size, as Claude's sessions of the role compact (./claude/compact.ts
+   * `compactAt`). None: agy's own. */
   compactAt?: number;
 };
 
@@ -103,10 +104,10 @@ export function spawnEnv(env: Env, auth: Auth): Env {
   return out;
 }
 
-/** When agy compacts a conversation, in tokens (agy 1.5.15 and later): read by its own terminal and `agy -p`, never by
- * `agy acp` (1.5.29), which compacts a Gemini conversation only past about 540k whatever it says. So the session's host
- * compacts at the role's size itself (AcpSpec `compactAt`); this is set too, for an agy whose ACP server reads it. On
- * the devbox, long writers' model calls averaged 340–370k and peaked at 518k, against Claude's ~200k. */
+/** When agy compacts a conversation, in tokens (agy 1.5.15 and later): `agy acp` reads it since 1.5.32. One before
+ * compacts a Gemini conversation only past about 540k whatever it says, so there the session's host compacts at the
+ * role's size itself (AcpSpec `compactAt`). On the devbox, long writers' model calls averaged 340–370k and peaked at
+ * 518k, against Claude's ~200k. */
 export const AUTO_COMPACT_OVERRIDE = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 
 /** The role's compaction size, as Claude's sessions of the role compact (./claude/compact.ts `compactAt`), for agy;

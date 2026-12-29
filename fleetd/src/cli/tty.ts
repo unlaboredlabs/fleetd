@@ -1,6 +1,7 @@
 // The little of cliclack the CLI uses in a terminal: log lines, intro/outro, confirm, select, input, a spinner and a
 // progress bar. Plain lines and prompts read a line at a time; outside a terminal no command calls these.
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { isatty } from "node:tty";
 
 const bar = "\x1b[90m│\x1b[0m";
@@ -85,33 +86,122 @@ function readSome(buf: Buffer): number {
   }
 }
 
+/** Said when a hidden prompt was given more than its one line at once: nothing of it is used. */
+export const SEVERAL_LINES = "That was several lines at once, and this takes one line. None of it was used: paste or type it again.";
+
+/** How long what follows a line's end may take to come and still be part of the same paste. */
+const SAME_PASTE_MS = 40;
+
+/**
+ * One line that never shows on the screen, in a terminal: the keys aren't echoed. What ends it: the line (`typed`),
+ * Ctrl-C or Ctrl-D (`stopped`), the terminal's end (Ctrl-D's), or `ended` answering true first.
+ *
+ * More than one line at once (a paste of several) is never cut at its first: none of it is used, the person is told,
+ * and the prompt asks again. Line breaks at a paste's end are only its end.
+ */
+async function hidden(prompt: string, ended?: () => Promise<boolean>): Promise<{ ended: true } | { typed: string } | { stopped: "\u0003" | "\u0004" }> {
+  // Raw mode only changes the terminal's settings. It is set before the prompt shows, so that what is typed or pasted
+  // the moment it does isn't echoed either.
+  process.stdin.setRawMode(true);
+  // The keys come through a child that only passes them on, never through a stream of the terminal (readLine). Read
+  // here they would block until the next key, and neither `ended` nor what follows a line's end could be looked at.
+  const reader = Bun.spawn(["/bin/cat"], { stdin: terminal(), stdout: "pipe", stderr: "ignore" });
+  const keys = reader.stdout.getReader();
+  let next = keys.read();
+  /** The keys that came within `ms`, undefined when none did. */
+  const within = async (ms: number) => {
+    const got = await Promise.race([next, Bun.sleep(ms).then(() => undefined)]);
+    if (got !== undefined && !got.done) next = keys.read();
+    return got;
+  };
+  // `ended` is asked beside the keys, never in their place: an answer of its own may take a second, and a key pressed
+  // meanwhile (Ctrl-C) is read as it comes.
+  let left = false;
+  /** The question under way, while one is. */
+  let asking: Promise<boolean> | undefined;
+  const over = (async () => {
+    while (ended !== undefined && !left) {
+      asking = ended();
+      if (await asking) return "over" as const;
+      asking = undefined;
+      await Bun.sleep(100);
+    }
+    return new Promise<never>(() => {});
+  })();
+  over.catch(() => {});
+  /** A line is only what was typed once the question under way says the wait isn't over: an answer that it is comes
+   * first, as whoever asks may have closed what the line was for with it. No other question is asked. Ctrl-C still stops. */
+  const overAfterAll = async (): Promise<"over" | "\u0003" | undefined> => {
+    left = true;
+    while (asking !== undefined) {
+      const got = await Promise.race([next, asking]);
+      if (typeof got === "boolean") return got ? "over" : undefined;
+      if (got.done) return undefined;
+      next = keys.read();
+      if (Buffer.from(got.value).includes(3)) return "\u0003";
+    }
+    return undefined;
+  };
+  try {
+    out(prompt);
+    // A character's bytes may come in two reads: they are put together across them.
+    let decoder = new StringDecoder("utf8");
+    let text = "";
+    for (;;) {
+      const got = await Promise.race([next, over]);
+      if (got === "over") return { ended: true };
+      if (got.done) return { stopped: "\u0004" };
+      next = keys.read();
+      const chars = [...decoder.write(Buffer.from(got.value))];
+      for (const [i, ch] of chars.entries()) {
+        if (ch === "\u0003" || ch === "\u0004") return { stopped: ch };
+        if (ch === "\r" || ch === "\n") {
+          let rest = chars.slice(i + 1).join("");
+          for (let more = await within(SAME_PASTE_MS); more !== undefined && !more.done; more = await within(SAME_PASTE_MS)) rest += decoder.write(Buffer.from(more.value));
+          if (/^[\r\n]*$/.test(rest)) {
+            const after = await overAfterAll();
+            return after === "over" ? { ended: true } : after === undefined ? { typed: text } : { stopped: after };
+          }
+          [decoder, text] = [new StringDecoder("utf8"), ""];
+          out(`\n${SEVERAL_LINES}\n${prompt}`);
+          break;
+        }
+        if (ch === "\u007f" || ch === "\b") text = [...text].slice(0, -1).join("");
+        // A tab is part of what was typed, as it is in a line from a pipe.
+        else if (ch >= " " || ch === "\t") text += ch;
+      }
+    }
+  } finally {
+    left = true;
+    reader.kill("SIGKILL");
+    await reader.exited;
+    process.stdin.setRawMode(false);
+    out("\n");
+  }
+}
+
 /**
  * Reads one line that never shows on the screen (a passphrase): in a terminal the keys aren't echoed; outside one it
  * is stdin's next line. undefined when the person cancels (Ctrl-C, Ctrl-D).
  */
 export async function readHidden(prompt: string): Promise<string | undefined> {
-  const stdin = process.stdin;
-  if (!stdin.isTTY) return readLine();
-  out(prompt);
-  // Raw mode only changes the terminal's settings; the keys are read as readLine reads, never through the stream.
-  stdin.setRawMode(true);
-  try {
-    const buf = Buffer.alloc(64);
-    let text = "";
-    for (;;) {
-      const n = readSome(buf);
-      if (n === 0) return undefined;
-      for (const ch of buf.subarray(0, n).toString("utf8")) {
-        if (ch === "\r" || ch === "\n") return text;
-        if (ch === "\u0003" || ch === "\u0004") return undefined;
-        if (ch === "\u007f" || ch === "\b") text = [...text].slice(0, -1).join("");
-        else if (ch >= " ") text += ch;
-      }
-    }
-  } finally {
-    stdin.setRawMode(false);
-    out("\n");
-  }
+  if (!process.stdin.isTTY) return readLine();
+  const got = await hidden(prompt);
+  return "typed" in got ? got.typed : undefined;
+}
+
+/**
+ * `readHidden`, unless `ended` (polled until it answers true) ends the wait first: a login that finished in the
+ * browser it opened. `typed` is undefined when the input ends (Ctrl-D); Ctrl-C throws Cancelled. Outside a terminal
+ * only the line ends it.
+ */
+export async function readHiddenUntil(prompt: string, ended: () => Promise<boolean>): Promise<{ ended: true } | { ended: false; typed: string | undefined }> {
+  if (!process.stdin.isTTY) return { ended: false, typed: await readLine() };
+  const got = await hidden(prompt, ended);
+  if ("ended" in got) return got;
+  if ("typed" in got) return { ended: false, typed: got.typed };
+  if (got.stopped === "\u0003") throw new Cancelled();
+  return { ended: false, typed: undefined };
 }
 
 /** Thrown when the person cancels a prompt. */

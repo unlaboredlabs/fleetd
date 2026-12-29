@@ -17,7 +17,7 @@ import { HubText } from "../projects/HubText";
 import { openExternal } from "../prs/PrDetail";
 import { SETUP_TOKEN, TOKEN_PLACEHOLDER } from "./claudeModel";
 import { Problem, useMachines, useSave, type Tried } from "./claudeParts";
-import { SIGN_IN_WAIT_MS, signInFailed } from "./GoogleSignIn";
+import { CLAUDE_SIGN_IN_WAIT_MS, SIGN_IN_WAIT_MS, signInFailed } from "./GoogleSignIn";
 import { errorText, useHubCall, useRefetch } from "./hub";
 import { savedHere, worksHere } from "./ownConnect";
 import { Notice } from "./parts";
@@ -91,7 +91,7 @@ export function PlanSignIn({
     setCode("");
     setSign({ step: "starting" });
     (provider === "claude"
-      ? hubCall("claude_signin", on, { timeoutMs: SIGN_IN_WAIT_MS })
+      ? hubCall("claude_signin", on, { timeoutMs: CLAUDE_SIGN_IN_WAIT_MS })
       : hubCall("model_signin", { provider, ...on, ...(attemptId ? { attemptId } : {}) }, { timeoutMs: SIGN_IN_WAIT_MS })
     ).then(
       (out) => {

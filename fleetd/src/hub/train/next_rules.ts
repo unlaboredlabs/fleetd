@@ -5,7 +5,8 @@ import { hostOf, parsePrUrl, prUrl } from "../../shared/git_host.ts";
 import type { Change } from "../../shared/contracts.ts";
 import { parseMs } from "../store/time.ts";
 import { type CheckRun, workflowRun } from "./checks.ts";
-import { BLOCKED_PREFIX, timedOut } from "./notes.ts";
+import { BACK_IDLE_MS, beingFixed, BLOCKED_PREFIX, heldFor, timedOut } from "./notes.ts";
+import { isDraft } from "./states.ts";
 import { NEXT_LABEL } from "./text.ts";
 
 export const LABEL_COLOR = "1d76db";
@@ -26,8 +27,8 @@ export const UPSTREAM_TTL_MS = 10_000;
 
 export type UpstreamPull = { kind: "merged" } | { kind: "open" } | { kind: "closed" } | { kind: "unread"; message: string };
 
-/** The first of a Change's `after` PRs that hasn't merged: the hold, and whether it failed (the lead hears). */
-export type Waiting = { note: string; failed: boolean };
+/** The first of a Change's `after` PRs that hasn't merged: the hold, whether it failed (the lead hears), and whether its host couldn't be read. */
+export type Waiting = { note: string; failed: boolean; unread?: true };
 
 /** Whether where an upstream PR stands needs GitHub's read of it: its newest Change (`latest`) was refused or abandoned, or there is none. */
 export const asksGitHub = (latest: Change | undefined) => {
@@ -56,9 +57,37 @@ export function upstreamOf(repo: string, n: number, latest: Change | undefined, 
       if (s === "refused") [why, failed] = ["the train refused it", true];
       else if (s !== undefined) [why, failed] = ["it left the train unmerged", true];
       else [why, failed] = ["it is not on the train yet", false];
-    } else [why, failed] = [`it could not be read: ${hostOf(repo).name}: ${read.message}`, false];
+    } else return { note: `${WAITING_ON}${repo}#${n}: it could not be read: ${hostOf(repo).name}: ${read.message}`, failed: false, unread: true };
   } else [why, failed] = ["it hasn't merged yet", false];
   return { note: `${WAITING_ON}${repo}#${n}: ${why}`, failed };
+}
+
+/** Who is behind a PR: an agent at work on it now, else the last one to end, how and when; since when it is theirs to fix (`WAIT_FIXING`); and whether its order is closed. */
+export type InHand = { working?: boolean; ended?: { state: string; atMs: number }; fixingMs?: number; orderClosed?: boolean };
+
+const ENDED: Record<string, string> = { failed: "its writer failed with nobody taking it over", cancelled: "its writer was stopped with nobody taking it over" };
+
+/** Whether an upstream PR that hasn't merged moves only if somebody works on it: the train isn't already on its way with it. */
+export const needsHand = (latest: Change | undefined, waiting: Waiting) =>
+  !waiting.unread && !(latest && (timedOut(latest) || ["refused", "abandoned", "ready", "rebasing", "ci", "merging"].includes(latest.state)));
+
+/**
+ * `waiting` as an agent that waits on somebody else's PR should hear of it: failed only once the PR is nobody's active
+ * work, saying which case it is. A failure its writer is on is none: closed, off the train, on hold, its order closed,
+ * or left for BACK_IDLE_MS by a writer that ended. `by` counts only where `needsHand`.
+ */
+export function adrift(latest: Change | undefined, waiting: Waiting, by: InHand, now: number): Waiting {
+  if (latest && heldFor(latest) === "hold") return { note: waiting.note.replace(/: [^:]*$/, ": it is on hold (its `hold` label)"), failed: true };
+  if (asksGitHub(latest) && waiting.failed) return waiting;
+  const still = { ...waiting, failed: false };
+  if (!needsHand(latest, waiting) || by.working) return still;
+  if (by.orderClosed) return { note: `${waiting.note}, and its order is closed`, failed: true };
+  // In review or waiting for it: its reviewers have it, not its writer.
+  if (latest && !beingFixed(latest) && !isDraft(latest) && latest.state !== "needs_rebase" && latest.state !== "ci_failed") return still;
+  if (!latest && !by.ended) return still;
+  if (now - Math.max(by.ended?.atMs ?? 0, by.fixingMs ?? 0, latest ? parseMs(latest.updatedAt) ?? 0 : 0) < BACK_IDLE_MS) return still;
+  const left = by.ended ? (ENDED[by.ended.state] ?? "its writer ended without fixing it") : "no agent is on record as its writer";
+  return { note: `${waiting.note}, and ${left}`, failed: true };
 }
 
 /** `after` as the train keys it: each PR's URL with its repo lowercased, once. */

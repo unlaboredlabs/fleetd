@@ -88,11 +88,14 @@ export const NO_MACHINE: Failure = {
   fix: "add this machine first: fleetd machine add --local (it says if claude needs installing), then fleetd init --step claude",
 };
 
+/** The machine may install Claude Code before it gives the page (hub/link/commands.ts). */
+const CLAUDE_PAGE_MS = 610_000;
+
 export async function signIn(ui: Ui, list: Checklist, machineId: string, admin: AsAdmin): Promise<boolean> {
   list.start("Starting Claude's sign-in");
   try {
     return await admin(async (owner) => {
-      const start = await callFor(owner, "machine_claude_login", { machineId }, 60_000);
+      const start = await callFor(owner, "machine_claude_login", { machineId }, CLAUDE_PAGE_MS);
       list.note(`Open this link and sign in to Claude:\n${start.loginUrl}`);
       const code = await ui.secret(list, "Code the page shows (Enter to skip): ");
       if (!code.trim()) return false;

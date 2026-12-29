@@ -35,8 +35,10 @@ export function tokenIn(output: string): string | undefined {
 
 const hidden = (text: string) => text.replace(TOKEN_LIKE, "sk-ant-…");
 
-function done(personId: string): void {
+/** Ends the person's waiting sign-in: with `login`, only while it is that one. */
+function done(personId: string, login?: Logins): void {
   const w = waiting.get(personId);
+  if (login !== undefined && w?.login !== login) return;
   waiting.delete(personId);
   if (!w) return;
   w.login.end();
@@ -44,14 +46,14 @@ function done(personId: string): void {
 }
 
 /**
- * `claude_signin`: without `code`, a new sign-in started (any waiting one ends) and the page to sign in at; with
- * `code`, that sign-in finished and the subscription's fingerprint. A code Claude refuses leaves the sign-in waiting for
- * another.
+ * `claude_signin`: without `code`, a new sign-in started in the program `claude` answers (any waiting one ends) and the
+ * page to sign in at; with `code`, that sign-in finished and the subscription's fingerprint. A code copied in part
+ * leaves the sign-in waiting for another; a whole one Claude refuses ends it.
  */
 export async function claudeSignin(
   home: string,
   env: Env,
-  claudeBin: string,
+  claude: () => Promise<string>,
   personId: string,
   code: string | undefined,
 ): Promise<{ loginUrl?: string; fingerprint?: string }> {
@@ -66,9 +68,12 @@ export async function claudeSignin(
     const runEnv: Env = { ...env, CLAUDE_CONFIG_DIR: dir, DISABLE_AUTOUPDATER: "1" };
     for (const name of ACCOUNT_CLEARS) delete runEnv[name];
     try {
-      return { loginUrl: await login.start([claudeBin, "setup-token"], runEnv) };
+      const bin = await claude();
+      // Claude Code may have been installed meanwhile, and another sign-in started, in this one's folder.
+      if (waiting.get(personId)?.login !== login) throw new Error("a newer sign-in took this one's place");
+      return { loginUrl: await login.start([bin, "setup-token"], runEnv) };
     } catch (error) {
-      done(personId);
+      done(personId, login);
       throw new Error(hidden((error as Error).message));
     }
   }

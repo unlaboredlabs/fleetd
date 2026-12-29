@@ -29,7 +29,7 @@ import { MachineCap } from "../settings/Agents";
 import { machinePause } from "../settings/claudeModel";
 import { MachineRole } from "../settings/MachineRoles";
 import { DangerButton, GroupNote, Notice, PageFrame, PageHead, PlaceMark, SettingsRow, SettingsSection } from "../settings/parts";
-import { AntigravityRow, SignInForm } from "../settings/GoogleSignIn";
+import { AntigravityRow, CLAUDE_SIGN_IN_WAIT_MS, SignInForm } from "../settings/GoogleSignIn";
 import { machineMark } from "../settings/placesModel";
 import { MachinePhoneRows } from "../settings/Phone";
 import { MachineScreens } from "../settings/Screens";
@@ -280,7 +280,7 @@ function LoginRow({ problem, machineId, onLoggedIn }: { problem: Problem; machin
     setError(undefined);
     setCode("");
     setLogin({ step: "starting" });
-    call("machine_claude_login", { machineId }, { timeoutMs: MACHINE_WAIT_MS }).then(
+    call("machine_claude_login", { machineId }, { timeoutMs: CLAUDE_SIGN_IN_WAIT_MS }).then(
       (out) => setLogin(out.loginUrl === undefined ? { step: "idle" } : { step: "url", url: out.loginUrl }),
       (e: unknown) => {
         setError(errorText(e));

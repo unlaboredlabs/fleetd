@@ -88,6 +88,7 @@ stage_one() {
       if ! cp -pP "./$path" "$copy" 2>"$d/error"; then
         case $(<"$d/error") in
           *": No such file or directory"|*": Too many levels of symbolic links") continue 2;;
+          "cp: skipping file "*", as it was replaced while being copied") continue 2;;
           *"cannot read symbolic link "*": Invalid argument"|"cp: readlink: "*": Invalid argument") continue 2;;
         esac
         cat "$d/error" >&2

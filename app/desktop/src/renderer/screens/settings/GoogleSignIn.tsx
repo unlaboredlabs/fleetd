@@ -31,6 +31,8 @@ const whose = (name: string): string => (name.endsWith("s") ? `${name}'` : `${na
 export const SIGN_IN_WAIT_MS = 130_000;
 /** Google's first sign-in on a machine of the team's own may install agy first, which the hub waits 10 minutes for. */
 export const AGY_SIGN_IN_WAIT_MS = 610_000;
+/** Claude's sign-in page, as long: the machine may install Claude Code first. */
+export const CLAUDE_SIGN_IN_WAIT_MS = 610_000;
 /** Google's sign-in on `machineId`: fleetd's computers (`runner`) answer within 2 minutes; a machine of the team's own may
  * install agy first. */
 export const agySignInWait = (machineId: string, runner: boolean): number => (runner || machineId === RUNNER_ID ? SIGN_IN_WAIT_MS : AGY_SIGN_IN_WAIT_MS);

@@ -85,6 +85,8 @@ const AGY_GAVE_UP = [/^there was a network issue connecting to the server, pleas
 const AGY_EXECUTOR = /^agent executor error:/i;
 /** A notice in other words is agy's when it is the whole reply and says something failed. */
 const FAILED_WORDS = /\berror\b|\bfail|try again|network|connect|unavailable|timed? ?out|server|quota|exceeded|limit|overloaded|busy|traffic/i;
+/** On an account's sign-in agy words a refused call by its status instead (`"\n⚠ RESOURCE_EXHAUSTED (code 429): …\n"`). */
+const AGY_REFUSED = /^\n⚠\uFE0F?\s*([A-Z_]+ \(code (\d{3})\): [^]*\S)\s*\n$/u;
 const NO_CREDIT = /\b(?:credit balance is too low|out of (?:usage )?credits?|insufficient[_ ]quota|exceeded your current quota)\b/i;
 
 /**
@@ -92,8 +94,12 @@ const NO_CREDIT = /\b(?:credit balance is too low|out of (?:usage )?credits?|ins
  * the reply's last line, its executor error as the reply's last chunk in a notice's shape (`last`), or, in any words
  * that say something failed, a reply that is all one such chunk. The model's own text ends the turn as it is, a
  * warning sign of its own included.
+ *
+ * A refusal worded by its status (AGY_REFUSED) is agy's after other text too when `own`: it came as no model step's text.
  */
-export function gaveUp(reply: string, last = ""): { text: string; status?: number } | undefined {
+export function gaveUp(reply: string, last = "", own = true): { text: string; status?: number } | undefined {
+  const refused = AGY_REFUSED.exec(last);
+  if (refused && own && reply.trimEnd().endsWith(last.trimEnd())) return { text: refused[1]!, status: Number(refused[2]) };
   const line = reply.trimEnd().split("\n").pop()!.trim().replace(/^\W+/u, "");
   const notice = AGY_NOTICE.exec(last)?.[1]?.trim();
   const text =
@@ -335,6 +341,8 @@ export function identityText(spec: Pick<AcpSpec, "model" | "agent" | "opencode">
 export const COMPACT = "/compact";
 /** The prompt a turn a mid-turn compaction ended goes on with, as the same run. */
 export const CARRY_ON = "fleetd compacted your conversation to save context. Carry on with the task from where you left off; if it is already done, end your turn.";
+/** The first agy whose ACP server compacts at the size it is given (AGY_CLI_AUTO_COMPACT_OVERRIDE). */
+const COMPACTS_ITSELF = "1.5.32";
 /** How often agy may refuse a run's `/compact` (it refuses one while the turn waits on a permission's answer) before
  * that run tries no other. */
 const COMPACT_REFUSALS = 3;
@@ -387,6 +395,11 @@ export class AcpDriver {
   #reply = "";
   /** The running turn's last text chunk, as agy sent it: its give-up notice comes as one (`gaveUp`). */
   #lastChunk = "";
+  /** That chunk's `messageId` (agy 1.6): agy's own notice has one to itself, a model step's chunks share theirs. */
+  #lastStep: string | undefined;
+  /** That chunk can be agy's own notice: it began a message, and no usage followed, as one does a model step. An agy
+   * that sends neither (1.5.0) doesn't tell the two apart, and a key session's refusals are worded AGY_EXECUTOR's way. */
+  #lastOwn = false;
   #woken: string | undefined;
   /** The woken turn's last model step told its usage with no call of its open: its words, before or after that usage
    * (agy sends them either way round), are all that is left of it, and the turn ends once agy goes quiet (`quiet`). */
@@ -397,9 +410,9 @@ export class AcpDriver {
   #stderrTail = "";
   #runStderr = "";
   #startError: string | undefined;
-  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd compacts
-   * it at the turn's next call, else before the next turn's prompt. agy alone compacts a Gemini conversation only
-   * near 540k, whatever AGY_CLI_AUTO_COMPACT_OVERRIDE says (`agy acp` never reads it). */
+  /** The context agy last told (`usage_update`'s `used`) is past the role's size (`spec.compactAt`): fleetd
+   * compacts it at the turn's next call, else before the next turn's prompt. Never for an agy that does by itself
+   * (COMPACTS_ITSELF), as a `/compact` beside its own would summarize its fresh summary again. */
   #over = false;
   /** A `/compact` fleetd sent for run `runId`: `then` goes as that run's prompt once the compaction and the run's
    * prompt it ended (`running` until it answers) have both answered (`done`), so the run goes on as one. */
@@ -879,6 +892,7 @@ export class AcpDriver {
     this.#runStderr = "";
     this.#reply = "";
     this.#lastChunk = "";
+    this.#lastStep = undefined;
     this.#ranSubagent = false;
     this.#refusedCalls.clear();
     this.#sessionCostUsd = undefined;
@@ -1030,7 +1044,7 @@ export class AcpDriver {
 
   /** A turn that ended with its reply: Completed, unless agy's reply says it gave up on the model (`gaveUp`). */
   #replied(now: Now, steer?: string): RunOutcome {
-    const notice = this.#agent.prompt === "session" ? gaveUp(this.#reply, this.#lastChunk) : undefined;
+    const notice = this.#agent.prompt === "session" ? gaveUp(this.#reply, this.#lastChunk, this.#lastOwn) : undefined;
     if (notice === undefined) return { Completed: { text: this.#reply } };
     // A steer's prompt asks the model again, so agy's give-up notice stays in the superseded run.
     if (steer !== undefined) return { Superseded: { by: steer } };
@@ -1140,6 +1154,9 @@ export class AcpDriver {
         if (!this.#text.id) this.#text = { id: `${runId}:m${++this.#text.n}`, text: "", n: this.#text.n };
         this.#text.text += text;
         this.#lastChunk = text;
+        const step = str(u.messageId);
+        this.#lastOwn = this.spec.authMethod !== "gemini-api-key" && (step === undefined ? this.#contextUsed !== undefined : step !== this.#lastStep);
+        this.#lastStep = step;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
         return;
       }
@@ -1213,13 +1230,14 @@ export class AcpDriver {
         return;
       }
       case "usage_update": {
+        this.#lastOwn = false;
         const amount = usdAmount(u.cost);
         if (amount !== undefined) this.#sessionCostUsd = amount;
         this.#contextTold(u.used, now, out);
         // A woken turn has no prompt whose answer ends it: a step that tells its usage with no call open is its last,
         // and it ends once agy goes quiet (`quiet`). A call that follows, as agy may send a step's usage first, undoes it.
         if (this.#woken !== undefined && this.#woken === runId && ![...this.#tools.values()].some((t) => t.runId === runId)) this.#wokeDone = true;
-        if (this.spec.compactAt !== undefined && typeof u.used === "number") this.#over = u.used >= this.spec.compactAt;
+        if (this.spec.compactAt !== undefined && typeof u.used === "number" && !Bun.semver.satisfies(this.#version, `>=${COMPACTS_ITSELF}`)) this.#over = u.used >= this.spec.compactAt;
         return;
       }
     }

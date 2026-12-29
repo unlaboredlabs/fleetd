@@ -120,7 +120,15 @@ const open = (dir: string): void => {
   for (const e of readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) open(join(dir, e.name));
 };
 const filesWith = (dir: string, text: string) =>
-  readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).filter((f) => readFileSync(f).includes(text));
+  readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).filter((f) => {
+    try {
+      return readFileSync(f).includes(text);
+    } catch (e) {
+      // OpenCode removes its database's own files as it ends, maybe since they were listed here.
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw e;
+    }
+  });
 
 for (const kind of ["chat", "responses", "messages"] as const)
   test(`${kind}: a lead starts, works, is steered and stopped; its tokens at the endpoint's price, its key nowhere`, async () => {

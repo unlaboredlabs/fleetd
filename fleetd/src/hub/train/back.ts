@@ -33,7 +33,7 @@ function mark(t: Train, change: Change, state: string): void {
 }
 
 /** Whether the Change went back conflicting with its base (`needsRebase`), not for work it would undo, which gets CI. */
-const conflicting = (c: Change) => c.state === "needs_rebase" && c.lastError?.startsWith("conflicts with ") === true;
+export const conflicting = (c: Change) => c.state === "needs_rebase" && c.lastError?.startsWith("conflicts with ") === true;
 
 /** What the ended writer `taskId` of `change` waits on that will wake it: none of its waits on a conflicting PR. */
 function waitingOn(t: Train, change: Change, taskId: string, except?: string): string | undefined {

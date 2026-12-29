@@ -33,6 +33,56 @@ export function mergesOwn(runs: CheckRun[], events: [number, string][]): CheckRu
   });
 }
 
+/** How many of a failing step's last lines may name the workflow run it reports. */
+const LAST_LINES = 5;
+
+/**
+ * The workflow runs a job's `log` links as why it failed: one that only reports how another run ended names it so
+ * (`CI ended failure on <sha> (<url>)`), in an error line, or in plain output as the last thing its step says before the
+ * error of its exit. A link further up, or in the step's own script (its `##[group]`), is no reason.
+ */
+export function linkedRuns(log: string): number[] {
+  const lines = log.split("\n");
+  const why = lines.flatMap((line, i) => {
+    if (!line.includes("##[error]")) return [];
+    if (!line.includes("##[error]Process completed with exit code")) return [line];
+    const last = lines.slice(Math.max(0, i - LAST_LINES), i);
+    return last.slice(last.findLastIndex((l) => /##\[(?:end)?group\]/.test(l)) + 1);
+  });
+  return [...new Set(why.flatMap((line) => [...line.matchAll(/\/actions\/runs\/(\d+)/g)].map((m) => Number(m[1]))))];
+}
+
+/** What the watch records about a check it is done with on a commit: flaky, reverted, being fixed, skipped or told. */
+const SETTLED = ["flaky", "reverted", "fixing", "skipped", "told"];
+
+/**
+ * What red `check`, whose failure is about the workflow runs `linked`, comes to: it repeats their result, so it is no
+ * failure of its own. `waits`: one of them still runs, or has a red job (among `failed`, those the watch judges) the
+ * watch isn't done with. `left`: that run stays red, for the watch to have dealt with there, or passed only since
+ * `check` was run again (`reran`) and read it. Undefined for a failure of its own: it links no run of the merge's on
+ * the commit, or they passed, and it is run again, or that is what it ran again after. `events`, the commit's workflow
+ * runs; `seen`, what the watch did there (`train_watch_checks`); `ordered`, the checks with a fix order there.
+ */
+export function repeats(
+  linked: number[],
+  check: CheckRun,
+  reran: boolean,
+  runs: CheckRun[],
+  failed: CheckRun[],
+  events: [number, string][],
+  seen: { name: string; did: string }[],
+  ordered: ReadonlySet<string>,
+): "waits" | "left" | undefined {
+  const own = workflowRun(check);
+  const theirs = mergesOwn(runs, events).filter((r) => workflowRun(r) !== own && linked.includes(workflowRun(r) ?? -1));
+  if (theirs.length === 0) return undefined;
+  const settled = (r: CheckRun) => ordered.has(r.name) || seen.some((s) => s.name === r.name && SETTLED.includes(s.did));
+  if (theirs.some((r) => r.status !== "completed" || (failed.includes(r) && !settled(r)))) return "waits";
+  if (theirs.some(isRed)) return "left";
+  const passed = Math.max(...theirs.map((r) => Date.parse(r.completed_at ?? "") || 0));
+  return reran && Date.parse(check.started_at ?? "") < passed ? "left" : undefined;
+}
+
 /** Main-branch CI of one repo as last read. */
 export type MainCi = {
   sha: string;

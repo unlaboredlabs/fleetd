@@ -3,7 +3,7 @@
 // claude's process group) that ignores SIGTERM, and it ignores SIGTERM itself. Only the descendant sweep, the SIGKILL
 // step and the subreaper's reaping can end that tree cleanly. Linux only: the sweeps read /proc.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { marker, type RunnerEvent } from "../../src/node/runner/host.ts";
 import type { ExitInfo } from "../../src/node/runner/host/events.ts";
@@ -187,6 +187,21 @@ test("a hosted session gets its memory notice even without a tool hook", async (
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  }
+});
+
+test("a run given twice reaches the agent once", async () => {
+  const id = "given-twice";
+  const log = join(root, "given");
+  const session = await startSession("/bin/sh", ["-c", 'cat > "$1"', "sh", log], id, marker(id), () => {});
+  try {
+    const send = (run_id: string) => session.command({ Send: { run_id, text: `text of ${run_id}`, mode: "plain" } });
+    for (const run of ["r1", "r1", "r2", "r1"]) send(run);
+    const lines = () => (existsSync(log) ? readFileSync(log, "utf8") : "").match(/text of r\d/g);
+    await until(() => lines()?.includes("text of r2") === true, 2_000, "both runs");
+    expect(lines()).toEqual(["text of r1", "text of r2"]);
+  } finally {
+    session.close();
   }
 });
 

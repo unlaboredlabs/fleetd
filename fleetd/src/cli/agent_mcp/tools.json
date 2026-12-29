@@ -1894,7 +1894,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Record your verdict once, when the review is done, never a placeholder first. summary: 40 to 4000 characters on what you checked and found. findings: a list ([] when none, never false or null), each with severity (blocking or nonBlocking) and claim (at most 1000 characters); line and endLine from 1 or left out; evidence at most 4000. On recheck, give resolved for every earlier id, with why.",
+   "description": "Record one final verdict, never a placeholder. Give summary (40 to 4000 characters on what you checked and found) and findings ([] when none, never false or null). Each needs severity (blocking or nonBlocking) and claim. Limits in characters are 1000 for claim, 4000 for evidence, 2000 for repro.command. Omit line and endLine or start at 1. On recheck give resolved with why for every earlier id.",
    "inputSchema": {
     "properties": {
      "checks": {
@@ -2099,7 +2099,7 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Write to one to five other agents of your bot by id (to: [T<n>]; `agents` lists them): an overlap, your PR's number, a finding they need. It reaches a running agent between its commands and wakes a finished one; the answer says who got it, and who can't be woken. Or post a note to the whole bot (to: [\"bot\"]): one line of at most 300 characters on something shared outside your files (\"moving the cloud pin in #404\"), which wakes nobody and shows at the top of `agents`. What the task should be goes to your lead (ask_lead). Your lead and the person see every message.",
+   "description": "Write up to 4000 characters to one to five other agents of your bot by id (to: [T<n>]; `agents` lists them): an overlap, your PR's number, a finding they need. It reaches a running agent between its commands and wakes a finished one; the answer says who got it, and who can't be woken. Or post a note to the whole bot (to: [\"bot\"]): one line of at most 300 characters on something shared outside your files (\"moving the cloud pin in #404\"), which wakes nobody and shows at the top of `agents`. What the task should be goes to your lead (ask_lead). Your lead and the person see every message.",
    "inputSchema": {
     "properties": {
      "text": {
@@ -2131,11 +2131,11 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Be woken when CI finishes: a GitHub Actions run (`https://github.com/<owner>/<repo>/actions/runs/<id>`) or the checks on a PR's current head, by its URL. Then end your turn: a message brings the outcome and the failing jobs. With merged: true on a PR's URL, be woken when that PR merges, fails on the merge train or is closed unmerged: one call per PR your next step builds on. Your own open PR needs no wait, as the train sends back what goes wrong with it; wait on its merge only for a live check after it lands.",
+   "description": "Be woken when CI finishes: a GitHub Actions run (`https://github.com/<owner>/<repo>/actions/runs/<id>`) or the checks on a PR's current head, by its URL. Then end your turn: a message brings the outcome and the failing jobs. With merged: true on a PR's URL, be woken when that PR merges, or once nobody works on it any more (closed, on hold, its writer gone): one call per PR your next step builds on. Your own open PR needs no wait, as the train sends back what goes wrong with it; wait on its merge only for a live check after it lands.",
    "inputSchema": {
     "properties": {
      "merged": {
-      "description": "A PR's only: wait for it to merge, not for its checks. Woken when it merges, when it fails on the merge train\n(CI, review, refused) and when it is closed unmerged.",
+      "description": "A PR's only: wait for it to merge, not for its checks. Woken when it merges and when nobody works on it any more:\nclosed, off the train, on hold, its order closed or its writer gone. Not for a failure its writer is fixing.",
       "type": "boolean"
      },
      "url": {

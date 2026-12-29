@@ -20,6 +20,12 @@ export type Config = {
   masterKey: MasterKey;
   /** The master key before this one, while a rotation re-wraps the teams' keys. */
   masterKeyOld?: MasterKey;
+  /**
+   * Which of a team's keys seals its bots' saved browser sign-ins at rest (src/browser/signins.ts). Unset: its `seal`
+   * key. `vault`: its vault key, for a service whose master key can be shut (a self-hosted workspace that keeps it
+   * behind a passphrase): the sign-ins are then locked with the vault's items. Never from the environment.
+   */
+  signinsKey?: "vault";
   http: Address;
   peer: Address;
   name: string;

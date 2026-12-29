@@ -12,9 +12,9 @@
 // retries and model fallback.
 import { AI_SETTINGS, GROK_SETTINGS } from "../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { mkdirPrivate, readConfig } from "../config.ts";
 import { Storage } from "../storage.ts";
 import { protectStorage, scratchBusy } from "../storage_guard.ts";
@@ -38,12 +38,13 @@ import { Masking } from "./masking.ts";
 import type { Conversation } from "./scrub.ts";
 import { COPIED_ROLES, dropStaged, placeRestored, stagedPath, stagePiece, staged } from "./copy.ts";
 import { folderCopyOf, restoreFolderPiece } from "./folder_copy.ts";
+import { historyCopyOf, restoreHistoryPiece } from "./history_copy.ts";
 import type { Saved } from "./saved_request.ts";
 import * as claude from "../runner/claude.ts";
 import * as grok from "../runner/grok_spec.ts";
 import * as grokInstall from "../runner/grok_install.ts";
 import * as antigravity from "../runner/antigravity.ts";
-import { claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
+import { cantInstall, claudeAt, ensureClaude, installsItself } from "../runner/claude_first.ts";
 import { ensureGh, ghMissing, githubCheckout } from "../runner/gh_first.ts";
 import * as codex from "../runner/codex_spec.ts";
 import * as installation from "../runner/codex_install.ts";
@@ -233,6 +234,13 @@ class Refusal extends Error {
   }
 }
 const invalid = (m: string) => new Refusal("invalid", m);
+/** A folder a call names, its `~` this user's home. */
+const fullPath = (path: unknown): string => {
+  if (typeof path !== "string" || path === "") throw invalid("path is required");
+  const dir = expandHome(path);
+  if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${path} is not a full path: start it with / or ~/`);
+  return dir;
+};
 /** The class of a run that `error` failed. */
 const failureOf = (error: unknown): FailureClass => (error instanceof Refusal && error.failure) || "other";
 const notFound = (m: string) => new Refusal("not_found", m);
@@ -638,6 +646,21 @@ function markFailed(change: Change, run: RunInfo, cls: FailureClass, message: st
   run.failure = { class: cls, message: headUtf16(message, 4000) || "failed", retries: 0 };
   run.end = state.failureEnd(run.failure);
   if (cls === "sandbox" && change.row.local.setup) change.row.local.setupPending = true;
+}
+
+/** Whether `path` is the folder `root` or in it, by the folders themselves: however each is written, and through links. */
+function worksWithin(root: string, path: string): boolean {
+  try {
+    const folder = statSync(root);
+    for (let at = realpathSync(path); ; at = dirname(at)) {
+      const s = statSync(at);
+      if (s.dev === folder.dev && s.ino === folder.ino) return true;
+      if (dirname(at) === at) return false;
+    }
+  } catch (error) {
+    // One that isn't there has nothing to lose; one that can't be read may.
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 export class SessionService {
@@ -1046,6 +1069,7 @@ export class SessionService {
       home: this.home,
       ...(this.config.boxKey ? { boxKey: this.config.boxKey } : {}),
       claudeBin: this.config.claudeBin,
+      claude: () => this.claude(),
       projectRoot: (projectId) => this.#projectRoot(projectId),
       sessionCwd: (sessionId) => this.sessionCwd(sessionId),
       sessionScratch: (sessionId) => this.sessionScratch(sessionId),
@@ -1618,9 +1642,7 @@ export class SessionService {
       }
       case "folder_restore": {
         if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
-        if (typeof c.path !== "string" || c.path === "") throw invalid("path is required");
-        const dir = expandHome(c.path);
-        if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${c.path} is not a full path: start it with / or ~/`);
+        const dir = fullPath(c.path);
         if (typeof c.sha256 !== "string") throw invalid("sha256 is required");
         try {
           restoreFolderPiece(this.home, {
@@ -1636,6 +1658,28 @@ export class SessionService {
           throw invalid((error as Error).message);
         }
         return { kind: "done" };
+      }
+      case "history_copy": {
+        const root = this.#projectRoot(c.projectId);
+        if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
+        if (typeof c.maxBytes !== "number") throw invalid("maxBytes is required");
+        try {
+          return { kind: "history_copy", ...await historyCopyOf(this.home, c.projectId, root, { ...c, maxBytes: c.maxBytes }) };
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
+      }
+      case "history_restore": {
+        if (typeof c.projectId !== "string" || !pathSafe(c.projectId)) throw invalid(`bot id ${c.projectId} has characters a path can't hold`);
+        if (typeof c.sha256 !== "string") throw invalid("sha256 is required");
+        const path = fullPath(c.path);
+        try {
+          const data = Buffer.from(String(c.dataB64 ?? ""), "base64");
+          const hasGit = await restoreHistoryPiece(this.home, { projectId: c.projectId, path, offset: c.offset, sha256: c.sha256, data, more: Boolean(c.more) });
+          return { kind: "history_restore", hasGit };
+        } catch (error) {
+          throw invalid((error as Error).message);
+        }
       }
       case "read_item": {
         const item = await this.store.readItem(c.sessionId, c.itemId);
@@ -1879,7 +1923,11 @@ export class SessionService {
           }
           await warm.dropPool(this.home, project.workspaceRoot);
         }
-        if (erase && removeFolder && project) await rm(project.workspaceRoot, { recursive: true, force: true });
+        if (erase && removeFolder && project) {
+          const other = this.store.projects().find((p) => p.projectId !== projectId && worksWithin(project.workspaceRoot, p.workspaceRoot));
+          if (other) console.warn(`${nowIso()} WARN a removed bot's folder stays: another bot works in it {"project":"${projectId}","other":"${other.projectId}"}`);
+          else await rm(project.workspaceRoot, { recursive: true, force: true });
+        }
       } catch (error) {
         console.warn(`${nowIso()} WARN a removed bot's files weren't all removed: ${(error as Error).message} {"project":"${projectId}"}`);
       }
@@ -1902,8 +1950,7 @@ export class SessionService {
   }
 
   async #folderMake(path: string, gitInit: boolean, dryRun: boolean): Promise<SessionOutput> {
-    const dir = expandHome(path);
-    if (!isAbsolute(dir) || dir.split("/").some((p) => p === "." || p === "..")) throw invalid(`${path} is not a full path: start it with / or ~/`);
+    const dir = fullPath(path);
     if (existsSync(dir)) {
       if (!statSync(dir).isDirectory()) throw invalid(`${dir} is a file`);
       if (readdirSync(dir).length) throw invalid(`${FOLDER_NOT_EMPTY}${dir}`);
@@ -2777,7 +2824,7 @@ export class SessionService {
       const found = claudeAt(this.config.claudeBin);
       if (found === undefined && installsItself()) {
         try {
-          this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+          await this.claude();
         } catch (error) {
           throw new Refusal("runner_unavailable", (error as Error).message);
         }
@@ -5008,6 +5055,13 @@ exec /bin/sh "$@"
   async runnerInfo(): Promise<RunnerInfo> {
     const cached = this.#health.nextProbeIn(Date.now()) === 0 ? undefined : this.#health.info();
     return cached ?? this.#probing ?? this.reprobe();
+  }
+
+  /** Claude Code's program on this machine, installed first where there is none and the node can: for what needs it now. */
+  async claude(): Promise<string> {
+    if (claudeAt(this.config.claudeBin) !== undefined || installsItself()) this.config.claudeBin = await ensureClaude(this.config.claudeBin);
+    else if (process.env.FLEETD_CLAUDE_BIN === undefined) throw new Error(cantInstall());
+    return this.config.claudeBin;
   }
 
   /** Probes the runner now, whatever the last probe said (after Claude Code was installed). One probe at a time. */

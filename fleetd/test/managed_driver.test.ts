@@ -1,0 +1,1249 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { zstdCompressSync } from "node:zlib";
+import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
+import { GOOGLE_ENV } from "../src/managed/driver/antigravity.ts";
+import { FLEETD_IN_BOX, HOME_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
+import { service as serviceEnd } from "../src/managed/vm/check/service.ts";
+import { type Asked, ends, link as machineLink } from "../src/managed/vm/guest/link.ts";
+import { checkHooks, hooks, repoHooks } from "../src/managed/driver/command.ts";
+import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
+import { Operations } from "../src/managed/driver/operations.ts";
+import { put, type Start } from "../src/managed/driver/program.ts";
+import { HostLink } from "../src/node/runner/host.ts";
+import * as oc from "../src/node/runner/opencode_spec.ts";
+import * as grok from "../src/node/runner/grok_spec.ts";
+import * as agy from "../src/node/runner/antigravity_spec.ts";
+import { Masker } from "../src/node/mask.ts";
+import * as claude from "../src/node/runner/claude_spec.ts";
+import * as codex from "../src/node/runner/codex_spec.ts";
+import { type Asked as WatchRequest, type Driverward, serviceward } from "../src/shared/managed/driver.ts";
+import { encode, Reader } from "../src/shared/managed/wire.ts";
+import { FakeDisk, FakeKeeper, FakePlace, FakeRecord, link } from "./fake-managed.ts";
+
+const thread = "11223344-1122-3344-aabb-223344556677";
+const wrapper = ["/bin/sh", "-c", 'exec "$@"', "tool-server"];
+const gateway = [...wrapper, FLEETD_IN_BOX, "mcp-gateway"];
+const extra = { tools: { command: "/bin/sh", args: [...wrapper.slice(1), "test-tools"] } };
+const tools = JSON.stringify({ mcpServers: { fleetd: { command: "/bin/sh", args: [...wrapper.slice(1), FLEETD_IN_BOX, "agent-mcp"] }, ...extra } });
+const gatewayEnv = JSON.stringify({ mcpServers: extra });
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const stop of cleanup.splice(0)) await stop(); });
+
+async function until(ready: () => boolean) {
+  const deadline = Date.now() + 4000;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${ready}`);
+    await Bun.sleep(5);
+  }
+}
+
+class Service {
+  readonly record = new FakeRecord("box");
+  readonly keeper = new FakeKeeper(this.record);
+  readonly place = new FakePlace(new FakeDisk("box"), c => {
+    if (c.signals().length) this.stopped = () => c.exit({ how: "signal", signal: "SIGKILL" });
+  });
+  readonly order: string[] = [];
+  grokReply?: "cut" | "refuse";
+  cut = false;
+  plan?: () => Response;
+  readonly requests: string[] = [];
+  watch?: (request: WatchRequest, finish: (out: string, code?: number, limit?: "time") => void) => void;
+  readonly environments: Record<string, string>[] = [];
+  conversation = Buffer.alloc(0);
+  notice?: string;
+  hold = false;
+  through?: () => void;
+  stopped?: () => void;
+  refused: string[] = [];
+  end?: () => void;
+  disconnect?: () => void;
+  take?: () => void;
+
+  constructor() {
+    const [keeper, place] = link();
+    this.keeper.join(keeper);
+    this.place.join(place);
+  }
+
+  connect(host: ProgramHost) {
+    const [driver, service] = link();
+    const reader = new Reader(serviceward);
+    const send = <M extends Driverward>(m: M, data?: Uint8Array) => service.send(encode(m, data));
+    service.listen({
+      bytes: (chunk) => {
+        for (const { message: m, data } of reader.push(chunk)) {
+          this.order.push(m.t);
+          switch (m.t) {
+            case "hello":
+              if (this.conversation.length) send({ t: "talk", at: 0 }, this.conversation);
+              send({ t: "ready", holder: 1, length: this.conversation.length, notice: this.notice });
+              break;
+            case "gate": {
+              const gate = this.keeper.gate();
+              expect(this.keeper.gated.has(gate)).toBe(true);
+              this.through = () => send({ t: "gated", n: m.n, refused: [...this.refused], kept: [] });
+              if (!this.hold) this.through();
+              break;
+            }
+            case "talk":
+              this.conversation = Buffer.concat([this.conversation.subarray(0, m.at), data]);
+              if (m.turnEnded) this.order.push("turn ended");
+              if (m.last) {
+                this.refused = [];
+                send({ t: "talked", length: this.conversation.length });
+              }
+              break;
+            case "begin":
+              if (this.watch && m.timeoutMs) {
+                this.watch(m, (text, code = 0, limit) => {
+                  const output = Buffer.from(text);
+                  if (text) send({ t: "output", op: m.op, fd: 1, at: 0 }, output);
+                  send({ t: "end", op: m.op, result: { how: "exit", code }, limit, output: [output.length, 0] });
+                });
+                break;
+              }
+              this.environments.push(m.env);
+              if (m.argv[3] !== "tool-server") expect(m.env).toEqual({ LANG: "C" });
+              if (this.refused.length) {
+                send({ t: "end", op: m.op, result: { how: "not run", why: "edit conflict" }, refused: this.refused.splice(0), output: [0, 0] });
+                break;
+              }
+              this.keeper.gate();
+              this.keeper.begin(m.op, m.argv);
+              send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
+              this.end = () => {
+                const end = this.record.ops.get(m.op)!.end!;
+                send({ t: "end", op: m.op, ...end, output: [0, 0] });
+              };
+              break;
+            case "input":
+              this.take = () => send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
+              break;
+            case "signal":
+              this.keeper.signal(m.op, m.name);
+              break;
+          }
+        }
+      },
+      closed() {},
+    });
+    this.disconnect = service.close;
+    host.connect(driver);
+  }
+}
+
+/** The machine's stream to the service between a driver and the model: the real one, its other end a stand-in. */
+class Between {
+  /** How many more connections the service refuses, how many it did, and whether it is cut in the next answer. */
+  refuse = 0;
+  refused = 0;
+  cut = false;
+  #model = "";
+  #service?: ReturnType<typeof serviceEnd>;
+  readonly #line = machineLink({ joined() {}, pairs: () => [] } as unknown as Asked, 3000);
+  readonly #server = createServer((socket) => void this.#line.door({ agent: "a", make: 1 }, "model", socket.on("error", () => {})));
+
+  async open(upstream: string, model: string) {
+    this.#model = model;
+    await new Promise<void>((go) => this.#server.listen(upstream, go));
+    this.join();
+  }
+  join() {
+    const [machine, far] = ends();
+    this.#service = serviceEnd(far, (_, channel) => {
+      channel.on("error", () => {});
+      if (this.refuse > 0) {
+        this.refuse--;
+        this.refused++;
+        return void channel.destroy();
+      }
+      const model = createConnection(this.#model).on("error", () => {});
+      channel.on("close", () => model.destroy());
+      channel.pipe(model).pipe(channel);
+      if (this.cut) model.once("data", () => setTimeout(() => {
+        this.cut = false;
+        this.leave();
+        this.join();
+      }, 20));
+    });
+    this.#line.join(machine);
+    void this.#service.ask({ ask: "pairs" }).catch(() => {});
+  }
+  /** A stream that reaches no instance: nothing on it is read until it is cut. */
+  async nobody(ms: number) {
+    const [machine, far] = ends();
+    this.#line.join(machine);
+    await Bun.sleep(ms);
+    far.destroy();
+  }
+  leave() { this.#service!.cut(); }
+  close() {
+    this.leave();
+    this.#server.close();
+  }
+}
+
+type Kind = "opencode" | "claude" | "codex" | "antigravity" | "grok";
+async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key", between?: Between) {
+  const dir = mkdtempSync(join(tmpdir(), "driver-"));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const isClaude = kind === "claude";
+  const isAgy = kind === "antigravity";
+  const isGrok = kind === "grok";
+  const file = isGrok ? `.grok/agent-host/sessions/${thread}/session.sqlite` : isAgy ? `.gemini/antigravity-cli/conversations/${thread}.db` : isClaude ? ".claude/projects/-work/example.jsonl" : `.codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-${thread}.jsonl`;
+  const native = join(home, file);
+  const base = { cwd: "/work", sessionId: "example", addDirs: [], effort: "high" as const, model: "gpt-6.3-astra", mcpConfig: tools };
+  const path = "/home/fleetd/spec.json";
+  const endpoint = "http://127.0.0.1:8080";
+  const local = crypto.randomUUID();
+  const apiKey = isClaude && auth === "key";
+  const google = isAgy && auth === "account";
+  const name = isGrok ? grok.KEY_ENV : google ? GOOGLE_ENV : isAgy ? agy.KEY_ENV : isClaude ? apiKey ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN" : codex.AUTH_ENV;
+  const start: Start = {
+    ...base, program: "/program/" + kind, transcript: file,
+    args: isClaude ? claude.args({
+      ...base, runtimeMode: "full-access", allowedTools: [], disallowedTools: [], allowedOnly: false, pluginDirs: [],
+      strictMcp: true, resume: false, mustResume: false, isolated: true, env: {},
+    }) : codex.args(),
+    env: { HOME: "/home/fleetd", TMPDIR: "/tmp", ...(!isClaude ? { [codex.SPEC_ENV]: path } : {}), ...(auth === "none" ? {} : { [name]: local }) },
+    files: isClaude ? [] : [{ path, text: JSON.stringify(codex.spec({
+      ...base, endpoint: endpoint + "/v2", stateFile: "", apiKey: false, approval: false, ask: [], deny: [], allow: [],
+    })) }],
+  };
+  if (isGrok) {
+    start.args = grok.args("grok-4.7", "high").filter(arg => arg !== "--trust");
+    start.env = { HOME: "/home/fleetd", [grok.KEY_ENV]: local, [grok.ENDPOINT_ENV]: endpoint + "/v1", [grok.ACP_ENV]: path };
+    start.files = [{ path, text: JSON.stringify(grok.spec({
+      ...base, auth: { kind: "key", key: local }, model: "grok-4.7", stateFile: "", approval: false, ask: [], deny: [], allow: [],
+    })) }];
+  }
+  if (isAgy) {
+    start.args = agy.args({ kind: "key", key: local }, "/home/fleetd/.gemini");
+    start.env = { HOME: "/home/fleetd", [name]: local, ...(google ? {} : { [agy.ENDPOINT_ENV]: endpoint + "/g" }), [agy.ACP_ENV]: path };
+    start.files = [{ path, text: JSON.stringify(agy.spec({
+      ...base, mcpConfig: JSON.stringify({ mcpServers: { fleetd: { command: FLEETD_IN_BOX, args: ["agent-mcp"] }, ...extra } }),
+      auth: google ? { kind: "signin" } : { kind: "key", key: local }, model: "gemini-4-neon", stateFile: "", approval: false, ask: [], deny: [], allow: [],
+    })) }];
+  }
+  if (kind === "opencode") {
+    start.env = { HOME: "/home/fleetd", [oc.ACP_ENV]: path };
+    start.args = oc.args();
+    start.files = [{ path, text: JSON.stringify(oc.spec({
+      ...base, env: {}, home: "/home/fleetd", auth: { kind: "key", key: local }, hostedRelay: true,
+      stateFile: "", approval: true, ask: [], deny: [], allow: [],
+      connection: { id: "abcdefgh", name: "Test", kind: "chat", address: endpoint + "/x", keyHeader: "bearer", hasKey: true,
+        model: { id: "model-1", name: "One", levels: ["high"], images: true, context: 131072 } },
+    })) }];
+  }
+  const program = programs[kind].prepare(start, dir, endpoint);
+  const launch = program.start;
+  program.start = (...args) => {
+    const prepared = launch(...args);
+    expect(prepared.env[name]).toBe(google ? undefined : start.env[name]);
+    if (kind === "opencode") expect(prepared.env).toMatchObject(WEB_ENV);
+    if (isClaude && !apiKey) expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
+    return prepared;
+  };
+  const doors = { served: join(dir, "served"), upstream: join(dir, "upstream"), commands: join(dir, "commands"), model: join(dir, "model") };
+  const model = between ? join(dir, "at-the-service") : doors.upstream;
+  await between?.open(doors.upstream, model);
+  const upstream = Bun.serve({
+    unix: model,
+    async fetch(request) {
+      service.requests.push(await request.clone().text());
+      if (new URL(request.url).pathname === "/v1internal:loadCodeAssist") return service.plan?.() ?? Response.json({});
+      expect(request.headers.has("content-encoding")).toBe(false);
+      if (isAgy) {
+        expect(request.headers.get("x-goog-api-key")).toBe(google ? null : local);
+        expect(service.conversation.includes("call-1:*************:ok")).toBe(true);
+      }
+      expect(request.headers.get("authorization")).toBe(apiKey || (isAgy && !google) ? null : `Bearer ${local}`);
+      expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
+      if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
+      if (kind === "opencode") {
+        expect(new URL(request.url).pathname).toBe("/x/chat/completions");
+        expect(service.conversation.includes("[hidden]")).toBe(true);
+        service.order.push("model");
+        return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      }
+      expect(new URL(request.url).search).toBe("?a=1");
+      await request.json();
+      service.order.push("model");
+      if (isGrok) {
+        expect(service.conversation.includes("*************")).toBe(true);
+        if (service.grokReply === "refuse") return Response.json({ error: { message: "The request was refused." } }, { status: 403 });
+        return new Response(service.grokReply === "cut" ? 'data: {"type":"response.created"}\n\n' : 'data: {"type":"response.completed"}\n\n', { headers: { "content-type": "text/event-stream" } });
+      }
+      if (google) return new Response(`data: {"response":{"candidates":[${service.cut ? "" : '{"finishReason":"STOP"}'}]}}\n\n`, { headers: { "content-type": "text/event-stream" } });
+      if (isAgy) return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { "content-type": "text/event-stream" } });
+      return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
+    },
+  });
+  let shell!: Parameters<Launch["serveCommands"]>[1];
+  let alive = true;
+  let argv: string[] = [];
+  let requestMasker = new Masker();
+  const host = new ProgramHost({
+    box: {
+      files: { private: home }, doors,
+      program: { alive: () => alive, command(args) {
+        argv = args;
+        if (kind === "opencode") return [process.execPath, join(import.meta.dir, "opencode-stand-in.ts"), home, doors.served, doors.model];
+        return [process.execPath, join(import.meta.dir, "program-stand-in.ts"), home, file, thread, doors.model];
+      } },
+      command: { command() { throw new Error("unexpected hook lookup"); } },
+    },
+    program, start, dir, nodeSocket: join(dir, "node.sock"), mask: text => text.replaceAll("private-value", "[hidden]"),
+    requestMasker: () => requestMasker,
+    maskBytes: bytes => new Masker([["TOKEN", "private-value"]]).maskBytesInPlace(bytes),
+    serveCommands: async (_, command) => {
+      shell = command;
+      return { close() { alive = false; } };
+    },
+  });
+  service.connect(host);
+  const { server, joined } = await host.start();
+  // The service can replace the secrets after the program and relay have started.
+  requestMasker = new Masker([["TOKEN", "private-value"], ["LOGIN", '{"user":"sample","key":"demo"}'], ["PIN", "486271"]]);
+  expect(joined).toBe(false);
+  expect((await host.start()).joined).toBe(true);
+  const events: Record<string, any>[] = [];
+  const publish = server.event.bind(server);
+  server.event = e => { events.push(e); publish(e); };
+  const client = await HostLink.connect(dir);
+  cleanup.push(async () => {
+    between?.close();
+    await upstream.stop(true);
+    server.stop();
+    await server.done;
+    if (kind === "opencode") chmodSync(join(home, ".fleetd-opencode", oc.CONFIG_DIR), 0o700);
+    rmSync(dir, { recursive: true, force: true });
+    expect(alive).toBe(false);
+  });
+  const seen = () => existsSync(join(home, "seen")) ? readFileSync(join(home, "seen"), "utf8") : "";
+  const send = (text: string, mode: "boundary" | "plain" = "plain") => client.send({ Send: { text, run_id: crypto.randomUUID(), mode } });
+  let closeShell: () => void;
+  const command = async (argv = ["bash", "-c", "ls"], input?: string) => {
+    let output = "";
+    const ended = Promise.withResolvers<number>();
+    const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
+      XAI_API_KEY: "local", CURSOR_PRIVATE_INFERENCE_API_KEY: "local", GROK_HOME: "local", FLEETD_GROK_PIPE: "1",
+      LANG: "C", [agy.GATEWAY_ENV]: gatewayEnv, OPENCODE_PASSWORD: "local", OPENCODE_DISABLE_PROJECT_CONFIG: "1", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
+      HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
+    } }, {
+      out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
+    });
+    closeShell = () => stream.closed();
+    if (input) {
+      const writing = stream.input(Buffer.from(input));
+      stream.end();
+      await writing;
+    }
+    const code = await ended.promise;
+    return { code, output };
+  };
+  const request = (body: object, key: string = local, compressed = false) => fetch("http://localhost/model?a=1", {
+    unix: doors.model, method: "POST",
+    headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account", ...(compressed ? { "content-encoding": "zstd" } : {}) },
+    body: compressed ? zstdCompressSync(Buffer.from(JSON.stringify(body))) : JSON.stringify(body),
+  });
+  return { host, service, server, dir, upstream, argv, events, client, request, seen, send, command, native, program, closeShell: () => closeShell() };
+}
+
+for (const kind of ["claude", "codex"] as const) {
+  test(`${kind}: existing host passes tools and images, gates the end, and restores a compacted conversation`, async () => {
+    const f = await fixture(kind);
+    const { service } = f;
+    service.hold = true;
+    const image = ".fleetd/attachments/images/test.png";
+    mkdirSync(join(f.dir, ".fleetd/attachments/images"), { recursive: true });
+    writeFileSync(join(f.dir, image), Buffer.from("89504e470d0a1a0a", "hex"));
+    f.send(`private-value\n  - ${image} (F1, an image, image/png);`);
+    await until(() => !!service.through);
+    expect(f.seen()).toContain("iVBOR");
+    if (kind === "codex") {
+      expect(f.seen()).toContain("http://127.0.0.1:8080/v2");
+      expect(f.seen()).toContain(codex.AUTH_ENV);
+    }
+    const configured = kind === "claude" ? f.argv.join(" ") : f.seen();
+    expect(configured).toContain("agent-mcp");
+    expect(configured).toContain("test-tools");
+    if (kind === "codex") expect(configured).toContain(agy.GATEWAY_ENV);
+    expect(service.conversation.length).toBe(0);
+    service.hold = false;
+    service.through!();
+    await until(() => service.order.includes("turn ended"));
+    expect(service.conversation.toString()).toContain("[hidden]");
+    f.send("compact");
+    await until(() => service.conversation.toString().includes("short"));
+    expect(service.conversation.toString()).not.toContain("[hidden]");
+    expect(service.order.filter(m => m === "turn ended")).toHaveLength(2);
+    service.notice = "Previous command finished. Check the files.";
+    const resumed = await fixture(kind, service);
+    expect(readFileSync(resumed.native, "utf8")).toBe('{"summary":"short"}\n');
+    resumed.send("continue");
+    await until(() => resumed.seen().includes("continue"));
+    expect(resumed.seen().indexOf("Previous command")).toBeGreaterThanOrEqual(0);
+    expect(resumed.seen().indexOf("Previous command")).toBeLessThan(resumed.seen().indexOf("continue"));
+    expect(kind === "claude" ? resumed.argv.join(" ") : resumed.seen()).toContain(kind === "claude" ? "--resume" : "thread/resume");
+  }, 15000);
+
+  test(`${kind}: edits and tool results are saved before a model request, a crash after half an answer never replays work`, async () => {
+    const f = await fixture(kind);
+    const { service } = f;
+    f.send("hold");
+    await until(() => f.seen().includes("hold"));
+    service.place.change("/work/a", "new");
+    const result = kind === "claude"
+      ? { message: { content: [{ type: "tool_result", tool_use_id: "call", content: "private-value" }] } }
+      : { payload: { type: "function_call_output", call_id: "call", output: "private-value" } };
+    const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload, { type: "message", role: "user", content: "follow-up" }] };
+    expect((await f.request(body, "another-start")).status).toBe(403);
+    expect(service.order).not.toContain("gate");
+    const pending = f.request(body, undefined, kind === "codex");
+    service.hold = true;
+    await Bun.sleep(25);
+    expect(service.through).toBeUndefined();
+    expect(service.order).not.toContain("model");
+    appendFileSync(f.native, JSON.stringify(result) + "\n");
+    await until(() => !!service.through);
+    expect(service.record.text("/work/a")).toBe("new");
+    service.hold = false;
+    service.through!();
+    const answer = await pending;
+    const stream = answer.body!.getReader();
+    expect((await stream.read()).value).toEqual(Buffer.from("half"));
+    expect(service.order.slice(-3)).toEqual(["gate", "talk", "model"]);
+    expectMasked(service);
+    const shell = f.command();
+    await until(() => !!service.end);
+    service.place.running(service.place.ran[0]!).exit(0);
+    service.end!();
+    expect((await shell).code).toBe(0);
+    if (kind === "claude") {
+      const background = await f.request({ messages: [{ role: "user", content: "title" }] });
+      expect(background.status).toBe(200);
+      await background.body?.cancel();
+    }
+    await f.upstream.stop(true);
+    await expect(stream.read()).rejects.toThrow();
+    expect((await f.request(body)).status).toBe(409);
+    f.send("crash", "boundary");
+    await until(() => f.seen().includes("crash"));
+    for (;;) {
+      const e = await f.client.next();
+      if (!e) throw new Error("host disappeared without exit");
+      f.client.applied++;
+      if (typeof e === "object" && e.Exited) break;
+    }
+    expect(service.conversation.toString()).not.toContain("unfinished");
+    service.notice = "One command ended after the last checkpoint. Do not run it again.";
+    const resumed = await fixture(kind, service);
+    resumed.send("verify");
+    await until(() => resumed.seen().includes("verify"));
+    expect(resumed.seen()).toContain("One command ended");
+    expect(service.place.ran).toHaveLength(1);
+    expect(service.order.filter(m => m === "model")).toHaveLength(kind === "claude" ? 2 : 1);
+  }, 15000);
+
+  test(`${kind}: steering leaves a command alone, stop waits for its saved end before interrupting`, async () => {
+    const f = await fixture(kind);
+    f.send("hold");
+    await until(() => f.seen().includes("hold"));
+    const command = f.command();
+    await until(() => !!f.service.end);
+    f.send("hold steering", "boundary");
+    await until(() => f.seen().includes("steering"));
+    expect(f.service.stopped).toBeUndefined();
+    f.client.send("Interrupt");
+    await until(() => !!f.service.stopped);
+    expect(f.seen()).not.toContain("interrupt");
+    f.service.stopped!();
+    f.service.end!();
+    expect((await command).code).toBe(137);
+    await until(() => f.seen().includes("interrupt"));
+  }, 15000);
+}
+
+test("a message given again stops nothing and is read once", async () => {
+  const f = await fixture("claude");
+  const again = () => f.client.send({ Send: { text: "hold", run_id: "again", mode: "now" } });
+  again();
+  await until(() => f.seen().includes("hold"));
+  void f.command();
+  await until(() => !!f.service.end);
+  again();
+  f.send("hold steering", "boundary");
+  await until(() => f.seen().includes("steering"));
+  expect(f.service.stopped).toBeUndefined();
+  f.client.send("Interrupt");
+  await until(() => !!f.service.stopped);
+  f.service.stopped!();
+  f.service.end!();
+}, 15000);
+
+test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
+  const f = await fixture("claude");
+  f.service.refused.push("/work/one");
+  const result = await f.command();
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("/work/one");
+  expect(f.service.place.ran).toHaveLength(0);
+  f.service.refused.push("/work/two");
+  const run_id = crypto.randomUUID();
+  f.client.send({ Send: { text: "finish", run_id, mode: "plain" } });
+  await until(() => f.seen().includes("/work/two"));
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  expect(f.service.conversation.toString()).toContain("/work/two");
+  expect(new Set(f.seen().match(/^input .+$/gm)).size).toBe(2);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
+}, 15000);
+
+test("the model's command is for placement only, including quotes inside Claude's shell wrapper", async () => {
+  const { program } = await fixture("claude");
+  const input = "rg -n 'some text' src | head";
+  for (const escape of ["'\\''", "'\"'\"'"]) {
+    const script = `source /tmp/wrap && eval '${input.replaceAll("'", escape)}' < /dev/null && pwd -P >| /tmp/here`;
+    const argv = ["/bin/bash", "-c", script];
+    expect(program.command(argv)).toEqual({ command: input });
+    expect(argv[2]).toBe(script);
+  }
+  expect(program.command(["bash", "script.sh"])).toEqual({ command: "" });
+  expect(program.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "test-tools"])).toEqual({ by: "program" });
+  expect(program.command(["git", "status"])).toEqual({ by: "program" });
+});
+
+test("the chat and model wait for the same edit gate, and a refused edit is reported once", async () => {
+  const f = await fixture("claude");
+  const statuses = () => f.events.filter(e => e.Item?.kind.type === "file_change").map(e => e.Item.status);
+  f.service.hold = true;
+  f.service.refused.push("/work/a");
+  const run_id = crypto.randomUUID();
+  f.client.send({ Send: { text: "hold edit, try model", run_id, mode: "plain" } });
+  await until(() => !!f.service.through && statuses().length > 0);
+  expect(statuses()).toEqual(["running"]);
+  expect(f.service.order).not.toContain("model");
+  const first = f.service.through!;
+  first();
+  await until(() => f.service.through !== first);
+  expect(statuses()).toEqual(["running", "failed"]);
+  expect(f.service.order).not.toContain("talk");
+  expect(f.events.some(e => e.RunEnded)).toBe(false);
+  expect(f.service.refused).toEqual(["/work/a"]);
+  f.service.hold = false;
+  f.service.through!();
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.seen().match(/Read them again/g)).toHaveLength(1);
+  expect(new Set(f.seen().match(/^input .+$/gm)).size).toBe(2);
+  expect(f.events.flatMap(e => e.RunStarted ?? [])).toEqual([{ run_id }]);
+  expect(f.seen()).toContain("retry false");
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
+}, 15000);
+
+test("restoring a private log never writes outside the program home or through a link left behind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "restore-"));
+  const home = join(dir, "home");
+  mkdirSync(home);
+  try {
+    const other = join(dir, "other");
+    writeFileSync(other, "original");
+    symlinkSync(dir, join(home, "linked"));
+    symlinkSync(other, join(home, "log"));
+    for (const path of ["../other", other, "linked/other", "linked/new/file"]) {
+      await expect(put(home, path, "replaced")).rejects.toThrow();
+    }
+    await put(home, "log", "restored");
+    expect(readFileSync(join(home, "log"), "utf8")).toBe("restored");
+    expect(readFileSync(other, "utf8")).toBe("original");
+    expect(existsSync(join(dir, "new"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the command box checks executable hooks from the repository root without running them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hooks-"));
+  const run = (argv: string[], cwd = dir) => {
+    const child = Bun.spawnSync(argv, { cwd, env: { PATH: "/usr/bin:/bin", HOME: dir } });
+    expect(child.exitCode).toBe(0);
+    return child.stdout.toString();
+  };
+  try {
+    run(["git", "init", "-q"]);
+    run(["git", "config", "core.hooksPath", ".hooks"]);
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, ".hooks"));
+    writeFileSync(join(dir, ".hooks", "pre-push"), "#!/bin/sh\ntouch ran", { mode: 0o700 });
+    writeFileSync(join(dir, ".hooks", "pre-commit"), "#!/bin/sh\ntouch ran", { mode: 0o600 });
+    const hooked = () => repoHooks(run(["/bin/sh", "-c", checkHooks], join(dir, "src")));
+    expect(hooked()).toBeUndefined();
+    chmodSync(join(dir, ".hooks", "pre-push"), 0o600);
+    expect(hooked()).toEqual([]);
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fleetd's own hooks don't count, the repo's beneath them do, and so does any that isn't word for word fleetd's", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hooks-")));
+  const run = (...argv: string[]) => {
+    const child = Bun.spawnSync(argv, { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir } });
+    expect(child.exitCode).toBe(0);
+    return child.stdout.toString();
+  };
+  // The command box, whose home is `dir` here.
+  const command = { command: (argv: string[]) => ["/bin/sh", "-c", `test "$HOME" = "${HOME_IN_BOX}" && cd "${dir}" && HOME="${dir}" exec "$@"`, "box", ...argv] };
+  const hooked = () => hooks({ command }, dir, "git checkout -b topic && git commit -m update");
+  const write = (path: string, text = "#!/bin/sh\ntouch ran\n") => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { mode: 0o755 });
+  };
+  try {
+    run("git", "init", "-q");
+    const git = join(dir, ".git");
+    const trailer = trailerFiles(git, "T12", []);
+    const gate = gateFiles(git, []);
+    const files = [...trailer.files, ...gate.files, gate.config];
+    for (const f of files) write(f.path, f.text);
+    run("git", "config", "extensions.worktreeConfig", "true");
+    run("git", "config", "--worktree", "core.hooksPath", trailer.dir);
+    expect(await hooked()).toEqual([]);
+
+    // What the repo's code changes in fleetd's folders, or puts there.
+    for (const f of files) {
+      write(f.path, `${f.text}touch ran\n`);
+      expect(await hooked()).toBeUndefined();
+      write(f.path, f.text);
+    }
+    const added = join(trailer.dir, "reference-transaction");
+    write(added);
+    expect(await hooked()).toBeUndefined();
+    rmSync(added);
+    // The same files under the same name, but in a folder of the repo's.
+    run("git", "config", "--worktree", "core.hooksPath", join(dir, "fleetd-hooks"));
+    for (const f of trailer.files) write(f.path.replace(trailer.dir, join(dir, "fleetd-hooks")), f.text);
+    expect(await hooked()).toBeUndefined();
+    run("git", "config", "--worktree", "core.hooksPath", trailer.dir);
+    expect(await hooked()).toEqual([]);
+
+    // The repo's own, beneath fleetd's: whichever it is, no git action that runs hooks stays, as one line can have several.
+    for (const name of ["commit-msg", "post-checkout", "post-merge", "post-rewrite"]) {
+      write(join(git, "hooks", name));
+      expect(await hooked()).toBeUndefined();
+      rmSync(join(git, "hooks", name));
+    }
+    expect(await hooked()).toEqual([]);
+    write(join(dir, ".team", "pre-commit"));
+    run("git", "config", "--global", "core.hooksPath", "~/.team");
+    expect(await hooked()).toBeUndefined();
+    write(join(dir, ".husky", "pre-push"));
+    run("git", "config", "core.hooksPath", ".husky");
+    expect(await hooked()).toBeUndefined();
+    run("git", "config", "core.hooksPath", ".none");
+    expect(await hooked()).toEqual([]);
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a shell lost with its program leaves the command running for recovery", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  void f.command();
+  await until(() => !!f.service.end);
+  f.send("crash", "boundary");
+  await until(() => f.events.some(e => e.Exited));
+  await f.closeShell();
+  expect(f.service.order).not.toContain("signal");
+  f.service.place.running(f.service.place.ran[0]!).exit(0);
+  f.service.end!();
+}, 15000);
+
+test("Claude account requests keep their bearer and beta headers through the model door", async () => {
+  const f = await fixture("claude", new Service(), "account");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  expect((await f.request({}, "wrong")).status).toBe(403);
+  const response = await f.request({ messages: [] });
+  expect(response.status).toBe(200);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  await response.body?.cancel();
+}, 15000);
+
+test("signed-out Claude starts without an invented key and the door lets no request out", async () => {
+  const f = await fixture("claude", new Service(), "none");
+  expect((await f.request({})).status).toBe(403);
+  expect(f.service.order).not.toContain("model");
+});
+
+test("a missing tool result still prevents a checkpoint when Codex reports a failed turn", async () => {
+  const f = await fixture("codex");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const body = { input: [{ type: "function_call_output", call_id: "missing" }] };
+  expect((await f.request(body)).status).toBe(502);
+  f.send("failure", "boundary");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Failed));
+  expect(f.service.order).not.toContain("talk");
+}, 15000);
+
+test("Codex keeps the same turn through a steer and a queued withdrawal", async () => {
+  const f = await fixture("codex");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.send("hold steer", "boundary");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Superseded));
+  f.client.send({ Send: { run_id: "queued", mode: "plain", text: "waiting" } });
+  f.client.send({ Withdraw: { run_id: "queued" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "queued"));
+  expect(f.service.order).not.toContain("turn ended");
+  f.send("finish", "boundary");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order.filter(e => e === "turn ended")).toHaveLength(1);
+}, 15000);
+
+test("a multi-file patch fails as a whole when its second path is refused", async () => {
+  const f = await fixture("codex");
+  f.send("hold patch");
+  await until(() => f.seen().includes("hold patch"));
+  f.service.refused.push("/work/b");
+  expect((await f.request({ input: [] })).status).toBe(409);
+  await until(() => f.events.some(e => e.Item?.id === "patch"));
+  expect(f.events.find(e => e.Item?.id === "patch")!.Item.status).toBe("failed");
+}, 15000);
+
+test("an interrupt leaves a conflict pending without restarting the run", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.service.refused.push("/work/a");
+  f.client.send("Interrupt");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome).toBe("Interrupted");
+  expect(f.seen()).not.toContain("Read them again");
+  expect(f.service.order).not.toContain("talk");
+}, 15000);
+
+test("a failed Codex turn before the first log leaves the host usable", async () => {
+  const f = await fixture("codex");
+  f.send("failure before log");
+  await until(() => f.events.some(e => e.RunEnded?.outcome.Failed));
+  expect(f.service.order).not.toContain("talk");
+  f.send("finish");
+  await until(() => f.service.order.includes("turn ended"));
+}, 15000);
+
+test("a thinking item does not make a model retry unsafe", async () => {
+  const f = await fixture("claude");
+  f.send("hold thinking retry");
+  await until(() => f.events.some(e => e.Item?.kind.toolName === "Thinking"));
+  const response = await f.request({ messages: [{ role: "user", content: JSON.stringify("hold thinking retry") }] });
+  expect(response.status).toBe(200);
+  await response.body?.cancel();
+}, 15000);
+
+test("shutdown with a disconnected tool server can still stop the host", async () => {
+  const f = await fixture("claude");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  void f.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "test-tools"]);
+  await until(() => !!f.service.end);
+  f.service.disconnect!();
+  f.server.stop();
+  await f.server.done;
+  expect(f.events.some(e => e.Exited)).toBe(true);
+  expect(f.service.order).not.toContain("saved");
+}, 10000);
+
+test("EOF waits for stdin even when both arrive before the command starts", async () => {
+  const f = await fixture("claude");
+  const command = f.command(["bash", "-c", "cat"], "data");
+  await until(() => !!f.service.take);
+  const first = f.service.take!;
+  expect(f.service.order.filter(m => m === "input")).toHaveLength(1);
+  first();
+  await until(() => f.service.take !== first);
+  f.service.take!();
+  f.service.place.running(f.service.place.ran[0]!).exit(0);
+  f.service.end!();
+  expect((await command).code).toBe(0);
+  expect(f.service.order.filter(m => m === "input")).toHaveLength(2);
+}, 15000);
+
+test("stop during the final edit check leaves the conflict for the next turn", async () => {
+  const f = await fixture("claude");
+  f.service.hold = true;
+  f.service.refused.push("/work/a");
+  f.send("finish");
+  await until(() => !!f.service.through);
+  f.client.send("Interrupt");
+  await until(() => f.seen().includes("interrupt"));
+  f.service.hold = false;
+  f.service.through!();
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome).toBe("Interrupted");
+  expect(f.seen()).not.toContain("Read them again");
+  expect(f.service.order).not.toContain("model");
+  expect(f.service.order).not.toContain("talk");
+  expect(f.service.refused).toEqual(["/work/a"]);
+  f.send("continue");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.seen().match(/Read them again/g)).toHaveLength(1);
+}, 15000);
+
+test("Antigravity saves the masked WAL result before the model, then resumes with the record's correction", async () => {
+  const f = await fixture("antigravity");
+  expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini"]);
+  expect(f.program.command(["bash", "-c", "printf ok"])).toEqual({ command: "printf ok" });
+  expect(f.program.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "server", "an arg"])).toEqual({ by: "program" });
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expect(f.seen()).toContain(JSON.stringify(gateway.slice(1)));
+  expect(f.seen()).toContain("agent-mcp");
+  expect(f.seen()).toContain(agy.GATEWAY_ENV);
+  expect(f.seen()).toContain("test-tools");
+  expectMasked(f.service);
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  expect(f.service.conversation.includes("[hidden]")).toBe(true);
+  const service = new Service();
+  service.conversation = f.service.conversation;
+  service.notice = "The command finished. Do not run it again.";
+  const next = await fixture("antigravity", service);
+  expect(readFileSync(next.native).includes("call-1:*************:ok")).toBe(true);
+  next.send("continue");
+  await until(() => service.order.includes("turn ended"));
+  expect(next.seen()).toContain("session/resume");
+  expect(next.seen()).toContain(service.notice + "\n\ncontinue");
+});
+
+for (const outcome of ["failed", "stopped", "background"]) {
+  test(`Antigravity waits for the saved ${outcome} reply and lets the model continue`, async () => {
+    const f = await fixture("antigravity");
+    f.send(outcome);
+    await until(() => f.service.order.includes("turn ended"));
+    expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  });
+}
+
+test("Antigravity on a Google sign-in holds a stand-in that never expires, and its calls are saved, cut and counted as a key's", async () => {
+  const f = await fixture("antigravity", undefined, "account");
+  expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini", "--cloud_code_endpoint", "http://127.0.0.1:8080"]);
+  const { token } = JSON.parse(readFileSync(join(f.dir, "home/.gemini/antigravity-cli/antigravity-oauth-token"), "utf8"));
+  expect(token).toEqual({ access_token: expect.any(String), token_type: "Bearer", refresh_token: "none", expiry: "2099-01-01T00:00:00Z" });
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  // Its plan check comes before there is a conversation to save; a repeat with another request id after a tool ran is refused.
+  expect(f.seen()).toContain("plan 200");
+  expect(f.seen()).toContain("again 409");
+  expect(f.service.order.slice(0, 4)).toEqual(["hello", "gate", "talk", "model"]);
+  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  f.service.requests.shift();
+  expectMasked(f.service);
+  const service = new Service();
+  service.cut = true;
+  const cut = await fixture("antigravity", service, "account");
+  cut.send("first");
+  await until(() => cut.events.some(e => e.RunEnded));
+  expect(cut.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue") });
+});
+
+for (const [code, status, message, failed] of [
+  [401, 401, "Google no longer accepts this sign-in. Sign in with Google again.", "auth"],
+  [400, 400, "A network issue interrupted the renewal of the Google sign-in.", "network"],
+] as const) test(`Antigravity without its plan ends the turn with the service's reason (${code}), and the next has a new program`, async () => {
+  const service = new Service();
+  service.plan = () => Response.json({ error: { code, message } }, { status });
+  const f = await fixture("antigravity", service, "account");
+  f.send("first");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: failed, message: expect.stringContaining(message) });
+  expect(f.seen()).toContain("plan 400");
+  await f.server.done;
+});
+
+test("managed Antigravity refuses a start with no sign-in before writing any program file", () => {
+  expect(() => programs.antigravity.prepare({
+    cwd: "/work", sessionId: "id", program: "antigravity", args: ["acp"], transcript: "",
+    env: { [agy.ACP_ENV]: "spec" }, files: [{ path: "spec", text: "{}" }],
+  }, "/host", "http://localhost")).toThrow("either a Gemini API key or a Google sign-in");
+});
+
+test("Antigravity refuses a database link and an invalid conversation id", async () => {
+  const f = await fixture("antigravity");
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  const home = join(f.dir, "home");
+  const conversation = f.program.conversation(home, s => s, new Operations(), () => false);
+  symlinkSync(f.native, f.native + "-wal");
+  await expect(conversation.snapshot({})).rejects.toThrow("unexpected Antigravity database file");
+  const bytes = f.service.conversation;
+  const bad = Buffer.concat([Buffer.from('{"id":"../../outside"}\n'), bytes.subarray(bytes.indexOf(10) + 1)]);
+  await expect(conversation.restore(bad)).rejects.toThrow("invalid Antigravity conversation id");
+});
+
+test("OpenCode starts the server once, waits for the recorded edit and restores the masked export", async () => {
+  const f = await fixture("opencode");
+  expect(f.argv).toEqual(["serve", "--stdio", "--port", "8809"]);
+  f.send("edit");
+  await until(() => f.events.some(e => e.PermissionRequest));
+  expect(f.seen()).toContain(JSON.stringify(gateway));
+  expect(f.seen()).toContain("agent-mcp");
+  expect(f.seen()).toContain(agy.GATEWAY_ENV);
+  expect(f.seen()).toContain("test-tools");
+  expect(f.seen()).toContain('"variant":"high"');
+  const ask = f.events.find(e => e.PermissionRequest)!.PermissionRequest;
+  expect(ask.tool_name).toBe("Write");
+  f.client.send({ Answer: { request_id: ask.request_id, decision: { behavior: "allow" }, by: null } });
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.seen()).toContain("export running");
+  expectMasked(f.service);
+  const result = JSON.parse(f.service.requests[0]!).messages[0].content;
+  expect(JSON.parse(result)).toEqual({ text: "***TOKEN***", login: "***LOGIN***", pin: "***PIN***" });
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expect(f.events.find(e => e.Item?.status === "completed")?.Item.kind.path).toBe("/work/a");
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  f.service.notice = "Previous command finished.";
+  const again = await fixture("opencode", f.service);
+  again.send("hold");
+  await until(() => again.seen().includes("Previous command finished."));
+  expect(again.seen()).toContain("/session/import");
+  expect(again.seen()).toContain("[hidden]");
+  again.client.send("Interrupt");
+  await until(() => again.events.some(e => e.RunEnded));
+  expect(again.events.find(e => e.RunEnded)?.RunEnded.outcome).toBe("Interrupted");
+});
+
+test("OpenCode delivers a steer without starting a second turn and cancels an outstanding permission", async () => {
+  const f = await fixture("opencode");
+  f.send("hold");
+  await until(() => f.seen().includes('"text":"hold"'));
+  f.send("steer", "boundary");
+  await until(() => f.events.some(e => e.PermissionRequest));
+  expect(f.seen()).toContain('"delivery":"steer","resume":false');
+  f.client.send("Interrupt");
+  await until(() => f.events.filter(e => e.RunEnded).length === 2);
+  expect(f.seen()).toContain("/interrupt");
+  expect(f.seen()).not.toContain("/reply");
+  expect(f.service.order).not.toContain("model");
+});
+
+function expectMasked(service: Service) {
+  expect(service.requests.length).toBeGreaterThan(0);
+  expect(service.requests.join("")).not.toContain("private-value");
+  expect(service.requests[0]).toContain("***TOKEN***");
+}
+
+test("OpenCode uses the host's attachment copies for a prompt and a steer", async () => {
+  const f = await fixture("opencode");
+  mkdirSync(join(f.dir, ".fleetd/attachments/F1"), { recursive: true });
+  writeFileSync(join(f.dir, ".fleetd/attachments/F1/a.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+  const text = "hold\n  - .fleetd/attachments/F1/a.png (F1, an image, image/png);";
+  f.send(text);
+  await until(() => f.seen().includes("/prompt"));
+  f.send(text, "boundary");
+  await until(() => f.seen().includes('"resume":false'));
+  expect(f.events.find(e => e.Init)?.Init.cwd).toBe("/work");
+  expect(f.seen().match(/data:image\/png;base64,iVBOR/g)).toHaveLength(2);
+});
+
+for (const kind of ["claude", "codex", "antigravity", "grok", "opencode"] as const) {
+  test(`${kind}: only fleetd's gateway launch keeps the additional tool servers`, async () => {
+    const f = await fixture(kind);
+    const own = [...wrapper, FLEETD_IN_BOX, "agent-mcp"];
+    const launches = [own, gateway, ["bash", "-c", "fleetd mcp-gateway"], [...wrapper, "other", "mcp-gateway"]];
+    for (const argv of launches) {
+      const last = f.service.end;
+      const ran = f.command(argv);
+      await until(() => f.service.end !== last);
+      f.service.place.running(f.service.place.ran.at(-1)!).exit(0);
+      f.service.end!();
+      expect((await ran).code).toBe(0);
+    }
+    const clean = { LANG: "C" };
+    const server = { ...clean, FLEETD_MONITOR_SOCK: "/home/fleetd/.fleetd/node/monitor.sock" };
+    expect(f.service.environments).toEqual([server, { ...server, [agy.GATEWAY_ENV]: gatewayEnv }, clean, server]);
+  });
+}
+
+test("Grok Build saves the masked tool reply before the model and resumes with the record’s correction", async () => {
+  const f = await fixture("grok");
+  expect(f.argv).toContain("--no-subagents");
+  expect(f.argv).not.toContain("--trust");
+  f.send("first");
+  await until(() => f.service.order.includes("turn ended"));
+  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expectMasked(f.service);
+  expect(f.service.conversation.includes("private-value")).toBe(false);
+  const service = new Service();
+  service.conversation = f.service.conversation;
+  service.notice = "The command finished. Do not run it again.";
+  const next = await fixture("grok", service);
+  expect(readFileSync(next.native).includes("*************")).toBe(true);
+  expect(JSON.parse(readFileSync(join(next.native, "..", "meta.json"), "utf8"))).toMatchObject({ sessionId: thread, workspacePaths: ["/work"], latestRootBlobIdHex: "abc" });
+  next.send("continue");
+  await until(() => service.order.includes("turn ended"));
+  expect(next.seen()).toContain("session/resume");
+  expect(next.seen()).toContain(service.notice + "\n\ncontinue");
+});
+
+test("Grok Build waits for the recorded command to stop before cancelling the prompt", async () => {
+  const f = await fixture("grok");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const command = f.command();
+  await until(() => !!f.service.end);
+  f.client.send("Interrupt");
+  await until(() => !!f.service.stopped);
+  expect(f.seen()).not.toContain("session/cancel");
+  f.service.stopped!();
+  f.service.end!();
+  expect((await command).code).toBe(137);
+  await until(() => f.seen().includes("session/cancel"));
+});
+
+for (const reply of ["cut", "refuse"] as const) {
+  test(`Grok Build: a ${reply} response ends in plain words and reaches the model once`, async () => {
+    const f = await fixture("grok");
+    f.service.grokReply = reply;
+    f.send("first");
+    await until(() => f.events.some(e => e.RunEnded));
+    const message = reply === "cut" ? "A network issue interrupted the Grok response." : "The request was refused.";
+    expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed.message).toBe(message);
+    expect(f.events.find(e => e.Item?.kind.type === "error")!.Item.kind.failure.message).toBe(message);
+    expect(f.service.requests).toHaveLength(1);
+  });
+}
+
+test("a changed Grok helper start ends the run without sending it to the record", async () => {
+  const f = await fixture("grok");
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  const ended = await f.command(["/bin/sh", "-c", "changed", "grok-agent-host-supervisor"]);
+  expect(ended.code).toBe(125);
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed.message).toBe("Grok Build requested an unexpected helper start.");
+  expect(f.service.order).not.toContain("begin");
+});
+
+test("managed Grok Build refuses account sign-in before writing any program file", () => {
+  expect(() => programs.grok.prepare({
+    cwd: "/work", sessionId: "id", program: "grok", args: [], transcript: "",
+    env: { [grok.ACP_ENV]: "spec" }, files: [{ path: "spec", text: '{"authMethod":"cached_token"}' }],
+  }, "/host", "http://localhost")).toThrow("workspace’s xAI key");
+});
+
+const models = (service: Service) => service.order.filter(m => m === "model").length;
+const long = { input: [{ type: "message", role: "user", content: "x".repeat(400_000) }] };
+
+test("Codex: a model call the service refuses, or that finds no stream or one no instance took, waits and arrives once and whole", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  for (const there of [true, false]) {
+    f.service.requests.length = f.service.order.length = 0;
+    if (there) between.refuse = 2;
+    else between.leave();
+    const pending = f.request(long);
+    if (!there) {
+      expect(await Promise.race([pending, between.nobody(400)])).toBeUndefined();
+      between.join();
+    }
+    const answer = await pending;
+    expect(answer.status).toBe(200);
+    expect(Buffer.from((await answer.body!.getReader().read()).value!).toString()).toBe("half");
+    expect(f.service.requests).toEqual([JSON.stringify(long)]);
+    expect(models(f.service)).toBe(1);
+  }
+  expect(between.refused).toBe(2);
+});
+
+test("Codex: a model call refused for too long fails in plain words, one given up isn't sent, and one cut in its answer isn't repeated", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  between.refuse = Infinity;
+  const answer = await f.request(long);
+  expect([answer.status, await answer.text()]).toEqual([502, "Could not save this step or reach the model."]);
+  expect(between.refused).toBeGreaterThan(2);
+  expect(models(f.service)).toBe(0);
+  between.refused = 0;
+  const socket = createConnection(join(f.dir, "upstream")).on("error", () => {});
+  socket.write("POST /model?a=1 HTTP/1.1\r\nhost: a\r\ncontent-length: 16897216\r\n\r\n" + "x".repeat(16_897_216));
+  await until(() => between.refused > 0);
+  await new Promise<void>(sent => socket.end(sent));
+  await Bun.sleep(50);
+  between.refuse = 0;
+  await Bun.sleep(700);
+  expect(f.service.requests).toEqual([]);
+  between.cut = true;
+  await expect(f.request(long).then(r => r.text())).rejects.toThrow();
+  await Bun.sleep(700);
+  expect(between.cut).toBe(false);
+  expect(models(f.service)).toBe(1);
+}, 15000);
+
+for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, false], ["refused for too long ends the turn in plain words", Infinity, false], ["cut in its answer isn't repeated", 0, true]] as const)
+  test(`Antigravity: a model call ${what}`, async () => {
+    const between = new Between();
+    const service = new Service();
+    service.cut = cut;
+    // Its plan check is a call of its own, on a connection of its own here, so that what follows meets its next one.
+    service.plan = () => {
+      Object.assign(between, { refuse, cut });
+      return Response.json({}, { headers: { connection: "close" } });
+    };
+    const f = await fixture("antigravity", service, "account", between);
+    f.send("first");
+    await until(() => f.events.some(e => e.RunEnded));
+    const { outcome } = f.events.find(e => e.RunEnded)!.RunEnded;
+    if (refuse === 2) expect(outcome.Failed).toBeUndefined();
+    else expect(outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue interrupted the Gemini response.") });
+    await Bun.sleep(700);
+    expect(between.cut).toBe(false);
+    expect(models(service)).toBe(refuse === Infinity ? 0 : 1);
+    if (refuse) expect(between.refused).toBeGreaterThanOrEqual(2);
+  }, 15000);
+
+async function monitorFixture() {
+  const { host, service, events } = await fixture("codex");
+  const wakes: string[] = [];
+  const node = createServer(socket => {
+    socket.once("data", data => {
+      const { id, call, threadId } = JSON.parse(data.toString());
+      expect(call).toMatchObject({ op: "monitor_wake", queued: true });
+      wakes.push(call.text);
+      socket.end(JSON.stringify({ t: "lead_result", id, result: { op: call.op, runId: `${threadId}-monitor-${call.wake}` } }) + "\n");
+    });
+  });
+  await new Promise<void>(resolve => node.listen(host.options.nodeSocket, resolve));
+  cleanup.unshift(async () => { node.close(); });
+  const arm = (command: string, timeout_ms = 9999999) => {
+    expect(host.monitor(JSON.stringify({ command, description: command, timeout_ms }))).toMatchObject({ ok: true });
+  };
+  return { host, service, events, arm, wakes };
+}
+
+test("managed Monitors keep TMPDIR and queue one masked wake for a line or a silent end", async () => {
+  const { host, service, events, arm, wakes } = await monitorFixture();
+  expect(host.monitor("bad")).toMatchObject({ ok: false });
+  expect(host.monitor(JSON.stringify({ command: "true", cwd: "relative" }))).toMatchObject({ ok: false });
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => {
+    requests.push(m);
+    finish(m.command === "build" ? "private-value\n" : "");
+  };
+  arm("build");
+  arm("check");
+  await until(() => wakes.length >= 2 && service.order.filter(t => t === "saved").length === 2);
+  for (const m of requests) {
+    expect(m).toMatchObject({ argv: ["/bin/bash", "-c", m.command], cwd: "/work", input: false, merge: false, timeoutMs: 1800000 });
+    expect(m.env).toEqual({ TMPDIR: "/tmp" });
+    expect(m.by).toBeUndefined();
+  }
+  expect(wakes).toEqual(['Monitor "build" output:\n[hidden]', 'Monitor "check" exited (code 0).']);
+  expect(events.some(e => e.WatchEnded?.tool_use_id === "*")).toBe(true);
+});
+
+test("a managed timeout waits for the recorded end even when starting takes longer than the limit", async () => {
+  const { service, arm, wakes, events } = await monitorFixture();
+  const started = Promise.withResolvers<() => void>();
+  service.watch = (m, finish) => {
+    expect(m.timeoutMs).toBe(10);
+    started.resolve(() => finish("", 137, "time"));
+  };
+  arm("build", 10);
+  const end = await started.promise;
+  await Bun.sleep(50);
+  const endedEarly = wakes.length > 0 || events.some(e => e.WatchEnded);
+  end();
+  expect(endedEarly).toBe(false);
+  await until(() => wakes.length > 0);
+  expect(wakes).toEqual(['Monitor "build" timed out after 10ms (arm a new monitor if you still need to wait).']);
+});
+
+test("literal timers run in the command box during a build and print only their words", async () => {
+  const cases: [string, string | null][] = [
+    ["sleep 240", ""],
+    ["sleep 240;", ""],
+    ["sleep 240; printf ready", "ready"],
+    ["sleep 240; printf 'ready\\n'", "ready\n"],
+    ['sleep 240; echo "ready"', "ready\n"],
+    ['sleep 240; printf "ready";', "ready"],
+    ['sleep 240; echo "check PR #3732"', "check PR #3732\n"],
+    ["sleep 240; echo 'it is (done) & ready; go|<>*?[]{}~'", "it is (done) & ready; go|<>*?[]{}~\n"],
+    ['sleep 240; echo "it\'s done"', "it's done\n"],
+    ["sleep 240; echo 'say \"hi\"'", 'say "hi"\n'],
+    ['sleep 240; echo "\\$5 left"', "$5 left\n"],
+    ['sleep 240; echo "a\\"b"', 'a"b\n'],
+    ['sleep 240; echo "a"\'b\'c', "abc\n"],
+    ['sleep 240; echo "café ☕️"', "café ☕️\n"],
+    ["sleep 240 && printf '%s\\n' 'x y';", "x y\n"],
+    ["sleep 240; echo a_b./:,@%+=-9", "a_b./:,@%+=-9\n"],
+    ['sleep 240; echo "$(cat f)"', null],
+    ["sleep 240; echo 'before$(cat f)after'", null],
+    ["sleep 240; printf -v 'a[$(cat x)]' ready", null],
+    ['sleep 240; echo "`cat result`"', null],
+    ["sleep 240; echo $HOME", null],
+    ['sleep 240; echo "$HOME"', null],
+    ['sleep 240; printf ready > "$TMPDIR/log"', null],
+    ['sleep 240; echo "ready" > log', null],
+    ["sleep 240; echo ready | cat", null],
+    ["sleep 240; echo ready; echo more", null],
+    ["sleep 240; echo *", null],
+    ["sleep 240; echo #3732", null],
+    ['sleep 240; echo "open', null],
+    ["sleep 240; echo 'open", null],
+    ["sleep 240; echo " + "a".repeat(100_000) + ">", null],
+  ];
+  const { host, service, wakes } = await monitorFixture();
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => { requests.push(m); finish(""); };
+  const dir = mkdtempSync(join(tmpdir(), "timer-"));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  for (const [command, output] of cases) {
+    expect(host.monitor(JSON.stringify({ command, description: "timer" })).ok).toBe(true);
+    if (output === null) continue;
+    const run = Bun.spawnSync(["/bin/bash", "-c", command.replace("sleep 240", "sleep 0")], {
+      cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir },
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout.toString()).toBe(output);
+    expect(run.stderr.toString()).toBe("");
+    expect(readdirSync(dir)).toEqual([]);
+  }
+  await until(() => wakes.length >= cases.length);
+  expect(requests.map(m => m.by)).toEqual(cases.map(([, output]) => output === null ? undefined : "program"));
+});
+
+test("Mac log followers use the command box during a build", async () => {
+  const { service, arm, wakes } = await monitorFixture();
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => {
+    requests.push(m);
+    if (m.command === "mac logs 11 -f") finish("first line\nlast line\n", 23);
+    else finish("");
+  };
+  arm("mac logs 11 -f");
+  arm("mac logs 11 -f | tail");
+  await until(() => wakes.length >= 2);
+  expect(requests.map(m => m.by)).toEqual(["program", undefined]);
+  expect(requests[0]!.argv).toEqual([FLEETD_IN_BOX, "mac", "logs", "11", "-f"]);
+  expect(requests[0]!.env).toMatchObject({ FLEETD_THREAD_ID: "example", FLEETD_NODE_SOCK: "/home/fleetd/.fleetd/node/node.sock", FLEETD_MAC_HOME: "/home/fleetd/.fleetd" });
+  expect(wakes.filter(w => w.startsWith('Monitor "mac logs 11 -f"'))).toEqual(['Monitor "mac logs 11 -f" exited (code 23).\nfirst line\nlast line']);
+});

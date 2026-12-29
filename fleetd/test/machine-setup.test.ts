@@ -98,8 +98,9 @@ const ports: SetupPorts = {
     ],
   ],
   // The node's login: it starts with a URL, and takes only the code `abc#s1`.
-  async claudeLogin(_hub, _m, code) {
+  async claudeLogin(_hub, m, code) {
     logins.push(code);
+    if (m === "bare") return { ok: false, message: "fleetd couldn't install Claude Code: no network. Fix: check that this machine reaches https://claude.ai" };
     if (code === undefined) {
       return { ok: true, message: "sign in at the URL, then give the code it shows", loginUrl: "https://claude.ai/oauth/authorize?state=s1" };
     }
@@ -210,6 +211,14 @@ test("only an admin's device adds or removes", async () => {
     }
   }
   expect(ran).toEqual([]);
+});
+
+test("a sign-in to Claude that a machine couldn't start says that machine's own fix", async () => {
+  store(t.hub).machineUpsert({ machineId: "bare", name: "bare", tags: [], status: "online", lastSeenAt: new Date().toISOString(), nodeVersion: "1" } as never);
+  await expect(call("machine_claude_login", { machineId: "bare" })).rejects.toMatchObject({
+    message: "fleetd couldn't install Claude Code: no network.",
+    fix: "check that this machine reaches https://claude.ai",
+  });
 });
 
 test("provider status asks only readable machines that run agents", async () => {

@@ -108,6 +108,13 @@ export class Ui {
       return typed;
     });
   }
+  /** `secret`, unless `ended` answers true first (a login that finished in its browser): then "ended". undefined when the input ends (Ctrl-D) or nobody is at the terminal. */
+  secretUntil(list: Checklist, prompt: string, ended: () => Promise<boolean>): Promise<string | undefined | "ended"> {
+    return this.ask<string | undefined | "ended">(list, undefined, async () => {
+      const got = await tty.readHiddenUntil(prompt, ended);
+      return got.ended ? "ended" : got.typed?.trim();
+    });
+  }
   multi<T>(list: Checklist, prompt: string, items: [T, string, string][], fallback: T[]): Promise<T[]> {
     return this.ask(list, fallback, () => tty.multiselect(prompt, items.map(([value, label, hint]) => ({ value, label, hint })), fallback));
   }

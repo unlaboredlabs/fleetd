@@ -1,11 +1,11 @@
 // How wide the panel beside the chat is. You set it by dragging its edge or with the arrow keys on that edge; a
-// double-click goes back to the default, which follows the window. Its two widths (its own, and the wide one it takes
-// while you read a PR's changes) are set apart and kept across launches in this window's storage. Whatever was saved,
-// it stays within bounds that leave the sidebar and the chat their room, so a narrowed window never squeezes the
-// chat out.
+// double-click goes back to the default, which follows the window. Its three widths (its own, the wide one it takes
+// while you read a PR's changes, and the narrow one of a simple bot's page) are set apart and kept across launches in
+// this window's storage. Whatever was saved, it stays within bounds that leave the sidebar and the chat their room, so
+// a narrowed window never squeezes the chat out.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
-export type PanelMode = "normal" | "wide";
+export type PanelMode = "simple" | "normal" | "wide";
 
 export interface WidthBounds {
   readonly min: number;
@@ -18,7 +18,7 @@ export interface WidthBounds {
 export const CHAT_MIN_PX = 360;
 /** What the chat has beside the panel before the sidebar folds to give it room. The panel's lists, as they open, never
  *  fold it from NARROW_PX (sidebarState.ts) up; a page or a PR's changes do until both read well. */
-export const CHAT_ROOM_PX: Readonly<Record<PanelMode, number>> = { normal: 420, wide: 560 };
+export const CHAT_ROOM_PX: Readonly<Record<PanelMode, number>> = { simple: 420, normal: 420, wide: 560 };
 /** An arrow key's step; with Shift, four of them. */
 export const STEP_PX = 16;
 
@@ -29,7 +29,8 @@ const clamp = (n: number, lo: number, hi: number): number => Math.min(Math.max(n
 export const widthBounds = (mode: PanelMode, windowPx: number, sidebarPx: number): WidthBounds => {
   const room = windowPx - sidebarPx - CHAT_MIN_PX;
   // A page narrows down to a list's width before the chat gives up its own.
-  const [min, cap, share, initialCap] = mode === "normal" ? [320, 800, 0.3, 520] : [clamp(room, 320, 480), 1400, 0.55, 1040];
+  const [min, cap, share, initialCap] =
+    mode === "simple" ? [280, 560, 1, 320] : mode === "normal" ? [320, 800, 0.3, 520] : [clamp(room, 320, 480), 1400, 0.55, 1040];
   const max = Math.max(min, Math.min(cap, room));
   return { min, max, initial: Math.round(clamp(Math.min(windowPx * share, initialCap), min, max)) };
 };
@@ -63,7 +64,7 @@ export const keyedWidth = (key: string, shift: boolean, now: number, bounds: Wid
 export type SavedWidths = Readonly<Record<PanelMode, number | null>>;
 
 const KEY = "fleetd.panel.width";
-const NONE: SavedWidths = { normal: null, wide: null };
+const NONE: SavedWidths = { simple: null, normal: null, wide: null };
 
 const asWidth = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
 
@@ -72,7 +73,7 @@ export const readWidths = (): SavedWidths => {
     const v: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? "null");
     if (typeof v === "object" && v !== null) {
       const o = v as Record<string, unknown>;
-      return { normal: asWidth(o["normal"]), wide: asWidth(o["wide"]) };
+      return { simple: asWidth(o["simple"]), normal: asWidth(o["normal"]), wide: asWidth(o["wide"]) };
     }
   } catch {
     // Unreadable: the defaults, as on a first launch.

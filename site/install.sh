@@ -815,6 +815,23 @@ swap() {
 
 install_cli() {
   asset="fleetd-bun-$os-$arch"
+  # A build with a built-in database lists its program beside the CLI. A copied
+  # single-platform folder calls its CLI just "fleetd".
+  archive=""
+  if [ -f "$tmp/SHA256SUMS" ]; then
+    names="$(awk '{sub(/^\*/, "", $2); print $2}' "$tmp/SHA256SUMS")"
+    if printf '%s\n' "$names" | grep -qx fleetd; then asset=fleetd; fi
+  else
+    names="$(tr -d ' \t\r\n' < "$tmp/release.json" | tr ',' '\n' | sed -n 's/.*"\(postgres-[^"]*\)":"[^"]*".*/\1/p')"
+  fi
+  if [ "$asset" = fleetd ] || printf '%s\n' "$names" | grep -q '^postgres-'; then
+    archive="$(printf '%s\n' "$names" | grep -E "^postgres-[0-9]+([.][0-9]+)*-$os-${arch}[.]tar[.]gz$" || true)"
+    [ "$(printf '%s\n' "$archive" | grep -c .)" = 1 ] || die "expected one database program for $os-$arch in this build; nothing was changed"
+    if [ -e "$HOME/.fleetd/hub/hub.sqlite" ] || { [ -e "$bin_dir/fleetd" ] && [ -z "$(find "$bin_dir" -name 'postgres-*.tar.gz' -print 2>/dev/null)" ]; }; then
+      die "this build can't read the existing fleetd installation; nothing was changed"
+    fi
+    fetch "$archive" "$tmp/$archive" "Postgres" || die "no checksum for $archive"
+  fi
   mkdir -p "$bin_dir"
   if ! fetch "$asset" "$bin_dir/.fleetd.new" "the CLI"; then
     rm -f "$bin_dir/.fleetd.new"
@@ -822,6 +839,9 @@ install_cli() {
     return 0
   fi
   chmod 755 "$bin_dir/.fleetd.new"
+  if [ -n "$archive" ]; then
+    mv -f "$tmp/$archive" "$bin_dir/$archive"
+  fi
   swap "$bin_dir/.fleetd.new" "$bin_dir/fleetd"
   mkdir -p "$HOME/.local/bin"
   link="$HOME/.local/bin/fleetd"
@@ -1544,6 +1564,10 @@ main() {
     *) die "FLEETD_CHANNEL must be edge or stable, not $channel" ;;
   esac
   base="${FLEETD_BASE_URL:-$default_base}"
+  if [ -d "$base" ]; then
+    base="$(cd "$base" && pwd)"
+    base="file://$(printf '%s' "$base" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')"
+  fi
   header "fleetd install"
 
   if [ "$os" = darwin ]; then

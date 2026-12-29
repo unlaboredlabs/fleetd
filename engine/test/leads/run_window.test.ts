@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Tx } from "../../src/db.ts";
 import type { Instance } from "../../src/instance.ts";
 import { runHuman, runWindow } from "../../src/leads/requested.ts";
-import { database, instance, type TestDb, team, stopCluster } from "../harness.ts";
+import { database, instance, type TestDb, team, stopCluster, whole } from "../harness.ts";
 
 let db: TestDb;
 let one: Instance;
@@ -41,7 +41,7 @@ beforeAll(async () => {
 afterAll(() => stopCluster(db, one));
 
 const window = (machineId: string, projectId: string, thread: string, now = NOW) =>
-  one.service.db.transaction(a, (tx) => runWindow(tx, { machineId, projectId }, thread, now));
+  whole(one.service.db, a, (tx) => runWindow(tx, { machineId, projectId }, thread, now));
 
 test("the run window is the two newest ends across the lead's threads, on its machine and fleetd's computers", async () => {
   expect(await window("devbox", "p1", "lead-1")).toEqual({ floor: NOW - 8_000, since: NOW - 5_000, interrupted: true });
@@ -51,7 +51,7 @@ test("the run window is the two newest ends across the lead's threads, on its ma
 });
 
 test("under row security runHuman reads each thread's ends backward and seeks messages by time", async () => {
-  const plan = await one.service.db.transaction(a, async (tx) => {
+  const plan = await whole(one.service.db, a, async (tx) => {
     await tx`set local enable_seqscan = off`;
     const lines: string[] = [];
     // Explain both queries with their values still bound.
@@ -78,7 +78,7 @@ test("under row security runHuman reads each thread's ends backward and seeks me
 
 test("the first eligible human message wins in sequence order, including an interruption", async () => {
   const ref = { machineId: "devbox", projectId: "p1" };
-  await one.service.db.transaction(a, async (tx) => {
+  await whole(one.service.db, a, async (tx) => {
     for (const [seq, offset, delivery, held] of [
       [1, -8_000, "now", 0], [2, -7_000, "queued", 0], [3, -6_900, "now", 1],
       [4, -6_000, "now", 0], [5, -6_500, "now", 0], [6, -1_000, "queued", 0],
@@ -97,7 +97,7 @@ test("the first eligible human message wins in sequence order, including an inte
 test("late messages and long pauses use the original time bounds and the earliest eligible sequence", async () => {
   const ref = { machineId: "devbox", projectId: "late" };
   const id = await team(db, "late");
-  await one.service.db.transaction(id, async (tx) => {
+  await whole(one.service.db, id, async (tx) => {
     // The lead's clock lags behind the reader's. Even an old completed run sets the lower bound.
     for (const days of [55, 45]) {
       await tx`insert into events (machine_id, created_ms, type, data)

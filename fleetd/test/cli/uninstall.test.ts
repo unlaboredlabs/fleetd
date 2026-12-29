@@ -12,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let n = 0;
 /** A machine: its home, a fleetd dir of its own (so nothing is shared with this machine's ~/.fleetd), and a PATH of
  * stand-ins that write down how they were called. */
-function machine() {
+function machine(suffix = "") {
   const home = join(dir, `m${++n}`);
   const fleetd = join(home, "fleet");
   const bin = join(home, "stand-ins");
@@ -23,7 +23,7 @@ function machine() {
     chmodSync(join(bin, tool), 0o755);
   }
   for (const tool of ["rm", "rmdir"]) symlinkSync(Bun.which(tool)!, join(bin, tool));
-  const env = { PATH: bin, HOME: home, FLEETD_HOME: fleetd, XDG_CONFIG_HOME: join(home, ".config"), NO_COLOR: "1" };
+  const env = { PATH: bin, HOME: home, FLEETD_HOME: fleetd + suffix, XDG_CONFIG_HOME: join(home, ".config"), NO_COLOR: "1" };
   const run = async (...argv: string[]) => {
     const proc = Bun.spawn([process.execPath, MAIN, ...argv], { env, stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -165,4 +165,88 @@ test("uninstall leaves the person's own Claude Code, gh and settings alone", asy
   put(join(shared.fleetd, "installed.json"), JSON.stringify({ claude: true }));
   await shared.run("uninstall");
   expect(existsSync(join(shared.home, ".local/bin/claude"))).toBe(true);
+});
+
+test("uninstall removes linked download folders without changing their targets", async () => {
+  for (const flags of [[], ["--purge"]]) {
+    const m = machine();
+    const outside = join(m.home, "other");
+    put(join(outside, "node/kept"));
+    put(join(outside, "ms-playwright/kept"));
+    mkdirSync(join(m.fleetd, "node"), { recursive: true });
+    symlinkSync(outside, join(m.fleetd, "tools"));
+    symlinkSync(outside, join(m.fleetd, "node/browser"));
+    // The person's own links outside the install stay in place too.
+    put(join(outside, "bin/gh"));
+    symlinkSync(outside, join(m.home, ".local"));
+    put(join(m.fleetd, "installed.json"), JSON.stringify({ files: [join(m.home, ".local/bin/gh")] }));
+
+    const out = await m.run("uninstall", ...flags);
+    expect(out.code, out.said).toBe(0);
+    expect(existsSync(join(outside, "node/kept"))).toBe(true);
+    expect(existsSync(join(outside, "ms-playwright/kept"))).toBe(true);
+    expect(existsSync(join(m.home, ".local/bin/gh"))).toBe(true);
+    expect(existsSync(join(m.fleetd, "tools"))).toBe(false);
+    expect(existsSync(join(m.fleetd, "node/browser"))).toBe(false);
+  }
+});
+
+test("uninstall leaves a linked fleetd home alone with or without a trailing slash", async () => {
+  for (const suffix of ["/", "/.", ""]) {
+    const m = machine(suffix);
+    const other = join(m.home, "other");
+    put(join(other, "codex/kept"));
+    symlinkSync(other, m.fleetd);
+    const out = await m.run("uninstall");
+    expect(out.code, out.said).toBe(0);
+    expect(existsSync(join(m.fleetd, "codex/kept"))).toBe(true);
+  }
+});
+
+test("plain uninstall keeps the link to the node's enrollment and worktrees", async () => {
+  const m = machine();
+  const other = join(m.home, "other");
+  put(join(other, "worktrees/repo/file"));
+  mkdirSync(m.fleetd);
+  const node = join(m.fleetd, "node");
+  symlinkSync(other, node);
+  joined(m);
+  const out = await m.run("uninstall");
+  expect(out.code, out.said).toBe(0);
+  expect(existsSync(join(node, "node.json"))).toBe(true);
+  expect(existsSync(join(node, "worktrees/repo/file"))).toBe(true);
+});
+
+test("an inaccessible Claude settings folder does not interrupt purge", async () => {
+  for (const directory of [true, false]) {
+    const m = machine();
+    put(join(m.fleetd, "hub/hub.sqlite"));
+    put(join(m.fleetd, "node/worktrees/repo/file"));
+    const path = join(m.home, ".claude");
+    if (directory) mkdirSync(path, { mode: 0 });
+    else put(path);
+    try {
+      const out = await m.run("uninstall", "--purge");
+      expect(out.code, out.said).toBe(0);
+      expect(existsSync(join(m.fleetd, "node"))).toBe(false);
+      expect(existsSync(join(m.fleetd, "hub"))).toBe(false);
+    } finally {
+      if (directory) chmodSync(path, 0o700);
+    }
+  }
+});
+
+test("uninstall explains how to restore updates when the recorded settings file is linked", async () => {
+  const m = machine();
+  const target = join(m.home, "dotfiles/settings.json");
+  const content = JSON.stringify({ env: { DISABLE_AUTOUPDATER: "1" } });
+  put(target, content);
+  mkdirSync(join(m.home, ".claude"));
+  symlinkSync(target, settings(m));
+  put(join(m.fleetd, "installed.json"), JSON.stringify({ updatesOff: [settings(m)] }));
+  const out = await m.run("uninstall");
+  expect(out.code, out.said).toBe(0);
+  expect(out.said).toContain("~/.claude/settings.json");
+  expect(out.said).toContain("take DISABLE_AUTOUPDATER out of it");
+  expect(readFileSync(target, "utf8")).toBe(content);
 });

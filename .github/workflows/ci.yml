@@ -1,7 +1,7 @@
 name: CI
 
-# Every pull request's and every main push's checks but Desktop QA's (desktop-qa.yml), in one run: fleetd itself (the
-# hub, the node and the CLI), the site, the desktop app and the phone app. One workflow, so a push starts two runs.
+# Each pull request's checks, including Linux screens (desktop-qa.yml). On main the screens still have
+# their own workflow so a newer push can cancel them independently.
 #
 # Everything runs on GitHub-hosted runners, which are free for public repos. No pull request's job runs on macOS
 # (ci.no-macos-on-prs). One job runs there on main only, after a merge that changed the phone app's native iOS inputs:
@@ -36,13 +36,134 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    # Split desktop-only PRs even when a shared module also needs backend or phone checks.
+    # Keep main and mixed PRs grouped.
+    # The phone app (app/mobile): its checks and an Android APK on Linux. No EAS and no Expo service: `expo prebuild`
+    # makes the native project, then gradle builds it. Signed builds are mobile-release.yml's, by hand, and the iOS
+    # simulator build is mac.yml's (Nightly); nothing here reads a secret.
+    #
+    # Whether the app's checks and the Android build have work: each needs this job and is skipped (which passes,
+    # required or not) when the paths didn't change: app/mobile, the desktop modules the app imports
+    # (app/mobile/src/desktop.ts), and site/cloudflare/worker.mjs, whose update route the checks test. A manual run builds
+    # everything. The iOS build (`ios`, main's only) has a narrower scope of its own, kept on main.
+    name: Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      fleetd: ${{ steps.fleetd.outputs.run }}
+      engine: ${{ steps.engine.outputs.run }}
+      desktop: ${{ steps.desktop.outputs.run }}
+      screens: ${{ steps.desktop.outputs.screens }}
+      split: ${{ steps.desktop.outputs.only }}
+      app: ${{ steps.scope.outputs.app }}
+      ios: ${{ steps.scope.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+      - id: fleetd
+        run: .github/fleetd-scope.sh
+      - id: engine
+        # The app files it reads: what the apps share, and the two screens' code its tests hold the service against, with
+        # what those import (engine/test/ci_scope.test.ts fails when one is left out).
+        run: >-
+          .github/fleetd-scope.sh engine app/desktop/src/shared
+          app/desktop/src/renderer/src/data/effects.ts
+          app/desktop/src/renderer/screens/prs/listModel.ts
+          app/desktop/src/renderer/screens/prs/words.ts
+          app/desktop/src/renderer/screens/prs/councilWords.ts
+          app/desktop/src/renderer/screens/train/model.ts
+          app/desktop/src/renderer/ui/primitives/profiles.ts
+          app/desktop/src/renderer/ui/primitives/roles.ts
+      - id: desktop
+        run: |
+          run=true
+          base=$(git rev-parse -q --verify HEAD^1 || true)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            base=$(git merge-base origin/main HEAD || true)
+          fi
+          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          # The hub's feature list and default prompts are read by the app's tests and fixtures.
+          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml .github/desktop-lint.mjs \
+            fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
+            run=false
+            echo "app/desktop didn't change."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          screens=false
+          only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            screens=true
+            if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml '.github/desktop-screen*'; then
+              screens=false
+            elif [ -n "$base" ] && git diff --quiet "$base" HEAD -- . ':(exclude)app/desktop'; then
+              only=true
+            fi
+          fi
+          echo "only=$only" >> "$GITHUB_OUTPUT"
+          echo "screens=$screens" >> "$GITHUB_OUTPUT"
+      - id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A manual run builds everything: it is how a fork gets its own builds (docs: fleetd.sh/docs/mobile).
+          base=
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then base=$(git rev-parse -q --verify HEAD^1 || true); fi
+          # scope <output> <check> <paths>: <output>=true when any of the paths, or this workflow, changed.
+          scope() {
+            out=$1
+            check=$2
+            shift 2
+            run=true
+            if [ -n "$base" ] && git diff --quiet "$base" HEAD -- "$@" .github/workflows/ci.yml; then
+              run=false
+              echo "::notice::no work for $check"
+            fi
+            echo "$out=$run" | tee -a "$GITHUB_OUTPUT"
+          }
+          # What `expo prebuild` makes the iOS project from, or Xcode compiles into it: the local native modules (their
+          # Swift and podspecs), the config plugins (the extensions' Swift, the project edits), patches to libraries,
+          # the Expo config, and the dependencies (any of which may bring native code or a pod), with the SDK check the
+          # build runs. The build is main's alone, and scoped there, unlike the rest: against the commit before the push
+          # (it may hold several), and in full when that one is unknown. A pull request's is `false`: it never builds.
+          ios_paths=(app/mobile/ios app/mobile/modules app/mobile/plugins app/mobile/patches app/mobile/app.config.ts
+            app/mobile/package.json app/mobile/package-lock.json ':(glob)app/mobile/**/*.swift' ':(glob)app/mobile/**/*.m'
+            ':(glob)app/mobile/**/*.mm' ':(glob)app/mobile/**/*.h' ':(glob)app/mobile/**/Podfile*' .github/release/ios-sdk.sh
+            .github/release/ios-archive.sh .github/actions/mobile-ios-cache)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            base=
+            if [ -n "${BEFORE//0/}" ]; then
+              git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$BEFORE" || true
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
+            fi
+            scope ios "mobile (ios build)" "${ios_paths[@]}"
+            # Main builds everything else: a merge is checked on main's own run, and edge builds only a commit it passed.
+            base=
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            scope ios "mobile (ios build)" "${ios_paths[@]}"
+          else
+            echo "ios=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+          scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
+            app/desktop/src/renderer/src/data/chat-contract.ts \
+            app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
+            app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
+            app/desktop/src/renderer/screens/projects/flow.ts app/desktop/src/renderer/screens/projects/contracts.ts \
+            app/desktop/src/renderer/screens/gitHosts/model.ts \
+            app/desktop/src/renderer/screens/settings/profilesModel.ts app/desktop/src/renderer/screens/settings/projectModel.ts \
+            site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
+
   fleetd-build:
     # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun), all but its tests: its generated
     # files and the docs pages made from the code, the hub migrations, the type check with tsc-rs, the `bun build
     # --compile` binary run end to end, and the factory lab's scenarios on that binary. Its tests run beside it, in
     # fleetd-tests' shards, and the `fleetd` check below passes when both have. Only when something it reads changed
-    # (.github/fleetd-scope.sh); otherwise it reports success at once. Main always runs it in full.
+    # (.github/fleetd-scope.sh); otherwise it is skipped. Main always runs it in full.
     name: fleetd build
+    needs: scope
+    if: needs.scope.outputs.fleetd == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -53,66 +174,50 @@ jobs:
         with:
           # A manual run from a branch compares with its merge base on main, so it needs the history.
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: ${{ github.workspace }}
-        run: .github/fleetd-scope.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@v7
-        if: steps.scope.outputs.run == 'true'
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: tests/lab/package-lock.json
       # tsc-rs comes from npm, pinned in bun.lock (its native binary is the @tsc-rs/<platform> package).
       - run: bun install --frozen-lockfile
-        if: steps.scope.outputs.run == 'true'
       - name: Hub migrations only add new files, after the base's, none repeating another
-        if: steps.scope.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         working-directory: ${{ github.workspace }}
         # Against the merge commit's own first parent, the base it was built on (the train's batch PR's too): a fresh
         # fetch of the base branch could hold migrations main landed after the merge, which the PR seems to remove.
         run: node .github/migrations-check.mjs HEAD^1
       - name: Generated files are current (migrations, docs pages, setup steps)
-        if: steps.scope.outputs.run == 'true'
         run: bun run gen:check
       # A Mac hub migrates on macOS's own SQLite (Bun's there), years older than Bun's on Linux: every migration from an
       # empty database on the oldest one fleetd supports (OLDEST_SQLITE), its sqlite3 built from sqlite.org's source.
       - name: SQLite build for the migrations on the oldest SQLite
-        if: steps.scope.outputs.run == 'true'
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/old-sqlite
           key: old-sqlite-${{ hashFiles('fleetd/scripts/old-sqlite-check.ts') }}
       - name: Hub migrations run on the oldest SQLite
-        if: steps.scope.outputs.run == 'true'
         env:
           FLEETD_OLD_SQLITE_DIR: ${{ runner.temp }}/old-sqlite
         run: bun scripts/old-sqlite-check.ts
       # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag.
       - name: Type check (tsc-rs, tsc)
-        if: steps.scope.outputs.run == 'true'
         run: bun run typecheck
       - run: bun run compile
-        if: steps.scope.outputs.run == 'true'
       - name: The binary end to end
-        if: steps.scope.outputs.run == 'true'
         run: bun run smoke
       - name: Binary size
-        if: steps.scope.outputs.run == 'true'
         run: ls -l dist/fleetd
       # The compiled binary, run as a user runs it: a closed pipe, a second fleet's FLEETD_HOME, the installer and a
       # node restart that re-adopts a hosted session (test/blackbox).
       - name: Black-box tests on the binary
-        if: steps.scope.outputs.run == 'true'
         run: bun run blackbox
       # The pinned agent-browser (agent_browser_policy.ts's VERSION) on the runner's Chrome: every script its commands send is
       # one of the pinned shapes (agent_browser_shapes.json), and a sealed session runs it.
       - name: agent-browser's scripts are pinned shapes
-        if: steps.scope.outputs.run == 'true'
         run: |
           version="$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' src/node/browser/agent_browser_policy.ts)"
           bin="$(bun -e 'import { install } from "./src/node/browser/agent_browser.ts"; console.log(await install(process.argv[1]))' "$RUNNER_TEMP/agent-browser")"
@@ -124,18 +229,15 @@ jobs:
       # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
       # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
       - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
-        if: steps.scope.outputs.run == 'true'
         run: |
           bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
           OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
           OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
           OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
       - run: npm ci --prefix tests/lab --no-audit --no-fund
-        if: steps.scope.outputs.run == 'true'
         working-directory: ${{ github.workspace }}
       - name: Lab scenarios on a project that isn't fleetd
         id: lab
-        if: steps.scope.outputs.run == 'true'
         working-directory: ${{ github.workspace }}
         # tests/lab/factory on the compiled binary: a hub and a node on a generated Python repo with a local ssh-style
         # origin, and an offline stand-in for claude. No network, GitHub or claude login.
@@ -157,6 +259,8 @@ jobs:
     # --update-timings` remakes it), the slowest first; a worker per runner core, each test file in a fresh process of
     # its own (--parallel implies --isolate). The same scope as fleetd-build's.
     name: fleetd tests (${{ matrix.shard }}/3)
+    needs: scope
+    if: needs.scope.outputs.fleetd == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -170,30 +274,30 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: ${{ github.workspace }}
-        run: .github/fleetd-scope.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: 1.4.3
       - uses: actions/setup-node@v7
-        if: steps.scope.outputs.run == 'true'
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-        if: steps.scope.outputs.run == 'true'
       - run: bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json
-        if: steps.scope.outputs.run == 'true'
 
   fleetd-engine:
     # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
     # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were. Runs when engine/ or something fleetd-build reads changed.
-    name: fleetd engine
+    # as they were, each split over three runners by the files' times in engine/test/timings.json, the slowest first. Runs
+    # when engine/, something fleetd-build reads or an app file the engine reads changed.
+    name: fleetd engine (teams ${{ matrix.teams }}, ${{ matrix.shard }}/3)
+    needs: scope
+    if: needs.scope.outputs.engine == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        teams: [1, 2]
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: engine
@@ -201,58 +305,44 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: ${{ github.workspace }}
-        run: .github/fleetd-scope.sh engine
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.scope.outputs.run == 'true'
         with:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
-        if: steps.scope.outputs.run == 'true'
         working-directory: fleetd
       - name: Type check (tsc-rs, tsc)
-        if: steps.scope.outputs.run == 'true'
+        if: matrix.teams == 1 && matrix.shard == 1
         run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
       - name: PgBouncer
-        if: steps.scope.outputs.run == 'true'
         run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
       # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
-        if: steps.scope.outputs.run == 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/fleetd/postgres
           key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/src/self_hosted/postgres_program.ts') }}
-      - name: Tests, one team
-        if: steps.scope.outputs.run == 'true'
+      - name: Tests
         env:
-          ENGINE_TEAMS: 1
-        run: bun scripts/testdb.ts -- bun test --parallel=4
-      - name: Tests, two teams
-        if: steps.scope.outputs.run == 'true'
-        env:
-          ENGINE_TEAMS: 2
-        run: bun scripts/testdb.ts -- bun test --parallel=4
+          ENGINE_TEAMS: ${{ matrix.teams }}
+        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json --timeout=20000
 
   fleetd:
-    # fleetd's check: passes when fleetd-build, fleetd-engine and every shard of fleetd-tests passed (each reports success at once when
-    # nothing it reads changed). main's required check, and one of .fleetd/train.json's fastChecks, so the train waits
-    # for it on each PR and batch: rename all three in one PR.
-    name: fleetd
-    needs: [fleetd-build, fleetd-engine, fleetd-tests]
-    if: ${{ !cancelled() }}
+    needs: [scope, fleetd-build, fleetd-engine, fleetd-tests]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
+          SCOPE: ${{ needs.scope.result }}
+          FLEETD: ${{ needs.scope.outputs.fleetd }}
+          ENGINE: ${{ needs.scope.outputs.engine }}
           BUILD: ${{ needs.fleetd-build.result }}
-          ENGINE: ${{ needs.fleetd-engine.result }}
           TESTS: ${{ needs.fleetd-tests.result }}
+          TEAMS: ${{ needs.fleetd-engine.result }}
         run: |
-          echo "fleetd build: $BUILD; fleetd engine: $ENGINE; fleetd tests: $TESTS"
-          [ "$BUILD" = success ] && [ "$ENGINE" = success ] && [ "$TESTS" = success ]
+          test "$SCOPE" = success
+          case "$FLEETD:$BUILD:$TESTS" in true:success:success|false:skipped:skipped) ;; *) exit 1 ;; esac
+          case "$ENGINE:$TEAMS" in true:success|false:skipped) ;; *) exit 1 ;; esac
 
   site:
     # fleetd.sh may only mention what fleetd has. Check for stale terms and unknown commands; `/` is the
@@ -298,11 +388,15 @@ jobs:
         # Opens fleetd.sh's pages through its Worker in the runner's google-chrome, with a stand-in for PostHog.
         run: node .github/site-visit-check.mjs
 
-  desktop:
-    # app/desktop, the Electron app (its own pnpm workspace): typecheck, lint, unit tests, a build and the web app's
-    # bundle. Runs when app/desktop or this workflow changed; otherwise it reports success at once, so it can be a
-    # required check.
-    # desktop-packaged runs the packed app and its budgets beside it.
+  desktop-parts:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: >-
+          ${{ fromJSON(needs.scope.outputs.split == 'true'
+          && '["types-build","lint","tests","replay"]' || '["all"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -310,67 +404,59 @@ jobs:
         working-directory: app/desktop
     steps:
       - uses: actions/checkout@v7
-        with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: .
-        run: |
-          run=true
-          base=$(git rev-parse -q --verify HEAD^1 || true)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          # The hub's feature list and default prompts are read by the app's tests and fixtures.
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml \
-            fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all' || matrix.part == 'types-build'
         uses: ./.github/actions/electron-cache
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all' || matrix.part == 'types-build'
         name: No paths that differ only in case
         # macOS checkouts are case-insensitive: Composer.tsx beside composer.ts breaks the Mac build and the
         # "./composer" import alike, so the extension is ignored too.
         run: |
           clashes=$(git ls-files | sed -E 's/\.[^./]+$//' | awk '{ l = tolower($0) } (l in seen) && seen[l] != $0 { print seen[l] " / " $0; next } { seen[l] = $0 }')
           if [ -n "$clashes" ]; then echo "Paths that differ only in case (rename one):"; echo "$clashes"; exit 1; fi
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.scope.outputs.run == 'true'
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.part == 'all' || matrix.part == 'types-build'
         # Electron fetches its binary on first launch; fetch it here, where a failed download is tried again.
         run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'types-build'
+        name: Typecheck and build in parallel
+        run: |
+          pnpm typecheck &
+          types=$!
+          result=0
+          pnpm build || result=$?
+          wait "$types" || result=$?
+          exit "$result"
+      - if: matrix.part == 'all'
         # tsc-rs on each config, then TypeScript's own tsc on the renderer's (about 2 s more): tsc-rs let a type error
         # through there that tsc and editors flag (store.ts, Nov 23).
         run: pnpm typecheck
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm lint
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all' || matrix.part == 'lint'
+        uses: actions/cache@v5
+        with:
+          path: app/desktop/node_modules/.desktop-lint.json
+          key: desktop-lint-${{ runner.os }}-${{ github.sha }}
+          restore-keys: desktop-lint-${{ runner.os }}-
+      - if: matrix.part == 'all' || matrix.part == 'lint'
+        name: Lint desktop
+        run: node ../../.github/desktop-lint.mjs
+      - if: matrix.part == 'all' || matrix.part == 'tests'
         run: pnpm test
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all'
         run: pnpm build
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all' || matrix.part == 'replay'
         name: The web app's bundle
         # The renderer with the browser's shell (src/web), as fleetd cloud builds and serves it (docs: web-app.md);
         # it fails on anything of Electron or Node in it (scripts/web-check.ts).
         run: pnpm build:web
-      - if: steps.scope.outputs.run == 'true'
+      - if: matrix.part == 'all' || matrix.part == 'replay'
         name: What a masked replay sends
         # Opens that bundle in the runner's google-chrome against stand-ins for fleetd cloud and PostHog: nothing before a
         # yes, on a self-hosted workspace or after Stop, and no word of the page in what is sent.
@@ -381,8 +467,50 @@ jobs:
         # Builds both variants, lays each out as a packaged app and launches it: with a DevTools switch the release
         # build must exit before anything listens; the test build must still listen. The fuse-only cases (--inspect)
         # run against the real package in build-release.yml.
-        if: steps.scope.outputs.run == 'true'
+        if: matrix.part == 'all' || matrix.part == 'types-build'
         run: pnpm debug-guard-check
+
+  desktop:
+    needs: [scope, desktop-parts]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN: ${{ needs.scope.outputs.desktop }}
+          RESULT: ${{ needs.desktop-parts.result }}
+        run: &passed |
+          case "$SCOPE:$RUN:$RESULT" in success:true:success|success:false:skipped) ;; *) exit 1 ;; esac
+
+  screens:
+    needs: scope
+    if: needs.scope.outputs.screens == 'true'
+    uses: ./.github/workflows/desktop-qa.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      split: ${{ needs.scope.outputs.split == 'true' }}
+
+  # Preserve all four required names, including on an open PR whose base predates the split.
+  # On main desktop-qa.yml itself owns those names.
+  qa:
+    name: qa (ubuntu-latest, ${{ matrix.shard }}/4)
+    needs: [scope, screens]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN: ${{ needs.scope.outputs.screens }}
+          RESULT: ${{ needs.screens.result }}
+        run: *passed
 
   desktop-packaged:
     # The test build of app/desktop, packed and run: the edge build's smoke and the recordings. Same scope as desktop.
@@ -650,81 +778,12 @@ jobs:
           node scripts/mac-layout-check.ts dist-test/mac-arm64/fleetd.app
           ../../.github/release/desktop-fuses-check.sh dist-test/mac-arm64/fleetd.app
 
-  mobile-scope:
-    # The phone app (app/mobile): its checks and an Android APK on Linux. No EAS and no Expo service: `expo prebuild`
-    # makes the native project, then gradle builds it. Signed builds are mobile-release.yml's, by hand, and the iOS
-    # simulator build is mac.yml's (Nightly); nothing here reads a secret.
-    #
-    # Whether the app's checks and the Android build have work: each needs this job and is skipped (which passes,
-    # required or not) when the paths didn't change: app/mobile, the desktop modules the app imports
-    # (app/mobile/src/desktop.ts), and site/cloudflare/worker.mjs, whose update route the checks test. A manual run builds
-    # everything. The iOS build (`ios`, main's only) has a narrower scope of its own, kept on main.
-    name: mobile scope
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      app: ${{ steps.scope.outputs.app }}
-      ios: ${{ steps.scope.outputs.ios }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - id: scope
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # A manual run builds everything: it is how a fork gets its own builds (docs: fleetd.sh/docs/mobile).
-          base=
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then base=$(git rev-parse -q --verify HEAD^1 || true); fi
-          # scope <output> <check> <paths>: <output>=true when any of the paths, or this workflow, changed.
-          scope() {
-            out=$1
-            check=$2
-            shift 2
-            run=true
-            if [ -n "$base" ] && git diff --quiet "$base" HEAD -- "$@" .github/workflows/ci.yml; then
-              run=false
-              echo "::notice::no work for $check"
-            fi
-            echo "$out=$run" | tee -a "$GITHUB_OUTPUT"
-          }
-          # What `expo prebuild` makes the iOS project from, or Xcode compiles into it: the local native modules (their
-          # Swift and podspecs), the config plugins (the extensions' Swift, the project edits), patches to libraries,
-          # the Expo config, and the dependencies (any of which may bring native code or a pod), with the SDK check the
-          # build runs. The build is main's alone, and scoped there, unlike the rest: against the commit before the push
-          # (it may hold several), and in full when that one is unknown. A pull request's is `false`: it never builds.
-          ios_paths=(app/mobile/ios app/mobile/modules app/mobile/plugins app/mobile/patches app/mobile/app.config.ts
-            app/mobile/package.json app/mobile/package-lock.json ':(glob)app/mobile/**/*.swift' ':(glob)app/mobile/**/*.m'
-            ':(glob)app/mobile/**/*.mm' ':(glob)app/mobile/**/*.h' ':(glob)app/mobile/**/Podfile*' .github/release/ios-sdk.sh)
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            base=
-            if [ -n "${BEFORE//0/}" ]; then
-              git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$BEFORE" || true
-              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
-            fi
-            scope ios "mobile (ios build)" "${ios_paths[@]}"
-            # Main builds everything else: a merge is checked on main's own run, and edge builds only a commit it passed.
-            base=
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            scope ios "mobile (ios build)" "${ios_paths[@]}"
-          else
-            echo "ios=false" | tee -a "$GITHUB_OUTPUT"
-          fi
-          scope app "mobile" app/mobile app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
-            app/desktop/src/renderer/src/data/chat-contract.ts \
-            app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
-            app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
-            app/desktop/src/renderer/screens/projects/flow.ts app/desktop/src/renderer/screens/projects/contracts.ts \
-            app/desktop/src/renderer/screens/gitHosts/model.ts \
-            app/desktop/src/renderer/screens/settings/profilesModel.ts app/desktop/src/renderer/screens/settings/projectModel.ts \
-            site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
-
   mobile:
     # Types (with the desktop modules the app imports) and the client's unit tests. Its name is a fast check in
     # .fleetd/train.json: rename both in one PR.
     name: mobile
-    needs: mobile-scope
-    if: ${{ !cancelled() && needs.mobile-scope.outputs.app != 'false' }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -746,29 +805,16 @@ jobs:
 
   android:
     # A release APK, debug-signed (installable with adb or by opening it on the phone). A push to main and a manual run
-    # build it for arm64 phones and x86_64 emulators; a pull request (and the train's batch) for x86_64 alone, what the
-    # hub's Android emulators install: the same code compiled once, not twice. mobile-release.yml keeps every ABI.
-    # Gradle's build cache and ccache (the native code) are main's: a pull request reads them, main saves. ccache's entry
-    # is keyed by what its native code is built from (the dependencies, patches, Expo config and plugins), not by commit:
-    # one entry of about 460 MB per commit filled the repository's 10 GB of caches and evicted every other one.
+    # build it for every processor type, as mobile-release.yml does, whose native code this job has then compiled
+    # already; a pull request (and the train's batch) for x86_64 alone, what the hub's Android emulators install.
+    # Gradle's caches and ccache (.github/actions/mobile-android) are main's: a pull request and a release read them.
     name: mobile (android)
-    needs: mobile-scope
-    if: ${{ !cancelled() && needs.mobile-scope.outputs.app != 'false' }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.app != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      ABIS: ${{ github.event_name == 'pull_request' && 'x86_64' || 'arm64-v8a,x86_64' }}
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      # The compiler by its content, not its file's time: with the default (its time), a run hit none of the 362 objects
-      # in the cache it restored; with this, every one.
-      CCACHE_COMPILERCHECK: content
-      # The libraries' native builds use precompiled headers, which ccache caches only with these; `expo prebuild`
-      # writes the android project anew each run, so its headers' times say nothing.
-      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
-      # CMake reads these as every project's compiler launcher: the libraries' native code and the app's.
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      ABIS: ${{ github.event_name == 'pull_request' && 'x86_64' || 'armeabi-v7a,arm64-v8a,x86,x86_64' }}
     defaults:
       run:
         working-directory: app/mobile
@@ -779,38 +825,34 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/setup-java@v5
+      - uses: ./.github/actions/mobile-android
+        id: tools
         with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-      - name: ccache
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends ccache
-          ccache --version | head -n 1
-      - uses: actions/cache/restore@v5
-        id: ccache
-        with:
-          path: .ccache
-          key: ccache-android-${{ hashFiles('app/mobile/package-lock.json', 'app/mobile/patches/**', 'app/mobile/app.config.ts', 'app/mobile/plugins/**') }}
-          restore-keys: ccache-android-
+          save: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci --no-audit --no-fund
-      - run: npx expo prebuild --platform android --clean --no-install
+      # A release builds with Google's Gradle plugin on its build script's classpath (Firebase's settings are a repository
+      # variable), and that classpath is part of every Gradle result's key and of the folders the C++ is compiled
+      # against: without it here, a release found nothing of what this job made. Only the classpath: the app stays one
+      # without Firebase, since the line that applies the plugin goes again.
+      - name: Android project
+        run: |
+          echo '{}' > "$RUNNER_TEMP/google-services.json"
+          FLEETD_GOOGLE_SERVICES_FILE="$RUNNER_TEMP/google-services.json" npx expo prebuild --platform android --clean --no-install
+          grep -q "com.google.gms:google-services" android/build.gradle
+          sed -i "/^apply plugin: 'com.google.gms.google-services'$/d" android/app/build.gradle
+          rm android/app/google-services.json
+          ! grep -q "com.google.gms.google-services" android/app/build.gradle
       - name: Build
         working-directory: app/mobile/android
         run: |
-          ccache --zero-stats
           ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures="$ABIS"
-          ccache --show-stats
+          if [ -n "${CCACHE_DIR:-}" ]; then ccache --show-stats; fi
       # Saved only for inputs no entry has yet: the same inputs compile the same objects.
-      - if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: .ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          key: ${{ steps.tools.outputs.key }}
       - uses: actions/upload-artifact@v7
         with:
           name: fleetd-android-apk
@@ -819,25 +861,21 @@ jobs:
           retention-days: 14
 
   ios:
-    # The iOS app compiled as TestFlight gets it (mobile-release.yml's archive): Release, for devices, on the same
-    # Xcode 27 image, unsigned (CODE_SIGNING_ALLOWED=NO; nothing here reads a secret), its JavaScript bundled in. On a
-    # push to main (and a manual run) only, never a pull request's (ci.no-macos-on-prs): after a merge that changed the
-    # native inputs (mobile-scope's `ios`), so a native module, pod, plugin or config that breaks the iOS build turns
-    # main's run red, the train bisects and reverts its PR, and Mobile release on merge, which starts only on a green
-    # run, sends TestFlight nothing broken. Writers changing native code compile on the agents' Mac before their PR.
-    # `xcode-27` is GitHub's standard Xcode 27 image, free here (`xcode-27-xlarge` is the paid one). A cold build takes
-    # about half an hour; Xcode's compilation cache (Swift and C alike, by content, so a fresh `expo prebuild` still
-    # hits it) and CocoaPods' downloads carry over from main's last build, keyed by Xcode and what the native project
-    # is built from (not by commit, which would fill the repository's 10 GB of caches), saved for inputs new to it.
+    # The iOS app archived as TestFlight gets it (.github/release/ios-archive.sh, mobile-release.yml's own): Release,
+    # for devices, on the same Xcode 27 image, unsigned (CODE_SIGNING_ALLOWED=NO; nothing here reads a secret), its
+    # JavaScript bundled in. On a push to main (and a manual run) only, never a pull request's (ci.no-macos-on-prs):
+    # after a merge that changed the native inputs (scope's `ios`), so a native module, pod, plugin or config
+    # that breaks the iOS build turns main's run red, the train bisects and reverts its PR, and Mobile release on
+    # merge, which starts only on a green run, sends TestFlight nothing broken. Writers changing native code compile on
+    # the agents' Mac before their PR. `xcode-27` is GitHub's standard Xcode 27 image, free here (`xcode-27-xlarge` is
+    # the paid one). What it compiled is kept for the next one and for the release (.github/actions/mobile-ios-cache).
     name: mobile (ios build)
-    needs: mobile-scope
+    needs: scope
     if: >-
-      ${{ !cancelled() && needs.mobile-scope.outputs.ios != 'false'
+      ${{ !cancelled() && needs.scope.outputs.ios != 'false'
       && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: xcode-27
     timeout-minutes: 60
-    env:
-      CAS: ${{ github.workspace }}/.xcode-cas
     defaults:
       run:
         working-directory: app/mobile
@@ -848,42 +886,22 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - name: Xcode
-        id: xcode
-        run: |
-          xcodebuild -version
-          echo "version=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/mobile-ios-cache
         id: cache
-        with:
-          path: |
-            .xcode-cas
-            ~/Library/Caches/CocoaPods
-          key: ios-build-${{ steps.xcode.outputs.version }}-${{ hashFiles('app/mobile/package-lock.json', 'app/mobile/patches/**', 'app/mobile/app.config.ts', 'app/mobile/plugins/**', 'app/mobile/modules/**') }}
-          restore-keys: ios-build-${{ steps.xcode.outputs.version }}-
       - run: npm ci --no-audit --no-fund
       # Installs the pods too.
       - run: npx expo prebuild --platform ios --clean
-      - name: Build
-        run: |
-          set -o pipefail
-          xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$CAS" \
-            build > "$RUNNER_TEMP/build.log" 2>&1 || {
-            # The compiler's errors on the PR, where its author sees them, not only at the end of a long log.
-            grep -E '^/.+:[0-9]+:([0-9]+:)? error: ' "$RUNNER_TEMP/build.log" | sort -u | head -n 20 |
-              sed -E -e "s#^$GITHUB_WORKSPACE/##" -e 's#^([^:]+):([0-9]+):([0-9]+:)? error: (.*)$#::error file=\1,line=\2::\4#' || true
-            tail -n 200 "$RUNNER_TEMP/build.log"
-            exit 1
-          }
-          tail -n 20 "$RUNNER_TEMP/build.log"
+      - name: Archive
+        run: ../../.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive" CODE_SIGNING_ALLOWED=NO
       - name: iOS SDK
-        run: ../../.github/release/ios-sdk.sh build/Build/Products/Release-iphoneos/fleetd.app/Info.plist
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: ../../.github/release/ios-sdk.sh "$RUNNER_TEMP/fleetd.xcarchive/Products/Applications/fleetd.app/Info.plist"
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cas-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: |
-            .xcode-cas
-            ~/Library/Caches/CocoaPods
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: .xcode-cas
+          key: ${{ steps.cache.outputs.cas-key }}
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.pods-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ steps.cache.outputs.pods-path }}
+          key: ${{ steps.cache.outputs.pods-key }}

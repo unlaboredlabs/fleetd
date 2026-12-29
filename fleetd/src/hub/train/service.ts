@@ -35,7 +35,7 @@ import * as person from "./person.ts";
 import * as landing from "./landing.ts";
 import { CI_HISTORY, goneText, type History, lastSeen, mayLack, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_FIXING, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow, runsOnPr } from "./pr_workflows.ts";
@@ -2552,7 +2552,7 @@ export class Train {
   async refresh(repo: string): Promise<void> {
     const changes = this.records.inTrain(repo, ["queued", "reviewing", "ready", "needs_rebase", "ci_failed"]);
     const ids = new Set(changes.map((c) => c.changeId));
-    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WRITER_UNSTARTED, WAIT_HOLD], [...ids]);
+    this.records.keepWaits(repo, [WAIT_BLOCKED, WAIT_PERSON, WAIT_BACK, WAIT_OWN_RED, STRANDED, WRITER_UNSTARTED, WAIT_HOLD, WAIT_FIXING], [...ids]);
     for (const id of [...this.lateReruns.keys()]) if (!ids.has(id)) this.lateReruns.delete(id);
     const taken = this.records.inTrain(repo, ["rebasing", "ci", "merging"]).map((c) => c.changeId);
     person.forget(this, repo, ids, new Set(taken));
@@ -3586,7 +3586,12 @@ export class Train {
     const was = this.records.get(changeId);
     this.records.note(changeId, text);
     const now = this.records.get(changeId);
-    if (was !== undefined && now !== undefined) this.stateSpan(was, now);
+    if (was === undefined || now === undefined) return;
+    if (beingFixed(now) && was.lastError !== now.lastError) {
+      this.records.endWait(changeId, WAIT_FIXING);
+      this.records.startWait(now, WAIT_FIXING, now.headSha, this.nowMs(), WAITING);
+    }
+    this.stateSpan(was, now);
   }
 }
 

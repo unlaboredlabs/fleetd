@@ -19,4 +19,8 @@ if (!process.env.TEST_DATABASE_URL) {
       process.exit(signal === "SIGINT" ? 130 : 143);
     });
   }
+} else if (!process.env.TEST_POOLERS) {
+  // A database of the caller's own, with no testdb.ts around the run: this process has its poolers watched itself.
+  const { watchedPoolers } = await import("../scripts/testdb.ts");
+  Object.assign(process.env, watchedPoolers());
 }

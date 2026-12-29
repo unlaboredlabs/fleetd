@@ -11,7 +11,7 @@ import { forLaunch, ModelAccountStore, threadKey } from "../src/hub/model_accoun
 import { providerFor } from "../src/hub/model_accounts/providers.ts";
 import { renewSignins } from "../src/hub/model_accounts/renew.ts";
 import { auditLog } from "../src/hub/audit/store.ts";
-import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
+import { fakeNodePort, type Link, type NodePort } from "../src/hub/link/node_port.ts";
 import { link as nodeLink } from "../src/hub/link/server.ts";
 import { events } from "../src/hub/store/events.ts";
 import { noteRun } from "../src/hub/usage/last_test.ts";
@@ -94,6 +94,8 @@ test("a way missing from the machine gives way to one there, or refuses the work
 /** A node link that answers session calls the way a node does, and records them. */
 class FakeLink implements Link {
   calls: [string, Record<string, unknown>][] = [];
+  /** How long each call waited for its machine, in ms. */
+  waits: number[] = [];
   online = new Set<string>(["lab", "mac"]);
   caps = new Set(["claude_accounts", "onepassword", "onepassword_cards"]);
   answer: (m: string, call: Record<string, unknown>) => Record<string, unknown> = (_m, call) => {
@@ -124,7 +126,8 @@ class FakeLink implements Link {
 function setup() {
   const hub = new Hub({ home: "", listen: { host: "127.0.0.1", port: 0 } }, HubDb.memory(), { now: () => Date.parse("2026-11-08T10:00:00Z") });
   const link = new FakeLink();
-  hub.area("node_port", () => fakeNodePort(link));
+  const port = fakeNodePort(link);
+  hub.area("node_port", () => ({ ...port, call: (m, operation, call, waitMs) => (link.waits.push(waitMs), port.call(m, operation, call, waitMs)) }) satisfies NodePort);
   const at = "2026-11-08T10:00:00.000Z";
   for (const m of ["lab", "mac"]) {
     store(hub).machineUpsert({ machineId: m, name: m, nodeVersion: "1", status: "online", lastSeenAt: at } as never);
@@ -707,6 +710,8 @@ test("Sign in with Claude makes a person's subscription on a machine, which thei
   // Only a person signs themselves in, and a code needs a sign-in waiting for it.
   await expect(call(bob, "claude_signin", { code: "abc" })).rejects.toMatchObject({ message: "No Claude sign-in is waiting for a code." });
   expect(await call(bob, "claude_signin", { machineId: "mac" })).toMatchObject({ loginUrl: "https://claude.ai/oauth/authorize?x" });
+  // The machine may install Claude Code before it has a page.
+  expect(link.waits.at(-1)).toBe(600_000);
   const signed = await call(bob, "claude_signin", { code: " abc " });
   // The code went to the machine whose sign-in waited for it, trimmed.
   expect(link.calls.filter(([, c]) => c.op === "claude_signin")).toEqual([

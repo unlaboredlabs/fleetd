@@ -115,6 +115,8 @@ class Lines {
 export type Session = {
   pid: number;
   command(cmd: SessionCommand): void;
+  /** Whether it was given this run already: it does nothing with it a second time. */
+  given(runId: string): boolean;
   /** Tells the agent why its command ended, where its tool reads no note of that (./memory.ts): claude's hook does. */
   tell(words: string): void;
   /** Nobody will read its events any more: end it, sweep included. */
@@ -182,7 +184,7 @@ export function claudeDriver(mapper: StreamMapper): Driver {
 }
 
 /** The ACP driver of the spec `FLEETD_ACP` names (../antigravity.ts), resuming the conversation its state file keeps. */
-export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env, opencode?: OpencodeRelay): Driver {
+export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string, env = process.env, opencode?: OpencodeRelay, attachments?: string): Driver {
   const mask = spec.authMethod === "cached_token" && env.GROK_HOME
     ? grokOutput(env.GROK_AUTH_PATH ?? join(env.GROK_HOME, SIGNIN_FILE)) : (line: string) => line;
   // Give fleetd's own agent-mcp the Monitor socket
@@ -211,7 +213,7 @@ export function acpDriver(sessionId: string, spec: AcpSpec, monitorSock: string,
     lastPromptSha,
     (sha) => writeFileSync(promptShaFile, sha),
   ), mask);
-  return separateLeadInputs(opencode ? opencodeDriver(spec as OpencodeSession, opencode, make) : make(spec, classify));
+  return separateLeadInputs(opencode ? opencodeDriver(spec as OpencodeSession, opencode, make, attachments) : make(spec, classify));
 }
 
 function agentDriver(acp: AcpDriver, mask: (line: string) => string): Driver {
@@ -355,7 +357,7 @@ export async function startSession(program: string, given: string[], sessionId: 
   return live.handle(!codex && !spec && env.IS_SANDBOX !== "1");
 }
 
-class Live {
+export class Live {
   readonly pid: number;
   #phase: Phase = "running";
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -377,6 +379,8 @@ class Live {
   #monitorWakes = Promise.resolve();
   #monitorEpoch = 0;
   #lastMonitor = 0;
+  /** Every run it was given: a service that can't tell whether one got here gives it again under the same id. */
+  readonly #given = new Set<string>();
   // A queued wake still owns the next turn until the hub sends it back.
   #pendingWakes = new Set<number>();
   // Background processes still running, and the ended ones no wake has told yet (`#tellEnded`): `line` goes when stopped.
@@ -402,7 +406,7 @@ class Live {
     readonly child: ChildProcess,
     readonly marker: string,
     readonly mapper: Driver,
-    readonly monitors: HostMonitors,
+    readonly monitors: Pick<HostMonitors, "stop" | "hasActive" | "arm"> & { managed?: HostMonitors["managed"] },
     readonly cwd: string,
     env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
@@ -431,7 +435,7 @@ class Live {
 
   handle(readsNote: boolean): Session {
     this.#take(this.mapper.start());
-    return { pid: this.pid, command: (cmd) => this.#command(cmd), tell: (words) => readsNote || this.wakeFromMonitor(words), close: () => this.#close() };
+    return { pid: this.pid, command: (cmd) => this.#command(cmd), given: (runId) => this.#given.has(runId), tell: (words) => readsNote || this.wakeFromMonitor(words), close: () => this.#close() };
   }
 
   #stdout(lines: string[]): void {
@@ -489,6 +493,8 @@ class Live {
       this.#take(this.mapper.stop());
     } else if ("Send" in cmd) {
       const { run_id, mode } = cmd.Send;
+      if (this.#given.has(run_id)) return;
+      this.#given.add(run_id);
       let text = cmd.Send.text;
       // A reply can be lost after the hub dispatched this wake. The local fallback and the
       // node's Send share the id. Wakes from this host are serialized in sequence order.
@@ -773,7 +779,7 @@ class Live {
 
     this.#releaseServers();
     const found = this.#inspectUnpushed();
-    if (this.#ranShell && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
+    if (this.#ranShell && !this.monitors.managed && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
     if (!found || this.#hasActiveWatch(Date.now())) {
       this.#queue.push(event);
       return;

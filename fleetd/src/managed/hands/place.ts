@@ -1,0 +1,621 @@
+// A place where commands run: the command box beside a coding program, or the agent's computer. One `Place` for each
+// disk, on the messages of ../../shared/managed/operation.ts; what they promise is kept here:
+//
+//  - A command's name is written down before anything of it runs, and never forgotten, so it can't run twice. What
+//    still ran when this process ended is stopped as the next one starts, and ends "unknown".
+//  - Its output (./run.ts) and its end (./state.ts) stay on the disk until the keeper has saved them, and go out from
+//    there, from any position, on any link.
+//  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
+//
+// One thing at a time comes in, in the order it was sent, whichever link it is on.
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
+import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
+import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
+import { Files } from "./files.ts";
+import { Incoming } from "./in.ts";
+import { Leaf } from "./leaf.ts";
+import { closeQuietly, O_CLOEXEC, self } from "./libc.ts";
+import { Notices } from "./notices.ts";
+import { hashOf, outgoing } from "./out.ts";
+import { type Launch, launchHere, Run } from "./run.ts";
+import { type Op, State } from "./state.ts";
+import { type Root, Tree } from "./tree.ts";
+import type { Owner } from "./user.ts";
+
+/** One link to the keeper, whole messages out and any pieces in. A `send` that waits holds back what isn't urgent. */
+export interface Link {
+  send(message: Uint8Array): void | Promise<void>;
+  close(): void;
+  listen(on: { bytes: (chunk: Uint8Array) => void; closed: () => void }): void;
+}
+
+export type Options = {
+  /** The disk's name, which the keeper gave it. */
+  disk: string;
+  /** For a new disk that was made with the files as of a lot of the keeper's: its number. */
+  base?: number;
+  /** A folder for what is kept here. No command can see it, and it is on the same mount as the folders below. */
+  state: string;
+  /** The folders kept in step. */
+  files: Root[];
+  /** A cgroup to make each command's in. No process is in it itself, and its children have the memory controller. */
+  cgroup: string;
+  /** Whose the files are, and the commands' streams. */
+  owner?: Owner;
+  launch?: Launch;
+  /** A variable's value that no message holds. */
+  secret?: (name: string) => string | undefined;
+  /** Where a command's whole output goes when it is more than is passed on: `dir` here is `path` for commands. On the same mount. */
+  output: Root;
+  /** The most memory one command gets. */
+  memory?: number;
+  /** The most a command may write, both streams together: it is ended there. */
+  outputBytes?: number;
+  /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
+  returnBytes?: number;
+  /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
+  part?: { bytes: number; things: number };
+  /** What the agent is told of the rest, between the name of the folder and the paths. */
+  stays?: string;
+};
+
+const TICK_MS = 100;
+const OUTPUT_BYTES = 1 << 30;
+const RETURN_BYTES = 512 << 20;
+/** So much output goes in one message: others take their turn in between. */
+const OUTPUT_PIECE = 256 << 10;
+const OUTPUTS_KEPT = 4;
+
+/** What one link asked for, and has had. */
+type Asked = {
+  link: Link;
+  /** The newest of our lots it has, and the one on its way. */
+  own: number;
+  lot?: { no: number; pieces: Generator<Framed<Lot>, void> };
+  /** Operations it follows, up to where. */
+  ops: Map<string, { sent: Two; ended: boolean }>;
+  /** Said once our lots up to `lot` went out. */
+  after: { lot: number; message: Keeperward }[];
+  wake: () => void;
+};
+
+export class Place {
+  readonly #state: State;
+  readonly #tree: Tree;
+  readonly #notices = new Notices();
+  readonly #files: Files;
+  readonly #in: Incoming;
+  readonly #out: string;
+  /** The folder for whole outputs, held open: commands see it. */
+  readonly #whole: number;
+  /** Those that run, or left something that does. */
+  readonly #runs = new Map<string, Run>();
+  /** Those that end by and by. */
+  readonly #ends = new Set<Promise<void>>();
+  /** What came for operations that are over: it does nothing, but the keeper wants to hear that it came. */
+  readonly #late = new Map<string, { input: number; closed: boolean; seq: number }>();
+  #asked: Asked | undefined;
+  #turn: Promise<unknown> = Promise.resolve();
+  #ticker: ReturnType<typeof setInterval> | undefined;
+  #ticking = false;
+  /** Bytes of files sent while commands ran, since none did. */
+  #streamed = 0;
+  #closed = false;
+
+  /** Opens the disk, whoever used it before. Throws `Lost` if it isn't what it was. */
+  static async open(options: Options): Promise<Place> {
+    const place = new Place(options);
+    try {
+      await place.#open();
+    } catch (e) {
+      await place.close();
+      throw e;
+    }
+    return place;
+  }
+
+  private constructor(readonly options: Options) {
+    const { state, disk, base = 0, files, owner } = options;
+    mkdirSync(state, { recursive: true, mode: 0o700 });
+    this.#out = join(state, "output");
+    mkdirSync(this.#out, { recursive: true });
+    mkdirSync(options.output.dir, { recursive: true });
+    this.#whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
+    this.#state = new State(join(state, "state.sqlite"), disk, base);
+    const bin = join(state, "bin");
+    mkdirSync(bin, { recursive: true });
+    if (owner) chownSync(bin, owner.uid, owner.gid);
+    this.#tree = new Tree(files, bin, owner);
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()));
+    this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
+  }
+
+  async #open(): Promise<void> {
+    for (const leaf of Leaf.left(this.options.cgroup)) {
+      leaf.signal("SIGKILL");
+      if (!(await leaf.empty(10_000))) throw new Error(`what ran in ${leaf.dir} can't be stopped`);
+      leaf.remove();
+    }
+    await this.#files.alone(async () => {
+      // No work of its own: it only ends what was begun, and then the bin can go before anything needs room.
+      await this.#files.steps([]);
+      await this.#tree.empty();
+      if (!(await this.#files.first())) this.#notices.lost = true;
+      await this.#look(new Set());
+    });
+    const size = this.#state.left().length > 0;
+    for (const op of this.#state.open()) {
+      if (op.ended) continue;
+      this.#sayFiles(op.op);
+      this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
+    }
+  }
+
+  /** Stops what runs and writes everything down. The disk can be opened again, on another machine too. */
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    clearInterval(this.#ticker);
+    this.#asked?.link.close();
+    await this.#turn;
+    await Promise.all([...this.#runs.values()].map((run) => run.kill()));
+    await Promise.all(this.#ends);
+    await this.#files.alone(async () => {});
+    for (const run of this.#runs.values()) run.over();
+    const sync = async () => (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
+    this.#state.close(await sync());
+    await sync();
+    this.#in.close();
+    await this.#tree.close();
+    closeQuietly(this.#whole);
+    this.#notices.close();
+  }
+
+  // ---- A link
+
+  join(link: Link): void {
+    const reader = new Reader(placeward);
+    link.listen({
+      bytes: (chunk) => {
+        try {
+          for (const m of reader.push(chunk)) this.#inTurn(link, () => this.#take(link, m));
+        } catch (e) {
+          this.#inTurn(link, () => {
+            throw e;
+          });
+        }
+      },
+      closed: () => {
+        if (this.#asked?.link !== link) return;
+        const { wake } = this.#asked;
+        this.#asked = undefined;
+        wake();
+      },
+    });
+  }
+
+  #inTurn(link: Link, work: () => void | Promise<void>): void {
+    this.#turn = this.#turn.then(async () => {
+      if (this.#closed) return;
+      try {
+        await work();
+      } catch (e) {
+        // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
+        if (e instanceof OtherProtocol) this.#say(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
+        link.close();
+      }
+    });
+  }
+
+  #say(link: Link, message: Keeperward, data?: Uint8Array): void | Promise<void> {
+    return link.send(encode(message, data));
+  }
+  /** To the keeper, if it is there. */
+  #tell(message: Keeperward): void {
+    if (this.#asked) void this.#say(this.#asked.link, message);
+  }
+
+  async #take(link: Link, { message: m, data }: Framed<Placeward>): Promise<void> {
+    if (m.t === "hello") return this.#hello(link, m);
+    // Nothing counts before hello, nor on a link that another has taken the place of.
+    const asked = this.#asked;
+    if (asked?.link !== link) return;
+    switch (m.t) {
+      case "lot":
+        return this.#lot(m, data);
+      case "got":
+        return m.last ? this.#got(m.no) : undefined;
+      case "gate": {
+        await this.#settle();
+        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own } });
+        return asked.wake();
+      }
+      case "begin":
+        return this.#begin(asked, m);
+    }
+    const op = this.#state.op(m.op);
+    if (!op) return this.#tell({ t: "unknown", op: m.op });
+    if (m.t === "saved") return this.#saved(op);
+    if (op.saved) return this.#tell({ t: "refused", why: "saved", op: m.op });
+    const run = this.#runs.get(m.op);
+    const at = run && !op.ended ? run : this.#afterEnd(m.op);
+    if (m.t === "follow") {
+      this.#follow(asked, m.op, m.from);
+    } else if (at instanceof Run) {
+      // While its input is full nothing is said. Once there is room, `taken` is, and what is missing comes again.
+      if (m.t === "input" && !at.write(m.at, data, m.last)) return;
+      if (m.t === "signal") at.signal(m.seq, m.name);
+      if (m.t === "resize") at.resize(m.seq, m.cols, m.rows);
+    } else if (m.t === "input") {
+      if (!at.closed && m.at <= at.input) Object.assign(at, { input: Math.max(at.input, m.at + data.length), closed: m.last });
+    } else if (m.seq === at.seq + 1) {
+      at.seq = m.seq;
+      // What it left hears its signals still.
+      if (m.t === "signal") run?.leaf.signal(m.name);
+    }
+    this.#taken(m.op);
+  }
+
+  #hello(link: Link, m: Extract<Placeward, { t: "hello" }>): void {
+    const { meta } = this.#state;
+    if (m.holder < meta.holder) {
+      void this.#say(link, { t: "refused", why: "holder" });
+      return link.close();
+    }
+    this.#state.set({ holder: m.holder });
+    this.#files.also(m.also ?? []);
+    const old = this.#asked;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], wake: resolve };
+    this.#asked = asked;
+    if (old && old.link !== link) old.link.close();
+    old?.wake();
+    this.#in.drop();
+    const mine = m.disk === meta.disk;
+    const also = ALSO.filter((path) => this.#tree.roots.includes(path));
+    void this.#say(link, {
+      t: "ready",
+      protocol: PROTOCOL,
+      disk: meta.disk,
+      boot: `boot-${meta.boot}`,
+      us: meta.us,
+      own: meta.own,
+      open: this.#state.open().map(({ op }) => op),
+      left: this.#state.left(),
+      ...(also.length ? { also } : {}),
+    });
+    // One that means another disk gets nothing but that answer.
+    if (!mine) return;
+    // The answers it may not have had: to each lot with paths refused, and to the newest.
+    let after = m.us;
+    for (const { no, refused } of this.#state.refused(after)) {
+      this.#answer({ no, after }, refused);
+      after = no;
+    }
+    if (after < meta.us) this.#answer({ no: meta.us, after }, []);
+    this.#got(m.own);
+    asked.own = Math.min(m.own, meta.own);
+    void this.#pump(asked, promise);
+  }
+
+  #taken(name: string): void {
+    const run = this.#runs.get(name);
+    const { input, closed, seq } = run && !this.#state.op(name)?.ended ? run : this.#afterEnd(name);
+    this.#tell({ t: "taken", op: name, input, closed, seq });
+  }
+  #afterEnd(name: string): { input: number; closed: boolean; seq: number } {
+    const run = this.#runs.get(name);
+    let late = this.#late.get(name);
+    if (!late) this.#late.set(name, (late = { input: run?.input ?? 0, closed: run?.closed ?? false, seq: run?.seq ?? 0 }));
+    return late;
+  }
+
+  // ---- Commands
+
+  #begin(asked: Asked, m: Begin): void {
+    const refuse = (why: Refused["why"]) => this.#tell({ t: "refused", why, op: m.op });
+    const { meta } = this.#state;
+    if (m.disk !== meta.disk) return refuse("disk");
+    const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(m)).digest("hex");
+    const op = this.#state.op(m.op);
+    if (op && op.asked !== hash) return refuse("other");
+    if (op?.saved) return refuse("saved");
+    if (!op) {
+      if (m.edits.to > meta.us) return refuse("files");
+      if (this.#state.open().length >= LIMITS.open) return refuse("full");
+      this.#state.begun(m.op, hash);
+      if (this.#state.refused(m.edits.after, m.edits.to).length) this.#notRun(m.op, "files changed there since");
+      else this.#run(m);
+    }
+    this.#taken(m.op);
+    this.#follow(asked, m.op, [0, 0]);
+  }
+
+  /** Its end goes out after what stands here, which may be the reason. */
+  #notRun(op: string, why: string): void {
+    this.#state.ended({ t: "end", op, result: { how: "not run", why }, output: [0, 0], lot: this.#state.meta.own });
+  }
+
+  #run({ t: _, disk: __, edits: ___, ...command }: Begin): void {
+    const { options } = this;
+    const env = { ...command.env };
+    for (const name of command.secrets) {
+      const value = options.secret?.(name);
+      if (value === undefined) return this.#notRun(command.op, `${name} isn't known here`);
+      env[name] = value;
+    }
+    let run: Run;
+    try {
+      run = new Run(
+        { ...command, env },
+        {
+          cgroup: options.cgroup,
+          launch: options.launch ?? launchHere,
+          owner: options.owner,
+          files: [this.#output(command.op, 1), this.#output(command.op, 2)],
+          memory: options.memory,
+          outputBytes: options.outputBytes ?? OUTPUT_BYTES,
+          more: () => this.#asked?.wake(),
+          room: () => this.#taken(command.op),
+          full: (passed) => this.#state.passed(command.op, passed),
+        },
+      );
+    } catch (e) {
+      return this.#notRun(command.op, (e as Error).message);
+    }
+    this.#runs.set(command.op, run);
+    const over = this.#ended(command.op, run).finally(() => this.#ends.delete(over));
+    this.#ends.add(over);
+    this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
+  }
+
+  readonly #output = (op: string, fd: 1 | 2): string => join(this.#out, `${op}.${fd}`);
+
+  /** How much of its output goes out: all, up to a limit for both streams together. */
+  #passed(op: Op): Two {
+    const run = this.#runs.get(op.op);
+    if (run) return run.passed;
+    const [out, err] = ([1, 2] as const).map((fd) => statSync(this.#output(op.op, fd), { throwIfNoEntry: false })?.size ?? 0) as Two;
+    return op.passed ? [Math.min(op.passed[0], out), Math.min(op.passed[1], err)] : [out, err];
+  }
+
+  async #ended(name: string, run: Run): Promise<void> {
+    const ended = await run.ended;
+    // What still runs before the look may change more after it.
+    const left = await run.left();
+    const over = () =>
+      this.#files.alone(async () => {
+        const held = await this.#look(new Set(left ? [name] : []));
+        this.#sayFiles(name);
+        this.#state.ended(this.#end(name, ended, left ? "running" : held ? "size" : undefined));
+      });
+    // It has no end without all of its files. What stands in the way, a full disk say, may go.
+    while (!(await over().then(() => true, () => this.#closed))) await Bun.sleep(1_000);
+    if (!left) this.#over(name, run);
+    this.#asked?.wake();
+  }
+
+  #end(name: string, { result, limit }: { result: Result; limit?: End["limit"] }, left?: End["left"]): End {
+    const output: Two = [...this.#passed(this.#state.op(name)!)];
+    const over = ([1, 2] as const).flatMap((fd) => {
+      const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
+      return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
+    });
+    const stays = this.#files.stays();
+    return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
+  }
+
+  /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
+   * another user may read, and what is too much of a folder that is kept in part. */
+  #sayFiles(name: string): void {
+    const unread = this.#files.unread();
+    const stayed = this.#files.stayed();
+    const lines = [
+      ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
+      ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
+    ];
+    if (!lines.length) return;
+    const run = this.#runs.get(name);
+    const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
+    const i = sizes[1] === undefined ? 0 : 1;
+    const file = this.#output(name, i ? 2 : 1);
+    const size = sizes[i] ?? 0;
+    const line = run?.command.tty ? "\r\n" : "\n";
+    const text = Buffer.from(`${size && readAt(file, size - 1, 1)[0] !== 10 ? line : ""}${lines.map((one) => one + line).join("")}`);
+    const passed = this.#passed(this.#state.op(name)!);
+    // Beyond what is passed on it is in the whole output.
+    if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
+    else if (run) run.passed[i] += text.length;
+    appendFileSync(file, text);
+    this.#files.said();
+  }
+
+  /** Puts the whole of an output where commands can read it, and takes the oldest of those away. */
+  #keepOutput(name: string, fd: 1 | 2): string {
+    const dir = self(this.#whole);
+    const file = `${name}.${fd}`;
+    chmodSync(this.#output(name, fd), 0o444);
+    rmSync(join(dir, file), { force: true });
+    linkSync(this.#output(name, fd), join(dir, file));
+    const all = readdirSync(`${dir}/.`).map((one) => ({ one, at: lstatSync(join(dir, one)).mtimeMs }));
+    for (const { one } of all.sort((a, b) => b.at - a.at).slice(OUTPUTS_KEPT)) if (one !== file) rmSync(join(dir, one), { force: true });
+    return `${this.options.output.path}/${file}`;
+  }
+
+  #over(name: string, run: Run): void {
+    run.over();
+    this.#runs.delete(name);
+    if (this.#runs.size) return;
+    clearInterval(this.#ticker);
+    this.#ticker = undefined;
+    this.#streamed = 0;
+  }
+
+  #saved(op: Op): void {
+    if (!op.end) return;
+    this.#state.saved(op.op);
+    this.#late.delete(op.op);
+    this.#asked?.ops.delete(op.op);
+    for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
+  }
+
+  // ---- Files
+
+  /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
+   * hear when it is gone. `running`: what is still at work here. True if something is held back. */
+  async #look(running: ReadonlySet<string>): Promise<boolean> {
+    const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.leaf.running());
+    await this.#files.look(true);
+    this.#files.fit(this.options.part);
+    const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
+    if (held || !waiting.length) return held;
+    const { own } = this.#state.meta;
+    for (const op of waiting) this.#state.home(op, own);
+    this.#asked?.after.push({ lot: own, message: { t: "home", ops: waiting, lot: own } });
+    this.#asked?.wake();
+    return held;
+  }
+  #settle(): Promise<boolean> {
+    return this.#files.alone(() => this.#look(new Set()));
+  }
+
+  /** While something runs: what has been left alone goes out, and what a command left is looked after. */
+  async #tick(): Promise<void> {
+    if (this.#ticking || this.#closed) return;
+    this.#ticking = true;
+    try {
+      const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.leaf.running());
+      if (gone.length) {
+        await this.#settle();
+        for (const [op, run] of gone) this.#over(op, run);
+      } else await this.#files.alone(() => this.#files.look(false));
+      this.#asked?.wake();
+    } catch {
+      // The next one looks again.
+    } finally {
+      this.#ticking = false;
+    }
+  }
+
+  async #lot(m: Lot, data: Uint8Array): Promise<void> {
+    const what = take(m, this.#state.meta.us);
+    if (what === "again") return m.last ? this.#answer(m, this.#state.refused(m.no - 1, m.no)[0]?.refused ?? []) : undefined;
+    if (what === "gap" || !this.#in.add(m, data)) return;
+    const refused = await this.#files.alone(async () => {
+      const refused = await this.#in.apply(m);
+      this.#state.took(m.no, refused);
+      return refused;
+    });
+    void this.#tree.empty();
+    this.#answer(m, refused);
+    // What it refused goes back as it is here.
+    this.#asked?.wake();
+  }
+
+  #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[]): void {
+    for (const piece of answer(lot, refused)) this.#tell(piece);
+  }
+
+  /** The keeper has our lots up to `no`. */
+  #got(no: number): void {
+    const { got, own } = this.#state.meta;
+    if (no > got) this.#state.set({ got: Math.min(no, own) });
+  }
+
+  // ---- What goes out
+
+  #follow(asked: Asked, name: string, from: Two): void {
+    asked.ops.set(name, { sent: [...from], ended: false });
+    asked.wake();
+  }
+
+  /** Sends what there is, a piece of each in turn, until the link is over. */
+  async #pump(asked: Asked, woken: Promise<void>): Promise<void> {
+    try {
+      while (this.#asked === asked) {
+        let sent = false;
+        for (const name of [...asked.ops.keys()]) if (await this.#sendOutput(asked, name)) sent = true;
+        if (this.#asked === asked && (await this.#sendFiles(asked))) sent = true;
+        if (this.#asked === asked) this.#sendLast(asked);
+        if (sent) {
+          // Links in memory never wait, and what comes in must have its turn.
+          await new Promise(setImmediate);
+          continue;
+        }
+        await woken;
+        const next = Promise.withResolvers<void>();
+        woken = next.promise;
+        asked.wake = next.resolve;
+      }
+    } catch {
+      asked.link.close();
+    } finally {
+      // It may have a file open.
+      asked.lot?.pieces.return();
+    }
+  }
+
+  async #sendOutput(asked: Asked, name: string): Promise<boolean> {
+    const op = this.#state.op(name);
+    const have = asked.ops.get(name);
+    if (!op || !have) return false;
+    const passed = op.end?.output ?? this.#passed(op);
+    let any = false;
+    for (const fd of [1, 2] as const) {
+      const i = (fd - 1) as 0 | 1;
+      const at = have.sent[i];
+      if (at >= passed[i]) continue;
+      const bytes = readAt(this.#output(name, fd), at, Math.min(passed[i] - at, OUTPUT_PIECE));
+      have.sent[i] += bytes.length;
+      any = true;
+      await this.#say(asked.link, { t: "output", op: name, fd, at }, bytes);
+      if (asked.ops.get(name) !== have) return true;
+    }
+    return any;
+  }
+
+  async #sendFiles(asked: Asked): Promise<boolean> {
+    const { meta } = this.#state;
+    if (!asked.lot) {
+      if (meta.own <= asked.own) return false;
+      const running = [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
+      const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
+      if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
+      const no = this.#files.seal();
+      asked.lot = { no, pieces: outgoing(this.#files, this.#tree, { no, after: asked.own, seen: meta.us }) };
+    }
+    this.#tree.forget();
+    const { value, done } = asked.lot.pieces.next();
+    if (done || !value) {
+      asked.own = asked.lot.no;
+      asked.lot = undefined;
+      return true;
+    }
+    if (this.#runs.size) this.#streamed += value.data.length;
+    await this.#say(asked.link, value.message, value.data);
+    return true;
+  }
+
+  /** What may only be said once the rest went out. */
+  #sendLast(asked: Asked): void {
+    for (const [name, have] of asked.ops) {
+      const op = this.#state.op(name);
+      if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
+      have.ended = true;
+      void this.#say(asked.link, op.end);
+    }
+    while (asked.after[0] && asked.after[0].lot <= asked.own) void this.#say(asked.link, asked.after.shift()!.message);
+  }
+}
+
+function readAt(file: string, at: number, size: number): Uint8Array {
+  const bytes = Buffer.allocUnsafe(size);
+  const fd = openSync(file, "r");
+  try {
+    return bytes.subarray(0, readSync(fd, bytes, 0, size, at));
+  } finally {
+    closeSync(fd);
+  }
+}

@@ -1,7 +1,7 @@
 # The engine
 
 The service that holds a team's work, on Postgres: the frame every area runs in (database access, jobs, events, calls,
-the start) and, area by area, what fleetd does with it. `src/decisions` is the first area here; the others follow.
+the start) and, area by area, what fleetd does with it: bots, orders, agents, chat, the merge train and the rest.
 fleetd cloud runs it. The self-hosted hub (`fleetd/src/hub`) doesn't use it yet.
 
 - `src/`: `service.ts` is what an area gets, `instance.ts` starts one, `plugs.ts` lists what a setup may hand in. An
@@ -28,12 +28,16 @@ without a key, a call between instances, a computer's frame. One that doesn't sa
 ```sh
 cd fleetd && bun install && cd ../engine   # the compilers and types are fleetd/'s
 ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json
-bun scripts/testdb.ts -- bun test --parallel=2                  # two teams
-ENGINE_TEAMS=1 bun scripts/testdb.ts -- bun test --parallel=2   # one
+bun scripts/testdb.ts -- bun test --parallel=2 --timeout=20000                  # two teams
+ENGINE_TEAMS=1 bun scripts/testdb.ts -- bun test --parallel=2 --timeout=20000   # one
 ```
 
 `scripts/testdb.ts` fetches a Postgres 18 once per machine and runs a throwaway server for the command. Install
-`pgbouncer` too: without it the tests connect straight to the server. CI's `fleetd engine` job runs all of this.
+`pgbouncer` too: without it the tests connect straight to the server. On a fleetd machine a `bun test` of more than
+two files waits its turn for one of its heavy-run slots (`fleetd-heavy`). CI's `fleetd engine` job runs all of this.
+
+CI splits the test files over its jobs by `test/timings.json`, milliseconds a file. Name each new long file there:
+`bun test --timings=test/timings.json --update-timings <file>` measures it and writes it in.
 
 ## Contributing
 

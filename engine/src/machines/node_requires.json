@@ -1,0 +1,52 @@
+[
+  {
+    "capability": "codex",
+    "since": "0.9.372",
+    "for": "OpenAI models on Codex"
+  },
+  {
+    "capability": "exact_review",
+    "since": "0.9.370",
+    "for": "assigned reviews at their exact model"
+  },
+  {
+    "capability": "detached_worktree",
+    "since": "0.9.0",
+    "for": "assigned reviews on the PR's own checkout"
+  },
+  {
+    "capability": "exact_lead",
+    "since": "0.9.381",
+    "for": "lead model switches"
+  },
+  {
+    "capability": "gated_task_run",
+    "since": "0.9.470",
+    "for": "linked command approvals"
+  },
+  {
+    "capability": "exact_model",
+    "since": "0.9.489",
+    "for": "agents assigned a model chip"
+  },
+  {
+    "capability": "machine_run",
+    "since": "0.9.499",
+    "for": "lead commands on linked computers"
+  },
+  {
+    "capability": "usage_tags",
+    "since": "0.9.517",
+    "for": "sessions with model usage tags"
+  },
+  {
+    "capability": "xai_key",
+    "since": "0.9.618",
+    "for": "xAI models on Grok Build"
+  },
+  {
+    "capability": "opencode",
+    "since": "0.9.771",
+    "for": "an added endpoint's models on OpenCode"
+  }
+]

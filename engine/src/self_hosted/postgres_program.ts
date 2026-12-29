@@ -77,7 +77,7 @@ export async function postgres(want: Build, log: (line: string) => void): Promis
     } catch (error) {
       said = (error as Error).message;
     }
-    if (!said.includes(`(PostgreSQL) ${RELEASED}`)) throw new Error(`the Postgres ${POSTGRES_VERSION} fetched doesn't run here (it needs glibc 2.28 or newer on Linux, so not Alpine, and macOS 13 or newer on a Mac): ${said}`);
+    if (!said.includes(`(PostgreSQL) ${RELEASED}`)) throw new Error(`the Postgres ${POSTGRES_VERSION} fetched doesn't run here (it needs glibc 2.27 or newer on Linux, so not Alpine, and macOS 13 or newer on a Mac): ${said}`);
     try {
       renameSync(join(staging, "pg"), want.dir);
     } catch (error) {
