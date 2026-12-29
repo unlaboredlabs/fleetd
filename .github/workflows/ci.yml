@@ -347,9 +347,27 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
         working-directory: fleetd
+      # Its packages are the runner image's own, so a new image has them fetched again.
+      - id: image
+        if: matrix.engine
+        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: PgBouncer's packages, kept between runs
+        if: matrix.engine
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/fleetd/pgbouncer
+          key: engine-pgbouncer-${{ runner.arch }}-${{ steps.image.outputs.name }}
       - name: PgBouncer
         if: matrix.engine
-        run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
+        run: |
+          debs="$HOME/.cache/fleetd/pgbouncer"
+          if ! ls "$debs"/*.deb; then
+            mkdir -p "$debs"
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends --download-only -o Dir::Cache::archives="$debs" pgbouncer
+            sudo rm -rf "$debs/partial" "$debs/lock"
+          fi
+          sudo dpkg -i "$debs"/*.deb
       # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
         if: matrix.engine
