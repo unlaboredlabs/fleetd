@@ -1,0 +1,73 @@
+# What an Android build of app/mobile needs besides Node: Java, Gradle with its caches, and ccache, which keeps the
+# compiled C and C++ (React Native's libraries and the app's own glue, for each processor type). One action, so ci.yml's
+# `mobile (android)` and mobile-release.yml's `android` compile alike and one finds what the other compiled.
+#
+# Read only unless `save` is true, which it is for ci.yml on main alone: that job holds no secret, so a release restores
+# nothing but main's work (GitHub keeps a pull request's caches from main's runs too). Both tools look a result up by
+# what made it, so an entry of other inputs is as safe as an exact one, and one that is missing only makes the build
+# slower. ccache itself failing to install does too: the build then compiles without it.
+#
+# The key is what the native code is built from, with this file: the same inputs compile the same objects, so nothing
+# is saved for a commit that changes none. An entry per commit filled the repository's 10 GB of caches and pushed out
+# the others.
+name: Android build's tools and caches
+description: Java, Gradle and ccache for app/mobile's Android build, with their caches
+inputs:
+  save:
+    description: Whether Gradle's caches may be saved (ccache's entry is the job's to save)
+    default: "false"
+outputs:
+  key:
+    description: ccache's key
+    value: ${{ steps.ccache.outputs.cache-primary-key }}
+  hit:
+    description: true when that very entry was restored
+    value: ${{ steps.ccache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: 17
+    - shell: bash
+      env:
+        VERSION: 4.14.4
+        SHA256: 0bc8e7d2f7f23a9c31d824955d51e6b61eb4ffbe32ae2615696769d87c3a07a2
+      run: |
+        name="ccache-$VERSION-linux-x86_64-musl-static"
+        dir="$RUNNER_TEMP/ccache"
+        mkdir -p "$dir"
+        if curl -fsSL --proto '=https' --retry 3 --max-time 60 -o "$dir/ccache.tar.gz" \
+          "https://github.com/ccache/ccache/releases/download/v$VERSION/$name.tar.gz" &&
+          echo "$SHA256  $dir/ccache.tar.gz" | sha256sum -c - &&
+          tar -xzf "$dir/ccache.tar.gz" -C "$dir" --strip-components=1 && "$dir/ccache" --version | head -n 1; then
+          echo "$dir" >> "$GITHUB_PATH"
+          # CMake reads the launchers as every project's: the libraries' native code and the app's. The compiler is told
+          # apart by its content, not its file's time: with the default (its time), a run hit none of the 362 objects in
+          # the cache it restored; with this, every one. The libraries use precompiled headers, which ccache caches only
+          # with the sloppiness below; `expo prebuild` writes the android project anew each run, so its headers' times
+          # say nothing.
+          {
+            echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+        else
+          echo "::warning::ccache didn't install: the native code is compiled from scratch."
+        fi
+    - id: ccache
+      uses: actions/cache/restore@v5
+      with:
+        path: .ccache
+        key: ccache-android-${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/actions/mobile-android/action.yml') }}
+        restore-keys: ccache-android-
+    # The entry holds the counts of the run that made it.
+    - shell: bash
+      run: if [ -n "${CCACHE_DIR:-}" ]; then ccache --zero-stats; fi
+    - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      with:
+        cache-read-only: ${{ inputs.save != 'true' || steps.ccache.outputs.cache-hit == 'true' }}
