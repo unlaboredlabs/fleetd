@@ -1,12 +1,16 @@
 // What a start must have for the walls' check to speak for it. The check (../vm/check/programs) ran each program
 // with these settings, against a repository made to try them; a start without one is a start nobody checked. It
 // is refused where the machine takes it (../vm/guest/main.ts), never repaired.
+import { HOME_IN_BOX } from "../vm/pair.ts";
 import type { Start } from "./program.ts";
 
 type Rule = { what: string; holds(start: Start): boolean };
 const pair = (flag: string, value: string) => (start: Start) => start.args.some((arg, at) => arg === flag && start.args[at + 1] === value);
 
 const RULES: Record<string, Rule[]> = {
+  antigravity: [
+    { what: "acp with --gemini-dir in the program's private home", holds: ({ args }) => args.length === 3 && args[0] === "acp" && args[1] === "--gemini-dir" && args[2] === `${HOME_IN_BOX}/.gemini` },
+  ],
   claude: [
     { what: "--strict-mcp-config, so no tool server but the start's own", holds: (start) => start.args.includes("--strict-mcp-config") },
     { what: "no file that calls the folder trusted (hasTrustDialogAccepted)", holds: (start) => !start.files.some((file) => /"hasTrustDialogAccepted"\s*:\s*true/.test(file.text)) },
