@@ -337,7 +337,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["review_read", "Read review findings on a PR. Leads and writers can use `review_read({pr: \"42\", index: true})` even while another reviewer is still working. Long results return this index automatically. Keep the same `pr` and pass a finding’s `item` to read its evidence and reproduction. For more entries or parts, pass `nextCall` as the next call’s arguments. Join `part` strings in order and parse the result as JSON. If the selection is stale, start a new index. Only `open` IDs are for `review_plan`; submitted findings in an incomplete round are not a decision."],
       ["review_plan", "Choose missing reviewers, retry a failed review, group findings or request a recheck."],
       ["review_choose", "Grant one more round when a PR's review stops at the round limit."],
-      ["change_enqueue", "Put a PR on the merge train."],
+      ["change_enqueue", "Put a PR on the merge train, or hold it and let it go when a person says so."],
     ],
   ],
   [

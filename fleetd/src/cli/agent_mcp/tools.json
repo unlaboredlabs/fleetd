@@ -211,7 +211,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Agent messages, newest first, with each recipient's delivery state. taskId filters sent and received; before the oldest id pages back. Wakes include summaries.",
+   "description": "Agent messages, newest first, with delivery state. taskId filters sent and received; before the oldest id pages back. Wakes include summaries.",
    "inputSchema": {
     "properties": {
      "before": {
@@ -1172,7 +1172,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Run an automation now: it opens its order, which reaches you in a later wake. Skipped while its last run's order is still open.",
+   "description": "Run an automation now: its order reaches you in a later wake. Skipped while its last run's order is still open.",
    "inputSchema": {
     "properties": {
      "automationId": {
@@ -1192,7 +1192,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "An automation's runs, newest first, with the order each opened; with runId, that run and its whole webhook body.",
+   "description": "An automation's runs, newest first, with their orders; with runId, that run and its whole webhook body.",
    "inputSchema": {
     "properties": {
      "automationId": {
@@ -1445,7 +1445,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "When a person asks: take a repo out of your bot, by name. Its checkout stays on disk; agents working in it are stopped.",
+   "description": "When a person asks: take a repo out of your bot, by name. Its checkout stays on disk; agents in it are stopped.",
    "inputSchema": {
     "properties": {
      "repo": {
@@ -1759,7 +1759,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Read the messages around one of your chat's, by its id from chat_search, oldest first: before and after say how many on each side (5 when absent, at most 10); both 0 reads that one whole.",
+   "description": "Read around one of your chat's messages, by its id from chat_search, oldest first: before and after say how many on each side (5 when absent, at most 10); both 0 reads that one whole.",
    "inputSchema": {
     "properties": {
      "after": {
@@ -1856,11 +1856,11 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Queue a PR for the train. after: prerequisites. Re-enqueue requests recheck, never waives blockers.",
+   "description": "Queue a PR for the train. after: prerequisites. Re-enqueue requests recheck, never waives blockers. hold: true keeps it off, false (requestedBy: their message) lets it go.",
    "inputSchema": {
     "properties": {
      "after": {
-      "description": "Enqueuing a PR already on the train adds these unless it is merging.",
+      "description": "Added to a queued PR too, unless merging.",
       "items": {
        "pattern": "^https://(github\\.com|git\\.cafe|cursor\\.com/\\w+)/[^/]+/[^/]+/pull/\\d+$",
        "type": "string"
@@ -1869,8 +1869,15 @@
       "type": "array",
       "uniqueItems": true
      },
+     "hold": {
+      "type": "boolean"
+     },
      "prUrl": {
       "pattern": "^https://(github\\.com|git\\.cafe|cursor\\.com/\\w+)/[^/]+/[^/]+/pull/\\d+$",
+      "type": "string"
+     },
+     "requestedBy": {
+      "pattern": "^m[1-9][0-9]*$",
       "type": "string"
      },
      "taskId": {
@@ -4326,9 +4333,16 @@
     "expected": "a string",
     "pattern": "expected a PR URL such as https://github.com/<owner>/<name>/pull/<n>, got {got}"
    },
+   "/hold": {
+    "expected": "a boolean"
+   },
    "/prUrl": {
     "expected": "a string",
     "pattern": "expected a PR URL such as https://github.com/<owner>/<name>/pull/<n>, got {got}"
+   },
+   "/requestedBy": {
+    "expected": "a string",
+    "pattern": "expected a string matching ^m[1-9][0-9]*$, got {got}"
    },
    "/taskId": {
     "expected": "a string",

@@ -16,7 +16,7 @@ import * as batch from "./batch.ts";
 import { stopRuns } from "./batch_runs.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
 import { type Flaky, flakyNote, type Mine, ownTests, ownText, rerunFailed } from "./flaky.ts";
-import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
+import { type BaseConfig, type BaseRules, type CheckRun, GhError, githubWhy, HOLD_LABEL, limitReset, type OpenPull, type Pull, QUALITY_CHECK, QUALITY_PATH, READ_TRIES, type ShaRun, TRAIN_CONTEXT, type TrainGitHub, batchHeads, conflicts, held as isHeld, latest, NEXT_LABEL, labelled as hasLabel, workflowRun } from "./github.ts";
 import { connected } from "./connect.ts";
 import { type HostApi, hostApi, hostReaders, supported } from "./host_api.ts";
 import { awaitsHostChecks, holdsForRules, mergeRefused, namesBase, noBatches, parentFirst, provesApproval, readsMergeBack, rebasesWithGit, UNEXPECTED_LANDING } from "./host_rules.ts";
@@ -101,6 +101,8 @@ import {
   beingFixed,
   HELD,
   heldFor,
+  HOLD_LABEL_ABOUT,
+  HOLD_LABEL_COLOR,
   onHost,
   peopleNote,
   PIPELINE_DEPTH,
@@ -1489,6 +1491,38 @@ export class Train {
     }
   }
 
+  /**
+   * Puts the `hold` label on a PR of the bot's, or takes it off, as a person does on its host: the label alone says
+   * whether it is held, and the train's next look at the PR reads it. The PR's Change, if it is on the train.
+   */
+  async setHold(projectRef: ProjectRef, url: string, on: boolean): Promise<Change | undefined> {
+    const parsed = this.parsePr(url);
+    if (!parsed) throw err("invalid", `${url} is no PR on a host fleetd is connected to.`, "Pass a PR of one of this bot's repos.");
+    const repo = parsed.repo.toLowerCase();
+    const n = parsed.number;
+    const prUrl = buildPrUrl(repo, n);
+    const open = this.records.openFor(repo, n);
+    if (open ? !sameRef(open.projectRef, projectRef) : !this.host.githubRepos(projectRef).some(([r]) => r === repo)) {
+      throw err("invalid", `${prUrl} is not one of this bot's PRs.`, "leave it to its own bot's lead");
+    }
+    try {
+      const api = hostApi(this, repo);
+      const pull = await api.pull(repo, n);
+      if (pull.merged || pull.state !== "open") throw err("invalid", `${prUrl} is already ${pull.merged ? "merged" : "closed"}.`, "Tell the person so.");
+      if (!on) for (const l of pull.labels) if (l.name.toLowerCase() === HOLD_LABEL) await api.removeLabel(repo, n, l.name);
+      if (on && !isHeld(pull)) {
+        await api.createLabel(repo, HOLD_LABEL, HOLD_LABEL_COLOR, HOLD_LABEL_ABOUT);
+        await api.addLabel(repo, n, HOLD_LABEL);
+      }
+    } catch (error) {
+      if (!(error instanceof GhError)) throw error;
+      throw err("unavailable", `The hold on ${prUrl} wasn't changed: ${ghMessage(error)}`, "Try again in a minute, and tell the person if it still fails.");
+    }
+    this.kick(repo);
+    const change = this.records.openFor(repo, n);
+    return change && this.one(change);
+  }
+
   /** Sets or clears a person's urgent priority on an open PR in the merge train. */
   setUrgent(repo: string, prNumber: number, urgent: boolean): Change {
     const key = repo.toLowerCase();
@@ -1521,7 +1555,7 @@ export class Train {
     if (held !== "person" || change.patchId === undefined) {
       const host = hostOf(repo).name;
       if (held === "approval") throw err("failed", `${name} needs an approval on ${host} first.`, `Approve it on ${host}: fleetd merges it then.`);
-      if (held === "hold") throw err("failed", `${name} is on hold.`, `Take the \`hold\` label off it on ${host} first.`);
+      if (held === "hold") throw err("failed", `${name} is on hold.`, `Tell its bot to merge it, or take the \`hold\` label off it on ${host}.`);
       throw err("failed", `${name} isn't ready to merge yet.`, "The chat says when it is.");
     }
     if (!this.records.mergeReady(change)) throw err("failed", `${name}'s checks haven't passed yet.`, "The chat says when it is ready to merge.");
@@ -3363,7 +3397,7 @@ export class Train {
             held = false;
             throw this.refuse(projectRef, prUrl, {
               message: "It is already being merged (rebasing, in CI or merging), so it can't wait on another PR now.",
-              fix: "to keep it from landing first, add the `hold` label to it, and remove the label once the other PR merges",
+              fix: "to keep it from landing first, put a hold on it (`change_enqueue` with hold: true); a person says when it comes off",
             });
           }
           const reassigned = !result && task && task.taskId !== existing0.taskId;

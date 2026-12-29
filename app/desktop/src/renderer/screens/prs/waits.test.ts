@@ -24,7 +24,7 @@ it.each([
   ["ready to merge", "Ready, waiting for someone to merge it.", row({ heldFor: "person" })],
   ["waiting for checks", "Reviewed. Waiting for its checks to finish.", row({ heldFor: "person" }, "pending")],
   ["checks being fixed", "Reviewed. Waiting for its failed checks to be fixed.", row({ heldFor: "person" }, "failing")],
-  ["on hold", "On hold until someone takes its hold label off on GitHub.", row({ heldFor: "hold", reason: "the PR has the `hold` label; the train takes it once the label is gone" })],
+  ["on hold", "On hold. Tell its bot to merge it, or take the hold label off on GitHub.", row({ heldFor: "hold", reason: "the PR has the `hold` label; the train takes it once the label is gone" })],
   ["needs approval", "Waiting for an approval on GitHub. It merges after that.", row({ heldFor: "approval", reason: "waiting for a person's approval on GitHub; the train merges it once it is approved" })],
 ] as const)("says %s", (word, sentence, pr) => {
   expect(stateLine(pr)).toMatchObject({ word, sentence });

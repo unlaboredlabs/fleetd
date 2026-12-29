@@ -7,14 +7,13 @@ import { heldFor } from "fleetd/hub/train/notes";
 import { WAIT_HOLD, type Wait } from "fleetd/hub/train/states";
 import { perInstance, type Service, type Tx } from "../area.ts";
 import { type TrainDeps, update } from "./changes.ts";
-import { GithubUnavailable, type Pull } from "./host.ts";
+import { GithubUnavailable, isHeld, type Pull } from "./host.ts";
 import * as records from "./records.ts";
 import { wake } from "./wake.ts";
 
 const NOTE_PAGE = 200;
 const MAX_NOTE_PAGES = 10;
 const CLOCK_SLACK_MS = 60_000;
-const HOLD_LABEL = "hold";
 /** Minimum interval between GitHub comment/note renewal polls once an asked hold is past 2 hours. */
 const RENEWAL_POLL_MS = 60_000;
 
@@ -93,8 +92,6 @@ async function patchBases(tx: Tx, changes: readonly Change[]): Promise<Map<strin
   }
   return out;
 }
-
-const isHeldPull = (pull: Pull) => pull.labels?.some((l) => l.name === HOLD_LABEL) ?? false;
 
 /** Short write callback matching `merge.ts`'s `Write` (runs inside the team's transaction). */
 export type HeldWrite = <T>(work: (at: { tx: Tx }) => Promise<T>) => Promise<T>;
@@ -210,8 +207,8 @@ export async function checkHeldWaits(deps: TrainDeps, service: Service, team: st
       if (error instanceof GithubUnavailable) throw error;
       continue;
     }
-    if (pull.merged || pull.state !== "open" || pull.draft || !isHeldPull(pull)) {
-      if (!isHeldPull(pull)) {
+    if (pull.merged || pull.state !== "open" || pull.draft || !isHeld(pull)) {
+      if (!isHeld(pull)) {
         await write(async ({ tx }) => {
           if (!pull.merged && pull.state === "open" && !pull.draft) {
             const cur = await records.get(tx, change.changeId, true);

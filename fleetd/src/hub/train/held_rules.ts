@@ -157,7 +157,7 @@ export function heldWakeText(input: {
   return prNote(
     input.changeId,
     input.prUrl,
-    `held for ${heldDuration(input.heldMs)}${by}${w}. Merge it (take the \`hold\` label off), close it, or keep it and say why and what ends it.`,
+    `held for ${heldDuration(input.heldMs)}${by}${w}. Merge it if a person has said to (\`change_enqueue\` with hold: false), close it, or keep it and say why and what ends it.`,
   );
 }
 

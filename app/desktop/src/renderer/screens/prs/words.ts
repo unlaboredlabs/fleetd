@@ -84,7 +84,7 @@ const calm = <T extends { readonly tone: Tone }>(pr: Partial<Pick<PrRow, "queue"
 const waitLine = (pr: Pick<PrRow, "queue"> & Partial<Pick<PrRow, "repo" | "checks">>): StateLine => {
   const q = pr.queue;
   const host = hostOf(pr.repo ?? "").name;
-  if (q?.heldFor === "hold") return { word: "on hold", sentence: `On hold until someone takes its hold label off on ${host}.`, tone: "needs-you" };
+  if (q?.heldFor === "hold") return { word: "on hold", sentence: `On hold. Tell its bot to merge it, or take the hold label off on ${host}.`, tone: "needs-you" };
   if (q?.heldFor === "approval") {
     const from = q.reason?.includes("other than who ordered") === true ? " from someone other than who asked for the work" : "";
     return { word: "needs approval", sentence: `Waiting for an approval on ${host}${from}. It merges after that.`, tone: "needs-you" };

@@ -19,7 +19,7 @@ import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/statu
 import { isoMs } from "fleetd/hub/store/time";
 import { loopsBackVia, upstreams } from "fleetd/hub/train/next_rules";
 import { prLeft, prRefused } from "fleetd/hub/train/events";
-import { askedToMerge, changeNext, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
+import { askedToMerge, changeNext, CLOSED, heldFor, HOLD_LABEL_ABOUT, HOLD_LABEL_COLOR, holdAsked, holdNext, RELEASE_FIX, timedOut } from "fleetd/hub/train/notes";
 import { whoOf } from "fleetd/hub/api/grants";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Clock } from "fleetd/shared/clock";
@@ -27,11 +27,12 @@ import { ToolError } from "fleetd/shared/errors";
 import { writersBranch } from "fleetd/hub/tasks/pr";
 import { addJob, allows, type Caller, eventsFirst, isHuman, outsideJob, requireRole, type Service, type Tool, type Tx } from "../area.ts";
 import { connected } from "../hosts/index.ts";
-import { GithubRateLimited, GithubSignedOut, GithubUnavailable, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
+import { GithubRateLimited, GithubSignedOut, GithubUnavailable, HOLD_LABEL, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
 import { closeLabelled } from "./label.ts";
 import { lock } from "./locks.ts";
 import { queued as issueQueued } from "../github/issue_rows.ts";
 import { orderSender, type OrderSenders } from "../leads/requester.ts";
+import { citedRequest } from "../orders/cited.ts";
 import { requireReviewOrders } from "./order_account.ts";
 import { bindWriter } from "./panel.ts";
 import { askNews } from "../orders/asks.ts";
@@ -265,7 +266,7 @@ async function decide(
     if (records.HEAD_STATES.includes(existing0.state) && after.some((u) => !(existing0.after ?? []).includes(u))) {
       return refuse({
         message: "It is already being merged (rebasing, in CI or merging), so it can't wait on another PR now.",
-        fix: "to keep it from landing first, add the `hold` label to it, and remove the label once the other PR merges",
+        fix: "to keep it from landing first, put a hold on it (`change_enqueue` with hold: true); a person says when it comes off",
       });
     }
     // Read every waiting PR before retrying or resolving its review. Never take a member out of an in-flight batch.
@@ -456,6 +457,51 @@ export async function changeEnqueue(deps: TrainDeps, service: Service, team: str
 }
 
 /**
+ * `change_enqueue` with `hold` (the hub's `Train.setHold`): puts the `hold` label on a PR of the bot's, or takes it off
+ * on a person's own message, as a person does on its host. The label alone says whether it is held; the repo's step
+ * reads it.
+ */
+export async function changeHold(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, call: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { db, clock } = service;
+  const { projectRef } = caller;
+  const asked = holdAsked(call)!;
+  if ("wrong" in asked) throw err("invalid", asked.wrong, asked.fix);
+  const parsed = records.parsePrUrl(String(call.prUrl));
+  if (!parsed || !(await connected(service, team, parsed.repo))) throw err("invalid", `${call.prUrl} is no PR on a host fleetd is connected to.`, "Pass a PR of one of this bot's repos.");
+  const repo = parsed.repo.toLowerCase();
+  const n = parsed.number;
+  const prUrl = pullUrl(repo, n);
+  await db.transaction(team, async (tx) => {
+    if (!asked.hold) await citedRequest(tx, caller, asked.requestedBy!, RELEASE_FIX);
+    const open = await records.openFor(tx, repo, n);
+    if (open ? !sameRef(open.projectRef, projectRef) : !(await deps.host.githubRepos(tx, projectRef)).includes(repo)) {
+      throw err("invalid", `${prUrl} is not one of this bot's PRs.`, "leave it to its own bot's lead");
+    }
+  });
+  const { github: api } = deps;
+  try {
+    const pull = await api.pull(service, team, repo, n);
+    if (pull.merged || pull.state !== "open") throw err("invalid", `${prUrl} is already ${pull.merged ? "merged" : "closed"}.`, "Tell the person so.");
+    const labels = (pull.labels ?? []).filter((l) => l.name.toLowerCase() === HOLD_LABEL);
+    if (!asked.hold) for (const l of labels) await api.removeLabel(service, team, repo, n, l.name);
+    else if (labels.length === 0) {
+      await api.createLabel(service, team, repo, HOLD_LABEL, HOLD_LABEL_COLOR, HOLD_LABEL_ABOUT);
+      await api.addLabel(service, team, repo, n, HOLD_LABEL);
+    }
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    throw err("failed", `The hold on ${prUrl} wasn't changed: ${error instanceof Error ? error.message : String(error)}`, "Try again in a minute, and tell the person if it still fails.");
+  }
+  return db.transaction(team, async (tx) => {
+    const open = await records.openFor(tx, repo, n);
+    if (open) await scheduleStep(tx, repo, clock.now());
+    const change = open && (await one(tx, open));
+    const people = change && deps.host.whoMerges ? (await deps.host.whoMerges(tx, projectRef)).merges === "people" : undefined;
+    return { held: asked.hold, ...(change ? { change } : {}), next: holdNext(asked.hold, change, people) };
+  });
+}
+
+/**
  * `ENQUEUE_JOB`: a lead's enqueue GitHub's rate limit held, once the limit lifted. Held again, it waits again (the
  * jobs' `retryAtMs`); refused now, the lead hears why, as from its own call.
  */
@@ -506,7 +552,7 @@ async function askMerge(tx: Tx, clock: Clock, repo: string, number: number, by: 
   if (held !== "person" || patchId === undefined) {
     const host = hostOf(repo).name;
     if (held === "approval") throw err("failed", `${name} needs an approval on ${host} first.`, `Approve it on ${host}: fleetd merges it then.`);
-    if (held === "hold") throw err("failed", `${name} is on hold.`, `Take the \`hold\` label off it on ${host} first.`);
+    if (held === "hold") throw err("failed", `${name} is on hold.`, `Tell its bot to merge it, or take the \`hold\` label off it on ${host}.`);
     throw err("failed", `${name} isn't ready to merge yet.`, "The chat says when it is.");
   }
   if (!(await records.mergeReady(tx, [change])).has(change.changeId)) throw err("failed", `${name}'s checks haven't passed yet.`, "The chat says when it is ready to merge.");

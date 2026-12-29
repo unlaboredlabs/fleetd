@@ -9,12 +9,13 @@ import { getOn, refOf } from "../people/store.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 
-/** The person behind message `id` of bot `r` and the message, or a refusal saying what to give instead. */
-export function askedBy(hub: Hub, r: ProjectRef, id: string): { person: PersonRef; message: ChatMessage } {
+const ORDER_FIX = "Give the id of the person's own message that asked for this or said yes to it, or leave requestedBy out for work no person asked for.";
+
+/** The person behind message `id` of bot `r` and the message, or a refusal saying what to give instead (`fix`). */
+export function askedBy(hub: Hub, r: ProjectRef, id: string, fix = ORDER_FIX): { person: PersonRef; message: ChatMessage } {
   const c = chat(hub);
   const m = c.byId(id);
-  const refused = (why: string) =>
-    new ToolError("invalid", `requestedBy ${id} ${why}.`, "Give the id of the person's own message that asked for this or said yes to it, or leave requestedBy out for work no person asked for.");
+  const refused = (why: string) => new ToolError("invalid", `requestedBy ${id} ${why}.`, fix);
   if (!m || m.messageId !== id || !same(m.projectRef, r)) throw refused("is no message in this bot's chat");
   if (m.author !== "human" || !m.person) throw refused("isn't a person's message");
   // Imported history, a message held back, or one whose turn the person stopped is not their ask.
