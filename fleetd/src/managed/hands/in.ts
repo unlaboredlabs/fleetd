@@ -69,7 +69,7 @@ export class Incoming {
     const { roots } = this.tree;
     const next = `${self(this.#aside!)}/${ready.length}`;
     if (!under(entry.path, roots)) throw new BadMessage(`${entry.path} isn't in a folder that is kept in step`);
-    if (roots.includes(entry.path)) {
+    if (roots.some((root) => under(root, [entry.path]))) {
       if (entry.kind !== "dir") throw new BadMessage(`${entry.path} can only be a folder`);
       return;
     }

@@ -60,8 +60,8 @@ CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
 
 /** `closed`: its place was closed, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
- * its own. `got`: the newest of its own that the keeper has. `also`: the keeper of those took the temporary folder's
- * changes too. A disk that was made before there was this has no such folder. */
+ * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
+ * took the changes of too, a bit for each (./files.ts). A disk that was made before there was this has none. */
 type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
