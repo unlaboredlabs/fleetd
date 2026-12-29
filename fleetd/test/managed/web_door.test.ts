@@ -20,6 +20,7 @@ test("Claude Code, which fetches pages itself, has the web door and is started w
   expect(Object.keys(env).filter((name) => /proxy/i.test(name)).sort()).toEqual(Object.keys(WEB_ENV).sort());
 });
 
-test("a program that fetches no pages itself has no web door", () => {
-  for (const [name, row] of Object.entries(programs)) if (name !== "claude") expect("web" in row && row.web).toBeFalsy();
+test("only Claude Code and OpenCode fetch pages through the web door", () => {
+  const enabled = Object.values(programs).filter(row => "web" in row && row.web);
+  expect(enabled.map(row => row.name).sort()).toEqual(["claude", "opencode"]);
 });
