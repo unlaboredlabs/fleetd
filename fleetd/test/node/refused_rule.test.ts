@@ -85,6 +85,42 @@ test("the note finds a rule's command where claude does: in a substitution, afte
   }
 });
 
+test("the note finds a rule's command by a path, in quotes, after a tab, behind any wrapper, after xargs and in a case branch", () => {
+  for (const command of [
+    "node_modules/.bin/claude --version",
+    '"$HOME/.local/bin/claude" --version',
+    "/usr/bin/git config core.hooksPath",
+    "git\tconfig core.hooksPath",
+    'git config "core.hooksPath"',
+    "setsid git push --no-verify",
+    "sudo -u bob /usr/bin/git config core.hooksPath",
+    "flock -w 5 /tmp/l git push --no-verify",
+    "echo x | xargs git config core.hooksPath",
+    "case x in y) git config core.hooksPath;; esac",
+    "git commit -qm 'it''s; done' 2>&1 && git config core.hooksPath",
+  ]) {
+    expect({ command, note: note(command, "worker") !== undefined }).toEqual({ command, note: true });
+  }
+});
+
+test("quoted text, a comment and a heredoc's lines are no command: the note names the rule that refused, or none", () => {
+  const refused = note('git config core.hooksPath; echo "example; git push --no-verify"', "worker");
+  expect(refused).toContain("fleetd's fixed rule `Bash(git *core.hooksPath*)` refused it");
+  for (const command of [
+    'echo "example; git config core.hooksPath"',
+    "echo 'example; git config core.hooksPath'",
+    "echo example\\; git config core.hooksPath",
+    "setsid echo git config core.hooksPath",
+    "command -v claude",
+    "BIN=/opt/claude bun test",
+    "ls # ; git config core.hooksPath",
+    "git commit -qF - <<'EOF'\nIt's read by\ngit config core.hooksPath\nEOF\ngit status",
+    "cat <<EOF\r\nx\r\ngit config core.hooksPath\r\nEOF\r\n",
+  ]) {
+    expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
+  }
+});
+
 test("a command no rule refuses gets no note, and one that names no rule's word starts no fleetd", async () => {
   for (const command of ["git commit -qm x && git push", "grep -rn claude src", "grep core.hooksPath README.md", "ls ~/.claude"]) {
     expect({ command, note: note(command, "worker") }).toEqual({ command, note: undefined });
