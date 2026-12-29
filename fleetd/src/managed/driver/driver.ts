@@ -8,10 +8,11 @@ import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { classify, evidence } from "../../node/runner/host/failure.ts";
+import type { RunUsage } from "../../shared/sessions.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX } from "../vm/pair.ts";
 import { type Box, handler, type Handle } from "./command.ts";
 import { GOOGLE_MODEL } from "./gemini.ts";
-import { modelDoor } from "./model.ts";
+import { modelDoor, type Question } from "./model.ts";
 import type { Conversation } from "./conversation.ts";
 import { type Link, Operations } from "./operations.ts";
 import { type Program, put, type Start } from "./program.ts";
@@ -27,6 +28,11 @@ function literalTimer(command: string): boolean {
   // A word joins disjoint pieces: one plain character, a single quote pair or a double quote pair.
   return /^(?:;|&&)[ \t]*(?:echo|printf)(?:[ \t]+(?:[\w./:,@%+=-]|'[^']*'|"(?:[^"$\\]|\\.)*")+)*[ \t]*;?$/s.test(rest);
 }
+
+const plus = (a: RunUsage | null | undefined, b: RunUsage): RunUsage => !a ? b : { ...a,
+  inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens,
+  cacheReadInputTokens: a.cacheReadInputTokens + b.cacheReadInputTokens, cacheCreationInputTokens: a.cacheCreationInputTokens + b.cacheCreationInputTokens,
+};
 
 export interface Launch {
   start: Start;
@@ -62,6 +68,10 @@ export class ProgramHost {
   readonly #requests = new Map<number | bigint, number>();
   /** Why Antigravity on a Google sign-in got no plan or no models. */
   #unready?: { code: number; message: string };
+  /** What answers took that the program never got, so it can't count them, and the questions that can still add to it.
+   * OpenCode's relay counts its own. */
+  #unused?: RunUsage;
+  readonly #out = new Set<Promise<void>>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
 
@@ -105,7 +115,7 @@ export class ProgramHost {
     try {
       const [executable, ...args] = box.program.command(given, { cwd: cwd ?? start.cwd });
       if (!executable) throw new Error("no program launcher");
-      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok, !!signIn?.google), relay, why => this.#unready ??= why);
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok, !!signIn?.google), relay, why => this.#unready ??= why, relay ? undefined : usage => this.#asked(usage));
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -201,17 +211,33 @@ export class ProgramHost {
 
   // Claude deduplicates message UUIDs and may cancel the previous input after its result.
   // Give the warning its own input, but keep the caller's single run open until it finishes.
-  #continue(end: Extract<RunnerEvent, { RunEnded: unknown }>) {
+  async #continue(end: Extract<RunnerEvent, { RunEnded: unknown }>) {
     // Stop can arrive while either gate is outstanding. Leave the conflict pending for the next send.
     if (this.#closing || this.#runEpoch !== this.#ops.epoch) {
       this.#warning = undefined;
       end.RunEnded.outcome = "Interrupted";
+      await this.#count(end);
       this.#server!.event(end);
       return;
     }
     const id = crypto.randomUUID();
     this.#continuations.set(id, end.RunEnded.run_id);
     this.#session!.command({ Send: { run_id: id, mode: "boundary", text: this.#warning! } });
+  }
+
+  #asked(usage: Promise<RunUsage | undefined>) {
+    const done = usage.then(usage => {
+      if (usage) this.#unused = plus(this.#unused, usage);
+      this.#out.delete(done);
+    });
+    this.#out.add(done);
+  }
+
+  /** A run's end says what its thrown-away answers took. One still being read then counts in the next run. */
+  async #count(end: Extract<RunnerEvent, { RunEnded: unknown }>) {
+    await Promise.race([Promise.all(this.#out), Bun.sleep(1000)]);
+    if (this.#unused) end.RunEnded.usage = plus(end.RunEnded.usage, this.#unused);
+    this.#unused = undefined;
   }
 
   #event(e: RunnerEvent) {
@@ -227,7 +253,10 @@ export class ProgramHost {
       if ("Joined" in e && this.#continuations.has(e.Joined.run_id)) return;
       if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
       if ("Item" in e && e.Item.runId) e.Item.runId = owner(e.Item.runId);
-      if ("Usage" in e) e.Usage.run_id = owner(e.Usage.run_id);
+      if ("Usage" in e) {
+        e.Usage.run_id = owner(e.Usage.run_id);
+        if (this.#unused) e.Usage.usage = plus(e.Usage.usage, this.#unused);
+      }
       if ("Withdrawn" in e) e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
       if ("Spans" in e) for (const span of e.Spans) if (span.runId) span.runId = owner(span.runId);
       if ("RunEnded" in e) {
@@ -275,6 +304,7 @@ export class ProgramHost {
             this.#server!.stop();
           }
         }
+        await this.#count(e);
       }
       this.#server!.event(e);
     }).catch(() => this.#session?.command({ Shutdown: { grace: { secs: 0, nanos: 0 } } }));
@@ -319,11 +349,13 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request, relayed: boolean, grok: boolean, google: boolean) {
+  #model(request: Request, relayed: boolean, grok: boolean, google: boolean): Question {
     // On a Google sign-in agy also asks for its plan and its models, before it has a conversation to save.
-    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return true;
+    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return { send: Promise.resolve(true), saved: Promise.resolve("saved") };
     const epoch = this.#ops.epoch;
-    const allowed = await this.#ordered(async () => {
+    const stopped = () => this.#gone || this.#ops.stopping || epoch !== this.#ops.epoch;
+    const send = Promise.withResolvers<boolean | string>();
+    const saved = this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
       const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
       const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
@@ -336,17 +368,20 @@ export class ProgramHost {
       const actions = this.#ops.commands + this.#tools;
       // A background request (e.g. for a session title) can intervene before a retry.
       const prior = this.#requests.get(key);
-      if (prior !== undefined && (once || prior !== actions)) return false;
-      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
-      if (!await this.#checkpoint(body)) return false;
-      this.#requests.set(key, actions);
+      if (prior !== undefined && (once || prior !== actions)) return send.resolve(false);
+      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
+      if (stopped()) return send.resolve(false);
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
-      if (relayed || !json.length) return true;
-      const mask = this.options.requestMasker();
-      const masked = mask.empty ? body : mask.jsonValue(body);
-      return masked === body ? true : JSON.stringify(masked);
-    });
-    return !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch && allowed;
+      const mask = relayed || !json.length ? undefined : this.options.requestMasker();
+      const masked = !mask || mask.empty ? body : mask.jsonValue(body);
+      send.resolve(masked === body ? true : JSON.stringify(masked));
+      // The model answers meanwhile. Nothing of that reaches the program before this is through.
+      if (!await this.#checkpoint(body)) return "conflict";
+      this.#requests.set(key, actions);
+      return "saved";
+    }).then(how => how && !stopped() ? how : "stopped");
+    saved.catch(send.reject);
+    return { send: send.promise, saved };
   }
 }
