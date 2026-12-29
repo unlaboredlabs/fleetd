@@ -40,6 +40,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
   const token = crypto.randomUUID();
   const api = new OpenCode(spec);
   return {
+    envFile: spec.opencode.commands.file,
     conversation(privateHome, mask, ops) {
       return {
         async restore(bytes) {
