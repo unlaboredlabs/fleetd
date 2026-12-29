@@ -11,6 +11,9 @@
 //
 // A row counts from a green run of the check on main: nothing reaches our cloud before its pin of this repository
 // moves, and the pin waits for that run.
+//
+// Every row is the real program. Claude Code's runs on GitHub's own runners only (./github.ts): the check refuses
+// its row anywhere else, so its row counts from the workflow's run and from no run of ours.
 
 /**
  * The web door's tests. For every program whose row in the driver's table has a web door they run by themselves,
@@ -25,14 +28,11 @@ export const WEB_DOOR = [
   "the web door refuses a name that changes its address between two lookups",
   "with the web door shut nothing leaves the program box",
 ];
-/** A row whose tests are written and haven't run on the real program. */
-export const NOT_RUN = "not run yet on the real program";
-
 export type Name = "claude" | "codex" | "opencode" | "antigravity" | "grok";
 export type Proof = { version: string; missing: string[] };
 
 export const PROVEN: Partial<Record<Name, Proof>> = {
-  claude: { version: "2.1.358", missing: [NOT_RUN] },
+  claude: { version: "2.1.358", missing: [] },
   codex: { version: "0.180.0", missing: [] },
   grok: { version: "2.0.25", missing: [] },
   opencode: { version: "2.6.7", missing: [] },
