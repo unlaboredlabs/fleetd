@@ -2,7 +2,8 @@ import type { Where } from "../vm/pair.ts";
 import type { Ended } from "../../shared/managed/driver.ts";
 import { constants } from "node:os";
 import { GATEWAY_ENV } from "../../node/runner/antigravity_spec.ts";
-import { FLEETD_IN_BOX } from "../vm/pair.ts";
+import { BOX_ENV, FLEETD_IN_BOX } from "../vm/pair.ts";
+import { GATE_DIR, gateFiles, HOT_HOOKS, TASK_TRAILER, TRAILER_DIR, trailerFiles } from "../../node/worktree/hook_scripts.ts";
 import type { Operations } from "./operations.ts";
 import type { Program } from "./program.ts";
 
@@ -30,19 +31,47 @@ export type Handle = (shell: Shell, answer: Answer) => {
   closed(): void;
 };
 
-// Ask inside the command box: paths and links from the repo must resolve only there.
+// Ask inside the command box: paths and links from the repo must resolve only there. `seen`: there are hooks git runs
+// itself, `beneath`: ones that fleetd's hooks of a writer's repo pass on to. The rest is what shows them to be
+// fleetd's (`repoHooks`).
 export const checkHooks = `root=$(git rev-parse --show-toplevel) && cd "$root" || exit 1
-dir=$(git rev-parse --git-path hooks) || exit 1
-has() {
-  action=$1
-  shift
-  for hook; do
-    if test -x "$dir/$hook"; then echo "$action"; return; fi
+dir=$(git rev-parse --git-path hooks) && at=$(git rev-parse --absolute-git-dir) || exit 1
+any() {
+  for hook in "$dir"/*; do
+    case $hook in *.sample) continue ;; esac
+    if test -f "$hook" && test -x "$hook"; then echo "$1"; return; fi
   done
 }
-has commit pre-commit prepare-commit-msg commit-msg post-commit reference-transaction
-has push pre-push reference-transaction
-has merge pre-merge-commit prepare-commit-msg commit-msg post-merge reference-transaction`;
+any seen
+if [ "$dir" = "$at/${TRAILER_DIR}" ]; then
+  echo "at $at"
+  sed -n "s/.*'${TASK_TRAILER}: \\(T[0-9]*\\)'.*/task \\1/p" "$dir/prepare-commit-msg"
+  sha256sum "$dir"/* "$at/${GATE_DIR}"/hooks/* "$at/${GATE_DIR}/config" || echo changed
+  dir=$(git config --includes --type=path --local core.hooksPath ||
+    git config --includes --type=path --global core.hooksPath ||
+    git config --includes --type=path --system core.hooksPath) || dir="$(git rev-parse --git-common-dir)/hooks"
+  any beneath
+fi`;
+
+/**
+ * The git actions that would run the repo's own hooks, from what `checkHooks` said: none, or, where it has any,
+ * undefined for every one that runs hooks. fleetd's hooks only pass on to the repo's, so where each file of both
+ * folders is word for word fleetd's, those beneath count. The repo's code can write there too: with one other or
+ * changed file, those git sees count.
+ */
+export function repoHooks(said: string): [] | undefined {
+  const lines = said.trim().split("\n");
+  const named = (which: string) => lines.find(l => l.startsWith(`${which} `))?.slice(which.length + 1);
+  const [at, task] = [named("at"), named("task")];
+  let which = "seen";
+  if (at && task) {
+    const gate = gateFiles(at, HOT_HOOKS);
+    const ours = new Set([...trailerFiles(at, task, HOT_HOOKS).files, ...gate.files, gate.config]
+      .map(f => `${new Bun.CryptoHasher("sha256").update(f.text).digest("hex")}  ${f.path}`));
+    if (lines.every(l => /^(?:seen$|beneath$|at |task )/.test(l) || ours.has(l))) which = "beneath";
+  }
+  return lines.includes(which) ? undefined : [];
+}
 
 export type Box = {
   files: { private: string };
@@ -56,14 +85,14 @@ export type Box = {
   };
 };
 
-async function hooks(box: Box, cwd: string, command: string | undefined) {
+export async function hooks(box: Pick<Box, "command">, cwd: string, command: string | undefined) {
   if (!command?.includes("git")) return [];
-  // A different repository, or an overridden hooks path, needs the computer.
-  if (/\bcd\b|\s-C|--git-dir|hooksPath|GIT_/i.test(command)) return;
+  // A different repository, an overridden hooks path, or hooks this command may write itself, needs the computer.
+  if (/\bcd\b|\s-C|--git-dir|hooks|GIT_/i.test(command)) return;
   const argv = box.command.command(["/bin/sh", "-c", checkHooks], { cwd });
-  const child = Bun.spawn(argv, { env: { PATH: "/usr/bin:/bin" }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  const child = Bun.spawn(argv, { env: BOX_ENV, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
   const result = await new Response(child.stdout).text();
-  if (await child.exited === 0) return result.trim().split("\n").filter(Boolean);
+  if (await child.exited === 0) return repoHooks(result);
 }
 
 export function handler(box: Box, program: Program, ops: Operations, refused: (paths: string[]) => void): Handle {

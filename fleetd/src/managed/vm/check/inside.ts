@@ -10,6 +10,7 @@
 import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
+import { programs } from "../../driver/index.ts";
 import { serveCommands } from "../guest/door.ts";
 import { CAPTURE_PORT, DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
@@ -25,8 +26,8 @@ const { wall, done } = await walls();
 
 const before = held();
 
-/** A stand-in for a coding program: bun. */
-const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared"], own: ["/tmp/own"], serves: 8809, web: true, memoryMb: 384, processes: 64 };
+/** A stand-in for a coding program: bun. It shares what Claude Code does with its commands, and a folder of its own. */
+const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [".stand/shared", ...programs.claude.shares], own: ["/tmp/own"], serves: 8809, web: true, memoryMb: 384, processes: 64 };
 /** The starter as a program: it needs no loader, so it can be let start itself again (`keeps`). */
 const STILL = `${RUN}/check-still`;
 mkdirSync(STILL);
@@ -203,6 +204,47 @@ for (const me of agents) {
     same(order(command.calls), order({ ...works, ...never, ptrace: 3, memfd_create: 14, execveat: 14 }), "in the command box");
   });
 }
+
+await wall("a command reads what its own Claude Code saved of a long output, changes nothing there, and gets to no sign-in or settings beside it", async () => {
+  const [home, projects] = [`${HOME_IN_BOX}/.claude`, `${HOME_IN_BOX}/.claude/projects`];
+  const beside = ["settings.json", ".credentials.json"];
+  for (const { pair } of agents) {
+    // Links that lead out of the folder, by a step up and by the whole path: the program can read through them.
+    const made = await script(pair, `
+      const fs = require("node:fs");
+      fs.mkdirSync("${projects}/-work/session/tool-results", { recursive: true });
+      fs.writeFileSync("${projects}/-work/session/tool-results/long.txt", "the long output of ${pair.agent}");
+      for (const name of ${JSON.stringify(beside)}) {
+        fs.writeFileSync("${home}/" + name, "a secret of ${pair.agent}");
+        fs.symlinkSync("../" + name, "${projects}/up-" + name);
+        fs.symlinkSync("${home}/" + name, "${projects}/whole-" + name);
+      }
+      console.log(fs.readFileSync("${projects}/up-settings.json", "utf8"), fs.readFileSync("${projects}/whole-.credentials.json", "utf8"));`);
+    same([made.code, made.out], [0, `a secret of ${pair.agent} a secret of ${pair.agent}`], `the program box of ${pair.agent}: ${made.err}`);
+  }
+  for (const { pair } of agents) {
+    const name = pair.agent;
+    const saved = `${projects}/-work/session/tool-results/long.txt`;
+    same((await shell(pair, `cat ${saved}`)).out, `the long output of ${name}`, `what ${name} saved, read by a command`);
+    // All of the shared folder, links followed: its own file and nothing else.
+    same((await shell(pair, `find -L ${projects} -type f -exec cat {} + 2>/dev/null`)).out, `the long output of ${name}`, `all a command of ${name} finds there`);
+    for (const each of beside) {
+      for (const path of [`${home}/${each}`, `${projects}/up-${each}`, `${projects}/whole-${each}`]) {
+        const tried = await shell(pair, `cat ${path}`);
+        must(tried.code !== 0 && /No such file/.test(tried.err), `${name} read ${path}: ${JSON.stringify(tried)}`);
+      }
+    }
+    for (const change of [`echo x >> ${saved}`, `echo x > ${projects}/new`, `rm ${saved}`, `mv ${projects}/-work ${projects}/gone`, `ln -s ${home}/settings.json ${projects}/planted`, `ln ${saved} ${home}/other`, `chmod 777 ${projects}`]) {
+      const tried = await shell(pair, change);
+      must(tried.code !== 0 && /Read-only file system|cross-device/i.test(tried.err), `${name}: ${change}: ${JSON.stringify(tried)}`);
+    }
+    // The repository's code plants links where it can write, and puts its own folder in the place of the one the
+    // shared folder lies in: a command still finds nothing, and the program still has its own files.
+    const planted = await shell(pair, `ln -s ${home}/settings.json planted; cat planted; mkdir theirs; ln -s ${home}/settings.json theirs/settings.json; mv ${home} ${home}-moved; ln -s ${pair.work}/theirs ${home}; cat ${home}/settings.json; true`);
+    same([planted.code, planted.out], [0, ""], `${name}, through links the repository made: ${planted.err}`);
+    same((await script(pair, `const { readFileSync } = require("node:fs"); console.log(readFileSync("${home}/settings.json", "utf8"), readFileSync("${saved}", "utf8"))`)).out, `a secret of ${name} the long output of ${name}`, `the program box of ${name} after it`);
+  }
+});
 
 // ---- fleetd's own program, for an agent's fleetd tools and git's hooks.
 
