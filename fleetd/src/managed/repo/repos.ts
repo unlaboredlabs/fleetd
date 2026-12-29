@@ -22,7 +22,7 @@
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { cloneUrl, githubRepoOfKey, repoOfKey } from "../../shared/git_host.ts";
+import { cloneUrl, githubRepoOfKey, HOSTS, repoOfKey } from "../../shared/git_host.ts";
 import { Git, type Guard, lastLine, plain, refusedByHost, type SignIn, unknownToHost } from "./git.ts";
 import { mounts, overlay, unmount } from "./overlay.ts";
 
@@ -556,7 +556,7 @@ async function githubBytes({ repo, signIn }: Ask): Promise<number | undefined> {
   if (!name) return;
   const token = signIn?.env.GH_TOKEN;
   try {
-    const response = await fetch(`https://api.github.com/repos/${name}`, {
+    const response = await fetch(`https://api.${HOSTS.github.key}/repos/${name}`, {
       headers: { "User-Agent": "fleetd", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       redirect: "error",
       signal: AbortSignal.timeout(5_000),
