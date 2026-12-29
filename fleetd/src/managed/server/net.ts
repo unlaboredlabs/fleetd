@@ -22,7 +22,8 @@
 // its own lets by, a machine has no way out. Each time the walls go up they look for such a chain, and with one there
 // they are up and say so: no machine starts until it is gone, and one that runs keeps its walls and has no way out
 // meanwhile. They put no rule into a table that isn't theirs. Only a chain's policy is looked at: what its rules mean
-// for a machine's packets can't be read off them, so a firewall that lets by default and drops by a rule isn't seen.
+// for a machine's packets can't be read off them, so a firewall that lets by default and drops by a rule isn't seen,
+// and one that drops by default is named even where a rule of its own lets the machines by.
 import { existsSync, writeFileSync } from "node:fs";
 import type { VmStart } from "../vm/hypervisor.ts";
 

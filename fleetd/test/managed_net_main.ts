@@ -151,7 +151,9 @@ if (mode === "listen") {
       () => "nothing",
       (error: Error) => error.message,
     );
-    const behind = { "the walls say": said, "a machine reaches the internet": walls().internet, "the walls are up": walls()["private neighbour"] === false };
+    // (The walls were taken away just before: that they are there again is read off the kernel, since behind the
+    // other table a machine reaches nothing either way.)
+    const behind = { "the walls say": said, "a machine reaches the internet": walls().internet, "the walls are up": Bun.spawnSync(["nft", "list", "table", "inet", "fleetd_vms"]).exitCode === 0 };
     sh("nft delete table ip filter");
     // The one for IPv6 stays to the end.
     out.stranger = { ...behind, "with it gone, the walls say": await network.walls().then(() => "nothing", (error: Error) => error.message) };
