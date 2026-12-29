@@ -27,7 +27,9 @@ export function commandPlace(
     if (!match) return "computer";
     const [word, quote, delimiter] = match;
     if (word.startsWith("#") && match.index && !/[ \t\n;&|]/.test(command[match.index - 1]!)) return "computer";
-    if (/^[ \t#]/.test(word) || /^\d*>&\d+$/.test(word)) continue;
+    if (/^[ \t#]/.test(word)) continue;
+    // Before a command it stays, as it ends what the shell itself reads there (`time`).
+    if (copied.test(word) && !words.every(w => w === "time" || prefixes.has(w))) continue;
     if (delimiter) {
       // Only a simple here-document ending the line. Its contents are data unless the shell expands them.
       const start = command.indexOf("\n", tokens.lastIndex);
@@ -58,6 +60,8 @@ export function commandPlace(
 // even if this starts in the middle of a quoted text, it can't take a command after that text for a part of it.
 const substitution = /[$<]\(((?:[^()'"`\\]|'[^()'"`\\\n;&|]*'|"[^()'"`\\\n;&|]*")*)\)/g;
 const arithmetic = /\$\(\((?:[^()'"`\\\n;&|$]|\$(?!\()|\([^()'"`\\\n;&|]*\))*\)\)/g;
+
+const copied = /^\d*>&\d+$/;
 
 // What the shell itself reads before a command.
 const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
@@ -99,7 +103,7 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
     const name = words[i++]!;
     // Only first in a pipeline is this the shell's own word, anywhere else it is a program.
     if (name === "time" && !piped && words.slice(0, i - 1).every(w => w === "time" || prefixes.has(w))) continue;
-    if (prefixes.has(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
+    if (prefixes.has(name) || copied.test(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
     if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
     if (name === "[[") return true;
     if (name === "for") return words[i + 1] === "in";

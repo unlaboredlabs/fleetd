@@ -94,7 +94,7 @@ test("light work stays in the box however its time is taken and its text is give
   for (const command of [
     'echo "$(date +%T) start"; cat README.md', "echo \"[$(date '+%H:%M:%S')]\"; git status", 'echo "$(date +"%T")"; ls',
     's=$(date +%s%N); cat a; e=$(date +%s%N); echo "$(( (e-s)/1000000 )) ms"', "cat a; echo $(( ($(date +%s%N)-s)/1000000 ))",
-    "time git log -5", "git status; time git log", "! time git log", "bun -v", "{ time cat a; } 2>&1", "echo $(date) > a.txt", "git log \\\n  --oneline -5", "[[ -f a ]] && cat a",
+    "time git log -5", "git status; time git log", "! time git log", "bun -v", "{ time cat a; } 2>&1", "2>&1 git log", "time 2>&1 git log", "(cat a) 2>&1\ntime git log", "echo $(date) > a.txt", "git log \\\n  --oneline -5", "[[ -f a ]] && cat a",
     "git status &> out", "diff <(ls a) <(ls b)", 'cat "$(git rev-parse --show-toplevel)/README.md"', "wc -l $(git ls-files $(ls))",
     "cat > a.txt << 'EOF'\nit's $(make)\nEOF\ngit status", "mkdir -p docs && printf 'hi\\n' > docs/a.md",
     "git add -A && git commit -m \"$(cat <<'EOF'\nfix: it's (now) `ok`; \"yes\" $(make)\n\nmore\nEOF\n)\" && git status",
@@ -127,7 +127,7 @@ test("the commands of a real agent: its tests and scripts run on the computer, t
 test("no quote, substitution or redirection hides a command that could run code of the repository", () => {
   for (const command of [
     'echo "$(date)" && npm test', "echo $(( $(make) ))", 'echo "$(( a[$(make)] ))"', "[[ $(make) ]]", "[[ -f a ]] && make", "time ./run.sh",
-    "timeout 5 time git status --short", "TIMEFORMAT=%R time git status", "git ls-files | time head -n 10", "git ls-files |\ntime head",
+    "timeout 5 time git status --short", "TIMEFORMAT=%R time git status", "git ls-files | time head -n 10", "git ls-files |\ntime head", "2>&1 time git status --short", "! 2>&1 time git log", "time 2>&1 time git log",
     "bun -v x --no-install tsc --noEmit", "bun --version x tsc",
     "$(echo ./run.sh)", '"$(echo ./run.sh)" x', "env $(echo ./run.sh)", 'bash -c "$(cat run.sh)"', "cat <(make)", 'echo "$(echo "$(make)")"',
     "$(cat <<'EOF'\nmake\nEOF\n)", "echo '$(echo ' ; make ; echo ')'", "echo '$(ls' '' ; make '' ')'", "echo $(date)\nmake", "echo # $(ls\nmake\necho )",
