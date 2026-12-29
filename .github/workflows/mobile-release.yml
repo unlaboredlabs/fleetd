@@ -282,13 +282,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
+      # How it's built, from this workflow's commit: an earlier `sha` may not have these files.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          path: .workflow
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
       # What ci.yml's `mobile (android)` compiled on main, read only: this job holds the signing keys.
-      - uses: ./.github/actions/mobile-android
+      - uses: ./.workflow/.github/actions/mobile-android
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -376,13 +382,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
+      # As in `android`.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          path: .workflow
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
       # What ci.yml's `mobile (ios build)` compiled on main, read only: this job holds the signing keys.
-      - uses: ./.github/actions/mobile-ios-cache
+      - uses: ./.workflow/.github/actions/mobile-ios-cache
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         run: ../../.github/release/mobile-env.sh ios
@@ -393,7 +405,7 @@ jobs:
           ../../.github/release/mobile-sign.sh ios-project
       - name: Archive
         run: >-
-          ../../.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive"
+          ../../.workflow/.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive"
           ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+"SOURCEMAP_FILE=$RUNNER_TEMP/ios.map"}
       - name: Source map
         if: env.EXPO_PUBLIC_FLEETD_SHARE_USAGE != ''

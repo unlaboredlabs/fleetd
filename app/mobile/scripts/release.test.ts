@@ -64,7 +64,7 @@ describe("the caches a phone build starts from", () => {
   it("are written by ci.yml on main alone: a job that holds the signing keys only reads them", () => {
     for (const [name, action] of [["ios", "mobile-ios-cache"], ["android", "mobile-android"]] as const) {
       const release = job(workflow, name);
-      expect(release).toContain(`uses: ./.github/actions/${action}\n`);
+      expect(release).toContain(`uses: ./.workflow/.github/actions/${action}\n`);
       expect(release, name).not.toMatch(/uses: (?:actions\/cache(?:\/save)?@|gradle\/)|^ *save:/mu);
       expect(actions[name], action).not.toMatch(/uses: actions\/cache(?:\/save)?@/u);
       const saves = job(ci, name).split(/^ {6}- /mu).filter((step) => step.includes("actions/cache/save@"));
@@ -73,6 +73,18 @@ describe("the caches a phone build starts from", () => {
     }
     expect(actions.android).toContain("cache-read-only: ${{ inputs.save != 'true' ||");
     expect(job(ci, "android")).toContain("save: ${{ github.ref == 'refs/heads/main' }}");
+  });
+
+  it("and the script that builds with them come from the workflow's own commit: a release of an earlier one lacks them", () => {
+    for (const name of ["ios", "android"]) {
+      const release = job(workflow, name);
+      const [app, tools] = release.split(/^ {6}- /mu).filter((step) => step.startsWith("uses: actions/checkout@"));
+      expect(app, name).toContain("ref: ${{ inputs.sha || github.sha }}");
+      expect(tools, name).toContain("path: .workflow\n");
+      expect(tools, name).not.toMatch(/^ *ref:/mu);
+      expect(release, name).not.toMatch(/uses: \.\/\.github\/|\/\.\.\/\.github\/release\/ios-archive\.sh/u);
+    }
+    expect(job(workflow, "ios")).toContain("../../.workflow/.github/release/ios-archive.sh ");
   });
 
   it("hold what a release looks for: ci.yml builds Android for the same processors, with the same Gradle plugins", () => {
