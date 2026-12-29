@@ -76,6 +76,16 @@ const op = (r: OpRow): Op => ({
   left: r.left === 1,
 });
 
+/** Whether a command there has no end yet, asked by another process than the place, which may be another release's. */
+export function busy(file: string): boolean {
+  const db = new Database(file, { readonly: true });
+  try {
+    return db.query("SELECT 1 FROM op WHERE end IS NULL AND saved = 0").get() !== null;
+  } finally {
+    db.close();
+  }
+}
+
 export class State {
   readonly db: Database;
   #meta: Meta;

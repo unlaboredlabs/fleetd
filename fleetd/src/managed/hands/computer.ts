@@ -8,8 +8,10 @@
 //   2                           Called wrongly.
 //
 // One process runs on a computer, for one disk, and until the computer ends. The call that finds it for its disk
-// changes nothing; one for another disk stops it first. It is in a cgroup of its own, out of its caller's, so it lives
-// past the call, and whether it runs is that cgroup's to say: no pid is kept that could be another's by now.
+// changes nothing; one for another disk stops it first. So does one of a release whose messages are another protocol's,
+// once the commands under it have ended: the process after it tells how they did. It is in a cgroup of its own, out of its
+// caller's, so it lives past the call, and whether it runs is that cgroup's to say: no pid is kept that could be
+// another's by now.
 //
 // Before the first call for a disk the work folder is made as the agent's record begins it, a commit of its repository.
 // What is there then is no change: only what differs from that goes either way.
@@ -17,19 +19,19 @@
 // It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
 // the user whose the work folder is.
 import { timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
 import { BASE } from "../../shared/managed/files.ts";
-import { ID } from "../../shared/managed/wire.ts";
+import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_ENV } from "../vm/pair.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
 import { onSocket } from "./socket.ts";
-import { Lost } from "./state.ts";
+import { busy, Lost } from "./state.ts";
 
 /** What differs between a computer and a test. */
 export type Parts = {
@@ -52,12 +54,15 @@ const IMAGE_ENV = "/etc/fleetd/guest.env";
 const CALL_MS = 15_000;
 const STOP_MS = 8_000;
 const KEY_MS = 10_000;
+/** How long one of another protocol may go on with what it runs. The service gives a computer it can't talk to up, and
+ * its disk with it, after a quarter of an hour. */
+const OTHER_MS = 10 * 60_000;
 /** One watch for each folder, and one notice for each change until it is read. */
 const NOTICES = { max_user_watches: 524_288, max_queued_events: 65_536 };
 
 type Line = { port: number; key: string } | { lost: string } | { error: string };
-/** What the process says of itself, once it knows. */
-type Said = { disk: string; work: string; line: Line };
+/** What the process says of itself, once it knows. One that names no protocol is from before they did, and speaks 1. */
+type Said = { disk: string; work: string; line: Line; protocol?: number };
 
 export async function main(argv: string[], parts: Parts): Promise<number> {
   const keep = argv[0] === "keep";
@@ -120,6 +125,8 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     }
     const helper = new Leaf(parts.cgroup, "helper");
     const said = join(dir, "said");
+    /** Since when one of another protocol is waited for, by its time. */
+    const other = join(dir, "other");
     const has = (): Said | undefined => {
       try {
         return JSON.parse(readFileSync(said, "utf8")) as Said;
@@ -139,13 +146,18 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     };
     if (helper.running()) {
       const now = await hear();
-      if (now?.disk === disk && now.work === work && "port" in now.line && helper.running()) return now.line;
+      if (now?.disk === disk && now.work === work && "port" in now.line && helper.running()) {
+        if ((now.protocol ?? 1) === PROTOCOL) return now.line;
+        if (!existsSync(other)) writeFileSync(other, "");
+        const waits = Date.now() - statSync(other).mtimeMs < OTHER_MS;
+        if (waits && busy(join(dir, "disks", disk, "state/state.sqlite"))) return { error: "a command still runs under another release of fleetd" };
+      }
       helper.signal("SIGTERM");
       if (!(await helper.empty(STOP_MS))) helper.signal("SIGKILL");
       if (!(await helper.empty(STOP_MS))) throw new Error("the one before can't be stopped");
     }
     helper.remove();
-    rmSync(said, { force: true });
+    for (const file of [said, other]) rmSync(file, { force: true });
     helper.make();
     const log = openSync(join(dir, "log"), "w", 0o600);
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
@@ -168,7 +180,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
   process.umask(0o022);
   const say = (line: Line) => {
     const file = join(dir, "said");
-    writeFileSync(`${file}.new`, JSON.stringify({ disk, work, line } satisfies Said), { mode: 0o600 });
+    writeFileSync(`${file}.new`, JSON.stringify({ disk, work, line, protocol: PROTOCOL } satisfies Said), { mode: 0o600 });
     renameSync(`${file}.new`, file);
   };
   // One that a call started and didn't live to see may still be on its way in: the first of two stays.

@@ -1,13 +1,14 @@
 // `fleetd managed-commands` (src/managed/hands/computer.ts): the process that holds the place on an agent's computer.
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
 import { BASE } from "../src/shared/managed/files.ts";
+import { PROTOCOL } from "../src/shared/managed/wire.ts";
 import { testCgroup } from "./cgroup.ts";
 import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
 import { tempHome, waitFor } from "./helpers.ts";
@@ -47,7 +48,7 @@ function setup() {
   const call = async (disk = "d1") => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string } };
+    return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string; error?: string } };
   };
   const dial = async ({ port, key }: { port: number; key: string }) => {
     const socket = connect(port, "127.0.0.1");
@@ -137,6 +138,55 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     const db = new Database(at.state());
     expect(db.query("SELECT closed FROM meta").get()).toEqual({ closed: 1 });
     db.close();
+  }, 60_000);
+
+  test("of another protocol ends its command, which the next one tells of, and is stopped if that takes too long", async () => {
+    const at = setup();
+    const said = join(at.dir, "kept/said");
+    const speaksOther = () => writeFileSync(said, JSON.stringify({ ...JSON.parse(readFileSync(said, "utf8")), protocol: PROTOCOL + 1 }));
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    const ran = join(at.dir, "ran");
+    const begin = (op: string) => {
+      keeper.begin(op, ["/bin/sh", "-c", `echo ${op} >> ${ran}; until [ -e ${at.dir}/go ]; do sleep 0.02; done; echo made > out; echo said`], { cwd: at.work, env: { PATH: process.env.PATH! } });
+      return waitFor(() => existsSync(ran) && readFileSync(ran, "utf8").endsWith(`${op}\n`), 10_000, "the command");
+    };
+    const first = await at.dial((await at.call()).line);
+    keeper.join(onSocket(first));
+    await begin("1.1");
+    first.destroy();
+    speaksOther();
+    const pids = at.pids();
+    for (let n = 0; n < 2; n++) expect(await at.call()).toMatchObject({ code: 1, line: { error: "a command still runs under another release of fleetd" } });
+    expect(at.pids()).toEqual(pids);
+
+    writeFileSync(join(at.dir, "go"), "");
+    let next = await at.call();
+    for (; next.code === 1; next = await at.call()) await Bun.sleep(20);
+    expect(next.code).toBe(0);
+    expect(at.pids()).toHaveLength(1);
+    expect(at.pids()).not.toEqual(pids);
+    const second = await at.dial(next.line);
+    keeper.join(onSocket(second));
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.result).toEqual({ how: "exit", code: 0 });
+    expect(record.output("1.1")).toEqual(["said\n", ""]);
+    expect(record.text(join(at.work, "out"))).toBe("made\n");
+    expect(readFileSync(ran, "utf8")).toBe("1.1\n");
+
+    rmSync(join(at.dir, "go"));
+    await begin("1.2");
+    second.destroy();
+    speaksOther();
+    expect((await at.call()).code).toBe(1);
+    const long = new Date(Date.now() - 11 * 60_000);
+    utimesSync(join(at.dir, "kept/other"), long, long);
+    const last = await at.call();
+    expect(last.code).toBe(0);
+    keeper.join(onSocket(await at.dial(last.line)));
+    await waitFor(() => !!record.ops.get("1.2")!.end, 10_000, "the second end");
+    expect(record.ops.get("1.2")!.end!.result).toMatchObject({ how: "signal" });
+    expect(readFileSync(ran, "utf8")).toBe("1.1\n1.2\n");
   }, 60_000);
 
   test("comes back after it was killed, and says when its disk can't", async () => {
