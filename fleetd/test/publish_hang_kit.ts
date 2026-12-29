@@ -152,15 +152,18 @@ export function releasesAt(name: string, feeds = false) {
     }
     return commits.get(build)!;
   };
-  const one = async (build: string, app: boolean, more = {}, step: Step = "") => {
+  const one = async (build: string, app: boolean, more: Record<string, string> = {}, step: Step = "") => {
     const sha = commit(build);
+    // The Mac's signing says when, so two runs of one commit make files that differ.
+    const signedAt = more.SIGNED_AT ?? "";
     Bun.spawnSync(["rm", "-rf", join(dir, "dist")]);
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), `the CLI of ${build}\n`);
+    if (signedAt !== "") writeFileSync(join(dir, "dist/fleetd-bun-darwin-arm64"), `the Mac CLI of ${build}, signed ${signedAt}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
     if (app && feeds) {
-      writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.zip"), `the Mac app of ${build}, zipped\n`);
+      writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.zip"), `the Mac app of ${build}, zipped${signedAt}\n`);
       for (const [feed, base, ext] of [["mac", "fleetd-desktop-macos-universal", ".zip"], ["linux", "fleetd-desktop-linux-x86_64", ".AppImage"]] as const) {
         const url = `${base}-${new Bun.CryptoHasher("sha256").update(readFileSync(join(dir, `dist/${base}${ext}`))).digest("hex").slice(0, 16)}${ext}`;
         writeFileSync(join(dir, `dist/latest-${feed}.yml`), `version: ${build}\nfiles:\n  - url: ${url}\n    sha512: x\n    size: 1\npath: ${url}\nsha512: x\n`);

@@ -116,15 +116,15 @@ test.concurrent("a build whose files aren't there doesn't go out", async () => {
   offers(p!, "0.9.11");
 });
 
-/** 0.9.11 is out, and then each step of 0.9.12 with its calls to GitHub that hang. */
-async function again(name: string, steps: [Step, string?][]) {
+/** 0.9.11 is out, and then each step of 0.9.12 with its calls to GitHub that hang, and when its Mac files were signed. */
+async function again(name: string, steps: [Step, string?, string?][]) {
   const { dir, one, now } = releasesAt(name, true);
   const before = await one("0.9.11", true);
   if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
   const after: Published[] = [];
-  for (const [step, hang] of steps) {
+  for (const [step, hang, at] of steps) {
     writeFileSync(join(dir, "hangs"), hang === undefined ? "" : `${hang}\n`);
-    after.push(now(await one("0.9.12", true, { SIM_HANG: "1" }, step)));
+    after.push(now(await one("0.9.12", true, { SIM_HANG: "1", ...(at === undefined ? {} : { SIGNED_AT: at }) }, step)));
   }
   return after;
 }
@@ -145,6 +145,23 @@ test.concurrent("a build whose draft another run of its commit made anew and lef
   // They were there before anyone could reach the release.
   const at = (call: RegExp) => out!.calls.findLastIndex((c) => call.test(c));
   expect(at(/^done release upload build-0\.9\.12 /)).toBeLessThan(at(/^ask release edit build-0\.9\.12 --draft=false/));
+});
+
+test.concurrent("a build whose release another run of its commit put out, unlisted, is listed only with its own files there", async () => {
+  const [, , failed, first, second] = await again("two-runs", [
+    ["files", undefined, " at 1"],
+    ["files", undefined, " at 2"],
+    ["out", "before 99 release upload edge */next-*-rollout.signed", " at 2"],
+    ["out", undefined, " at 1"],
+    ["out", undefined, " at 2"],
+  ]);
+  expect([failed!.status, consistent(failed!).builds, drafts(failed!)]).toEqual([1, ["0.9.11"], []]);
+  // `consistent` finds each listed file on the build's release, and `offers` the packages its feeds name.
+  expect([first!.status, consistent(first!).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
+  offers(first!, "0.9.12");
+  for (const p of [first!, second!]) for (const [, url] of p.releases.edge!["latest-mac.yml"]!.matchAll(/build-0\.9\.12\/(\S+)/g)) expect(p.releases["build-0.9.12"]).toHaveProperty([url!]);
+  // Listed, the other run's publish leaves its release and the list as they are.
+  expect([second!.status, second!.releases["build-0.9.12"], signed(second!, "rollout")]).toEqual([0, first!.releases["build-0.9.12"], signed(first!, "rollout")]);
 });
 
 test.concurrent("a build whose files don't all go up stays a draft, unlisted", async () => {

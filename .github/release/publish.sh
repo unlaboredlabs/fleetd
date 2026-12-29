@@ -408,9 +408,10 @@ if [ "$numbered" = true ]; then
     echo "::error::$own isn't there with this build's files; run all of its jobs again"
     exit 1
   fi
+  # The release may be another run's of this commit, made anew since this run's `files`: cut short, or with a Mac build
+  # signed at another moment. What goes into the list is this run's, unless the build is in there already.
+  if [ "$step" = out ] && ! jq -e --arg build "$BUILD" 'any(.builds[]?; .build == $build)' "$prev/rollout.json" >/dev/null 2>&1; then fill; fi
   if [ "$draft" = true ]; then
-    # The draft may be another run's of this commit, made anew since this run's `files` and cut short.
-    if [ "$step" = out ]; then fill; fi
     out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
   fi
   feeds=()
