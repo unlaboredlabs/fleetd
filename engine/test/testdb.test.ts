@@ -8,6 +8,7 @@ import { testFiles } from "../scripts/testdb.ts";
 import { testEnv } from "./env.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "fleetd-testdb-"));
+const testdb = join(import.meta.dir, "../scripts/testdb.ts");
 const pids: number[] = [];
 const sh = (script: string, ...args: string[]) => Bun.spawnSync(["sh", "-c", script, "sh", ...args], { env: testEnv() }).stdout.toString().trim();
 const runs = (pid: number) => sh('ps -o args= -p "$1"', String(pid)).includes(dir);
@@ -26,18 +27,13 @@ function daemon(file: string): number {
   return pid;
 }
 
-test("a run killed outright: its one watcher, asleep until then, stops the server and the poolers it left, and nothing else", async () => {
-  const poolers = join(dir, "poolers");
-  const data = join(dir, "data");
-  const pooler = (name: string, config = join(poolers, name, "pgbouncer.ini")) => {
-    const pid = daemon(config);
-    mkdirSync(join(poolers, name), { recursive: true });
-    writeFileSync(join(poolers, name, "pgbouncer.pid"), `${pid}\n`);
-    return pid;
-  };
-  const left = [daemon(join(data, "postgresql.conf")), pooler("one"), pooler("two")];
-  const another = pooler("ended", join(dir, "another program's")); // the pid of one that ended is another program's by now
-  const script = `import { watch } from ${JSON.stringify(join(import.meta.dir, "../scripts/testdb.ts"))};
+for (const next of ["", ", also when the next run clears its files at once"]) test(`a run killed outright: its one watcher, asleep until then, stops the server and the poolers it left, and nothing else${next}`, async () => {
+  const kept = join(dir, next ? "cleared" : "left");
+  const poolers = join(kept, "poolers");
+  const data = join(kept, "data");
+  const left = [daemon(join(data, "postgresql.conf")), daemon(join(poolers, "one/pgbouncer.ini")), daemon(join(poolers, "two/pgbouncer.ini"))];
+  const another = daemon(join(kept, "poolers-of-another-run/one/pgbouncer.ini"));
+  const script = `import { watch } from ${JSON.stringify(testdb)};
 watch(${JSON.stringify(poolers)}, { pid: ${left[0]}, data: ${JSON.stringify(data)} });
 console.log("up");
 setInterval(() => {}, 1e6);`;
@@ -49,12 +45,22 @@ setInterval(() => {}, 1e6);`;
   expect(sh('pgrep -P "$1"', watchers[0] as string)).toBe(""); // it runs nothing, such as a sleep, while it waits
   expect(left.map(runs)).toEqual([true, true, true]);
 
+  if (next) rmSync(kept, { recursive: true });
   run.kill("SIGKILL");
   for (const end = Date.now() + 15_000; (left.some(runs) || existsSync(poolers)) && Date.now() < end; ) await Bun.sleep(50);
   expect(left.map(runs)).toEqual([false, false, false]);
   expect(existsSync(poolers)).toBe(false);
   expect(runs(another)).toBe(true);
 }, 30_000);
+
+test("a run asks for a place once, also where the machine hands out none and says nothing", () => {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const again = `import { queueFor } from ${JSON.stringify(testdb)}; console.log(queueFor(["bun", "test"]) ?? "it goes on");`;
+  writeFileSync(join(bin, "fleetd-heavy"), `#!/bin/sh\necho "asked to run $3 $4"\nexec "$1" -e '${again}'\n`, { mode: 0o755 });
+  const run = Bun.spawnSync([process.execPath, testdb, "bun", "test"], { env: { ...testEnv(), PATH: `${bin}:${testEnv().PATH}` } });
+  expect(run.stdout.toString()).toBe("asked to run bun test\nit goes on\n");
+});
 
 test("how many files a test run has: the ones it names or filters, else all of them; another command has none", () => {
   const few = ["bun", "test", "--parallel=4", "--timeout", "20000", "./test/testdb.test.ts", "test/schema.test.ts"];

@@ -98,14 +98,10 @@ function claim(): void {
 }
 
 /**
- * Stops the poolers whose folders are in $1 (test/harness.ts `pooler`), each only while the pid in its folder is still
- * the process started on the config beside it.
+ * Stops the poolers whose folders are in $1 (test/harness.ts `pooler`), found by the config each was started on, which
+ * names that folder: the files in it may be gone, as the next run clears `.testdb/`.
  */
-const STOP_POOLERS = `for file in "$1"/*/pgbouncer.pid; do
-  [ -f "$file" ] || continue
-  pid=$(cat "$file")
-  case "$(ps -o args= -p "$pid" 2>/dev/null)" in *"\${file%.pid}.ini"*) kill "$pid";; esac
-done`;
+const STOP_POOLERS = `ps -ww -eo pid=,args= | grep -F "$1/" | grep -F /pgbouncer.ini | while read -r pid _; do kill "$pid"; done`;
 
 /**
  * The run's one watcher: when this process is gone, killed outright too, it stops `server`, if that
@@ -238,6 +234,17 @@ export function testFiles(command: string[]): number {
   return (named.length > 0 ? named : files).length;
 }
 
+/**
+ * What a run of `command` goes through first: one of more than two files takes one of the machine's places for heavy
+ * runs, as many at once overload it. It becomes that command, which starts it again once a place is free. TESTDB_QUEUED
+ * keeps it from asking again: a machine that hands out no places (heavySlots 0) starts it at once and sets nothing.
+ * One or two files go at once.
+ */
+export function queueFor(command: string[]): string | undefined {
+  if (process.env.TESTDB_QUEUED !== undefined || testFiles(command) <= 2) return undefined;
+  return process.env.FLEETD_HEAVY_SLOT === undefined ? (Bun.which("fleetd-heavy") ?? undefined) : undefined;
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const command = args[0] === "--" ? args.slice(1) : args;
@@ -249,10 +256,8 @@ if (import.meta.main) {
     process.exit(await child.exited);
   }
 
-  // A run of more than two files takes one of the machine's places for heavy runs first, as many at once overload it: it
-  // becomes that command, which starts it again once a place is free. One or two files go at once.
-  const queue = process.env.FLEETD_HEAVY_SLOT === undefined && Bun.which("fleetd-heavy");
-  if (queue && testFiles(command) > 2) process.execve?.(queue, [queue, process.execPath, import.meta.path, ...args], process.env as Record<string, string>);
+  const queue = queueFor(command);
+  if (queue) process.execve?.(queue, [queue, process.execPath, import.meta.path, ...args], { ...process.env, TESTDB_QUEUED: "yes" } as Record<string, string>);
 
   let db: Testdb | undefined;
   let child: ReturnType<typeof Bun.spawn> | undefined;
