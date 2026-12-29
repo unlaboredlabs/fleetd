@@ -25,7 +25,7 @@ on:
         default: ""
       wait-for-ci:
         description: >-
-          build beside CI and publish only once CI's run on the commit's push passed (the ci job). Edge's builds from a
+          build beside CI and publish only once CI's run on the commit's push passed (publish.sh). Edge's builds from a
           push to main; false for one that CI already passed on
         type: boolean
         default: false
@@ -202,29 +202,32 @@ jobs:
             (.areas | length > 0 and all(.[]; . == "app" or . == "hub" or . == "other")))' "$RUNNER_TEMP/changes.json"
           jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' "$RUNNER_TEMP/changes.json"
 
-  ci:
-    # Edge builds from the push on, beside CI, and publishes only once CI passed on the commit (wait-ci.sh): the build
-    # no longer waits the 5 minutes CI takes before it starts, and nothing goes out from a commit whose CI failed.
-    # Without wait-for-ci (a dispatch, a CI pass edge.yml builds again) it is skipped, and the publishing jobs go
-    # on without it.
+  cloud-pin:
+    # fleetd's cloud opens its move to this commit now, so that its checks run beside this build: only a run that really
+    # builds gets here (`skip`), and nothing of the cloud's merges before the build is out and passed its self-check
+    # (fleetd-cloud's CI). rollout.yml starts it again once the build passed. As there, it never fails.
     needs: plan
-    if: inputs.wait-for-ci && inputs.publish && needs.plan.outputs.skip != 'true'
+    if: >-
+      github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && inputs.channel == 'edge' &&
+      inputs.publish && needs.plan.outputs.skip != 'true'
+    permissions: {}
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          sparse-checkout: .github/release/wait-ci.sh
-          sparse-checkout-cone-mode: false
-      - name: CI passed on this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/release/wait-ci.sh
+      - env:
+          GH_TOKEN: ${{ secrets.CLOUD_PIN_TOKEN }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::The cloud's pin bump wasn't started: this repository has no CLOUD_PIN_TOKEN secret (rollout.yml). It starts later, on the cloud's schedule."
+          elif timeout 60 gh workflow run fleet-pin-bump.yml -R unlaboredlabs/fleetd-cloud --ref main; then
+            echo "The cloud's pin bump started, as $BUILD is being built" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The cloud's pin bump wasn't started for $BUILD: GitHub refused the dispatch (rollout.yml). It starts once the build passed."
+          fi
 
   cli:
     # The CLI (fleetd/, `bun build --compile`), as fleetd-bun-<os>-<arch>: linux x64 and arm64, macOS arm64 and x64,
@@ -782,7 +785,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [plan, ci, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
+    needs: [plan, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
     # Skipped builds (no CLI yet, app unchanged) must not skip publishing; failed or cancelled ones must.
     if: >-
       always() && inputs.publish && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
@@ -792,9 +795,12 @@ jobs:
       name: release
       deployment: false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Up to 45 for CI, which it sends its files beside (publish.sh), and 10 for the rest.
+    timeout-minutes: 55
     permissions:
       contents: write
+      # It reads CI's run on the commit (wait-ci.sh), and starts the first ring's self-check.
+      actions: write
     outputs:
       skipped: ${{ steps.newer.outputs.skip }}
     steps:
@@ -859,6 +865,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           BUILD: ${{ needs.plan.outputs.build }}
           APP_BUILT: ${{ needs.plan.outputs.build-app }}
+          WAIT_FOR_CI: ${{ inputs.wait-for-ci }}
           # The repo variable that ships the CLI; a fork without it publishes only the apps.
           CLI_PUBLISH: ${{ vars.FLEETD_RELEASE_CLI == 'true' }}
           # Signs release.json and rollout.json (.github/release/sign.sh).

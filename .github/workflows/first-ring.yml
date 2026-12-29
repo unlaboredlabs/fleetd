@@ -1,13 +1,14 @@
-# The first ring's self-check (D701, .github/release/first-ring.ts): after each Edge run, however it ended, every listed
-# build of the last day that nothing has checked yet gets a throwaway workspace and node on a runner of its own, set up
-# from the build everyone may run (.github/release/first-ring.sh), which update themselves to it the way every workspace
-# does. When the workspace came up healthy on it, passed its self-check and its node took it too, the build passes
-# (rollout.yml action=pass), and the rollout's ticker carries it through the cloud's check and the 10/50/100% stages. A
-# build that fails stays held, and nobody takes it. Until Dec 25 only the newest build was checked, and only after an
-# Edge run that succeeded: one whose run was cut off after it was listed was never checked, and what waited for its
-# check waited for nothing. No machine of ours takes part, so none that is off holds every build back (until Dec 3 2026
-# fleetd's own self-hosted workspace on the devbox ran this check, and builds waited on it once it was gone). Check one
-# build, also one that failed, by hand:
+# The first ring's self-check (D701, .github/release/first-ring.ts): as soon as a build is listed (publish.sh starts
+# it), and after an Edge run that didn't succeed, every listed build of the last day that nothing has checked yet
+# gets a throwaway workspace and node on a runner of its own, set up from the build everyone may run
+# (.github/release/first-ring.sh), which update themselves to it the way every workspace does. When the workspace
+# came up healthy on it, passed its self-check and its node took it too, the build passes (rollout.yml action=pass),
+# and the rollout's ticker carries it through the cloud's check and the 10/50/100% stages. A build that fails stays
+# held, and nobody takes it. Until Dec 25 only the newest build was checked, and only after an Edge run that
+# succeeded: one whose run was cut off after it was listed was never checked, and what waited for its check waited
+# for nothing. No machine of ours takes part, so none that is off holds every build back (until Dec 3 2026 fleetd's
+# own self-hosted workspace on the devbox ran this check, and builds waited on it once it was gone). Check one build,
+# also one that failed, by hand:
 #
 #   gh workflow run first-ring.yml -R unlaboredlabs/fleetd -f build=0.9.4
 #
@@ -36,10 +37,10 @@ on:
         type: boolean
         default: false
 
-# After Edge runs, one at a time: a run that waits is replaced by a newer one, which checks what it would have. One by
-# hand waits for nobody and is replaced by none.
+# One at a time: a run that waits is replaced by a newer one, which checks what it would have. One by hand, for one
+# build or a dry run, waits for nobody and is replaced by none.
 concurrency:
-  group: ${{ github.event_name == 'workflow_run' && 'first-ring' || format('first-ring-{0}', github.event_name == 'pull_request' && github.ref || github.run_id) }}
+  group: ${{ (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring' || format('first-ring-{0}', github.event_name == 'pull_request' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -47,10 +48,11 @@ permissions:
 
 jobs:
   plan:
-    # An Edge run that was skipped (a CI completion that builds nothing) published nothing.
+    # An Edge run that succeeded listed nothing, or started the check itself (publish.sh). One that was skipped (a CI
+    # completion that builds nothing) published nothing. Any other may have ended between the two.
     if: >-
       github.repository == 'unlaboredlabs/fleetd' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
+      (github.event_name != 'workflow_run' || !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -82,8 +84,8 @@ jobs:
           . .github/release/net.sh
           cd "$RUNNER_TEMP"
           gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -O rollout.json --clobber
-          # The failed steps of the last day's failed runs; without an answer nothing is checked, and the next Edge run
-          # looks again: a build that failed is never tried until it passes.
+          # The failed steps of the last day's failed runs; without an answer nothing is checked, and the next build's
+          # run looks again: a build that failed is never tried until it passes.
           since="$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
           runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/first-ring.yml/runs?status=failure&created=%3E%3D$since&per_page=100" \
             --jq '.workflow_runs[] | select(.event != "pull_request") | .id')"

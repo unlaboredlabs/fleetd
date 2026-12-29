@@ -29,6 +29,11 @@ export const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 root="$ROOT_DIR"; call="$*"
 echo "ask $call" >> "$root/log"
+case "$call" in
+  "workflow run"*) [ -z "\${NO_DISPATCH:-}" ] || { echo "HTTP 403" >&2; exit 1; }; echo "done $call" >> "$root/log"; exit ;;
+  # wait-ci.sh: CI ends as CI says, and what GitHub holds while it still runs is kept in \`waiting\`.
+  "api repos/"*/ci.yml/runs*) (cd "$root" && ls drafts releases/edge; cat releases/edge/rollout.json) > "$root/waiting"; echo "completed $CI https://ci"; exit ;;
+esac
 [ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
 when=""
 while IFS= read -r line; do
@@ -49,12 +54,14 @@ if [ "$1" = api ]; then
   fi
   echo "done $call" >> "$root/log"; exit
 fi
-cmd="$2"; dir="$root/releases/$3"; shift 3
+cmd="$2"; tag="$3"; dir="$root/releases/$3"; shift 3
 case "$cmd" in
   view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
-    [ "$*" != "--json assets" ] || release_assets "$dir" ;;
-  create) mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; } ;;
-  edit|delete-asset) [ -d "$dir" ] || exit 1 ;;
+    case "$*" in "--json assets") release_assets "$dir" ;; *isDraft*) [ -e "$root/drafts/$tag" ] && echo true || echo false ;; esac ;;
+  create) mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; }
+    case " $* " in *" --draft "*) mkdir -p "$root/drafts"; : > "$root/drafts/$tag" ;; esac ;;
+  delete) rm -r "$dir" "$root/drafts/$tag" ;;
+  edit|delete-asset) [ -d "$dir" ] || exit 1; [ "$*" != --draft=false ] || rm -f "$root/drafts/$tag" ;;
   upload)
     [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
     clobber=false; files=()
@@ -94,8 +101,9 @@ echo "done $call" >> "$root/log"
 
 export type Published = { status: number | null; log: string; releases: Record<string, Record<string, string>>; calls: string[]; dir: string };
 
-/** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try. */
-export async function publish(name: string, hangs: string[]): Promise<Published> {
+/** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try, `more` in its environment, and what
+ * `first` left on GitHub before it. */
+export async function publish(name: string, hangs: string[], more: Record<string, string> = {}, first?: (dir: string) => void): Promise<Published> {
   const dir = join(home.dir, name);
   const releases = join(dir, "releases");
   // The edge release is there from the start, as rollout.ts expects.
@@ -147,7 +155,8 @@ export async function publish(name: string, hangs: string[]): Promise<Published>
   if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
   writeFileSync(join(dir, "log"), "");
   writeFileSync(join(dir, "hangs"), hangs.map((h) => `${h}\n`).join(""));
-  const ran = await one("0.9.12", false, hangs.length > 0 ? { NET_TRY: "1" } : {});
+  first?.(dir);
+  const ran = await one("0.9.12", false, hangs.length > 0 ? { NET_TRY: "1", ...more } : more);
   const held = Object.fromEntries(readdirSync(releases).map((tag) => [tag, Object.fromEntries(readdirSync(join(releases, tag)).map((f) => [f, readFileSync(join(releases, tag, f), "latin1")]))]));
   return { status: ran.exitCode, log: ran.log, releases: held, calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n"), dir };
 }
