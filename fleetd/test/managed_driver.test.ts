@@ -195,6 +195,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       expect(new URL(request.url).search).toBe("?a=1");
       await request.json();
       service.order.push("model");
+      if (isAgy) return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { "content-type": "text/event-stream" } });
       return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
     },
   });
