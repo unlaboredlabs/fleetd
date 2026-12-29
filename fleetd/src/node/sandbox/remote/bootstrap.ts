@@ -23,6 +23,9 @@ import { BOX_DIR, DEFAULT_BOX_DIR } from "./box_dir.ts";
 import boot from "./boot.mjs" with { type: "text" };
 import service from "./guest_service.sh" with { type: "text" };
 
+// `fleetd/box/bootstrap` (package.json) is where the cloud takes them from.
+export { BOX_DIR, setBoxDir } from "./box_dir.ts";
+
 /** The script, run under the template's Bun with `bun -e`: in ./boot.mjs, a text file, so this module holds no in-box
  * code of its own (it's box side: docs/CONTRIBUTING.md "The package"). */
 const SCRIPT = `\n${boot.replaceAll("{{SECRET_HEADER}}", SECRET_HEADER)}`;

@@ -17,3 +17,12 @@ test("a test that starts the real gh fails at once", async () => {
   await expect(runCmd("gh", ["auth", "status"])).rejects.toThrow("a test started the real gh");
   expect(await runCmd("true", [])).toEqual({ ran: true, exitCode: 0, stdout: "", stderr: "" });
 });
+
+test("the package's box/bootstrap has the box's folder and its setter", async () => {
+  const root = join(import.meta.dir, "../..");
+  const entry = await import(join(root, (await Bun.file(join(root, "package.json")).json()).exports["./box/bootstrap"]));
+  const was = entry.BOX_DIR;
+  entry.setBoxDir("/tmp/another");
+  expect(entry.BOX_DIR).toBe("/tmp/another");
+  entry.setBoxDir(was);
+});
