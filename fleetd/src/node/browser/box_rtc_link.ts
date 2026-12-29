@@ -6,7 +6,7 @@ import type { BrowserControl, BrowserInput } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { ScreenBox } from "../place/box_chrome.ts";
 import { pack, recordReader } from "../rtc/records.ts";
-import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../sandbox/remote/box_dir.ts";
 import type { Transport } from "./cdp.ts";
 import type { DriverPage } from "./guard.ts";
 

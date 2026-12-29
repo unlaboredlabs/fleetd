@@ -1,17 +1,18 @@
 // Run before every test file (bunfig.toml). A hub's doctor runs `gh auth status` through its default command runner:
 // this machine's own gh, which can answer after a test's wait on a busy runner, or ask GitHub where it is logged in.
 // A test hub gives its doctor stand-ins; one that doesn't fails at once, rather than now and then.
+//
+// Import only small modules here (test/preload.test.ts): each file's run loads them all first.
 import { afterAll, mock } from "bun:test";
 import * as sqlite from "bun:sqlite";
-import * as doctor from "../src/hub/doctor/index.ts";
+import * as command from "../src/hub/doctor/run_cmd.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setBoxDir } from "../src/node/sandbox/remote/bootstrap.ts";
+import { setBoxDir } from "../src/node/sandbox/remote/box_dir.ts";
 
-const runCmd = doctor.runCmd;
-mock.module("../src/hub/doctor/index.ts", () => ({
-  ...doctor,
+const { runCmd } = command;
+mock.module("../src/hub/doctor/run_cmd.ts", () => ({
   runCmd: async (cmd: string, args: string[]) => {
     if (cmd === "gh") throw new Error("a test started the real gh: give this hub's doctor stand-ins");
     return runCmd(cmd, args);
