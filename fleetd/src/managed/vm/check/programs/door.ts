@@ -149,8 +149,10 @@ export async function doorWalls(at: {
   answers.catch(() => {});
   const sent = (host: string) => `/?to=http://${host}:${port}/`;
   const rows = ROWS.filter((one) => hasWebDoor(one.name));
-  // Every program's questions of the first two tests together stay under what the door lets one agent have open (16).
-  const atOnce = Math.min(8, Math.floor(12 / rows.length));
+  // The door lets one agent have 16 connections, and still counts one for a moment after its asker closed it, so an
+  // asker may count twice. Every program's askers of the first two tests together are 7 at most: twice that, and
+  // twice the one that asks for the other tests meanwhile, is what the door holds.
+  const atOnce = Math.max(1, Math.floor(7 / rows.length));
 
   const asking = rows.map((row) => {
     // What the row's own start gives its program: nothing here names the door. A program the machine reaches by a
