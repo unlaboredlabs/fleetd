@@ -122,6 +122,10 @@ const once = (t: string, fault: Fault): Faults => {
 const SEED = Number(process.env.SEED ?? Math.ceil(Math.random() * 1_000_000));
 const SEEDS = Number(process.env.SEEDS ?? 3);
 const OK = { result: { how: "exit" as const, code: 0 } };
+/** As long as a name can be, and what is left of it with another end. */
+const LONG = `l${"é".repeat(127)}`;
+const SHORTER = `l${"é".repeat(126)}`;
+const HUNDRED = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`d.${i + 1}`, `${i + 1}`]));
 
 describe.skipIf(!cgroup)("a place where commands run", () => {
   test("runs a command and brings back what it wrote, before its end", async () => {
@@ -750,6 +754,8 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     ["a file written to that ours removes, and another moved there,", "clear", { y: "u", d: "old" }, (at) => appendFileSync(at("d"), " more"), { d: null }, { d: "u", "d.1": "old more" }, (at) => renameSync(at("y"), at("d"))],
     ["a file written to that ours removes, and its folder moved,", "clear", { "e/d": "old" }, (at) => appendFileSync(at("e/d"), " more"), { "e/d": null }, { "f/d": "old more" }, (at) => renameSync(at("e"), at("f"))],
     ["a file written to that ours removes, and a file in its folder's place,", "clear", { y: "u", "e/d": "old" }, (at) => appendFileSync(at("e/d"), " more"), { "e/d": null }, { e: "u", "e.1/d": "old more" }, (at) => (rmSync(at("e"), { recursive: true }), renameSync(at("y"), at("e")))],
+    ["a file with the longest of names that ours removes, written to, and another moved there,", "clear", { y: "u", [LONG]: "old" }, (at) => appendFileSync(at(LONG), " more"), { [LONG]: null }, { [LONG]: "u", [`${SHORTER}.1`]: "old more" }, (at) => renameSync(at("y"), at(LONG))],
+    ["a file with a hundred beside it that ours removes, written to, and another moved there,", "clear", { ...HUNDRED, y: "u", d: "old" }, (at) => appendFileSync(at("d"), " more"), { d: null }, { ...HUNDRED, d: "u", "d.101": "old more" }, (at) => renameSync(at("y"), at("d"))],
   ] as [string, "make" | "put" | "clear", Record<string, string>, (at: (name: string) => string) => void, Record<string, string | null>, Record<string, string>, ((at: (name: string) => string) => void)?][]) {
     test(`${what} in that very moment isn't lost`, async () => {
       const at = await setup();
@@ -789,6 +795,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     ["a file moved to where ours removes one", { x: "t", d: "old" }, { step: "clear", acts: [["mv", "x", "d"]] }, { d: null }, { d: "t" }],
     ["a file moved into a folder that ours removes", { x: "t", "d/e/old": "old" }, { step: "clear", acts: [["mv", "x", "d/e/x"]] }, { d: null }, { "d/e/old": "old", "d/e/x": "t" }],
     ["a file of a folder that is gone by then", { x: "t", "e/d": "old" }, { step: "clear", acts: [["mv", "x", "e/d"]], then: [["rm", "-r", "e"]] }, { "e/d": null }, { "e/d": "t" }],
+    ["one of two files moved to where one with the longest of names is removed", { x: "t", y: "u", [LONG]: "old" }, { step: "clear", acts: [["mv", "x", LONG]], then: [["mv", "y", LONG]] }, { [LONG]: null }, { [LONG]: "u", [`${SHORTER}.1`]: "t" }],
     ["nothing where ours puts a file", { d: "old" }, { step: "put", acts: [] }, { d: "o" }, { d: "o" }],
     ["nothing where ours removes a folder", { "d/e/old": "old", x: "t" }, { step: "clear", acts: [] }, { d: null }, { x: "t" }],
   ] as [string, Record<string, string>, Dies, Record<string, string | null>, Record<string, string>][]) {
@@ -810,6 +817,44 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
       await alike(at);
       const files = tree(at.work).filter(([, kind]) => kind === "file").map(([name]) => [name, at.read(name)]);
       expect(Object.fromEntries(files)).toEqual(there);
+    });
+  }
+
+  // The disk is full, say, just when what was taken from its place is looked at. The lot comes again, and then another one.
+  for (const [what, act, edit, there] of [
+    ["a file put in the place of a folder stays", undefined, { d: "o" }, { d: "o", z: "z2" }],
+    ["a folder that was removed stays away", undefined, { d: null }, { z: "z2" }],
+    ["a file made in a folder that ours removes isn't lost", (at) => writeFileSync(at("d/e/theirs"), "t"), { d: null }, { "d/e/old": "old", "d/e/theirs": "t", z: "z2" }],
+  ] as [string, ((at: (name: string) => string) => void) | undefined, Record<string, string | null>, Record<string, string>][]) {
+    test(`${what} when that failed halfway`, async () => {
+      const at = await setup();
+      at.join();
+      const named = (files: Record<string, string | null>) => Object.fromEntries(Object.entries(files).map(([name, text]) => [at.file(name), text]));
+      at.edit(named({ "d/e/old": "old", z: "z" }));
+      await at.gate();
+      const { clear } = Tree.prototype;
+      const { known } = Files.prototype;
+      done.push(() => ((Tree.prototype.clear = clear), (Files.prototype.known = known)));
+      let acted = 0;
+      Tree.prototype.clear = function (...args) {
+        if (!acted++) act?.(at.file);
+        return clear.apply(this, args);
+      };
+      let failed = 0;
+      Files.prototype.known = function (...args) {
+        if (!failed++) throw new Error("database or disk is full");
+        return known.apply(this, args);
+      };
+      at.edit(named(edit));
+      await waitFor(() => failed > 0, 5_000);
+      at.join();
+      await waitFor(() => at.record.us === at.record.lot, 5_000, "the edit to be answered");
+      at.edit(named({ z: "z2" }));
+      await waitFor(() => at.record.us === at.record.lot, 5_000, "the next one to be answered");
+      await alike(at);
+      const files = tree(at.work).filter(([, kind]) => kind === "file").map(([name]) => [name, at.read(name)]);
+      expect(Object.fromEntries(files)).toEqual(there);
+      expect(readdirSync(join(at.options.state, "bin")).filter((name) => name === "taken")).toEqual([]);
     });
   }
 

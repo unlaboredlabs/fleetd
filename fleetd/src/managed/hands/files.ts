@@ -84,9 +84,10 @@ export class Files {
   }
 
   /** Long work, a few milliseconds at a time. Each part is kept as a whole. */
-  async steps(work: Iterator<void>): Promise<void> {
+  async steps(work: Iterable<void>): Promise<void> {
+    const all = this.#settled(work);
     const part = this.state.db.transaction((until: number): boolean => {
-      while (!work.next().done) if (performance.now() >= until) return false;
+      while (!all.next().done) if (performance.now() >= until) return false;
       return true;
     });
     try {
@@ -96,6 +97,12 @@ export class Files {
       this.notices.lost = true;
       throw e;
     }
+  }
+
+  /** Does `work` once what was begun and not ended is: the rows still speak of what was taken from its place for that. */
+  *#settled(work: Iterable<void> = []): Generator<void> {
+    yield* this.tree.settle((path, at) => this.known(path, at));
+    yield* work;
   }
 
   get(path: string): Row | undefined {
@@ -179,6 +186,7 @@ export class Files {
 
   /** Looks at once at what the notices name: between two moves of a lot on its way in. */
   *caughtUp(): Iterator<void> & Iterable<void> {
+    yield* this.#settled();
     this.notices.read();
     if (this.notices.paths.size) yield* this.#noticed(true);
   }

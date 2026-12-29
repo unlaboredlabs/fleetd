@@ -109,7 +109,7 @@ export class Incoming {
     return refused;
   }
 
-  *#moves(lot: Lot, ready: Ready[], refused: string[]): Iterator<void> {
+  *#moves(lot: Lot, ready: Ready[], refused: string[]): Generator<void> {
     const { files, tree } = this;
     const last: Entry[] = [];
     const keep = (path: string): void => {
