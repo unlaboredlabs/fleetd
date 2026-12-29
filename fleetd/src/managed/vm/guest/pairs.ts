@@ -54,6 +54,11 @@ const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/;
 const REACH_S = 5;
 /** A path inside a folder: no step out of it. */
 const inside = (path: string) => path !== "" && !path.startsWith("/") && !path.split("/").some((part) => part === "" || part === "." || part === "..");
+/**
+ * Where an agent's folder may show: two steps below the home, the first one not hidden. So it never covers the home,
+ * or a program's own folders in it (`.claude`, `.fleetd`), which all begin with a dot.
+ */
+const WORK = new RegExp(`^${HOME_IN_BOX}/[^./\\x00-\\x1f][^/\\x00-\\x1f]{0,99}/(?!\\.\\.?$)[^/\\x00-\\x1f]{1,255}$`);
 
 const bind = (from: string, to: string, flags: number) => [
   ["mount", from, to, "", MS.BIND, ""],
@@ -169,7 +174,7 @@ export function pairs(machine: Machine): Pairs {
     if (![program.start, ...program.keeps, ...program.shares].every(inside)) throw new Error(`program ${program.name}: a file outside its folder`);
     if (!program.own.every((path) => path.startsWith("/tmp/") && inside(path.slice(5)))) throw new Error(`program ${program.name}: its own folders lie in /tmp`);
     const work = order.work ?? workInBox(agent);
-    if (!work.startsWith(`${HOME_IN_BOX}/`) || !inside(work.slice(HOME_IN_BOX.length + 1))) throw new Error(`agent ${agent}: its folder lies in ${HOME_IN_BOX}`);
+    if (!WORK.test(work)) throw new Error(`agent ${agent}: its folder shows at ${HOME_IN_BOX}/<folder>/<name>`);
     let number = 1;
     while (numbers.has(number)) number++;
     numbers.add(number);

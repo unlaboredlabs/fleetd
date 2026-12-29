@@ -64,7 +64,7 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
       if (was && was.make > make.make) throw new Error(`agent ${make.agent} has a newer pair, its number ${was.make}`);
       await end(make.agent);
       const { stand, ...rest } = await plan(make);
-      const pair = await all.make({ agent: make.agent, ...rest });
+      const pair = await all.make({ agent: make.agent, work: make.work, ...rest });
       const name = { agent: make.agent, make: make.make };
       const upstream = createServer((socket) => door(name, "model", socket.on("error", () => {})));
       try {
