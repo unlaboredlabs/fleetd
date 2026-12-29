@@ -13,6 +13,10 @@
 # Native's headers and Xcode still holds, so the slice built last travels with the cache. That hash says nothing of the
 # slice itself, so its files' checksums travel too, and one they don't fit is built anew.
 #
+# `limit`: a build that ends with more than half of it in the cache makes Xcode start a second copy at the next build and
+# keep the first, so all that is kept and fetched is twice as large. One full build takes 1.6 GB as an archive and
+# 3.2 GB for the simulators.
+#
 # A build that fails on something else than the source is made once more without the cache.
 set -euo pipefail
 kind="$1"
@@ -20,12 +24,14 @@ case "$kind" in
 archive)
   archive="$2"
   slice=ios-arm64
+  limit=5G
   args=(-configuration Release -destination 'generic/platform=iOS' -archivePath "$archive")
   action=archive
   ;;
 simulator)
   archive=
   slice=ios-arm64_x86_64-simulator
+  limit=8G
   args=(-configuration "$2" -sdk iphonesimulator -destination 'generic/platform=iOS Simulator')
   action=build
   ;;
@@ -42,7 +48,7 @@ log="$RUNNER_TEMP/build.log"
 build() {
   rm -rf build ${archive:+"$archive"}
   xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd "${args[@]}" -derivedDataPath build \
-    COMPILATION_CACHE_CAS_PATH="$cas/cas" COMPILATION_CACHE_LIMIT_SIZE=3G COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
+    COMPILATION_CACHE_CAS_PATH="$cas/cas" COMPILATION_CACHE_LIMIT_SIZE="$limit" COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES \
     "$@" "$action" > "$log" 2>&1
 }
 # The compiler's errors in the source, each once. One in a file under build/ is about what the build put there itself.
