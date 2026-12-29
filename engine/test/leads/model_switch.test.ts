@@ -23,7 +23,9 @@ import { bindRun } from "../../src/leads/requester.ts";
 import { project, whole } from "../harness.ts";
 import { clock, NOW, until } from "../link/fixtures.ts";
 import { AT, completed, running, session } from "../tasks/machine.ts";
-import { behavior, db, gemini, gen, history, human, launches, messages, node, one, opus, person, pick, reconnect, ref, report, sends, sessions, settle, sonnet, state, t, turnFailed, two, type Send, type State } from "./model_switch_kit.ts";
+import { setup, behavior, db, gemini, gen, history, human, launches, messages, node, one, opus, person, pick, reconnect, ref, report, sends, sessions, settle, sonnet, state, t, turnFailed, two, type Send, type State } from "./model_switch_kit.ts";
+
+setup();
 
 const samePersonTurn = async (sessionId: string, runId: string, model: string) => {
   await one.service.db.transaction(t.id, (tx) => bindRun(tx, ref, { machineId: ref.machineId, threadId: sessionId }, runId, { kind: "steer", personId: "p_aaaaaaaa" }));

@@ -1,4 +1,6 @@
-import { OTHER, TEST, linkedChecks } from "./verify_kit.ts";
+import { setup, OTHER, TEST, linkedChecks } from "./verify_kit.ts";
+
+setup();
 
 linkedChecks([
   // A log GitHub doesn't give settles nothing: its job goes again once, then waits, unjudged, until it is read or the watch ends.

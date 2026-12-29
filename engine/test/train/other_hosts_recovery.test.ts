@@ -1,7 +1,9 @@
 import { expect } from "bun:test";
 import type { MergeOutcome } from "fleetd/hub/train/host_types";
-import { each, MIN } from "../hosts/kit.ts";
+import { setup, each, MIN } from "../hosts/kit.ts";
 import { pinned, timedOut } from "./other_hosts_kit.ts";
+
+setup();
 
 each("a merge whose answer is lost counts once what landed is read, on another instance too, and nothing merges before", async (k) => {
   const { h } = k;

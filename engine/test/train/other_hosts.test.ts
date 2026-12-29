@@ -1,7 +1,9 @@
 import { expect } from "bun:test";
-import { each } from "../hosts/kit.ts";
+import { setup, each } from "../hosts/kit.ts";
 import { git } from "../hosts/standin.ts";
 import { pinned } from "./other_hosts_kit.ts";
+
+setup();
 
 each("ready PRs merge one by one, the second rebased by git onto the first and pinned to what its checks ran on", async (k) => {
   const { h, settle } = k;

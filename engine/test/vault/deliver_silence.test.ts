@@ -6,7 +6,9 @@ import { STAND_INS } from "../../src/projects/seams.ts";
 import { projectForget } from "../../src/projects/store.ts";
 import { project } from "../harness.ts";
 import { until } from "../link/fixtures.ts";
-import { Machine, a, db, leadOf, one, two, work } from "./deliver_kit.ts";
+import { setup, Machine, a, db, leadOf, one, two, work } from "./deliver_kit.ts";
+
+setup();
 
 // The node refuses the new value or says nothing while it holds the first one, or keeps a value and says nothing: it is
 // asked to drop the variable by the fingerprint of each value it may hold.

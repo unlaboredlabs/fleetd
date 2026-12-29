@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
-import { each } from "../hosts/kit.ts";
+import { setup, each } from "../hosts/kit.ts";
 import { pinned, timedOut } from "./other_hosts_kit.ts";
+
+setup();
 
 each("a head that moved as it merged isn't merged as checked", async (k) => {
   const { h } = k;

@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
+import { setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
+
+setup();
 
 const told = async (teamId: string, text: string) => (await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${teamId}`).filter((t) => t.text.includes(text));
 

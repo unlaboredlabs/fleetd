@@ -4,7 +4,9 @@ import { BASE_MOVED, HELD } from "fleetd/hub/train/notes";
 import { enqueue } from "../../src/train/changes.ts";
 import { putRevert, toFront } from "../../src/train/records.ts";
 import { key, mcpClient } from "../harness.ts";
-import { NOW, at, batchPr, calls, change, db, deps, hubOf, messages, moves, one, ownTest, pr, priority, readyTogether, reviewed, run, settle, sha, squashes, two } from "./merge_kit.ts";
+import { setup, NOW, at, batchPr, calls, change, db, deps, hubOf, messages, moves, one, ownTest, pr, priority, readyTogether, reviewed, run, settle, sha, squashes, two } from "./merge_kit.ts";
+
+setup();
 
 ownTest("only a person's device can mark a PR urgent; removal restores its place even with an urgent GitHub label", async ({ a, b }) => {
   const queue = async (t: string, n: number) => {

@@ -22,7 +22,9 @@ import { asTeam, project } from "../harness.ts";
 import { clock, type TestTeam } from "../link/fixtures.ts";
 import { standIn } from "../stand_in.ts";
 import { type Machine } from "../tasks/machine.ts";
-import { ALL, NOTES, commit, computer, db, git, leadGone, one, pushed, withAdded, withBots } from "./bring_kit.ts";
+import { setup, ALL, NOTES, commit, computer, db, git, leadGone, one, pushed, withAdded, withBots } from "./bring_kit.ts";
+
+setup();
 
 test("a repo with no host added to a bot is back with every branch and its files on the bot's next computer, and on the one after that", async () => {
   const { t, root, remove, kept, runOn, dataOn } = await withAdded();

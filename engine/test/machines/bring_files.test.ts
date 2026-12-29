@@ -11,7 +11,9 @@ import { start } from "../../src/leads/start.ts";
 import { asTeam, waitUntil } from "../harness.ts";
 import { clock, type TestTeam } from "../link/fixtures.ts";
 import { type Answer } from "../tasks/machine.ts";
-import { ALL, NOTES, added, commit, computer, db, dir, fromBox, git, leadGone, newRepo, one, s3, withAdded, withBots } from "./bring_kit.ts";
+import { setup, ALL, NOTES, added, commit, computer, db, dir, fromBox, git, leadGone, newRepo, one, s3, withAdded, withBots } from "./bring_kit.ts";
+
+setup();
 
 test("files changed but not committed come along to a computer the bot worked on before", async () => {
   const { t, remove, runOn, dataOn } = await withAdded();

@@ -10,7 +10,9 @@ import { projectForget } from "../../src/projects/store.ts";
 import { DELIVER_JOB } from "../../src/vault/deliver.ts";
 import { mcpClient, project } from "../harness.ts";
 import { clock, until } from "../link/fixtures.ts";
-import { Machine, a, audit, db, deliveries, fileOf, kept, leadOf, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
+import { setup, Machine, a, audit, db, deliveries, fileOf, kept, leadOf, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
+
+setup();
 
 type Client = Awaited<ReturnType<typeof mcpClient>>;
 /** The team's jobs and leases as the jobs loop left them, for the log of a delivery that didn't happen. */

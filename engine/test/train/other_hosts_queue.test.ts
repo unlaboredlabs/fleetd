@@ -1,7 +1,9 @@
 import { expect } from "bun:test";
 import type { MergeOutcome } from "fleetd/hub/train/host_types";
-import { each } from "../hosts/kit.ts";
+import { setup, each } from "../hosts/kit.ts";
 import { timedOut } from "./other_hosts_kit.ts";
+
+setup();
 
 each("a PR stacked on another goes to its lead, who is told to merge the parent first", async (k) => {
   const { h } = k;

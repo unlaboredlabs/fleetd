@@ -22,32 +22,37 @@ import { asTeam, envPatch, key, mcpClient, startPair, stopTeamsCluster, type Tes
 import { clock, fresh, type TestTeam } from "../link/fixtures.ts";
 import { type Answer, type Machine, online, running } from "../tasks/machine.ts";
 
-setDefaultTimeout(60_000);
-export const s3 = s3StandIn();
-export const dir = mkdtempSync(join(tmpdir(), "bring-"));
+export let s3: ReturnType<typeof s3StandIn>;
+export let dir: string;
 let restoreEnv: () => void = () => {};
 export let db: TestDb;
 export let one: Instance;
 export let two: Instance;
 const teams: TestTeam[] = [];
-
-beforeAll(async () => {
-  restoreEnv = envPatch(s3.env());
-  ({ db, one, two } = await startPair({ clock }));
-});
 export const wait = WAIT.ms;
-afterEach(() => {
-  mock.restore();
-  WAIT.ms = wait;
-  s3.putGate = () => undefined;
-  s3.failing = () => false;
-});
-afterAll(async () => {
-  await stopTeamsCluster(teams, db, one, two);
-  restoreEnv();
-  s3.stop();
-  rmSync(dir, { recursive: true, force: true });
-});
+
+export function setup() {
+  setDefaultTimeout(60_000);
+  beforeAll(async () => {
+    teams.length = 0;
+    s3 = s3StandIn();
+    dir = mkdtempSync(join(tmpdir(), "bring-"));
+    restoreEnv = envPatch(s3.env());
+    ({ db, one, two } = await startPair({ clock }));
+  });
+  afterEach(() => {
+    mock.restore();
+    WAIT.ms = wait;
+    s3.putGate = () => undefined;
+    s3.failing = () => false;
+  });
+  afterAll(async () => {
+    await stopTeamsCluster(teams, db, one, two);
+    restoreEnv();
+    s3.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
 
 export const git = (at: string, ...args: string[]) => {
   const r = spawnSync("git", ["-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });

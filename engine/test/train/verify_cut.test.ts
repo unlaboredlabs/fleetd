@@ -1,4 +1,6 @@
-import { BOTH, decisions } from "./verify_kit.ts";
+import { setup, BOTH, decisions } from "./verify_kit.ts";
+
+setup();
 
 decisions([
   { ends: ["cut", "success"], did: [1, [], []] },

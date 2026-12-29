@@ -8,7 +8,9 @@ import { listRounds } from "../../src/train/council_store.ts";
 import { runOf } from "../../src/train/plan.ts";
 import { GithubUnavailable, type TrainGithub } from "../../src/train/host.ts";
 import { drain } from "./standin.ts";
-import { NOW, at, batchPr, calls, change, db, deploysOnly, deps, diffOf, draft, github, hold, hubOf, iso, messages, moves, one, ownTest, pr, pushed, readyTogether, reviewed, run, settle, sha, squashes, two } from "./merge_kit.ts";
+import { setup, NOW, at, batchPr, calls, change, db, deploysOnly, deps, diffOf, draft, github, hold, hubOf, iso, messages, moves, one, ownTest, pr, pushed, readyTogether, reviewed, run, settle, sha, squashes, two } from "./merge_kit.ts";
+
+setup();
 
 /** PR `n` on the writer's branch `fleetd/w-<n>`, based on `base`: a stacked PR when that is another PR's branch. */
 function stacked(teamId: string, n: number, base: string): void {

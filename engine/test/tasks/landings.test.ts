@@ -9,7 +9,9 @@ import { LINKED } from "../../src/tasks/work/seams.ts";
 import { queueScan } from "../../src/tasks/work/store.ts";
 import { project } from "../harness.ts";
 import { clock, type TestTeam, until } from "../link/fixtures.ts";
-import { a, ada, add, agent, archive, asks, b, bea, bot, checkout, checkoutOf, claims, connected, db, dir, git, heard, inspected, logged, one, onlyShop, origin, pass, pointAt, privately, push, recorded, scope, settle, stateOf, told, two, type Client } from "./landings_kit.ts";
+import { setup, a, ada, add, agent, archive, asks, b, bea, bot, checkout, checkoutOf, claims, connected, db, dir, git, heard, inspected, logged, one, onlyShop, origin, pass, pointAt, privately, push, recorded, scope, settle, stateOf, told, two, type Client } from "./landings_kit.ts";
+
+setup();
 
 /** How many times the claim was announced as ended. */
 const ended = async (t: TestTeam, claimId: string) =>

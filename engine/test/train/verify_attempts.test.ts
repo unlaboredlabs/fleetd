@@ -1,4 +1,6 @@
-import { OTHER, TEST, linkedChecks } from "./verify_kit.ts";
+import { setup, OTHER, TEST, linkedChecks } from "./verify_kit.ts";
+
+setup();
 
 linkedChecks([
   // The result of the previous merge or a previous attempt is needed to decide this one.

@@ -154,59 +154,65 @@ export async function settle(): Promise<void> {
   throw new Error("the jobs never settled");
 }
 
-beforeAll(async () => {
-  // The clock test/link/fixtures.ts shares: where the file before this one left it is not this file's.
-  clock.at = NOW;
-  dir = mkdtempSync(join(tmpdir(), "landings-"));
-  origin = join(dir, "origin.git");
-  checkout = join(dir, "shop");
-  mine = join(dir, "mine");
-  git(dir, "init", "--quiet", "--bare", origin);
-  git(dir, "clone", "--quiet", origin, mine);
-  await Bun.write(join(mine, "README.md"), "shop");
-  git(mine, "add", "README.md");
-  git(mine, "commit", "--quiet", "-m", "first");
-  git(mine, "push", "--quiet", "origin", "main");
-  git(dir, "clone", "--quiet", origin, checkout);
+export function setup() {
+  beforeAll(async () => {
+    pushes.length = asks.length = 0;
+    held.clear();
+    privately.clear();
+    facts.clear();
+    // The clock test/link/fixtures.ts shares: where the file before this one left it is not this file's.
+    clock.at = NOW;
+    dir = mkdtempSync(join(tmpdir(), "landings-"));
+    origin = join(dir, "origin.git");
+    checkout = join(dir, "shop");
+    mine = join(dir, "mine");
+    git(dir, "init", "--quiet", "--bare", origin);
+    git(dir, "clone", "--quiet", origin, mine);
+    await Bun.write(join(mine, "README.md"), "shop");
+    git(mine, "add", "README.md");
+    git(mine, "commit", "--quiet", "-m", "first");
+    git(mine, "push", "--quiet", "origin", "main");
+    git(dir, "clone", "--quiet", origin, checkout);
 
-  ({ db, one, two } = await startPair({ clock }));
-  // Every line that wakes a lead, kept: a wake takes its lines out of `lead_triggers`.
-  await db.admin.unsafe(`create table heard (n bigint, project_id text, text text);
-    create function hear() returns trigger language plpgsql security definer set search_path = public as $$ begin insert into heard values (new.n, new.project_id, new.trigger ->> 'text'); return null; end $$;
-    create trigger hear after insert on lead_triggers for each row when (not new.quiet) execute function hear()`);
-  const ports = [one.httpPort, two.httpPort];
-  a = await fresh(db, "acme", ports, one);
-  b = await fresh(db, "bravo", ports, one);
-  await project(db, a.id, "devbox", "shop");
-  await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${checkout}::text)) where team_id = ${a.id}`;
-  agent = await mcpClient([two.httpPort, one.httpPort], "acme", await key(db, a.id, "agent", { role: "operate" }));
-  ada = await mcpClient(ports, "acme", await key(db, a.id, "ada", { role: "admin", human: true }));
-  bea = await mcpClient(ports, "bravo", await key(db, b.id, "bea", { role: "admin", human: true }));
+    ({ db, one, two } = await startPair({ clock }));
+    // Every line that wakes a lead, kept: a wake takes its lines out of `lead_triggers`.
+    await db.admin.unsafe(`create table heard (n bigint, project_id text, text text);
+      create function hear() returns trigger language plpgsql security definer set search_path = public as $$ begin insert into heard values (new.n, new.project_id, new.trigger ->> 'text'); return null; end $$;
+      create trigger hear after insert on lead_triggers for each row when (not new.quiet) execute function hear()`);
+    const ports = [one.httpPort, two.httpPort];
+    a = await fresh(db, "acme", ports, one);
+    b = await fresh(db, "bravo", ports, one);
+    await project(db, a.id, "devbox", "shop");
+    await db.admin`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${checkout}::text)) where team_id = ${a.id}`;
+    agent = await mcpClient([two.httpPort, one.httpPort], "acme", await key(db, a.id, "agent", { role: "operate" }));
+    ada = await mcpClient(ports, "acme", await key(db, a.id, "ada", { role: "admin", human: true }));
+    bea = await mcpClient(ports, "bravo", await key(db, b.id, "bea", { role: "admin", human: true }));
 
-  // The machine links to the first instance: the follower starts the team's pass, which binds the project from its
-  // checkout and starts the watch of its base.
-  // Its commands are answered by git itself (`answerGit`), not by the stand-in's own answer.
-  machine = await online(a, 0, answerAdd, { capabilities: [CAP_GIT_HOSTS, CAP_REPOS], run: () => undefined });
-  answerGit(machine);
-  await check(two.service, a.id);
-  await db.admin`update jobs set due_at = now() where team_id = ${a.id} and kind = 'tasks.landings'`;
-  await settle();
-  const [bound] = await db.admin<{ repo_key: string; base: string }[]>`select repo_key, base from work_projects where team_id = ${a.id}`;
-  scope = { repoKey: bound?.repo_key ?? "", base: bound?.base ?? "" };
-  expect(scope).toEqual({ repoKey: origin.toLowerCase().replace(/\.git$/, ""), base: "main" });
-  expect(await db.admin`select last_sha from landing_watch where team_id = ${a.id}`).toEqual([{ last_sha: git(mine, "rev-parse", "HEAD") }]);
+    // The machine links to the first instance: the follower starts the team's pass, which binds the project from its
+    // checkout and starts the watch of its base.
+    // Its commands are answered by git itself (`answerGit`), not by the stand-in's own answer.
+    machine = await online(a, 0, answerAdd, { capabilities: [CAP_GIT_HOSTS, CAP_REPOS], run: () => undefined });
+    answerGit(machine);
+    await check(two.service, a.id);
+    await db.admin`update jobs set due_at = now() where team_id = ${a.id} and kind = 'tasks.landings'`;
+    await settle();
+    const [bound] = await db.admin<{ repo_key: string; base: string }[]>`select repo_key, base from work_projects where team_id = ${a.id}`;
+    scope = { repoKey: bound?.repo_key ?? "", base: bound?.base ?? "" };
+    expect(scope).toEqual({ repoKey: origin.toLowerCase().replace(/\.git$/, ""), base: "main" });
+    expect(await db.admin`select last_sha from landing_watch where team_id = ${a.id}`).toEqual([{ last_sha: git(mine, "rev-parse", "HEAD") }]);
 
-  // The other team has a project on a repo of the same name and base, and no machine linked.
-  await project(db, b.id, "devbox", "shop");
-  await db.admin`insert into work_projects (team_id, machine_id, project_id, repo_key, base, updated_ms) values (${b.id}, 'devbox', 'shop', ${scope.repoKey}, 'main', 0)`;
-});
-afterAll(async () => {
-  machine?.node.close();
-  await Promise.all([one?.stop(), two?.stop()]);
-  await Promise.all([a?.stop(), b?.stop()]);
-  await db?.drop();
-  rmSync(dir, { recursive: true, force: true });
-});
+    // The other team has a project on a repo of the same name and base, and no machine linked.
+    await project(db, b.id, "devbox", "shop");
+    await db.admin`insert into work_projects (team_id, machine_id, project_id, repo_key, base, updated_ms) values (${b.id}, 'devbox', 'shop', ${scope.repoKey}, 'main', 0)`;
+  });
+  afterAll(async () => {
+    machine?.node.close();
+    await Promise.all([one?.stop(), two?.stop()]);
+    await Promise.all([a?.stop(), b?.stop()]);
+    await db?.drop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
 
 /**
  * GitCafe and Origin connected, with no token left for the background's reads until `rest`, and their API answering
@@ -349,14 +355,25 @@ export function onGitHub(names: string[]) {
     pulls: [] as MergedPull[],
     unchanged: 0,
   };
-  // Read a page in the requested order, without starting one git process per commit.
-  const said = (shas: string[]) => {
+  // Read the page and its changed paths in one git process. The scanner still requests
+  // every commit separately, but the stand-in already has the immutable reply for its SHA.
+  const read = (shas: string[]) => {
     if (!shas.length) return [];
-    return git(origin, "show", "-s", "--no-walk=unsorted", "-z", "--format=format:%H%n%P%n%ae%n%aI%n%cI%n%B", ...shas).split("\0").map((entry) => {
-      const [sha, parents, email, authored, committed, ...message] = entry.split("\n");
-      return { sha, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } } };
+    const format = "--format=format:%x00%x00%H%n%P%n%ae%n%aI%n%cI%n%B%x00";
+    const page = git(origin, "show", "--no-walk=unsorted", "--name-only", "-m", "--first-parent", format, ...shas);
+    return page.split("\0\0").slice(1).map((entry) => {
+      const [header, paths] = entry.split("\0");
+      const [sha, parents, email, authored, committed, ...message] = header!.split("\n");
+      const files = paths!.trim().split("\n").map((filename) => ({ filename }));
+      return { sha: sha!, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } }, files };
     });
   };
+  const details = new Map<string, ReturnType<typeof read>[number]>();
+  const said = (shas: string[]) => read(shas).map((detail) => {
+    details.set(detail.sha, detail);
+    const { files, ...summary } = detail;
+    return summary;
+  });
   gh.extra = async (request, url) => {
     const m = /^\/repos\/acme\/([^/]+)\/(.+)$/.exec(url.pathname);
     if (!m || request.method !== "GET") return undefined;
@@ -385,7 +402,7 @@ export function onGitHub(names: string[]) {
       return Response.json({ merge_base_commit: { sha: git(origin, "merge-base", range[1]!, range[2]!) }, total_commits: all.length, commits: said(all.slice((page - 1) * 100, page * 100)) });
     }
     const one = /^commits\/([0-9a-f]{40})$/.exec(path);
-    if (one) return Response.json({ ...said([one[1]!])[0], files: git(origin, "show", "--name-only", "--format=", "-m", "--first-parent", one[1]!).split("\n").map((filename) => ({ filename })) });
+    if (one) return Response.json(details.get(one[1]!) ?? read([one[1]!])[0]);
     const page = Number(url.searchParams.get("page") ?? 1);
     if (path === "commits") return Response.json(said(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).slice((page - 1) * 100, page * 100)));
     if (path === "activity") return Response.json(state.history && url.searchParams.get("ref") === "refs/heads/main" ? pushes.slice(0, state.kept) : []);
@@ -603,7 +620,9 @@ export function privateRepo(host: "GitCafe" | "Origin", key: string) {
     await add({ path: root });
     expect(await bound()).toEqual({ repoKey: repo, base: "main" });
   });
+}
 
+export function privateBases(host: "GitCafe" | "Origin", key: string) {
   for (const [name, ...steps] of CASES)
     test(`the base of a private ${host} repo: ${name}`, async () => {
       await onlyShop();

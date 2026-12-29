@@ -1,7 +1,9 @@
 import { expect } from "bun:test";
 import { CHECKS_START_WAIT_MS } from "fleetd/hub/train/notes";
 import { drain } from "./standin.ts";
-import { at, calls, change, db, deploysOnly, hubOf, one, ownTest, pr, pushed, reviewed, run, settle, sha, two } from "./merge_kit.ts";
+import { setup, at, calls, change, db, deploysOnly, hubOf, one, ownTest, pr, pushed, reviewed, run, settle, sha, two } from "./merge_kit.ts";
+
+setup();
 
 /** A writer waiting on the train. Its wake and the fallback to its lead are durable, whichever instance steps. */
 async function finishWriter(t: string, state = "done") {

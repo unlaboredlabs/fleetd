@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import { GhError } from "fleetd/hub/train/host_types";
-import { each } from "../hosts/kit.ts";
+import { setup, each } from "../hosts/kit.ts";
+
+setup();
 
 each("a PR of a host fleetd isn't connected to isn't taken, and one in line waits", async (k) => {
   const { h } = k;

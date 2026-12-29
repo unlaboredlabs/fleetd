@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import type { Change } from "fleetd/contracts";
-import { MINUTE, at, change, db, fixOrders, hubOf, job, leadLines, mergedInTurn, messages, ownTest, pr, reviewed, settle, sha } from "./verify_kit.ts";
+import { setup, MINUTE, at, change, db, fixOrders, hubOf, job, leadLines, mergedInTurn, messages, ownTest, pr, reviewed, settle, sha } from "./verify_kit.ts";
+
+setup();
 
 const states = async (t: string, ids: string[]) => Promise.all(ids.map(async (id) => (await change(t, id)).state));
 

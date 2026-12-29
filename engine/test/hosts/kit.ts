@@ -65,22 +65,25 @@ async function link(t: TestTeam, h: StandIn, key?: Machine["node"]["key"]): Prom
   });
 }
 
-beforeAll(async () => {
-  db = await database();
-  const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area));
-  one = await instance(db, "one", { clock, areas });
-  two = await instance(db, "two", { clock, areas });
-  // Each line a lead is woken with, kept as it is written: these bots have no lead to take it.
-  await db.admin.unsafe(`create table told_leads (n serial, team_id uuid, text text);
-    create function keep_told() returns trigger language plpgsql security definer as $$ begin insert into public.told_leads (team_id, text) values (new.team_id, new.trigger ->> 'text'); return new; end $$;
-    create trigger keep_told after insert on lead_triggers for each row execute function keep_told()`);
-  for (const { service } of [one, two]) access(service).hosts = { open: async (_s, team, id) => at[team]?.hosts.find((h) => h.id === id)?.client };
-});
-beforeEach(() => beatAll(one, two));
-afterAll(async () => {
-  await stopCluster(db, one, two);
-  for (const h of made) h.done();
-});
+export function setup() {
+  beforeAll(async () => {
+    made.length = told.length = 0;
+    db = await database();
+    const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area));
+    one = await instance(db, "one", { clock, areas });
+    two = await instance(db, "two", { clock, areas });
+    // Each line a lead is woken with, kept as it is written: these bots have no lead to take it.
+    await db.admin.unsafe(`create table told_leads (n serial, team_id uuid, text text);
+      create function keep_told() returns trigger language plpgsql security definer as $$ begin insert into public.told_leads (team_id, text) values (new.team_id, new.trigger ->> 'text'); return new; end $$;
+      create trigger keep_told after insert on lead_triggers for each row execute function keep_told()`);
+    for (const { service } of [one, two]) access(service).hosts = { open: async (_s, team, id) => at[team]?.hosts.find((h) => h.id === id)?.client };
+  });
+  beforeEach(() => beatAll(one, two));
+  afterAll(async () => {
+    await stopCluster(db, one, two);
+    for (const h of made) h.done();
+  });
+}
 
 let teams = 0;
 const { clock, ownTest } = ownTests<TestTeam>(NOW, () => db, async (name) => {

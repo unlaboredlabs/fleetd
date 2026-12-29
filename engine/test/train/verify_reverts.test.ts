@@ -2,7 +2,9 @@ import { expect } from "bun:test";
 import { GithubError } from "../../src/github/index.ts";
 import { GithubUnavailable } from "../../src/train/host.ts";
 import { drain } from "./standin.ts";
-import { BASE, MINUTE, TEST, change, db, fixOrders, hubOf, job, leadLines, mergedInTurn, one, ownTest, packagedAndEdge, ranTo, settle, sha, two } from "./verify_kit.ts";
+import { setup, BASE, MINUTE, TEST, change, db, fixOrders, hubOf, job, leadLines, mergedInTurn, one, ownTest, packagedAndEdge, ranTo, settle, sha, two } from "./verify_kit.ts";
+
+setup();
 
 // The same test fails on two merges, and the one whose CI ends first has no readable log: only that one is left unjudged,
 // and the first merge is taken back on the other's (the hub's rows).

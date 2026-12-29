@@ -16,7 +16,9 @@ import { deliverHeld } from "../../src/leads/chat.ts";
 import { project, whole } from "../harness.ts";
 import { clock, until } from "../link/fixtures.ts";
 import { AT, completed, session } from "../tasks/machine.ts";
-import { behavior, caps, db, gemini, gen, history, human, launches, node, one, opus, person, pick, ref, report, sends, sessions, settle, sonnet, state, t, turnFailed, two, type State } from "./model_switch_kit.ts";
+import { setup, behavior, caps, db, gemini, gen, history, human, launches, node, one, opus, person, pick, ref, report, sends, sessions, settle, sonnet, state, t, turnFailed, two, type State } from "./model_switch_kit.ts";
+
+setup();
 
 /** The computer is back, followed at once: no other job runs, so a switch it queues is still there to count. */
 const reconnected = () => whole(two.service.db, t.id, async (tx) => {

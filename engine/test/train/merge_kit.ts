@@ -352,18 +352,24 @@ export let one: Instance;
 export let two: Instance;
 export const at: Record<string, { projectRef: { machineId: string; projectId: string }; workstreamId: string; author: string }> = {};
 
-beforeAll(async () => {
-  db = await database();
-  // The tasks area's job for a merged writer is the test's: it keeps which task each merge named.
-  const merged: Area = { ...AREAS.find((area) => area.name === "tasks")!, jobs: { ...AREAS.find((area) => area.name === "tasks")!.jobs, [MERGED]: async ({ team }, job) => void writersMerged.push(`${team} ${(job.data as { taskId: string }).taskId}`) } };
-  const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area.name === "tasks" ? merged : area));
-  one = await instance(db, "one", { clock, areas });
-  two = await instance(db, "two", { clock, areas });
-});
-afterAll(async () => {
-  await Promise.all([one.stop(), two.stop()]);
-  await db.drop();
-});
+export function setup() {
+  beforeAll(async () => {
+    hubs.clear();
+    policyPrefixes.clear();
+    policyReads.clear();
+    messages.length = writersMerged.length = 0;
+    db = await database();
+    // The tasks area's job for a merged writer is the test's: it keeps which task each merge named.
+    const merged: Area = { ...AREAS.find((area) => area.name === "tasks")!, jobs: { ...AREAS.find((area) => area.name === "tasks")!.jobs, [MERGED]: async ({ team }, job) => void writersMerged.push(`${team} ${(job.data as { taskId: string }).taskId}`) } };
+    const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area.name === "tasks" ? merged : area));
+    one = await instance(db, "one", { clock, areas });
+    two = await instance(db, "two", { clock, areas });
+  });
+  afterAll(async () => {
+    await Promise.all([one.stop(), two.stop()]);
+    await db.drop();
+  });
+}
 
 // The instances read the running test's clock: each test has teams and a clock of its own (./standin.ts).
 export const { clock, ownTest } = ownTests(NOW, () => db, newTeam);
@@ -519,4 +525,27 @@ export function draft(teamId: string, n: number, draft = true): void {
 export function hold(teamId: string, n: number): void {
   const h = hubOf(teamId);
   h.pulls.set(n, { ...h.pulls.get(n)!, labels: [{ name: "hold" }] });
+}
+
+/** Batch PR `n`'s runs as GitHub lists them on its head: `<n>1` queued, `<n>2` running, `<n>3` finished; `<n>4` is another branch's on that commit. */
+export const ciOf = (n: number, branch: string): HeadRun[] =>
+  [
+    { id: 1, status: "queued", conclusion: null, head_branch: branch },
+    { id: 2, status: "in_progress", conclusion: null, head_branch: branch },
+    { id: 3, status: "completed", conclusion: "success", head_branch: branch },
+    { id: 4, status: "in_progress", conclusion: null, head_branch: "main" },
+  ].map((r) => ({ ...r, id: n * 10 + r.id, event: "pull_request", created_at: new Date(clock.now() - 1).toISOString() }));
+export const unfinished = (n: number) => [n * 10 + 1, n * 10 + 2];
+
+/** The team's bot comes to people merging its PRs, a new bot's default (NULL), by the default risk rules. */
+export const peopleMerge = (teamId: string) => db.admin`update project_settings set merges = null where team_id = ${teamId}`;
+
+/** PR `n` where people merge, reviewed, its checks green unless `conclusion` says otherwise, and looked at a few times. */
+export async function theirs(teamId: string, n: number, more: Partial<Pull> = {}): Promise<string> {
+  await peopleMerge(teamId);
+  pr(teamId, n, more);
+  hubOf(teamId).runs.set(sha("a", n), [run("check", "success")]);
+  const id = await reviewed(teamId, n);
+  for (let i = 0; i < 2; i++) await settle(teamId);
+  return id;
 }

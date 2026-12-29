@@ -4,7 +4,9 @@ import { repos } from "../../src/projects/store.ts";
 import { lockScope } from "../../src/tasks/work/store.ts";
 import { project } from "../harness.ts";
 import { clock } from "../link/fixtures.ts";
-import { a, archive, asks, bot, db, heard, hosted, logged, installGitHub, onGitHub, one, onlyShop, pass, privately, push, recorded } from "./landings_kit.ts";
+import { setup, a, archive, asks, bot, db, heard, hosted, logged, installGitHub, onGitHub, one, onlyShop, pass, privately, push, recorded } from "./landings_kit.ts";
+
+setup();
 
 installGitHub();
 

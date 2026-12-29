@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { isoMs } from "fleetd/hub/store/time";
 import { lockScope } from "../../src/tasks/work/store.ts";
 import { clock } from "../link/fixtures.ts";
-import { a, bot, db, git, gitAt, heard, hosted, logged, mine, oldMerge, installGitHub, onGitHub, one, onlyShop, push, pushMain, recorded, watches } from "./landings_kit.ts";
+import { setup, a, bot, db, git, gitAt, heard, hosted, logged, mine, oldMerge, installGitHub, onGitHub, one, onlyShop, push, pushMain, recorded, watches } from "./landings_kit.ts";
+
+setup();
 
 installGitHub();
 

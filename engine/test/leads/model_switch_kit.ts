@@ -76,25 +76,32 @@ export const turnFailed = async (text: string) =>
   (await db.admin<{ f: string | null }[]>`select data ->> 'turnFailed' as f from chat_messages where team_id = ${t.id} and data ->> 'text' = ${text}`)[0]?.f ?? undefined;
 export const caps = [CAP_CODEX, CAP_LAUNCH_AHEAD, CAP_PROFILE_NAMES, CAP_EXACT_LEAD, CAP_CLAUDE_ACCOUNTS, CAP_MODEL_ACCOUNTS];
 
-beforeAll(async () => {
-  clock.at = NOW;
-  db = await database();
-  one = await instance(db, "node", { clock });
-  two = await instance(db, "app", { clock });
-  t = await fresh(db, "switching", [one.httpPort, two.httpPort], one);
-  node = await online(t, 0, answer, { capabilities: caps });
-  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, 'p_aaaaaaaa', 'Ada', 'owner', 0)`;
-  person = await mcpClient([two.httpPort], t.name, await key(db, t.id, "desk", { role: "admin", human: true, person: "p_aaaaaaaa" }));
-  await person.call("ai_model_set", { model: sonnet, enabled: true });
-  await settle();
-  await person.call("lead_start", ref);
-  await until(async () => (await state()).leadRunning?.model === opus, "the first lead session");
-});
-beforeEach(() => refreshInstances(db));
-afterAll(async () => {
-  await t.stop();
-  await stopCluster(db, one, two);
-});
+export function setup() {
+  beforeAll(async () => {
+    Object.assign(behavior, { seq: 1, hold: false, mismatch: false, runs: false });
+    sessions.clear();
+    messages.clear();
+    history.clear();
+    launches.length = sends.length = 0;
+    clock.at = NOW;
+    db = await database();
+    one = await instance(db, "node", { clock });
+    two = await instance(db, "app", { clock });
+    t = await fresh(db, "switching", [one.httpPort, two.httpPort], one);
+    node = await online(t, 0, answer, { capabilities: caps });
+    await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, 'p_aaaaaaaa', 'Ada', 'owner', 0)`;
+    person = await mcpClient([two.httpPort], t.name, await key(db, t.id, "desk", { role: "admin", human: true, person: "p_aaaaaaaa" }));
+    await person.call("ai_model_set", { model: sonnet, enabled: true });
+    await settle();
+    await person.call("lead_start", ref);
+    await until(async () => (await state()).leadRunning?.model === opus, "the first lead session");
+  });
+  beforeEach(() => refreshInstances(db));
+  afterAll(async () => {
+    await t.stop();
+    await stopCluster(db, one, two);
+  });
+}
 
 export async function reconnect() {
   one = await instance(db, "restarted", { clock });

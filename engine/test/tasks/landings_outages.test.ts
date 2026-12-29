@@ -7,7 +7,9 @@ import { scanJob } from "../../src/tasks/work/landings.ts";
 import { LINKED } from "../../src/tasks/work/seams.ts";
 import { lockScope } from "../../src/tasks/work/store.ts";
 import { clock } from "../link/fixtures.ts";
-import { a, asks, bot, db, dir, git, heard, hosted, logged, mine, oldMerge, installGitHub, onGitHub, one, onlyShop, origin, pass, push, pushMain, pushes, recorded, two, watches } from "./landings_kit.ts";
+import { setup, a, asks, bot, db, dir, git, heard, hosted, logged, mine, oldMerge, installGitHub, onGitHub, one, onlyShop, origin, pass, push, pushMain, pushes, recorded, two, watches } from "./landings_kit.ts";
+
+setup();
 
 installGitHub();
 

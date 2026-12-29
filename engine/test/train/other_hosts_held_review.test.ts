@@ -1,5 +1,7 @@
 import { expect } from "bun:test";
-import { each, MIN } from "../hosts/kit.ts";
+import { setup, each, MIN } from "../hosts/kit.ts";
+
+setup();
 
 each("a PR whose whole diff can't be read waits with the reason, unreviewed and unmerged", async (k) => {
   const { h } = k;

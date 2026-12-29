@@ -3,7 +3,9 @@
 // a rule of the base, and a host that isn't connected.
 import { expect } from "bun:test";
 import { GhError } from "fleetd/hub/train/host_types";
-import { each, MIN } from "../hosts/kit.ts";
+import { setup, each, MIN } from "../hosts/kit.ts";
+
+setup();
 
 each("a red required check never merges: it runs again once, and red again it goes to the writer", async (k) => {
   const { h, time } = k;

@@ -30,16 +30,19 @@ const nodes: FakeNode[] = [];
 const warned: string[] = [];
 const warn = console.warn;
 
-beforeAll(async () => {
-  ({ db, one, two } = await startPair({ clock }));
-  console.warn = (...said: unknown[]) => void warned.push(said.join(" "));
-});
-beforeEach(() => resetBeat(one, two));
-afterAll(async () => {
-  console.warn = warn;
-  for (const node of nodes) node.close();
-  await stopTeamsCluster(teams, db, one, two);
-});
+export function setup() {
+  beforeAll(async () => {
+    teams.length = nodes.length = warned.length = 0;
+    ({ db, one, two } = await startPair({ clock }));
+    console.warn = (...said: unknown[]) => void warned.push(said.join(" "));
+  });
+  beforeEach(() => resetBeat(one, two));
+  afterAll(async () => {
+    console.warn = warn;
+    for (const node of nodes) node.close();
+    await stopTeamsCluster(teams, db, one, two);
+  });
+}
 
 /** A machine's node: opens what it is handed with its own key and answers as a node does. */
 export class Machine {

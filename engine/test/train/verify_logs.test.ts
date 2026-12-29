@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { bisect, type Seen, WALK } from "../../src/train/verify.ts";
-import { MINUTE, REPO, fixOrders, hubOf, job, mergedInTurn, ownTest, settle, sha } from "./verify_kit.ts";
+import { setup, MINUTE, REPO, fixOrders, hubOf, job, mergedInTurn, ownTest, settle, sha } from "./verify_kit.ts";
+
+setup();
 
 /** A shard's attempt: red on the test it names, as Bun logs it; red with the log `log`, naming none; or green. */
 type Attempt = string | { log: string } | undefined;

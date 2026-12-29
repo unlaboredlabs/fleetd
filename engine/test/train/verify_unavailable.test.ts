@@ -1,4 +1,6 @@
-import { BOTH, decisions } from "./verify_kit.ts";
+import { setup, BOTH, decisions } from "./verify_kit.ts";
+
+setup();
 
 decisions([
   // GitHub failing to run it again, or to say why it was cancelled, at first and for good.

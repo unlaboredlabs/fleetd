@@ -15,7 +15,9 @@ import { asTeam, waitUntil } from "../harness.ts";
 import { clock } from "../link/fixtures.ts";
 import { standIn } from "../stand_in.ts";
 import { type Machine } from "../tasks/machine.ts";
-import { ALL, COPIES, added, commit, computer, db, dir, fromBox, git, one, round, s3, two, wait, withBots } from "./bring_kit.ts";
+import { setup, ALL, COPIES, added, commit, computer, db, dir, fromBox, git, one, round, s3, two, wait, withBots } from "./bring_kit.ts";
+
+setup();
 
 test("a bot's repo that is on no host comes along with every branch, tag, stash and worktree's commit, and is put back on its next computer", async () => {
   const { t, root, remove } = await withBots([["p1", "Notes"]]);

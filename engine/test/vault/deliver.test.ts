@@ -7,7 +7,9 @@ import { projectForget } from "../../src/projects/store.ts";
 import { DELIVER_JOB, reachingOf } from "../../src/vault/deliver.ts";
 import { project } from "../harness.ts";
 import { until } from "../link/fixtures.ts";
-import { Machine, a, audit, db, deliveries, fileOf, kept, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
+import { setup, Machine, a, audit, db, deliveries, fileOf, kept, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
+
+setup();
 
 const queued = async (teamId: string, kind: string) => (await db.admin<{ data: Record<string, unknown> }[]>`select data from jobs where team_id = ${teamId} and kind = ${kind} order by due_at`).map((x) => x.data);
 

@@ -124,7 +124,8 @@ const github: TrainGithub = {
   },
 };
 /** The jobs' logs, read as from GitHub: through its redirect to another host. That host refuses those of `unread`. */
-const logsAt = logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread?.(job) ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
+const startLogs = () => logs({ now: () => clock.now() }, (t, job) => (hubOf(t).unread?.(job) ? { host: () => new Response("no", { status: 403 }) } : (hubOf(t).logs.get(job) ?? "")));
+let logsAt: ReturnType<typeof logs>;
 const afterGithub: AfterGithub = {
   defaultBranch: async () => "main",
   checkRuns: async (_s, t, _repo, ref) => hubOf(t).base.get(ref) ?? [],
@@ -139,7 +140,7 @@ const afterGithub: AfterGithub = {
   },
   checkAttempts: async (_s, t, _repo, _sha, name) => [...hubOf(t).attempts.values()].filter((r) => r.name === name),
   rerunFailedJobs: async (_s, t, _repo, run) => void hubOf(t).reruns.push(run),
-  jobLog: afterMergeGithub(logsAt.open).jobLog,
+  jobLog: afterMergeGithub((...args) => logsAt.open(...args)).jobLog,
   scheduledRuns: async () => [],
   runJobs: async () => [],
   commitsSince: async () => ({ commits: [], total: 0 }),
@@ -176,17 +177,22 @@ export let one: Instance;
 export let two: Instance;
 export const at: Record<string, { projectRef: { machineId: string; projectId: string }; workstreamId: string; author: string }> = {};
 
-beforeAll(async () => {
-  db = await database();
-  const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps, after) : area));
-  one = await instance(db, "one", { clock, areas });
-  two = await instance(db, "two", { clock, areas });
-  for (const i of [one, two]) logsAt.reach(i.service);
-});
-afterAll(async () => {
-  logsAt.stop();
-  await stopCluster(db, one, two);
-});
+export function setup() {
+  beforeAll(async () => {
+    hubs.clear();
+    messages.length = 0;
+    logsAt = startLogs();
+    db = await database();
+    const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps, after) : area));
+    one = await instance(db, "one", { clock, areas });
+    two = await instance(db, "two", { clock, areas });
+    for (const i of [one, two]) logsAt.reach(i.service);
+  });
+  afterAll(async () => {
+    logsAt.stop();
+    await stopCluster(db, one, two);
+  });
+}
 
 export const { clock, ownTest } = ownTests(NOW, () => db, newTeam);
 let teams = 0;

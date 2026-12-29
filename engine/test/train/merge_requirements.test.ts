@@ -2,7 +2,9 @@ import { expect } from "bun:test";
 import type { CheckRun, CommitStatus } from "fleetd/hub/train/checks";
 import { CHECKS_START_WAIT_MS } from "fleetd/hub/train/notes";
 import { GithubUnavailable, type HeadRun } from "../../src/train/host.ts";
-import { CI_WORKFLOW, actionsRun, batchPr, change, db, deploysOnly, hubOf, moves, ownTest, pr, readyTogether, reviewed, run, setRules, settle, sha, squashes } from "./merge_kit.ts";
+import { setup, CI_WORKFLOW, actionsRun, batchPr, change, db, deploysOnly, hubOf, moves, ownTest, pr, readyTogether, reviewed, run, setRules, settle, sha, squashes } from "./merge_kit.ts";
+
+setup();
 
 ownTest("a repo with no CI at all (no workflow, no required check, no CI ever on its default branch, a Pages run of GitHub's own): a reviewed PR merges, and the lead hears why", async ({ a }) => {
   const h = hubOf(a);

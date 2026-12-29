@@ -4,7 +4,9 @@ import { tasks } from "../../src/tasks/tasks.ts";
 import { executors } from "../../src/tasks/executor/index.ts";
 import { enqueue } from "../../src/train/changes.ts";
 import { until } from "../link/fixtures.ts";
-import { NOW, at, calls, change, clock, db, deps, hubOf, iso, messages, moves, one, ownTest, pr, reviewed, run, settle, sha, two, writersMerged } from "./merge_kit.ts";
+import { setup, NOW, at, calls, change, clock, db, deps, hubOf, iso, messages, moves, one, ownTest, pr, reviewed, run, settle, sha, two, writersMerged } from "./merge_kit.ts";
+
+setup();
 
 ownTest("a PR enqueued through one instance is reviewed and merged once, pinned to the head its CI passed on", async ({ a }) => {
   pr(a, 1);
