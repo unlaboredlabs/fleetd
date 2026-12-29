@@ -904,10 +904,11 @@ ownTest("queued workflows without jobs, slow checks and a pending required check
 
 ownTest("a clean re-review while CI is empty wakes the writer for the rebased head", async ({ a, time }) => {
   const h = hubOf(a);
-  pr(a, 48, { mergeable_state: "behind" });
+  pr(a, 48);
   h.patchMoves.add(48);
   h.runs.set(sha("a", 48), [run("test", "success")]);
   const id = await reviewed(a, 48);
+  h.pulls.get(48)!.mergeable_state = "behind";
   await settle(a);
   await finishWriter(a);
   time.ms += CHECKS_START_WAIT_MS;
@@ -1878,11 +1879,12 @@ ownTest("a job the train re-runs in the batch behind one out of time gets its ow
 ownTest("a PR alone whose rebase changed its patch lands with the batch behind it only once its re-review is clean", async ({ a, time }) => {
   const h = hubOf(a);
   squashes(a);
-  // Behind its base, and its rebase changes its patch: in CI at the new head, its re-review riding along.
-  pr(a, 84, { mergeable_state: "behind" });
+  // Behind its base once reviewed, and its rebase changes its patch: in CI at the new head, its re-review riding along.
+  pr(a, 84);
   h.patchMoves.add(84);
   h.runs.set(sha("a", 84), [run("check", "success")]);
   const lead = await reviewed(a, 84);
+  h.pulls.get(84)!.mergeable_state = "behind";
   await settle(a);
   expect(await change(a, lead)).toMatchObject({ state: "ci", headSha: sha("b", 84) });
   // Ready PRs behind it go in a batch built on its head.

@@ -105,6 +105,7 @@ import { ruledRuns } from "./ruled.ts";
 import { checkSpans } from "./spans.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { BASE_HELD, baseHold, movedText, restack } from "./restack.ts";
+import { BASE_IN, baseIn, baseTooOld } from "./base_in.ts";
 import { alongside, clearReviewWaits, forgetPatches, gateReady, overdue, patchBase, putPatch, readPatch, rereviewing, schedulePass } from "./reviews.ts";
 import { fastOf, judge, type Judged, settingsOf } from "./settings.ts";
 import { notRun, stalled, stallWhy, stillNeeds } from "./stall.ts";
@@ -213,7 +214,7 @@ async function decisionOf(deps: TrainDeps, service: Service, team: string, chang
 }
 
 /** The base's rules, or none where GitHub refused to say (`unread`): what the train did before it read them stands in. On a host that leaves them to the train, unread ones hold the PR (`ruled`). */
-async function rulesOf(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<BaseRules & { unread?: true }> {
+export async function rulesOf(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<BaseRules & { unread?: true }> {
   const key = `${team}\u0000${repo}\u0000${base}`;
   const now = service.clock.now();
   const kept = rulesRead(service).get(key);
@@ -372,7 +373,7 @@ async function finishMerged(at: At, change: Change, sha: string, batchPr?: numbe
     return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(hand !== undefined ? { byHand: true } : {}) };
   });
   if (!merged) return;
-  await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING})`;
+  await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING}, ${BASE_IN})`;
   const noCi = await at.tx<{ state: string }[]>`delete from train_waits where change_id = ${merged.changeId} and kind = ${NO_CI_WAIT} returning state`;
   await reruns.forget(at.tx, merged.changeId);
   const data: Record<string, unknown> = { changeId: merged.changeId, workstreamId: merged.workstreamId, repo: merged.repo, prNumber: merged.prNumber, mergedSha: merged.mergedSha };
@@ -911,12 +912,13 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   const base = pull.base.ref;
   // A base that moved since its CI passed (a person's merge, a push) sends it back to be rebased and tested again.
   const checked = await baseMoved(deps, service, team, write, head.repo, base, head.headSha, head.changeId, head.changeId);
-  if (checked === MOVED) {
-    await write(async (at) => {
-      if (await still(at.tx, head, "merging")) await update(at.tx, service.clock, head.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(`${BASE_MOVED}${base}`) }));
-    });
-    return "moved";
-  }
+  // Where a merge isn't held to the base as it is now, one whose base was taken in too long ago goes the same way.
+  const again = await write(async (at) => {
+    if (checked !== MOVED && !(checked === NOT_CHECKED && (await baseTooOld(at.tx, head, service.clock.now())))) return false;
+    if (await still(at.tx, head, "merging")) await update(at.tx, service.clock, head.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(`${BASE_MOVED}${base}`) }));
+    return true;
+  });
+  if (again) return "moved";
   // Final pre-merge guard: re-check all review council lanes on the head before posting fleetd/train or merging.
   const stillReady = await write(async (at) => {
     await gateFirst(at.tx, head);
@@ -1514,8 +1516,20 @@ async function leftOut(at: At, change: Change, why: string | undefined): Promise
   });
 }
 
-/** The Change goes alone: its branch brought up to date with its base, it is the head in CI. */
-async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[]): Promise<Did> {
+/**
+ * Whether the Change goes to CI on the base it took in before its review (./base_in.ts), and so on the checks that ran
+ * beside it: not where its base requires it up to date and it is behind, it conflicts, or the label is what runs some of
+ * its checks. While its host hasn't worked out whether it conflicts, it waits for that.
+ */
+async function goesAsItIs(deps: TrainDeps, service: Service, team: string, write: Write, { change, pull }: Goer): Promise<BranchUpdate | undefined> {
+  if (pull.mergeable_state === "behind" || conflicts(pull) || (await write(({ tx }) => baseIn(tx, change, service.clock.now()))) === undefined) return undefined;
+  const gate = await labelGate(deps, service, team, change.repo, pull.base.ref);
+  if (gate.kind !== "checks" || gate.names.length > 0) return undefined;
+  return { kind: pull.mergeable_state === "unknown" ? "unknown" : "current" };
+}
+
+/** The Change goes alone: its branch brought up to date with its base, unless it goes `asItIs`, it is the head in CI. */
+async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[], asItIs?: BranchUpdate): Promise<Did> {
   const { clock } = service;
   const { change, pull, rules } = goer;
   const moveTo = mover(write, clock, change);
@@ -1523,7 +1537,7 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
   let rebased: BranchUpdate;
   let why = `${hostOf(change.repo).name} hasn't said whether it merges into its base`;
   try {
-    rebased = supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
+    rebased = asItIs ?? supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
   } catch (error) {
     if (error instanceof LeaseLost || error instanceof GithubUnavailable) throw error;
     // GitHub refused the update: asked again next step, as an answer it didn't give, up to the limit.
@@ -1531,7 +1545,7 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
     why = (error as Error).message.replace(/^GitHub refused(?: \(\d+\))?: /, "");
   }
   if (rebased.kind === "unknown") return await updateUnknown(service, write, change, pull, rebased.why ?? why, out);
-  await write(({ tx }) => tx`delete from train_waits where change_id = ${change.changeId} and kind = ${UPDATE_WAIT}`);
+  await write(({ tx }) => tx`delete from train_waits where change_id = ${change.changeId} and kind in (${UPDATE_WAIT}, ${asItIs ? "" : BASE_IN})`);
   // Regenerated on its checkout's machine where its repo says how, keeping its place meanwhile, and the line goes on
   // at once (the hub releases it): the next take passes over it while it regenerates. Else sent back.
   if (rebased.kind === "conflict" && (await conflicted(deps, service, team, change, pull, `conflicts with ${pull.base.ref}`)) === "regenerating") return "moved";
@@ -1561,6 +1575,7 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
     return went ? "wait" : "moved";
   }
   const went = await moveTo((c) => ({ ...c, state: "ci" }), async (at, c) => {
+    await at.tx`update train_waits set state = 'used' where change_id = ${c.changeId} and kind = ${BASE_IN}`;
     await ciFrom(at.tx, c, clock.now());
     await reviewInCi(at, c);
   });
@@ -1651,7 +1666,7 @@ async function lanes(deps: TrainDeps, service: Service, team: string, write: Wri
   });
   // `fleetd:next` on each PR in a place, before GitHub rebases one it takes, so that push's CI run sees the label.
   await relabel(deps, service, team, write, repo, taken.map((g): [number, boolean] => [g.change.prNumber, hasLabel(g.pull)]), kept);
-  for (const g of taken) did.push(await takeAlone(deps, service, team, write, g, out));
+  for (const g of taken) did.push(await takeAlone(deps, service, team, write, g, out, await goesAsItIs(deps, service, team, write, g)));
   return did.includes("moved") ? "moved" : "wait";
 }
 
@@ -1676,7 +1691,7 @@ const LABEL_TOLD_WAIT = "label_told";
 /** The `train_waits` kind of a head whose checks wait for a runner: since when. */
 const RUNNERS_WAIT = "runners";
 const labelKey = (repo: string, n: number) => `label:${repo}#${n}`;
-const isHeld = (pull: Pull) => pull.labels?.some((l) => l.name === HOLD_LABEL) ?? false;
+export const isHeld = (pull: Pull) => pull.labels?.some((l) => l.name === HOLD_LABEL) ?? false;
 const hasLabel = (pull: Pull) => pull.labels?.some((l) => l.name === NEXT_LABEL) ?? false;
 
 /** Each repo's and base's workflows this instance read, with when (the hub's `NextLabels.gated`). */

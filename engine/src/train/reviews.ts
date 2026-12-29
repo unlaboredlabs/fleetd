@@ -23,6 +23,7 @@ import { failure } from "../log.ts";
 import { ADMIT_JOB, followQueued, scheduleAdmit, type TrainDeps, update } from "./changes.ts";
 import { note as noteOn } from "./note.ts";
 import { movedText, restack } from "./restack.ts";
+import { type Admitted, BASE_IN, keepBaseIn, takeBaseIn } from "./base_in.ts";
 
 export { ADMIT_JOB };
 import { anyReverts } from "./any_host.ts";
@@ -513,8 +514,8 @@ async function reviewsForBase(tx: Tx, change: Change, headSha: string, patchId: 
 }
 
 /**
- * `train.admit`: a queued Change's head and its patch id are read from GitHub, and it goes to review (the hub's
- * `admit` and `toGate`). What GitHub didn't answer, or an empty diff, is noted on the Change as the hub notes it, and
+ * `train.admit`: a queued Change's head, brought up to date with its base first (./base_in.ts), and its patch id are
+ * read from GitHub, and it goes to review (the hub's `admit` and `toGate`). What GitHub didn't answer, or an empty diff, is noted on the Change as the hub notes it, and
  * the admit is tried again `ADMIT_RETRY_SECONDS` later, as the hub's next pass tries it: the Change never stays
  * queued with nothing left to take it on. A head that would undo work already on its base (./reverts.ts, read
  * through `undo`) goes back to its author instead, as the hub's `toGate` sends it back.
@@ -529,6 +530,7 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
     let headSha: string;
     let patchId: string;
     let base: string;
+    let admitted: Admitted;
     let moved: SentBack | undefined;
     try {
       const pull = await deps.github.pull(service, team, change.repo, change.prNumber);
@@ -537,7 +539,6 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
         await db.transaction(team, (tx) => followQueued(tx, clock, change, pull));
         return;
       }
-      headSha = pull.head.sha.toLowerCase();
       // Based on a branch that landed: pointed at where it went before it is reviewed, its patch read against that
       // base (./restack.ts). One held there is reviewed as it is; the step holds it out of CI and merging.
       const restacked = await restack(deps, service, team, change, pull);
@@ -546,6 +547,14 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
         moved = { change, text: movedText(change, restacked) };
       } else if (restacked.kind === "held") await db.transaction(team, (tx) => update(tx, clock, changeId, ["queued"], (c) => ({ ...c, lastError: restacked.note })));
       base = restacked.kind === "moved" ? restacked.onto : pull.base.ref;
+      const taken = restacked.kind === "live" ? await takeBaseIn(deps, service, team, change, pull) : { sha: pull.head.sha.toLowerCase() };
+      // Pushed to meanwhile: that head is admitted instead.
+      if (!taken) {
+        await db.transaction(team, (tx) => scheduleAdmit(tx, change));
+        return;
+      }
+      admitted = taken;
+      headSha = admitted.sha;
       const cached = await db.transaction(team, (tx) => knownPatch(tx, changeId, headSha));
       patchId = cached?.base_ref === base ? cached.patch_id : await readPatch(service, team, deps, change, headSha, base);
     } catch (error) {
@@ -568,6 +577,7 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       if (undoes) return await undoesBack(tx, service, now, headSha, undoes);
       const reviews = await reviewsForBase(tx, now, headSha, patchId, base, clock.now());
       await putPatch(tx, changeId, headSha, patchId, base);
+      await keepBaseIn(tx, now, admitted);
       const reviewing = await update(tx, clock, changeId, ["queued"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, headSha, patchId, reviews, state: "reviewing" };
@@ -674,7 +684,7 @@ async function stillBlocked(at: At, now: Change, read: Pull | undefined, green?:
 /** A Change that left the train no longer waits for review or a push. */
 export async function clearReviewWaits(tx: Tx, changeId: string): Promise<void> {
   await answered(tx, changeId);
-  await tx`delete from train_waits where change_id = ${changeId} and kind in (${PASS_WAIT}, ${WAIT_BLOCKED}, ${WAIT_FIXING}, ${SPAWN_WAIT}, ${stranded.STRANDED}, ${UNSTARTED}, ${LIMIT_WAIT}, ${HEALED_DROP})`;
+  await tx`delete from train_waits where change_id = ${changeId} and kind in (${PASS_WAIT}, ${WAIT_BLOCKED}, ${WAIT_FIXING}, ${SPAWN_WAIT}, ${stranded.STRANDED}, ${UNSTARTED}, ${LIMIT_WAIT}, ${HEALED_DROP}, ${BASE_IN})`;
 }
 
 /** The Change in review leaves the train (the hub's `abandon`): its PR was closed. */
