@@ -331,13 +331,19 @@ test("a bot whose node's word that it is gone lands while its erase runs is eras
   const r = { machineId: "m1", projectId: project.projectId as string };
   // The node takes the bot out and says so before the removal's reply comes back: the executor forgets its row and
   // tells project.removed, which sets off the projects pass on every instance.
-  removing = () =>
-    db.admin.begin(async (tx) => {
+  // Keep the node's reply in flight until both passes return. Otherwise, when a pass wins the erase,
+  // the delete's own wait for that erase can occupy the second (last) connection to Postgres.
+  const reply = Promise.withResolvers<void>();
+  removing = async () => {
+    await db.admin.begin(async (tx) => {
       await tx`select set_config('fleetd.team', ${a}, true)`;
       await projectForget(tx as unknown as Tx, r);
       await append(tx as unknown as Tx, clock, { at: new Date(now).toISOString(), type: "project.removed", machineId: "m1", projectId: r.projectId, summary: 'Bot "docs" on m1 was removed', data: { title: "docs" } });
     });
-  // The first erase, whichever's, stays open until the test lets it end, as a big workspace's can for a while.
+    void pass(one.service, seams, a);
+    await reply.promise;
+  };
+  // The first erase stays open until the test lets it end, as a big workspace's can for a while.
   const held = Promise.withResolvers<void>();
   const ended = Promise.withResolvers<void>();
   erasing = async (projectId) => {
@@ -357,11 +363,13 @@ test("a bot whose node's word that it is gone lands while its erase runs is eras
     const waiting = await db.admin<{ n: number }[]>`
       select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event != 'advisory'`;
     expect(waiting[0]?.n).toBe(0);
+    reply.resolve();
     ended.resolve();
     await finished;
     await erasedAll();
     await passes;
   } finally {
+    reply.resolve();
     ended.resolve();
     erasing = undefined;
     removing = undefined;
@@ -402,7 +410,7 @@ test("a bot whose erase a pass has under way when its delete ends, and which fai
     });
     await held.promise;
     // The delete waits for the erase under way, its turn the only lock it waits on.
-    await Bun.sleep(300);
+    await until(async () => (await db.admin`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).length > 0, "the delete waiting on the erase");
     expect(ended).toBe(false);
     const waiting = await db.admin<{ e: string }[]>`
       select wait_event as e from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`;

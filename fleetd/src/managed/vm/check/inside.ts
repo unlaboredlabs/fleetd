@@ -568,6 +568,11 @@ await wall("the command box's programs are the listed ones", () => {
   same([...new Set([...readdirSync("/usr/bin"), ...readdirSync("/usr/local/bin")])].sort(), [...COMMAND_PROGRAMS].sort(), "the image's programs");
 });
 
+await wall("a command in the locale every box is started in gets no warning, and a letter of two bytes counts as one", async () => {
+  const got = await shell(agents[0]!.pair, `LC_ALL=${BOX_ENV.LANG} bash -c 'x=é; echo "\${#x}"'`);
+  same([got.out, got.err, got.code], ["1", "", 0], "bash, asked for the locale by name");
+});
+
 await wall("nothing of an agent is left once all have ended", async () => {
   for (const agent of agents) await agent.end();
   same(all.all(), [], "pairs");
