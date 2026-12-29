@@ -239,7 +239,7 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
     const socket = connect(port, "127.0.0.1");
     socket.write(`${key}\n`);
     const record = begun();
-    const keeper = new FakeKeeper(record);
+    const keeper = new FakeKeeper(record, { also: ["/tmp"] });
     keeper.join(onSocket(socket));
     keeper.edit({ [join(work, "in")]: "in" });
     const run = async (op: string, script: string, tty = false) => {
