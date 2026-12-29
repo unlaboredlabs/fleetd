@@ -22,6 +22,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Each night's run of it all with no kept result taken (fresh.yml).
+  workflow_call:
+    inputs:
+      fresh:
+        type: boolean
+        default: false
 
 # A newer push to a PR cancels its running CI. Runs on main and on the merge train's batch PR (<prefix>train/batch) are
 # never cancelled: each gets a group of its own.
@@ -74,6 +80,8 @@ jobs:
           app/desktop/src/renderer/ui/primitives/profiles.ts
           app/desktop/src/renderer/ui/primitives/roles.ts
       - id: desktop
+        env:
+          FRESH: ${{ inputs.fresh || false }}
         run: |
           run=true
           base=$(git rev-parse -q --verify HEAD^1 || true)
@@ -81,7 +89,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           # The hub's feature list and default prompts are read by the app's tests and fixtures.
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml .github/desktop-lint.mjs \
             fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
@@ -89,7 +97,8 @@ jobs:
             echo "app/desktop didn't change."
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          screens=false
+          # Main's pushes have a run of their own for the screens (desktop-qa.yml).
+          screens=$FRESH
           only=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             screens=true
@@ -143,6 +152,8 @@ jobs:
           else
             echo "ios=false" | tee -a "$GITHUB_OUTPUT"
           fi
+          # The nightly run too.
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
             app/desktop/src/renderer/src/data/chat-contract.ts \
             app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
@@ -257,7 +268,8 @@ jobs:
     # Which of fleetd's and the engine's test files have to run, and in how many of fleetd-tests' jobs: a file whose kept
     # result holds for everything it read, byte for byte, has nothing to say (fleetd/scripts/reuse/). The results main keeps
     # are in GitHub's cache, which only main's own runs can write for others; a pull request's own are its artifacts, taken only
-    # from runs of this repository's branches, never a fork's. The variable TEST_REUSE=off runs every file.
+    # from runs of this repository's branches, never a fork's. The variable TEST_REUSE=off runs every file, as
+    # fresh.yml does each night.
     name: fleetd plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -281,7 +293,7 @@ jobs:
       - id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TEST_REUSE: ${{ vars.TEST_REUSE }}
+          TEST_REUSE: ${{ inputs.fresh && 'off' || vars.TEST_REUSE }}
         run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
       - uses: actions/upload-artifact@v7
         if: github.run_attempt == 1
@@ -353,10 +365,11 @@ jobs:
           retention-days: 7
 
   fleetd-keep:
-    # Main's results, for every later run: the only job that writes them, on main alone.
+    # Main's results, for every later run: the only job that writes them, on main alone. The nightly run's too: a file that
+    # fails there on inputs it once passed on runs every time from then on, until one of them changes.
     name: fleetd keep
     needs: [fleetd-plan, fleetd-tests]
-    if: ${{ !cancelled() && needs.fleetd-plan.result == 'success' && github.run_attempt == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.fleetd-plan.result == 'success' && github.run_attempt == 1 && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -556,7 +569,7 @@ jobs:
   qa:
     name: qa (ubuntu-latest, ${{ matrix.shard }}/4)
     needs: [scope, screens]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && (github.event_name == 'pull_request' || inputs.fresh)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -592,7 +605,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."
@@ -706,7 +719,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."
@@ -804,7 +817,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/release/desktop-fuses-check.sh .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."

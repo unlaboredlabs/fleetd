@@ -17,7 +17,7 @@ import { JOB } from "./tests.ts";
 /** Test files a job runs at once (tests.ts). */
 const LANES = 4;
 /** Jobs at most: GitHub starts about 60 at once for all of this repository's runs. */
-const MOST = 9;
+export const MOST = 9;
 /** One more job is worth its set-up while the tests take longer than this. */
 const LONG_MS = 45_000;
 /** What a test file nobody has timed is taken to need. */

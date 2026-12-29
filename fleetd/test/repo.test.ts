@@ -4,12 +4,13 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MOST } from "../scripts/reuse/plan.ts";
 import { batchSkipped, gatedName, jobChecks, labelGated } from "../src/hub/train/next.ts";
 import { parse, PATH } from "../src/hub/train/repo_checks.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const WORKFLOWS = join(ROOT, ".github/workflows");
-type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: { shard?: number[] } }; needs?: string[]; steps?: { run: string }[] };
+type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: Record<string, unknown> & { shard?: number[]; include?: string } }; needs?: string[]; steps?: { run: string }[] };
 type Workflow = { name?: string; on?: Record<string, { paths?: unknown } | null>; jobs: Record<string, Job> };
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(WORKFLOWS, name), "utf8")) as Workflow;
 const settings = parse(readFileSync(join(ROOT, PATH), "utf8"));
@@ -69,6 +70,32 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
     expect(job ? String(job["runs-on"]) : `${PATH} names ${check}, which no job of ci.yml is`).toMatch(/^ubuntu-/);
     expect(job?.if ?? "").not.toContain("pull_request");
   }
+});
+
+/** The checks a run of `file` reports, of a matrix an expression makes the last list, which is main's. */
+function checks(file: string): string[] {
+  return Object.entries(workflow(file).jobs).flatMap(([id, job]) => {
+    const { include, ...lists } = job.strategy?.matrix ?? {};
+    // The one matrix a job's output makes: the test files' parts.
+    if (include !== undefined) expect(include).toBe("${{ fromJSON(needs.fleetd-plan.outputs.tests) }}");
+    const all = Object.entries(include === undefined ? lists : { part: Array.from({ length: MOST }, (_, i) => i + 1) }).map(([key, values]) => {
+      const list = Array.isArray(values) ? values : JSON.parse(String(values).match(/\[[^[\]]*\](?='\))/g)!.at(-1)!);
+      return [key, list as unknown[]] as const;
+    });
+    const total = all.reduce((n, [, values]) => n * values.length, 1);
+    const name = job.name ?? (all.length > 0 ? `${id} (${all.map(([key]) => `\${{ matrix.${key} }}`).join(", ")})` : id);
+    const names = all.reduce((out, [key, values]) => out.flatMap((each) => values.map((v) => each.replace(`\${{ matrix.${key} }}`, String(v)))), [name.replace("${{ strategy.job-total }}", String(total))]);
+    return job.uses ? names.flatMap((each) => [each, ...checks(job.uses!.split("/").at(-1)!).map((inner) => `${each} / ${inner}`)]) : names;
+  });
+}
+
+test("a red check of the night's run without reuse blames no merge: the train knows each by name", () => {
+  expect(workflow("fresh.yml").jobs.fresh!.uses).toBe("./.github/workflows/ci.yml");
+  const names = checks("ci.yml");
+  expect(names).toContain("fleetd tests (9)");
+  expect(names).toContain("desktop-parts (all)");
+  expect(names).toContain("screens / qa (ubuntu-latest, 4/4)");
+  expect(names.map((name) => `fresh / ${name}`).filter((name) => !settings.afterMerge.includes(name))).toEqual([]);
 });
 
 test("no workflow gates on the label or leaves a check to each PR's own head, and every fast check is a job's", () => {
