@@ -81,8 +81,11 @@ export const waitWords = plug(async (_tx: Tx, _task: Task, _machineId: string, r
  * it, as its line; undefined when nothing is. */
 export const sealRefused = plug(async (_tx: Tx, _task: Task): Promise<string | undefined> => undefined);
 
-/** Has a computer of `size` begun for an agent of the bot about to start there. Never awaited, and never fails. */
-export const computerSoon = plug((_service: Service, _team: string, _projectId: string, _size: { cpu: number; memGb: number } | undefined): void => undefined);
+/** Has a computer of `size` begun for an agent of the bot about to start there: `agent` says which order's it is and the
+ * model it runs on (Claude's own without one), for whom the bot runs some agents another way. Never awaited, and never fails. */
+export const computerSoon = plug(
+  (_service: Service, _team: string, _projectId: string, _size: { cpu: number; memGb: number } | undefined, _agent: { orderId: string; model?: string }): void => undefined,
+);
 
 // ── What stops or holds work on fleetd's computers ───────────────────────────────────────────────────────────────
 
