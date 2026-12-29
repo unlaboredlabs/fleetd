@@ -76,7 +76,10 @@ cli(process.argv.slice(2), {
       },
       missing,
     );
-    return async () => ({ ...(await fetched()), code: await written(dir, code), tools: await written(dir, tools) });
+    // The coding programs' downloads, when this server's image holds them (../programs.ts): each machine then reads
+    // them from there. Never fetched here, and no start waits for them.
+    const programs = join(dir, "programs.tar");
+    return async () => ({ ...(await fetched()), code: await written(dir, code), tools: await written(dir, tools), ...(existsSync(programs) ? { programs } : {}) });
   },
   powerOff,
 }).then((code) => process.exit(code));

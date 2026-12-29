@@ -47,6 +47,7 @@ type TaskRow = { machine_id: string; title: string | null };
 /** Who `p` is, as `caller` may read it. */
 function party(hub: Hub, caller: Caller, p: PhoneParty & { since?: string; app?: string; sessionId?: string; paused?: boolean }): PhoneHolder {
   const out: PhoneHolder = { title: "An agent of another bot" };
+  let shown = p.person !== undefined;
   if (p.person !== undefined) {
     out.title = p.person;
     out.person = true;
@@ -56,13 +57,14 @@ function party(hub: Hub, caller: Caller, p: PhoneParty & { since?: string; app?:
       ? hub.db.all<TaskRow>("SELECT machine_id, json_extract(data, '$.title') AS title FROM tasks WHERE n = ?1", [Number(p.agent.slice(1))])[0]
       : undefined;
     const projectMachine = task?.machine_id ?? p.machineId ?? (p.projectId !== undefined ? projectMachineOf(hub, p.projectId) : undefined);
-    if (projectMachine !== undefined && readable(caller, projectMachine)) {
+    shown = projectMachine !== undefined && readable(caller, projectMachine);
+    if (shown) {
       out.title = task?.title ?? "A lead";
       if (p.sessionId !== undefined) out.sessionId = p.sessionId as PhoneHolder["sessionId"];
     }
   }
   if (p.since !== undefined) out.since = p.since as PhoneHolder["since"];
-  if (p.app !== undefined) out.app = p.app;
+  if (shown && p.app !== undefined) out.app = p.app;
   if (p.paused === true) out.paused = true;
   return out;
 }

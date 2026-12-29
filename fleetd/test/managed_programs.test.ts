@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TESTED as AGY } from "../src/node/runner/antigravity_spec.ts";
 import { fetched } from "../src/managed/download.ts";
-import { ensureAntigravity, ensureClaude } from "../src/managed/programs.ts";
+import { DOWNLOADS, ensureAntigravity, ensureClaude, kept } from "../src/managed/programs.ts";
+import { disks } from "../src/managed/vm/hypervisor.ts";
+import { ensureCodex } from "../src/node/runner/codex_install.ts";
+import { ensure as ensureOpenCode } from "../src/node/runner/opencode.ts";
 import { TESTED } from "../src/node/runner/claude_pins.ts";
 import { CLAUDE_DOWNLOADS, CLAUDE_LINUX_X64 } from "../src/sandbox/providers/recipe.ts";
 
@@ -146,4 +149,39 @@ test("Antigravity verifies both the archive and extracted program before mountin
   expect(calls).toBe(3);
   expect(readFileSync(path, "utf8")).toBe(bytes);
   expect(statSync(path).mode & 0o777).toBe(0o755);
+});
+
+test.skipIf(process.platform !== "linux" || process.arch !== "x64")("a download the server's image holds is read from the programs' disk by its sum, and one it lacks is not", async () => {
+  // Every installer's first address is in the one list the image is made from.
+  expect(DOWNLOADS.every(({ url, sha256 }) => url.startsWith("https://") && /^[a-f0-9]{64}$/.test(sha256))).toBe(true);
+  expect(new Set(DOWNLOADS.map(({ sha256 }) => sha256)).size).toBe(6);
+  const { dir, calls, start } = fixture();
+  await start();
+  const stop = async (url: string): Promise<Uint8Array> => {
+    calls.push(url);
+    throw new Error("far enough");
+  };
+  await ensureCodex(stop, join(dir, "codex")).catch(() => {});
+  await ensureOpenCode(join(dir, "opencode"), undefined, stop).catch(() => {});
+  const listed = new Set(DOWNLOADS.map(({ url }) => url));
+  expect([calls.length, calls.filter((url) => !listed.has(url))]).toEqual([3, []]);
+
+  // The disk as the image script makes it: a plain tar, each download under its sum. A big one first, to be jumped over.
+  const made = join(dir, "made");
+  const other = "f".repeat(64);
+  mkdirSync(made);
+  writeFileSync(join(made, other), new Uint8Array(3 << 20).fill(1));
+  writeFileSync(join(made, sum), bytes);
+  const disk = join(dir, "programs.tar");
+  expect(Bun.spawnSync(["tar", "-cf", disk, "-C", made, other, sum]).exitCode).toBe(0);
+  const to = join(dir, "got");
+  expect([await kept(sum, to, disk), readFileSync(to, "utf8")]).toEqual([true, bytes]);
+  expect([await kept("0".repeat(64), to, disk), existsSync(to)]).toEqual([false, false]);
+  expect([await kept(sum, to, join(dir, "no disk")), existsSync(to)]).toEqual([false, false]);
+
+  // A machine's disks by their place: the programs' is the fifth, and never stands in the tools' place.
+  const vm = { name: "v1", rootImage: "/root", code: "/code", dataDisk: "/data", tools: "/tools", programs: disk };
+  expect(disks(vm)).toEqual(["path=/root,readonly=on,image_type=raw", "path=/code,readonly=on,image_type=raw", "path=/data,image_type=raw", "path=/tools,readonly=on,image_type=raw", `path=${disk},readonly=on,image_type=raw`]);
+  expect(disks({ ...vm, programs: undefined })).toHaveLength(4);
+  expect(() => disks({ ...vm, tools: undefined })).toThrow("needs the tools' disk before it");
 });
