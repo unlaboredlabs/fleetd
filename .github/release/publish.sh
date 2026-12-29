@@ -336,6 +336,17 @@ state() {
   exit 1
 }
 
+# fill: this run's files onto the build's own release; what it holds already stays as it is (replace.sh).
+fill() {
+  local mine=() pin dmg
+  for pin in ${pins[@]+"${pins[@]}"}; do
+    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
+  done
+  for dmg in fleetd-desktop-macos-*.dmg; do mine+=("$dmg"); done
+  if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
+  if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
+}
+
 if [ "$numbered" = true ] && [ "$step" != out ]; then
   # The build's own release (see the top): its pins but the Rust-era CLI names, which only release.json's readers use,
   # and the Mac's disk image, then its feeds.
@@ -378,13 +389,7 @@ if [ "$numbered" = true ] && [ "$step" != out ]; then
   fi
   # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
   if [ "$draft" = false ]; then green; fi
-  mine=()
-  for pin in ${pins[@]+"${pins[@]}"}; do
-    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
-  done
-  for dmg in fleetd-desktop-macos-*.dmg; do mine+=("$dmg"); done
-  if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
-  if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
+  fill
   if [ "$draft" = true ] && ! green; then
     gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: a later build deletes it"
     exit 1
@@ -398,15 +403,17 @@ if [ "$step" = files ]; then
 fi
 
 if [ "$numbered" = true ]; then
-  feeds=()
   if [ "$step" = out ]; then state; fi
   if [ -z "$draft" ]; then
     echo "::error::$own isn't there with this build's files; run all of its jobs again"
     exit 1
   fi
   if [ "$draft" = true ]; then
+    # The draft may be another run's of this commit, made anew since this run's `files` and cut short.
+    if [ "$step" = out ]; then fill; fi
     out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
   fi
+  feeds=()
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
   BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" timeout -k 5 "$(net_left)" bun "$here/rollout.ts" add

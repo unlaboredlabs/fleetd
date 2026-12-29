@@ -115,3 +115,40 @@ test.concurrent("a build whose files aren't there doesn't go out", async () => {
   expect([p!.status, p!.log]).toEqual([1, expect.stringContaining("build-0.9.12 isn't there with this build's files")]);
   offers(p!, "0.9.11");
 });
+
+/** 0.9.11 is out, and then each step of 0.9.12 with its calls to GitHub that hang. */
+async function again(name: string, steps: [Step, string?][]) {
+  const { dir, one, now } = releasesAt(name, true);
+  const before = await one("0.9.11", true);
+  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  const after: Published[] = [];
+  for (const [step, hang] of steps) {
+    writeFileSync(join(dir, "hangs"), hang === undefined ? "" : `${hang}\n`);
+    after.push(now(await one("0.9.12", true, { SIM_HANG: "1" }, step)));
+  }
+  return after;
+}
+
+test.concurrent("a build made again after its publish failed between its release and the list goes out", async () => {
+  const [, failed, , out] = await again("unlisted", [["files"], ["out", "before 99 release upload edge */next-*-rollout.signed"], ["files"], ["out"]]);
+  expect([failed!.status, consistent(failed!).builds, drafts(failed!)]).toEqual([1, ["0.9.11"], []]);
+  expect(out!.status).toBe(0);
+  offers(out!, "0.9.12");
+});
+
+test.concurrent("a build whose draft another run of its commit made anew and left empty goes out with all its files", async () => {
+  const [files, cut, out] = await again("anew", [["files"], ["files", "before 99 release upload build-0.9.12 "], ["out"]]);
+  expect([files!.status, cut!.status, Object.keys(cut!.releases["build-0.9.12"]!)]).toEqual([0, 1, []]);
+  expect(out!.status).toBe(0);
+  offers(out!, "0.9.12");
+  expect(out!.releases["build-0.9.12"]).toEqual(files!.releases["build-0.9.12"]!);
+  // They were there before anyone could reach the release.
+  const at = (call: RegExp) => out!.calls.findLastIndex((c) => call.test(c));
+  expect(at(/^done release upload build-0\.9\.12 /)).toBeLessThan(at(/^ask release edit build-0\.9\.12 --draft=false/));
+});
+
+test.concurrent("a build whose files don't all go up stays a draft, unlisted", async () => {
+  const [, , out] = await again("short", [["files"], ["files", "before 99 release upload build-0.9.12 "], ["out", "before 99 release upload build-0.9.12 "]]);
+  expect([out!.status, drafts(out!)]).toEqual([1, ["build-0.9.12"]]);
+  offers(out!, "0.9.11");
+});

@@ -33,12 +33,17 @@ for (const [i, app] of [undefined, "changed", "as before", undefined, undefined,
 git(home.dir, "clone", "-q", "--bare", main, "origin.git");
 git(home.dir, "-C", "origin.git", "config", "uploadpack.allowFilter", "true");
 git(main, "remote", "add", "origin", `file://${home.dir}/origin.git`);
-// gh: the two questions the script asks, answered from main's history, unless SILENT.
+// gh: the two questions the script asks, answered from main's history, and edge's rollout, unless SILENT.
 writeFileSync(
   join(home.dir, "bin/gh"),
   `#!/usr/bin/env bash
 [ -z "\${SILENT:-}" ] || exit 1
 at() { git -C "${main}" "$@"; }
+if [ "$1 $2 $3" = "release download edge" ]; then
+  while [ "$1" != -D ]; do shift; done
+  cp "${home.dir}"/lists/rollout.* "$2" 2>/dev/null || { echo "no assets match the file pattern" >&2; exit 1; }
+  exit
+fi
 case "$2" in
   */compare/*) pair="\${2##*/compare/}"; base="\${pair%...*}"; head="\${pair#*...}"
     at cat-file -e "$base" 2>/dev/null && at cat-file -e "$head" 2>/dev/null || exit 1
@@ -59,13 +64,20 @@ function plan(n: number, args: string[], { cwd = main, edge, more = {}, script =
   return { status: ran.exitCode, out: ran.stdout.toString().trim(), said: ran.stderr.toString() };
 }
 const number = (n: number, cwd = main) => plan(n, ["number"], { cwd });
-/** Origin's build tags, `<number>: <nth commit>`, for the test's length. */
-function tagged(tags: Record<string, number>, run: () => void) {
+/** Origin's build tags, `<number>: <nth commit>`, for the test's length; edge's rollout lists them, or `listed`: what
+ * the plain and the signed file say. */
+function tagged(tags: Record<string, number>, run: () => void, listed: { plain?: string[]; signed?: string[] } = { plain: Object.keys(tags) }) {
   const origin = join(home.dir, "origin.git");
+  const lists = join(home.dir, "lists");
+  mkdirSync(lists);
+  const list = (builds: string[]) => `${JSON.stringify({ builds: builds.map((build) => ({ build })) }, null, 2)}\n`;
+  if (listed.plain) writeFileSync(join(lists, "rollout.json"), list(listed.plain));
+  if (listed.signed) writeFileSync(join(lists, "rollout.signed"), `fleetd rollout v1\nc2lnbmF0dXJl\n${list(listed.signed)}`);
   for (const [build, n] of Object.entries(tags)) git(origin, "update-ref", `refs/tags/build-${build}`, commits[n - 1]!);
   try {
     run();
   } finally {
+    rmSync(lists, { recursive: true });
     for (const build of Object.keys(tags)) git(origin, "update-ref", "-d", `refs/tags/build-${build}`);
   }
 }
@@ -97,6 +109,21 @@ test("a commit builds once, and an older one not after a later one's build is ou
   });
   // Day-numbered builds, from before 0.MINOR.PATCH, are no higher: hubs read them as older (version.ts).
   tagged({ "2026.11.23.7": 2 }, () => expect(verdict(4, { build: "2026.11.23.8", commit: commits[2] }).out).toBe("build"));
+});
+
+test("a build whose publish failed before it was listed is built again, and an older commit still builds meanwhile", () => {
+  const verdict = (n: number, edge?: object) => plan(n, ["verdict", `${minor}.${n}`], { edge });
+  const before = { build: `${minor}.3`, commit: commits[2] };
+  const tags = { [`${minor}.3`]: 3, [`${minor}.5`]: 5 };
+  tagged(tags, () => expect([5, 4, 3].map((n) => verdict(n, before).out)).toEqual(["build", "build", "out"]), { plain: [`${minor}.3`], signed: [`${minor}.3`] });
+  // Listed by a publish that failed right after, before edge's release.json or even the plain list said so: it is out.
+  for (const signed of [undefined, [`${minor}.5`, `${minor}.3`]]) {
+    tagged(tags, () => expect([5, 4].map((n) => verdict(n, before).out)).toEqual(["out", "older"]), { plain: signed ? [`${minor}.3`] : [`${minor}.5`], signed });
+  }
+  // A list that can't be read decides nothing.
+  for (const listed of [{}, { plain: [] }]) {
+    tagged(tags, () => expect(verdict(5, before)).toEqual({ status: 1, out: "", said: expect.stringContaining("couldn't read which builds are listed") }), listed);
+  }
 });
 
 test("a number never goes down or to a second build: such a build stops at its plan", () => {

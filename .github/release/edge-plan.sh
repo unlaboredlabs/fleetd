@@ -8,9 +8,10 @@
 #       it. So builds that run side by side each have their own number from the start, a later commit's is always higher
 #       (main only grows, by squashed commits), and the same commit's is always the same.
 #   edge-plan.sh verdict <number> <edge's release.json>
-#       prints `build`, `out` when this commit's build is out already, or `older` when a later commit's is; and fails when
-#       the number is another commit's, or a build that isn't of a later commit has a higher one: a number never goes
-#       down or to a second build. Read from the build-<number> tags, which publish.sh's releases make and nobody
+#       prints `build`, `out` when this commit's build is out already, or `older` when a later commit's is. Out is one
+#       that edge's rollout lists or its release.json names: with its tag alone, its publish failed before it listed
+#       it, so nothing offered it to anyone, and it is built again. It fails when the number is another commit's, or a
+#       build that isn't of a later commit has a higher one: a number never goes down or to a second build. Read from the build-<number> tags, which publish.sh's releases make and nobody
 #       deletes, and edge's release.json, should a tag be missing. A list that can't be read fails too: on Nov 26 a read
 #       that crossed a publish got nothing, the number went back to 0, and every app on 0.9.42-0.9.49 saw each newer
 #       build as a downgrade. Day-numbered tags, from before 0.MINOR.PATCH, don't count.
@@ -38,6 +39,9 @@ relation() {
   echo "${out:-unknown}"
 }
 
+# above <number> <number>: the first is the higher one.
+above() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+
 case "${1:-}" in
   number)
     shallow() { [ "$(git rev-parse --is-shallow-repository)" != false ]; }
@@ -56,20 +60,34 @@ case "${1:-}" in
     } | sort -V)"
     echo "highest build out: $(tail -1 <<< "$builds"); this one: $number $RELEASE_SHA" >&2
     while read -r build commit; do
-      if [ "$build" != "$number" ]; then continue; fi
-      [ "$commit" = "$RELEASE_SHA" ] || fail "build $number is $commit's already, not $RELEASE_SHA's: a number never goes to two builds"
-      echo out
-      exit 0
+      [ "$build" != "$number" ] || [ "$commit" = "$RELEASE_SHA" ] || fail "build $number is $commit's already, not $RELEASE_SHA's: a number never goes to two builds"
     done <<< "$builds"
     read -r build commit <<< "$(tail -1 <<< "$builds")" || true
-    if [ -n "$build" ] && [ "$(printf '%s\n' "$build" "$number" | sort -V | tail -1)" != "$number" ]; then
+    if [ -z "$build" ] || above "$number" "$build"; then echo build; exit 0; fi
+    if [ "$build" != "$number" ]; then
       case "$(relation "$RELEASE_SHA" "$commit")" in
-        ahead) echo older ;;
+        ahead) ;;
         unknown) fail "couldn't tell whether $commit, whose build $build is out, is later than $RELEASE_SHA; run it again" ;;
         *) fail "build $build of $commit is out, which isn't a later commit than $RELEASE_SHA: its number $number would go down, and every install would see a downgrade" ;;
       esac
-      exit 0
     fi
+    # The tag alone can be of a publish that stopped before it listed the build: that one is made again.
+    numbers='select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))'
+    listed="$(jq -r ".build // \"\" | $numbers" "$edge")"
+    if [ -z "$listed" ] || above "$number" "$listed"; then
+      lists="$(mktemp -d)"
+      # The signed one goes up first (rollout.ts): a build in either is listed.
+      if ! gh release download edge -R "${GITHUB_REPOSITORY:?}" -p rollout.signed -p rollout.json -D "$lists" --clobber >&2 ||
+        ! listed="$(for list in "$lists"/rollout.*; do sed -n '/^{/,$p' "$list" | jq -er ".builds[].build | $numbers" || exit 1; done)"; then
+        fail "couldn't read which builds are listed, so it is unknown whether $number is out; run it again"
+      fi
+      rm -rf "$lists"
+    fi
+    if grep -qxF "$number" <<< "$listed"; then echo out; exit 0; fi
+    while read -r build; do
+      if above "$build" "$number"; then echo older; exit 0; fi
+    done <<< "$listed"
+    echo "a publish of $number stopped before it was listed: it is built again" >&2
     echo build
     ;;
   app)
