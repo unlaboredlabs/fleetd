@@ -83,10 +83,10 @@ function plain(name: keyof typeof flags, args: string[]): boolean {
       if (!flags[name].has(value)) return false;
     } else script ??= value;
   }
-  // Only literal line selections, replacements without the flags that run or write something, and field prints.
-  // More general programs can run other commands.
+  // Only literal line selections, and replacements without the flags that run or write something.
   if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?(?:[pd]|s([/|#,@])(?:(?:\\.|(?!\1)[^\\\n])*\1){2}[gpI\d]*)$/.test(script ?? "");
-  if (name === "awk") return /^\{\s*print(?:\s*\$(?:\d+|NF))?\s*\}$/.test(script ?? "");
+  // awk runs another program, or writes a file, only by one of these.
+  if (name === "awk") return !/system|extension|[|@>]|\\\n/.test(script ?? "@");
   return true;
 }
 
@@ -142,7 +142,7 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
       case "node":
       case "python":
       case "python3":
-        if (arg === "--version" || (inline && (!arg || arg === "-"))) return true;
+        if (arg === "--version" || arg === (name.startsWith("python") ? "-V" : "-v") || (inline && (!arg || arg === "-"))) return true;
         return !!words[i + 1] && (name.startsWith("python") ? arg === "-c" : /^(-e|-p|--eval|--print)$/.test(arg ?? ""));
       default:
         return true;
