@@ -36,6 +36,8 @@ export type Hello = {
   disk: string;
   us: number;
   own: number;
+  /** The folders whose changes it takes, besides the working folder. */
+  also?: string[];
 };
 
 /** What a command is, whoever asks for it. */
@@ -93,6 +95,8 @@ export type Ready = {
   /** Ended ones that left something here. One missing from it that the record holds as left is home,
    * with every lot up to `own`. */
   left: string[];
+  /** The folders whose changes it takes, besides the working folder. The same for as long as its disk lives. */
+  also?: string[];
 };
 
 /** Begun, with how much input it has, whether that was the last, and its newest signal: the answer to `begin`,
@@ -127,7 +131,12 @@ const LIMIT = ["time", "memory", "output"] as const;
 
 /** Sent once all its output and every lot up to `lot` were, which hold all its changes. Sent again on `begin` and
  * `follow` until `saved`. */
-export type End = Outcome & { t: "end"; lot: number };
+export type End = Outcome & {
+  t: "end";
+  lot: number;
+  /** What stays there of the temporary folder, as all of it is too much to pass on: LIMITS.names of them at most. */
+  stays?: string[];
+};
 
 /** This disk never heard of it. */
 export type Unknown = { t: "unknown"; op: string };
@@ -169,6 +178,7 @@ const two = (v: unknown, what: string): Two => {
   return [a, b];
 };
 const cells = (m: In): { cols: number; rows: number } => ({ cols: whole(m.cols, "cols", 1, 10_000), rows: whole(m.rows, "rows", 1, 10_000) });
+const paths = (v: unknown, what: string): string[] => list(v, what, path);
 const ids = (v: unknown, what: string): string[] => list(v, what, id);
 
 export function command(m: In): Command {
@@ -202,7 +212,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
   if (m.t !== "input" && m.t !== "lot") noData(String(m.t), data);
   switch (m.t as Placeward["t"]) {
     case "hello":
-      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own") };
+      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own"), ...maybe(m, "also", paths) };
     case "begin":
       return begin(m);
     case "follow":
@@ -274,13 +284,14 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         own: whole(m.own, "own"),
         open: ids(m.open, "open"),
         left: ids(m.left, "left"),
+        ...maybe(m, "also", paths),
       };
     case "taken":
       return { t: "taken", op: id(m.op, "op"), input: whole(m.input, "input"), closed: yes(m.closed, "closed"), seq: whole(m.seq, "seq") };
     case "output":
       return { t: "output", op: id(m.op, "op"), fd: stream(m.fd, "fd"), at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
     case "end":
-      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot") };
+      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths) };
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":

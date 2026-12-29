@@ -1,9 +1,9 @@
 // `fleetd managed-commands` (src/managed/hands/computer.ts): the process that holds the place on an agent's computer.
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
@@ -222,8 +222,9 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
 
 // The command itself, which needs root: only where the machine is thrown away after.
 test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd managed-commands runs an agent's commands as the user whose the folder is", async () => {
-  const home = tempHome();
-  const work = join(realpathSync(home.dir), "work");
+  // Not in /tmp: the commands have another one there.
+  const home = mkdtempSync(join(homedir, "fleetd-bun-test-"));
+  const work = join(realpathSync(home), "work");
   mkdirSync(work);
   const call = async () => {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "managed-commands", "--disk", "d1", "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
@@ -238,7 +239,7 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
     const socket = connect(port, "127.0.0.1");
     socket.write(`${key}\n`);
     const record = begun();
-    const keeper = new FakeKeeper(record);
+    const keeper = new FakeKeeper(record, { also: ["/tmp"] });
     keeper.join(onSocket(socket));
     keeper.edit({ [join(work, "in")]: "in" });
     const run = async (op: string, script: string, tty = false) => {
@@ -257,8 +258,13 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
     // What a computer's user can do today, a command can: here, sudo.
     expect(await run("1.3", "sudo -n id -u; sudo -n sh -c 'umask 077; mkdir roots; echo x > roots/x'")).toEqual([{ how: "exit", code: 0 }, "0\n"]);
     expect(record.text(join(work, "roots/x"))).toBe("x\n");
+    // The agent's /tmp is on its disk and kept in step. The machine's own is as it was, and fleetd's things there are in both.
+    const name = basename(home);
+    expect(await run("1.5", `echo t > /tmp/${name}; ls -d /tmp/.fleetd-box`)).toEqual([{ how: "exit", code: 0 }, "/tmp/.fleetd-box\n"]);
+    expect(record.text(`/tmp/${name}`)).toBe("t\n");
+    expect(existsSync(`/tmp/${name}`)).toBe(false);
   } finally {
-    Bun.spawnSync(["sudo", "-n", "sh", "-c", `for g in ${all}/run/op-* ${all}/op-helper; do echo 1 > $g/cgroup.kill; done; sleep 0.5; rmdir ${all}/run/* ${all}/op-helper ${all}/run ${all}; rm -rf "$1"`, "sh", home.dir]);
+    Bun.spawnSync(["sudo", "-n", "sh", "-c", `for g in ${all}/run/op-* ${all}/op-helper; do echo 1 > $g/cgroup.kill; done; sleep 0.5; rmdir ${all}/run/* ${all}/op-helper ${all}/run ${all}; rm -rf "$1"`, "sh", home]);
   }
 }, 90_000);
 
