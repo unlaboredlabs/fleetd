@@ -358,7 +358,8 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
         working-directory: fleetd
-      # Its packages are the runner image's own, so a new image has them fetched again.
+      # Both packages by the version Ubuntu 26.04 came with, which its archive keeps: a kept result holds for these lines, and
+      # apt's newest would change under it. They fit the runner's image, so a new image has them fetched again.
       - id: image
         if: matrix.engine
         run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
@@ -367,7 +368,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/fleetd/pgbouncer
-          key: engine-pgbouncer-${{ runner.arch }}-${{ steps.image.outputs.name }}
+          key: engine-pgbouncer-1.25.1-1-${{ runner.arch }}-${{ steps.image.outputs.name }}
       - name: PgBouncer
         if: matrix.engine
         run: |
@@ -375,7 +376,7 @@ jobs:
           if ! ls "$debs"/*.deb; then
             mkdir -p "$debs"
             sudo apt-get -qq update
-            sudo apt-get -qq install -y --no-install-recommends --download-only -o Dir::Cache::archives="$debs" pgbouncer
+            sudo apt-get -qq install -y --no-install-recommends --download-only -o Dir::Cache::archives="$debs" pgbouncer=1.25.1-1 libevent-2.1-7t64=2.1.12-stable-10build2
             sudo rm -rf "$debs/partial" "$debs/lock"
           fi
           sudo dpkg -i "$debs"/*.deb
