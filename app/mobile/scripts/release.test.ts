@@ -2,7 +2,7 @@
 // (app.config.ts), and only a build from main is given it.
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,6 +75,69 @@ describe("the caches a phone build starts from", () => {
     expect(job(ci, "android")).toContain("save: ${{ github.ref == 'refs/heads/main' }}");
   });
 
+  it("hold the JavaScript an update's export has transformed too, saved on main by a job without a secret", () => {
+    const runtime = job(workflow, "runtime");
+    expect(runtime).not.toMatch(/secrets\./u);
+    expect(runtime.match(/^.*\n.*actions\/cache(?:\/save)?@/gmu)).toEqual([expect.stringMatching(/^ {6}- if: github\.ref == 'refs\/heads\/main' && [^\n]+\n.*\/save@$/u)]);
+  });
+
+  it("reuse no JavaScript once a package, a patch, Metro's config or any size of an image has changed or been renamed", () => {
+    const runtime = job(workflow, "runtime");
+    expect(runtime).toContain("key: metro-export-${{ steps.javascript.outputs.key }}\n");
+    expect(runtime).not.toContain("restore-keys");
+    const dir = mkdtempSync(join(tmpdir(), "metro-key-"));
+    const app = join(dir, "app/mobile");
+    for (const folder of ["assets", "patches"]) mkdirSync(join(app, folder), { recursive: true });
+    const files = ["package-lock.json", "metro.config.js", "patches/a.patch", "assets/dither.png", "assets/dither@2x.png"];
+    for (const file of files) writeFileSync(join(app, file), file);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    // The steps themselves, run in a checkout: the name each gives the kept JavaScript.
+    const steps = {
+      update: [runtime.match(/^ {6}- id: javascript\n {8}run: (.+)$/mu)![1]!, app],
+      android: [actions.android.match(/^ {6}run: \|\n((?: {8}.*\n)*.*EXPO_METRO_CACHE_RESTORE_DIR=.*\n)/mu)![1]!, dir],
+    };
+    const names = () => {
+      execFileSync("git", ["add", "-A", "app"], { cwd: dir });
+      return Object.values(steps).map(([step, cwd]) => {
+        const out = join(dir, "out");
+        writeFileSync(out, "");
+        execFileSync("bash", ["-e", "-c", step!], { cwd, env: { ...process.env, CCACHE_DIR: "", GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, GITHUB_ENV: out, GITHUB_OUTPUT: out } });
+        const name = readFileSync(out, "utf8").trim();
+        expect(name).toMatch(/^(?:key=|EXPO_METRO_CACHE_RESTORE_DIR=.*\/\.ccache\/metro-)[0-9a-f]{64}$/u);
+        return name;
+      });
+    };
+    const seen = [names()];
+    expect(names()).toEqual(seen[0]);
+    const differs = (what: string) => {
+      const now = names();
+      for (const before of seen) now.forEach((name, i) => expect(name, `${Object.keys(steps)[i]}: ${what}`).not.toBe(before[i]));
+      seen.push(now);
+    };
+    for (const file of files) {
+      writeFileSync(join(app, file), "new");
+      differs(file);
+    }
+    renameSync(join(app, "assets/dither@2x.png"), join(app, "assets/dither@2x.android.png"));
+    differs("a size of an image for one system only");
+  });
+
+  it("are saved by an Android build that had none and no ccache either", () => {
+    const dir = mkdtempSync(join(tmpdir(), "metro-"));
+    for (const folder of ["app/mobile", "output"]) mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, "output/transform"), "");
+    const step = job(ci, "android").match(/^ {6}- name: Metro's cache\n.*\n {8}run: \|\n((?: {10}.*\n)+)/mu)![1]!;
+    const restored = join(dir, ".ccache/metro-1");
+    const save = () => execFileSync("bash", ["-e", "-c", step], { cwd: join(dir, "app/mobile"), env: { ...process.env, GITHUB_WORKSPACE: dir, EXPO_METRO_CACHE_RESTORE_DIR: restored, EXPO_METRO_CACHE_OUTPUT_DIR: join(dir, "output") } });
+    save();
+    expect(existsSync(join(restored, "transform"))).toBe(true);
+  });
+
+  it("find React Native's own NDK installed: ci.yml's Android build names its version", () => {
+    const version = readFileSync(new URL("../node_modules/react-native/gradle/libs.versions.toml", import.meta.url), "utf8").match(/^ndkVersion = "(.+)"$/mu)![1];
+    expect(job(ci, "android")).toContain(`"ndk;${version}"`);
+  });
+
   it("and the script that builds with them come from the workflow's own commit: a release of an earlier one lacks them", () => {
     for (const name of ["ios", "android"]) {
       const release = job(workflow, name);
@@ -107,6 +170,8 @@ describe("the caches a phone build starts from", () => {
 slice=kept; [ -s ${jsi}/.build-hash ] || { slice=built; mkdir -p ${jsi}; echo hash > ${jsi}/.build-hash; echo code > ${jsi}/binary; }
 caching=NO; case " $* " in *" COMPILATION_CACHE_ENABLE_CACHING=YES "*) caching=YES; mkdir -p "$GITHUB_WORKSPACE/.xcode-cas/cas";; esac
 echo "$caching $slice $(cat ${jsi}/binary)" >> "$GITHUB_WORKSPACE/builds"
+[ -e "$EXPO_METRO_CACHE_RESTORE_DIR/transform" ] && touch "$GITHUB_WORKSPACE/reused" || rm -f "$GITHUB_WORKSPACE/reused"
+touch "$EXPO_METRO_CACHE_OUTPUT_DIR/transform"
 if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
 `, { mode: 0o755 });
       return (fails = failure) => {
@@ -124,6 +189,14 @@ if [ $caching = YES ] && [ -n "$FAILURE" ]; then echo "$FAILURE"; exit 65; fi
     writeFileSync(join(dir, ".xcode-cas/jsi/binary"), "damaged");
     expect(build()).toMatchObject({ ok: true, builds: ["YES built code"] });
     expect(build("error: cannot read the cache")).toMatchObject({ ok: true, builds: ["YES kept code", "NO built code"] });
+
+    // The transformed JavaScript, only while the packages and every size of every image are the same.
+    const reused = () => (build(), existsSync(join(dir, "reused")));
+    mkdirSync(join(dir, "assets"));
+    for (const file of ["assets/dither.png", "assets/dither@2x.png", "package-lock.json"]) {
+      writeFileSync(join(dir, file), "new");
+      expect([reused(), reused()], file).toEqual([false, true]);
+    }
 
     // The same with a file the build put there itself; the source's own error is the author's, at once.
     const other = checkout();
