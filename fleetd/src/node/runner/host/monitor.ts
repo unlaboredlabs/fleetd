@@ -40,10 +40,12 @@ type Active = {
   id: string;
   label: string;
   stop: () => void;
-  timeoutTimer: ReturnType<typeof setTimeout>;
+  timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   paceTimer: ReturnType<typeof setTimeout> | undefined;
   done: boolean;
 };
+
+type ManagedWatch = { stop(): void; end: Promise<string> };
 
 export type HostMonitorsOptions = {
   env: Record<string, string | undefined>;
@@ -54,6 +56,8 @@ export type HostMonitorsOptions = {
   onWake: (text: string) => void;
   onAllEnded?: () => void;
   macLogs?: (job: number, output: JobOutput) => Promise<number>;
+  /** In a managed session the machine serves the socket and the command runs through the driver. */
+  managed?: (command: string, cwd: string, timeoutMs: number, output: (fd: 1 | 2, bytes: Uint8Array) => void, macJob?: number) => ManagedWatch;
   /** How a command is started; tests pass a fake child. */
   spawn?: typeof spawn;
   stdioGraceMs?: number;
@@ -85,6 +89,7 @@ export class HostMonitors {
   readonly #onWake: (text: string) => void;
   readonly #onAllEnded: (() => void) | undefined;
   readonly #macLogs: HostMonitorsOptions["macLogs"];
+  readonly managed: HostMonitorsOptions["managed"];
   readonly #spawn: typeof spawn;
   readonly #stdioGraceMs: number;
   readonly #active = new Map<string, Active>();
@@ -103,6 +108,11 @@ export class HostMonitors {
     this.#macLogs = opts.macLogs;
     this.#spawn = opts.spawn ?? spawn;
     this.#stdioGraceMs = opts.stdioGraceMs ?? MONITOR_STDIO_GRACE_MS;
+    this.managed = opts.managed;
+    if (this.managed) {
+      this.sockPath = "";
+      return;
+    }
     const candidate = opts.dir ? join(opts.dir, "monitor.sock") : "";
     this.sockPath =
       candidate && (candidate.length < 100 || process.platform !== "linux")
@@ -116,7 +126,7 @@ export class HostMonitors {
         const nl = buf.indexOf("\n");
         if (nl < 0) return;
         const line = buf.slice(0, nl).trim();
-        const reply = this.#handleLine(line);
+        const reply = this.handleLine(line);
         socket.end(`${JSON.stringify(reply)}\n`);
       });
       socket.on("error", () => {});
@@ -125,7 +135,7 @@ export class HostMonitors {
     this.#server.unref();
   }
 
-  #handleLine(line: string): MonitorResponse {
+  handleLine(line: string): MonitorResponse {
     if (this.#stopped) return { ok: false, error: "Session host is shutting down." };
     let req: MonitorRequest;
     try {
@@ -163,10 +173,10 @@ export class HostMonitors {
     // The agent's own home (../../agent_home.ts): a Codex session's host has it by name too.
     if (env[SHELL_HOME_ENV]) intoHome(env, env[SHELL_HOME_ENV]);
     const logs = /^mac[ \t]+logs[ \t]+([1-9]\d*)[ \t]+(?:-f|--follow)$/.exec(req.command.trim());
-    const job = logs ? Number(logs[1]) : undefined;
+    const job = logs && Number(logs[1]) <= 0xffffffff ? Number(logs[1]) : undefined;
     const follow = this.#macLogs;
-    const watching = follow && job !== undefined && job <= 0xffffffff ? { follow, job, controller: new AbortController() } : undefined;
-    const child = watching ? undefined : this.#spawn("bash", ["-c", req.command], {
+    const watching = follow && job !== undefined ? { follow, job, controller: new AbortController() } : undefined;
+    const child = watching || this.managed ? undefined : this.#spawn("bash", ["-c", req.command], {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -227,46 +237,64 @@ export class HostMonitors {
           ? `\nstderr:\n${errTail.trim().slice(-OUTPUT_TAIL)}`
           : "";
       pendingLines = [];
-      if (extra || !wokeOnce || reason.startsWith("timed out")) {
+      if (extra || !wokeOnce || reason.startsWith("timed out") || reason.startsWith("lost")) {
         this.#onWake(`Monitor "${label}" ${reason}.${extra}${wakeSuffix}`);
       }
     };
 
-    const timeoutTimer = setTimeout(() => {
+    const stdout = (chunk: Uint8Array) => {
+      outBuf += Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("utf8");
+      const parts = outBuf.split("\n");
+      outBuf = parts.pop()!;
+      if (this.managed) outBuf = outBuf.slice(-OUTPUT_TAIL);
+      for (const raw of parts) {
+        const line = raw.replace(/\r$/, "");
+        if (line.length > 0) scheduleLine(line);
+      }
+    };
+    const stderr = (chunk: Uint8Array) => {
+      errTail = (errTail + Buffer.from(chunk).toString("utf8")).slice(-OUTPUT_TAIL);
+    };
+    let remote: ManagedWatch | undefined;
+    // Managed commands have an execution limit at the runner. During startup or a lost link
+    // a signal may still be queued, so only the recorded end can say the command timed out.
+    const timeoutTimer = this.managed && !watching ? undefined : setTimeout(() => {
       if (child) {
         killGroup(child.pid, "SIGTERM");
         setTimeout(() => killGroup(child.pid, "SIGKILL"), 2_000).unref();
       } else watching?.controller.abort();
       finish(`timed out after ${timeoutMs}ms (arm a new monitor if you still need to wait)`);
     }, timeoutMs);
-    timeoutTimer.unref();
+    timeoutTimer?.unref();
 
-    const stop = () => child ? killGroup(child.pid, "SIGKILL") : watching?.controller.abort();
+    const stop = () => child ? killGroup(child.pid, "SIGKILL") : remote ? remote.stop() : watching?.controller.abort();
     const active: Active = { id, label, stop, timeoutTimer, paceTimer: undefined, done: false };
     this.#active.set(id, active);
 
+    const tail = (data: string | Buffer) => { outBuf = (outBuf + data.toString()).slice(-OUTPUT_TAIL); };
     if (watching) {
-      void watching.follow(watching.job, {
-        signal: watching.controller.signal,
-        write: (data) => { outBuf = (outBuf + data.toString()).slice(-OUTPUT_TAIL); },
-      }).then((code) => finish(`exited (code ${code})`), (error) => finish(`failed: ${String(error)}`));
+      void watching.follow(watching.job, { signal: watching.controller.signal, write: tail })
+        .then((code) => finish(`exited (code ${code})`), (error) => finish(`failed: ${String(error)}`));
+      return { ok: true, id, ...(description ? { description } : {}) };
+    }
+    if (this.managed) {
+      try {
+        remote = this.managed(req.command, cwd, timeoutMs, (fd, bytes) => {
+          if (job !== undefined) tail(Buffer.from(bytes));
+          else if (fd === 1) stdout(bytes);
+          else stderr(bytes);
+        }, job);
+      } catch (error) {
+        this.#active.delete(id);
+        return { ok: false, error: String(error) };
+      }
+      void remote.end.then(finish, (error) => finish(`failed: ${String(error)}`));
       return { ok: true, id, ...(description ? { description } : {}) };
     }
     if (!child) throw new Error("Monitor command did not start");
 
-    child.stdout?.on("data", (chunk: Buffer) => {
-      outBuf += chunk.toString("utf8");
-      const parts = outBuf.split("\n");
-      outBuf = parts.pop()!;
-      for (const raw of parts) {
-        const line = raw.replace(/\r$/, "");
-        if (line.length > 0) scheduleLine(line);
-      }
-    });
-
-    child.stderr?.on("data", (chunk: Buffer) => {
-      errTail = (errTail + chunk.toString("utf8")).slice(-OUTPUT_TAIL);
-    });
+    child.stdout?.on("data", stdout);
+    child.stderr?.on("data", stderr);
 
     child.once("error", (err) => {
       finish(`failed to start: ${err.message}`);
@@ -293,7 +321,12 @@ export class HostMonitors {
       this.#server?.close();
     } catch {}
     this.#server = undefined;
-    rmSync(this.sockPath, { force: true });
+    if (this.sockPath) rmSync(this.sockPath, { force: true });
+    this.cancel();
+  }
+
+  cancel(): void {
+    if (!this.#active.size) return;
     for (const active of this.#active.values()) {
       active.done = true;
       clearTimeout(active.timeoutTimer);
@@ -301,6 +334,7 @@ export class HostMonitors {
       active.stop();
     }
     this.#active.clear();
+    if (!this.#stopped) this.#onAllEnded?.();
   }
 }
 
