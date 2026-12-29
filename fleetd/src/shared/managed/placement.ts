@@ -132,7 +132,7 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
     const text = read(word, box);
     if (text === undefined) return false;
     // Where something is read from or written to, and a variable's value.
-    if ((/^(?:\d*|&)[<>]+$/.test(words[texts.length - 1] ?? "") || /^(?:\d*|&)[<>]|^\w+\+?=/.test(word)) && elsewhere(text, here, box)) return false;
+    if ((/^(?:\d*|&)[<>]+$/.test(words[texts.length - 1] ?? "") || /^(?:[^'"\\<>]|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^])*[<>]|^\w+\+?=/.test(word)) && elsewhere(text, here, box)) return false;
     texts.push(text);
   }
   const allInStep = (from: number) => !texts.slice(from).some((text) => elsewhere(text, here, box));
@@ -294,7 +294,12 @@ function read(word: string, box: Box): string | undefined {
     else {
       const text = expanded((double ?? part).replaceAll("\\$", "_"), box);
       if (text === undefined) return;
-      out += double === undefined && /(?:^|[=:])$/.test(out) ? text.replace(/^~(?=\/|$)/, HOME).replace(/^~/, "/~") : double === undefined ? text.replace(/([=:])~(?=\/|$)/g, `$1${HOME}`) : text;
+      if (double !== undefined) out += text;
+      else {
+        // The home, at the start of a word, of a value or of a redirect's file. `=~` alone compares.
+        const known = text.replace(/([\w+]=|[:<>])~(?=\/|$)/g, `$1${HOME}`);
+        out += /(?:^|[=:<>])$/.test(out) ? known.replace(/^~(?=\/|$)/, HOME).replace(/^~/, "/~") : known;
+      }
     }
   }
   return out;

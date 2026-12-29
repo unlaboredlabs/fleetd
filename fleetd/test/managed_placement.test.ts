@@ -172,6 +172,12 @@ test("a command that asks only about the folders kept in step stays in the box, 
   ]) expect(commandPlace(command, box, none, false), command).toBe("box");
 });
 
+test("a ~ after = or a redirect sign is the home", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  for (const command of ["d=~/.bun/bin; ls $d", "CFG=~/.npmrc; cat $CFG", "OUT=~/report.md; echo done > $OUT", "export D=~/.bun; ls $D/bin", "echo x >~/note", "echo x >>~/.bashrc", "cat <~/.npmrc", "ls 2>~/err.log", 'echo "x">~/note', "echo x>~/note", "echo x>/etc/note"]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+  for (const command of ["at=HEAD~2; git log $at", 'echo x >"~/note"', "[[ a =~ b ]] || echo no", "echo '<a>'>/tmp/a.html"]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+});
+
 test("a bot's home is kept in step, and a command that runs outside of what is goes to the computer", () => {
   const bot = (command: string) => commandPlace(command, programs, none, false, "/home/fleetd/src/app");
   for (const command of ["cat ~/.config/auth", "cd && ls", "ls ..", 'cat "$HOME/x"']) expect(bot(command), command).toBe("box");
