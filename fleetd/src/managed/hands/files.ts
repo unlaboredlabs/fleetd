@@ -4,7 +4,7 @@
 // none: its row is written with it.
 import type { Stats } from "node:fs";
 import { HOME } from "../../shared/managed/files.ts";
-import { type Part, PARTS } from "../../shared/managed/parts.ts";
+import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
 import type { State } from "./state.ts";
@@ -483,12 +483,12 @@ export class Files {
   }
 
   /** Decides what of each folder kept in part goes to the other side, thing by thing, each whole or not at all: first the
-   * small ones, then those that are there already, then the smallest. The rest stays here. */
-  fit(most: { bytes: number; things: number }): void {
+   * small ones, then those that are there already, then the smallest. The rest stays here. `most`: instead of each one's limit. */
+  fit(most?: Most): void {
     if (!this.#parts.length || !this.state.db.query(`SELECT 1 FROM file WHERE held = ${WAITS} LIMIT 1`).get()) return;
     for (const part of this.#parts) this.#fit(part, most);
   }
-  #fit({ rows, thing, small }: Kept, most: { bytes: number; things: number }): void {
+  #fit({ rows, thing, small, most }: Kept, set?: Most): void {
     const { db } = this.state;
     const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean; came: boolean; way: boolean }>();
     for (const row of db.query<Pick<Row, "dir" | "name" | "kind" | "size" | "held">, []>(`SELECT dir, name, kind, size, held FROM file WHERE kind != 'gone' AND ${rows}`).iterate()) {
@@ -504,13 +504,15 @@ export class Files {
       all.set(path, one);
     }
     const things = [...all.values()].filter(({ came }) => !came).map((one) => ({ ...one, small: one.bytes + one.things * BLOCK < small }));
-    let left = { ...most };
+    const left = new Map<Most, Most>();
     db.transaction(() => {
       for (const one of things.sort((a, b) => Number(b.small) - Number(a.small) || Number(b.there) - Number(a.there) || a.bytes - b.bytes)) {
         const at = { path: one.path, ...split(one.path) };
         const inside = `kind != 'gone' AND ${IN_IT}`;
-        if (one.way || (one.bytes <= left.bytes && one.things <= left.things)) {
-          left = { bytes: left.bytes - one.bytes, things: left.things - one.things };
+        const its = set ?? most(one.path);
+        const free = left.get(its) ?? its;
+        if (one.way || (one.bytes <= free.bytes && one.things <= free.things)) {
+          left.set(its, { bytes: free.bytes - one.bytes, things: free.things - one.things });
           if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), ...at }).changes) this.lot();
         } else if (one.there || one.waits) {
           db.query(`UPDATE file SET held = ${INSIDE} WHERE ${inside}`).run({ path: one.path });

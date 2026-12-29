@@ -728,14 +728,14 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
   describe("a bot's home", () => {
     const HOME = "/home/fleetd";
     /** A place with one, in which the bot's own folder lies as it does on a computer. `before`: what a new disk comes with. */
-    async function homely(before = "true", most = { bytes: 100_000, things: 20 }) {
+    async function homely(before = "true", most: { bytes: number; things: number } | null = { bytes: 100_000, things: 20 }) {
       const at = await setup();
       await at.place.close();
       const home = join(at.dir, "home");
       const work = join(home, "src/bot");
       mkdirSync(work, { recursive: true });
       expect(Bun.spawnSync(["/bin/sh", "-c", before], { cwd: home }).exitCode).toBe(0);
-      const options = { state: join(at.dir, "other"), files: [{ path: `${HOME}/src/bot`, dir: work }, { path: HOME, dir: home }], part: most, stays: "stays" };
+      const options = { state: join(at.dir, "other"), files: [{ path: `${HOME}/src/bot`, dir: work }, { path: HOME, dir: home }], ...(most ? { part: most } : {}), stays: "stays" };
       await at.open(options);
       const copy = new Copy(HOME);
       const join_ = (also: string[] = [HOME]) => {
@@ -754,6 +754,15 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     }
     const file = (name: string, bytes: number) => `mkdir -p $(dirname ${name}); head -c ${bytes} /dev/zero > ${name}`;
 
+    test("another repository of the bot's has room of its own beside all else", async () => {
+      const at = await homely("true", null);
+      at.join();
+      const many = (folder: string) => `mkdir -p ${folder}; (cd ${folder}; seq 10001 | xargs touch)`;
+      expect(await at.run("1.1", `${many("src/other")}; ${many("data")}; echo key > .key`)).toEqual({ stays: [`${HOME}/data`], said: `fleetd: ${HOME} stays: ${HOME}/data\n` });
+      const has = at.has();
+      expect([has.filter((path) => path.startsWith("src/other/")).length, has.includes(".key"), has.some((path) => path.startsWith("data/"))]).toEqual([10_001, true, false]);
+    }, 60_000);
+
     test("goes both ways with its rights and links, beside the bot's folder and not through it", async () => {
       const at = await homely();
       at.join();
@@ -768,7 +777,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     test("nothing of it goes that fleetd or a coding program keeps there, nor a cache", async () => {
       const at = await homely();
       at.join();
-      const left = [".fleetd/s/x", "src/.fleetd-copy/x", ".claude/projects/p.jsonl", ".claude.json", ".codex/auth.json", ".gemini/oauth.json", ".grok/auth.json", ".config/opencode/x", ".local/share/opencode/auth.json", ".git-credentials", ".config/gh/hosts.yml", ".cache/x", ".npm/x", ".cargo/registry/x", "go/pkg/x", ".config/google-chrome/Default/Cookies", ".Xauthority"];
+      const left = [".fleetd/s/x", "src/.fleetd-copy/x", ".claude/projects/p.jsonl", ".claude.json", ".codex/auth.json", ".gemini/oauth.json", ".grok/auth.json", ".config/opencode/x", ".local/share/opencode/auth.json", ".git-credentials", ".gitconfig.lock", ".config/gh/hosts.yml", ".cache/x", ".npm/x", ".cargo/registry/x", "go/pkg/x", ".config/google-chrome/Default/Cookies", ".Xauthority"];
       const goes = [".gitconfig", ".npmrc", ".cargo/credentials.toml", ".config/gcloud/token", ".local/bin/mine", ".claims"];
       expect(await at.run("1.1", [...left, ...goes].map((path) => `mkdir -p $(dirname ${path}); echo x > ${path}`).join("\n"))).toEqual({ stays: undefined, said: "" });
       expect(at.has()).toEqual(goes.toSorted());

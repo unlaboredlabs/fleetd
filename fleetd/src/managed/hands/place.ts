@@ -11,7 +11,6 @@
 import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
-import { PART_MOST } from "../../shared/managed/parts.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files } from "./files.ts";
@@ -56,7 +55,7 @@ export type Options = {
   outputBytes?: number;
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
   returnBytes?: number;
-  /** The most that is passed on of each of `files` that is kept in part (`also`). */
+  /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
   part?: { bytes: number; things: number };
   /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
@@ -469,7 +468,7 @@ export class Place {
   async #look(running: ReadonlySet<string>): Promise<boolean> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.leaf.running());
     await this.#files.look(true);
-    this.#files.fit(this.options.part ?? PART_MOST);
+    this.#files.fit(this.options.part);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
     if (held || !waiting.length) return held;
     const { own } = this.#state.meta;
