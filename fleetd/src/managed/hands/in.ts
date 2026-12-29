@@ -8,7 +8,7 @@ import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Row } from "./files.ts";
 import { closeQuietly, denied, O_CLOEXEC, self } from "./libc.ts";
 import { NAMED } from "./notices.ts";
-import { dress, gone, split, type Tree } from "./tree.ts";
+import { dress, gone, type Known, split, type Tree } from "./tree.ts";
 import type { Owner } from "./user.ts";
 
 /** What the system says when a folder isn't there any more, or something else is. */
@@ -34,6 +34,8 @@ export class Incoming {
   ) {
     this.drop();
   }
+
+  readonly known: Known = (path, at) => this.files.known(path, at);
 
   /** Forgets a lot that isn't whole. */
   drop(): void {
@@ -162,14 +164,17 @@ export class Incoming {
   *#take(entry: Entry, from: string | undefined, lot: Lot, last: Entry[]): Generator<void, boolean> {
     const stands = lot.after === 0 ? undefined : this.#stands(entry, from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
-    if (!stands) yield* this.#move(entry, from, lot.seen, last);
+    if (!stands) return yield* this.#move(entry, from, lot.seen, last);
     return stands !== "other";
   }
 
-  *#move(entry: Entry, from: string | undefined, seen: number, last: Entry[]): Generator<void> {
+  *#move(entry: Entry, from: string | undefined, seen: number, last: Entry[]): Generator<void, boolean> {
     const { files, tree } = this;
     const { path, kind } = entry;
-    if (kind === "gone") return yield* this.#clear(path, seen);
+    if (kind === "gone") {
+      yield* this.#clear(path, seen);
+      return true;
+    }
     yield* this.#way(split(path).dir, seen);
     if (kind === "dir") {
       const mode = entry.mode!;
@@ -184,15 +189,19 @@ export class Incoming {
       files.put(path, { kind: "file", ino: 0, ...now }, 1);
     } else {
       const { ino, size, mtimeMs } = lstatSync(from!);
-      yield* tree.put(from!, path, (at) => files.known(path, at));
+      if (!(yield* tree.put(from!, path, this.known))) {
+        files.notices.add(path, NAMED);
+        return false;
+      }
       if (files.get(path)?.kind === "dir") files.drop(path, seen);
       files.put(path, { kind, ino, size, mtimeMs, ...(kind === "file" ? { mode: entry.mode! } : {}) });
     }
+    return true;
   }
 
   /** Takes away what the index knows to be there, and nothing that came there since. */
   *#clear(path: string, seen: number): Generator<void> {
-    yield* this.tree.clear(path, (at) => this.files.known(path, at));
+    yield* this.tree.clear(path, this.known);
     this.files.drop(path, seen);
   }
 

@@ -3,6 +3,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { type Options, Place } from "../src/managed/hands/place.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -12,6 +13,7 @@ import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { testCgroup } from "./cgroup.ts";
 import { FakeKeeper, FakeRecord, type Fault, type Faults, link } from "./fake-managed.ts";
 import { Copy, tree } from "./hands-copy.ts";
+import type { Dies } from "./hands-process.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 
 const cgroup = testCgroup();
@@ -57,10 +59,10 @@ async function setup(more: Partial<Options> = {}, disk = "d1", path?: string) {
       done.push(() => place.close());
     },
     /** Opens it in a process of its own, to be killed. */
-    async helper() {
+    async helper(dies?: Dies) {
       const socket = join(dir, "s");
       rmSync(socket, { force: true });
-      const helper = Bun.spawn([process.execPath, join(import.meta.dir, "hands-process.ts"), socket, JSON.stringify(options)], { stdout: "pipe", stderr: "inherit" });
+      const helper = Bun.spawn([process.execPath, join(import.meta.dir, "hands-process.ts"), socket, JSON.stringify(options), ...(dies ? [JSON.stringify(dies)] : [])], { stdout: "pipe", stderr: "inherit" });
       done.push(async () => {
         helper.kill("SIGKILL");
         await helper.exited;
@@ -730,7 +732,7 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
   });
 
   // What a command did in the moment between the last look and our own step, which a test can only be sure to hit from inside.
-  for (const [what, step, ready, act, edit, there] of [
+  for (const [what, step, ready, act, edit, there, then] of [
     ["a folder moved to where ours makes one", "make", { "x/theirs": "t" }, (at) => renameSync(at("x"), at("d")), { "d/ours": "o" }, { "d/theirs": "t", "d/ours": "o" }],
     ["a folder moved to where ours puts a file", "put", { "x/theirs": "t" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { "d/theirs": "t" }],
     ["a file moved to where ours puts one", "put", { x: "t" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { d: "t" }],
@@ -740,7 +742,15 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     ["a file made in a folder that ours removes", "clear", { "d/old": "old" }, (at) => writeFileSync(at("d/theirs"), "t"), { d: null }, { "d/old": "old", "d/theirs": "t" }],
     ["a file written to deep in a folder that ours removes", "clear", { "d/e/f/old": "old" }, (at) => appendFileSync(at("d/e/f/old"), " more"), { d: null }, { "d/e/f/old": "old more" }],
     ["a file moved over one that ours removes", "clear", { x: "t", d: "old" }, (at) => renameSync(at("x"), at("d")), { d: null }, { d: "t" }],
-  ] satisfies [string, "make" | "put" | "clear", Record<string, string>, (at: (name: string) => string) => void, Record<string, string | null>, Record<string, string>][]) {
+    // And once more while that is out of its place, to be looked at.
+    ["a file moved over one that ours puts anew, and another over ours,", "put", { x: "t", y: "u", d: "old" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { d: "u", "d.1": "t" }, (at) => renameSync(at("y"), at("d"))],
+    ["a file moved over one that ours puts anew, and ours removed,", "put", { x: "t", d: "old" }, (at) => renameSync(at("x"), at("d")), { d: "o" }, { d: "t" }, (at) => rmSync(at("d"))],
+    ["a file moved over one that ours puts anew, and its folder moved,", "put", { x: "t", "e/d": "old" }, (at) => renameSync(at("x"), at("e/d")), { "e/d": "o" }, { "f/d": "t" }, (at) => renameSync(at("e"), at("f"))],
+    ["a file moved over one that ours puts anew, and its folder removed,", "put", { x: "t", "e/d": "old" }, (at) => renameSync(at("x"), at("e/d")), { "e/d": "o" }, { "e/d": "t" }, (at) => rmSync(at("e"), { recursive: true })],
+    ["a file written to that ours removes, and another moved there,", "clear", { y: "u", d: "old" }, (at) => appendFileSync(at("d"), " more"), { d: null }, { d: "u", "d.1": "old more" }, (at) => renameSync(at("y"), at("d"))],
+    ["a file written to that ours removes, and its folder moved,", "clear", { "e/d": "old" }, (at) => appendFileSync(at("e/d"), " more"), { "e/d": null }, { "f/d": "old more" }, (at) => renameSync(at("e"), at("f"))],
+    ["a file written to that ours removes, and a file in its folder's place,", "clear", { y: "u", "e/d": "old" }, (at) => appendFileSync(at("e/d"), " more"), { "e/d": null }, { e: "u", "e.1/d": "old more" }, (at) => (rmSync(at("e"), { recursive: true }), renameSync(at("y"), at("e")))],
+  ] as [string, "make" | "put" | "clear", Record<string, string>, (at: (name: string) => string) => void, Record<string, string | null>, Record<string, string>, ((at: (name: string) => string) => void)?][]) {
     test(`${what} in that very moment isn't lost`, async () => {
       const at = await setup();
       at.join();
@@ -755,11 +765,51 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
         if (!acted++) act(at.file);
         return own.apply(this, args);
       };
+      const { known } = Files.prototype;
+      done.push(() => (Files.prototype.known = known));
+      let looked = 0;
+      Files.prototype.known = function (...args) {
+        if (!looked++) then?.(at.file);
+        return known.apply(this, args);
+      };
       at.edit(named(edit));
       await waitFor(() => acted > 0 && at.record.us === at.record.lot, 5_000, "the edit to be answered");
       const files = tree(at.work).filter(([, kind]) => kind === "file").map(([name]) => [name, at.read(name)]);
       expect(Object.fromEntries(files)).toEqual(there);
       await alike(at);
+    });
+  }
+
+  // The helper is killed while what it took from its place is still to be looked at. What a command did there comes first
+  // again, and nothing that isn't is made of what the record knows.
+  for (const [what, ready, dies, edit, there] of [
+    ["a file moved to where ours puts one", { x: "t", d: "old" }, { step: "put", acts: [["mv", "x", "d"]] }, { d: "o" }, { d: "t" }],
+    ["one of two files moved to where ours puts one", { x: "t", y: "u", d: "old" }, { step: "put", acts: [["mv", "x", "d"]], then: [["mv", "y", "d"]] }, { d: "o" }, { d: "u", "d.1": "t" }],
+    ["a folder moved to where ours puts a file", { "x/theirs": "t" }, { step: "put", acts: [["mv", "x", "d"]] }, { d: "o" }, { "d/theirs": "t" }],
+    ["a file moved to where ours removes one", { x: "t", d: "old" }, { step: "clear", acts: [["mv", "x", "d"]] }, { d: null }, { d: "t" }],
+    ["a file moved into a folder that ours removes", { x: "t", "d/e/old": "old" }, { step: "clear", acts: [["mv", "x", "d/e/x"]] }, { d: null }, { "d/e/old": "old", "d/e/x": "t" }],
+    ["a file of a folder that is gone by then", { x: "t", "e/d": "old" }, { step: "clear", acts: [["mv", "x", "e/d"]], then: [["rm", "-r", "e"]] }, { "e/d": null }, { "e/d": "t" }],
+    ["nothing where ours puts a file", { d: "old" }, { step: "put", acts: [] }, { d: "o" }, { d: "o" }],
+    ["nothing where ours removes a folder", { "d/e/old": "old", x: "t" }, { step: "clear", acts: [] }, { d: null }, { x: "t" }],
+  ] as [string, Record<string, string>, Dies, Record<string, string | null>, Record<string, string>][]) {
+    test(`a helper killed in that very moment loses ${what}`.replace("loses nothing", "changes nothing").replace("loses", "doesn't lose"), async () => {
+      const at = await setup();
+      at.join();
+      const named = (files: Record<string, string | null>) => Object.fromEntries(Object.entries(files).map(([name, text]) => [at.file(name), text]));
+      at.edit(named(ready));
+      await at.gate();
+      await at.place.close();
+      const helper = await at.helper(dies);
+      at.join();
+      at.edit(named(edit));
+      await helper.exited;
+      expect(helper.signalCode).toBe("SIGKILL");
+      await at.helper();
+      at.join();
+      await waitFor(() => at.record.us === at.record.lot, 5_000, "the edit to be answered");
+      await alike(at);
+      const files = tree(at.work).filter(([, kind]) => kind === "file").map(([name]) => [name, at.read(name)]);
+      expect(Object.fromEntries(files)).toEqual(there);
     });
   }
 

@@ -134,8 +134,9 @@ export class Place {
       if (!(await leaf.empty(10_000))) throw new Error(`what ran in ${leaf.dir} can't be stopped`);
       leaf.remove();
     }
-    await this.#tree.empty();
     await this.#files.alone(async () => {
+      await this.#files.steps(this.#tree.settle(this.#in.known));
+      await this.#tree.empty();
       if (!(await this.#files.first())) this.#notices.lost = true;
       await this.#look(new Set());
     });
