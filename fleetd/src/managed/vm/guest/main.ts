@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { Masker } from "../../../node/mask.ts";
 import { maskTranscript } from "../../../node/sessions/scrub.ts";
+import { TMP } from "../../../shared/managed/files.ts";
 import type { Begin, Begun, Make, Program as Start, Ran, Run, Secret } from "../../../shared/managed/machine.ts";
 import { maskKeyShapes } from "../../../shared/session_copy.ts";
 import { ProgramHost, programs } from "../../driver/index.ts";
@@ -93,7 +94,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     disk: make.disk,
     base: make.base,
     state: pair.files.state,
-    files: [{ path: pair.work, dir: pair.files.work }],
+    files: [{ path: pair.work, dir: pair.files.work }, { path: TMP, dir: pair.files.tmp }],
+    stays: "/tmp holds too much for all of it to go along to the computer, so these stay here, and a command that names one runs here",
     cgroup: pair.command.cgroup,
     owner: pair.owner,
     launch: ({ argv, env, cwd, tty }, leaf) => ({ argv: pair.command.command(argv, { cwd, cgroup: leaf.dir, tty }), env: { ...BOX_ENV, ...env } }),

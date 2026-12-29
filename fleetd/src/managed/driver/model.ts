@@ -1,3 +1,4 @@
+import { geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
 
 // Each HTTP request crosses its own gate. Several can share the same connection. Only the fixed
@@ -27,10 +28,11 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
         headers.delete(signIn.header);
         headers.set("authorization", "Bearer " + relay.token);
       }
-      return fetch((relay?.url ?? "http://localhost") + pathname + search, {
+      const call = fetch((relay?.url ?? "http://localhost") + pathname + search, {
         unix: relay ? undefined : upstream, method: request.method, headers, body: typeof allowed === "string" ? allowed : request.body, redirect: "manual",
         signal: request.signal, timeout: false, decompress: false,
       });
+      return signIn.header === "x-goog-api-key" ? geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal) : call;
     },
     error: () => new Response("Could not save this step or reach the model.", { status: 502 }),
   });
