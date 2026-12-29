@@ -13,9 +13,9 @@ const T0 = Date.parse("2026-12-10T12:00:00.000Z");
 const at = (s: number) => ({ ms: T0 + s * 1000, at: new Date(T0 + s * 1000).toISOString() });
 
 /** A driver of an agy session that is up, a turn's prompt out: its events from then on. */
-function session(classes: typeof classify = () => undefined) {
+function session(classes: typeof classify = () => undefined, authMethod?: string) {
   const driver = new AcpDriver(
-    { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null" },
+    { cwd: "/w", addDirs: [], mcpServers: [], model: "", effort: "", approval: false, deny: [], allow: [], ask: [], stateFile: "/dev/null", ...(authMethod ? { authMethod } : {}) },
     undefined,
     classes,
   );
@@ -69,8 +69,8 @@ const names = (events: RunnerEvent[]) => events.flatMap((e) => (typeof e === "ob
 // Both recorded from a real `agy acp` 1.6.4 on an account's sign-in against a stand-in endpoint; 1.5.14 sends no messageId.
 const step = (text: string, id?: number) => ({ ...said(text), ...(id ? { messageId: `step-${id}` } : {}) });
 const usage = { sessionUpdate: "usage_update", used: 12, size: 1048576 };
-const outcome = (updates: Record<string, unknown>[]) => {
-  const agent = session(classify);
+const outcome = (updates: Record<string, unknown>[], authMethod?: string) => {
+  const agent = session(classify, authMethod);
   updates.forEach((u, i) => agent.update(i + 1, u));
   agent.promptEnds(9);
   return agent.events.flatMap((e) => ("RunEnded" in (e as object) ? [(e as { RunEnded: { outcome: unknown } }).RunEnded.outcome] : []))[0];
@@ -85,24 +85,29 @@ test("agy's own notice of a refused call ends the turn Failed with its reason, w
     const line = `\n⚠ ${notice}\n`;
     for (const updates of [
       [step("Half", 1), step(line, 2)],
-      [step("Half"), step(line)],
+      [{ ...usage, used: 0 }, step("Half"), step(line)],
       [step("Looking.", 1), usage, call("new"), call("completed", exited), step(line, 3)],
       [step(line, 1)],
     ]) expect(outcome(updates)).toEqual({ Failed: expect.objectContaining({ ...failed, message: expect.stringContaining(notice) }) });
   }
 });
 
-test("an answer that quotes such a notice, or is one word for word, completes", () => {
+test("an answer that quotes such a notice, or ends with one word for word, completes", () => {
   const line = "\n⚠ RESOURCE_EXHAUSTED (code 429): Plan limit reached.\n";
   for (const updates of [
     [step("The log says:" + line, 1)],
     [step("The log says:", 1), step(line, 1), step("Wait for the reset.", 1), usage],
     [step("The log says:", 1), step(line, 1), usage],
     [usage, step("The log says:", 1), step(line, 1)],
-    [step("The log says:"), step(line), usage],
-    [step(line, 1), usage],
+    [{ ...usage, used: 0 }, step("The log says:"), step(line), usage],
+    // 1.5.0 sends neither a messageId nor its usage.
+    [step("The log says:"), step(line)],
     [step("Looking.", 1), usage, call("new"), call("completed", exited), usage, step("\n\n" + line, 3)],
   ]) expect(outcome(updates)).toEqual({ Completed: { text: expect.stringContaining("RESOURCE_EXHAUSTED (code 429)") } });
+  // As its whole reply it is still taken for agy's.
+  expect(outcome([step(line)])).toMatchObject({ Failed: { class: "network" } });
+  // A key's refusals are worded another way.
+  expect(outcome([usage, step("The log says:", 1), step(line, 2)], "gemini-api-key")).toEqual({ Completed: { text: "The log says:" + line } });
 });
 
 test("a Gemini steer preserves a final answer but never publishes tool narration or a give-up notice", () => {

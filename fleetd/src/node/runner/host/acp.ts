@@ -95,11 +95,11 @@ const NO_CREDIT = /\b(?:credit balance is too low|out of (?:usage )?credits?|ins
  * that say something failed, a reply that is all one such chunk. The model's own text ends the turn as it is, a
  * warning sign of its own included.
  *
- * A refusal worded by its status (AGY_REFUSED) is agy's only when `own`: that chunk came as no model step's text.
+ * A refusal worded by its status (AGY_REFUSED) is agy's after other text too when `own`: it came as no model step's text.
  */
 export function gaveUp(reply: string, last = "", own = true): { text: string; status?: number } | undefined {
   const refused = AGY_REFUSED.exec(last);
-  if (refused) return own && reply.trimEnd().endsWith(last.trimEnd()) ? { text: refused[1]!, status: Number(refused[2]) } : undefined;
+  if (refused && own && reply.trimEnd().endsWith(last.trimEnd())) return { text: refused[1]!, status: Number(refused[2]) };
   const line = reply.trimEnd().split("\n").pop()!.trim().replace(/^\W+/u, "");
   const notice = AGY_NOTICE.exec(last)?.[1]?.trim();
   const text =
@@ -397,7 +397,8 @@ export class AcpDriver {
   #lastChunk = "";
   /** That chunk's `messageId` (agy 1.6): agy's own notice has one to itself, a model step's chunks share theirs. */
   #lastStep: string | undefined;
-  /** That chunk can be agy's own notice: it began a message, and no usage followed, as one does a model step. */
+  /** That chunk can be agy's own notice: it began a message, and no usage followed, as one does a model step. An agy
+   * that sends neither (1.5.0) doesn't tell the two apart, and a key session's refusals are worded AGY_EXECUTOR's way. */
   #lastOwn = false;
   #woken: string | undefined;
   /** The woken turn's last model step told its usage with no call of its open: its words, before or after that usage
@@ -1154,7 +1155,7 @@ export class AcpDriver {
         this.#text.text += text;
         this.#lastChunk = text;
         const step = str(u.messageId);
-        this.#lastOwn = step === undefined || step !== this.#lastStep;
+        this.#lastOwn = this.spec.authMethod !== "gemini-api-key" && (step === undefined ? this.#contextUsed !== undefined : step !== this.#lastStep);
         this.#lastStep = step;
         out.events.push({ Delta: { message_id: this.#text.id, append: text } });
         return;
