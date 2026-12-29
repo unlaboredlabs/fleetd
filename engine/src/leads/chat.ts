@@ -492,9 +492,11 @@ async function queueMessage(tx: Tx, service: Service, r: ProjectRef, stored: Sto
   // A lead started ahead whose bot got its repos since: the repos as they are now go ahead of its first message.
   const note = stored && (await aheadNote(tx, service, stored));
   if (note === false) {
-    const detail = refreshFailure ?? "Waiting for a lead with the bot's current settings.";
+    // A switch that is due owns the lead's next session, and a sleeping lead's switch waits for a message: this one.
+    const change = refreshFailure === undefined ? await waitingToSwitch(tx, r, "Waiting for a lead with the bot's current settings.") : undefined;
+    const detail = change ?? refreshFailure!;
     await setHeld(tx, message, true);
-    await setDelivery(tx, clock, message, "queued");
+    await setDelivery(tx, clock, message, "queued", change);
     await recordActivity(tx, clock, r, { kind: "lead", tone: "warning", label: "Message waiting for lead", detail, text: detail, source: `lead_gone:${message.messageId}` });
     await tryAgain(tx, r, retry ?? { data: { projectRef: r, messageId: message.messageId, retryS: RETRY_FIRST_S }, inS: RETRY_FIRST_S });
     return { kind: "waits", error: new ToolError("failed", detail) };
