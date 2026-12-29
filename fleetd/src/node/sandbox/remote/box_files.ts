@@ -4,7 +4,8 @@
 import { isAbsolute } from "node:path";
 import type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";
 import snapshotScript from "../../worktree/snapshot.sh" with { type: "text" };
-import { BOX_DIR, updateGuestPolicy } from "./bootstrap.ts";
+import { updateGuestPolicy } from "./bootstrap.ts";
+import { BOX_DIR } from "./box_dir.ts";
 
 export { snapshotScript };
 export type { ConfinedRun, RunOutcome } from "../../cmd/run.ts";

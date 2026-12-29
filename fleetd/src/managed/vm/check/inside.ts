@@ -537,6 +537,51 @@ await wall("an agent's end takes all of it along, also what still runs, and the 
   same(order, ["fill", "emptied"], "the caller's two moments");
 });
 
+await wall("a box whose first process is gone is never entered again, also when another process has its number", async () => {
+  const { pair, end } = await stood("c", stand, { memoryMb: 256, processes: 48 }, { diskGb: 1 / 16 });
+  const numbers = readFileSync(`${GROUPS}/c/keep/cgroup.procs`, "utf8").trim().split("\n").map(Number);
+  same((await shell(pair, "echo in")).out, "in", "a command while the box stands");
+  const inIt = () => [() => pair.command.command(["echo", "in"]), () => pair.program.command(["-e", "console.log('in')"])];
+  const begun = inIt().map((start) => start());
+  const refused = () => inIt().map((start) => { try { return start(); } catch (e) { return (e as Error).message; } });
+  const gone = ["the agent's boxes are gone", "the agent's boxes are gone"];
+  writeFileSync(`${GROUPS}/c/keep/cgroup.kill`, "1");
+  for (const until = Date.now() + 5000; pair.stands() && Date.now() < until; ) await Bun.sleep(5);
+  // The numbers go round soon, so each one the group had comes to a process of the machine's own.
+  const most = "/proc/sys/kernel/pid_max";
+  const was = readFileSync(most, "utf8");
+  const taken: Bun.Subprocess[] = [];
+  writeFileSync(most, String(Math.max(1024, ...numbers) + 1));
+  try {
+    const free = new Set(numbers);
+    for (let tries = 0; free.size && tries < 5000; tries++) {
+      const child = Bun.spawn(["/usr/bin/sleep", "1000"], { stdio: ["ignore", "ignore", "ignore"], env: {} });
+      if (free.delete(child.pid)) taken.push(child);
+      else {
+        child.kill(9);
+        await child.exited;
+      }
+    }
+    same([...free], [], "the numbers nobody got again");
+    same(refused(), gone, "a new start in the dead pair");
+    for (const argv of begun) {
+      const tried = await output(argv);
+      same([tried.code, tried.out], [125, ""], `a start on its way when the pair died: ${tried.err}`);
+    }
+    same(pair.stands(), false, "the pair");
+  } finally {
+    writeFileSync(most, was);
+    for (const child of taken) child.kill(9);
+    await Promise.all(taken.map((child) => child.exited));
+    await end();
+  }
+  // The next pair's first processes are held by the numbers this one's were.
+  const next = await stood("d", stand, { memoryMb: 256, processes: 48 }, { diskGb: 1 / 16 });
+  same(refused(), gone, "a start in the ended pair");
+  same((await shell(next.pair, "echo in")).out, "in", "a command in the next pair");
+  await next.end();
+});
+
 await wall("a pair that is there, or one with a name that leads elsewhere, isn't made", async () => {
   const limits = { memoryMb: 64, processes: 16 };
   const refusedToMake = async (make: Make) => all.make(make).then(() => false, () => true);
@@ -566,6 +611,11 @@ await wall("a folder with a place of its own is that agent's there, and nobody e
 
 await wall("the command box's programs are the listed ones", () => {
   same([...new Set([...readdirSync("/usr/bin"), ...readdirSync("/usr/local/bin")])].sort(), [...COMMAND_PROGRAMS].sort(), "the image's programs");
+});
+
+await wall("a command in the locale every box is started in gets no warning, and a letter of two bytes counts as one", async () => {
+  const got = await shell(agents[0]!.pair, `LC_ALL=${BOX_ENV.LANG} bash -c 'x=é; echo "\${#x}"'`);
+  same([got.out, got.err, got.code], ["1", "", 0], "bash, asked for the locale by name");
 });
 
 await wall("nothing of an agent is left once all have ended", async () => {

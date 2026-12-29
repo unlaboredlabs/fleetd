@@ -15,7 +15,7 @@ import type { NodeFrame } from "../../src/node/wire.ts";
 import { HostLink, marker, PROTOCOL, shutdown, stop } from "../../src/node/runner/host.ts";
 import { Box } from "../../src/node/sandbox/box.ts";
 import { GUEST_PROTOCOL } from "../../src/node/sandbox/guest.ts";
-import { HOST, Mux, pair, type Target } from "../../src/node/sandbox/mux.ts";
+import { FRAME, Frames, frame, HOST, Mux, pair, type Target } from "../../src/node/sandbox/mux.ts";
 
 const MAIN = join(import.meta.dir, "../../src/main.ts");
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-box-"));
@@ -378,3 +378,34 @@ test("a guest takes over the link socket a killed one left; a live guest's it le
   expect(await box.run({ cwd: b.dir, argv: ["true"], timeoutSec: 5 })).toMatchObject({ exitCode: 0 });
   box.close();
 }, 30_000);
+
+test("a channel's bytes come back only when the other side says it read none of them", async () => {
+  // A refusal, an end of before refusals were told apart, a refusal after some was read, and one of an end already closed.
+  const ended = (channel: number) => frame(FRAME.END, channel, Uint8Array.of(1));
+  const credit = (channel: number) => Buffer.concat([frame(FRAME.CREDIT, channel, Buffer.from([0, 0, 0, 1])), ended(channel)]);
+  for (const [answer, back] of [[ended, "hello"], [(channel: number) => frame(FRAME.END, channel), undefined], [credit, undefined]] as const) {
+    const [link, far] = pair();
+    const mux = new Mux(link, { control() {}, open: () => undefined, closed() {} });
+    const [local, user] = pair();
+    let given: string | undefined;
+    let over = false;
+    user.on("end", () => (over = true)).resume();
+    user.write("hello");
+    const sent = new Frames();
+    far.on("data", (chunk: Buffer) => {
+      for (const f of sent.push(chunk)) if (f.type === FRAME.DATA) far.write(answer(f.channel));
+    });
+    mux.open(2, { tcp: 1 }, local, (bytes) => (given = String(bytes)));
+    await Bun.sleep(20);
+    expect([given, over]).toEqual([back, back === undefined]);
+    mux.close("done");
+  }
+  const [link, far] = pair();
+  const [near] = pair();
+  new Mux(link, { control() {}, open: () => near.destroy(), closed() {} });
+  const got: Buffer[] = [];
+  far.on("data", (chunk: Buffer) => got.push(chunk));
+  far.write(frame(FRAME.OPEN, 2, Buffer.from("{}")));
+  await Bun.sleep(20);
+  expect(Buffer.concat(got).equals(ended(2))).toBe(true);
+});

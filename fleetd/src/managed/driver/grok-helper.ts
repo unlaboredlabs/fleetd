@@ -82,9 +82,37 @@ export function supervisorCheck(model: string) {
   };
 }
 
+/** Why fleetd ended the CLI, if it did. A CLI that ended by itself is reported as that, also when the end of the
+ * helper it took along was seen first. */
+export class Ending {
+  why: string | undefined;
+  private ours = false;
+  constructor(private readonly program: () => ChildProcess | undefined) {}
+
+  /** Ends the CLI for this reason, or gives it that long to end by itself first. */
+  fail = (why: string, waitMs = 0) => {
+    this.why ??= why;
+    if (waitMs) setTimeout(() => this.end(), waitMs).unref();
+    else this.end();
+  };
+  end() {
+    const program = this.program();
+    // Its exit is told only once its output is read, which can be later than this.
+    if (program && (program.exitCode !== null || program.signalCode !== null)) return;
+    this.ours = true;
+    program?.kill();
+  }
+  exited() {
+    if (!this.ours) this.why = undefined;
+  }
+}
+
+/** How long a CLI whose helper is gone has to be seen ending too. */
+const OWN_END_MS = 2_000;
+
 // A dead CLI takes its private listener and helper with it. A dead helper must
 // end the CLI too, before it can request another start or leave a prompt hanging.
-export async function watchHelper(child: ChildProcess, helper: Bun.Subprocess<"ignore", "pipe", "ignore">, ready: () => void, fail: (why: string) => void) {
+export async function watchHelper(child: ChildProcess, helper: Bun.Subprocess<"ignore", "pipe", "ignore">, ready: () => void, fail: Ending["fail"]) {
   const stop = () => helper.kill("SIGKILL");
   child.once("exit", stop);
   let line = "";
@@ -100,10 +128,10 @@ export async function watchHelper(child: ChildProcess, helper: Bun.Subprocess<"i
   }
   await helper.exited;
   child.off("exit", stop);
-  if (child.exitCode === null && child.signalCode === null) fail("Grok Build’s helper stopped unexpectedly.");
+  if (child.exitCode === null && child.signalCode === null) fail("Grok Build’s helper stopped unexpectedly.", OWN_END_MS);
 }
 
-export function helperLaunch(model: string, endpoint: string, key: string, program: () => ChildProcess | undefined, fail: (why: string) => void): NonNullable<Program["helper"]> {
+export function helperLaunch(model: string, endpoint: string, key: string, program: () => ChildProcess | undefined, fail: Ending["fail"]): NonNullable<Program["helper"]> {
   const check = supervisorCheck(model);
   return (box, { argv, exe, cwd }, answer) => {
     if (!argv.includes(supervisor) && argv[4] !== socket && !argv[2]?.includes("sweep_leftovers=$4")) return;

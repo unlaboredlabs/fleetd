@@ -38,7 +38,7 @@ import * as stranded from "../train/stranded.ts";
 import { currentFollowUp, type Evidence, followUpSent } from "../orders/follow_up.ts";
 import { INCIDENT_LINE, type IncidentOrder, isIncident, pokeIncident } from "../orders/incident.ts";
 import { providerOfModel } from "../tasks/model_provider.ts";
-import { FRESH_JOB, freshDue, waitingToSwitch } from "./fresh.ts";
+import { FRESH_JOB, freshDue, switchOwnsRefresh, waitingToSwitch } from "./fresh.ts";
 import { adoptDrafts, legacyDrafts, stoppedDraft } from "./legacy_drafts.ts";
 import { START_WAITING_JOB } from "./follow.ts";
 import { aheadNote } from "./start.ts";
@@ -859,6 +859,18 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
   const person = await payer(tx, r, origin);
   const route = retry === undefined ? await turnRoute(tx, thread, r, person, clock) : {};
   const change = route.wait && await waitingToSwitch(tx, r, route.wait);
+  // A lead started ahead whose bot got its repos since: the repos as they are now go ahead of its first wake.
+  const note = await aheadNote(tx, service, lead);
+  const switching = (note === false || !!change) && (await switchOwnsRefresh(tx, r));
+  if (switching) {
+    // A switch that is due owns the lead's next session, whatever holds the old one's account, and a sleeping lead's
+    // switch waits for something to do: this wake, as a person's message does (./chat.ts `queueMessage`). Not
+    // `payerWait`: that drops a closed order's news.
+    if (!change) await waitingToSwitch(tx, r, "");
+    await tx`update lead_triggers set trigger = trigger || ${{ switchWait: true }}::jsonb
+      where n = any(${tx.array(rows.map((row) => Number(row.n)), "int8")}) and not quiet and not trigger ? 'switchWait'`;
+    if (note === false) return "usage";
+  }
   if (!route.moved && !change && ((await seams.turns.usageHold(tx, clock, thread)) !== undefined || (await stopped(tx, r, thread.threadId)))) return true;
   if (change) {
     await recordActivity(tx, clock, r, { kind: "lead", tone: "warning", label: "Lead waiting", detail: change, text: change, source: `lead_wait:${rows[0]!.n}` });
@@ -871,7 +883,9 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
     const changed = await tx`update lead_triggers set trigger = trigger || case when trigger ->> 'line' = ${OWED_LINE}
       then ${{ researchWait: change }}::jsonb else ${{ payerWait: change }}::jsonb end
       where n = any(${ids}) and not quiet and coalesce(trigger ->> 'researchWait', trigger ->> 'payerWait') is distinct from ${change}
-      and trigger ? 'workstreamId' and (trigger ->> 'line' in ('task_waiting', 'task_result', ${OWED_LINE}) or trigger ->> 'kind' = 'intent') returning n`;
+      and trigger ? 'workstreamId' and (trigger ->> 'line' in ('task_waiting', 'task_result', ${OWED_LINE}) or trigger ->> 'kind' = 'intent')
+      and (not ${switching} or trigger ->> 'line' = ${OWED_LINE} or exists (select 1 from workstreams w where w.machine_id = ${r.machineId} and w.project_id = ${r.projectId}
+        and w.state = 'open' and 'W' || w.n = trigger ->> 'workstreamId')) returning n`;
     if (changed.length) await retell(tx, clock, r);
     await leadStill(tx, clock, lead);
     return "account";
@@ -889,8 +903,6 @@ async function flush(run: Run, r: ProjectRef, rows: { n: string; trigger: Trigge
   const at = isoMs(Math.max(clock.now(), (lead.lastWakeAt ? Date.parse(lead.lastWakeAt) || 0 : 0) + 1));
   const personalComputerOwner = await directTurnPerson(tx, r, origin);
   const { text: state, idleSince, deferredRed } = await digestToSend(tx, clock, sources, r, idleShown, false, { person, personalComputerOwner });
-  // A lead started ahead whose bot got its repos since: the repos as they are now go ahead of its first wake.
-  const note = await aheadNote(tx, service, lead);
   if (note === false) return "usage";
   if (note || deferredRed.length || lines.length) retry = undefined;
   if (retry !== undefined) triggers.push({ kind: "line", line: "cut_off", text: RETRY_LINE, retrySeq: retry });

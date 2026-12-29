@@ -26,9 +26,24 @@ export type Asked = {
 export type Link = {
   /** A stream from the service. It takes the place of the one before, whose channels end with it. */
   join(stream: Duplex): void;
-  /** A connection a pair made towards the service, `near` the machine's end of it: false, and ended, while no stream is. */
+  /** A connection a pair made towards the service, `near` the machine's end of it: false, and ended, while no stream is.
+   * One with a model call waits instead, up to `waitMs`, until the service takes it (`MODEL_WAIT_MS`). */
   door(pair: PairName, to: Door, near: Duplex): boolean;
 };
+
+/**
+ * A model call waits this long for the service to take it, then its connection is ended and the program's driver says
+ * so. While a workspace changes instances the service refuses its calls, or there is no stream, or one that no instance
+ * took yet, and Codex and Antigravity end their turn on a refusal. Only a call that no instance read goes again: one
+ * whose stream was cut after it was sent may have reached the model. Shorter than the silence that has an agent stopped
+ * as stuck (hub/watchdog/rules.ts).
+ */
+const MODEL_WAIT_MS = 5 * 60_000;
+/** The pause before a call goes again, twice as long each time up to the most. */
+const AGAIN_MS = { first: 250, most: 2_000 };
+/** What of a waiting call is read meanwhile: any call whole, as the service takes none over 64 MB, so that one given up is
+ * seen to end and isn't sent. */
+const MODEL_AHEAD = 65 << 20;
 
 /** The first channel number the machine gives its own channels; from NODE_CHANNELS up they are the service's. */
 const FIRST = 2;
@@ -39,8 +54,9 @@ const FIRST = 2;
  * what the service lets a machine have before it cuts the stream.
  */
 class Pieces extends Duplex {
-  constructor(readonly inner: Duplex) {
-    super();
+  /** `ahead`: how much of it is read before the stream takes it, when more than a stream's own. */
+  constructor(readonly inner: Duplex, ahead?: number) {
+    super({ readableHighWaterMark: ahead });
     inner.on("data", (chunk: Buffer) => {
       let more = true;
       for (let at = 0; at < chunk.length; at += CHUNK) more = this.push(chunk.subarray(at, at + CHUNK));
@@ -158,8 +174,10 @@ const secrets = (value: unknown, what: string): Secret[] => {
   return value as Secret[];
 };
 
-export function link(asked: Asked): Link {
+export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   let mux: Mux | undefined;
+  /** The stream that asked something. Until one did it may have reached no instance, and is cut with nothing on it read. */
+  let taken: Mux | undefined;
   let next = FIRST;
   const answer = async (q: Record<string, unknown>): Promise<unknown> => {
     if (q.ask === "pairs") return asked.pairs();
@@ -195,10 +213,13 @@ export function link(asked: Asked): Link {
       mux?.close("a newer stream took its place");
       const mine: Mux = new Mux(stream, {
         // An answer for a stream that is gone goes nowhere: the service asks again on the next.
-        control: (q) => void answer(q).then(
-          (ok) => mine.control({ id: q.id, ok }),
-          (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
-        ),
+        control: (q) => {
+          taken = mine;
+          void answer(q).then(
+            (ok) => mine.control({ id: q.id, ok }),
+            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
+          );
+        },
         open: (channel, target) => {
           const to = target as unknown as Record<string, unknown> | null;
           if (channel < NODE_CHANNELS || to === null || typeof to !== "object" || !ENDS.includes(to.to as End)) return undefined;
@@ -219,11 +240,29 @@ export function link(asked: Asked): Link {
       asked.joined();
     },
     door(pair, to, near) {
-      if (!mux) {
-        near.destroy();
-        return false;
+      const target = { agent: pair.agent, make: pair.make, to } as unknown as MuxTarget;
+      if (to !== "model") {
+        if (!mux) {
+          near.destroy();
+          return false;
+        }
+        mux.open(next++, target, new Pieces(near));
+        return true;
       }
-      mux.open(next++, { agent: pair.agent, make: pair.make, to } as unknown as MuxTarget, new Pieces(near));
+      const end = new Pieces(near, MODEL_AHEAD);
+      const until = Date.now() + waitMs;
+      const ask = (pause: number) => {
+        // The program stopped, or gave the call up.
+        if (near.destroyed || near.readableEnded) return void end.destroy();
+        const again = (sent?: Buffer) => {
+          if (Date.now() + pause > until) return void end.destroy();
+          if (sent?.length) end.unshift(sent);
+          setTimeout(() => ask(Math.min(pause * 2, AGAIN_MS.most)), pause);
+        };
+        if (!mux || mux !== taken) return again();
+        mux.open(next++, target, end, again);
+      };
+      ask(AGAIN_MS.first);
       return true;
     },
   };

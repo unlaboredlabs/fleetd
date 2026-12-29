@@ -100,3 +100,61 @@ test("by default a kept connection can make another request while the stop waits
     close();
   }
 });
+
+test("while the service leaves, each answer closes its connection, one begun before included, and an unused one closes at the end", async () => {
+  const slow = Promise.withResolvers<void>();
+  const service = Bun.serve({
+    hostname,
+    port: 0,
+    fetch: async (req) => {
+      if (!req.url.endsWith("/slow")) return new Response("answered");
+      return new Response(
+        new ReadableStream({
+          async start(out) {
+            out.enqueue("begun ");
+            await slow.promise;
+            out.enqueue("answered");
+            out.close();
+          },
+        }),
+      );
+    },
+  });
+  const front = await startHttpFront({ hostname, port: 0 }, service.port as number);
+  const dial = () => {
+    const socket = net.connect(front.port, hostname);
+    const got = { text: "", closed: false };
+    socket.on("data", (chunk) => (got.text += chunk.toString()));
+    socket.on("close", () => (got.closed = true));
+    return { socket, got, ask: (path = "/") => socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\n\r\n`) };
+  };
+  const until = async (done: () => boolean) => {
+    for (const end = Date.now() + 2_000; !done(); await Bun.sleep(5)) if (Date.now() > end) throw new Error("not within 2 s");
+  };
+  const [idle, used, begun] = [dial(), dial(), dial()];
+  try {
+    idle.ask();
+    used.ask();
+    begun.ask("/slow");
+    await until(() => idle.got.text.includes("answered") && used.got.text.includes("answered") && begun.got.text.includes("begun"));
+    const left = Promise.withResolvers<void>();
+    const leaving = front.leave(left.promise);
+    used.got.text = "";
+    used.ask();
+    await until(() => used.got.closed);
+    expect(used.got.text.toLowerCase()).toContain("connection: close");
+    expect(used.got.text).toContain("answered");
+    expect(begun.got.closed).toBe(false);
+    slow.resolve();
+    await until(() => begun.got.closed);
+    expect(begun.got.text).toContain("answered");
+    expect(idle.got.closed).toBe(false);
+    left.resolve();
+    await leaving;
+    await until(() => idle.got.closed);
+  } finally {
+    for (const { socket } of [idle, used, begun]) socket.destroy();
+    await front.stop();
+    service.stop(true);
+  }
+});

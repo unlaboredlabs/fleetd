@@ -150,8 +150,8 @@ export class Box {
 
   /** A connection the guest makes from inside the box to `host`:`port` (a screen's: ../place/box_screens.ts), so it
    * reaches what the box reaches and no more: its stream here once the guest connected. Throws why not, in the guest's
-   * words (ECONNREFUSED, ENOTFOUND), or that its guest predates dials. */
-  async dial(host: string, port: number): Promise<Duplex> {
+   * words (ECONNREFUSED, ENOTFOUND), or that its guest predates dials. `window`: more of it in flight, for files. */
+  async dial(host: string, port: number, window?: number): Promise<Duplex> {
     const mux = this.#mux;
     if (this.#over || !mux || mux.closed || this.#connecting) throw new Error("the box's link is down");
     const channel = this.#nextDial;
@@ -165,7 +165,7 @@ export class Box {
     there.once("finish", closed);
     there.once("close", closed);
     const timer = setTimeout(() => settle(`the box's guest didn't answer the dial within ${DIAL_WAIT_MS / 1000} s`), DIAL_WAIT_MS);
-    mux.open(channel, { dial: { host, port } }, there);
+    mux.open(channel, { dial: { host, port }, ...(window ? { window } : {}) }, there);
     const why = await said;
     clearTimeout(timer);
     this.#dials.delete(channel);

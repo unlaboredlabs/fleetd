@@ -61,11 +61,18 @@ ADD --checksum=sha256:${BUN_SHA256} ${BUN_URL} /tmp/bun.zip
 ADD --checksum=sha256:${NODE_SHA256} ${NODE_URL} /tmp/node.txz
 ADD --checksum=sha256:${GH_SHA256} ${GH_URL} /tmp/gh.tgz
 # `copy:` for the day's copy, since apt uses a `file:` package where it lies and would leave it out of /debs.
+# Of libc-bin only the C.UTF-8 locale is unpacked, none of its programs: it is the locale every box is started in
+# (LANG) and the one a coding program asks for by name, and without its files the C library falls back to bytes, so
+# that bash warns before each command's own output and counts a letter of two bytes as two.
 RUN mkdir -p /debs/partial /root-fs/usr/bin /root-fs/usr/sbin /root-fs/usr/lib /root-fs/usr/lib64 && : > /tmp/status \
  && sed -i 's|^file:|copy:|' /apt/mirrors && apt-get update \
  && for d in bin sbin lib lib64; do ln -s usr/$d /root-fs/$d; done \
- && apt-get -o Dir::State::status=/tmp/status -o Dir::Cache::archives=/debs install --download-only -y --no-install-recommends $PACKAGES \
- && for deb in $(ls /debs/*.deb | LC_ALL=C sort); do dpkg-deb --fsys-tarfile "$deb" | tar -x --keep-directory-symlink -C /root-fs || exit 1; done
+ && apt-get -o Dir::State::status=/tmp/status -o Dir::Cache::archives=/debs install --download-only -y --no-install-recommends $PACKAGES libc-bin \
+ && for deb in $(ls /debs/*.deb | LC_ALL=C sort); do \
+      case "$deb" in */libc-bin_*) only=./usr/lib/locale/C.utf8 ;; *) only= ;; esac; \
+      dpkg-deb --fsys-tarfile "$deb" | tar -x --keep-directory-symlink -C /root-fs $only || exit 1; \
+    done \
+ && [ -f /root-fs/usr/lib/locale/C.utf8/LC_CTYPE ]
 COPY --from=native /out/ /root-fs/fleetd/
 COPY --chmod=755 image/init /root-fs/fleetd/init
 # What the packages' own scripts would have set up, as far as the machine needs it, and the few files of /etc that

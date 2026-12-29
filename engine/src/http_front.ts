@@ -21,6 +21,12 @@ import type { Address } from "./config.ts";
 
 export type HttpFront = {
   readonly port: number;
+  /**
+   * Gives the kept connections of the proxy in front back while the service leaves, until `left`: every answer closes its
+   * connection, and one unused all that time closes at the end. The proxy's next requests go on new connections, which
+   * may lead to the instance taking over, so none comes in on an old one once this instance refuses requests.
+   */
+  leave(left?: Promise<unknown>): Promise<void>;
   /** Takes no new connections and waits up to `answerMs` for answers. After `firstByteMs`, only requests sent on to the service hold it open. */
   stop(answerMs?: number, firstByteMs?: number): Promise<void>;
 };
@@ -67,6 +73,7 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
   /** The requests under way: taken in, not answered whole yet. */
   const pending = new Set<http.ClientRequest>();
   let checkPending: (() => void) | undefined;
+  let leaving = false;
   const upgraded = new Set<net.Socket>();
   let onDrained: (() => void) | undefined;
   const dropUpgraded = (socket: net.Socket) => {
@@ -86,7 +93,9 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
         agent,
       },
       (proxyRes) => {
-        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.statusMessage, copyHeaders(proxyRes.rawHeaders));
+        const headers = copyHeaders(proxyRes.rawHeaders);
+        if (leaving) headers.connection = "close";
+        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.statusMessage, headers);
         proxyRes.on("error", () => res.destroy());
         proxyRes.pipe(res);
       },
@@ -104,6 +113,8 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
       pending.delete(proxyReq);
       checkPending?.();
       if (!res.writableEnded) proxyReq.destroy();
+      // An answer begun before the leaving couldn't say so in its headers.
+      else if (leaving) req.socket.end();
     });
     if (req.headers["content-length"] === undefined && req.headers["transfer-encoding"] === undefined) {
       proxyReq.end();
@@ -161,6 +172,11 @@ export async function startHttpFront(listen: Address, targetPort: number): Promi
   const port = (server.address() as net.AddressInfo).port;
   return {
     port,
+    async leave(left) {
+      leaving = true;
+      await left;
+      server.closeIdleConnections();
+    },
     async stop(answerMs = 0, firstByteMs = answerMs) {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       if (pending.size > 0 && answerMs > 0) {

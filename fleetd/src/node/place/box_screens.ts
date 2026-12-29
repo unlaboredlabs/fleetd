@@ -18,7 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { openPicture } from "../desktop/picture_link.ts";
 import { type Launched as AppLaunched, type Lent, type PictureRun, type PictureSink, SIZE, type VideoKind } from "../desktop/screen.ts";
-import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../sandbox/remote/box_dir.ts";
 import { X, xauth } from "../desktop/x11.ts";
 import { detach, dialUntil, enc, hex, PATH, port, type ScreenBox, sh, shq, sweep, timing } from "./box_chrome.ts";
 

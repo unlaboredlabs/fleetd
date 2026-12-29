@@ -406,7 +406,7 @@ export class Live {
     readonly child: ChildProcess,
     readonly marker: string,
     readonly mapper: Driver,
-    readonly monitors: Pick<HostMonitors, "stop" | "hasActive" | "arm">,
+    readonly monitors: Pick<HostMonitors, "stop" | "hasActive" | "arm"> & { managed?: HostMonitors["managed"] },
     readonly cwd: string,
     env: Record<string, string | undefined>,
     readonly onEvent: (event: RunnerEvent) => void,
@@ -779,7 +779,7 @@ export class Live {
 
     this.#releaseServers();
     const found = this.#inspectUnpushed();
-    if (this.#ranShell && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
+    if (this.#ranShell && !this.monitors.managed && !this.monitors.hasActive() && found?.kind !== "running_check") this.#watchDetached(body.run_id);
     if (!found || this.#hasActiveWatch(Date.now())) {
       this.#queue.push(event);
       return;

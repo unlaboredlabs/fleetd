@@ -4,8 +4,8 @@
 //
 // The driver names an operation, once for its agent, and says `begin` or `follow` again on a new link for each it has
 // open. It keeps input and signals until `taken` covers them. An `end` comes only once the record has it, with every
-// change the command made. The driver says `gate` before a model call leaves and before a turn ends, and goes on
-// only at `gated`; before a command it needs none.
+// change the command made. The driver says `gate` as a model call leaves and before a turn ends. The model's
+// answer and the turn's end wait for `gated`; before a command it needs none.
 //
 // The conversation is the program's own file of it, as bytes. The service takes a gate and a talk in the order they
 // come, so a driver may send both at once and go on when both are answered.

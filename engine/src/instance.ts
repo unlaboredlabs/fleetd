@@ -784,7 +784,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
         Promise.all([
           // Its row says it is leaving from here on.
           db.live((sql) => sql`update instances set draining_teams = '{}' where instance_id = ${id}`).catch((error) => complain("drain", error)),
-          options.alone ? undefined : options.leave?.(),
+          options.alone ? undefined : front?.leave(options.leave?.()),
         ]).then(sendAppsOn),
       ]);
     } else await loop.stop();

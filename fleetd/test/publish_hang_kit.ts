@@ -1,0 +1,172 @@
+// A call to GitHub that never comes back, while publish.sh publishes an edge build for real (rollout.ts and its
+// signatures too) against a stand-in `gh` that keeps each release as a directory. On Dec 25 one such call held the
+// publish of 0.9.851 until its job's 10-minute limit, with the build listed and edge's copy half made. It is cut off
+// and tried again, whether GitHub had done nothing, half or all of it, and the releases end as they do without it.
+import { afterAll, expect, setDefaultTimeout } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseRollout } from "../src/update/rollout.ts";
+import { verifySigned } from "../src/update/signed.ts";
+import { tempHome } from "./helpers.ts";
+import { signerEnv, testKey } from "./release_signing.ts";
+import { RELEASE_ASSETS } from "./release_stand_in.ts";
+
+export let home: ReturnType<typeof tempHome>;
+export function setup() {
+  setDefaultTimeout(60_000);
+  home = tempHome();
+  afterAll(home.done);
+}
+
+export const ROOT = join(import.meta.dir, "../..");
+export const KEY = testKey();
+
+/** `gh release …` over `releases/<tag>/<file>`, each call logged as it starts and once GitHub is done with it. A line
+ * `<when> <times> <the call's start, `*` for anything>` in `hangs` makes that many such calls hang: `before` GitHub did
+ * anything, with `half` of the file there, or `after` it was all done. A space at its end counts, so that
+ * `…-fleetd-linux-x64 ` isn't its .lzma too; calls are counted as release_stand_in.ts locks, without `mkdir`. */
+export const GH = `#!/usr/bin/env bash
+${RELEASE_ASSETS}
+root="$ROOT_DIR"; call="$*"
+echo "ask $call" >> "$root/log"
+[ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
+when=""
+while IFS= read -r line; do
+  how="\${line%% *}"; line="\${line#* }"; times="\${line%% *}"; start="\${line#* }"
+  [[ "$call" == $start* ]] || continue
+  n=1; until (set -C; : > "$root/hung-\${start//\\//_}-$n") 2>/dev/null; do n=$((n + 1)); done
+  if [ "$n" -le "$times" ]; then when="$how"; fi
+done < "$root/hangs"
+if [ "$when" = before ]; then
+  if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
+  exec sleep 600
+fi
+if [ "$1" = api ]; then
+  shift; release_asset_api "$@" || exit 1
+  if [ "$when" = after ]; then
+    if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
+    exec sleep 600
+  fi
+  echo "done $call" >> "$root/log"; exit
+fi
+cmd="$2"; dir="$root/releases/$3"; shift 3
+case "$cmd" in
+  view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
+    [ "$*" != "--json assets" ] || release_assets "$dir" ;;
+  create) mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; } ;;
+  edit|delete-asset) [ -d "$dir" ] || exit 1 ;;
+  upload)
+    [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
+    clobber=false; files=()
+    for a in "$@"; do if [ "$a" = --clobber ]; then clobber=true; else files+=("$a"); fi; done
+    for f in "\${files[@]}"; do
+      to="$dir/$(basename "$f")"
+      if [ -e "$to" ]; then [ "$clobber" = true ] || { echo "asset under the same name already exists" >&2; exit 1; }; rm "$to"; fi
+      if [ "$when" = half ]; then
+        head -c 3 "$f" > "$to"
+        if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
+        exec sleep 600
+      fi
+      cp "$f" "$to"
+    done ;;
+  download)
+    names=(); into=.; clobber=false
+    while [ $# -gt 0 ]; do case "$1" in -p) names+=("$2"); shift 2;; -D) into="$2"; shift 2;; --clobber) clobber=true; shift;; *) shift;; esac; done
+    got=false
+    for n in "\${names[@]}"; do
+      [ -f "$dir/$n" ] || continue
+      if [ "$when" = half ]; then
+        head -c 3 "$dir/$n" > "$into/$n"
+        if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
+        exec sleep 600
+      fi
+      [ ! -e "$into/$n" ] || [ "$clobber" = true ] || { echo "$into/$n already exists" >&2; exit 1; }
+      mkdir -p "$into"; cp "$dir/$n" "$into/$n"; got=true
+    done
+    [ "$got" = true ] || { echo "no assets match the file pattern" >&2; exit 1; } ;;
+esac
+if [ "$when" = after ]; then
+  if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
+  exec sleep 600
+fi
+echo "done $call" >> "$root/log"
+`;
+
+export type Published = { status: number | null; log: string; releases: Record<string, Record<string, string>>; calls: string[]; dir: string };
+
+/** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try. */
+export async function publish(name: string, hangs: string[]): Promise<Published> {
+  const dir = join(home.dir, name);
+  const releases = join(dir, "releases");
+  // The edge release is there from the start, as rollout.ts expects.
+  for (const d of ["bin", "dist", "home", "releases/edge"]) mkdirSync(join(dir, d), { recursive: true });
+  writeFileSync(join(dir, "bin/gh"), GH, { mode: 0o755 });
+  const env = {
+    PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    HOME: join(dir, "home"),
+    TMPDIR: process.env.TMPDIR ?? "/tmp",
+    ROOT_DIR: dir,
+    ...signerEnv(dir, KEY.key, [KEY.cert]),
+    GITHUB_REPOSITORY: "unlaboredlabs/fleetd",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "a",
+    GIT_AUTHOR_EMAIL: "a@example.invalid",
+    GIT_COMMITTER_NAME: "a",
+    GIT_COMMITTER_EMAIL: "a@example.invalid",
+    CHANNEL: "edge",
+    CLI_PUBLISH: "true",
+    GH_TOKEN: "x",
+    ROLLOUT_SETTLE_MS: "0",
+    ROLLOUT_GH_RETRY_MS: "0",
+  };
+  const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: dir, env }).stdout.toString().trim();
+  git("init", "-q", "-b", "main");
+  git("init", "-q", "--bare", `${dir}/origin.git`);
+  git("remote", "add", "origin", `${dir}/origin.git`);
+  const one = async (build: string, app: boolean, limits = {}) => {
+    git("commit", "-q", "--allow-empty", "-m", `Build ${build}`);
+    Bun.spawnSync(["rm", "-rf", join(dir, "dist")]);
+    mkdirSync(join(dir, "dist"));
+    writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), `the CLI of ${build}\n`);
+    if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
+    if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
+    // Killed past any limit of its own: without one it would sit on a hanging call for ever.
+    const run = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh")], {
+      cwd: dir,
+      env: { ...env, ...limits, VERSION: `${build}+20261225.abcdef0`, BUILD: build, APP_BUILT: String(app), RELEASE_SHA: git("rev-parse", "HEAD") },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
+    const [out, err] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
+    return { exitCode: await run.exited, log: out + err };
+  };
+  writeFileSync(join(dir, "hangs"), "");
+  const before = await one("0.9.11", true);
+  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  writeFileSync(join(dir, "log"), "");
+  writeFileSync(join(dir, "hangs"), hangs.map((h) => `${h}\n`).join(""));
+  const ran = await one("0.9.12", false, hangs.length > 0 ? { NET_TRY: "1" } : {});
+  const held = Object.fromEntries(readdirSync(releases).map((tag) => [tag, Object.fromEntries(readdirSync(join(releases, tag)).map((f) => [f, readFileSync(join(releases, tag, f), "latin1")]))]));
+  return { status: ran.exitCode, log: ran.log, releases: held, calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n"), dir };
+}
+const signed = (p: Published, name: "release" | "rollout") => new TextDecoder().decode(verifySigned(name, Buffer.from(p.releases.edge![`${name}.signed`]!, "latin1"), [KEY.cert]));
+/** Edge's signed files check, say what the plain ones beside them do, and name only files that are there. */
+export function consistent(p: Published) {
+  const release = signed(p, "release");
+  expect(release).toBe(p.releases.edge!["release.json"]!);
+  const pins = Object.entries((JSON.parse(release) as { sha256: Record<string, string> }).sha256);
+  expect(pins.length).toBeGreaterThan(0);
+  for (const [name, sha] of pins) {
+    const pin = name.replace(/(\.AppImage)?$/, (ext) => `-${sha.slice(0, 16)}${ext}`);
+    expect(new Bun.CryptoHasher("sha256").update(Buffer.from(p.releases.edge![pin] ?? "", "latin1")).digest("hex")).toBe(sha);
+  }
+  const rollout = signed(p, "rollout");
+  expect(rollout).toBe(p.releases.edge!["rollout.json"]!);
+  for (const b of parseRollout(rollout).builds) {
+    for (const [name, sha] of Object.entries(b.sha256)) if (name.startsWith("fleetd-bun-")) expect(p.releases[`build-${b.build}`]).toHaveProperty(`${name}-${sha.slice(0, 16)}`);
+  }
+  const { build, appVersion, sha256 } = JSON.parse(release) as { build: string; appVersion: string; sha256: Record<string, string> };
+  return { release: { build, appVersion, sha256 }, builds: parseRollout(rollout).builds.map((b) => b.build) };
+}

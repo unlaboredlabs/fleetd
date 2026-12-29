@@ -99,6 +99,20 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   const dir = join(dirname(pair.doors.model), "host");
   mkdirSync(dir, { mode: 0o700 });
   let host: { program: ProgramHost; started: ReturnType<ProgramHost["start"]> } | undefined;
+  // The host sends wakes on a private path. A command can replace sockets in its own home.
+  const nodeSocket = join(dir, "node.sock");
+  const wakes = createServer((socket) => door("node", socket.on("error", () => {})));
+  await new Promise<void>((resolve, reject) => wakes.once("error", reject).listen(nodeSocket, resolve));
+  const monitor = createServer((socket) => {
+    const current = host;
+    void firstLine(socket).then(({ line }) => {
+      const answer = current?.program.monitor(line) ?? { ok: false, error: "No session for this Monitor." };
+      socket.end(`${JSON.stringify(answer)}\n`);
+    }).catch(() => socket.destroy());
+  });
+  const path = join(tools, "monitor.sock");
+  await new Promise<void>((resolve, reject) => monitor.once("error", reject).listen(path, resolve));
+  chmodSync(path, 0o666);
   /** A link to the driver that came before there was a program to drive. */
   let early: ReturnType<typeof linked> | undefined;
   const start = (given: Start) => {
@@ -106,7 +120,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     const lacks = wallOf(row.name, given);
     if (lacks.length) throw new Error(`${row.name} isn't started without what its walls were checked with: ${lacks.join("; ")}`);
     const from = { ...given, env: { ...BOX_ENV, ...given.env, HOME: HOME_IN_BOX } };
-    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, mask, maskBytes, requestMasker: () => requests, serveCommands });
+    const program = new ProgramHost({ start: from, program: row.prepare(from, dir, MODEL_URL), box: pair, dir, nodeSocket, mask, maskBytes, requestMasker: () => requests, serveCommands });
     if (early) program.connect(early);
     early = undefined;
     const mine = { program, started: program.start() };
@@ -229,6 +243,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     joined: network.joined,
     close: async () => {
       node.close();
+      wakes.close();
+      monitor.close();
       await network.set(null).catch(() => {});
       early?.close();
       const last = host;

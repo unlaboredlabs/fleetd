@@ -9,7 +9,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { dirname, join } from "node:path";
 import { FLEETD_PATH, fetched, hosted, parse, word } from "../../src/sandbox/providers/recipe.ts";
 import { TESTED } from "../../src/node/runner/claude_pins.ts";
-import { BOX_DIR, bootArgv, guestLauncher, guestService, secretFile, setBoxDir, stageArgv } from "../../src/node/sandbox/remote/bootstrap.ts";
+import { bootArgv, guestLauncher, guestService, secretFile, stageArgv } from "../../src/node/sandbox/remote/bootstrap.ts";
+import { BOX_DIR, setBoxDir } from "../../src/node/sandbox/remote/box_dir.ts";
 import { prepare, type BoxFs } from "../../src/node/sandbox/remote/box_files.ts";
 
 const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "fleetd-recipe-shell-"));

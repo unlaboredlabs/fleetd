@@ -4,7 +4,7 @@ export function testEnv(scope: "child" | "runner" = "child"): Record<string, str
   const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
   const names = ["TMPDIR"];
   if (scope === "runner") names.push(
-    "HOME", "XDG_CACHE_HOME", "CI", "BUN_TEST_WORKER_ID", "TEST_DATABASE_URL", "TEST_PGBOUNCER",
+    "HOME", "XDG_CACHE_HOME", "CI", "BUN_TEST_WORKER_ID", "TEST_DATABASE_URL", "TEST_PGBOUNCER", "TEST_POOLERS",
     "ENGINE_TEAMS",
     "TEST_LIMITED_BOT", // test/harness.ts `EXTRA_LIMITED_BOT`
   );
