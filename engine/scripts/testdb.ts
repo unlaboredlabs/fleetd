@@ -98,10 +98,10 @@ function claim(): void {
 }
 
 /**
- * Stops the poolers whose folders are in $1 (test/harness.ts `pooler`), found by the config each was started on, which
- * names that folder: the files in it may be gone, as the next run clears `.testdb/`.
+ * Stops the poolers whose folders are in $1, found by the command test/harness.ts `pooler` starts each with, `pgbouncer -d`
+ * and its config there: the files may be gone, as the next run clears `.testdb/`, and another program may have one open.
  */
-const STOP_POOLERS = `ps -ww -eo pid=,args= | grep -F "$1/" | grep -F /pgbouncer.ini | while read -r pid _; do kill "$pid"; done`;
+const STOP_POOLERS = `ps -ww -eo pid=,args= | grep -F -- " -d $1/" | grep -E '^ *[0-9]+ [^ ]*pgbouncer[^ /]* -d .*/pgbouncer[.]ini$' | while read -r pid _; do kill "$pid"; done`;
 
 /**
  * The run's one watcher: when this process is gone, killed outright too, it stops `server`, if that

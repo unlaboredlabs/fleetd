@@ -18,11 +18,18 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Stands for a server or a pooler: a process that names the file it was started on and doesn't end by itself. */
-function daemon(file: string): number {
+/** A process that has `file` open and doesn't end by itself: stands for a server, or is someone reading along. */
+function reader(file: string): number {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, "");
   const { pid } = Bun.spawn(["tail", "-f", file], { env: testEnv(), stdout: "ignore", stderr: "ignore" });
+  pids.push(pid);
+  return pid;
+}
+
+/** Stands for a pooler: a process with the command line test/harness.ts starts one with, which waits on its input. */
+function pooler(config: string): number {
+  const { pid } = Bun.spawn(["sh"], { argv0: `/usr/sbin/pgbouncer -d ${config}`, env: testEnv(), stdin: "pipe", stdout: "ignore", stderr: "ignore" });
   pids.push(pid);
   return pid;
 }
@@ -31,8 +38,8 @@ for (const next of ["", ", also when the next run clears its files at once"]) te
   const kept = join(dir, next ? "cleared" : "left");
   const poolers = join(kept, "poolers");
   const data = join(kept, "data");
-  const left = [daemon(join(data, "postgresql.conf")), daemon(join(poolers, "one/pgbouncer.ini")), daemon(join(poolers, "two/pgbouncer.ini"))];
-  const another = daemon(join(kept, "poolers-of-another-run/one/pgbouncer.ini"));
+  const left = [reader(join(data, "postgresql.conf")), pooler(join(poolers, "one/pgbouncer.ini")), pooler(join(poolers, "two/pgbouncer.ini"))];
+  const others = [pooler(join(kept, "poolers-of-another-run/one/pgbouncer.ini")), reader(join(poolers, "one/pgbouncer.ini"))];
   const script = `import { watch } from ${JSON.stringify(testdb)};
 watch(${JSON.stringify(poolers)}, { pid: ${left[0]}, data: ${JSON.stringify(data)} });
 console.log("up");
@@ -50,7 +57,7 @@ setInterval(() => {}, 1e6);`;
   for (const end = Date.now() + 15_000; (left.some(runs) || existsSync(poolers)) && Date.now() < end; ) await Bun.sleep(50);
   expect(left.map(runs)).toEqual([false, false, false]);
   expect(existsSync(poolers)).toBe(false);
-  expect(runs(another)).toBe(true);
+  expect(others.map(runs)).toEqual([true, true]);
 }, 30_000);
 
 test("a run asks for a place once, also where the machine hands out none and says nothing", () => {

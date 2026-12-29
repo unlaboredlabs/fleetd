@@ -188,7 +188,7 @@ async function pooler(binary: string, postgres: URL, password: string): Promise<
   // Started as a daemon (-d): bun test kills every child process still running when a test times out, and the
   // pooler is the whole file's, not the test's. As a daemon it is no child of this process, and a test that times
   // out leaves it to the tests after it. It is stopped by its pid; one its process left is stopped as the run ends, by
-  // the pid file in its folder (scripts/testdb.ts `watch`).
+  // the command it was started with (scripts/testdb.ts `watch`).
   const starter: Subprocess = Bun.spawn([binary, "-d", join(dir, "pgbouncer.ini")], { env: testEnv(), stdout: "ignore", stderr: "ignore" });
   if ((await starter.exited) !== 0) throw new Error("pgbouncer didn't start");
   // The daemon writes its pid once it has left the process that started it.
