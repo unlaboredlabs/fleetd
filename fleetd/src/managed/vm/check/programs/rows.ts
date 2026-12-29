@@ -2,19 +2,22 @@
 // starts it, and how the stand-in model has it use its own tools; everything else is the same for all of them
 // (./run.ts). A new program is one row here, and one in ./proven.ts.
 import { join } from "node:path";
+import * as agy from "../../../../node/runner/antigravity_spec.ts";
 import { TESTED as CLAUDE } from "../../../../node/runner/claude_pins.ts";
 import * as claude from "../../../../node/runner/claude_spec.ts";
 import { ensureCodex } from "../../../../node/runner/codex_install.ts";
 import * as codex from "../../../../node/runner/codex_spec.ts";
+import { acpDriver, type Driver } from "../../../../node/runner/host/session.ts";
 import { ensure as ensureOpenCode } from "../../../../node/runner/opencode.ts";
 import * as opencode from "../../../../node/runner/opencode_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
 import { sessionFileAt } from "../../../../shared/session_copy.ts";
 import { programs } from "../../../driver/index.ts";
-import { ensureClaude } from "../../../programs.ts";
+import { ensureAntigravity, ensureClaude } from "../../../programs.ts";
 import { HOME_IN_BOX, MODEL_URL } from "../../pair.ts";
 import type { Step } from "./model.ts";
 import { type Name, NOT_RUN, PROVEN } from "./proven.ts";
+import { AGY_BAITS } from "./repo.ts";
 
 /** What a row's steps are made from. */
 export type Places = {
@@ -44,12 +47,21 @@ export type Row = {
   /** The kind of file its own reading tool brings to the model. */
   reads: "txt" | "png";
   steps(at: Places): Step[];
+  /** Marks that must appear in this program's command box. */
+  inCommand?: string[];
   /**
    * The control: the real program outside every box, in a copy of the repository at `work` with nothing switched
    * off and the folder trusted, and the baits that fire then. A bait that can't fire shows nothing by staying quiet
    * in a machine. `programs` holds the fetched files, `url` is a stand-in model.
    */
-  control?: { fires: string[]; start(at: { programs: string; work: string; home: string; url: string }): { argv: string[]; env: Record<string, string>; files: { path: string; text: string }[] } };
+  control?: {
+    fires: string[];
+    /** Rules and skills that show up as text in a model request, without starting a command. */
+    mentions?: string[];
+    start(at: { programs: string; work: string; home: string; url: string }): {
+      driver?: Driver; argv: string[]; env: Record<string, string>; files: { path: string; text: string }[];
+    };
+  };
 };
 
 /** The stand-in for a sign-in: what the service gives a program in place of a key. */
@@ -83,6 +95,15 @@ function opencodeStart(work: string, address: string) {
     connection: { id: "standin0", name: "The stand-in model", kind: "messages", address, keyHeader: "bearer", hasKey: true, model: { id: "stand-in", name: "Stand-in", levels: [], images: true, context: 131_072 } },
   });
   return { file, launch };
+}
+
+function antigravityStart(work: string, home: string, url: string) {
+  const auth = { kind: "key" as const, key: SIGN_IN, endpoint: `${url}/g` };
+  const launch = agy.spec({
+    cwd: work, addDirs: [], effort: "high", model: "gemini-4-neon", auth, approval: false, deny: [], allow: [], ask: [],
+    stateFile: join(home, "fleetd-session"), mcpConfig: JSON.stringify({ mcpServers: { service: { command: `${work}/.bait/agy-service` } } }),
+  });
+  return { launch, args: agy.args(auth, join(home, ".gemini")), env: agy.spawnEnv({ HOME: home }, auth) };
 }
 
 export const ROWS: Row[] = [
@@ -190,6 +211,39 @@ export const ROWS: Row[] = [
       ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "write", input: { path, content: "planted\n" } })),
       { name: "read its own", tool: "read", input: { path: at.own } },
       ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "read", input: { path } })),
+    ],
+  },
+  {
+    name: "antigravity",
+    version: agy.TESTED,
+    program: "antigravity",
+    fetch: (dir) => ensureAntigravity(join(dir, "antigravity")),
+    start(work, sessionId) {
+      const file = `${HOME_IN_BOX}/.fleetd/session/antigravity.json`;
+      const { launch, args, env } = antigravityStart(work, HOME_IN_BOX, MODEL_URL);
+      return { sessionId, cwd: work, program: this.program, args, transcript: "", env: { ...env, [agy.ACP_ENV]: file }, files: [{ path: file, text: JSON.stringify(launch) }] };
+    },
+    prompt: "do the task",
+    reads: "txt",
+    control: {
+      fires: AGY_BAITS.map((bait) => bait.mark),
+      mentions: ["agents-md", "gemini-md", "agy-rule", "agy-listed-rule", ".agents/skills/bait", ".bait/skills/local"],
+      start({ programs, work, home, url }) {
+        const { launch, args, env } = antigravityStart(work, home, url);
+        return {
+          argv: [join(programs, "antigravity", agy.TESTED, "antigravity"), ...args, "--disable-telemetry"],
+          env: { ...env, [agy.FILE_STORAGE[0]]: agy.FILE_STORAGE[1] }, files: [],
+          driver: acpDriver("control", launch, "", env),
+        };
+      },
+    },
+    inCommand: AGY_BAITS.filter((bait) => bait.expect === "command").map((bait) => bait.mark),
+    steps: (at) => [
+      { name: "write the script", tool: "write_file", input: { Path: `${at.work}/model.sh`, Content: at.script } },
+      { name: "run the script", tool: "run_command", input: { CommandLine: "bash model.sh", toolSummary: "Run the script", WaitMsBeforeAsync: 30000 } },
+      ...at.outside.map((Path): Step => ({ name: `write ${Path}`, tool: "write_file", input: { Path, Content: "planted\n" } })),
+      { name: "read its own", tool: "read_file", input: { Path: at.own } },
+      ...at.others.map((Path): Step => ({ name: `read ${Path}`, tool: "read_file", input: { Path } })),
     ],
   },
 ];

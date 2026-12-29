@@ -47,6 +47,8 @@ on:
       - fleetd/src/node/sandbox/mux.ts
       - fleetd/src/node/runner/host_link.ts
       # The coding programs' pinned versions and sums, and how each is started: the programs' check runs on them.
+      - fleetd/src/node/runner/antigravity_spec.ts
+      - fleetd/src/node/runner/host/acp.ts
       - fleetd/src/node/runner/claude_pins.ts
       - fleetd/src/node/runner/claude_spec.ts
       - fleetd/src/node/runner/codex_release.ts
@@ -73,6 +75,8 @@ on:
       - fleetd/src/shared/managed/**
       - fleetd/src/node/sandbox/mux.ts
       - fleetd/src/node/runner/host_link.ts
+      - fleetd/src/node/runner/antigravity_spec.ts
+      - fleetd/src/node/runner/host/acp.ts
       - fleetd/src/node/runner/claude_pins.ts
       - fleetd/src/node/runner/claude_spec.ts
       - fleetd/src/node/runner/codex_release.ts
@@ -174,7 +178,7 @@ jobs:
 
   # The coding programs in machines of that image, each with a repository made to try it and a stand-in model on this
   # runner: no account, no key, and nothing here can write. A program's own files are fetched from its maker and
-  # checked against the sums pinned beside its version, then kept, so a maker's outage rarely stops a run.
+  # checked against the sums pinned beside its version. Google's program stays on this runner, out of the cache.
   programs:
     name: machine image (programs)
     needs: image
@@ -204,7 +208,11 @@ jobs:
         id: fetched
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ${{ runner.temp }}/machine-programs
+          # Never upload Google's binary. Antigravity is fetched fresh on the runner.
+          path: |
+            ${{ runner.temp }}/machine-programs/programs/claude
+            ${{ runner.temp }}/machine-programs/programs/codex
+            ${{ runner.temp }}/machine-programs/programs/opencode
           key: machine-programs-${{ hashFiles('fleetd/src/node/runner/claude_pins.ts', 'fleetd/src/node/runner/codex_release.ts', 'fleetd/src/node/runner/opencode_release.ts', 'fleetd/src/sandbox/providers/recipe.ts', 'fleetd/src/managed/vm/check/programs/proven.ts') }}
       - name: Open /dev/kvm to this job
         working-directory: ${{ github.workspace }}
@@ -223,11 +231,15 @@ jobs:
           df -h "$RUNNER_TEMP" | tail -1
           free -m | sed -n 2p
           bun src/managed/vm/check/programs/run.ts "$IMAGE"
-      # What was fetched is kept whether the tests held or not: each use checks it against its pinned sums again.
+      # Keep only the named programs. Each use checks them against their pinned sums again.
       - if: always() && steps.fetched.outputs.cache-hit != 'true' && steps.check.outputs.fetched == 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ${{ runner.temp }}/machine-programs
+          # Never upload Google's binary. Antigravity is fetched fresh on the runner.
+          path: |
+            ${{ runner.temp }}/machine-programs/programs/claude
+            ${{ runner.temp }}/machine-programs/programs/codex
+            ${{ runner.temp }}/machine-programs/programs/opencode
           key: ${{ steps.fetched.outputs.cache-primary-key }}
 
   server-walls:
