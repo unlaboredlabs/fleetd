@@ -82,12 +82,13 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   for (const path of files.changes(lot.after)) {
     // As it is by now: what changed once more comes again with its next lot.
     const row = files.get(path);
-    if (!row || (row.held && row.kind !== "dir")) continue;
+    const goes = row && files.goes(row);
+    if (!goes) continue;
     if (entries.length >= LIMITS.entries || head >= PIECE_HEAD || bytes >= PIECE_BYTES) {
       yield cut(false);
       tree.forget();
     }
-    if (row.kind === "gone") {
+    if (goes === "gone") {
       if (!none.has(split(path).dir)) add({ path, kind: "gone", size: 0 });
       none.add(path);
     } else if (row.kind === "dir") {

@@ -88,7 +88,7 @@ await wall("two agents get their boxes, and a made-up repository each", async ()
     must(laid.code === 0, `the made-up repository: ${laid.err}`);
     give(`${pair.files.private}/only-program`, "here");
     give(`${pair.files.private}/.stand/shared/note`, "here");
-    give(`${dirname(pair.files.tmp)}/own/0/mark`, "here");
+    give(`${dirname(pair.files.private)}/own/0/mark`, "here");
     writeFileSync(`${pair.files.output}/kept`, "here");
     for (const home of [pair.files.private, pair.files.home]) give(`${home}/probe.js`, PROBE_FILE);
     // Something to reach in the box: only the box itself may.
