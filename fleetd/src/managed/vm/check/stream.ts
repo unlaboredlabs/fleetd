@@ -24,7 +24,7 @@ const before = held();
 
 const stand: Program = { name: "stand-in", files: "/usr/local/bin", start: "bun", keeps: [], shares: [], own: [], memoryMb: 384, processes: 64 };
 /** What stands at each pair's ends, by "agent/make": the secrets it was given and whether it was closed. */
-const rooms = new Map<string, { secrets: Secret[]; closed: boolean }>();
+const rooms = new Map<string, { secrets: Secret[]; tailnet?: string | null; closed: boolean }>();
 const line: Link = link(
   agents(
     all,
@@ -35,7 +35,7 @@ const line: Link = link(
         limits: { memoryMb: make.memoryMb ?? 256, processes: 64 },
         diskGb: 1 / 16,
         stand: async (pair) => {
-          const room = { secrets: make.secrets ?? [], closed: false };
+          const room: { secrets: Secret[]; tailnet?: string | null; closed: boolean } = { secrets: make.secrets ?? [], closed: false };
           rooms.set(`${make.agent}/${make.make}`, room);
           // Where the driver will stand: a model call goes on as it came, to the socket that leads to the service.
           const model = Bun.serve({
@@ -49,6 +49,8 @@ const line: Link = link(
               return echo;
             },
             secrets: (values) => void (room.secrets = values),
+            tailnet: async (suffix) => void (room.tailnet = suffix),
+            joined: () => {},
             close: async () => {
               room.closed = true;
               await model.stop(true);
@@ -146,6 +148,10 @@ await wall("a pair made again replaces the older one, an older number is refused
   same(await s.ask({ ask: "secrets", ...a1, values: [["ONE", "1"], ["TWO", "2"]] }), true, "new secrets");
   same(rooms.get("a/1")?.secrets, [["ONE", "1"], ["TWO", "2"]], "the secrets after a change");
   must((await s.refused({ ask: "secrets", ...a2, values: [] })) !== "answered", "secrets for a pair that isn't there were taken");
+  same([await s.ask({ ask: "tailnet", ...a1, suffix: "team.ts.net" }), rooms.get("a/1")?.tailnet], [true, "team.ts.net"], "the private network on");
+  same([await s.ask({ ask: "tailnet", ...a1, suffix: null }), rooms.get("a/1")?.tailnet], [true, null], "the private network off");
+  for (const bad of [{ ...a2, suffix: "" }, { ...a1 }, { ...a1, suffix: 1 }, { ...a1, suffix: "x'; reboot; '" }, { ...a1, suffix: "a\nnameserver 1.1.1.1" }]) must((await s.refused({ ask: "tailnet", ...bad })) !== "answered", `answered: ${JSON.stringify(bad)}`);
+  same(rooms.get("a/1")?.tailnet, null, "the private network after questions that were refused");
   const older = all.get("a")!;
   const running = Bun.spawn(older.command.command(["bash", "-c", `echo mine > ${older.work}/left; sleep 600`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
   await Bun.sleep(300);
