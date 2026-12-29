@@ -12,7 +12,7 @@ import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, START_MS
 import { PERMIT_MS, type Poolward, poolward, type Report, SAID_CHARS, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
-import { FakeNets, FakeVms } from "./fake-vms.ts";
+import { FakeNets, FakeVms } from "../fakes/vms.ts";
 
 // A test here is hundreds of turns of the loop, each with a write of the kept file: well under a second alone, and
 // more than the usual five beside other work on a busy devbox.

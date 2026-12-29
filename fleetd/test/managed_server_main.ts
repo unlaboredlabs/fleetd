@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cli } from "../src/managed/server/cli.ts";
-import { FakeNets, FakeVms } from "./fake-vms.ts";
+import { FakeNets, FakeVms } from "../fakes/vms.ts";
 
 const root = process.env.FAKE_SERVER_ROOT!;
 cli(process.argv.slice(2), {
