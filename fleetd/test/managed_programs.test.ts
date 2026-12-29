@@ -43,7 +43,8 @@ test("starts share one verified Claude download and repair a changed file", asyn
 });
 
 /** An address that fails in its own way the first `bad` times it is asked, then serves the program. */
-function address(bad: number, how: "silent" | "503" | "late" | "wrong" | "slow") {
+// `giveUpMs`: far off where the file is to come in the end, so a busy devbox doesn't end it first.
+function address(bad: number, how: "silent" | "503" | "late" | "wrong" | "slow", giveUpMs = 10_000) {
   let asked = 0;
   const from = Bun.serve({
     port: 0,
@@ -71,7 +72,7 @@ function address(bad: number, how: "silent" | "503" | "late" | "wrong" | "slow")
     },
   });
   const said: string[] = [];
-  const times = { stallMs: 300, pauseMs: 50, giveUpMs: 1_000 };
+  const times = { stallMs: 300, pauseMs: 50, giveUpMs };
   const get = (_: string, path: string) => fetched(`http://127.0.0.1:${from.port}/a/claude?signature=abc`, path, (line) => said.push(line), times);
   return { get, said, asked: () => asked, host: `127.0.0.1:${from.port}`, stop: () => from.stop(true) };
 }
@@ -96,7 +97,7 @@ test("a program's download that goes silent, answers 503 or answers late is aske
 
 test("a program's download that never comes fails the start with its last reason, and a wrong file is not asked for again", async () => {
   const { dir, start, target } = fixture();
-  const never = address(Infinity, "503");
+  const never = address(Infinity, "503", 1_000);
   const wrong = address(Infinity, "wrong");
   try {
     const began = performance.now();
@@ -107,7 +108,7 @@ test("a program's download that never comes fails the start with its last reason
     expect(failed).toMatch(new RegExp(`^${never.host}: its address answers 503, after ${never.said.length + 1} tries in \\d s$`));
     // One that still comes when the time is over is cut there, or it would never end: an agent's end waits behind
     // its start.
-    const slow = address(Infinity, "slow");
+    const slow = address(Infinity, "slow", 1_000);
     const cut = await ensureClaude(dir, slow.get, sum).catch((e: Error) => e.message);
     expect(cut).toMatch(new RegExp(`^${slow.host}: not all of it came in time, after 1 tries in \\d s$`));
     expect(slow.said).toEqual([]);
