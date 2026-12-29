@@ -23,8 +23,9 @@
 # Published: one release of this repo, `managed-files`, holds each file under its SHA-256 as its name, so its address
 # is https://github.com/unlaboredlabs/fleetd/releases/download/managed-files/<sha256>. A server knows the sums and
 # sizes from the pins compiled into it and checks what it fetched, so the release needn't be trusted, and a name that
-# is there is never replaced. Only a run on main publishes, after the walls held, with the run's own token: no key of
-# ours, and a pull request's run (a fork's too) has no job that can write.
+# is there is never replaced. Only a run on main publishes, and only once every other job of that run held: the
+# machine's walls, each program's row and the server's walls. It publishes with the run's own token: no key of ours,
+# and a pull request's run (a fork's too) has no job that can write.
 #
 # What is published is ours to publish: the kernel we build and a root of Ubuntu's packages with bun, node and gh, all
 # free software. The hypervisor stays at its makers' address (pins.ts), and no coding program is in the image: a
@@ -248,9 +249,10 @@ jobs:
               nft --version && conntrack --version && ip -V
               bun test test/managed_net.test.ts'
 
+  # After every other job, and only when each of them held: a job that failed leaves this one out.
   publish:
     name: machine image (publish)
-    needs: [image, programs]
+    needs: [image, programs, server-walls]
     if: github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
