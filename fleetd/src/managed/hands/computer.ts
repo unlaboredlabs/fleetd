@@ -31,6 +31,7 @@ import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
 import { BOX_ENV } from "../vm/pair.ts";
+import { CONTAINERS } from "./containers.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
@@ -227,6 +228,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
       stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
       cgroup: commands,
+      containers: CONTAINERS,
       output: { path: output, dir: output },
       // Here everything comes back.
       returnBytes: Number.POSITIVE_INFINITY,

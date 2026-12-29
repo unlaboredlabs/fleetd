@@ -8,7 +8,7 @@ import { classify } from "../../node/runner/host/failure.ts";
 import { StreamMapper } from "../../node/runner/host/mapper.ts";
 import { claudeDriver } from "../../node/runner/host/session.ts";
 import { jsonLines } from "./conversation.ts";
-import { type Program, shell, type Start } from "./program.ts";
+import { lastEval, type Program, shell, type Start } from "./program.ts";
 import { WEB_ENV } from "../vm/pair.ts";
 
 function results(message: any): string[] {
@@ -71,17 +71,16 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
     command(argv) {
       const script = shell(argv);
       if (script === undefined) return { by: "program" };
-      // Claude puts the model's text in one shell-quoted argument to eval, then records the new cwd.
-      const wrapper = /&&\s+eval (.+?)(?: < \/dev\/null)? && pwd -P >\| \S+$/s.exec(script);
-      const arg = wrapper?.[1];
-      if (!arg) {
-        if (script.includes(".claude/shell-snapshots/") && !script.includes("eval ")) return { by: "program" };
-        return { command: script };
+      // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in, in a
+      // file only it names so, after a line of its own. A repository's own hook comes this way too, without these: all of it counts.
+      // The rest around the text changes with its versions: a text not found is "", which goes to the computer and is counted.
+      const last = lastEval(script);
+      if ((last?.before ?? script).includes("\\builtin shopt -u extglob") && />\|?\s*\/(?:[^\s'"`;&|$()<>]*\/)?claude-[0-9a-f]{4,}-cwd\s*$/.test(script)) {
+        return { command: last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "" };
       }
-      if (/^[\w./:-]+$/.test(arg)) return { command: arg };
-      if (!arg.startsWith("'") || !arg.endsWith("'")) return { command: "" };
-      const parts = arg.slice(1, -1).split(/'(?:\\'|"'")'/);
-      return { command: parts.some(part => part.includes("'")) ? "" : parts.join("'") };
+      // At its start it saves what a login shell sets up, for the commands after it.
+      if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };
+      return { command: script };
     },
   };
 }

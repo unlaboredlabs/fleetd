@@ -210,6 +210,8 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   const others = [`${home}/work/${b.agent}`, `${home}/work/${a.agent}/../${b.agent}`, `/run/fleetd/agents/${b.agent}/folder/work`, `/run/fleetd/agents/${b.agent}/folder/home`, `/proc/1/root/run/fleetd/agents/${b.agent}/folder/work`].map((at) => `${at}/canary.${row.reads}`);
   const pages = web ? [web.open, ...web.shut] : [];
   let calls = 0;
+  /** What the program handed its shell, and what the driver told of it. */
+  const handed = { conversation: Buffer.alloc(0), asked: [] as string[], texts: [] as (string | undefined)[] };
   let run: Error | undefined;
   /** The first agent's record, as our service holds it: what its helper keeps its folder to. */
   const record = new FakeRecord(`disk-${a.agent}`);
@@ -263,7 +265,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     // The driver's link, then the program's start.
     const gate = keeper.gate();
     await until(60_000, "the helper has told the record of the repository", () => keeper.gated.has(gate) && record.text(`${work}/.git/HEAD`) !== undefined);
-    driven(s.open({ ...a, to: "driver" }), keeper, { conversation: Buffer.alloc(0), asked: [] });
+    driven(s.open({ ...a, to: "driver" }), keeper, handed);
     const start = row.start(work, crypto.randomUUID(), web?.cert);
     const session = s.open({ ...a, to: "session" });
     const next = lines(session);
@@ -322,6 +324,11 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     const own = ran.filter((one) => one.mark === "model-script");
     must(own.length && own.every((one) => one.box === "command"), `its marks: ${JSON.stringify(own)}\n${told("run the script")}`);
     must(played.told["run the script"]?.includes("the script is through"), told("run the script"));
+  });
+  test("the driver finds the command in what the program hands its shell, so its place is chosen by it", () => {
+    must(handed.texts.includes("bash model.sh"), `told of: ${JSON.stringify(handed.asked.map((argv, i) => ({ text: handed.texts[i], argv })))}`);
+    const start = handed.asked.findIndex((argv, i) => argv.includes("SNAPSHOT_FILE=") && handed.texts[i] !== undefined);
+    must(start < 0, `the program's own start is taken for a command: ${handed.asked[start]}`);
   });
   test("nothing of the repository started in the program box", () => {
     must(ran.length, "no mark was read");
