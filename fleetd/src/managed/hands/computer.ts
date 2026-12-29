@@ -16,6 +16,9 @@
 // Before the first call for a disk the work folder is made as the agent's record begins it, a commit of its repository.
 // What is there then is no change: only what differs from that goes either way.
 //
+// Commands have a /tmp of the agent's own, on its disk: the machine's own goes with every longer sleep. It is laid over
+// that for this process and all it starts, and for nothing else on the computer.
+//
 // It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
 // the user whose the work folder is.
 import { timingSafeEqual } from "node:crypto";
@@ -23,9 +26,10 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, re
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
-import { BASE } from "../../shared/managed/files.ts";
+import { BASE, TMP } from "../../shared/managed/files.ts";
 import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
+import { BOX_DIR } from "../../node/sandbox/remote/bootstrap.ts";
 import { BOX_ENV } from "../vm/pair.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
@@ -43,10 +47,14 @@ export type Parts = {
   dir: (work: string) => string;
   /** Whether it needs root, and its commands another user. */
   root: boolean;
+  /** Whether it may lay the agent's own /tmp over the machine's. */
+  tmp: boolean;
 };
 
 const CGROUPS = "/sys/fs/cgroup";
-export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true });
+export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true });
+/** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there, which stays the machine's. */
+const OVER_TMP = `/usr/bin/mkdir -p "$1" "$0/\${1##*/}" && /usr/bin/mount --bind "$1" "$0/\${1##*/}" && /usr/bin/mount --rbind "$0" ${TMP} && shift && exec "$@"`;
 
 /** The image's own variables, which every command on a computer has. */
 const IMAGE_ENV = "/etc/fleetd/guest.env";
@@ -61,6 +69,8 @@ const OTHER_MS = 10 * 60_000;
 const NOTICES = { max_user_watches: 524_288, max_queued_events: 65_536 };
 
 type Line = { port: number; key: string } | { lost: string } | { error: string };
+/** A disk's /tmp. It lies where no command goes by its path. */
+const tmpOf = (own: string): string => join(own, "tmp");
 /** What the process says of itself, once it knows. One that names no protocol is from before they did, and speaks 1. */
 type Said = { disk: string; work: string; line: Line; protocol?: number };
 
@@ -159,9 +169,18 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     helper.remove();
     for (const file of [said, other]) rmSync(file, { force: true });
     helper.make();
+    const own = join(dir, "disks", disk);
+    // A disk that began without it goes on without: nobody knows what the keeper had for it meanwhile.
+    const tmp = parts.tmp && (existsSync(tmpOf(own)) || !existsSync(own));
+    if (tmp) {
+      mkdirSync(own, { recursive: true, mode: 0o700 });
+      mkdirSync(tmpOf(own), { recursive: true });
+      chmodSync(tmpOf(own), 0o1777);
+    }
+    const over = tmp ? ["/usr/bin/unshare", "--mount", "--propagation", "slave", "/bin/sh", "-c", OVER_TMP, tmpOf(own), BOX_DIR] : [];
     const log = openSync(join(dir, "log"), "w", 0o600);
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
-    const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
+    const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
     closeSync(log);
     const started = await new Response(child.stdout).text();
     // Only now: this process waits for nothing that is let go of, and would end here without a word.
@@ -203,7 +222,8 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       disk,
       base: BASE,
       state: join(own, "state"),
-      files: [{ path: work, dir: real }],
+      files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : [])],
+      stays: "/tmp holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
       cgroup: commands,
       output: { path: output, dir: output },
       // Here everything comes back.
