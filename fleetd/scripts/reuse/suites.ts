@@ -32,7 +32,8 @@ export const SUITES: Suite[] = [
     // Twice Bun's own limit for a test: under the trace, one that starts many programs takes up to twice as long.
     args: ["--timeout=10000"],
     also: PACKAGES,
-    scratch: [],
+    // Its server is there for these tests too: one that looks at every program on the computer meets that one's files.
+    scratch: ["engine/.testdb"],
   },
   {
     dir: "engine",
