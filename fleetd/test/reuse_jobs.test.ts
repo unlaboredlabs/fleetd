@@ -89,6 +89,25 @@ test("a job that fails on main, or in the nightly run that starts ci.yml's jobs 
   }
 });
 
+test("a job that fails is started again though another part of it ran on another computer", async () => {
+  const plan = Store.empty();
+  plan.ask({ "desktop-budgets": "K" });
+  const names = ["passes-main-90", "passes-main-elsewhere-desktop-budgets-1"];
+  const passes = async (first: string) => {
+    const store = Store.empty();
+    store.ended("K", true, Date.now() - 1000);
+    const jobs = ["keys", "start,open"].map((part, i) => ({ name: `fresh / desktop-budgets (${part})`, status: "completed", conclusion: i === 0 ? first : "success" }));
+    const api: Api = async (path) => {
+      if (path.endsWith("/zip")) return new Response(plan.bytes() as Uint8Array<ArrayBuffer>);
+      if (path.includes("/jobs?")) return Response.json({ total_count: 2, jobs });
+      return Response.json({ artifacts: names.map((name, i) => ({ id: i + 1, name, expired: false, workflow_run: { id: 9, repository_id: 1, head_repository_id: 1 } })) });
+    };
+    return (await keep(store, api, 9)).passed("K");
+  };
+  expect(await passes("failure")).toBe(false);
+  expect(await passes("success")).toBe(true);
+});
+
 test("a pull request builds the Android app anew each time, for whoever installs it from the newest commit; main keeps its own", () => {
   const android = (main: boolean, store: Store) => toStart(["mobile", "android"], store, "s", tree(), main, named);
   for (const main of [true, false]) {

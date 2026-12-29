@@ -23,7 +23,7 @@ runs:
       run: |
         bun fleetd/scripts/reuse/only.ts "$JOB" "$COMPUTER"
         echo "$ImageOS $ImageVersion" > "$RUNNER_TEMP/elsewhere"
-    # Its name alone counts (adopt.ts): a job's end isn't kept for a computer it didn't run on.
+    # Its name alone counts (adopt.ts): a job's pass isn't kept for a computer it didn't run on.
     - if: steps.only.outputs.elsewhere == 'true'
       uses: actions/upload-artifact@v7
       with:

@@ -4,7 +4,7 @@
 //   bun fleetd/scripts/reuse/only.ts <job> <computer>
 //
 // `<computer>`: plan.ts's word for the one the job was planned for. GitHub may give the job another, an image that is just
-// coming in: then $GITHUB_OUTPUT gets `elsewhere=true`, and how the job ends isn't kept (.github/actions/only, adopt.ts).
+// coming in: then $GITHUB_OUTPUT gets `elsewhere=true`, and a pass of the job isn't kept (.github/actions/only, adopt.ts).
 //
 // A folder that counts for its names alone keeps them, on empty files.
 import { appendFileSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
