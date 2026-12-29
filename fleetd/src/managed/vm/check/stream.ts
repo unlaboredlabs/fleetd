@@ -96,7 +96,7 @@ await wall("a new stream is told the pairs, and a pair asked for twice is made o
   must(first && all.get("a") === first, "the pair was made a second time");
   same(await s.ask({ ask: "pairs" }), [a1], "the pairs");
   same(rooms.get("a/1")?.secrets, [["KEY", "hidden"]], "the secrets that came with the making");
-  for (const bad of [{ ...make, agent: "c", program: "another" }, { ...make, agent: "../c" }, { ...make, agent: "c", make: 0 }, { ...make, agent: "c", memoryMb: "much" }, { ...make, agent: "c", disk: "" }, { ...make, agent: "c", base: -1 }, { ...make, agent: "c", secrets: ["bare"] }, { ask: "format" }, { ask: "end", agent: "c" }]) {
+  for (const bad of [{ ...make, agent: "c", program: "another" }, { ...make, agent: "../c" }, { ...make, agent: "c", make: 0 }, { ...make, agent: "c", memoryMb: "much" }, { ...make, agent: "c", disk: "" }, { ...make, agent: "c", base: -1 }, { ...make, agent: "c", secrets: ["bare"] }, { ...make, agent: "c", work: 1 }, { ...make, agent: "c", work: "/etc" }, { ask: "format" }, { ask: "end", agent: "c" }]) {
     must((await s.refused(bad)) !== "answered", `answered: ${JSON.stringify(bad)}`);
   }
   same(await s.ask({ ask: "pairs" }), [a1], "the pairs after questions that were refused");
