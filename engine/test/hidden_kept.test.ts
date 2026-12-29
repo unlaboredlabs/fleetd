@@ -2,7 +2,7 @@
 // a kept answer is used, and never one from before a change to who sees a bot or to what its places are read from.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { PersonId, ProjectRef } from "fleetd/contracts";
-import { connect, type Db, type Tx } from "../src/db.ts";
+import { connect, type Db, fence, type Tx } from "../src/db.ts";
 import { byBot, byPerson, bySystem, type Viewer, viewerText, viewing } from "../src/viewer.ts";
 import { database, project, team, type TestDb } from "./harness.ts";
 
@@ -372,6 +372,24 @@ test("opening never waits for another transaction's keeping, and answers of an o
   await as(t, everything, (tx) => tx`delete from repos where project_id = 'open' and name = 'payroll'`);
   await opened(t, nobody);
   expect((await kept(t)).map((k) => k.stamp)).toEqual([(await stamp(t))!]);
+});
+
+test("a workspace deleted while a transaction opens with nothing kept yet: the opening waits for the delete, and neither is ended", async () => {
+  for (const on of [service, plain]) {
+    const t = await workspace("leaving");
+    expect([await kept(t), await stamp(t)]).toEqual([[], expect.any(String) as string]);
+    let opening: Promise<unknown> | undefined;
+    // As a team's delete goes: its fence alone, then its row. The opening has to be at the fence before it keeps.
+    await db.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${fence(t)}, 0))`;
+      opening = opened(t, nobody, on).catch((error: unknown) => error);
+      const waits = () => db.admin`select 1 from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())`;
+      for (let i = 0; i < 400 && !(await waits()).length; i++) await Bun.sleep(5);
+      expect((await waits()).length).toBe(1);
+      await tx`delete from teams where team_id = ${t}`;
+    });
+    expect(await opening).toBe("{}");
+  }
 });
 
 test("with changes and readers at once, nobody opens with less than what was committed before they began", async () => {

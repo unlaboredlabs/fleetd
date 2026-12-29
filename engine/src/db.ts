@@ -13,7 +13,8 @@
 // database by `fleetd_hidden_keep`): the viewer is whoever the work runs for (src/viewer.ts). With nobody named it is
 // every limited bot, and the transaction is counted by where it comes from (`unnamed`). The bots are read each time;
 // their places are kept from one transaction to the next, until a row they are read from changes
-// (migrations/202612291500_frame_hidden_kept.sql).
+// (migrations/202612291500_frame_hidden_kept.sql). Keeping writes a row of the team's, so the fence comes first in
+// the statement's list, which Postgres works out from left to right.
 //
 // The database is a few milliseconds away, so BEGIN, set_config and the first statement leave together, without
 // waiting for one another's answer: one round trip, not three. Bun's client only does that with protocol-level
@@ -341,7 +342,7 @@ export function connect(
     try {
       if (!prepare) {
         const quoted = looks === null ? "null" : `'${looks.replaceAll("'", "''")}'`;
-        await tx.unsafe(`BEGIN; select set_config('fleetd.hidden', fleetd_hidden_keep(set_config('fleetd.team', '${team}', true)::uuid, ${quoted}::jsonb), true), set_config('idle_in_transaction_session_timeout', '${idleInTransactionMs}', true), pg_advisory_xact_lock_shared(hashtextextended('${fence(team)}', 0))`).simple();
+        await tx.unsafe(`BEGIN; select pg_advisory_xact_lock_shared(hashtextextended('${fence(team)}', 0)), set_config('fleetd.hidden', fleetd_hidden_keep(set_config('fleetd.team', '${team}', true)::uuid, ${quoted}::jsonb), true), set_config('idle_in_transaction_session_timeout', '${idleInTransactionMs}', true)`).simple();
         const result = await work(tx);
         await tx.unsafe("COMMIT");
         committed(tx, team);
@@ -351,7 +352,7 @@ export function connect(
       // Started in this order and not awaited one by one: they are on the wire before the first answer.
       const sent: PromiseLike<unknown>[] = [
         tx`BEGIN`.execute(),
-        tx`select set_config('fleetd.hidden', fleetd_hidden_keep(set_config('fleetd.team', ${team}, true)::uuid, ${looks}::text::jsonb), true), set_config('idle_in_transaction_session_timeout', ${String(idleInTransactionMs)}, true), pg_advisory_xact_lock_shared(hashtextextended(${fence(team)}, 0))`.execute(),
+        tx`select pg_advisory_xact_lock_shared(hashtextextended(${fence(team)}, 0)), set_config('fleetd.hidden', fleetd_hidden_keep(set_config('fleetd.team', ${team}, true)::uuid, ${looks}::text::jsonb), true), set_config('idle_in_transaction_session_timeout', ${String(idleInTransactionMs)}, true)`.execute(),
       ];
       sent.push(single ? (work(tx) as SQL.Query<T>).execute() : work(tx));
       if (single) sent.push(tx`COMMIT`.execute());
