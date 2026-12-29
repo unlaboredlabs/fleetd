@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
@@ -9,10 +9,12 @@ import { GOOGLE_ENV } from "../src/managed/driver/antigravity.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
 import { service as serviceEnd } from "../src/managed/vm/check/service.ts";
 import { type Asked, ends, link as machineLink } from "../src/managed/vm/guest/link.ts";
-import { checkHooks, hooks, repoHooks } from "../src/managed/driver/command.ts";
+import { checkHooks, differs, repoHooks } from "../src/managed/driver/command.ts";
 import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
+import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../src/managed/vm/programs.ts";
+import { commandPlace } from "../src/shared/managed/placement.ts";
 import { HostLink } from "../src/node/runner/host.ts";
 import * as oc from "../src/node/runner/opencode_spec.ts";
 import * as grok from "../src/node/runner/grok_spec.ts";
@@ -866,7 +868,7 @@ test("fleetd's own hooks don't count, the repo's beneath them do, and so does an
   };
   // The command box, whose home is `dir` here.
   const command = { command: (argv: string[]) => ["/bin/sh", "-c", `test "$HOME" = "${HOME_IN_BOX}" && cd "${dir}" && HOME="${dir}" exec "$@"`, "box", ...argv] };
-  const hooked = () => hooks({ command }, dir, "git checkout -b topic && git commit -m update");
+  const hooked = () => differs({ command }, dir, "git checkout -b topic && git commit -m update");
   const write = (path: string, text = "#!/bin/sh\ntouch ran\n") => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text, { mode: 0o755 });
@@ -919,6 +921,51 @@ test("fleetd's own hooks don't count, the repo's beneath them do, and so does an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a link that leads out of the folders kept in step, and a repository with a filter, are found in the box", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "links-")));
+  const tools = realpathSync(mkdtempSync(join(homedir(), "tools-")));
+  const work = "/home/fleetd/work/a1", programs = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  // The command box, whose working folder is `dir` here: its paths go in and come out under their names there.
+  const command = { command: (argv: string[]) => ["/bin/bash", "-c", `cd "${dir}"; a=("\${@//"${work}"/"${dir}"}"); PATH=/usr/bin:/bin "\${a[@]}" | sed "s|^${dir}|${work}|"; exit "\${PIPESTATUS[0]}"`, "box", ...argv] };
+  const place = async (text: string) => {
+    const hooked = await differs({ command }, work, text);
+    return commandPlace(text, programs, new Set(hooked ?? ["commit"]), false, work);
+  };
+  const git = (...argv: string[]) => expect(Bun.spawnSync(["git", ...argv], { cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir } }).exitCode).toBe(0);
+  try {
+    mkdirSync(join(dir, "docs", "deep"), { recursive: true });
+    for (const name of ["a.txt", "docs/b.txt", "package.json"]) writeFileSync(join(dir, name), "{}");
+    writeFileSync(join(tools, "file.txt"), "tool");
+    symlinkSync(join(tools, "file.txt"), join(dir, "current.txt"));
+    symlinkSync(tools, join(dir, "tools"));
+    symlinkSync("../../tools", join(dir, "docs", "deep", "on"));
+    symlinkSync("docs/b.txt", join(dir, "inside.txt"));
+    symlinkSync("/dev/null", join(dir, "none"));
+    git("init", "-q");
+    for (const text of [
+      "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
+      "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
+    ]) expect(await place(text), text).toBe("computer");
+    const same = ["cat a.txt", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
+    for (const text of same) expect(await place(text), text).toBe("box");
+
+    // The names git knows need no program, others do, wherever in the repository they are.
+    writeFileSync(join(dir, ".gitattributes"), "* text=auto\n*.py diff=python\n*.lock -diff merge=union\n");
+    expect(await place("git status")).toBe("box");
+    for (const [path, line] of [[".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text"], ["docs/.gitattributes", "*.png diff=exif"], [".git/info/attributes", "*.json merge=ours"]] as const) {
+      const before = existsSync(join(dir, path)) ? readFileSync(join(dir, path), "utf8") : "";
+      writeFileSync(join(dir, path), `${before}${line}\n`);
+      git("add", "-A");
+      for (const text of ["git status", "git diff HEAD~1", "cd docs && git add b.txt", `cd /tmp && git -C ${work} show`]) expect(await place(text), `${path}: ${text}`).toBe("computer");
+      expect(await place("cat a.txt")).toBe("box");
+      writeFileSync(join(dir, path), before);
+    }
+    expect(await place("git status")).toBe("box");
+  } finally {
+    for (const one of [dir, tools]) rmSync(one, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("a shell lost with its program leaves the command running for recovery", async () => {
   const f = await fixture("claude");
