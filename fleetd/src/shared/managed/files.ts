@@ -32,6 +32,11 @@ export function owner(onComputer: Iterable<{ ended: boolean; left: boolean }>): 
   return "box";
 }
 
+/** The one folder that is kept in step besides the working folder: the temporary one, and `$TMPDIR` on both sides. Its
+ * files are passed on only between two ends that both name it (`also` in `hello` and `ready`), and only a few of them:
+ * what is too large stays where it was made (`End.stays`), and is gone for the other side. */
+export const TMP = "/tmp";
+
 /** The record's first line: what its files are built on. A new disk that is made with that holds our lots up to here. */
 export const BASE = 1;
 

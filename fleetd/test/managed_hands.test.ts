@@ -655,6 +655,76 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     expect([at.has("t/a/1"), at.has("t/b/1"), at.record.owner()]).toEqual([undefined, "now\n", "box"]);
   });
 
+  describe("the temporary folder", () => {
+    /** A place with one, and a keeper that takes its changes unless it says otherwise. */
+    async function temporary(most = { bytes: 1_000, things: 6 }) {
+      const at = await setup();
+      await at.place.close();
+      const tmp = join(at.dir, "tmp");
+      mkdirSync(tmp);
+      const options = { state: join(at.dir, "other"), files: [{ path: "/work", dir: at.work }, { path: "/tmp", dir: tmp }], tmp: most, stays: "these stay" };
+      await at.open(options);
+      const join_ = (also: string[] | undefined = ["/tmp"]) => {
+        at.keeper = new FakeKeeper(at.record, also.length ? { also } : {});
+        const [a, b] = link();
+        at.place.join(b);
+        at.keeper.join(a);
+      };
+      const run = async (op: string, script: string) => {
+        at.begin(op, `cd ${tmp}\n${script}`);
+        await at.end(op);
+        return { stays: at.op(op).end!.stays, said: at.record.output(op)[1] };
+      };
+      const has = () => [...at.record.files.keys()].filter((path) => path.startsWith("/tmp/")).sort();
+      return { ...at, tmp, options, join: join_, run, has, at };
+    }
+    const file = (name: string, bytes: number) => `head -c ${bytes} /dev/zero > ${name}`;
+
+    test("goes both ways, without what is fleetd's or a cache", async () => {
+      const at = await temporary();
+      at.join();
+      expect(await at.run("1.1", "echo a > a; mkdir d .fleetd-box bunx-1; echo b > d/b; echo x | tee .fleetd-box/x > bunx-1/x; mkfifo pipe")).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(["/tmp/a", "/tmp/d/b"]);
+      at.at.keeper.edit({ "/tmp/a": "new", "/tmp/e/c": "c", "/tmp/d/b": null });
+      await at.run("1.2", "cat a e/c > both; ls d bunx-1 >> both");
+      expect(at.record.text("/tmp/both")).toBe("newcbunx-1:\nx\n\nd:\n");
+    });
+
+    test("what is too much of it stays, each thing whole, and the agent hears of it", async () => {
+      const at = await temporary();
+      at.join();
+      expect(await at.run("1.1", `${file("small", 100)}; mkdir clone; ${file("clone/a", 600)}; ${file("clone/b", 500)}; mkdir many; touch many/1 many/2 many/3 many/4 many/5 many/6; echo in > ${at.work}/in`)).toEqual({ stays: ["/tmp/clone", "/tmp/many"], said: "fleetd: these stay: /tmp/clone, /tmp/many\n" });
+      expect([at.has(), at.record.text("/work/in"), at.record.owner()]).toEqual([["/tmp/small"], "in\n", "box"]);
+      // It is said when it changes, and stays while it is there.
+      expect(await at.run("1.2", "echo more > ../work/more")).toEqual({ stays: ["/tmp/clone", "/tmp/many"], said: "" });
+      // What the keeper puts in it is there, and it stays all the same.
+      at.at.keeper.edit({ "/tmp/clone/c": "c" });
+      expect(await at.run("1.3", "rm -r many; cat clone/c")).toEqual({ stays: ["/tmp/clone"], said: "" });
+      expect(at.record.output("1.3")[0]).toBe("c");
+      // A place opened again knows of it.
+      await at.place.close();
+      await at.open(at.options);
+      at.join();
+      expect((await at.run("1.4", "echo x > x")).stays).toEqual(["/tmp/clone"]);
+      // Once it is small enough it goes along.
+      expect(await at.run("1.5", "rm clone/a; echo d > clone/d")).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(["/tmp/clone/b", "/tmp/clone/c", "/tmp/clone/d", "/tmp/small", "/tmp/x"]);
+      // One that was there and grows too large isn't left there as it was.
+      expect(await at.run("1.6", file("clone/d", 900))).toEqual({ stays: ["/tmp/clone"], said: "fleetd: these stay: /tmp/clone\n" });
+      expect(at.has()).toEqual(["/tmp/small", "/tmp/x"]);
+    });
+
+    test("a keeper that knows nothing of it hears nothing, and the next one that does gets all", async () => {
+      const at = await temporary();
+      at.join([]);
+      expect(await at.run("1.1", `echo a > a; ${file("large", 2_000)}; echo in > ${at.work}/in`)).toEqual({ stays: undefined, said: "" });
+      expect([...at.record.files.keys()]).toEqual(["/work/in"]);
+      at.join();
+      expect((await at.run("1.2", "echo b > b")).stays).toEqual(["/tmp/large"]);
+      expect(at.has()).toEqual(["/tmp/a", "/tmp/b"]);
+    });
+  });
+
   test("goes through no link that somebody puts in the place of a folder", async () => {
     const at = await setup();
     const outside = join(at.dir, "outside");

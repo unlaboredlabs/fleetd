@@ -73,7 +73,7 @@ export type Limits = { memoryMb: number; processes: number; cpus?: number };
 export type Files = {
   /** An empty folder on the agent's disk for what it writes over a shared copy of a repository. */
   layer: string;
-  /** The folder the four below lie in, on one mount, so a file moves between them by a rename. */
+  /** The folder all below but `private` lie in, on one mount, so a file moves between them by a rename. */
   dir: string;
   /** The working folder: the one thing both boxes share, with /tmp. */
   work: string;

@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS meta(
   holder INTEGER NOT NULL DEFAULT 0,
   us INTEGER NOT NULL,
   own INTEGER NOT NULL DEFAULT 0,
-  got INTEGER NOT NULL DEFAULT 0
+  got INTEGER NOT NULL DEFAULT 0,
+  also INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE TABLE IF NOT EXISTS op(
   op TEXT PRIMARY KEY,
@@ -55,11 +56,13 @@ CREATE INDEX IF NOT EXISTS file_changed ON file(lot, dir, name) WHERE lot > 0;
 CREATE INDEX IF NOT EXISTS file_young ON file(young) WHERE young = 1;
 CREATE INDEX IF NOT EXISTS file_held ON file(held) WHERE held = 1;
 CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
+CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
 
 /** `closed`: its place was closed, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
- * its own. `got`: the newest of its own that the keeper has. */
-type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number };
+ * its own. `got`: the newest of its own that the keeper has. `also`: the keeper of those took the temporary folder's
+ * changes too. A disk that was made before there was this has no such folder. */
+type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
 export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };

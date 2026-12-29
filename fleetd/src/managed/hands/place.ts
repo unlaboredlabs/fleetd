@@ -10,7 +10,7 @@
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
 import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { answer, type Lot, named, take } from "../../shared/managed/files.ts";
+import { answer, type Lot, named, take, TMP } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files } from "./files.ts";
@@ -55,11 +55,17 @@ export type Options = {
   outputBytes?: number;
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
   returnBytes?: number;
+  /** The most of the temporary folder that is passed on, if it is one of `files`. */
+  tmp?: { bytes: number; things: number };
+  /** What the agent is told of the rest, before its paths. */
+  stays?: string;
 };
 
 const TICK_MS = 100;
 const OUTPUT_BYTES = 1 << 30;
 const RETURN_BYTES = 512 << 20;
+/** It goes along with every command, and every byte of it is kept in the record. */
+const TMP_MOST = { bytes: 128 << 20, things: 10_000 };
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
@@ -144,7 +150,7 @@ export class Place {
     const size = this.#state.left().length > 0;
     for (const op of this.#state.open()) {
       if (op.ended) continue;
-      this.#sayUnread(op.op);
+      this.#sayFiles(op.op);
       this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
     }
   }
@@ -261,6 +267,7 @@ export class Place {
       return link.close();
     }
     this.#state.set({ holder: m.holder });
+    this.#files.also(!!m.also?.includes(TMP));
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
     const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], wake: resolve };
@@ -278,6 +285,7 @@ export class Place {
       own: meta.own,
       open: this.#state.open().map(({ op }) => op),
       left: this.#state.left(),
+      ...(this.#tree.roots.includes(TMP) ? { also: [TMP] } : {}),
     });
     // One that means another disk gets nothing but that answer.
     if (!mine) return;
@@ -381,7 +389,7 @@ export class Place {
     const over = () =>
       this.#files.alone(async () => {
         const held = await this.#look(new Set(left ? [name] : []));
-        this.#sayUnread(name);
+        this.#sayFiles(name);
         this.#state.ended(this.#end(name, ended, left ? "running" : held ? "size" : undefined));
       });
     // It has no end without all of its files. What stands in the way, a full disk say, may go.
@@ -396,21 +404,27 @@ export class Place {
       const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
       return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
     });
-    return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own };
+    const stays = this.#state.meta.also ? this.#files.stays() : [];
+    return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
   }
 
-  /** What changed and can't be brought back, as nobody but another user may read it, is said at the end of the output: the
-   * agent would think it has it. */
-  #sayUnread(name: string): void {
-    const paths = this.#files.unread();
-    if (!paths.length) return;
+  /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
+   * another user may read, and what is too much of the temporary folder. */
+  #sayFiles(name: string): void {
+    const unread = this.#files.unread();
+    const stayed = this.#files.stayed();
+    const lines = [
+      ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
+      ...(stayed.length && this.#state.meta.also ? [`fleetd: ${this.options.stays}: ${named(stayed).join(", ")}`] : []),
+    ];
+    if (!lines.length) return;
     const run = this.#runs.get(name);
     const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
     const i = sizes[1] === undefined ? 0 : 1;
     const file = this.#output(name, i ? 2 : 1);
     const size = sizes[i] ?? 0;
     const line = run?.command.tty ? "\r\n" : "\n";
-    const text = Buffer.from(`${size && readAt(file, size - 1, 1)[0] !== 10 ? line : ""}fleetd: can't be read, so not brought back: ${named(paths).join(", ")}${line}`);
+    const text = Buffer.from(`${size && readAt(file, size - 1, 1)[0] !== 10 ? line : ""}${lines.map((one) => one + line).join("")}`);
     const passed = this.#passed(this.#state.op(name)!);
     // Beyond what is passed on it is in the whole output.
     if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
@@ -455,6 +469,7 @@ export class Place {
   async #look(running: ReadonlySet<string>): Promise<boolean> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.leaf.running());
     await this.#files.look(true);
+    this.#files.fit(this.options.tmp ?? TMP_MOST);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
     if (held || !waiting.length) return held;
     const { own } = this.#state.meta;
