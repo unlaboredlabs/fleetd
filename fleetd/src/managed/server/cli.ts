@@ -31,7 +31,8 @@ export type Parts = {
   nets(user?: { uid: number; gid: number }): Nets;
   /** The port inside a machine that takes the service's stream. */
   port: number;
-  files(dir: string): Options["files"];
+  /** `missing` hears why a file didn't come, each time one is asked for again. */
+  files(dir: string, missing: (why: string) => void): Options["files"];
   powerOff(): void;
 };
 
@@ -89,7 +90,7 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         clock: clock(),
         kept: join(home, "kept"),
         room: room(data),
-        files: parts.files(join(data, "files")),
+        files: parts.files(join(data, "files"), (why) => server.missing(why)),
         disks: disks(join(data, "disks"), user),
         // A server begins with a time of its own, counted from its start; the line that joined it gives another, or none.
         stay: keptStay(link) === undefined ? FIRST_STAY_MS : keptStay(link)!,

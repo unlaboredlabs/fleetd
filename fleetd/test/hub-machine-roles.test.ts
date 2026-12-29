@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { start as startBrowser } from "../src/hub/browser/loops.ts";
+import { executors } from "../src/hub/executor/index.ts";
 import { start as startRoles } from "../src/hub/machine_roles/loops.ts";
+import { phoneOf } from "../src/hub/machine_roles/iphone.ts";
 import { hashToken } from "../src/hub/machine_roles/relay.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { addMachine, addProject, agent, testHub } from "./screens_helpers.ts";
+import { addMachine, addProject, agent, caller, testHub } from "./screens_helpers.ts";
 
 const S9 = "B99999999999999999999999999999999";
 let t: ReturnType<typeof testHub>;
@@ -106,4 +108,37 @@ test("a whole-Mac session goes to the agents' Mac alone; with none, the refusal 
   expect(other.error?.message).toBe("mini can't take this session any more.");
   // A browser session is placed as before, the Mac's switch as it was.
   expect((await t.calls.call(agent("devbox", "p1", "T3"), start())).result).toEqual({ runner: "box2", here: false, sealTo: KEY });
+});
+
+test("the best machine for a new bot is one of those its reader reads", async () => {
+  setup();
+  t.link.link("devbox", ["repos"]);
+  const live = executors(t.hub);
+  live.isConnected = () => true;
+  const best = async (machines: "*" | string[]) => {
+    const r = await t.tools.call(t.hub, caller("read", { machines }), "machine_roles", {});
+    if ("error" in r) throw new Error(JSON.stringify(r.error));
+    return (r.output as { best?: string }).best;
+  };
+  expect(await best("*")).toBe("devbox");
+  expect(await best(["devbox"])).toBe("devbox");
+  expect(await best(["box2"])).toBeUndefined();
+});
+
+test("the agent holding a Mac's iPhone, its screen and its app are for those who read the agent's machine", () => {
+  setup();
+  addMachine(t.hub, "mac1", { boxPubKey: KEY });
+  t.hub.db.conn.query("INSERT INTO machine_roles (machine_id, agents, sessions, phone) VALUES ('mac1', 1, 1, 1)").run();
+  t.hub.db.conn.query("INSERT INTO tasks (n, machine_id, project_id, workstream_id, state, thread_id, data) VALUES (7, 'devbox', 'p1', 'W1', 'running', 'th7', ?)").run(JSON.stringify({ title: "Checks the shop" }));
+  t.link.link("mac1", ["mac_tool"]);
+  const since = "2026-11-08T12:00:00.000Z";
+  t.link.deliver("mac1", {
+    t: "hb",
+    at: since,
+    load: { cpus: 8, load1: 0, memTotalBytes: 16 * 2 ** 30, phone: { connection: "usb", checks: [], line: [], holder: { agent: "T7", sessionId: S9, app: "Shop", since } } },
+  });
+  const holder = (machines: "*" | string[]) => phoneOf(t.hub, caller("read", { machines }), "mac1").holder;
+  expect(holder("*")).toEqual({ title: "Checks the shop", sessionId: S9, app: "Shop", since });
+  expect(holder(["devbox"])).toEqual({ title: "Checks the shop", sessionId: S9, app: "Shop", since });
+  expect(holder(["mac1"])).toEqual({ title: "An agent of another bot", since });
 });
