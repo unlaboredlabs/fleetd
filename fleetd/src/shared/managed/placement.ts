@@ -7,24 +7,36 @@ export function commandPlace(
   heavyRunning: boolean,
 ): "box" | "computer" {
   if (heavyRunning || !command.trim() || command.includes("$'")) return "computer";
-  // Keep quoted arguments together, including inline scripts. Only recognize literal words and simple
-  // boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes the whole line away.
-  const tokens = /[ \t]+|#[^\n]*|\d*>&\d+|<<(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.)*"|\\.)+/gy;
+  // A substitution whose own commands all fit is a word with an unknown value, and so is arithmetic. Any other
+  // stays, for the reading below to find.
+  for (let before; before !== command;) {
+    before = command;
+    command = command.replace(substitution, (all, inner: string) => commandPlace(inner, programs, hooked, false) === "box" ? "$_" : all)
+      .replace(arithmetic, "$$_");
+  }
+  // Keep quoted arguments together, including inline scripts and the text of "$(cat <<'EOF'". Only recognize
+  // literal words and simple boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes
+  // the whole line away.
+  const tokens = /[ \t]+(?:\\\n[ \t]*)*|#[^\n]*|\d*>&\d+|&>>?|<<[ \t]*(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.|\$\(cat <<[ \t]*'(\w+)'\n(?:(?!\3\n).*\n)*\3\n\s*\))*"|\\.)+/gy;
   let words: string[] = [];
   let depth = 0;
+  // Whether what is being read is behind a pipe (or a `||`, for the sake of a plain rule).
+  let piped = false;
   while (tokens.lastIndex < command.length) {
     const match = tokens.exec(command);
     if (!match) return "computer";
     const [word, quote, delimiter] = match;
     if (word.startsWith("#") && match.index && !/[ \t\n;&|]/.test(command[match.index - 1]!)) return "computer";
-    if (/^[ \t#]/.test(word) || /^\d*>&\d+$/.test(word)) continue;
+    if (/^[ \t#]/.test(word)) continue;
+    // Before a command it stays, as it ends what the shell itself reads there (`time`).
+    if (copied.test(word) && !words.every(w => w === "time" || prefixes.has(w))) continue;
     if (delimiter) {
       // Only a simple here-document ending the line. Its contents are data unless the shell expands them.
       const start = command.indexOf("\n", tokens.lastIndex);
       if (start < 0 || !/^\s*(?:>>?\s*[\w./-]+\s*)?$/.test(command.slice(tokens.lastIndex, start))) return "computer";
       const end = new RegExp(`^${delimiter}$`, "m").exec(command.slice(start + 1));
       if (!end || (!quote && /\$\(|`|\\/.test(command.slice(start + 1, start + 1 + end.index)))) return "computer";
-      if (!fits(words, programs, hooked, true)) return "computer";
+      if (!fits(words, programs, hooked, piped, true)) return "computer";
       words = [];
       tokens.lastIndex = start + 1 + end.index + delimiter.length;
       continue;
@@ -37,12 +49,21 @@ export function commandPlace(
     if (word === "$(") words.push("$");
     if (word === "(" || word === "$(") depth++;
     if (word === ")" && --depth < 0) return "computer";
-    if (!fits(words, programs, hooked, false)) return "computer";
+    if (!fits(words, programs, hooked, piped, false)) return "computer";
+    if (words.length || word === "|") piped = word === "|";
     words = [];
   }
-  return !depth && fits(words, programs, hooked, false) ? "box" : "computer";
+  return !depth && fits(words, programs, hooked, piped, false) ? "box" : "computer";
 }
 
+// Innermost only. Quotes inside are followed only while they hold nothing that could begin another command. So
+// even if this starts in the middle of a quoted text, it can't take a command after that text for a part of it.
+const substitution = /[$<]\(((?:[^()'"`\\]|'[^()'"`\\\n;&|]*'|"[^()'"`\\\n;&|]*")*)\)/g;
+const arithmetic = /\$\(\((?:[^()'"`\\\n;&|$]|\$(?!\()|\([^()'"`\\\n;&|]*\))*\)\)/g;
+
+const copied = /^\d*>&\d+$/;
+
+// What the shell itself reads before a command.
 const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
 const ends = new Set(["fi", "done", "}"]);
 const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eval", "source", ".", "trap", "enable", "fc"]);
@@ -56,7 +77,7 @@ const flags = {
   rg: new Set("-n -i -l -c -g -t -e -F -w -U -C -A -B -m -o -v -S --files --hidden --no-ignore --glob --type --fixed-strings --stats --".split(" ")),
   jq: new Set("-r -c -e -s -n -R -S -rc -cr -re -er --arg --argjson --raw-output --".split(" ")),
   find: new Set("-name -iname -path -type -maxdepth -mindepth -print -print0 -not -o -a -prune -size -mtime -newer".split(" ")),
-  sed: new Set(["-n", "-E"]),
+  sed: new Set(["-n", "-E", "-i"]),
   awk: new Set(["-F:", "-F,", "-F="]),
 };
 
@@ -69,18 +90,22 @@ function plain(name: keyof typeof flags, args: string[]): boolean {
       if (!flags[name].has(value)) return false;
     } else script ??= value;
   }
-  // Only literal line selections and field prints. More general programs can run other commands.
-  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?p$/.test(script ?? "");
-  if (name === "awk") return /^\{\s*print(?:\s*\$(?:\d+|NF))?\s*\}$/.test(script ?? "");
+  // Only literal line selections, and replacements without the flags that run or write something.
+  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?(?:[pd]|s([/|#,@])(?:(?:\\.|(?!\1)[^\\\n])*\1){2}[gpI\d]*)$/.test(script ?? "");
+  // awk runs another program, or writes a file, only by one of these.
+  if (name === "awk") return !/system|extension|[|@>]|\\\n/.test(script ?? "@");
   return true;
 }
 
-function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, inline: boolean): boolean {
+function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, piped: boolean, inline: boolean): boolean {
   let i = 0;
   while (i < words.length) {
     const name = words[i++]!;
-    if (prefixes.has(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
+    // Only first in a pipeline is this the shell's own word, anywhere else it is a program.
+    if (name === "time" && !piped && words.slice(0, i - 1).every(w => w === "time" || prefixes.has(w))) continue;
+    if (prefixes.has(name) || copied.test(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
     if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
+    if (name === "[[") return true;
     if (name === "for") return words[i + 1] === "in";
     if (!programs.has(name) || shells.has(name)) return false;
     const arg = words[i];
@@ -126,7 +151,8 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
       case "node":
       case "python":
       case "python3":
-        if (arg === "--version" || (inline && (!arg || arg === "-"))) return true;
+        // Bun goes on to run what follows its version.
+        if (((arg === "--version" || arg === (name.startsWith("python") ? "-V" : "-v")) && !(name === "bun" && words[i + 1])) || (inline && (!arg || arg === "-"))) return true;
         return !!words[i + 1] && (name.startsWith("python") ? arg === "-c" : /^(-e|-p|--eval|--print)$/.test(arg ?? ""));
       default:
         return true;
