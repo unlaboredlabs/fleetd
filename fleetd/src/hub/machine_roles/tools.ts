@@ -42,7 +42,7 @@ function machineRoles(hub: Hub, caller: Caller) {
   const machines = runners(hub)
     .filter((r) => readable(caller, r.runner.machineId))
     .map((r) => forCaller(hub, caller, entry(r)));
-  const best = bestWorker(hub);
+  const best = bestWorker(hub, (m) => readable(caller, m));
   const offers = offeringMac(hub).find((m) => readable(caller, m));
   return {
     machines,
