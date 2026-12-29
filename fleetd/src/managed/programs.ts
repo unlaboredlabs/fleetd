@@ -1,26 +1,43 @@
 // Fetch on the workspace machine. No published image carries the programs.
+//
+// Every download here is asked for again while its address fails (./download.ts), so a start waits for its program
+// instead of failing at the first 503 or hanging on a silent address.
 import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ensure as ensureOpenCode } from "../node/runner/opencode.ts";
 import { RELEASE as grok } from "../node/runner/grok_spec.ts";
 import { TESTED } from "../node/runner/claude_pins.ts";
 import { TESTED as AGY } from "../node/runner/antigravity_spec.ts";
-import { DOWNLOAD_WAIT_MS, ensureCodex, untar } from "../node/runner/codex_install.ts";
+import { ensureCodex, type Fetch, untar } from "../node/runner/codex_install.ts";
 import { CLAUDE_DOWNLOADS, CLAUDE_LINUX_X64 } from "../sandbox/providers/recipe.ts";
 import { fileSha256 } from "../update/index.ts";
+import { fetched } from "./download.ts";
 
 const root = "/data/programs";
 
 /** Called before mounting the program's version directory read-only in a new pair. */
 export async function ensureProgram(name: "claude" | "codex" | "antigravity" | "opencode" | "grok"): Promise<void> {
-  if (name === "codex") await ensureCodex(undefined, join(root, "codex"));
-  else if (name === "opencode") await ensureOpenCode(join(root, name));
+  if (name === "codex") await ensureCodex(bytes, join(root, "codex"));
+  else if (name === "opencode") await ensureOpenCode(join(root, name), undefined, bytes);
   else if (name === "antigravity") await ensureAntigravity(join(root, name));
   else if (name === "grok") await ensureGrok(join(root, name));
   else await ensureClaude(join(root, "claude"));
 }
 
-const download = (url: string) => fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_WAIT_MS) });
+/** What fetching takes here: the address's file into `path`. Tests stand in a fake. */
+export type Into = (url: string, path: string) => Promise<void>;
+const download: Into = (url, path) => fetched(url, path);
+/** The same for the installers that take a download whole (Codex, OpenCode). */
+const bytes: Fetch = async (url) => {
+  await mkdir(root, { recursive: true });
+  const path = join(root, `.download-${crypto.randomUUID()}`);
+  try {
+    await download(url, path);
+    return new Uint8Array(await Bun.file(path).arrayBuffer());
+  } finally {
+    await rm(path, { force: true });
+  }
+};
 const installing = new Map<string, Promise<void>>();
 let verified: string | undefined;
 
@@ -28,17 +45,13 @@ let verified: string | undefined;
 export function ensureClaude(dir: string, get = download, sum = CLAUDE_LINUX_X64[TESTED]) {
   if (!sum) throw new Error(`No pinned checksum for Claude Code ${TESTED}`);
   return ensure(dir, "claude", TESTED, sum, async temp => {
-    const response = await get(`${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`);
-    if (!response.ok) throw new Error(`Claude Code ${TESTED} download failed (HTTP ${response.status})`);
-    await Bun.write(temp, response);
+    await get(`${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`, temp);
   });
 }
 
 export function ensureGrok(dir: string, get = download) {
   return ensure(dir, "grok", grok.version, grok.sha256["linux-x86_64"]!, async temp => {
-    const response = await get(grok.url("linux-x86_64"));
-    if (!response.ok) throw new Error(`Grok Build download failed (HTTP ${response.status})`);
-    await Bun.write(temp, response);
+    await get(grok.url("linux-x86_64"), temp);
   });
 }
 
@@ -53,10 +66,8 @@ const agy = {
 export function ensureAntigravity(dir: string, get = download, pin = agy) {
   if (pin.version !== AGY) throw new Error(`No pinned download for Antigravity ${AGY}`);
   return ensure(dir, "antigravity", AGY, pin.binary, async temp => {
-    const response = await get(pin.url);
-    if (!response.ok) throw new Error(`Antigravity ${AGY} download failed (HTTP ${response.status})`);
     const archive = join(temp, "..", "agy.tar.gz");
-    await Bun.write(archive, response);
+    await get(pin.url, archive);
     if (await fileSha256(archive) !== pin.archive) throw new Error("Antigravity archive failed its checksum");
     await untar(["-xzf", archive, "-C", join(temp, ".."), "antigravity"], "Antigravity");
   });
