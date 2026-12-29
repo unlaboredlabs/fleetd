@@ -94,6 +94,12 @@ export async function joined(stream: Duplex): Promise<void> {
     let got = "";
     channel.on("error", () => {}).on("data", (chunk: Buffer) => {
       got += String(chunk);
+      if (target.to === "tailnet") {
+        const [asks, ...rest] = got.split("\n");
+        if (rest.join("\n").includes("\r\n\r\n")) channel.end(`${JSON.stringify(target)} ${asks}`);
+        else if (!rest.join("")) channel.write("{}\n");
+        return;
+      }
       if (target.to === "node") return void channel.end(`${JSON.stringify(target)} heard ${got}`);
       const head = got.indexOf("\r\n\r\n");
       const length = /^content-length: (\d+)/im.exec(got)?.[1];
@@ -181,6 +187,12 @@ export async function joined(stream: Duplex): Promise<void> {
     const tool = `const to = require("node:net").connect(process.env.HOME + "/.fleetd/node/node.sock"); to.write("a tool"); to.pipe(process.stdout);`;
     const told = (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["bun", "-e", tool] })}\n`)).split("\n");
     same([JSON.parse(told[0]!) as Ran, told[1]], [{ code: 0, err: "" }, `${JSON.stringify({ ...a, to: "node" })} heard a tool`], "a tool in the command box reaching the service");
+
+    // The workspace's private network, once the service says the workspace has one.
+    const curl = async () => (await s.talk({ ...a, to: "guest" }, `${JSON.stringify({ argv: ["curl", "-sS", "--http0.9", "-m", "10", "http://100.100.1.2:8080"] })}\n`)).split("\n")[1];
+    same(await curl(), "", "an address of the private network before it is on");
+    same(await s.ask({ ask: "tailnet", ...a, suffix: "" }), true, "the private network on");
+    same(await curl(), `${JSON.stringify({ ...a, to: "tailnet" })} ${JSON.stringify({ dial: { host: "100.100.1.2", port: 8080 } })}`, "what the service hears of a connection to it");
 
     // fleetd's own tools, started as an agent's coding program starts them: the tool server answers from the box.
     const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "check", version: "1" } } };

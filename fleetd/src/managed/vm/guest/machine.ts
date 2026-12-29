@@ -6,6 +6,7 @@
 // processes and network, and ./pairs.ts gives it nothing of these.
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
+import { RANGES } from "../../../shared/tailnet.ts";
 import { BOOT_MB, STATUS_PORT, type Status } from "../hypervisor.ts";
 import { TOOLS_IN_BOX } from "../pair.ts";
 
@@ -23,6 +24,8 @@ export const TOOLS = `${RUN}/tools`;
 export const GROUPS = "/sys/fs/cgroup/fleetd";
 /** Addresses of the boxes inside one machine: never an address of a machine itself. */
 export const BOXES_NET = "10.255.0.0/16";
+/** Where a box's connections to its workspace's private network end, on the machine's end of its cable (./tailnet.ts). */
+export const CAPTURE_PORT = 41_082;
 
 /** Runs one of the machine's own tools to its end, and fails with what it said if it failed. */
 export function run(argv: string[], input?: string): string {
@@ -64,13 +67,25 @@ export type Machine = {
  * machine itself, not to another box, not to the server below or its neighbours (private, link-local and
  * carrier ranges, where a supplier's own services live too), and to no name server but the machine's. Nothing
  * from outside starts a conversation with a box or the machine. IPv6 isn't passed on at all.
+ *
+ * A box whose workspace has a private network of its own (./tailnet.ts) is in `tailnet` and `captured`, with its cable and
+ * the machine's address on it: what it sends to that network's addresses ends there, and there it asks for names.
+ * They aren't passed on for it either, and nothing else of the machine opens to it.
  */
 const walls = (dns: string[]): string => `
 table inet fleetd {
+  set tailnet { type ifname . ipv4_addr; }
+  map captured { type ifname : ipv4_addr; }
+  chain arrive {
+    type nat hook prerouting priority -100;
+    ip daddr ${RANGES.v4} meta l4proto tcp dnat ip to iifname map @captured:${CAPTURE_PORT}
+  }
   chain input {
     type filter hook input priority 0; policy drop;
     iifname "lo" accept
     iifname "eth0" ct state established,related accept
+    iifname . ip daddr @tailnet meta l4proto { tcp, udp } th dport 53 accept
+    iifname . ip daddr @tailnet tcp dport ${CAPTURE_PORT} ct status dnat accept
   }
   chain forward {
     type filter hook forward priority 0; policy drop;
@@ -88,6 +103,12 @@ table inet fleetd {
   }
 }
 `;
+
+/** Turns a box's connections to its workspace's private network to `address`, the machine's own on its cable, or no more. */
+export function capture(cable: string, address: string, on: boolean): void {
+  const what = on ? "add" : "delete";
+  run([`${TOOL}/nft`, `${what} element inet fleetd tailnet { "${cable}" . ${address} }; ${what} element inet fleetd captured { "${cable}" : ${address} }`]);
+}
 
 /** Sets the machine up. Once this resolves the server is told "ready". */
 export async function boot(): Promise<Machine> {

@@ -21,8 +21,15 @@ export type PairName = { agent: string; make: number };
  */
 export const ENDS = ["session", "driver", "hands", "guest"] as const;
 export type End = (typeof ENDS)[number];
-/** What a pair opens a channel to the service for: one connection for model calls, or one to fleetd's own tools. */
-export type Door = "model" | "node";
+/** What a pair opens a channel to the service for: one connection for model calls, one to fleetd's own tools, or one
+ * connection or name of the workspace's private network. The last only after the service said it is on (`tailnet` below):
+ * the machine's first line is `Asks`. */
+export type Door = "model" | "node" | "tailnet";
+/** `dial`: the service's first line is `Dialed`, then the connection's own bytes both ways. `name`: a lookup, `type` a DNS
+ * type's number. The service sends the DNS answer whole and ends the channel. */
+export type Asks = { dial: { host: string; port: number } } | { name: { name: string; type: number } };
+/** How a dial went. */
+export type Dialed = { error?: string };
 /** What a channel is opened with: whose it is and where it goes. Only the service's can name an `End`. */
 export type Target = PairName & { to: End | Door };
 
@@ -75,6 +82,9 @@ export type Question = { id: number } & (
   | ({ ask: "end" } & PairName)
   /** The secrets now, in place of the ones before. Answer: true. */
   | ({ ask: "secrets"; values: Secret[] } & PairName)
+  /** The workspace's private network in the command box: on with the suffix of its names ("" without one), or off (null),
+   * as every pair begins. Answer: true. A machine from before this says that it isn't asked that. */
+  | ({ ask: "tailnet"; suffix: string | null } & PairName)
 );
 /** `why`: the bot hasn't the repository or the host refused the sign-in ("access"), the host hasn't the commit, the
  * host didn't answer, the machine's disk is full of what others use ("room"), or it can't fit there at all ("big"). */

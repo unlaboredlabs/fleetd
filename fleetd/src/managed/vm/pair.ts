@@ -126,6 +126,15 @@ export type ProgramBox = Box & {
 export type CommandBox = Box & {
   /** Any command. A caller's own groups go below `cgroup`; without one the process is in the box's own. */
   command(argv: string[], where?: Where): string[];
+  /** Its cable, for ./guest/tailnet.ts. */
+  network: {
+    /** The machine's own address on it. */
+    address: string;
+    /** The box's resolv.conf, as the machine sees it: root's. */
+    resolvers: string;
+    /** Whether what it sends to its workspace's private network ends at `address`. Off at first, and with the box. */
+    capture(on: boolean): void;
+  };
 };
 
 export type Pair = {

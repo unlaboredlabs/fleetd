@@ -6,9 +6,10 @@ import { readFileSync } from "node:fs";
 import { Masker } from "../../../node/mask.ts";
 import { cloneUrl } from "../../../shared/git_host.ts";
 import { programs } from "../../driver/index.ts";
-import { boot } from "../guest/machine.ts";
+import { RUN, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, MODEL_PORT, MODEL_URL, type Pair, type Program } from "../pair.ts";
+import { standInNetwork } from "./network.ts";
 import { doorWalls } from "./programs/door.ts";
 import { ROWS } from "./programs/rows.ts";
 import { askWeb, must, output, same, walls } from "./walls.ts";
@@ -95,6 +96,27 @@ if (import.meta.main) {
   });
   // For each program with a web door, the door's four tests with that program's settings (./programs/door.ts).
   await doorWalls({ wall, all, stand, a, b, port: LISTENER, open: PUBLIC, shut: [gateway!, NEIGHBOUR, ...BESIDE] });
+  await wall("a workspace's private network opens nothing beside it: not the server, a private neighbour, the supplier's own address by number or by name, or the other agent, which has none of it", async () => {
+    const other = (await shell(b, "hostname -I")).out;
+    const own = standInNetwork(a, `${RUN}/check-net`);
+    const get = async (pair: Pair, host: string, port = LISTENER) => (await shell(pair, `curl -sS -m 5 http://${host}:${port}`)).out;
+    const inside = "100.64.0.1";
+    must(BESIDE.includes(inside), "no listener stands beside the machine at an address of the private network");
+    Bun.spawn(b.command.command(["bun", "-e", `Bun.serve({ port: ${LISTENER}, hostname: "0.0.0.0", fetch: () => new Response("the box") })`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+    same((await shell(b, `curl -sS -m 5 --retry 5 --retry-connrefused http://${other}:${LISTENER}`)).out, "the box", "the other agent's listener, asked there");
+    await own.net.set("team.ts.net");
+    try {
+      // What answers at the network's addresses is the workspace's gateway, never what the server's own network has there.
+      same([await get(a, inside, 8080), await get(a, "tool", 8080)], [`a ${inside}:8080 0`, "a tool:8080 0"], "the private network itself");
+      for (const host of [inside, gateway!, NEIGHBOUR, ...BESIDE, "metadata.team.ts.net", other]) same(await get(a, host), "", `a command box with a private network got to ${host}`);
+      must(own.asked.includes("name metadata.team.ts.net"), "the name of the supplier's address wasn't looked up");
+      for (const host of [inside, "tool.team.ts.net"]) same(await get(b, host, 8080), "", `the other agent got to ${host}`);
+      const page = await shell(a, "curl -sS -m 30 -o /dev/null -w '%{http_code}' https://example.com");
+      same(page.out, "200", `a public page by name, beside it: ${page.err}`);
+    } finally {
+      await own.close();
+    }
+  });
   await wall("both agents end", async () => {
     for (const pair of made) await pair.end();
   });

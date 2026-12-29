@@ -12,10 +12,11 @@ import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
 import { programs } from "../../driver/index.ts";
 import { serveCommands } from "../guest/door.ts";
-import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
+import { CAPTURE_PORT, DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, WEB_URL, workInBox, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
+import { MUCH, standInNetwork } from "./network.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
 import { askWeb, held, must, output, same, text, walls } from "./walls.ts";
 
@@ -320,6 +321,84 @@ await wall("the web door is the program box's alone, takes only a tunnel, and le
       must(running(pair) <= before, `${name}: ${running(pair)} processes in its command box after the door's work, ${before} before`);
     }),
   );
+});
+
+// ---- The workspace's private network: only for the box it is on for, and nothing beside it opens with it. The service
+// behind the box's channels is a stand-in here; ./reach.ts shows the same refusals against listeners that are there.
+
+await wall("a workspace's private network is reached from the command box it is on for, by address and by name, each agent through its own channels, and only while it is on", async () => {
+  const there = "100.100.1.2:8080";
+  const nets = agents.map(({ pair }) => standInNetwork(pair, `${RUN}/check-net-${pair.agent}`));
+  const [a, b] = agents as [Agent, Agent];
+  const [of, ofB] = nets as [(typeof nets)[0], (typeof nets)[0]];
+  const curl = async ({ pair }: Stood, url: string, more = "") => (await shell(pair, `curl -sS -m 10 ${more} http://${url}`)).out;
+  const through = async ({ pair }: Stood, host: string) => (JSON.parse((await script(pair, askWeb([`CONNECT ${host} HTTP/1.1`]))).out) as string[])[0];
+  const resolvers = async ({ pair }: Stood) => (await shell(pair, "cat /etc/resolv.conf")).out;
+  /** Nothing of the network, in a box it isn't on for. */
+  const nothing = async (box: Stood, when: string) => {
+    for (const url of [there, "tool.team.ts.net:8080", "tool:8080"]) same(await curl(box, url), "", `${when}: ${url}`);
+    same(await through(box, there), "HTTP/1.1 502 Bad Gateway", `${when}: through its program's web door`);
+  };
+  const was = await resolvers(a);
+  try {
+    for (const box of agents) await nothing(box, `${box.pair.agent} before it is on`);
+
+    await of.net.set("team.ts.net");
+    for (const host of [there, "tool.team.ts.net:8080", "tool:8080"]) same(await curl(a, host), `a ${host} 0`, "a, on");
+    same(await through(a, there), "HTTP/1.1 200 Connection established", "a, on, through its program's web door");
+    must(of.asked.includes(`name tool.team.ts.net`) && of.asked.every((one) => one.startsWith("name ") || one === `dial ${there}`), `what the service was asked: ${of.asked}`);
+    same(await curl(a, there, "--data-binary @<(head -c 20M /dev/zero)"), `a ${there} ${20 << 20}`, "20 MB there and an answer back");
+    same((await shell(a.pair, `curl -sS -m 10 http://${there}/much | sha256sum`)).out, `${new Bun.CryptoHasher("sha256").update(MUCH).digest("hex")}  -`, "20 MB back");
+
+    // What stays shut for it: the machine, also the ports that serve it, asked directly; the other agent and its ports; what
+    // a name of the network leads to beside the network; and a port nobody listens on is refused, not left hanging.
+    const mine = ofMachine(a.address);
+    const others = ofMachine(b.address);
+    for (const url of [`${mine}:9001`, `${mine}:${CAPTURE_PORT}`, `${others}:9001`, `${others}:${CAPTURE_PORT}`, `${others}:53`, `${b.address}:9002`, "169.254.169.254", "metadata.team.ts.net", "machine.team.ts.net:9001"]) {
+      same(await curl(a, url, "-m 3"), "", `a, on, at ${url}`);
+      if (/^[\d.]+$/.test(url.split(":")[0]!)) same(await through(a, url.includes(":") ? url : `${url}:80`), "HTTP/1.1 502 Bad Gateway", `a, on, through its program's web door at ${url}`);
+    }
+    must(of.asked.includes("name metadata.team.ts.net") && of.asked.includes("name machine.team.ts.net"), "the names that lead elsewhere weren't looked up");
+    same(await curl(a, "100.100.1.2:81"), "", "a port the service refuses");
+    await nothing(b, "b, while it is on for a");
+
+    // Each its own, both on.
+    await ofB.net.set("");
+    same([await curl(a, there), await curl(b, there)], [`a ${there} 0`, `b ${there} 0`], "both on");
+
+    // The service gone for a moment: what is asked then waits for it.
+    of.away = true;
+    const waits = curl(a, "tool:8080");
+    await Bun.sleep(700);
+    of.away = false;
+    of.net.joined();
+    same(await waits, "a tool:8080 0", "asked while the service was gone");
+
+    await of.net.set(null);
+    await nothing(a, "a, off again");
+    same(await resolvers(a), was, "its resolver, off again");
+    same(await curl(b, there), `b ${there} 0`, "b, when a's went off");
+    await of.net.set("team.ts.net");
+    same(await curl(a, "tool:8080"), "a tool:8080 0", "a, on once more");
+  } finally {
+    for (const one of nets) await one.close();
+  }
+
+  // An agent that ends while it is on leaves nothing to the next one, which gets the same cable.
+  const small = { memoryMb: 128, processes: 48 };
+  const ends = await stood("e", stand, small, { diskGb: 1 / 16 });
+  const its = standInNetwork(ends.pair, `${RUN}/check-net-e`);
+  await its.net.set("team.ts.net");
+  same(await curl(ends, there), `e ${there} 0`, "e, on");
+  await ends.end();
+  const next = await stood("f", stand, small, { diskGb: 1 / 16 });
+  try {
+    same(next.pair.command.network.address, ends.pair.command.network.address, "the cable of the next one");
+    await nothing(next, "f, after e");
+  } finally {
+    await its.close();
+    await next.end();
+  }
 });
 
 await wall("fleetd's own program runs in each command box, can't be changed there, and is in no program box", async () => {
