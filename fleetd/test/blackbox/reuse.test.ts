@@ -264,27 +264,48 @@ test.each([
 });
 
 test.each([
-  ["resolved with Bun.resolveSync", 'Bun.resolveSync("../src/named.swift", import.meta.dir)'],
-  ["resolved with Bun.resolve", 'await Bun.resolve("../src/named.swift", import.meta.dir)'],
-  ["resolved with import.meta.resolve", 'import.meta.resolve("../src/named.swift")'],
-  ["resolved with require.resolve", 'require.resolve("../src/named.swift")'],
-  ["resolved by a require of another name", '((find) => find.resolve("../src/named.swift"))(require)'],
-  ["dropped from require.cache", 'await (async () => { const path = (await import("../src/named.swift", { with: { type: "file" } })).default; delete require.cache[path]; return path; })()'],
-])("the test runs again once a file %s has gone or has another name", async (_, path) => {
+  ["with Bun.resolveSync", "", 'Bun.resolveSync("../src/named.swift", import.meta.dir)'],
+  ["with Bun.resolve under another name", 'import { resolve as find } from "bun";\n', 'await find("../src/named.swift", import.meta.dir)'],
+  ["with import.meta.resolve", "", 'import.meta.resolve("../src/named.swift")'],
+  ["with require.resolve", "", 'require.resolve("../src/named.swift")'],
+  ["by a package", 'import { find } from "pkg/find.js";\n', "find(import.meta.dir)"],
+  ["and dropped from what is loaded", 'import path from "../src/named.swift" with { type: "file" };\nconst req = import.meta.require;\n', "(delete req.cache[path], req.cache[path] ?? path)"],
+])("the test runs again once a file it found by its name alone, %s, has gone or has another name", async (_, first, path) => {
   const { repo, tree } = await changed((repo) => {
     put(repo, "suite/src/named.swift", "swift\n");
-    put(repo, TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", async () => { expect(${path}).toEndWith("/named.swift"); });\n`);
+    put(repo, "suite/node_modules/pkg/find.js", 'export const find = (dir) => Bun.resolveSync("../src/named.swift", dir);\n');
+    put(repo, TEST, `${first}import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", async () => { expect(${path}).toEndWith("/named.swift"); });\n`);
   });
   const { ran, read } = await run(repo);
   expect(ran.output).toContain(" 1 pass");
   if ("why" in read) throw new Error(read.why);
+  const now = async () => (commit(repo), (await Tree.read(repo)).hash(read.inputs));
+  put(repo, "suite/src/new.ts", "export {};\n");
+  expect(await now()).toBe(tree.hash(read.inputs));
   renameSync(join(repo, "suite/src/named.swift"), join(repo, "suite/src/other.swift"));
+  expect(await now()).not.toBe(tree.hash(read.inputs));
+});
+
+test("the test runs again once a file it found by its name alone has one beside it that is found first", async () => {
+  const { repo, tree } = await changed((repo) => {
+    put(repo, "suite/src/asked.js", "export {};\n");
+    put(repo, TEST, 'import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", () => { expect(Bun.resolveSync("../src/asked", import.meta.dir)).toEndWith("/asked.js"); });\n');
+  });
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  if ("why" in read) throw new Error(read.why);
+  put(repo, "suite/src/asked.ts", "export {};\n");
   commit(repo);
+  expect((await run(repo)).ran.code).toBe(1);
   expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
 });
 
-test("a module that was looked for and missing is an input", async () => {
-  const { repo, tree } = await changed(write(TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("misses it", () => { expect(import("../src/" + "missing.ts")).rejects.toThrow(); });\n`));
+test.each([
+  ["an import", 'await import("../src/" + "missing.ts")'],
+  ["Bun.resolveSync", 'Bun.resolveSync("../src/missing.ts", import.meta.dir)'],
+  ["require.resolve", 'require.resolve("../src/missing")'],
+])("a module %s looked for and didn't find is an input", async (_, how) => {
+  const { repo, tree } = await changed(write(TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("misses it", async () => { expect(async () => { ${how}; }).toThrow(); });\n`));
   const { ran, read } = await run(repo);
   expect(ran.output).toContain(" 1 pass");
   if ("why" in read) throw new Error(read.why);
@@ -310,11 +331,27 @@ test("nothing is kept of a run that asked a server which starts programs for oth
   expect((await asked("other")).read).toHaveProperty("inputs");
 });
 
-test("the folders its modules were found in count for a run that ended before the look at all of them", async () => {
-  const { ran, read } = await run((await changed(write(TEST, `${FILES[TEST]}test("ends", () => { process.exit(0); });\n`))).repo);
-  expect(ran.code).toBe(0);
-  if ("why" in read) throw new Error(read.why);
-  expect(read.inputs).toContain("suite/src/");
+test.each([
+  ["systemctl --user show some.service", true],
+  ["systemctl --user stop some.scope", true],
+  ["systemctl --user start some.service", false],
+  ["systemctl --user --no-block restart some.service", false],
+  ["systemd-run --user --scope true", true],
+  ["systemd-run --user true", false],
+])("whether a run is kept that asked systemd with `%s`: %p", async (command, kept) => {
+  const asks = `test("asks", async () => {
+  const { mkdirSync, mkdtempSync } = await import("node:fs");
+  const dir = mkdtempSync(process.env.TMPDIR + "/s-");
+  mkdirSync(dir + "/systemd");
+  let asked = 0;
+  using server = Bun.listen({ unix: dir + "/systemd/private", socket: { open(socket) { asked++; socket.end(); }, data() {} } });
+  await Bun.spawn(${JSON.stringify(`/usr/bin/${command}`.split(" "))}, { env: { XDG_RUNTIME_DIR: dir }, stdout: "ignore", stderr: "ignore" }).exited;
+  expect(asked).toBeGreaterThan(0);
+});
+`;
+  const { ran, read } = await run((await changed(write(TEST, FILES[TEST] + asks))).repo);
+  expect(ran.output).toContain(" 2 pass");
+  expect("inputs" in read).toBe(kept);
 });
 
 test("a new file beside a module the test or its preload imports changes nothing", async () => {

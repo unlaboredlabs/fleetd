@@ -2,8 +2,7 @@
 // and everything it starts, and writes down each path they look at.
 import { join } from "node:path";
 
-/** The look mark.ts takes once a test's modules are all found and the first of them starts, and mark_preload.ts once a preload's are.
- * preload.ts takes it again at the very end, after a look at every module of the run. */
+/** The look mark.ts takes once a test's modules are all found and the first of them starts, and mark_preload.ts once a preload's are. */
 export const MARK = "/.reuse-mark";
 /** The look preload.ts takes when the suite's preload has ended and the search for the test's modules begins (trace.c has it too). */
 export const SEARCH = `${MARK}-search`;
@@ -13,7 +12,7 @@ export type Reads = {
   paths: Set<string>;
   /** Folders whose names it listed. */
   lists: Set<string>;
-  /** Folders it listed only to find its modules, so far as the trace can tell (record.ts). */
+  /** Folders it listed to find its modules: files of these it may have found by name, with no other sign of it. */
   searched: Set<string>;
   /** Files it made itself, before any look at them. */
   made: Set<string>;
@@ -48,10 +47,9 @@ export const anything = (): Reads => ({ ...nothing(), git: true, net: new Set(["
 export function readsOf(records: string, marked: boolean): Reads | undefined {
   const reads = nothing();
   // The folders the command's own process lists before a MARK are only how modules are found by name, which each module's own
-  // path stands for (record.ts). Where that look never comes, in a preload or in the test, each counts. So does each when the
-  // one at the end doesn't: a file imported for its path alone is found in such a list and never opened.
+  // path stands for, and a list of the files there were (record.ts). Where that look never comes, in a preload or in the test,
+  // each counts in full.
   const early = new Set<string>();
-  let looks = 0;
   const count = () => {
     for (const dir of early) reads.lists.add(dir);
     early.clear();
@@ -73,12 +71,11 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
       case "l": reads.lists.add(what); break;
       case "e": early.add(what); break;
       case "k":
-        looks++;
         if (!clears) break;
         for (const dir of early) reads.searched.add(dir);
         early.clear();
         break;
-      case "f": count(); clears = true; looks = 0; break;
+      case "f": count(); clears = true; break;
       case "g": reads.git = true; break;
       case "n": reads.net.add(what); break;
       case "s": reads.sudo = true; break;
@@ -87,6 +84,5 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
     }
   }
   count();
-  if (looks < 2) for (const dir of reads.searched) reads.lists.add(dir);
   return ended ? reads : undefined;
 }

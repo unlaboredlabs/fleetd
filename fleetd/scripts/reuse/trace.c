@@ -483,6 +483,31 @@ static int starts_others(const char *socket) {
   return 0;
 }
 
+/** Whether this is systemd's own program at something that starts nothing out of sight: `systemd-run --scope` becomes the command
+ * itself, and these of systemctl's only tell, set or end. */
+static int starts_none(pid_t tid) {
+  char at[64], exe[PATH_MAX], said[PATH_MAX] = {0};
+  snprintf(at, sizeof at, "/proc/%d/exe", tid);
+  ssize_t is = readlink(at, exe, sizeof exe - 1);
+  if (is < 0) return 0;
+  exe[is] = 0;
+  int run = strcmp(exe, "/usr/bin/systemd-run") == 0;
+  if (!run && strcmp(exe, "/usr/bin/systemctl") != 0) return 0;
+  snprintf(at, sizeof at, "/proc/%d/cmdline", tid);
+  int fd = open(at, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  is = read(fd, said, sizeof said - 1);
+  close(fd);
+  const char *arg = said, *end = said + (is < 0 ? 0 : is);
+#define NEXT (arg += strlen(arg) + 1, arg < end)
+  if (!NEXT) return 0;
+  if (strcmp(arg, "--user") == 0 && !NEXT) return 0;
+  if (run) return strcmp(arg, "--scope") == 0;
+  static const char *const harmless[] = {"show", "set-property", "stop", "revert"};
+  for (size_t i = 0; i < sizeof harmless / sizeof *harmless; i++) if (strcmp(arg, harmless[i]) == 0) return 1;
+  return 0;
+}
+
 static void connects(pid_t tid, uint64_t from, uint64_t size) {
   struct sockaddr_storage to = {0};
   struct iovec mine = {&to, size < sizeof to ? size : sizeof to}, theirs = {(void *)(uintptr_t)from, mine.iov_len};
@@ -502,7 +527,7 @@ static void connects(pid_t tid, uint64_t from, uint64_t size) {
   } else if (to.ss_family == AF_UNIX) {
     char socket[sizeof(struct sockaddr_un) + 1] = {0};
     memcpy(socket, ((struct sockaddr_un *)&to)->sun_path, sizeof ((struct sockaddr_un *)&to)->sun_path);
-    if (starts_others(socket)) put('u', "it asked a server that starts programs, which nobody watches");
+    if (starts_others(socket) && !starts_none(tid)) put('u', "it asked a server that starts programs, which nobody watches");
   }
 }
 

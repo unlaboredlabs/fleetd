@@ -3,12 +3,12 @@
 // A tree is a commit's (or the worktree's, written as one): the same names give the same hash in another tree only when
 // every file read is the same byte for byte, every folder listed has the same names and what was missing still is.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { posix } from "node:path";
 import type { Reads } from "./trace.ts";
 
 /** An input: a path as it is, `<folder>/` for its list of names, `~<module>` for the names a search for that module could
- * have found instead, `*` for the whole tree. */
+ * have found instead, `<folder>//<name>/<name>...` for a folder's names as they were, all found there still; `*` for the whole tree. */
 export type Inputs = string[];
 
 /** What changes how a module is found or read from any folder above it, and what Bun reads where it starts. Bun looks for them in
@@ -18,20 +18,8 @@ const START = ["bunfig.toml", ".env", ".env.test", ".env.local", ".env.test.loca
 
 const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
 
-/** What finds a file by name and may leave no sign of it: Bun answers from the folder's list, and what the run had loaded can be
- * dropped before the look at the end (preload.ts). */
-const BY_NAME = /resolveSync|\bBun\s*\.\s*resolve|\bmeta\s*\.\s*resolve|\brequire\s*(?:\??\.\s*(?:resolve|cache)\b|(?:\?\.\s*)?\[)|[=(,:]\s*require\s*[;,)\n]|\bcreateRequire\b|_resolveFilename|\bLoader\s*\.\s*registry/;
-const byName = new Map<string, boolean>();
-/** Whether the module at `path` finds files so. */
-function findsByName(path: string): boolean {
-  let finds = byName.get(path);
-  if (finds === undefined) {
-    // The look at the end names what it looks through itself.
-    finds = !path.startsWith(`${import.meta.dir}/`) && existsSync(path) && BY_NAME.test(readFileSync(path, "utf8"));
-    byName.set(path, finds);
-  }
-  return finds;
-}
+/** `name` as an import may leave its ending out. */
+const bare = (name: string): string => name.replace(MODULE, "");
 
 const LOCKFILES = ["bun.lock", "pnpm-lock.yaml", "package-lock.json"];
 
@@ -91,11 +79,33 @@ export class Tree {
   is(input: string): string {
     if (input === "*") return this.id;
     if (input.startsWith("~")) return this.twins(input.slice(1));
+    if (input.includes("//")) return this.still(input);
     if (!input.endsWith("/")) return this.files.get(input) ?? (this.folders.has(input) ? "folder" : "none");
     let hash = this.names.get(input);
     if (hash === undefined) {
       const names = this.folders.get(input === "/" ? "" : input.slice(0, -1));
       hash = names ? sha([...names].map(([name, kind]) => `${kind} ${name}`).sort()) : "none";
+      this.names.set(input, hash);
+    }
+    return hash;
+  }
+
+  /** The input for a folder in which any file may have been found by its name: a new name beside them changes nothing. */
+  found(folder: string): string {
+    let input = this.names.get(`//${folder}`);
+    if (input === undefined) this.names.set(`//${folder}`, (input = `${folder}//${[...(this.folders.get(folder)?.keys() ?? [])].sort().join("/")}`));
+    return input;
+  }
+
+  /** What each name of `found`'s input is here, with the new ones that change what an import of one of them finds. */
+  private still(input: string): string {
+    let hash = this.names.get(input);
+    if (hash === undefined) {
+      const [folder, names] = input.split("//") as [string, string];
+      const here = this.folders.get(folder) ?? new Map<string, string>();
+      const were = new Set(names.split("/"));
+      const bares = new Set([...were, ...[...were].map(bare)]);
+      hash = sha([...[...were].map((name) => `${here.get(name) ?? "none"} ${name}`), ...[...here.keys()].filter((name) => !were.has(name) && (bares.has(bare(name)) || ABOVE.includes(name))).sort()]);
       this.names.set(input, hash);
     }
     return hash;
@@ -170,10 +180,11 @@ export function inputs(reads: Reads, tree: Tree, disk: string, suite: string, sc
       if (up !== "" && tree.has(posix.join(up, "package.json"))) found.add(`~${up}`);
     }
   }
-  const names = [...reads.paths].some((path) => MODULE.test(path) && !path.endsWith(".json") && tree.has(path) && !tree.isFolder(path) && !/(?:^|\/)node_modules\//.test(path) && findsByName(posix.join(disk, path)));
-  for (const dir of names ? [...reads.lists, ...reads.searched] : reads.lists) {
+  for (const dir of reads.lists) {
     if (skip(dir) || /(?:^|\/)node_modules(?:\/|$)/.test(dir)) continue;
     found.add(`${dir}/`);
   }
+  // Bun answers from such a list whenever the run asks for a file by its name, and nothing shows that it did.
+  for (const dir of reads.searched) if (!skip(dir) && !/(?:^|\/)node_modules(?:\/|$)/.test(dir)) found.add(tree.found(dir));
   return { inputs: [...found] };
 }
