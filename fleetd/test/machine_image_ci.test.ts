@@ -8,9 +8,22 @@ import { join } from "node:path";
 const WORKFLOW = ".github/workflows/machine-image.yml";
 
 type On = { push: { paths: string[] }; pull_request: { paths: string[] } };
-const on = (Bun.YAML.parse(readFileSync(join(import.meta.dir, "../..", WORKFLOW), "utf8")) as { on: On }).on;
+type Job = { needs?: string | string[]; if?: string };
+const text = readFileSync(join(import.meta.dir, "../..", WORKFLOW), "utf8");
+const { on, jobs } = Bun.YAML.parse(text) as { on: On; jobs: Record<string, Job> };
 
 test("a pull request and main run the machine image's check for the same files, the workflow's own among them", () => {
   expect(on.pull_request.paths).toEqual(on.push.paths);
   expect(on.push.paths).toContain(WORKFLOW);
+});
+
+// The image is published from main by the workflow's last job. Were that job not to wait for one of the others, or
+// to go on when one failed, an image whose walls fell in that run would be published all the same.
+test("the image is published only from a run in which every other job held", () => {
+  const { publish, ...checks } = jobs;
+  expect([publish!.needs].flat().sort()).toEqual(Object.keys(checks).sort());
+  // A job goes on past one it needs that failed only when its condition asks for the run's state, and a job or a
+  // step that is allowed to fail doesn't count as failed.
+  expect(publish!.if).not.toMatch(/always|failure|cancelled/);
+  expect(text).not.toContain("continue-on-error");
 });
