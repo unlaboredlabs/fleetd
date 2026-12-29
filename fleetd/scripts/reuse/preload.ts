@@ -13,7 +13,11 @@ const mark = JSON.stringify(join(import.meta.dir, "mark.ts"));
 const look = existsSync;
 look(SEARCH);
 afterAll(() => {
-  for (const path of Object.keys(require.cache)) look(path);
+  for (const path of Object.keys(require.cache)) {
+    look(path);
+    // One imported as `./a.ts?again` is that file too.
+    if (path.includes("?")) look(path.slice(0, path.indexOf("?")));
+  }
   look(MARK);
 });
 plugin({

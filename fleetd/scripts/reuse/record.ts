@@ -3,7 +3,7 @@
 // A tree is a commit's (or the worktree's, written as one): the same names give the same hash in another tree only when
 // every file read is the same byte for byte, every folder listed has the same names and what was missing still is.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { Reads } from "./trace.ts";
 
@@ -17,6 +17,21 @@ const ABOVE = ["package.json", "tsconfig.json", "jsconfig.json"];
 const START = ["bunfig.toml", ".env", ".env.test", ".env.local", ".env.test.local"];
 
 const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
+
+/** What finds a file by name and may leave no sign of it: Bun answers from the folder's list, and what the run had loaded can be
+ * dropped before the look at the end (preload.ts). */
+const BY_NAME = /resolveSync|\bBun\s*\.\s*resolve|\bmeta\s*\.\s*resolve|\brequire\s*(?:\??\.\s*(?:resolve|cache)\b|(?:\?\.\s*)?\[)|[=(,:]\s*require\s*[;,)\n]|\bcreateRequire\b|_resolveFilename|\bLoader\s*\.\s*registry/;
+const byName = new Map<string, boolean>();
+/** Whether the module at `path` finds files so. */
+function findsByName(path: string): boolean {
+  let finds = byName.get(path);
+  if (finds === undefined) {
+    // The look at the end names what it looks through itself.
+    finds = !path.startsWith(`${import.meta.dir}/`) && existsSync(path) && BY_NAME.test(readFileSync(path, "utf8"));
+    byName.set(path, finds);
+  }
+  return finds;
+}
 
 const LOCKFILES = ["bun.lock", "pnpm-lock.yaml", "package-lock.json"];
 
@@ -155,7 +170,8 @@ export function inputs(reads: Reads, tree: Tree, disk: string, suite: string, sc
       if (up !== "" && tree.has(posix.join(up, "package.json"))) found.add(`~${up}`);
     }
   }
-  for (const dir of reads.lists) {
+  const names = [...reads.paths].some((path) => MODULE.test(path) && !path.endsWith(".json") && tree.has(path) && !tree.isFolder(path) && !/(?:^|\/)node_modules\//.test(path) && findsByName(posix.join(disk, path)));
+  for (const dir of names ? [...reads.lists, ...reads.searched] : reads.lists) {
     if (skip(dir) || /(?:^|\/)node_modules(?:\/|$)/.test(dir)) continue;
     found.add(`${dir}/`);
   }

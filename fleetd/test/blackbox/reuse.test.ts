@@ -243,6 +243,7 @@ test.each([
   ["by the test", 'import path from "../src/named.swift" with { type: "file" };\n', "path"],
   ["by the ending alone", 'import path from "../src/named.swift";\n', "path"],
   ["by a module it imports", 'import { path } from "../src/names.ts";\n', "path"],
+  ["with a query", 'import path from "../src/named.swift?v=1" with { type: "file" };\n', 'path.replace("?v=1", "")'],
   ["by a name made at run time", 'import "../src/b.ts";\n', '(await import("../src/" + "named.swift", { with: { type: "file" } })).default'],
 ])("the test runs again once a file imported %s for its path has gone or has another name", async (_, first, path) => {
   const { repo, tree } = await changed((repo) => {
@@ -260,6 +261,53 @@ test.each([
   expect(await now()).not.toBe(tree.hash(read.inputs));
   rmSync(join(repo, "suite/src/other.swift"));
   expect(await now()).not.toBe(tree.hash(read.inputs));
+});
+
+test.each([
+  ["resolved with Bun.resolveSync", 'Bun.resolveSync("../src/named.swift", import.meta.dir)'],
+  ["resolved with Bun.resolve", 'await Bun.resolve("../src/named.swift", import.meta.dir)'],
+  ["resolved with import.meta.resolve", 'import.meta.resolve("../src/named.swift")'],
+  ["resolved with require.resolve", 'require.resolve("../src/named.swift")'],
+  ["resolved by a require of another name", '((find) => find.resolve("../src/named.swift"))(require)'],
+  ["dropped from require.cache", 'await (async () => { const path = (await import("../src/named.swift", { with: { type: "file" } })).default; delete require.cache[path]; return path; })()'],
+])("the test runs again once a file %s has gone or has another name", async (_, path) => {
+  const { repo, tree } = await changed((repo) => {
+    put(repo, "suite/src/named.swift", "swift\n");
+    put(repo, TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("names it", async () => { expect(${path}).toEndWith("/named.swift"); });\n`);
+  });
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  if ("why" in read) throw new Error(read.why);
+  renameSync(join(repo, "suite/src/named.swift"), join(repo, "suite/src/other.swift"));
+  commit(repo);
+  expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test("a module that was looked for and missing is an input", async () => {
+  const { repo, tree } = await changed(write(TEST, `import "../src/b.ts";\nimport { expect, test } from "bun:test";\ntest("misses it", () => { expect(import("../src/" + "missing.ts")).rejects.toThrow(); });\n`));
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  if ("why" in read) throw new Error(read.why);
+  put(repo, "suite/src/missing.ts", "export {};\n");
+  commit(repo);
+  expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test("nothing is kept of a run that asked a server which starts programs for others", async () => {
+  const asks = (name: string) => `test("asks", async () => {
+  const { mkdirSync, mkdtempSync } = await import("node:fs");
+  const dir = mkdtempSync(process.env.TMPDIR + "/s-");
+  mkdirSync(dir + "/systemd");
+  const unix = dir + "/systemd/${name}";
+  using server = Bun.listen({ unix, socket: { data() {} } });
+  (await Bun.connect({ unix, socket: { data() {} } })).end();
+});
+`;
+  const asked = async (name: string) => (await run((await changed(write(TEST, FILES[TEST] + asks(name)))).repo));
+  const reached = await asked("private");
+  expect(reached.ran.output).toContain(" 2 pass");
+  expect(reached.read).toEqual({ why: "it asked a server that starts programs, which nobody watches" });
+  expect((await asked("other")).read).toHaveProperty("inputs");
 });
 
 test("the folders its modules were found in count for a run that ended before the look at all of them", async () => {

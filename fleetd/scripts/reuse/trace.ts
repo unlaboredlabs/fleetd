@@ -13,6 +13,8 @@ export type Reads = {
   paths: Set<string>;
   /** Folders whose names it listed. */
   lists: Set<string>;
+  /** Folders it listed only to find its modules, so far as the trace can tell (record.ts). */
+  searched: Set<string>;
   /** Files it made itself, before any look at them. */
   made: Set<string>;
   /** What it gave another name. */
@@ -37,7 +39,7 @@ async function build(to: string): Promise<string> {
   return to;
 }
 
-const nothing = (): Reads => ({ paths: new Set(), lists: new Set(), made: new Set(), moved: new Set(), git: false, net: new Set(), sudo: false, unknown: new Set() });
+const nothing = (): Reads => ({ paths: new Set(), lists: new Set(), searched: new Set(), made: new Set(), moved: new Set(), git: false, net: new Set(), sudo: false, unknown: new Set() });
 
 /** What a run without a trace may have read: all there is, here and on the network. */
 export const anything = (): Reads => ({ ...nothing(), git: true, net: new Set(["wherever it leads"]) });
@@ -49,7 +51,6 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
   // path stands for (record.ts). Where that look never comes, in a preload or in the test, each counts. So does each when the
   // one at the end doesn't: a file imported for its path alone is found in such a list and never opened.
   const early = new Set<string>();
-  const found = new Set<string>();
   let looks = 0;
   const count = () => {
     for (const dir of early) reads.lists.add(dir);
@@ -74,7 +75,7 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
       case "k":
         looks++;
         if (!clears) break;
-        for (const dir of early) found.add(dir);
+        for (const dir of early) reads.searched.add(dir);
         early.clear();
         break;
       case "f": count(); clears = true; looks = 0; break;
@@ -86,6 +87,6 @@ export function readsOf(records: string, marked: boolean): Reads | undefined {
     }
   }
   count();
-  if (looks < 2) for (const dir of found) reads.lists.add(dir);
+  if (looks < 2) for (const dir of reads.searched) reads.lists.add(dir);
   return ended ? reads : undefined;
 }

@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -471,6 +472,17 @@ static void takes(pid_t tid, int dirfd, uint64_t name) {
   if (path_call(at, tid, dirfd, name, TAKES, 0) && outside(path, thread_of(tid), at, 1) && stat(path, &is) == 0 && S_ISDIR(is.st_mode)) loose = 1;
 }
 
+/** Whether the server on this socket starts programs for whoever asks (systemd, D-Bus, a container engine), out of this one's sight. */
+static int starts_others(const char *socket) {
+  static const char *const ends[] = {"/systemd/private", "/bus", "/system_bus_socket", "/docker.sock", "/podman.sock", "/containerd.sock"};
+  size_t is = strlen(socket);
+  for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) {
+    size_t end = strlen(ends[i]);
+    if (is >= end && strcmp(socket + is - end, ends[i]) == 0) return 1;
+  }
+  return 0;
+}
+
 static void connects(pid_t tid, uint64_t from, uint64_t size) {
   struct sockaddr_storage to = {0};
   struct iovec mine = {&to, size < sizeof to ? size : sizeof to}, theirs = {(void *)(uintptr_t)from, mine.iov_len};
@@ -487,6 +499,10 @@ static void connects(pid_t tid, uint64_t from, uint64_t size) {
     int local = IN6_IS_ADDR_LOOPBACK(ip) || IN6_IS_ADDR_UNSPECIFIED(ip) || (IN6_IS_ADDR_V4MAPPED(ip) && ip->s6_addr[12] == 127);
     if (local && ntohs(in->sin6_port) != 53) return;
     put('n', inet_ntop(AF_INET6, ip, name, sizeof name));
+  } else if (to.ss_family == AF_UNIX) {
+    char socket[sizeof(struct sockaddr_un) + 1] = {0};
+    memcpy(socket, ((struct sockaddr_un *)&to)->sun_path, sizeof ((struct sockaddr_un *)&to)->sun_path);
+    if (starts_others(socket)) put('u', "it asked a server that starts programs, which nobody watches");
   }
 }
 
