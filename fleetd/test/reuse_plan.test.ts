@@ -15,7 +15,7 @@ const result = (test: string, at: Tree, inputs: string[], passed = true) => ({ t
 const OWN = { repository_id: 1, head_repository_id: 1 };
 const FORK = { repository_id: 1, head_repository_id: 2 };
 
-/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. A run began in the order of its number, and passed unless `runs` says otherwise. */
+/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. A run began in the order of its number, and its first try passed unless `runs` says otherwise; a later try always did. */
 function github(all: { id: number; name: string; run: number; of: typeof OWN; store?: Store; expired?: boolean }[], runs: Record<number, { conclusion?: string | null; path?: string }> = {}) {
   const read: number[] = [];
   const api: Api = async (path) => {
@@ -24,7 +24,9 @@ function github(all: { id: number; name: string; run: number; of: typeof OWN; st
       read.push(Number(zip));
       return new Response(all.find((a) => a.id === Number(zip))!.store!.bytes() as Uint8Array<ArrayBuffer>);
     }
-    const asked = /^\/actions\/runs\/(\d+)$/.exec(path)?.[1];
+    const latest = /^\/actions\/runs\/(\d+)$/.test(path);
+    if (latest) return Response.json({ path: ".github/workflows/ci.yml", conclusion: "success", run_attempt: 2 });
+    const asked = /^\/actions\/runs\/(\d+)\/attempts\/1$/.exec(path)?.[1];
     if (asked) return Response.json({ path: ".github/workflows/ci.yml", conclusion: "success", ...runs[Number(asked)] });
     const name = /[?&]name=([^&]+)/.exec(path)?.[1];
     const run = /^\/actions\/runs\/(\d+)\//.exec(path)?.[1];
@@ -62,7 +64,7 @@ test("the newest run is the one that began last, not the one whose artifact has 
   expect((await adopt(api, 7))?.run).toBe(11);
 });
 
-test("nothing is taken from a cancelled run or another workflow's: the newest before it counts", async () => {
+test("nothing is taken from a cancelled run, a later try of it passed or not, or another workflow's: the newest before it counts", async () => {
   const now = tree({ a: "1" });
   const store = Store.empty();
   store.add(result("a.test.ts", now, ["a"]), 1);
@@ -173,7 +175,7 @@ test("the plan knows every test file CI's suites have, and the job they run in",
 });
 
 test("a test file is whatever Bun takes for one, whatever its ending", () => {
-  const endings = ["a.test.ts", "a_test.ts", "a.spec.ts", "a_spec.tsx", "a.test.js", "a.spec.mts"];
+  const endings = ["a.test.ts", "a_test.ts", "a.spec.ts", "a_spec.tsx", "a.test.js", "a.spec.mts", "a.Spec.ts", "a_Test.ts", "a.TEST.TS"];
   const named = (dir: string, names: string[]) => testsOf(tree(Object.fromEntries(names.map((name) => [`${dir}/${name}`, "1"])))).map((each) => each.file.slice(dir.length + 1));
   expect(named("fleetd/src/x", [...endings, "a.ts", "atest.ts", "a.test.json"])).toEqual(endings);
   expect([...new Set(named("engine/test/x", [...endings, "a.ts"]))]).toEqual(endings);

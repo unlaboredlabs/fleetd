@@ -39,8 +39,8 @@ const nothing = (): Reads => ({ paths: new Set(), lists: new Set(), made: new Se
 /** What a run without a trace may have read: all there is, here and on the network. */
 export const anything = (): Reads => ({ ...nothing(), git: true, net: new Set(["wherever it leads"]) });
 
-/** trace.c's records; undefined for a trace with no end. */
-export function readsOf(records: string): Reads | undefined {
+/** trace.c's records; undefined for a trace with no end. `marked`: nothing of the repository's ran before mark_preload.ts (run.ts). */
+export function readsOf(records: string, marked: boolean): Reads | undefined {
   const reads = nothing();
   // The folders the command's own process lists before a MARK are only how modules are found by name, which each module's own
   // path stands for (record.ts). Where that look never comes, in a preload or in the test, each counts.
@@ -49,6 +49,7 @@ export function readsOf(records: string): Reads | undefined {
     for (const dir of early) reads.lists.add(dir);
     early.clear();
   };
+  let clears = marked;
   let ended = false;
   for (const record of records.split("\0")) {
     const what = record.slice(1);
@@ -60,8 +61,8 @@ export function readsOf(records: string): Reads | undefined {
       case "r": reads.paths.add(what); break;
       case "l": reads.lists.add(what); break;
       case "e": early.add(what); break;
-      case "k": early.clear(); break;
-      case "f": count(); break;
+      case "k": if (clears) early.clear(); break;
+      case "f": count(); clears = true; break;
       case "g": reads.git = true; break;
       case "n": reads.net.add(what); break;
       case "s": reads.sudo = true; break;

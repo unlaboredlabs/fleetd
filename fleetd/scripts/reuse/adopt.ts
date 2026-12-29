@@ -35,9 +35,9 @@ async function list(api: Api, path: string): Promise<Artifact[]> {
   return ((await answer.json()) as { artifacts: Artifact[] }).artifacts;
 }
 
-/** Whether `run` is one of CI's that ended green or red, or still runs. */
+/** Whether `run` is one of CI's that ended green or red, or still runs: at its first try, which alone leaves results. */
 async function counts(api: Api, run: number): Promise<boolean> {
-  const answer = await api(`/actions/runs/${run}`);
+  const answer = await api(`/actions/runs/${run}/attempts/1`);
   if (!answer.ok) throw new Error(`run ${run}: ${answer.status}`);
   const { path, conclusion } = (await answer.json()) as { path: string; conclusion: string | null };
   return path.split("@")[0] === ".github/workflows/ci.yml" && (conclusion === null || conclusion === "success" || conclusion === "failure");

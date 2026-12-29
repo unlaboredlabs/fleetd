@@ -151,6 +151,21 @@ test("a preload that takes no first look counts for every folder listed before i
   expect(tree.has("suite/seeds/one.txt")).toBe(true);
 });
 
+const LISTS = 'import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n';
+const other = (preload: string, bunfig: string) => (repo: string) => {
+  put(repo, "suite/other.ts", LISTS);
+  put(repo, "suite/test/preload.ts", preload);
+  put(repo, "suite/bunfig.toml", bunfig);
+};
+test.each([
+  ["another preload", other(MARKED, '[test]\npreload = ["./other.ts", "./test/preload.ts"]\n')],
+  ["a module the preload imports", other(`import "../other.ts";\n${MARKED}`, '[test]\npreload = ["./test/preload.ts"]\n')],
+])("a folder listed by %s before the first look counts", async (_, change) => {
+  const { read } = await run((await changed(change)).repo);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/seeds/");
+});
+
 test("a new file beside a module the test or its preload imports changes nothing", async () => {
   expect(await holds(write("suite/src/new.ts", "export {};\n"))).toBe(true);
   expect(await holds(write("suite/test/new.test.ts", "export {};\n"))).toBe(true);
