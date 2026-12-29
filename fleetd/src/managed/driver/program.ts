@@ -23,6 +23,7 @@ export type Start = {
 export type SignIn = { header: "authorization" | "x-api-key" | "x-goog-api-key"; value: string; grok?: boolean; google?: boolean };
 
 export interface Program {
+  envFile?: string;
   /** All paths when a single file_change item stands for a patch to several files. */
   paths?: WeakMap<object, string[]>;
   conversation(home: string, mask: (lines: string) => string, ops: Operations, maskBytes?: (bytes: Uint8Array) => boolean): Conversation;
