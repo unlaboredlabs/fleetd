@@ -17,6 +17,12 @@
 // nobody has, and there it keeps the port it left the server from until the kernel forgets it by itself, so no other
 // connection to the same place gets that port. A rule can't tie a connection to its tap on every server: that needs
 // a mark the kernel keeps on each connection, and a server's kernel may keep none.
+//
+// What a server passes on must get by every table's rules, not only these: where another table drops what no rule of
+// its own lets by, a machine has no way out. Each time the walls go up they look for such a chain, and with one there
+// they are up and say so: no machine starts until it is gone, and one that runs keeps its walls and has no way out
+// meanwhile. They put no rule into a table that isn't theirs. Only a chain's policy is looked at: what its rules mean
+// for a machine's packets can't be read off them, so a firewall that lets by default and drops by a rule isn't seen.
 import { existsSync, writeFileSync } from "node:fs";
 import type { VmStart } from "../vm/hypervisor.ts";
 
@@ -33,9 +39,10 @@ const DNS = ["1.1.1.1", "8.8.8.8"];
 /** Where no machine may go: this network, private, shared, loopback, link-local, test, multicast and reserved ranges. */
 const WALLED = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"];
 
-const WALLS = `table inet fleetd_vms
-delete table inet fleetd_vms
-table inet fleetd_vms {
+const TABLE = "fleetd_vms";
+const WALLS = `table inet ${TABLE}
+delete table inet ${TABLE}
+table inet ${TABLE} {
   set walled {
     type ipv4_addr; flags interval
     elements = { ${WALLED.join(", ")} }
@@ -68,7 +75,8 @@ table inet fleetd_vms {
 export const tapOf = (name: string): string => `${TAP}${name.slice(1, 14)}`;
 
 export interface Nets {
-  /** Puts the walls up, whole and in one step. Before any machine starts; fine to repeat. */
+  /** Puts the walls up, whole and in one step. Before any machine starts; fine to repeat. Up, it still fails where
+   * another table would drop what a machine sends. */
   walls(): Promise<void>;
   /** The machine's own tap with a slot's addresses on it, made if they aren't there: a slot that no tap has, and from
    * whose addresses the kernel remembers no connection. */
@@ -103,6 +111,16 @@ async function remembered(): Promise<string[]> {
   return out.split("\n").flatMap((line) => line.match(/\bsrc=(\S+)/)?.[1] ?? []);
 }
 
+/** The chains of other tables that drop what the server passes on unless a rule of their own lets it by. Those of
+ * IPv4 (`ip`, `inet`): a machine sends nothing else. */
+async function dropping(): Promise<string[]> {
+  const { nftables } = JSON.parse(await run(["nft", "-j", "list", "chains"])) as { nftables: { chain?: { family: string; table: string; name: string; hook?: string; policy?: string } }[] };
+  return nftables.flatMap(({ chain }) => {
+    if (chain?.hook !== "forward" || chain.policy !== "drop" || !["ip", "inet"].includes(chain.family)) return [];
+    return chain.family === "inet" && chain.table === TABLE ? [] : `${chain.family} ${chain.table} ${chain.name}`;
+  });
+}
+
 /** The taps that are there, as the kernel lists them (/sys shows another namespace's from inside one). */
 export async function taps(): Promise<string[]> {
   const all = JSON.parse(await run(["ip", "-j", "link", "show"])) as { ifname: string }[];
@@ -116,6 +134,8 @@ export function nets(owner?: { uid: number; gid: number }): Nets {
     async walls() {
       await run(["nft", "-f", "-"], WALLS);
       writeFileSync("/proc/sys/net/ipv4/ip_forward", "1");
+      const others = await dropping();
+      if (others.length > 0) throw new Error(`another firewall on this server drops what it passes on, so a machine would have no way out: turn it off (${others.join(", ")})`);
     },
     up(name) {
       // One at a time: the next sees the slot this one took.
