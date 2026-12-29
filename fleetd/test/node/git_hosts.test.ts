@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addressOf, configFor, GIT_TOKEN_ENV, helperFor, hostOfToken, LOGINS, tokenHostOf, tokenRemote } from "../../src/shared/git_login.ts";
+import { ownNumber, prUrl } from "../../src/shared/git_host.ts";
 import { addToPath, script } from "../../src/node/order_token.ts";
 import { isGitToken, keepTokens, keptToken, tokenEnv, useGithubTokens, withGithubTokens } from "../../src/node/repos/github.ts";
 import { deliverOrderVar, orderScriptPath, orderVarsForSpawn } from "../../src/node/secrets/env.ts";
@@ -320,6 +321,10 @@ test("a PR's worktree on these hosts takes the branch at the head the workspace 
   sh(repo, `git remote set-url origin https://origin.cursor.com/acme/shop.git && git config url.file://${origin}.insteadOf https://origin.cursor.com/acme/shop.git`);
   expect(await prHead(repo, "https://cursor.com/codebase/acme/shop/pull/7", undefined, head)).toBe(head);
   await expect(prHead(repo, "https://cursor.com/codebase/acme/elsewhere/pull/7", undefined, head)).rejects.toThrow("no remote is origin.cursor.com/acme/elsewhere");
+  // A change with no pull request has no ref on GitHub either: its branch is where its head is.
+  sh(repo, `git remote set-url origin https://github.com/Acme/Shop.git && git config url.file://${origin}.insteadOf https://github.com/Acme/Shop.git`);
+  expect(await prHead(repo, prUrl("acme/shop", ownNumber(12)), undefined, head)).toBe(head);
+  await expect(prHead(repo, prUrl("acme/shop", ownNumber(12)), undefined, "a".repeat(40))).rejects.toThrow("no branch of origin is at C12's head aaaaaaaaaaaa");
 });
 
 test("a box of fleetd's computers gives git each host's helper for its own address, with no token in its config", async () => {
