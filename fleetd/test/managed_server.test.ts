@@ -861,11 +861,11 @@ test("a pinned file counts only with its sum and size, is fetched once, and noth
   expect(asked).toBe(3);
 });
 
-test("a download that goes silent or is answered with something else is begun again until the file is there, by one at a time, and says why", async () => {
+test("a download that goes silent, answers late or is answered with something else is begun again until the file is there, by one at a time, and says why; another file than the pinned one isn't", async () => {
   const big = new Uint8Array(2 << 20).fill(1);
   const other = new Uint8Array(2 << 20).fill(2);
   const small = new Uint8Array([7]);
-  const asked = { stall: 0, small: 0, big: 0 };
+  const asked = { stall: 0, small: 0, big: 0, late: 0, wrong: 0 };
   const from = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -874,6 +874,9 @@ test("a download that goes silent or is answered with something else is begun ag
       const first = ++asked[name] === 1;
       // A start, and nothing after it: twice, then the address is back.
       if (name === "stall") return new Response(asked.stall > 2 ? other : new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 3)) }));
+      // An address that takes longer to answer than the first try waits: it is given longer each time.
+      if (name === "late") return await Bun.sleep(450), new Response(small);
+      if (name === "wrong") return new Response(new Uint8Array([8]));
       if (name === "small") return first ? (await Bun.sleep(20), new Response("", { status: 503 })) : new Response(small);
       // Slow the first time, and wrong the second: asked again while the first still writes, it would spoil the file.
       const parts = first ? [big.slice(0, 1 << 20), big.slice(1 << 20)] : [new Uint8Array(1 << 20), new Uint8Array(1 << 20)];
@@ -897,13 +900,25 @@ test("a download that goes silent or is answered with something else is begun ag
   expect(readdirSync(dir)).toEqual([]);
 
   const said: string[] = [];
-  const files = pinned(dir, { small: pin("small", small), big: pin("big", big), back: pin("stall", other) }, (line) => said.push(line), { stallMs: 300, pauseMs: 1 });
+  const times = { stallMs: 300, pauseMs: 1 };
+  const files = pinned(dir, { small: pin("small", small), big: pin("big", big), back: pin("stall", other) }, (line) => said.push(line), times);
   const paths = await files();
   expect(new Uint8Array(readFileSync(paths.big))).toEqual(big);
   expect(new Uint8Array(readFileSync(paths.small))).toEqual(small);
   expect(new Uint8Array(readFileSync(paths.back))).toEqual(other);
-  expect(asked).toEqual({ stall: 3, small: 2, big: 1 });
-  expect(said).toEqual([`${pin("small", small).sha256.slice(0, 12)}: its address answers 503, try 1`, `${pin("stall", other).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]);
+  expect(asked).toEqual({ stall: 3, small: 2, big: 1, late: 0, wrong: 0 });
+  expect(said.splice(0)).toEqual([`${pin("small", small).sha256.slice(0, 12)}: its address answers 503, try 1`, `${pin("stall", other).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]);
+
+  const late = join(folder(), "late");
+  await pinned(late, { late: pin("late", small) }, (line) => said.push(line), times)();
+  expect([asked.late, said.splice(0)]).toEqual([2, [`${pin("late", small).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]]);
+  // All of it came and it is another file: that is said to who asked, and asked for again only by the next who asks.
+  const wrong = pinned(join(folder(), "wrong"), { wrong: pin("wrong", small) }, (line) => said.push(line), times);
+  await expect(wrong()).rejects.toThrow(`${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`);
+  await Bun.sleep(30);
+  expect([asked.wrong, said]).toEqual([1, []]);
+  await expect(wrong()).rejects.toThrow("what came isn't the pinned file");
+  expect(asked.wrong).toBe(2);
 });
 
 test.skipIf(process.platform !== "linux")("the server's own clock and room are read from its kernel", () => {
