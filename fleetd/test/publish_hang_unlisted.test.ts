@@ -1,15 +1,12 @@
 // An edge build published beside its CI, for real as publish_hang.test.ts does it: its files are up before CI passed, on
 // a draft that nothing which updates can reach, and only a build that passed is listed.
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout, pick } from "../src/update/rollout.ts";
-import { setup, consistent, publish, type Published } from "./publish_hang_kit.ts";
+import { setup, consistent, drafts, publish } from "./publish_hang_kit.ts";
 
 setup();
-
-/** The releases still drafts: GitHub has no tag for one, and answers 404 for its files to who can't write to the repo. */
-const drafts = (p: Published) => readdirSync(join(p.dir, "drafts"));
 
 test.concurrent("a build's files are up before CI is green, where nothing that updates can reach them; then it is listed and its self-check starts", async () => {
   const p = await publish("beside-ci", [], { WAIT_FOR_CI: "true", CI: "success" });

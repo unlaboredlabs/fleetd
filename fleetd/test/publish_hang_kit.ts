@@ -54,10 +54,18 @@ if [ "$1" = api ]; then
   fi
   echo "done $call" >> "$root/log"; exit
 fi
+if [ "$2" = list ]; then
+  # A draft says when it was made, or it was just now.
+  for t in $(ls "$root/releases"); do
+    at="$(cat "$root/drafts/$t" 2>/dev/null)"
+    jq -n --arg t "$t" --arg at "\${at:-$(date -u +%FT%TZ)}" --argjson d "$([ -e "$root/drafts/$t" ] && echo true || echo false)" '{tagName: $t, isDraft: $d, createdAt: $at}'
+  done | jq -s .
+  exit
+fi
 cmd="$2"; tag="$3"; dir="$root/releases/$3"; shift 3
 case "$cmd" in
   view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
-    case "$*" in "--json assets") release_assets "$dir" ;; *isDraft*) [ -e "$root/drafts/$tag" ] && echo true || echo false ;; esac ;;
+    case "$*" in "--json assets") release_assets "$dir" ;; "--json assets -q .assets[].name") ls "$dir" ;; *isDraft*) [ -e "$root/drafts/$tag" ] && echo true || echo false ;; esac ;;
   create)
     # Not there when the publish looked, and out by now.
     if [ -n "\${OUT_BY_CREATE:-}" ] && [ "$tag" = build-0.9.12 ]; then mkdir "$dir"; echo "being downloaded" > "$dir/fleetd-bun-linux-x64-0000000000000000"; fi
@@ -104,13 +112,15 @@ echo "done $call" >> "$root/log"
 
 export type Published = { status: number | null; log: string; releases: Record<string, Record<string, string>>; calls: string[]; dir: string };
 
-/** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try, `more` in its environment, and what
- * `first` left on GitHub before it. */
-export async function publish(name: string, hangs: string[], more: Record<string, string> = {}, first?: (dir: string) => void): Promise<Published> {
+export type Step = "" | "files" | "out";
+/** A repository whose releases hold nothing but an empty edge, and what publishes builds there: a build's commit is made
+ * by its first step, or by `commit` before it. With `feeds`, the app's packages have the feeds that offer them. */
+export function releasesAt(name: string, feeds = false) {
   const dir = join(home.dir, name);
   const releases = join(dir, "releases");
   // The edge release is there from the start, as rollout.ts expects.
-  for (const d of ["bin", "dist", "home", "releases/edge"]) mkdirSync(join(dir, d), { recursive: true });
+  // So is nightly for a build with feeds, which go there before the rest.
+  for (const d of ["bin", "dist", "home", "releases/edge", ...(feeds ? ["releases/nightly"] : [])]) mkdirSync(join(dir, d), { recursive: true });
   writeFileSync(join(dir, "bin/gh"), GH, { mode: 0o755 });
   const env = {
     PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`,
@@ -134,17 +144,32 @@ export async function publish(name: string, hangs: string[], more: Record<string
   git("init", "-q", "-b", "main");
   git("init", "-q", "--bare", `${dir}/origin.git`);
   git("remote", "add", "origin", `${dir}/origin.git`);
-  const one = async (build: string, app: boolean, limits = {}) => {
-    git("commit", "-q", "--allow-empty", "-m", `Build ${build}`);
+  const commits = new Map<string, string>();
+  const commit = (build: string) => {
+    if (!commits.has(build)) {
+      git("commit", "-q", "--allow-empty", "-m", `Build ${build}`);
+      commits.set(build, git("rev-parse", "HEAD"));
+    }
+    return commits.get(build)!;
+  };
+  const one = async (build: string, app: boolean, more = {}, step: Step = "") => {
+    const sha = commit(build);
     Bun.spawnSync(["rm", "-rf", join(dir, "dist")]);
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), `the CLI of ${build}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
+    if (app && feeds) {
+      writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.zip"), `the Mac app of ${build}, zipped\n`);
+      for (const [feed, base, ext] of [["mac", "fleetd-desktop-macos-universal", ".zip"], ["linux", "fleetd-desktop-linux-x86_64", ".AppImage"]] as const) {
+        const url = `${base}-${new Bun.CryptoHasher("sha256").update(readFileSync(join(dir, `dist/${base}${ext}`))).digest("hex").slice(0, 16)}${ext}`;
+        writeFileSync(join(dir, `dist/latest-${feed}.yml`), `version: ${build}\nfiles:\n  - url: ${url}\n    sha512: x\n    size: 1\npath: ${url}\nsha512: x\n`);
+      }
+    }
     // Killed past any limit of its own: without one it would sit on a hanging call for ever.
-    const run = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh")], {
+    const run = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh"), ...(step === "" ? [] : [step])], {
       cwd: dir,
-      env: { ...env, ...limits, VERSION: `${build}+20261225.abcdef0`, BUILD: build, APP_BUILT: String(app), RELEASE_SHA: git("rev-parse", "HEAD") },
+      env: { ...env, ...more, VERSION: `${build}+20261225.abcdef0`, BUILD: build, APP_BUILT: String(app), RELEASE_SHA: sha },
       stdout: "pipe",
       stderr: "pipe",
       timeout: 30_000,
@@ -154,16 +179,29 @@ export async function publish(name: string, hangs: string[], more: Record<string
     return { exitCode: await run.exited, log: out + err };
   };
   writeFileSync(join(dir, "hangs"), "");
+  /** What GitHub holds now, and what a run said. */
+  const now = (ran: { exitCode: number | null; log: string }): Published => ({
+    status: ran.exitCode,
+    log: ran.log,
+    releases: Object.fromEntries(readdirSync(releases).map((tag) => [tag, Object.fromEntries(readdirSync(join(releases, tag)).map((f) => [f, readFileSync(join(releases, tag, f), "latin1")]))])),
+    calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n"),
+    dir,
+  });
+  return { dir, commit, one, now };
+}
+
+/** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try, `more` in its environment, and what
+ * `first` left on GitHub before it. */
+export async function publish(name: string, hangs: string[], more: Record<string, string> = {}, first?: (dir: string) => void): Promise<Published> {
+  const { dir, one, now } = releasesAt(name);
   const before = await one("0.9.11", true);
   if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
   writeFileSync(join(dir, "log"), "");
   writeFileSync(join(dir, "hangs"), hangs.map((h) => `${h}\n`).join(""));
   first?.(dir);
-  const ran = await one("0.9.12", false, hangs.length > 0 ? { NET_TRY: "1", ...more } : more);
-  const held = Object.fromEntries(readdirSync(releases).map((tag) => [tag, Object.fromEntries(readdirSync(join(releases, tag)).map((f) => [f, readFileSync(join(releases, tag, f), "latin1")]))]));
-  return { status: ran.exitCode, log: ran.log, releases: held, calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n"), dir };
+  return now(await one("0.9.12", false, hangs.length > 0 ? { NET_TRY: "1", ...more } : more));
 }
-const signed = (p: Published, name: "release" | "rollout") => new TextDecoder().decode(verifySigned(name, Buffer.from(p.releases.edge![`${name}.signed`]!, "latin1"), [KEY.cert]));
+export const signed = (p: Published, name: "release" | "rollout") => new TextDecoder().decode(verifySigned(name, Buffer.from(p.releases.edge![`${name}.signed`]!, "latin1"), [KEY.cert]));
 /** Edge's signed files check, say what the plain ones beside them do, and name only files that are there. */
 export function consistent(p: Published) {
   const release = signed(p, "release");
@@ -171,7 +209,7 @@ export function consistent(p: Published) {
   const pins = Object.entries((JSON.parse(release) as { sha256: Record<string, string> }).sha256);
   expect(pins.length).toBeGreaterThan(0);
   for (const [name, sha] of pins) {
-    const pin = name.replace(/(\.AppImage)?$/, (ext) => `-${sha.slice(0, 16)}${ext}`);
+    const pin = name.replace(/(\.AppImage|\.zip)?$/, (ext) => `-${sha.slice(0, 16)}${ext}`);
     expect(new Bun.CryptoHasher("sha256").update(Buffer.from(p.releases.edge![pin] ?? "", "latin1")).digest("hex")).toBe(sha);
   }
   const rollout = signed(p, "rollout");
@@ -182,3 +220,6 @@ export function consistent(p: Published) {
   const { build, appVersion, sha256 } = JSON.parse(release) as { build: string; appVersion: string; sha256: Record<string, string> };
   return { release: { build, appVersion, sha256 }, builds: parseRollout(rollout).builds.map((b) => b.build) };
 }
+
+/** The releases still drafts: GitHub has no tag for one, and answers 404 for its files to who can't write to the repo. */
+export const drafts = (p: Published) => readdirSync(join(p.dir, "drafts"));

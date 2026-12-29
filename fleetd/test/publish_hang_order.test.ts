@@ -1,0 +1,117 @@
+// Two edge builds side by side, published for real as publish_hang.test.ts does it, their steps in every order that decides
+// which is out at the end.
+import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseRollout, pick } from "../src/update/rollout.ts";
+import { setup, consistent, drafts, releasesAt, signed, type Published, type Step } from "./publish_hang_kit.ts";
+
+setup();
+
+// Two builds side by side (edge.yml): each sends its files (`files`) when they are ready, and goes out (`out`) one at a
+// time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed.
+async function inOrder(name: string, steps: string[], first?: (dir: string) => void) {
+  const { dir, commit, one, now } = releasesAt(name, true);
+  const before = await one("0.9.11", true);
+  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  for (const build of ["0.9.12", "0.9.13"]) commit(build);
+  writeFileSync(join(dir, "log"), "");
+  first?.(dir);
+  const after: Published[] = [];
+  for (const line of steps) {
+    const [build, step, red] = line.split(" ") as [string, Step, string | undefined];
+    after.push(now(await one(build, true, { WAIT_FOR_CI: "true", CI: red === undefined ? "success" : "failure", SIM_HANG: "1" }, step)));
+  }
+  return after;
+}
+/** Everything an install can read says one build: edge's and nightly's own files and lists, the desktop app's feeds for
+ * every stage, and what a hub of the first ring is offered. */
+function offers(p: Published, build: string) {
+  const edge = p.releases.edge!;
+  const feeds = Object.keys(edge).filter((f) => /^(latest|stage\d+)-(mac|linux)\.yml$/.test(f)).sort();
+  expect(feeds).toEqual(["latest-linux.yml", "latest-mac.yml", "stage10-linux.yml", "stage10-mac.yml", "stage50-linux.yml", "stage50-mac.yml"]);
+  for (const feed of feeds) expect([feed, edge[feed]!.split("\n")[0], edge[feed]]).toEqual([feed, `version: ${build}`, expect.stringContaining(`build-${build}/`)]);
+  for (const to of ["edge", "nightly"]) {
+    for (const feed of ["latest-linux.yml", "latest-mac.yml"]) expect([to, p.releases[to]![feed]]).toEqual([to, edge[feed]]);
+    expect([to, p.releases[to]!["fleetd-bun-linux-x64"], p.releases[to]!["fleetd-desktop-macos-universal.dmg"]]).toEqual([to, `the CLI of ${build}\n`, `the Mac app of ${build}\n`]);
+    expect((JSON.parse(p.releases[to]!["release.json"]!) as { build: string }).build).toBe(build);
+  }
+  const { release, builds } = consistent(p);
+  expect([release.build, builds[0]]).toEqual([build, build]);
+  const list = parseRollout(signed(p, "rollout"));
+  const on = (version: string) => pick(list, { ring: "first", bucket: 0, speed: "fast" }, `${version}+20261225.abcdef0`, Date.now());
+  expect(on(build).kind).toBe("stay");
+  if (build !== "0.9.11") expect(on("0.9.11")).toMatchObject({ kind: "move", back: false, build: { build } });
+}
+
+test.concurrent("two builds at once, the newer one ready first: the older one gives way and changes nothing", async () => {
+  const [, both, out, older] = await inOrder("newer-first", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"]);
+  // Both are up, side by side, and neither is anywhere an install reads.
+  expect([both!.status, drafts(both!), consistent(older!).builds]).toEqual([0, [], ["0.9.13", "0.9.11"]]);
+  offers(both!, "0.9.11");
+  expect(out!.status).toBe(0);
+  offers(out!, "0.9.13");
+  // The older one ends green, saying why, and its files are gone; every other byte is as the newer build left it.
+  expect([older!.status, older!.log]).toEqual([0, expect.stringContaining("build 0.9.13, of a later commit, is out already")]);
+  const { "build-0.9.12": gone, ...rest } = out!.releases;
+  expect([gone === undefined, older!.releases]).toEqual([false, rest]);
+  const since = older!.calls.slice(out!.calls.length);
+  expect(since.filter((c) => /^ask (release (create|edit|upload|delete|delete-asset)|api -X|workflow)/.test(c))).toEqual(["ask release delete build-0.9.12 --yes"]);
+});
+
+test.concurrent("two builds at once, the older one ready first: both go out, in order", async () => {
+  const [, , older, newer] = await inOrder("older-first", ["0.9.13 files", "0.9.12 files", "0.9.12 out", "0.9.13 out"]);
+  expect([older!.status, newer!.status]).toEqual([0, 0]);
+  offers(older!, "0.9.12");
+  offers(newer!, "0.9.13");
+  expect(consistent(newer!).builds).toEqual(["0.9.13", "0.9.12", "0.9.11"]);
+});
+
+test.concurrent("a build whose CI fails, or that is cancelled after its files went up, holds up no other", async () => {
+  // Red: nothing of it is left, and the next goes out as if it had never been.
+  const [red, , after] = await inOrder("older-red", ["0.9.12 files red", "0.9.13 files", "0.9.13 out"]);
+  expect([red!.status, Object.keys(red!.releases).sort()]).toEqual([1, ["build-0.9.11", "edge", "nightly"]]);
+  expect(after!.status).toBe(0);
+  offers(after!, "0.9.13");
+  // The newer one red: the older one goes out.
+  const [, newerRed, older] = await inOrder("newer-red", ["0.9.12 files", "0.9.13 files red", "0.9.12 out"]);
+  expect([newerRed!.status, older!.status]).toEqual([1, 0]);
+  offers(older!, "0.9.12");
+  // Cancelled: its draft stays, and the first build that goes out 2 hours later takes it away. One of today's, of a
+  // build that may still come, stays, and so does a newer one.
+  const left = (tag: string, at: string) => (dir: string) => {
+    mkdirSync(join(dir, "releases", tag));
+    mkdirSync(join(dir, "drafts"), { recursive: true });
+    writeFileSync(join(dir, "drafts", tag), at);
+  };
+  const [, swept] = await inOrder("cancelled", ["0.9.13 files", "0.9.13 out"], (dir) => {
+    left("build-0.9.9", "2026-12-20T00:00:00Z")(dir);
+    left("build-0.9.12", "")(dir);
+    left("build-0.9.14", "2026-12-20T00:00:00Z")(dir);
+  });
+  expect(swept!.status).toBe(0);
+  offers(swept!, "0.9.13");
+  expect(Object.keys(swept!.releases).sort()).toEqual(["build-0.9.11", "build-0.9.12", "build-0.9.13", "build-0.9.14", "edge", "nightly"]);
+});
+
+test.concurrent("a build that goes out again changes nothing, also once a newer one is out", async () => {
+  const [, , again, , , late] = await inOrder("again", ["0.9.12 files", "0.9.12 out", "0.9.12 out", "0.9.13 files", "0.9.13 out", "0.9.12 out"]);
+  expect([again!.status, consistent(again!).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
+  offers(again!, "0.9.12");
+  // It gives way now, and its own release, which people download from, stays.
+  expect([late!.status, late!.log]).toEqual([0, expect.stringContaining("build 0.9.13, of a later commit, is out already")]);
+  offers(late!, "0.9.13");
+  expect(late!.releases["build-0.9.12"]).toEqual(again!.releases["build-0.9.12"]!);
+});
+
+test.concurrent("a build that was listed by a publish that then failed counts as out: the older one gives way", async () => {
+  const [, , failed, older] = await inOrder("listed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"], (dir) => writeFileSync(join(dir, "hangs"), "before 99 release upload edge */next-*-fleetd-linux-x64 \n"));
+  expect([failed!.status, consistent(failed!)]).toMatchObject([1, { release: { build: "0.9.11" }, builds: ["0.9.13", "0.9.11"] }]);
+  expect([older!.status, consistent(older!).builds]).toEqual([0, ["0.9.13", "0.9.11"]]);
+});
+
+test.concurrent("a build whose files aren't there doesn't go out", async () => {
+  const [p] = await inOrder("no-files", ["0.9.12 out"]);
+  expect([p!.status, p!.log]).toEqual([1, expect.stringContaining("build-0.9.12 isn't there with this build's files")]);
+  offers(p!, "0.9.11");
+});
