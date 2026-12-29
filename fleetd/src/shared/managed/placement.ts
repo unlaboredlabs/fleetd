@@ -7,9 +7,17 @@ export function commandPlace(
   heavyRunning: boolean,
 ): "box" | "computer" {
   if (heavyRunning || !command.trim() || command.includes("$'")) return "computer";
-  // Keep quoted arguments together, including inline scripts. Only recognize literal words and simple
-  // boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes the whole line away.
-  const tokens = /[ \t]+|#[^\n]*|\d*>&\d+|<<(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.)*"|\\.)+/gy;
+  // A substitution whose own commands all fit is a word with an unknown value, and so is arithmetic. Any other
+  // stays, for the reading below to find.
+  for (let before; before !== command;) {
+    before = command;
+    command = command.replace(substitution, (all, inner: string) => commandPlace(inner, programs, hooked, false) === "box" ? "$_" : all)
+      .replace(arithmetic, "$$_");
+  }
+  // Keep quoted arguments together, including inline scripts and the text of "$(cat <<'EOF'". Only recognize
+  // literal words and simple boundaries. A gap (e.g. an open quote or substitution inside double quotes) takes
+  // the whole line away.
+  const tokens = /[ \t]+(?:\\\n[ \t]*)*|#[^\n]*|\d*>&\d+|&>>?|<<[ \t]*(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.|\$\(cat <<[ \t]*'(\w+)'\n(?:(?!\3\n).*\n)*\3\n\s*\))*"|\\.)+/gy;
   let words: string[] = [];
   let depth = 0;
   while (tokens.lastIndex < command.length) {
@@ -43,7 +51,13 @@ export function commandPlace(
   return !depth && fits(words, programs, hooked, false) ? "box" : "computer";
 }
 
-const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
+// Innermost only. Quotes inside are followed only while they hold nothing that could begin another command. So
+// even if this starts in the middle of a quoted text, it can't take a command after that text for a part of it.
+const substitution = /[$<]\(((?:[^()'"`\\]|'[^()'"`\\\n;&|]*'|"[^()'"`\\\n;&|]*")*)\)/g;
+const arithmetic = /\$\(\((?:[^()'"`\\\n;&|$]|\$(?!\()|\([^()'"`\\\n;&|]*\))*\)\)/g;
+
+// What the shell itself reads before a command.
+const prefixes = new Set(["time", "if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
 const ends = new Set(["fi", "done", "}"]);
 const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eval", "source", ".", "trap", "enable", "fc"]);
 // xargs can fill in a program or subcommand from stdin. Only accept targets that take plain file names.
@@ -56,7 +70,7 @@ const flags = {
   rg: new Set("-n -i -l -c -g -t -e -F -w -U -C -A -B -m -o -v -S --files --hidden --no-ignore --glob --type --fixed-strings --stats --".split(" ")),
   jq: new Set("-r -c -e -s -n -R -S -rc -cr -re -er --arg --argjson --raw-output --".split(" ")),
   find: new Set("-name -iname -path -type -maxdepth -mindepth -print -print0 -not -o -a -prune -size -mtime -newer".split(" ")),
-  sed: new Set(["-n", "-E"]),
+  sed: new Set(["-n", "-E", "-i"]),
   awk: new Set(["-F:", "-F,", "-F="]),
 };
 
@@ -69,8 +83,9 @@ function plain(name: keyof typeof flags, args: string[]): boolean {
       if (!flags[name].has(value)) return false;
     } else script ??= value;
   }
-  // Only literal line selections and field prints. More general programs can run other commands.
-  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?p$/.test(script ?? "");
+  // Only literal line selections, replacements without the flags that run or write something, and field prints.
+  // More general programs can run other commands.
+  if (name === "sed") return /^(?:\d+(?:,(?:\d+|\$))?)?(?:[pd]|s([/|#,@])(?:(?:\\.|(?!\1)[^\\\n])*\1){2}[gpI\d]*)$/.test(script ?? "");
   if (name === "awk") return /^\{\s*print(?:\s*\$(?:\d+|NF))?\s*\}$/.test(script ?? "");
   return true;
 }
@@ -81,6 +96,7 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
     const name = words[i++]!;
     if (prefixes.has(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
     if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
+    if (name === "[[") return true;
     if (name === "for") return words[i + 1] === "in";
     if (!programs.has(name) || shells.has(name)) return false;
     const arg = words[i];

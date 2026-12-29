@@ -88,3 +88,29 @@ test("search and editing options must be literal and known", () => {
     "find . -maxdepth 2 -type f -name '*.ts'",
   ]) expect(commandPlace(command, programs, none, false), command).toBe("box");
 });
+
+test("light work stays in the box however its time is taken and its text is given", () => {
+  const box = new Set([...programs, "date", "printf", "diff", "mkdir", "test"]);
+  for (const command of [
+    'echo "$(date +%T) start"; cat README.md', "echo \"[$(date '+%H:%M:%S')]\"; git status", 'echo "$(date +"%T")"; ls',
+    's=$(date +%s%N); cat a; e=$(date +%s%N); echo "$(( (e-s)/1000000 )) ms"', "cat a; echo $(( ($(date +%s%N)-s)/1000000 ))",
+    "time git log -5", "{ time cat a; } 2>&1", "echo $(date) > a.txt", "git log \\\n  --oneline -5", "[[ -f a ]] && cat a",
+    "git status &> out", "diff <(ls a) <(ls b)", 'cat "$(git rev-parse --show-toplevel)/README.md"', "wc -l $(git ls-files $(ls))",
+    "cat > a.txt << 'EOF'\nit's $(make)\nEOF\ngit status", "mkdir -p docs && printf 'hi\\n' > docs/a.md",
+    "git add -A && git commit -m \"$(cat <<'EOF'\nfix: it's (now) `ok`; \"yes\" $(make)\n\nmore\nEOF\n)\" && git status",
+    "sed -i 's/make/test/g' a", "sed -i \"s|a/b|c|\" a", "sed '3,$d' a",
+  ]) expect(commandPlace(command, box, none, false), command).toBe("box");
+});
+
+test("no quote, substitution or redirection hides a command that could run code of the repository", () => {
+  for (const command of [
+    'echo "$(date)" && npm test', "echo $(( $(make) ))", 'echo "$(( a[$(make)] ))"', "[[ $(make) ]]", "[[ -f a ]] && make", "time ./run.sh",
+    "$(echo ./run.sh)", '"$(echo ./run.sh)" x', "env $(echo ./run.sh)", 'bash -c "$(cat run.sh)"', "cat <(make)", 'echo "$(echo "$(make)")"',
+    "$(cat <<'EOF'\nmake\nEOF\n)", "echo '$(echo ' ; make ; echo ')'", "echo '$(ls' '' ; make '' ')'", "echo $(date)\nmake", "echo # $(ls\nmake\necho )",
+    "echo '$(cat <<'EOF'\nx'\nmake\necho 'y\nEOF\n)'", "echo '\"$(cat <<'EOF'\nx'\nmake\necho 'y\nEOF\n)\"'", "echo \"$(cat <<'EOF'\nx\nEOF\nmake\nEOF\n)\"",
+    "&> cat ./run.sh", "cat\\\n/../run.sh", "git log \\\n && make", "cat << EOF\n$(date) $(make)\nEOF", 'rg "$(echo --pre)" sh', 'find . "$(echo -delete)"', "git $(echo bisect) run make",
+    "sed -i 's/a/b/e' a", "sed -i 's/a/b/w out' a", "sed 's/a/b/;e make' a", "sed -i \"s/a/$x/\" a", "sed -i -f edit.sed a",
+  ]) expect(commandPlace(command, new Set([...programs, "date"]), none, false), command).toBe("computer");
+  const commit = "git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\"";
+  expect(commandPlace(commit, programs, new Set(["commit"]), false)).toBe("computer");
+});
