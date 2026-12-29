@@ -39,6 +39,7 @@ paths=(
   .github/workflows/mobile-release.yml
   .github/release/mobile-env.sh
   .github/release/mobile-sign.sh
+  .github/release/ios-archive.sh
 )
 # Tests and notes aren't in the app.
 skip=(':!*.test.ts' ':!*.test.tsx' ':!*.md')

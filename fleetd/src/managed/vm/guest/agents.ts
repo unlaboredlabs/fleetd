@@ -61,7 +61,8 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
     await all.get(agent)?.end();
   };
   return {
-    pairs: () => [...there].map(([agent, { make }]) => ({ agent, make })),
+    // One whose boxes died takes no start any more: to the service it is gone, and the next making clears it.
+    pairs: () => [...there].filter(([, { pair }]) => pair.stands()).map(([agent, { make }]) => ({ agent, make })),
     make: (make) => turn(make.agent, async () => {
       const was = there.get(make.agent);
       if (was?.make === make.make) return;

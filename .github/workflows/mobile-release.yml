@@ -282,18 +282,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
+      # How it's built, from this workflow's commit: an earlier `sha` may not have these files.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          path: .workflow
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      # What ci.yml's `mobile (android)` compiled on main, read only: this job holds the signing keys.
+      - uses: ./.workflow/.github/actions/mobile-android
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -381,21 +382,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha || github.sha }}
+      # As in `android`.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+          path: .workflow
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/cache@v5
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: ios-cocoapods-${{ hashFiles('app/mobile/package-lock.json') }}
-          restore-keys: ios-cocoapods-
-      - uses: actions/cache@v5
-        with:
-          path: ~/.cache/fleetd-dsyms
-          key: ios-dsyms-${{ hashFiles('app/mobile/package-lock.json') }}
-          restore-keys: ios-dsyms-
+      # What ci.yml's `mobile (ios build)` compiled on main, read only: this job holds the signing keys.
+      - uses: ./.workflow/.github/actions/mobile-ios-cache
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         run: ../../.github/release/mobile-env.sh ios
@@ -405,11 +404,9 @@ jobs:
           ../../.github/release/mobile-sign.sh ios-keychain
           ../../.github/release/mobile-sign.sh ios-project
       - name: Archive
-        run: |
-          set -o pipefail
-          xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/fleetd.xcarchive" \
-            ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+"SOURCEMAP_FILE=$RUNNER_TEMP/ios.map"} archive | tail -n 200
+        run: >-
+          ../../.workflow/.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive"
+          ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+"SOURCEMAP_FILE=$RUNNER_TEMP/ios.map"}
       - name: Source map
         if: env.EXPO_PUBLIC_FLEETD_SHARE_USAGE != ''
         run: node ../../.github/release/mobile-maps.mjs build ios "$FLEETD_BUILD_NUMBER" "$RUNNER_TEMP/ios.map" "$RUNNER_TEMP/maps"
@@ -445,7 +442,7 @@ jobs:
       - name: Framework dSYMs
         # Xcode writes dSYMs only for what it compiles: the prebuilt frameworks' (React Native's, Expo's precompiled
         # modules') come from where they're published, so TestFlight crashes in them are symbolicated too.
-        run: DSYM_CACHE_DIR="$HOME/.cache/fleetd-dsyms" ../../.github/release/ios-dsyms.sh "$RUNNER_TEMP/fleetd.xcarchive"
+        run: ../../.github/release/ios-dsyms.sh "$RUNNER_TEMP/fleetd.xcarchive"
       # mobile-due.sh finds the builds that went to TestFlight by this step's name.
       - name: ${{ needs.signing.outputs.upload == 'true' && 'Upload to TestFlight' || 'Export' }}
         env:

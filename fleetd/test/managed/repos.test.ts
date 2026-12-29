@@ -103,7 +103,9 @@ if (!root) {
         const body = new Uint8Array(await req.arrayBuffer());
         const pack = url.pathname.endsWith("/git-upload-pack") && Buffer.from(body).includes("want ");
         if (pack) await hold;
-        const child = Bun.spawn(["git", "-c", "safe.directory=*", "http-backend"], {
+        // A push adds object directories. Later commits must be able to write to them too.
+        const child = Bun.spawn(plain(OWNER)(["git", "http-backend"], top), {
+          cwd: top,
           env: { ...env, GIT_PROJECT_ROOT: join(top, "host"), GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.length), GIT_PROTOCOL: req.headers.get("git-protocol") ?? "", HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "" },
           stdin: body,
           stdout: "pipe",
@@ -383,6 +385,7 @@ if (!root) {
     const host = source(repo);
     commit(repo, { "a.txt": "first\n", "b.txt": "keep\nold\n" });
     git(host, "config", "uploadpack.allowFilter", "true");
+    git(host, "config", "core.compression", "0"); // The 42 MiB of random bytes below cannot compress.
     // A deleted file whose packed contents alone are larger than the disk below.
     expect(as(host, "dd", "if=/dev/urandom", "of=old.bin", "bs=1M", "count=42").code).toBe(0);
     commit(repo, {});

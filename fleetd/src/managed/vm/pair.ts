@@ -159,6 +159,8 @@ export type Pair = {
      */
     served?: string;
   };
+  /** Whether both boxes are there to start something in. Each is as long as its first process is. */
+  stands(): boolean;
   /** Ends both boxes and removes the agent's disk: no process, mount, group, address or file of it is left. */
   end(): Promise<void>;
 };
