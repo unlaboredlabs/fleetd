@@ -3,7 +3,9 @@
 //
 // Only from a run of this repository's own branches: anyone may open a pull request from a fork, and its code runs in its
 // jobs, so it could upload any result it likes under any name. GitHub writes on each artifact which repository its run's
-// code came from (`head_repository_id`), and that a run can't change.
+// code came from (`head_repository_id`), and that a run can't change. And only from a run of ci.yml that nobody cancelled.
+// One that still runs may count: the train merges before a pull request's slowest jobs end, and a job leaves its results only
+// when it has ended.
 import { Store } from "./store.ts";
 
 /** A GET of GitHub's REST API, `path` after the repository's. */
@@ -14,10 +16,13 @@ export const github = (env: Record<string, string | undefined>): Api => {
   return (path) => fetch(`${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}${path}`, { headers, signal: AbortSignal.timeout(20_000) });
 };
 
-type Artifact = { id: number; name: string; expired: boolean; workflow_run: { id: number; repository_id: number; head_repository_id: number } | null };
+type Artifact = { id: number; name: string; expired: boolean; created_at: string; workflow_run: { id: number; repository_id: number; head_repository_id: number } | null };
 
 /** The pull requests `text` names: `(#12)` in a commit's subject, `#12` in a batch's title. */
 export const numbers = (text: string): number[] => [...new Set([...text.matchAll(/#(\d+)\b/g)].map((m) => Number(m[1])))];
+
+/** How many of a pull request's runs are looked at: past these its results are old. */
+const LOOKS = 10;
 
 const own = (artifact: Artifact, run?: number): boolean => {
   const from = artifact.workflow_run;
@@ -30,12 +35,20 @@ async function list(api: Api, path: string): Promise<Artifact[]> {
   return ((await answer.json()) as { artifacts: Artifact[] }).artifacts;
 }
 
-/** What the newest run of pull request `number` left, and that run's id; nothing when it left none we may take. */
+/** Whether `run` is one of CI's that ended green or red, or still runs. */
+async function counts(api: Api, run: number): Promise<boolean> {
+  const answer = await api(`/actions/runs/${run}`);
+  if (!answer.ok) throw new Error(`run ${run}: ${answer.status}`);
+  const { path, conclusion } = (await answer.json()) as { path: string; conclusion: string | null };
+  return path.split("@")[0] === ".github/workflows/ci.yml" && (conclusion === null || conclusion === "success" || conclusion === "failure");
+}
+
+/** What the newest run that counts of pull request `number` left, and that run's id; nothing when it left none we may take. */
 export async function adopt(api: Api, number: number): Promise<{ store: Store; run: number } | undefined> {
-  const newest = (await list(api, `/actions/artifacts?name=passes-${number}-0&per_page=10`)).filter((a) => own(a)).sort((a, b) => b.id - a.id)[0];
-  if (!newest) return undefined;
-  const run = newest.workflow_run!.id;
-  return { store: await left(api, run, `${number}`), run };
+  // Their ids don't follow time: a later run's may be the smaller.
+  const all = (await list(api, `/actions/artifacts?name=passes-${number}-0&per_page=100`)).filter((a) => own(a)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  for (const run of new Set(all.slice(0, LOOKS).map((a) => a.workflow_run!.id))) if (await counts(api, run)) return { store: await left(api, run, `${number}`), run };
+  return undefined;
 }
 
 /** What run `run` left under `passes-<name>-<part>`. */

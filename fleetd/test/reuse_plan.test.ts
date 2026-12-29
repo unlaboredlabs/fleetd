@@ -15,8 +15,8 @@ const result = (test: string, at: Tree, inputs: string[], passed = true) => ({ t
 const OWN = { repository_id: 1, head_repository_id: 1 };
 const FORK = { repository_id: 1, head_repository_id: 2 };
 
-/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. */
-function github(all: { id: number; name: string; run: number; of: typeof OWN; store?: Store; expired?: boolean }[]) {
+/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. A run began in the order of its number, and passed unless `runs` says otherwise. */
+function github(all: { id: number; name: string; run: number; of: typeof OWN; store?: Store; expired?: boolean }[], runs: Record<number, { conclusion?: string | null; path?: string }> = {}) {
   const read: number[] = [];
   const api: Api = async (path) => {
     const zip = /^\/actions\/artifacts\/(\d+)\/zip$/.exec(path)?.[1];
@@ -24,10 +24,12 @@ function github(all: { id: number; name: string; run: number; of: typeof OWN; st
       read.push(Number(zip));
       return new Response(all.find((a) => a.id === Number(zip))!.store!.bytes() as Uint8Array<ArrayBuffer>);
     }
+    const asked = /^\/actions\/runs\/(\d+)$/.exec(path)?.[1];
+    if (asked) return Response.json({ path: ".github/workflows/ci.yml", conclusion: "success", ...runs[Number(asked)] });
     const name = /[?&]name=([^&]+)/.exec(path)?.[1];
     const run = /^\/actions\/runs\/(\d+)\//.exec(path)?.[1];
     const found = all.filter((a) => (name ? a.name === name : a.run === Number(run)));
-    return Response.json({ artifacts: found.map((a) => ({ id: a.id, name: a.name, expired: a.expired ?? false, workflow_run: { id: a.run, ...a.of } })) });
+    return Response.json({ artifacts: found.map((a) => ({ id: a.id, name: a.name, expired: a.expired ?? false, created_at: new Date(Date.UTC(2026, 0, 1) + a.run * 60_000).toISOString(), workflow_run: { id: a.run, ...a.of } })) });
   };
   return { api, read };
 }
@@ -47,6 +49,37 @@ test("a pull request's results are its newest run's, all its parts together", as
   expect(found?.run).toBe(11);
   expect(["a.test.ts", "b.test.ts"].map((name) => found!.store.holds(name, "s", now))).toEqual([true, true]);
   expect(read.sort()).toEqual([2, 3]);
+});
+
+test("the newest run is the one that began last, not the one whose artifact has the highest number", async () => {
+  const now = tree({ a: "1" });
+  const store = Store.empty();
+  store.add(result("a.test.ts", now, ["a"]), 1);
+  const { api } = github([
+    { id: 9, name: "passes-7-0", run: 10, of: OWN, store: Store.empty() },
+    { id: 2, name: "passes-7-0", run: 11, of: OWN, store },
+  ]);
+  expect((await adopt(api, 7))?.run).toBe(11);
+});
+
+test("nothing is taken from a cancelled run or another workflow's: the newest before it counts", async () => {
+  const now = tree({ a: "1" });
+  const store = Store.empty();
+  store.add(result("a.test.ts", now, ["a"]), 1);
+  const all = [
+    { id: 1, name: "passes-7-0", run: 10, of: OWN, store: Store.empty() },
+    { id: 2, name: "passes-7-0", run: 11, of: OWN, store },
+    { id: 3, name: "passes-7-1", run: 11, of: OWN, store },
+  ];
+  for (const run of [{ conclusion: "cancelled" }, { conclusion: "timed_out" }, { path: ".github/workflows/other.yml" }]) {
+    const { api, read } = github(all, { 11: run });
+    const found = await adopt(api, 7);
+    expect(found?.run).toBe(10);
+    expect(found?.store.holds("a.test.ts", "s", now)).toBe(false);
+    expect(read).toEqual([1]);
+  }
+  // A red run's own passes are passes: its red test runs again, the others don't. And a job that ended left its own in a run that hasn't.
+  for (const conclusion of ["failure", null]) expect((await adopt(github(all, { 11: { conclusion } }).api, 7))?.store.holds("a.test.ts", "s", now)).toBe(true);
 });
 
 test("what a fork's pull request left is never read, whatever it is named and however new", async () => {
@@ -130,11 +163,25 @@ test("a failure on the same inputs keeps a test running, however many passes fol
 
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
   const repo = join(import.meta.dir, "../..");
-  const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.ts").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
+  const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
   const names = testsOf(here).map((each) => each.name);
   for (const suite of SUITES) expect(names.filter((name) => name.startsWith(`${suite.dir}/`)).length).toBeGreaterThan(100);
   // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-build runs.
-  const bun = [...new Bun.Glob("fleetd/{src,scripts,test}/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx}").scanSync(repo)].filter((path) => !path.startsWith("fleetd/test/blackbox/"));
+  const bun = [...new Bun.Glob("{fleetd,engine}/{src,scripts,test}/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scanSync(repo)].filter((path) => !path.startsWith("fleetd/test/blackbox/")).flatMap((path) => (path.startsWith("engine/") ? [`${path}#1`, `${path}#2`] : [path]));
   expect(bun.filter((path) => !names.includes(path))).toEqual([]);
   expect(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8")).toContain(`\n  ${JOB}:\n`);
+});
+
+test("a test file is whatever Bun takes for one, whatever its ending", () => {
+  const endings = ["a.test.ts", "a_test.ts", "a.spec.ts", "a_spec.tsx", "a.test.js", "a.spec.mts"];
+  const named = (dir: string, names: string[]) => testsOf(tree(Object.fromEntries(names.map((name) => [`${dir}/${name}`, "1"])))).map((each) => each.file.slice(dir.length + 1));
+  expect(named("fleetd/src/x", [...endings, "a.ts", "atest.ts", "a.test.json"])).toEqual(endings);
+  expect([...new Set(named("engine/test/x", [...endings, "a.ts"]))]).toEqual(endings);
+});
+
+test("every result hangs on the lockfile the job installs its packages by, though the test opened none", () => {
+  const workflow = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, { steps: { run?: string; "working-directory"?: string }[] }> };
+  const installs = workflow.jobs[JOB]!.steps.filter((step) => step.run?.includes("bun install"));
+  expect(installs.length).toBe(1);
+  for (const suite of SUITES) for (const step of installs) expect(suite.also).toContain(`${step["working-directory"]}/bun.lock`);
 });

@@ -19,24 +19,29 @@ export type Suite = {
   scratch: string[];
 };
 
+/** What Bun takes for a test file. */
+const TESTS = String.raw`(?:\.test|_test|\.spec|_spec)\.(?:[cm]?[jt]s|[jt]sx)$`;
+/** What the job installs its packages by: a test may find one it doesn't open, and nothing shows it. */
+const PACKAGES = ["fleetd/bun.lock", "fleetd/package.json"];
+
 export const SUITES: Suite[] = [
   {
     dir: "fleetd",
-    files: /^fleetd\/(?!test\/blackbox\/).*(?:\.test|_test|_spec)\.ts$/,
+    files: new RegExp(`^fleetd/(?!test/blackbox/).*${TESTS}`),
     variants: [{ ending: "", env: {} }],
     // Twice Bun's own limit for a test: under the trace, one that starts many programs takes up to twice as long.
     args: ["--timeout=10000"],
-    also: [],
+    also: PACKAGES,
     scratch: [],
   },
   {
     dir: "engine",
-    files: /^engine\/.*\.test\.ts$/,
+    files: new RegExp(`^engine/.*${TESTS}`),
     // One team in every database, then two, where a neighbour's rows must stay as they were.
     variants: [1, 2].map((teams) => ({ ending: `#${teams}`, env: { ENGINE_TEAMS: String(teams) } })),
     args: ["--timeout=20000"],
     // What starts the Postgres they run on.
-    also: ["engine/scripts/testdb.ts", "engine/src/self_hosted/postgres_program.ts"],
+    also: [...PACKAGES, "engine/scripts/testdb.ts", "engine/src/self_hosted/postgres_program.ts"],
     scratch: ["engine/.testdb"],
   },
 ];

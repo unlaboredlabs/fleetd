@@ -1,7 +1,7 @@
 // CI takes a test file's kept result only when everything the file used is the same (scripts/reuse/): a small repository's
 // test runs once, traced for real, and then one thing of it changes at a time. Here, not beside the other tests: those run
 // under the trace themselves, and a traced program can't trace.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +9,8 @@ import { type Inputs, inputs, Tree } from "../../scripts/reuse/record.ts";
 import { type Ran, traced } from "../../scripts/reuse/run.ts";
 import { Store } from "../../scripts/reuse/store.ts";
 import { testEnv, where } from "../../scripts/reuse/suites.ts";
+
+const MARKED = `import ${JSON.stringify(join(import.meta.dir, "../../scripts/reuse/mark_preload.ts"))};\n`;
 
 const FILES: Record<string, string> = {
   ".gitignore": "node_modules\nleft.txt\n",
@@ -22,16 +24,19 @@ const FILES: Record<string, string> = {
   "suite/src/unused.ts": "export const unused = 1;\n",
   "suite/migrations/0001.sql": "create table a (id int);\n",
   "suite/test/fixture.txt": "fixture\n",
-  "suite/test/preload.ts": "export {};\n",
+  "suite/src/folder/index.ts": "export const folder = 0;\n",
+  "suite/seeds/one.txt": "one\n",
+  "suite/test/preload.ts": `${MARKED}import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n`,
   "suite/bunfig.toml": '[test]\npreload = ["./test/preload.ts"]\n',
   "shared/word.txt": "word\n",
   "suite/test/a.test.ts": `import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { pkg } from "pkg";
 import { b } from "../src/a.ts";
+import { folder } from "../src/folder";
 import sql from "../migrations/0001.sql" with { type: "text" };
 test("uses everything", async () => {
-  expect(b + pkg).toBe(2);
+  expect(b + pkg + folder).toBe(2);
   expect(sql).toContain("create");
   expect(readFileSync("test/fixture.txt", "utf8")).toBe("fixture\\n");
   expect(readdirSync("migrations")).toContain("0001.sql");
@@ -78,7 +83,10 @@ async function run(repo: string, how?: "untraced"): Promise<{ ran: Ran; read: Re
 const CI = { ImageOS: "ubuntu24", ImageVersion: "1" };
 const store = Store.empty();
 
+// The trace is Linux's own (trace.c), as every job that keeps results is.
+const test = process.platform === "linux" ? bunTest : bunTest.skip;
 beforeAll(async () => {
+  if (process.platform !== "linux") return;
   for (const [path, text] of Object.entries(FILES)) put(base, path, text);
   put(base, "suite/node_modules/pkg/package.json", '{ "name": "pkg", "version": "1.0.0", "main": "index.js" }');
   put(base, "suite/node_modules/pkg/index.js", "export const pkg = 1;\n");
@@ -112,6 +120,8 @@ const changes: [string, string, string][] = [
   ["a module it imports through another", "suite/src/b.ts", "export const b = 2;\n"],
   ["a module it imports by a name made at run time", "suite/src/late.ts", "export const late = 2;\n"],
   ["a module that would be found instead", "suite/src/b.tsx", "export const b = 2;\n"],
+  ["a module that would be found instead of a folder", "suite/src/folder.ts", "export const folder = 1;\n"],
+  ["a file in a folder the preload lists", "suite/seeds/two.txt", "two\n"],
   ["a fixture", "suite/test/fixture.txt", "another\n"],
   ["a file a program it starts reads", "shared/word.txt", "another\n"],
   ["a migration it imports", "suite/migrations/0001.sql", "create table b (id int);\n"],
@@ -129,6 +139,21 @@ const changes: [string, string, string][] = [
 ];
 test.each(changes)("the test runs again after a change of %s", async (_, path, text) => {
   expect(await holds(write(path, text))).toBe(false);
+});
+
+test("a preload that takes no first look counts for every folder listed before it ended", async () => {
+  const { repo, tree } = await changed(write("suite/test/preload.ts", FILES["suite/test/preload.ts"]!.replace(MARKED, "")));
+  const { ran, read } = await run(repo);
+  expect(ran.code).toBe(0);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/seeds/");
+  expect(read.inputs).toContain("suite/test/");
+  expect(tree.has("suite/seeds/one.txt")).toBe(true);
+});
+
+test("a new file beside a module the test or its preload imports changes nothing", async () => {
+  expect(await holds(write("suite/src/new.ts", "export {};\n"))).toBe(true);
+  expect(await holds(write("suite/test/new.test.ts", "export {};\n"))).toBe(true);
 });
 
 test("another job's lines in the workflow change nothing", async () => {

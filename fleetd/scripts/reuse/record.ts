@@ -138,11 +138,15 @@ export function inputs(reads: Reads, tree: Tree, disk: string, suite: string, sc
     // What finding this module by name would have met: one of the same name with another ending, and settings of any
     // folder above it.
     if (MODULE.test(path)) found.add(`~${path}`);
+    // An index module may have been found by its folder's name, and a module of that name goes before it.
+    if (/(?:^|\/)index\.[^/]+$/.test(path) && path.includes("/")) found.add(`~${posix.dirname(path)}`);
     for (let up = path; up !== ""; ) {
       up = up.includes("/") ? posix.dirname(up) : "";
       if (above.has(up)) break;
       above.add(up);
       for (const name of ABOVE) found.add(posix.join(up, name));
+      // A package here may have been found by its folder's name.
+      if (up !== "" && tree.has(posix.join(up, "package.json"))) found.add(`~${up}`);
     }
   }
   for (const dir of reads.lists) {

@@ -8,8 +8,9 @@
 // is an input either way.
 //
 // Each record is a letter, the path below <folder>, and a zero byte:
-//   r  looked at      c  opened to be made      l  its names listed      e  listed by the command itself before <mark>
-//   k  the command looked at <mark>             g  something of .git opened
+//   r  looked at      c  opened to be made      l  its names listed      e  listed by the command itself before <mark>, or after f
+//   k  the command looked at <mark>             f  at <mark>-search: what it lists now is e again
+//   g  something of .git opened
 //   n  an address connected to outside this computer                     s  sudo started
 //   u  something this can't place               x  the command ended by itself
 //
@@ -335,9 +336,10 @@ static int text(pid_t tid, uint64_t from, char *to) {
 static void path_call(pid_t tid, int dirfd, uint64_t name, enum look look, int exec) {
   char given[PATH_MAX], dir[LONG], path[LONG], at[LONG], link[32];
   if (name == 0 || !text(tid, name, given) || given[0] == 0) return;
-  if (!marked && strcmp(given, mark) == 0 && commands_own(tid)) {
-    marked = 1;
-    put('k', "");
+  size_t is = strlen(mark);
+  if (strncmp(given, mark, is) == 0 && (given[is] == 0 || strcmp(given + is, "-search") == 0) && commands_own(tid)) {
+    marked = given[is] == 0;
+    put(marked ? 'k' : 'f', "");
     return;
   }
   struct thread *t = thread_of(tid);

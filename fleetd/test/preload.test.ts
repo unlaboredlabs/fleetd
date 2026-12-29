@@ -10,7 +10,7 @@ test("the preload loads a few small modules", async () => {
   for (const file of loaded) {
     for (const { path } of code.scanImports(await Bun.file(file).text())) if (path.startsWith(".")) loaded.add(join(dirname(file), path));
   }
-  expect([...loaded].map((file) => relative(join(import.meta.dir, ".."), file))).toEqual(["test/preload.ts", "src/hub/doctor/run_cmd.ts", "src/node/sandbox/remote/box_dir.ts"]);
+  expect([...loaded].map((file) => relative(join(import.meta.dir, ".."), file))).toEqual(["test/preload.ts", "scripts/reuse/mark_preload.ts", "src/hub/doctor/run_cmd.ts", "src/node/sandbox/remote/box_dir.ts", "scripts/reuse/trace.ts"]);
 });
 
 test("a test that starts the real gh fails at once", async () => {
