@@ -138,6 +138,7 @@
     "./shared/managed/files": "./fleetd/src/shared/managed/files.ts",
     "./shared/managed/server": "./fleetd/src/shared/managed/server.ts",
     "./shared/managed/machine": "./fleetd/src/shared/managed/machine.ts",
+    "./shared/managed/parts": "./fleetd/src/shared/managed/parts.ts",
     "./managed/pair": "./fleetd/src/managed/vm/pair.ts",
     "./managed/programs": "./fleetd/src/managed/vm/programs.ts",
     "./shared/personal_computer": "./fleetd/src/shared/personal_computer.ts",
