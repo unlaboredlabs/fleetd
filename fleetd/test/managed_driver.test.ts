@@ -945,9 +945,10 @@ test("a link that leads out of the folders kept in step, and a repository with a
     git("init", "-q");
     for (const text of [
       "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
-      "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
+      "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", `cat "$PWD/current.txt"`, 'cat "$(pwd)/current.txt"', 'cd "$(git rev-parse --show-toplevel)" && cat current.txt', 'cd docs; root=$(git rev-parse --show-toplevel); cat "$root/current.txt"',
+      "d=docs/deep; cat $d/on/file.txt", 'd=docs/deep; echo "$(cat ${d}/on/file.txt)"', "for d in docs docs/deep; do cat $d/on/file.txt; done", `d=${work}/docs; cd $d && cat deep/on/file.txt`, "x=$PWD; cd docs; cat $x/current.txt", 'cd docs && echo "$(cat deep/on/file.txt)"', 'echo x > "$PWD/tools/new.txt"', "ls | while read d; do cat $d/file.txt; done", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
     ]) expect(await place(text), text).toBe("computer");
-    const same = ["cat a.txt", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
+    const same = ["cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
     for (const text of same) expect(await place(text), text).toBe("box");
 
     // The names git knows need no program, others do, wherever in the repository they are.

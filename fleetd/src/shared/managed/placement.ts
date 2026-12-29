@@ -5,8 +5,9 @@ import { posix } from "node:path";
 import { HOME, keepsHome, TMP } from "./files.ts";
 
 // Pick once, before running any of the command. The caller supplies the box's inventory (including shell builtins), what
-// the driver found that differs in the box (`hooked`: git actions that would run a hook of this repo, `git` itself, or a
-// path that a link leads elsewhere), and the folder it runs in. A computer still holding the files wins.
+// the driver found that differs in the box (`hooked`: git actions that would run a hook of this repo, `git` itself, or
+// `links` where one on a path it names leads out of the folders kept in step), and the folder it runs in. A computer
+// still holding the files wins.
 export function commandPlace(
   command: string,
   programs: ReadonlySet<string>,
@@ -14,18 +15,23 @@ export function commandPlace(
   heavyRunning: boolean,
   cwd: string,
 ): "box" | "computer" {
-  if (heavyRunning || !command.trim() || command.includes("$'")) return "computer";
-  return !moved.test(command) && allInStep(command, { programs, hooked, cwd, kept: kept(cwd), sets: setIn(command), leads: (path) => hooked.has(path) }) ? "box" : "computer";
+  if (heavyRunning || hooked.has("links") || !command.trim() || command.includes("$'")) return "computer";
+  return !moved.test(command) && allInStep(command, programs, hooked, cwd) ? "box" : "computer";
 }
 
 /** Every path that a command names, for the box to tell where its links lead. One that can't run there may name more. */
 export function pathsNamed(command: string, programs: ReadonlySet<string>, cwd: string): string[] {
   const named = new Set<string>();
-  allInStep(command, { programs, hooked: new Set(), cwd, kept: kept(cwd), sets: setIn(command), leads: (path) => !named.add(path) });
+  allInStep(command, programs, new Set(), cwd, (path) => named.add(path));
   return [...named];
 }
 
-const allInStep = (command: string, box: Box) => inStep(box.cwd, box) && allFit(command, box);
+function allInStep(command: string, programs: ReadonlySet<string>, hooked: ReadonlySet<string>, cwd: string, names: Box["names"] = () => {}): boolean {
+  const folders = kept(cwd);
+  const box = { programs, hooked, cwd, kept: folders, sets: setIn(command), values: new Map([["PWD", new Set([cwd])], ["_top", new Set(folders.slice(2))]]), names };
+  // Once to learn every value that it gives a variable, as what is read first can use one that stands further on.
+  return inStep(cwd, box) && allFit(command, { ...box, names: () => {} }) && allFit(command, box);
+}
 
 /** The folders that the box has as they are, for one who works in `cwd`. */
 export function kept(cwd: string): string[] {
@@ -36,16 +42,29 @@ export function kept(cwd: string): string[] {
 /** Where Claude Code saves an output that is too long to show. Only the box is shown it, so what reads it needs no computer. */
 const SAVED = `${HOME}/.claude/projects`;
 
-/** What decides for every part of one command. `sets`: the variables it gives a value. `leads`: whether a link on this path
- * leads out of the folders kept in step; its `*` can stand for several names. */
-type Box = { programs: ReadonlySet<string>; hooked: ReadonlySet<string>; cwd: string; kept: string[]; sets: ReadonlySet<string>; leads(path: string): boolean };
+/** What decides for every part of one command. `sets`: the variables it gives a value; `values`: those values, as far as
+ * its text says them. `names` hears each path it names; a `*` there can stand for several. */
+type Box = {
+  programs: ReadonlySet<string>;
+  hooked: ReadonlySet<string>;
+  cwd: string;
+  kept: string[];
+  sets: ReadonlySet<string>;
+  values: Map<string, Set<string>>;
+  names(path: string): void;
+};
 
 function allFit(command: string, box: Box): boolean {
   // A substitution whose own commands all fit is a word with an unknown value, and so is arithmetic. Any other
   // stays, for the reading below to find.
   for (let before; before !== command;) {
     before = command;
-    command = command.replace(substitution, (all, inner: string) => inner.trim() && allFit(inner, box) ? "${_}" : all)
+    command = command.replace(substitution, (all, inner: string) => {
+        // It runs in the folder the command is in by then: any that it goes to.
+        const folders = [...box.values.get("PWD")!];
+        if (!inner.trim() || folders.length > 8 || !folders.every((cwd) => allFit(inner, { ...box, cwd }))) return all;
+        return all.startsWith("$") ? printed[inner.trim()] ?? "${_}" : "${_}";
+      })
       .replace(arithmetic, () => "${_}");
   }
   // Keep quoted arguments together, including inline scripts and the text of "$(cat <<'EOF'". Only recognize
@@ -100,6 +119,9 @@ function allFit(command: string, box: Box): boolean {
 const substitution = /[$<]\(((?:[^()'"`\\]|'[^()'"`\\\n;&|]*'|"[^()'"`\\\n;&|]*")*)\)/g;
 const arithmetic = /\$\(\((?:[^()'"`\\\n;&|$]|\$(?!\()|\([^()'"`\\\n;&|]*\))*\)\)/g;
 
+// Those that print a folder which is known.
+const printed: Record<string, string> = { pwd: "${PWD}", "git rev-parse --show-toplevel": "${_top}" };
+
 const copied = /^\d*>&\d+$/;
 
 // What the shell itself reads before a command.
@@ -148,6 +170,8 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
     // Where something is read from or written to, and a variable's value.
     if ((/^(?:\d*|&)[<>]+$/.test(words[texts.length - 1] ?? "") || /^(?:[^'"\\<>]|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^])*[<>]|^\w+\+?=/.test(word)) && elsewhere(text, here, box)) return false;
     texts.push(text);
+    const value = /^(\w+)(\+?)=([^]*)$/.exec(text);
+    if (value) gives(box, value[1]!, value[2] ? "$" : value[3]!);
   }
   const rest = (from: number) => !texts.slice(from).some((text) => elsewhere(text, here, box) || text === "-v");
   let i = 0;
@@ -158,7 +182,10 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
     if (prefixes.has(name) || copied.test(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
     if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
     if (name === "[[") return rest(i);
-    if (name === "for") return words[i + 1] === "in" && rest(i);
+    if (name === "for") {
+      for (const text of texts.slice(i + 2)) gives(box, words[i]!, text);
+      return words[i + 1] === "in" && rest(i);
+    }
     if (!programs.has(name) || shells.has(name) || asks.has(name)) return false;
     const arg = words[i];
     if (words.includes("--version", i) || (arg === "-V" && !words[i + 1] && name !== "sort")) return false;
@@ -183,6 +210,7 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
       case "cd":
       case "pushd":
         at[at.length - 1] = posix.resolve(here, texts[i] ?? HOME);
+        gives(box, "PWD", at.at(-1)!);
         return arg !== "-" && inStep(at.at(-1)!, box);
       case "curl":
         return !texts.slice(i).some((text) => /(?:^|[/@=])(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])(?:[:/]|$)/i.test(text));
@@ -289,9 +317,10 @@ function sameGit([action, ...args]: string[]): boolean {
   const looks = /^(?:log|diff|show)$/.test(action!);
   return !args.some((arg, k) => {
     if (quotes.test(args[k - 1] ?? "") && !(looks && /%G/.test(arg))) return false;
+    if (action === "tag" && arg === "--verify") return true;
     if (arg.startsWith("--")) return (arg !== "--" && !options.has(arg.slice(2).split("=")[0]!)) || /%G/.test(arg);
-    // The keys that sign, and a program to page with.
-    return /^-/.test(arg) && (/^-\w*O/.test(arg) || (!looks && /^-[a-zA-Z]*S/.test(arg)) || (action === "tag" && /^-[a-zA-Z]*[su]/.test(arg)));
+    // The keys that sign, the program that looks at a signature, and a program to page with.
+    return /^-/.test(arg) && (/^-\w*O/.test(arg) || (!looks && /^-[a-zA-Z]*S/.test(arg)) || (action === "tag" && /^-[a-zA-Z]*[suv]/.test(arg)));
   });
 }
 
@@ -338,21 +367,24 @@ function setIn(command: string): Set<string> {
     ...[...command.matchAll(/(?<![^\s;(&|{])([A-Za-z_]\w*)\+?=(?!["{$]*\1\b)/g), ...command.matchAll(/\b(?:for|printf -v)\s+(\w+)/g)].map((m) => m[1]!),
     ...[...command.matchAll(/\b(?:read|mapfile|readarray)\b([^\n;|&<]*)/g)].flatMap((m) => m[1]!.match(/\w+/g) ?? []),
   ];
-  return new Set(["_", "PWD", ...names]);
+  return new Set(["_", "_top", "PWD", ...names]);
+}
+function gives(box: Box, name: string, value: string): void {
+  box.values.set(name, (box.values.get(name) ?? new Set()).add(value));
 }
 // With one of these set, another program, folder or settings file is meant than the names say.
 const moved = /(?<![^\s;(&|{])(?:PATH|HOME|TMPDIR|PWD|CDPATH|BASH_ENV|(?:LD|XDG|PYTHON|PERL)\w*|NODE_(?:PATH|OPTIONS)|BUN_\w*|CURL_HOME|RIPGREP_CONFIG_PATH|GH_CONFIG_DIR|GIT_(?!PAGER|TERMINAL_PROMPT|OPTIONAL_LOCKS|AUTHOR|COMMITTER)\w*)\+?=/;
 
-/** The text with its variables filled in: `$` stands for a value that the command itself makes. Undefined if one comes from
- * elsewhere. */
+/** The text with its variables filled in: `$` stands for a value that the command itself makes, with the variable's name and
+ * a \0 behind it where that is all of its value. Undefined if one comes from elsewhere. */
 function expanded(text: string, box: Box): string | undefined {
   let known = true;
-  const out = text.replace(/\$(?:\{[#!]?(\w+|[?!#$@*-])[^}]*\}|(\w+|[?!#$@*-]))/g, (_, braces?: string, plain?: string) => {
+  const out = text.replace(/\$(?:\{[#!]?(\w+|[?!#$@*-])[^}]*\}|(\w+|[?!#$@*-]))/g, (all, braces?: string, plain?: string) => {
     const name = braces ?? plain!;
     if (name === "HOME") return HOME;
     if (name === "TMPDIR") return TMP;
     known &&= box.sets.has(name) || /^[^A-Za-z_]/.test(name);
-    return "$";
+    return all === `$${name}` || all === `\${${name}}` ? `$${name}\0` : "$";
   });
   return known ? out : undefined;
 }
@@ -386,8 +418,8 @@ const inStep = (path: string, box: Box) => box.kept.some((folder) => path === fo
 function elsewhere(text: string, at: string, box: Box): boolean {
   if (/^[^/]*\w:\/\//.test(text) && !text.includes("file:")) return false;
   // A name right behind its option's letter.
-  if (/^-[A-Za-z][^/]/.test(text) && box.leads(posix.resolve(at, text.slice(2)))) return true;
-  if (/\{.*,/.test(text) && box.leads(posix.resolve(at, text.replace(/\{[^{}]*\}/g, "*")))) return true;
+  if (/^-[A-Za-z][^/]/.test(text) && !told(text.slice(2), at, box)) return true;
+  if (/\{.*,/.test(text) && !told(text.replace(/\{[^{}]*\}/g, "*"), at, box)) return true;
   return text.replace(/^-[A-Za-z](?=[/.])/, "").split(/[=:,<>@{]/).some((path) => outside(path, at, box));
 }
 
@@ -396,7 +428,29 @@ function outside(path: string, at: string, box: Box): boolean {
   if (up && `${at}${path}`.includes("$")) return true;
   if (devices.test(path)) return false;
   const full = posix.resolve(at, path);
-  return ((up || path.startsWith("/")) && !inStep(full, box)) || (!full.includes("$") && box.leads(full));
+  return ((up || path.startsWith("/")) && !inStep(full, box)) || !told(path, at, box);
+}
+
+/** Tells `names` of this path, once for each value that its variables can have. False when those are too many. */
+function told(path: string, at: string, box: Box): boolean {
+  // A folder that a variable names whole isn't below the one before.
+  const folders = filled(at, box)?.map((one) => one.replace(/^.*\/(?=\/)/, ""));
+  const paths = filled(path, box);
+  if (!folders || !paths) return false;
+  for (const folder of folders) for (const one of paths) box.names(posix.resolve(folder, one).replace(/\$(?:\{[^}]*\})?/g, "*"));
+  return true;
+}
+/** The text with each value of its variables, `$` for one that can't be told. Undefined if those are too many. */
+function filled(text: string, box: Box): string[] | undefined {
+  let all = [text];
+  for (let n = 0; n < 8 && all.some((one) => one.includes("\0")); n++) {
+    all = [...new Set(all.flatMap((one) => {
+      const [mark, name] = /\$(\w+)\0/.exec(one) ?? [];
+      return mark ? [...box.values.get(name!) ?? "$"].map((value) => one.replace(mark, () => value)) : [one];
+    }))];
+    if (all.length > 64) return;
+  }
+  return all.map((one) => one.replace(/\$\w+\0/g, "$"));
 }
 
 const modules = {

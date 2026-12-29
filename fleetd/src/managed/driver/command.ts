@@ -111,8 +111,8 @@ export async function differs(box: Pick<Box, "command">, cwd: string, command: s
   };
   const git = command.includes("git");
   const named = pathsNamed(command, programs, cwd);
-  // Any of them says it, as the same reader meets each. More than a program can be given counts as leading out.
-  const out = named.slice(0, 1);
+  // More than a program can be given counts as leading out.
+  const out = ["links"];
   if (named.join().length > 100_000) return out;
   // A different repository, an overridden hooks path, or hooks this command may write itself, needs the computer.
   const other = /\bcd\b|\s-C|--git-dir|hooks|GIT_/i.test(command);

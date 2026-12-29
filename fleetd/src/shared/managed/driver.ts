@@ -39,7 +39,8 @@ export type Asked = Command & {
   /** The command as the model gave it, when `argv` is what the program wrapped around it. Only for choosing the place. */
   command?: string;
   /** What of it answers differently in the command box: git's actions that run a hook in its repository ("commit",
-   * "push"), "git" for all of them, or a path that a link leads elsewhere. Not there when the hooks aren't known. */
+   * "push"), "git" for all of them, or "links" when one on a path it names leads elsewhere. Not there when the
+   * hooks aren't known. */
   hooked?: string[];
   /** "program": the program's own call, its git or its search, which always runs in the command box. */
   by?: "program";
