@@ -1,6 +1,6 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,10 @@ import { PERMIT_MS, type Poolward, poolward, type Report, SAID_CHARS, type Serve
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
 import { FakeNets, FakeVms } from "./fake-vms.ts";
+
+// A test here is hundreds of turns of the loop, each with a write of the kept file: well under a second alone, and
+// more than the usual five beside other work on a busy devbox.
+setDefaultTimeout(30_000);
 
 const dirs: string[] = [];
 const ends: (() => void)[] = [];
@@ -925,6 +929,8 @@ test("a download that goes silent, answers late or is answered with something el
   await server.start();
   r.join(server);
   r.pool.want(W1);
+  await until(() => starts === 3 && r.log.length === 3 && r.said.length === 1);
+  // And nothing after them.
   await Bun.sleep(50);
   const why = `${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`;
   expect(r.log).toEqual([`the machines' files aren't here: ${why}`, `w1/1#1 didn't start: ${why}`, `w1/1#1 didn't start: ${why}`]);
