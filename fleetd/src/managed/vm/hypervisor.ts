@@ -29,6 +29,14 @@ export type Stream = {
   close(): void;
 };
 
+/** A machine's disks in the order it knows them by (./guest/machine.ts, ../programs.ts): vda to vde. */
+export function disks(vm: Pick<VmStart, "name" | "rootImage" | "code" | "dataDisk" | "tools" | "programs">): string[] {
+  // Without the fourth, the fifth would be taken for it.
+  if (vm.programs && !vm.tools) throw new Error(`machine ${vm.name}: the programs' disk needs the tools' disk before it`);
+  const fixed = (path: string) => `path=${path},readonly=on,image_type=raw`;
+  return [fixed(vm.rootImage), fixed(vm.code), `path=${vm.dataDisk},image_type=raw`, ...(vm.tools ? [fixed(vm.tools)] : []), ...(vm.programs ? [fixed(vm.programs)] : [])];
+}
+
 export type VmStart = {
   /** 1 to 32 of a-z 0-9: the caller's own name for it on this server. */
   name: string;
@@ -48,6 +56,12 @@ export type VmStart = {
    * Without it the boxes have none.
    */
   tools?: string;
+  /**
+   * The coding programs' downloads as the server's image holds them: one tar, each download under its SHA-256
+   * (../programs.ts). The machine looks there before it asks a maker's address. Only with `tools`: the machine knows
+   * its disks by their place, and this one is the fifth.
+   */
+  programs?: string;
   /** Its way out: a tap device that exists and is the caller's to wall in. Without one it has no network. */
   net?: { tap: string; address: string; gateway: string; dns: string[] };
 };
@@ -195,7 +209,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
         ...["--memory", more > 0 ? `size=${BOOT_MB}M,hotplug_method=virtio-mem,hotplug_size=${more}M` : `size=${BOOT_MB}M`],
         // Pages the machine has freed go back to the server without anyone asking.
         ...["--balloon", "size=0,free_page_reporting=on"],
-        ...["--disk", `path=${vm.rootImage},readonly=on,image_type=raw`, `path=${vm.code},readonly=on,image_type=raw`, `path=${vm.dataDisk},image_type=raw`, ...(vm.tools ? [`path=${vm.tools},readonly=on,image_type=raw`] : [])],
+        ...["--disk", ...disks(vm)],
         ...["--vsock", `cid=3,socket=${join(dir, "vsock")}`],
         ...(vm.net ? ["--net", `tap=${vm.net.tap},mac=${mac}`] : []),
         ...["--serial", `file=${join(dir, "console")}`, "--console", "off"],
