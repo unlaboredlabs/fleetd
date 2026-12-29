@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1177,7 +1177,61 @@ test("a managed timeout waits for the recorded end even when starting takes long
   expect(wakes).toEqual(['Monitor "build" timed out after 10ms (arm a new monitor if you still need to wait).']);
 });
 
-test("only literal timers and Mac log followers insist on the command box during a build", async () => {
+test("literal timers run in the command box during a build and print only their words", async () => {
+  const cases: [string, string | null][] = [
+    ["sleep 240", ""],
+    ["sleep 240;", ""],
+    ["sleep 240; printf ready", "ready"],
+    ["sleep 240; printf 'ready\\n'", "ready\n"],
+    ['sleep 240; echo "ready"', "ready\n"],
+    ['sleep 240; printf "ready";', "ready"],
+    ['sleep 240; echo "check PR #3732"', "check PR #3732\n"],
+    ["sleep 240; echo 'it is (done) & ready; go|<>*?[]{}~'", "it is (done) & ready; go|<>*?[]{}~\n"],
+    ['sleep 240; echo "it\'s done"', "it's done\n"],
+    ["sleep 240; echo 'say \"hi\"'", 'say "hi"\n'],
+    ['sleep 240; echo "\\$5 left"', "$5 left\n"],
+    ['sleep 240; echo "a\\"b"', 'a"b\n'],
+    ['sleep 240; echo "a"\'b\'c', "abc\n"],
+    ['sleep 240; echo "café ☕️"', "café ☕️\n"],
+    ["sleep 240 && printf '%s\\n' 'x y';", "x y\n"],
+    ["sleep 240; echo a_b./:,@%+=-9", "a_b./:,@%+=-9\n"],
+    ['sleep 240; echo "$(cat f)"', null],
+    ["sleep 240; echo 'before$(cat f)after'", null],
+    ["sleep 240; printf -v 'a[$(cat x)]' ready", null],
+    ['sleep 240; echo "`cat result`"', null],
+    ["sleep 240; echo $HOME", null],
+    ['sleep 240; echo "$HOME"', null],
+    ['sleep 240; printf ready > "$TMPDIR/log"', null],
+    ['sleep 240; echo "ready" > log', null],
+    ["sleep 240; echo ready | cat", null],
+    ["sleep 240; echo ready; echo more", null],
+    ["sleep 240; echo *", null],
+    ["sleep 240; echo #3732", null],
+    ['sleep 240; echo "open', null],
+    ["sleep 240; echo 'open", null],
+    ["sleep 240; echo " + "a".repeat(100_000) + ">", null],
+  ];
+  const { host, service, wakes } = await monitorFixture();
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => { requests.push(m); finish(""); };
+  const dir = mkdtempSync(join(tmpdir(), "timer-"));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  for (const [command, output] of cases) {
+    expect(host.monitor(JSON.stringify({ command, description: "timer" })).ok).toBe(true);
+    if (output === null) continue;
+    const run = Bun.spawnSync(["/bin/bash", "-c", command.replace("sleep 240", "sleep 0")], {
+      cwd: dir, env: { PATH: "/usr/bin:/bin", HOME: dir },
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout.toString()).toBe(output);
+    expect(run.stderr.toString()).toBe("");
+    expect(readdirSync(dir)).toEqual([]);
+  }
+  await until(() => wakes.length >= cases.length);
+  expect(requests.map(m => m.by)).toEqual(cases.map(([, output]) => output === null ? undefined : "program"));
+});
+
+test("Mac log followers use the command box during a build", async () => {
   const { service, arm, wakes } = await monitorFixture();
   const requests: WatchRequest[] = [];
   service.watch = (m, finish) => {
@@ -1185,18 +1239,10 @@ test("only literal timers and Mac log followers insist on the command box during
     if (m.command === "mac logs 11 -f") finish("first line\nlast line\n", 23);
     else finish("");
   };
-  const local = [
-    "mac logs 11 -f", "sleep 240; printf ready", "sleep 240;", "sleep 240; printf 'ready\\n'",
-    'sleep 240; echo "ready"', 'sleep 240; printf "ready";', "sleep 1 && printf '%s\\n' 'all done';",
-  ];
-  const ordinary = [
-    'sleep 1; printf ready > "$TMPDIR/log"', 'sleep 1; echo "ready" >> log', "sleep 1; printf $(cat result)",
-    'sleep 1; echo "$(cat result)"', 'sleep 1; echo "`cat result`"', 'sleep 1; echo "$HOME"', "mac logs 11 -f | tail",
-  ];
-  for (const command of [...local, ...ordinary]) arm(command);
-  await until(() => wakes.length >= local.length + ordinary.length);
-  expect(requests.filter(m => m.by === "program").map(m => m.command)).toEqual(local);
-  expect(requests.filter(m => !m.by).map(m => m.command)).toEqual(ordinary);
+  arm("mac logs 11 -f");
+  arm("mac logs 11 -f | tail");
+  await until(() => wakes.length >= 2);
+  expect(requests.map(m => m.by)).toEqual(["program", undefined]);
   expect(requests[0]!.argv).toEqual([FLEETD_IN_BOX, "mac", "logs", "11", "-f"]);
   expect(requests[0]!.env).toMatchObject({ FLEETD_THREAD_ID: "example", FLEETD_NODE_SOCK: "/home/fleetd/.fleetd/node/node.sock", FLEETD_MAC_HOME: "/home/fleetd/.fleetd" });
   expect(wakes.filter(w => w.startsWith('Monitor "mac logs 11 -f"'))).toEqual(['Monitor "mac logs 11 -f" exited (code 23).\nfirst line\nlast line']);

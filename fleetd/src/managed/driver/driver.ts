@@ -17,8 +17,16 @@ import { type Link, Operations } from "./operations.ts";
 import { type Program, put, type Start } from "./program.ts";
 
 // A literal timer can run beside the program even while the computer owns the files.
-// Redirects, expansions and any other commands must still go through normal placement.
-const timer = /^sleep[ \t]+\d+(?:\.\d+)?[smhd]?(?:[ \t]*(?:;|&&)[ \t]*(?:echo|printf)(?:[ \t]+(?:[\w.:,%+-]+|(['"])(?:[\w .:!?,%+/-]|\\[nrt])*\1))*)?[ \t]*;?$/;
+function literalTimer(command: string): boolean {
+  // Even a single-quoted array subscript can execute a command through printf -v.
+  if (command.includes("$(") || command.includes("`")) return false;
+  const sleep = /^sleep[ \t]+\d+(?:\.\d+)?[smhd]?[ \t]*/.exec(command);
+  if (!sleep) return false;
+  const rest = command.slice(sleep[0].length);
+  if (!rest || rest === ";") return true;
+  // A word joins disjoint pieces: one plain character, a single quote pair or a double quote pair.
+  return /^(?:;|&&)[ \t]*(?:echo|printf)(?:[ \t]+(?:[\w./:,@%+=-]|'[^']*'|"(?:[^"$\\]|\\.)*")+)*[ \t]*;?$/s.test(rest);
+}
 
 export interface Launch {
   start: Start;
@@ -114,7 +122,7 @@ export class ProgramHost {
         onAllEnded: () => live.monitorsEnded(),
         managed: (command, cwd, timeoutMs, output, macJob) => {
           if (command.includes("\0")) throw new Error("Invalid monitor command.");
-          const local = macJob !== undefined || timer.test(command.trim());
+          const local = macJob !== undefined || literalTimer(command.trim());
           const env: Record<string, string> = {};
           if (start.env.TMPDIR) env.TMPDIR = start.env.TMPDIR;
           if (!local && bash) env.BASH_ENV = bash;
