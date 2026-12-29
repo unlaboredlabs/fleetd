@@ -42,7 +42,7 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
         try { message = JSON.parse(text).error.message; } catch {}
         return Response.json({ error: { message: message || "Grok refused the request." } }, { status: 400 });
       }
-      return signIn.header === "x-goog-api-key" ? geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal) : call;
+      return signIn.google || signIn.header === "x-goog-api-key" ? geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), request.signal, signIn.google) : call;
     },
     error: () => new Response("Could not save this step or reach the model.", { status: 502 }),
   });

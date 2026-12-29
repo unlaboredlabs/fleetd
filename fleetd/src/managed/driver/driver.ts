@@ -7,6 +7,7 @@ import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { type Box, handler, type Handle } from "./command.ts";
+import { GOOGLE_MODEL } from "./gemini.ts";
 import { modelDoor } from "./model.ts";
 import type { Conversation } from "./conversation.ts";
 import { type Link, Operations } from "./operations.ts";
@@ -79,7 +80,7 @@ export class ProgramHost {
     try {
       const [executable, ...args] = box.program.command(given, { cwd: cwd ?? start.cwd });
       if (!executable) throw new Error("no program launcher");
-      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok), relay);
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok, !!signIn?.google), relay);
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -246,7 +247,9 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request, relayed: boolean, grok: boolean) {
+  async #model(request: Request, relayed: boolean, grok: boolean, google: boolean) {
+    // On a Google sign-in agy also asks for its plan and its models, before it has a conversation to save.
+    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return true;
     const epoch = this.#ops.epoch;
     const allowed = await this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
@@ -257,7 +260,7 @@ export class ProgramHost {
       // Grok retries even an empty or truncated reply by itself, with the same input.
       // Scope that extra guard to one turn. Its model list and sign-in checks have no input.
       const once = grok && Array.isArray(body?.input);
-      const key = Bun.hash(JSON.stringify(once ? [this.#active, body.input] : body?.messages ?? body?.input ?? body ?? null));
+      const key = Bun.hash(JSON.stringify(once ? [this.#active, body.input] : body?.messages ?? body?.input ?? (google ? body?.request : undefined) ?? body ?? null));
       const actions = this.#ops.commands + this.#tools;
       // A background request (e.g. for a session title) can intervene before a retry.
       const prior = this.#requests.get(key);

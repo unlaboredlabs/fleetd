@@ -20,7 +20,7 @@ export type Start = {
 };
 
 // The service supplies a per-start stand-in using the program's usual sign-in method.
-export type SignIn = { header: "authorization" | "x-api-key" | "x-goog-api-key"; value: string; grok?: boolean };
+export type SignIn = { header: "authorization" | "x-api-key" | "x-goog-api-key"; value: string; grok?: boolean; google?: boolean };
 
 export interface Program {
   /** All paths when a single file_change item stands for a patch to several files. */

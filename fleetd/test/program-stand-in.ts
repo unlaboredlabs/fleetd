@@ -1,6 +1,6 @@
 // The programs’ stdio protocols, without a model or a sign-in.
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [home, file, thread, door] = Bun.argv.slice(2) as string[];
@@ -18,6 +18,14 @@ function receive(text: string) {
   if (text.includes("compact")) writeFileSync(path, '{"summary":"short"}\n');
   else appendFileSync(path, JSON.stringify({ text }) + "\n");
 }
+
+// Antigravity on a Google sign-in: its token is in a file, not in the environment.
+const google = file!.startsWith(".gemini/") && !process.env.GEMINI_API_KEY;
+const internal = (op: string, body: object) => fetch(`http://localhost/v1internal:${op}?a=1`, {
+  unix: door, method: "POST", body: JSON.stringify(body), headers: {
+    authorization: "Bearer " + JSON.parse(readFileSync(join(home!, ".gemini/antigravity-cli/antigravity-oauth-token"), "utf8")).token.access_token, "x-goog-api-key": "drop",
+  },
+});
 
 let active: string | undefined;
 async function model(text: string) {
@@ -71,6 +79,7 @@ for await (const raw of console) {
   else if (method === "session/new" || method === "session/resume") {
     note(method);
     note(JSON.stringify(params.mcpServers));
+    if (google) note(`plan ${(await internal("loadCodeAssist", { project: "" })).status}`);
     const configOptions = grok ? [{ id: "model", currentValue: "grok-4.7" }, { id: "thought_level", currentValue: "high" }] : undefined;
     emit({ jsonrpc: "2.0", id, result: { sessionId: thread, configOptions } });
   } else if (method === "session/cancel") {
@@ -116,15 +125,29 @@ for await (const raw of console) {
     db.query("INSERT INTO steps VALUES (15, 3, ?, ?, NULL)").run(Buffer.from("call-1"), "private-value");
     const status = ({ stopped: 6, failed: 7, background: 2 } as Record<string, number>)[params.prompt[0].text] ?? 3;
     const pending = db.query("INSERT INTO steps VALUES (132, 2, ?, 'running', NULL)").run(Buffer.from("call-1"));
-    const response = fetch("http://localhost/g/v1beta/models/gemini-4-neon:streamGenerateContent?a=1", {
+    const input = { contents: [{ parts: [{ functionResponse: { id: "call-1", response: { output: "private-value" } } }] }] };
+    const ask = (requestId: string) => internal("streamGenerateContent", { project: "proj", requestId, request: input });
+    const response = google ? ask("agent/1") : fetch("http://localhost/g/v1beta/models/gemini-4-neon:streamGenerateContent?a=1", {
       unix: door, method: "POST", headers: { "x-goog-api-key": process.env.GEMINI_API_KEY!, authorization: "drop", "x-api-key": "drop" },
-      body: JSON.stringify({ contents: [{ parts: [{ functionResponse: { id: "call-1", response: { output: "private-value" } } }] }] }),
+      body: JSON.stringify(input),
     });
     await Bun.sleep(100);
     db.query("UPDATE steps SET status = ?, step_payload = ?, task_details = ? WHERE rowid = ?")
       .run(status, Buffer.from("call-1:private-value:ok"), status === 2 ? Buffer.from("task") : null, pending.lastInsertRowid);
     const answer = await response;
-    await answer.body?.cancel();
+    if (google) {
+      // Like agy on this sign-in, take an error only as a line of its own, and say it in a chunk of its own.
+      const line = (await answer.text()).split("\n").find(l => l.startsWith('{"error"'));
+      const { error } = line ? JSON.parse(line) : {};
+      if (error) emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: thread, update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n⚠ ${error.status} (code ${error.code}): ${error.message}\n` },
+      } } });
+      else {
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: thread, update: { sessionUpdate: "tool_call", toolCallId: "call-2", kind: "edit", title: "a", status: "completed", rawInput: { path: "/work/a" } } } });
+        await Bun.sleep(50);
+        note(`again ${(await ask("agent/2")).status}`);
+      }
+    } else await answer.body?.cancel();
     db.close();
     emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
   }

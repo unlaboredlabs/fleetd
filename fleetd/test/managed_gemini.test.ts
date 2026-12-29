@@ -26,6 +26,28 @@ test("a dropped Gemini call ends with a network failure before headers or inside
   expect(await answer(partial + end)).toBe(partial + end);
 });
 
+test("on a Google sign-in a dropped call ends with its error on a line of its own", async () => {
+  const nested = (text: string) => text.replace(/data: (.*)/, 'data: {"response":$1,"traceId":"t"}');
+  const google = (body: string) => geminiAnswer(Promise.resolve(new Response(body)), true, new AbortController().signal, true).then(r => r.text());
+  expect(await google(nested(partial) + nested(end))).toBe(nested(partial) + nested(end));
+  const [half, line] = (await google(nested(partial))).trimEnd().split("\n\n");
+  expect(half + "\n\n").toBe(nested(partial));
+  const { error } = JSON.parse(line!);
+  const chunk = `\n⚠ ${error.status} (code ${error.code}): ${error.message}\n`;
+  const notice = gaveUp("half" + chunk, chunk)!;
+  expect(classify(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, nowMs: 1000 }))?.class).toBe("network");
+  expect(await google(nested(partial) + 'data: {"error":{"code":429,"message":"Plan limit reached."}}\n\n')).toBe(nested(partial) + '{"error":{"code":429,"message":"Plan limit reached."}}\n\n');
+});
+
+test("on a Google sign-in agy is never told HTTP 401, which has it renew the stand-in at Google", async () => {
+  const refused = (stream: boolean) => geminiAnswer(Promise.resolve(Response.json({ error: { message: "Sign in again." } }, { status: 401 })), stream, new AbortController().signal, true);
+  const error = { code: 401, message: "Sign in again.", status: "UNAUTHENTICATED" };
+  const told = await refused(true);
+  expect([told.status, await told.text()]).toEqual([200, JSON.stringify({ error }) + "\n\n"]);
+  const check = await refused(false);
+  expect([check.status, await check.json()]).toEqual([400, { error }]);
+});
+
 test("Stop doesn't add a Gemini failure", async () => {
   const stop = new AbortController();
   stop.abort();

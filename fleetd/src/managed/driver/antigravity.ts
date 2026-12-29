@@ -7,6 +7,9 @@ import { acpDriver } from "../../node/runner/host/session.ts";
 import { snapshot } from "./sqlite.ts";
 import { type Program, put, shell, type Start, wrapToolServers } from "./program.ts";
 
+/** The stand-in for a person's Google sign-in, given in place of a Gemini key's. */
+export const GOOGLE_ENV = "ANTIGRAVITY_TOKEN";
+
 export const antigravity = {
   name: "antigravity", files: `/data/programs/antigravity/${TESTED}`, start: "antigravity", keeps: [],
   shares: [], own: [], memoryMb: 1024, processes: 256,
@@ -19,16 +22,19 @@ function database(id: string) {
 }
 
 function prepare(start: Start, dir: string, modelUrl: string): Program {
-  const { [ACP_ENV]: path, ...env } = start.env;
+  const { [ACP_ENV]: path, [GOOGLE_ENV]: token, ...env } = start.env;
   const file = start.files.find(f => f.path === path);
   if (!file) throw new Error("missing Antigravity launch settings");
   const spec = JSON.parse(file.text) as AcpSpec;
   const key = env[KEY_ENV];
-  if (!key || spec.authMethod !== "gemini-api-key") {
-    throw new Error("Managed Antigravity needs a Gemini API key. Use a regular agent for Google sign-in.");
-  }
-  const auth = { kind: "key" as const, key, endpoint: modelUrl + "/g" };
-  if (env[ENDPOINT_ENV] !== auth.endpoint) throw new Error("unexpected Antigravity model door");
+  if (!key === !token || (spec.authMethod === "gemini-api-key") !== !!key) throw new Error("Managed Antigravity needs either a Gemini API key or a Google sign-in.");
+  if (key && env[ENDPOINT_ENV] !== modelUrl + "/g") throw new Error("unexpected Antigravity model door");
+  const auth = key ? { kind: "key" as const, key, endpoint: modelUrl + "/g" } : { kind: "signin" as const };
+  const signIn = key ? { header: "x-goog-api-key" as const, value: key } : { header: "authorization" as const, value: "Bearer " + token, google: true };
+  // agy renews a sign-in that looks expired at Google's own address, whatever door it is given. The stand-in never does.
+  if (token) start.files.push({ path: join(env.HOME!, ".gemini/antigravity-cli/antigravity-oauth-token"), text: JSON.stringify({
+    token: { access_token: token, token_type: "Bearer", refresh_token: "none", expiry: "2099-01-01T00:00:00Z" }, auth_method: "consumer",
+  }) });
   wrapToolServers(spec.mcpServers, "Antigravity");
   // The host alone writes ACP's session id and prompt hash. Neither path comes from inside a box.
   const state = join(dir, "fleetd-session");
@@ -57,7 +63,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
           const id = readFileSync(state, "utf8").trim();
           const source = join(await realpath(home), database(id));
           const sha = existsSync(prompt) ? readFileSync(prompt, "utf8") : undefined;
-          for (const content of body?.contents ?? []) for (const part of content.parts ?? []) {
+          for (const content of (body?.request ?? body)?.contents ?? []) for (const part of content.parts ?? []) {
             if (part.functionResponse?.id) wanted.add(part.functionResponse.id);
           }
           const until = Date.now() + 5000;
@@ -79,9 +85,9 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
     },
     start() {
       return {
-        args: args(auth, join(env.HOME!, ".gemini")),
+        args: [...args(auth, join(env.HOME!, ".gemini")), ...(token ? ["--cloud_code_endpoint", modelUrl] : [])],
         env: { ...spawnEnv(env, auth), [FILE_STORAGE[0]]: FILE_STORAGE[1] },
-        signIn: { header: "x-goog-api-key", value: key },
+        signIn,
         driver: acpDriver(start.sessionId, spec, "", env),
       };
     },
