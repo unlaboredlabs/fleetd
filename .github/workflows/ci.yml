@@ -37,8 +37,8 @@ permissions:
 
 jobs:
   scope:
-    # One checkout decides which jobs have work. Desktop-only PRs reuse the ten runners that used to
-    # check out the tree just to discover that the backend had no work. Keep main and mixed PRs grouped.
+    # Split desktop-only PRs even when a shared module also needs backend or phone checks.
+    # Keep main and mixed PRs grouped.
     # The phone app (app/mobile): its checks and an Android APK on Linux. No EAS and no Expo service: `expo prebuild`
     # makes the native project, then gradle builds it. Signed builds are mobile-release.yml's, by hand, and the iOS
     # simulator build is mac.yml's (Nightly); nothing here reads a secret.
@@ -55,9 +55,7 @@ jobs:
       engine: ${{ steps.engine.outputs.run }}
       desktop: ${{ steps.desktop.outputs.run }}
       screens: ${{ steps.desktop.outputs.screens }}
-      split: >-
-        ${{ steps.desktop.outputs.only == 'true' && steps.engine.outputs.run == 'false'
-        && steps.fleetd.outputs.run == 'false' && steps.scope.outputs.app == 'false' }}
+      split: ${{ steps.desktop.outputs.only }}
       app: ${{ steps.scope.outputs.app }}
       ios: ${{ steps.scope.outputs.ios }}
     steps:
@@ -427,7 +425,16 @@ jobs:
       - if: matrix.part == 'all' || matrix.part == 'types-build'
         # Electron fetches its binary on first launch; fetch it here, where a failed download is tried again.
         run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
-      - if: matrix.part == 'all' || matrix.part == 'types-build'
+      - if: matrix.part == 'types-build'
+        name: Typecheck and build in parallel
+        run: |
+          pnpm typecheck &
+          types=$!
+          result=0
+          pnpm build || result=$?
+          wait "$types" || result=$?
+          exit "$result"
+      - if: matrix.part == 'all'
         # tsc-rs on each config, then TypeScript's own tsc on the renderer's (about 2 s more): tsc-rs let a type error
         # through there that tsc and editors flag (store.ts, Nov 23).
         run: pnpm typecheck
@@ -442,7 +449,7 @@ jobs:
         run: node ../../.github/desktop-lint.mjs
       - if: matrix.part == 'all' || matrix.part == 'tests'
         run: pnpm test
-      - if: matrix.part == 'all' || matrix.part == 'types-build'
+      - if: matrix.part == 'all'
         run: pnpm build
       - if: matrix.part == 'all' || matrix.part == 'replay'
         name: The web app's bundle

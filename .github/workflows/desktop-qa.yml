@@ -27,7 +27,7 @@ on:
   workflow_call:
     inputs:
       split:
-        description: Use eight Linux shards on a PR with no backend checks
+        description: Use eight Linux shards on a desktop-only PR
         type: boolean
         default: false
       macos:

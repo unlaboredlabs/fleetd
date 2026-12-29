@@ -46,7 +46,9 @@ const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).spli
 const fixed = createHash("sha256").update(process.version).update(readFileSync(new URL(import.meta.url)));
 for (const file of files) {
   fixed.update(file).update("\0");
-  if (!inputs.has(file)) fixed.update(hash(readFileSync(file)));
+  // CSS contents aren't linted or used to resolve types. Keep the path above
+  // so adding, renaming or deleting a stylesheet still invalidates the cache.
+  if (!inputs.has(file) && !file.endsWith(".css")) fixed.update(hash(readFileSync(file)));
 }
 const settings = fixed.digest("hex");
 const previous = existsSync(cache) ? JSON.parse(readFileSync(cache, "utf8")) : {};
