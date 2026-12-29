@@ -2,6 +2,7 @@
 // lab machines (each a `fleetd node` with its own HOME, so its own ~/.fleetd and Claude config dir), and helpers that
 // wait on hub events instead of sleeping. The lab itself never runs in CI; the factory lab (factory/), which does,
 // borrows its MCP, event and process helpers.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -283,7 +284,12 @@ export const descendants = (pid: number): Array<ProcInfo> => {
 export const stillRuns = (p: Pick<ProcInfo, "pid" | "startTime">) => procInfo(p.pid)?.startTime === p.startTime;
 
 const t0 = Date.now();
-export const log = (line: string) => process.stdout.write(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s] ${line}\n`);
+/** The scenario a line of the output is from, when several run at the same time (factory/run.ts). */
+export const lane = new AsyncLocalStorage<string>();
+export const log = (line: string) => {
+  const name = lane.getStore();
+  process.stdout.write(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s] ${name === undefined ? "" : `${name}: `}${line}\n`);
+};
 export const ok = (line: string) => log(`ok  ${line}`);
 export const check = (cond: unknown, what: string): void => {
   if (!cond) throw new Error(`check failed: ${what}`);

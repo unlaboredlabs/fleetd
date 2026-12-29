@@ -201,7 +201,7 @@ test("the plan knows every test file CI's suites have, and the job they run in",
   const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
   const names = testsOf(here).map((each) => each.name);
   for (const suite of SUITES) expect(names.filter((name) => name.startsWith(`${suite.dir}/`)).length).toBeGreaterThan(100);
-  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-build runs.
+  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-binary runs.
   const bun = [...new Bun.Glob("{fleetd,engine}/{src,scripts,test}/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scanSync(repo)].filter((path) => !path.startsWith("fleetd/test/blackbox/")).flatMap((path) => (path.startsWith("engine/") ? [`${path}#1`, `${path}#2`] : [path]));
   expect(bun.filter((path) => !names.includes(path))).toEqual([]);
   expect(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8")).toContain(`\n  ${JOB}:\n`);

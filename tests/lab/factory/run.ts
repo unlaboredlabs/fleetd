@@ -1,6 +1,7 @@
 // `npm run factory -- [scenario…]` (in tests/lab): W9's "done when" on a project that isn't fleetd. Each scenario
 // gets a hub, a node and a generated project of its own (kit.ts, project.ts), with an offline claude stand-in, so it
-// needs no network, no GitHub and no claude login, and runs in CI. FLEETD_BIN (default fleetd/dist/fleetd) is the
+// needs no network, no GitHub and no claude login, and runs in CI. They run at the same time, each line of the output
+// under its scenario's name; one that fails stops none of the others. FLEETD_BIN (default fleetd/dist/fleetd) is the
 // fleetd under test. The run dir is FLEETD_FACTORY_DIR, which must be new or empty and is never deleted; else a new one
 // under the temp dir, removed after a pass and kept, with its logs, after a failure or with FLEETD_FACTORY_KEEP=1.
 //
@@ -9,7 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { log, ok } from "../harness.ts";
+import { lane, log, ok } from "../harness.ts";
 import { withFactory } from "./kit.ts";
 import { SCENARIOS } from "./scenarios.ts";
 
@@ -25,11 +26,17 @@ async function main() {
   fs.mkdirSync(root, { recursive: true });
   let failed = true;
   try {
-    for (const scenario of SCENARIOS.filter((s) => wanted.length === 0 || wanted.includes(s.name))) {
-      log(`--- ${scenario.name}`);
-      await withFactory(path.join(root, scenario.name), scenario.run);
-      ok(`scenario ${scenario.name} passed`);
-    }
+    const chosen = SCENARIOS.filter((s) => wanted.length === 0 || wanted.includes(s.name));
+    const ended = await Promise.allSettled(
+      chosen.map((scenario) =>
+        lane.run(scenario.name, async () => {
+          await withFactory(path.join(root, scenario.name), scenario.run);
+          ok(`scenario ${scenario.name} passed`);
+        }),
+      ),
+    );
+    const why = ended.flatMap((e, i) => (e.status === "rejected" ? [`${chosen[i]!.name}: ${e.reason instanceof Error ? (e.reason.stack ?? e.reason.message) : String(e.reason)}`] : []));
+    if (why.length > 0) throw new Error(why.join("\n"));
     failed = false;
     log("PASS");
   } finally {
