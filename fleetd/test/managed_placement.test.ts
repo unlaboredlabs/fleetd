@@ -172,6 +172,15 @@ test("a command that asks only about the folders kept in step stays in the box, 
   ]) expect(commandPlace(command, box, none, false), command).toBe("box");
 });
 
+test("a Python line that reads a file by its full path stays in the box, one that asks for the home doesn't", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  for (const path of [`${WORK}/x`, "/home/fleetd/.claude/projects/p/tool-results/a.txt"]) {
+    const command = `python3 -c "print(len(open('${path}').read()))"`;
+    expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+  }
+  for (const command of ["python3 -c 'from pathlib import Path; print(Path.home())'", "python3 -c 'from pathlib import Path; h = Path.home; print(h())'", `python3 -c "print(open('/home/fleetd/.npmrc').read())"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+});
+
 test("a ~ after = or a redirect sign is the home", () => {
   const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
   for (const command of ["d=~/.bun/bin; ls $d", "CFG=~/.npmrc; cat $CFG", "OUT=~/report.md; echo done > $OUT", "export D=~/.bun; ls $D/bin", "echo x >~/note", "echo x >>~/.bashrc", "cat <~/.npmrc", "ls 2>~/err.log", 'echo "x">~/note', "echo x>~/note", "echo x>/etc/note"]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");

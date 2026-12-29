@@ -328,7 +328,7 @@ const modules = {
 };
 const beyond = {
   js: /\b(?:process(?!\.(?:argv|stdin|stdout|stderr|exit|exitCode)\b)|Bun(?!\.(?:file|write|stdin|stdout)\b)|os|child_process|fetch|WebSocket|eval|Function|globalThis|global|module|navigator)\b/,
-  python: /\b(?:__import__|exec|eval|expanduser|home|which|sys\.(?!argv|stdin|stdout|stderr|exit)|os\.(?!path|listdir|walk|makedirs|mkdir|remove|unlink|rename|replace|scandir|stat|sep|linesep|getcwd))/,
+  python: /\b(?:__import__|exec|eval|expanduser|(?<=\.)home\b|which|sys\.(?!argv|stdin|stdout|stderr|exit)|os\.(?!path|listdir|walk|makedirs|mkdir|remove|unlink|rename|replace|scandir|stat|sep|linesep|getcwd))/,
 };
 
 /** Whether a script given as text loads only what comes with its language, and asks nothing about the machine or a file
