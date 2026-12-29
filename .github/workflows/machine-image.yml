@@ -8,7 +8,9 @@
 # A second job then runs the coding programs themselves in machines of that image, each against a repository made to
 # try it (fleetd/src/managed/vm/check/programs): one row per program, in the run's summary. A test of it that fails
 # holds the image back like a wall that fell; a test that is listed as missing doesn't, it only keeps that program to
-# our own repositories (proven.ts there).
+# our own repositories (proven.ts there). Every row is the program itself. Claude Code's runs nowhere but in that job,
+# on GitHub's own runner (github.ts there refuses it on any other computer), against the check's stand-in model, in a
+# home made for the run: the job holds no account and no key, and is given none.
 #
 # Beside them, the walls a server puts around its machines' network (fleetd/src/managed/server/net.ts) are tried with
 # the programs a server has: an older `nft` reads less than a runner's, and takes a rule the newer one wrote for
@@ -224,6 +226,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm --settle
           [ -r /dev/kvm ] && [ -w /dev/kvm ]
+      # Claude Code's row needs `sudo` once, for a cable from its machine to the page the check serves on this runner.
       - name: Each program, with a repository made to try it
         id: check
         env:

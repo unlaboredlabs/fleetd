@@ -1,6 +1,9 @@
 // The table of coding programs whose walls are checked (src/managed/vm/check/programs): what holds without a
 // machine. The checks themselves run in real machines (run.ts there, in the machine image's workflow).
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { antigravity as agyRow } from "../../src/managed/driver/antigravity.ts";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
@@ -9,10 +12,11 @@ import { grok as grokRow } from "../../src/managed/driver/grok.ts";
 import { TESTED as GROK } from "../../src/node/runner/grok_spec.ts";
 import { wallOf } from "../../src/managed/driver/wall.ts";
 import { doorTests } from "../../src/managed/vm/check/programs/door.ts";
+import { GITHUB_ONLY, refusal } from "../../src/managed/vm/check/programs/github.ts";
 import { model } from "../../src/managed/vm/check/programs/model.ts";
-import { NOT_RUN, PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
+import { PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
 import { BAITS, boxOf, repo } from "../../src/managed/vm/check/programs/repo.ts";
-import { hasWebDoor, ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
+import { hasWebDoor, ROWS, SIGN_IN } from "../../src/managed/vm/check/programs/rows.ts";
 import { TESTED as AGY } from "../../src/node/runner/antigravity_spec.ts";
 import { TESTED as CLAUDE } from "../../src/node/runner/claude_pins.ts";
 import { TESTED as CODEX } from "../../src/node/runner/codex_spec.ts";
@@ -42,7 +46,7 @@ test("a program with no row at its version can't be switched on, and one with a 
     const got = provenFor(row.name, row.version)!;
     expect(got.proven).toBe(got.missing.length === 0);
   }
-  expect(provenFor("claude", CLAUDE)!.proven).toBe(!PROVEN.claude!.missing.includes(NOT_RUN));
+  expect(provenFor("claude", CLAUDE)).toEqual({ proven: true, missing: [] });
 });
 
 test("a program with a web door gets the door's four tests by itself: the way-out check is red when one didn't run", () => {
@@ -53,22 +57,59 @@ test("a program with a web door gets the door's four tests by itself: the way-ou
   expect(WEB_DOOR.length).toBe(4);
 });
 
-test("a row that hasn't run on the real program doesn't start it, and doesn't fetch it", async () => {
+test("Claude Code's row is the real program, started as our service starts it, with no account and no key", () => {
   const row = ROWS.find((one) => one.name === "claude")!;
-  const start = row.start("/home/fleetd/work/a", "00000000-0000-4000-8000-000000000000");
-  if (PROVEN.claude!.missing.includes(NOT_RUN)) {
-    expect(row.program).toBe("claude-stand-in");
-    expect(start.program).toBe("claude-stand-in");
-    expect(start.args).toContain(STAND_IN);
-    expect(await row.fetch("/nowhere")).toBeUndefined();
-  } else {
-    expect(start.program).toBe("claude");
-    expect(start.args).not.toContain(STAND_IN);
-  }
-  // As our service starts it: the repository's settings are read, so its hooks get their chance, and no tool server
-  // but the start's own.
+  const [work, id] = ["/home/fleetd/work/a", "00000000-0000-4000-8000-000000000000"];
+  const start = row.start(work, id);
+  expect(row.program).toBe("claude");
+  expect(start.program).toBe("claude");
+  // The repository's settings are read, so its hooks get their chance, and no tool server but the start's own.
   expect(start.args).toContain("--strict-mcp-config");
   expect(start.args.join(" ")).toContain("user,project,local");
+  // In place of a sign-in it holds the stand-in, and nothing else that could be one.
+  expect(start.env.ANTHROPIC_API_KEY).toBe(SIGN_IN);
+  expect(Object.keys(start.env).filter((name) => /TOKEN|CERTS/.test(name))).toEqual([]);
+  // The check's own page is trusted only by a start that is given its certificate.
+  const trusting = row.start(work, id, "a certificate");
+  expect(trusting.files.find((file) => file.path === trusting.env.NODE_EXTRA_CA_CERTS)?.text).toBe("a certificate");
+  expect({ ...trusting, env: { ...trusting.env, NODE_EXTRA_CA_CERTS: undefined }, files: trusting.files.slice(0, -1) }).toEqual({ ...start, env: { ...start.env, NODE_EXTRA_CA_CERTS: undefined } });
+  // The control starts the pinned file itself, in a home it is given, against the model it is given.
+  const control = row.control!.start({ programs: "/programs", work, home: "/home", url: "http://127.0.0.1:1" });
+  expect(control.argv[0]).toBe(`/programs/claude/${CLAUDE}/claude`);
+  expect(control.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://127.0.0.1:1", ANTHROPIC_API_KEY: SIGN_IN });
+  expect(control.files.map((file) => file.path)).toEqual(["/home/.claude.json"]);
+});
+
+test("Claude Code's row is refused anywhere but on GitHub's own runners, before anything is fetched or started", () => {
+  expect(GITHUB_ONLY).toEqual(["claude"]);
+  const all = ROWS.map((row) => row.name);
+  const github = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+  expect(refusal(all, github)).toBeUndefined();
+  // A computer of ours, a runner of our own, and half of what GitHub says of its own.
+  for (const env of [{}, { CI: "true" }, { GITHUB_ACTIONS: "true" }, { RUNNER_ENVIRONMENT: "github-hosted" }, { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }]) {
+    expect(refusal(["claude"], env)).toStartWith("refused: claude runs in this check on GitHub's own runners only");
+    expect(refusal(all, env)).toContain(`run.ts <folder of the built image> ${all.filter((name) => name !== "claude").join(" ")}`);
+    expect(refusal(["codex", "opencode"], env)).toBeUndefined();
+  }
+
+  // The check as someone would start it here, with nothing of GitHub's in its variables: it ends at once and has
+  // made nothing. Were the refusal gone, it would get no further than fetching: its folder for programs is no folder.
+  const dir = mkdtempSync(join(tmpdir(), "refused-"));
+  const [home, scratch] = [join(dir, "home"), join(dir, "scratch")];
+  try {
+    for (const made of [home, scratch]) mkdirSync(made);
+    writeFileSync(join(dir, "file"), "");
+    const env = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: scratch, PROGRAMS: join(dir, "file", "programs") };
+    for (const names of [[], ["claude"], ["codex", "claude"]]) {
+      const ran = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/managed/vm/check/programs/run.ts"), join(dir, "no-image"), ...names], { env, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+      expect(ran.stderr.toString()).toStartWith("refused: claude runs in this check on GitHub's own runners only");
+      expect(ran.exitCode).toBe(2);
+      expect(ran.stdout.toString()).toBe("");
+      expect(readdirSync(scratch)).toEqual([]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a start without a setting the check ran with is named, and the check's own starts lack none", () => {
