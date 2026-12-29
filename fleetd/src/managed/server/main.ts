@@ -66,16 +66,17 @@ cli(process.argv.slice(2), {
   },
   nets,
   port: LINK_PORT,
-  files(dir) {
-    const fetched = pinned(dir, {
-      hypervisor: { ...HYPERVISOR, run: true as const },
-      kernel: { ...IMAGE.kernel, url: `${FILES}/${IMAGE.kernel.sha256}` },
-      rootImage: { ...IMAGE.root, url: `${FILES}/${IMAGE.root.sha256}` },
-    });
-    const all = async () => ({ ...(await fetched()), code: await written(dir, code), tools: await written(dir, tools) });
-    // Fetched as the program starts, not when the first machine is asked for. What fails is tried again then.
-    all().catch(() => {});
-    return all;
+  files(dir, missing) {
+    const fetched = pinned(
+      dir,
+      {
+        hypervisor: { ...HYPERVISOR, run: true as const },
+        kernel: { ...IMAGE.kernel, url: `${FILES}/${IMAGE.kernel.sha256}` },
+        rootImage: { ...IMAGE.root, url: `${FILES}/${IMAGE.root.sha256}` },
+      },
+      missing,
+    );
+    return async () => ({ ...(await fetched()), code: await written(dir, code), tools: await written(dir, tools) });
   },
   powerOff,
 }).then((code) => process.exit(code));

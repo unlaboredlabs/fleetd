@@ -5,6 +5,10 @@
 //
 // A file is read once, on its way to the disk: summed and written in the same pass, under another name until it is
 // whole and right.
+//
+// The address may fail for minutes while a machine waits for its file. So a download that brings nothing is begun
+// again at once on a new connection, one that was answered with something else after a pause, and each time it is
+// said why: a machine's start waits for its files (./server.ts), and they come as soon as the address does.
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -18,7 +22,12 @@ export type Pinned = {
 
 const PART = ".part";
 /** A download from which nothing came for this long has failed: the address may be slow, but not silent. */
-const STALL_MS = 30_000;
+const STALL_MS = 5_000;
+/** The pause before a file is asked for again grows by this much with each try, up to the most. */
+const PAUSE_MS = 1_000;
+const MOST_PAUSE_MS = 10_000;
+/** Nothing came: the next try needs no pause, the wait was one. */
+class Silent extends Error {}
 /** By path: a file is fetched by one at a time, so two never write the same one. */
 const fetching = new Map<string, Promise<string>>();
 
@@ -42,23 +51,26 @@ async function fetch1(dir: string, path: string, file: Pinned, stallMs: number):
   let timer: Timer | undefined;
   const wait = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => stop.abort(new Error(`${short}: nothing came for ${stallMs / 1000} s`)), stallMs);
+    timer = setTimeout(() => stop.abort(new Silent(`${short}: nothing came for ${stallMs / 1000} s`)), stallMs);
   };
   try {
     wait();
     const answer = await fetch(file.url, { redirect: "follow", signal: stop.signal });
+    wait();
     if (!answer.ok || !answer.body) throw new Error(`${short}: its address answers ${answer.status}`);
     const sum = new Bun.CryptoHasher("sha256");
     const out = Bun.file(part).writer({ highWaterMark: 1 << 20 });
     let bytes = 0;
     try {
       for await (const chunk of answer.body) {
-        wait();
+        // Only the address is timed, not this server's own disk.
+        clearTimeout(timer);
         bytes += chunk.length;
         if (bytes > file.bytes) throw new Error(`${short}: more than its ${file.bytes} bytes came`);
         sum.update(chunk);
         const wrote = out.write(chunk);
         if (wrote instanceof Promise) await wrote;
+        wait();
       }
     } finally {
       await out.end();
@@ -69,23 +81,31 @@ async function fetch1(dir: string, path: string, file: Pinned, stallMs: number):
     return path;
   } catch (e) {
     rmSync(part, { force: true });
-    throw stop.signal.aborted ? stop.signal.reason : e;
+    if (stop.signal.aborted) throw stop.signal.reason;
+    const why = e instanceof Error ? e.message : String(e);
+    throw why.startsWith(short) ? e : new Error(`${short}: ${why}`);
   } finally {
     clearTimeout(timer);
     stop.abort();
   }
 }
 
-/** All of `pins` at once: `() => paths`. A fetch that failed is tried again by the next call. */
-export function pinned<K extends string>(dir: string, pins: Record<K, Pinned>): () => Promise<Record<K, string>> {
+/** All of `pins` at once: `() => paths`, begun by the first call. A file that doesn't come is asked for again until
+ * it does, and `log` hears each time which file, why and the how manieth try it was: whoever waits for the paths
+ * waits as long as it takes. */
+export function pinned<K extends string>(dir: string, pins: Record<K, Pinned>, log: (why: string) => void, times = { stallMs: STALL_MS, pauseMs: PAUSE_MS }): () => Promise<Record<K, string>> {
   // What a program that died left half fetched.
   if (existsSync(dir)) for (const file of readdirSync(dir)) if (file.endsWith(PART)) rmSync(join(dir, file), { force: true });
+  const sure = async (file: Pinned): Promise<string> => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        return await fetched(dir, file, times.stallMs);
+      } catch (e) {
+        log(`${e instanceof Error ? e.message : String(e)}, try ${tries}`);
+        if (!(e instanceof Silent)) await Bun.sleep(Math.min(MOST_PAUSE_MS, times.pauseMs * tries));
+      }
+    }
+  };
   let all: Promise<Record<K, string>> | undefined;
-  return () =>
-    (all ??= Promise.all((Object.entries(pins) as [K, Pinned][]).map(async ([name, file]) => [name, await fetched(dir, file)] as const))
-      .then((paths) => Object.fromEntries(paths) as Record<K, string>)
-      .catch((e) => {
-        all = undefined;
-        throw e;
-      }));
+  return () => (all ??= Promise.all((Object.entries(pins) as [K, Pinned][]).map(async ([name, file]) => [name, await sure(file)] as const)).then((paths) => Object.fromEntries(paths) as Record<K, string>));
 }
