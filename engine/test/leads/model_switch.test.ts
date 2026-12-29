@@ -976,13 +976,13 @@ for (const kind of ["writer result", "saved pick", "refused pick"]) test(`switch
   }
 });
 
-for (const [what, line, state] of [
+for (const both of [true, false]) for (const [what, line, state] of [
   ["a merge", "train", "open"],
   ["an automation's finding", "request", undefined],
   ["an open order's result", "task_result", "open"],
   ["a done order's result", "task_result", "done"],
-] as const) test(`a sleeping lead started ahead on a limited account, its and its agents' models changed since, takes ${what} once on the new ones`, async () => {
-  const { projectRef: bot, workstreamId } = await project(db, t.id, ref.machineId, `ahead-limited-${line}-${state}`);
+] as const) test(`a sleeping lead started ahead on a limited account, its ${both ? "and its agents' models" : "model alone"} changed since, takes ${what} once on the new one`, async () => {
+  const { projectRef: bot, workstreamId } = await project(db, t.id, ref.machineId, `ahead-limited-${line}-${state}-${both}`);
   const select = (part: string, model: string) => person.call("ai_picks_set", { ...bot, part, pick: { model, reasoning: "high" } });
   await select("leads", gemini);
   await startAhead(one.service, t.id, bot);
@@ -1001,10 +1001,10 @@ for (const [what, line, state] of [
   });
   try {
     await select("leads", opus);
-    await select("agents", sonnet);
+    if (both) await select("agents", sonnet);
     await settle();
     expect(mine().at(-1)!.sessionId).toBe(old);
-    const text = `- News while limited: ${what}.`;
+    const text = `- News while limited for ${bot.projectId}: ${what}.`;
     await one.service.db.transaction(t.id, (tx) => wakeLead(tx, clock, bot, { kind: "line", line, text, ...(state ? { workstreamId } : {}) }));
     // The wake, then its try again half a minute on, and one more that finds nothing left.
     for (let i = 0; i < 3; i++) {
