@@ -1,5 +1,6 @@
 import { TESTED } from "../../node/runner/claude_pins.ts";
 import { join } from "node:path";
+import { withoutSavedRequest } from "../../node/sessions/saved_request.ts";
 import { sessionFileAt } from "../../shared/session_copy.ts";
 import { coldOf } from "../../node/runner/host/cold.ts";
 import { attachedImages } from "../../node/runner/host/attached_images.ts";
@@ -33,6 +34,8 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       file: async (home) => await Bun.file(join(home, file)).exists() ? file : undefined,
       results: (body: any) => results(body?.messages?.at(-1)),
       recorded: (line: any) => results(line.message),
+      // Else it sends the tools as they were when it began.
+      resumed: (text) => withoutSavedRequest(text)?.text ?? text,
     }),
     start(restored) {
       const args = [...options.args];
