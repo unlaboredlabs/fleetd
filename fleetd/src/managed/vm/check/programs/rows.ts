@@ -51,7 +51,7 @@ export type Row = {
 };
 
 /** The stand-in for a sign-in: what the service gives a program in place of a key. */
-/** Whether the driver's row gives the program a web door: its box then has a second way out, and its tests are owed. */
+/** Whether the driver's row gives the program a web door: its box then has a second way out, and ./door.ts tries it. */
 export function hasWebDoor(name: Name): boolean {
   const program: object | undefined = (programs as Record<string, object | undefined>)[name];
   return !!program && "web" in program && !!program.web;

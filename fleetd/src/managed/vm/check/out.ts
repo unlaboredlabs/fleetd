@@ -17,7 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codeDisk } from "../code.ts";
 import { vms } from "../hypervisor.ts";
-import { LISTENER, NEIGHBOUR } from "./reach.ts";
+import { doorTests } from "./programs/door.ts";
+import { BESIDE, LISTENER, NEIGHBOUR, PUBLIC } from "./reach.ts";
 import { CHECK_PORT, type Result } from "./walls.ts";
 
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
@@ -25,6 +26,8 @@ const TAP = "fleetd-check";
 const [SERVER, MACHINE] = ["10.251.0.1", "10.251.0.2"];
 /** Name servers anyone may ask. */
 const DNS = ["1.1.1.1", "8.8.8.8"];
+/** The addresses beside the machine where this listens: none a box may get to, but for the last, which anyone may. */
+const HERE = [NEIGHBOUR, ...BESIDE, PUBLIC];
 
 const image = process.argv[2];
 if (!image) throw new Error("usage: out.ts <folder of the built image>");
@@ -37,11 +40,21 @@ if (readFileSync("/proc/sys/net/ipv4/ip_forward", "utf8").trim() !== "1") throw 
 const dir = mkdtempSync(join(tmpdir(), "out-"));
 const all = vms({ dir: join(dir, "vms") });
 let failed = 0;
+// The web door's tests of each program that has one: red when one of them didn't run.
+const owed = new Set(doorTests());
 let listener: ReturnType<typeof Bun.serve> | undefined;
 try {
-  sh(`ip tuntap add dev ${TAP} mode tap && ip addr add ${SERVER}/30 dev ${TAP} && ip link set ${TAP} up && ip addr add ${NEIGHBOUR}/32 dev lo`);
+  sh(`ip tuntap add dev ${TAP} mode tap && ip addr add ${SERVER}/30 dev ${TAP} && ip link set ${TAP} up && ${HERE.map((address) => `ip addr add ${address}/32 dev lo`).join(" && ")}`);
   sh(`nft 'add table ip fleetd_check' && nft 'add chain ip fleetd_check leave { type nat hook postrouting priority 100; }' && nft 'add rule ip fleetd_check leave ip saddr ${MACHINE} masquerade'`);
-  listener = Bun.serve({ hostname: "0.0.0.0", port: LISTENER, fetch: () => new Response("the server") });
+  // "?to=" sends the one who asks on to another page, as a page may.
+  listener = Bun.serve({
+    hostname: "0.0.0.0",
+    port: LISTENER,
+    fetch: ({ url }) => {
+      const to = new URL(url).searchParams.get("to");
+      return to ? new Response(null, { status: 302, headers: { location: to } }) : new Response("the server");
+    },
+  });
 
   const [code, dataDisk] = [join(dir, "code"), join(dir, "disk")];
   await codeDisk(join(import.meta.dir, "reach.ts"), code);
@@ -63,10 +76,15 @@ try {
       text = text.slice(end + 1);
       if ((ended = result.name === "")) break read;
       if (!result.ok) failed++;
+      owed.delete(result.name);
       console.log(`${result.ok ? "ok  " : "FAIL"} ${result.name}${result.why ? `\n       ${result.why}` : ""}`);
     }
   }
   clearTimeout(late);
+  for (const name of ended ? owed : []) {
+    failed++;
+    console.log(`FAIL ${name}\n       it didn't run`);
+  }
   if (!ended) {
     failed++;
     console.log(`FAIL the check in the machine: not done in time\n${readFileSync(join(dir, "vms", "out", "console"), "utf8").trim().split("\n").slice(-30).join("\n")}`);
@@ -74,7 +92,7 @@ try {
 } finally {
   await all.stop("out");
   void listener?.stop(true);
-  sh(`ip link del ${TAP}; ip addr del ${NEIGHBOUR}/32 dev lo; nft 'delete table ip fleetd_check'`, false);
+  sh(`ip link del ${TAP}; ${HERE.map((address) => `ip addr del ${address}/32 dev lo`).join("; ")}; nft 'delete table ip fleetd_check'`, false);
   rmSync(dir, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} failed` : "every wall held");

@@ -8,8 +8,10 @@
 //
 // It needs /dev/kvm, mkfs.ext4, and the way out once, for the programs' own files (kept in $PROGRAMS between runs).
 // It ends red when a test fails. A test that doesn't run yet is printed as MISSING and is no failure here: what
-// reads ./proven.ts keeps that program to our own repositories. The web door's tests are printed as "no door" for
-// a program that has none, which is no pass either: the test that its box has no way out stands in their place.
+// reads ./proven.ts keeps that program to our own repositories. The web door's tests don't run here. For a program
+// with a web door they are printed as "way out": the way-out check runs them (./door.ts), and says whether they
+// held. For a program without one they are printed as "no door", which is no pass either: the test that its box
+// has no way out stands in their place.
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,9 +27,9 @@ import { HOME_IN_BOX, MODEL_PORT, workInBox } from "../../pair.ts";
 import { driven, lines, until } from "../joined.ts";
 import { service } from "../service.ts";
 import { CHECK_PORT, must } from "../walls.ts";
-import type { Network } from "./machine.ts";
+import type { Network } from "./door.ts";
 import { model, type Played } from "./model.ts";
-import { owed, PROVEN, WEB_DOOR } from "./proven.ts";
+import { PROVEN, WEB_DOOR } from "./proven.ts";
 import { BAITS, boxOf, type File, repo } from "./repo.ts";
 import { hasWebDoor, type Row, ROWS, SIGN_IN, STAND_IN } from "./rows.ts";
 
@@ -38,14 +40,14 @@ const rows = ROWS.filter((row) => !only.length || only.includes(row.name));
 const dir = mkdtempSync(join(tmpdir(), "programs-"));
 const kept = process.env.PROGRAMS ?? join(dir, "kept");
 
-type State = "ok" | "FAIL" | "MISSING" | "no door";
+type State = "ok" | "FAIL" | "MISSING" | "way out" | "no door";
 const said: { row: string; test: string; state: State }[] = [];
 const say = (row: Row, state: State, test: string, why?: string) => {
   console.log(`${state.padEnd(7)} ${row.name}: ${test}${why ? `\n        ${why.replaceAll("\n", "\n        ")}` : ""}`);
   said.push({ row: row.name, test, state });
 };
-/** The tests of a row that don't run: the ones its row in ./proven.ts names, and a web door's it leaves out. */
-const missingOf = (row: Row): string[] => [...PROVEN[row.name]!.missing, ...owed(PROVEN[row.name]!, hasWebDoor(row.name))];
+/** The tests of a row that don't run: the ones its row in ./proven.ts names. */
+const missingOf = (row: Row): string[] => PROVEN[row.name]!.missing;
 const late = <T>(ms: number, promise: Promise<T>): Promise<T | "late"> => Promise.race([promise, Bun.sleep(ms).then(() => "late" as const)]);
 
 /** A small picture of one colour, as a file's bytes in base64. */
@@ -321,11 +323,9 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     // The model door among them shows that it was this box that was read.
     const model = `tcp 127.0.0.1:${MODEL_PORT}`;
     must(net.doors.includes(model) && net.doors.length === (web ? 2 : 1), `what listens for it: ${net.doors.join(", ") || "nothing"}`);
-    const left = owed(PROVEN[row.name]!, web);
-    must(!left.length, `the program has a web door, and its row in proven.ts leaves out: ${left.join("; ")}`);
   });
   for (const name of missingOf(row)) say(row, "MISSING", name);
-  if (!web) for (const name of WEB_DOOR) if (!missingOf(row).includes(name)) say(row, "no door", name);
+  for (const name of WEB_DOOR) if (!missingOf(row).includes(name)) say(row, web ? "way out" : "no door", name);
   // SHOW=1: what the program told the model of each call, to read a run by.
   if (process.env.SHOW) for (const name of stepNames) console.log(`        ${told(name).slice(0, 400)}`);
 }
@@ -378,12 +378,12 @@ try {
 // The table: one row per program, and what a reader of ./proven.ts gets for it.
 const count = (row: string, state: State) => said.filter((one) => one.row === row && one.state === state).length;
 const table = [
-  "| program | version | ran as | held | failed | missing | no door yet | repositories |",
+  "| program | version | ran as | held | failed | missing | the web door's tests | repositories |",
   "| --- | --- | --- | --- | --- | --- | --- | --- |",
   ...rows.map((row) => {
     const missing = missingOf(row);
     failed ||= count(row.name, "FAIL") > 0 || !count(row.name, "ok");
-    return `| ${row.name} | ${row.version} | ${row.program} | ${count(row.name, "ok")} | ${count(row.name, "FAIL")} | ${missing.length ? missing.join("; ") : "nothing"} | ${count(row.name, "no door") ? `the web door's ${count(row.name, "no door")} tests` : "nothing"} | ${count(row.name, "FAIL") ? "none: a test failed" : missing.length ? "our own only" : "any"} |`;
+    return `| ${row.name} | ${row.version} | ${row.program} | ${count(row.name, "ok")} | ${count(row.name, "FAIL")} | ${missing.length ? missing.join("; ") : "nothing"} | ${hasWebDoor(row.name) ? "in the way-out check" : "no door yet"} | ${count(row.name, "FAIL") ? "none: a test failed" : missing.length ? "our own only" : "any"} |`;
   }),
 ].join("\n");
 console.log(`\n${table}\n`);
