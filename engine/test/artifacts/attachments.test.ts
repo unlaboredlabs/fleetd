@@ -168,8 +168,8 @@ const say = async (by: Client, clientRequestId: string, text: string, more: obje
 const stored = async (id: string) => (await db.admin<{ text: string }[]>`select data ->> 'text' as text from chat_messages where team_id = ${a} and split_part(request, ':', 2) = ${id} order by seq`).map((m) => m.text);
 
 test("a message sent again after its person signed in again arrives once, whatever its id looks like", async () => {
-  // The web and desktop's id, one of those that starts with zeros, the experimental desktop app's, the command line's, the phone's.
-  const ids = [crypto.randomUUID(), "000000af-b9c3-4f06-ade2-91d50abfa289", "native-19f81e3d800-1", crypto.randomUUID().replaceAll("-", ""), "mjo3x1k2pq8z4r7t"];
+  // The web and desktop's id, one of those that starts with zeros, a prefixed id with a counter, the command line's, the phone's.
+  const ids = [crypto.randomUUID(), "000000af-b9c3-4f06-ade2-91d50abfa289", "client-19f81e3d800-1", crypto.randomUUID().replaceAll("-", ""), "mjo3x1k2pq8z4r7t"];
   for (const [i, id] of ids.entries()) {
     const [before, after] = [await client(`renewed-${i}-old`, "P1"), await client(`renewed-${i}-new`, "P1")];
     const first = await say(before, id, "please run");

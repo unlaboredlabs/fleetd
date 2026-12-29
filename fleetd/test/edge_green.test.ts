@@ -139,9 +139,3 @@ test("a build already listed goes up on edge though GitHub refuses to move the e
   const refused = publishAs(undefined, { refuses: "push" });
   expect([refused.status, refused.calls.filter((c) => c.startsWith("release upload edge "))]).toEqual([1, []]);
 });
-
-test("the native app's release, which its tag only names, is never made at a commit main may have left", () => {
-  const publish = (yaml("native-release.yml").jobs.publish.steps as { name?: string; run?: string }[]).find((s) => s.name === "Publish")?.run ?? "";
-  expect(publish).toContain("gh release create native ");
-  expect(publish).not.toContain("--target");
-});
