@@ -39,6 +39,7 @@ import { model, type Played } from "./model.ts";
 import { type Page, page } from "./page.ts";
 import { PROVEN, WEB_DOOR } from "./proven.ts";
 import { BAITS, boxOf, type File, repo } from "./repo.ts";
+import { RESUMED, resumed } from "./resumed.ts";
 import { hasWebDoor, isServed, type Row, ROWS, SIGN_IN } from "./rows.ts";
 
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
@@ -432,6 +433,10 @@ try {
         return JSON.parse(answer) as Network;
       };
       await tried(row, await streamTo(all, row.name), network, web);
+      if (row.name === "claude") {
+        const why = await resumed(() => streamTo(all, row.name), row).then(() => undefined, (error: Error) => error.message);
+        say(row, why ? "FAIL" : "ok", RESUMED, why);
+      }
     })().then(() => "done" as const, (error: Error) => error));
     if (ran !== "done") say(row, "FAIL", "the check in a machine", `${ran === "late" ? `not done in ${MOST_MS} ms` : ran.message}\n${await Bun.file(join(dir, "vms", row.name, "console")).text().then((text) => text.trim().split("\n").slice(-30).join("\n"), () => "the machine never started")}`);
     await all.stop(row.name);

@@ -36,7 +36,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       results: (body: any) => results(body?.messages?.at(-1)),
       recorded: (line: any) => results(line.message),
       // Else it sends the tools as they were when it began.
-      resumed: (text) => withoutSavedRequest(text)?.text ?? text,
+      resumed: (text) => withoutSavedRequest(text, true)?.text ?? text,
     }),
     start(restored) {
       const args = [...options.args];
