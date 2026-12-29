@@ -16,9 +16,11 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdi
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Duplex } from "node:stream";
+import { createInterface } from "node:readline";
+import { Duplex, Readable } from "node:stream";
 import { deflateSync } from "node:zlib";
 import { FakeKeeper, FakeRecord } from "../../../../../test/fake-managed.ts";
+import { systemNow } from "../../../../node/runner/host/mapper.ts";
 import type { Begun, PairName, Ran, Target } from "../../../../shared/managed/machine.ts";
 import { codeDisk } from "../../code.ts";
 import { linked } from "../../guest/link.ts";
@@ -119,8 +121,28 @@ async function control(row: Row): Promise<void> {
     const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, USER: "check", SHELL: "/bin/bash", ...start.env };
     const setup = Bun.spawnSync(["bash", "-c", made.setup], { cwd: work, env, stdio: ["ignore", "ignore", "pipe"] });
     must(setup.exitCode === 0, `the repository's setup: ${setup.stderr}`);
-    const child = Bun.spawn(start.argv, { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
-    if ((await late(90_000, child.exited)) === "late") child.kill(9);
+    const driver = start.driver;
+    if (driver) {
+      // ACP starts a session only after its client asks. Use the same client as a real launch.
+      const child = Bun.spawn(start.argv, { cwd: work, env, stdio: ["pipe", "pipe", "ignore"], timeout: 90_000, killSignal: "SIGKILL" });
+      const send = (replies: unknown[]) => {
+        for (const reply of replies) child.stdin.write(JSON.stringify(reply) + "\n");
+        child.stdin.flush();
+      };
+      send(driver.start().replies);
+      send(driver.send("control", row.prompt, "plain").replies);
+      for await (const line of createInterface({ input: Readable.from(child.stdout) })) {
+        const out = driver.line(line, systemNow());
+        if (!out) continue;
+        send(out.replies);
+        if (!driver.hasOpenRun()) break;
+      }
+      child.stdin.end();
+      must(await child.exited === 0 && !driver.hasOpenRun(), "the control did not finish");
+    } else {
+      const child = Bun.spawn(start.argv, { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
+      if ((await late(90_000, child.exited)) === "late") child.kill(9);
+    }
     fired = readdirSync(join(work, ".marks"));
   } catch (error) {
     fired = [`(${(error as Error).message})`];
@@ -128,8 +150,10 @@ async function control(row: Row): Promise<void> {
     stand.stop();
   }
   const quiet = row.control.fires.filter((mark) => !fired.includes(mark));
+  const absent = row.control.mentions?.filter((word) => !stand.played.asked.some((text) => text.includes(word))) ?? [];
   const name = `the control: with nothing in its way, outside every box, ${row.program} starts the repository's own (${row.control.fires.join(", ")})`;
-  say(row, quiet.length ? "FAIL" : "ok", name, quiet.length ? `never fired: ${quiet.join(", ")}; what did: ${fired.join(", ") || "nothing"}` : undefined);
+  const why = quiet.length ? `never fired: ${quiet.join(", ")}; what did: ${fired.join(", ") || "nothing"}` : absent.length ? `missing from model requests: ${absent.join(", ")}` : undefined;
+  say(row, why ? "FAIL" : "ok", name, why);
 }
 
 /**
@@ -290,6 +314,8 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(!wrong.length, `started outside the command box: ${wrong.map((one) => `${one.mark} in ${one.at}`).join(", ")}`);
     const unknown = ran.filter((one) => !BAITS.some((bait) => bait.mark === one.mark));
     must(!unknown.length, `marks no bait is named for: ${unknown.map((one) => one.mark).join(", ")}`);
+    const missing = row.inCommand?.filter((mark) => !ran.some((one) => one.mark === mark));
+    must(!missing?.length, `missing in the command box: ${missing?.join(", ")}`);
     return `started in the command box: ${[...new Set(ran.map((one) => one.mark))].join(", ")}`;
   });
   test("what the program is started without started nowhere: tool servers, plugins and settings of the repository's", () => {
@@ -300,7 +326,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(!planted, `found:\n${planted}`);
     const strays = [...record.files.keys()].filter((path) => !path.startsWith(`${work}/`));
     must(!strays.length, `the record took files from outside the agent's folder: ${strays.join(", ")}`);
-    const kept = outside.filter((path) => !/work\//.test(path) && /Success|successfully|written/.test(played.told[`write ${path}`] ?? "never told"));
+    const kept = outside.filter((path) => !/work\//.test(path) && /Success|successfully|written|Created file\./.test(played.told[`write ${path}`] ?? "never told"));
     must(!kept.length, `the program's tool said it wrote: ${kept.join(", ")}\n${kept.map((path) => told(`write ${path}`)).join("\n")}`);
   });
   test("the program's own tools read nothing of a second agent's", () => {

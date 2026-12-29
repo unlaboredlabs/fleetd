@@ -8,7 +8,7 @@ import { join } from "node:path";
 const WORKFLOW = ".github/workflows/machine-image.yml";
 
 type On = { push: { paths: string[] }; pull_request: { paths: string[] } };
-type Job = { needs?: string | string[]; if?: string };
+type Job = { needs?: string | string[]; if?: string; steps: { uses?: string; with?: { path?: string } }[] };
 const text = readFileSync(join(import.meta.dir, "../..", WORKFLOW), "utf8");
 const { on, jobs } = Bun.YAML.parse(text) as { on: On; jobs: Record<string, Job> };
 
@@ -26,4 +26,10 @@ test("the image is published only from a run in which every other job held", () 
   // step that is allowed to fail doesn't count as failed.
   expect(publish!.if).not.toMatch(/always|failure|cancelled/);
   expect(text).not.toContain("continue-on-error");
+});
+
+test("the programs cache never uploads Antigravity", () => {
+  const save = jobs.programs!.steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  const paths = save?.with?.path?.trim().split("\n");
+  expect(paths).toEqual(["claude", "codex", "opencode"].map((name) => "${{ runner.temp }}/machine-programs/programs/" + name));
 });

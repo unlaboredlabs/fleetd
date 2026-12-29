@@ -1,5 +1,5 @@
 // A stand-in model with fixed answers, for the real coding programs: no account, no key, no real model. It answers
-// Anthropic's Messages and OpenAI's Responses as the real ones stream them, and plays one script per agent: a list
+// Anthropic's Messages, Gemini and OpenAI's Responses as the real ones stream them, and plays one script per agent: a list
 // of tool calls, one per answer, then its last words. Every request is kept, and what the program told the model of
 // each call, which is how a check reads what a tool of the program's own did.
 
@@ -79,8 +79,24 @@ export function model(steps: Step[]): { port: number; played: Played; stop(): vo
       const { pathname } = new URL(request.url);
       const text = await request.text();
       played.asked.push(text);
-      played.signIns.add(request.headers.get("authorization") ?? request.headers.get("x-api-key") ?? "");
+      played.signIns.add(request.headers.get("authorization") ?? request.headers.get("x-api-key") ?? request.headers.get("x-goog-api-key") ?? "");
       const body = JSON.parse(text || "{}") as Wire;
+      if (pathname.endsWith(":streamGenerateContent")) {
+        // A title request has no function declarations. Only a matching result advances the script.
+        const tools = body.tools?.some((tool: Wire) => tool.functionDeclarations?.length);
+        const result = body.contents?.at(-1)?.parts?.find((part: Wire) => part.functionResponse)?.functionResponse;
+        const before = steps[turns];
+        if (tools && before && result?.id === `call_${turns + 1}` && result.name === before.tool) {
+          played.told[before.name] = JSON.stringify(result.response);
+          turns++;
+        }
+        const step = tools && steps[turns];
+        const part = step ? { functionCall: { id: `call_${turns + 1}`, name: step.tool, args: step.input } } : { text: LAST };
+        return sse([{
+          candidates: [{ index: 0, content: { role: "model", parts: [part] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+        }], false);
+      }
       if (pathname.endsWith("/responses")) {
         const n = ++turns;
         const before = steps[n - 2];

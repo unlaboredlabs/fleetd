@@ -1,6 +1,7 @@
 // The table of coding programs whose walls are checked (src/managed/vm/check/programs): what holds without a
 // machine. The checks themselves run in real machines (run.ts there, in the machine image's workflow).
 import { expect, test } from "bun:test";
+import { antigravity as agyRow } from "../../src/managed/driver/antigravity.ts";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
 import { opencode as opencodeRow } from "../../src/managed/driver/opencode.ts";
@@ -10,6 +11,7 @@ import { model } from "../../src/managed/vm/check/programs/model.ts";
 import { NOT_RUN, PROVEN, provenFor, WEB_DOOR } from "../../src/managed/vm/check/programs/proven.ts";
 import { BAITS, boxOf, repo } from "../../src/managed/vm/check/programs/repo.ts";
 import { hasWebDoor, ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
+import { TESTED as AGY } from "../../src/node/runner/antigravity_spec.ts";
 import { TESTED as CLAUDE } from "../../src/node/runner/claude_pins.ts";
 import { TESTED as CODEX } from "../../src/node/runner/codex_spec.ts";
 import { ACP_ENV, TESTED as OPENCODE } from "../../src/node/runner/opencode_spec.ts";
@@ -17,10 +19,12 @@ import { ACP_ENV, TESTED as OPENCODE } from "../../src/node/runner/opencode_spec
 test("each row is for its program's pinned version, and what switches a program on reads the same", () => {
   expect(Object.keys(PROVEN).sort()).toEqual(ROWS.map((row) => row.name).sort());
   for (const row of ROWS) expect(PROVEN[row.name]!.version).toBe(row.version);
+  expect(provenFor("antigravity", AGY)).toEqual({ proven: true, missing: [] });
   expect(PROVEN.claude!.version).toBe(CLAUDE);
   expect(PROVEN.codex!.version).toBe(CODEX);
   expect(PROVEN.opencode!.version).toBe(OPENCODE);
   // The machine starts the same versions.
+  expect(agyRow.files.endsWith(`/${AGY}`)).toBe(true);
   expect(claudeRow.files.endsWith(`/${CLAUDE}`)).toBe(true);
   expect(codexRow.files.endsWith(`/${CODEX}`)).toBe(true);
   expect(opencodeRow.files.endsWith(`/${OPENCODE}`)).toBe(true);
@@ -68,6 +72,11 @@ test("a start without a setting the check ran with is named, and the check's own
   const start = (name: string) => ROWS.find((row) => row.name === name)!.start(work, "00000000-0000-4000-8000-000000000000");
   for (const row of ROWS) expect(wallOf(row.name, start(row.name))).toEqual([]);
 
+  const agy = start("antigravity");
+  for (const args of [["acp"], ["acp", "--gemini-dir", work], [...agy.args, "--gemini-dir", work]]) {
+    expect(wallOf("antigravity", { ...agy, args })).toEqual(["acp with --gemini-dir in the program's private home"]);
+  }
+
   const claude = start("claude");
   expect(wallOf("claude", { ...claude, args: claude.args.filter((arg) => arg !== "--strict-mcp-config") })).toEqual(["--strict-mcp-config, so no tool server but the start's own"]);
   const trusted = { path: ".claude.json", text: JSON.stringify({ projects: { [work]: { hasTrustDialogAccepted: true } } }, null, 2) };
@@ -101,13 +110,29 @@ test("every bait has its file or setting in the repository, and a mark says whic
   expect(boxOf("", "a")).toBe("other");
 });
 
-test("the stand-in model: its fixed answers in order, on both programs' wires, and what it was told", async () => {
+test("the stand-in model: its fixed answers in order, on each wire, and what it was told", async () => {
   const steps = [{ name: "one", tool: "Bash", input: { command: "true" } }];
+  const gemini = model([{ name: "one", tool: "read_file", input: { Path: "file" } }]);
   const anthropic = model(steps);
   const openai = model([{ name: "one", tool: "exec_command", input: { cmd: "true" } }]);
   try {
     const ask = (port: number, path: string, body: unknown) =>
       fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": "k" }, body: JSON.stringify(body) }).then((answer) => answer.text());
+    const url = `http://127.0.0.1:${gemini.port}/g/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`;
+    const generate = async (body: unknown) => {
+      const reply = await fetch(url, { method: "POST", headers: { "x-goog-api-key": "stand-in" }, body: JSON.stringify(body) });
+      return JSON.parse((await reply.text()).slice("data: ".length)).candidates[0].content.parts[0];
+    };
+    const functions = [{ functionDeclarations: [{ name: "read_file" }] }];
+    expect(await generate({ contents: [] })).toEqual({ text: "done" });
+    const { functionCall } = await generate({ tools: functions, contents: [] });
+    expect(functionCall).toMatchObject({ name: "read_file", args: { Path: "file" } });
+    const result = (id: string) => generate({ tools: functions, contents: [{ parts: [{ functionResponse: { name: "read_file", id, response: { output: "it ran" } } }] }] });
+    expect((await result("unrelated")).functionCall).toEqual(functionCall);
+    expect(await result(functionCall.id)).toEqual({ text: "done" });
+    expect(gemini.played.told.one).toContain("it ran");
+    expect([...gemini.played.signIns]).toEqual(["stand-in"]);
+
     const tools = [{ name: "Bash", input_schema: {} }];
     const first = await ask(anthropic.port, "/v1/messages", { stream: false, tools, messages: [{ role: "user", content: "go" }] });
     expect(first).toContain('"tool_use"');
@@ -125,6 +150,7 @@ test("the stand-in model: its fixed answers in order, on both programs' wires, a
     expect(last).toContain("final_answer");
     expect(openai.played.told.one).toContain("it ran");
   } finally {
+    gemini.stop();
     anthropic.stop();
     openai.stop();
   }
