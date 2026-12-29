@@ -42,7 +42,9 @@ export async function throughput(f: Factory) {
   // Two writers at once, no policy file.
   check(!fs.existsSync(path.join(project.root, ".fleetd")), "the project has no .fleetd/");
   const w = await f.workstream("Restock report.");
-  const prompt = `Run the project's tests.\nlab-run: ${TEST_COMMAND} 2>&1 | tail -n 3`;
+  // Each works on until both were seen at once: on a busy machine the first could be done before the second has started.
+  const both = "both-running";
+  const prompt = `Run the project's tests.\nlab-run: n=0; until [ -e "$FLEETD_LAB_DIR/${both}" ] || [ $n -ge 600 ]; do n=$((n+1)); sleep 0.1; done; ${TEST_COMMAND} 2>&1 | tail -n 3`;
   const spawnedAt = await f.cursor();
   const spawned = [await f.spawnWriter(w, "restock tests one", prompt), await f.spawnWriter(w, "restock tests two", prompt)];
   ok(`spawn_agent with no policy file: ${spawned.map((t) => `${t.taskId} ${t.state}`).join(", ")}`);
@@ -52,6 +54,7 @@ export async function throughput(f: Factory) {
   const sampler = (async () => {
     while (sampling) {
       mostRunning = Math.max(mostRunning, await f.running());
+      if (mostRunning >= 2) fs.writeFileSync(path.join(f.dir, both), "");
       await sleep(100);
     }
   })();
