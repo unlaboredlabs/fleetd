@@ -20,6 +20,8 @@ export function commandPlace(
   const tokens = /[ \t]+(?:\\\n[ \t]*)*|#[^\n]*|\d*>&\d+|&>>?|<<[ \t]*(['"]?)(\w+)\1|\$\(|[()\n;&|]|(?:[^ \t\n;&|()'"`\\]|'[^']*'|"(?:[^"`\\$]|\$(?!\()|\\.|\$\(cat <<[ \t]*'(\w+)'\n(?:(?!\3\n).*\n)*\3\n\s*\))*"|\\.)+/gy;
   let words: string[] = [];
   let depth = 0;
+  // Whether what is being read is behind a pipe (or a `||`, for the sake of a plain rule).
+  let piped = false;
   while (tokens.lastIndex < command.length) {
     const match = tokens.exec(command);
     if (!match) return "computer";
@@ -32,7 +34,7 @@ export function commandPlace(
       if (start < 0 || !/^\s*(?:>>?\s*[\w./-]+\s*)?$/.test(command.slice(tokens.lastIndex, start))) return "computer";
       const end = new RegExp(`^${delimiter}$`, "m").exec(command.slice(start + 1));
       if (!end || (!quote && /\$\(|`|\\/.test(command.slice(start + 1, start + 1 + end.index)))) return "computer";
-      if (!fits(words, programs, hooked, true)) return "computer";
+      if (!fits(words, programs, hooked, piped, true)) return "computer";
       words = [];
       tokens.lastIndex = start + 1 + end.index + delimiter.length;
       continue;
@@ -45,10 +47,11 @@ export function commandPlace(
     if (word === "$(") words.push("$");
     if (word === "(" || word === "$(") depth++;
     if (word === ")" && --depth < 0) return "computer";
-    if (!fits(words, programs, hooked, false)) return "computer";
+    if (!fits(words, programs, hooked, piped, false)) return "computer";
+    if (words.length || word === "|") piped = word === "|";
     words = [];
   }
-  return !depth && fits(words, programs, hooked, false) ? "box" : "computer";
+  return !depth && fits(words, programs, hooked, piped, false) ? "box" : "computer";
 }
 
 // Innermost only. Quotes inside are followed only while they hold nothing that could begin another command. So
@@ -57,7 +60,7 @@ const substitution = /[$<]\(((?:[^()'"`\\]|'[^()'"`\\\n;&|]*'|"[^()'"`\\\n;&|]*"
 const arithmetic = /\$\(\((?:[^()'"`\\\n;&|$]|\$(?!\()|\([^()'"`\\\n;&|]*\))*\)\)/g;
 
 // What the shell itself reads before a command.
-const prefixes = new Set(["time", "if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
+const prefixes = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
 const ends = new Set(["fi", "done", "}"]);
 const shells = new Set(["sh", "bash", "zsh", "ash", "dash", "rbash", "ksh", "eval", "source", ".", "trap", "enable", "fc"]);
 // xargs can fill in a program or subcommand from stdin. Only accept targets that take plain file names.
@@ -90,10 +93,12 @@ function plain(name: keyof typeof flags, args: string[]): boolean {
   return true;
 }
 
-function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, inline: boolean): boolean {
+function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySet<string>, piped: boolean, inline: boolean): boolean {
   let i = 0;
   while (i < words.length) {
     const name = words[i++]!;
+    // Only first in a pipeline is this the shell's own word, anywhere else it is a program.
+    if (name === "time" && !piped && words.slice(0, i - 1).every(w => w === "time" || prefixes.has(w))) continue;
     if (prefixes.has(name) || /^[A-Za-z_]\w*=/.test(name)) continue;
     if (ends.has(name)) return !words[i] || words[i]!.startsWith("<");
     if (name === "[[") return true;
@@ -142,7 +147,8 @@ function fits(words: string[], programs: ReadonlySet<string>, hooked: ReadonlySe
       case "node":
       case "python":
       case "python3":
-        if (arg === "--version" || arg === (name.startsWith("python") ? "-V" : "-v") || (inline && (!arg || arg === "-"))) return true;
+        // Bun goes on to run what follows its version.
+        if (((arg === "--version" || arg === (name.startsWith("python") ? "-V" : "-v")) && !(name === "bun" && words[i + 1])) || (inline && (!arg || arg === "-"))) return true;
         return !!words[i + 1] && (name.startsWith("python") ? arg === "-c" : /^(-e|-p|--eval|--print)$/.test(arg ?? ""));
       default:
         return true;
