@@ -7,7 +7,7 @@
 // fake node of fleetd's own tests with sessions (../tasks/machine.ts): no `claude` runs, and the clock is the test's.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { ChatSendOutput, ProjectAddOutput } from "fleetd/contracts";
-import { CAP_ASSISTANT, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_REPOS, CAP_USAGE_TAGS } from "fleetd/shared/node_link";
+import { CAP_ASSISTANT, CAP_EXACT_LEAD, CAP_FOLDER_MAKE, CAP_LAUNCH_AHEAD, CAP_ONE_LEAD_MODE, CAP_REPOS, CAP_USAGE_TAGS } from "fleetd/shared/node_link";
 import type { SessionCall } from "fleetd/shared/sessions";
 import { append } from "../../src/area.ts";
 import { add } from "../../src/chat/messages.ts";
@@ -71,6 +71,7 @@ async function a(name: string, capabilities: string[], launch: (call: Launch, m:
       // don't play.
       if (call.op === "send") return { kind: "sent", runId: call.runId, queued: false };
       if (call.op === "read_file") return undefined;
+      if (call.op === "follow") return { kind: "snapshot", summary: session(call.sessionId), runs: [], items: [], messages: [], truncated: false };
       return { kind: "done" };
     },
     { capabilities },
@@ -284,6 +285,58 @@ test("a model set for a bot's agents after its lead started ahead is what the le
   expect(bot.launches()).toHaveLength(launched + 2);
   expect(bot.launches().at(-1)?.prompt).toContain("This bot's agents are on Auto");
 });
+
+for (const [what, changed, texts, also] of [
+  ["lead's and agents' models", ["leads", "agents"], ["Sort my invoices."]],
+  ["agents' and then lead's models", ["agents", "leads"], ["Sort my invoices."]],
+  ["lead's model", ["leads"], ["Sort my invoices."]],
+  ["agents' model", ["agents"], ["Sort my invoices."]],
+  ["models, two messages waiting,", ["leads", "agents"], ["Sort my invoices.", "And the receipts."]],
+  ["models, started again before the message,", ["leads", "agents"], ["Sort my invoices."], "before"],
+  ["models, started again as the message waits,", ["leads", "agents"], ["Sort my invoices."], "after"],
+  ["models, its switch kept for fleetd's computers,", ["leads", "agents"], ["Sort my invoices."], "reserved"],
+] as const) {
+  test(`a sleeping lead that hasn't run a turn, its ${what} changed since, takes what comes once, on the new settings`, async () => {
+    // Its machine starts each session on the model asked for.
+    const bot = await a(`asleep-${teams.length}`, [...AHEAD, CAP_EXACT_LEAD], (call) => ({
+      kind: "launched", summary: session(call.sessionId, { projectId: call.projectId, model: call.model!, effort: call.effort! }),
+    }));
+    const ref = await bot.make("Bench");
+    const { thread_id: old } = await until(() => bot.lead(ref.projectId), "the lead started ahead");
+    bot.m.say(2, { type: "session_updated", ...session(old, { projectId: ref.projectId, asleep: true }) });
+    await until(async () => (await db.admin`select 1 from threads where team_id = ${bot.t.id} and thread_id = ${old} and data ->> 'asleep' = 'true'`).length > 0, "the lead asleep");
+    const settle = () => jobsUntil(db, [one, two], ["leads.%", "tasks.queue_flush", "chat.follow"]);
+    const again = async () => {
+      await bot.person.call("project_set", { ...ref, leadRestart: true });
+      await settle();
+    };
+    for (const part of changed) {
+      await one.service.db.transaction(bot.t.id, (tx) => setPick(tx, clock, ref, part, { model: "claude-sonnet-5-5", reasoning: "high" }));
+      await settle();
+    }
+    // Nothing to do yet: it sleeps on.
+    expect(bot.launches()).toHaveLength(1);
+    if (also === "before") await again();
+    // As a Google lead on fleetd's computers keeps it (src/leads/fresh.ts `queueSwitch`).
+    if (also === "reserved") await db.admin`update leads set switch_due = 0, switch_candidate = gen_random_uuid() where team_id = ${bot.t.id} and project_id = ${ref.projectId}`;
+    for (const text of texts) await bot.write(ref, text, false);
+    if (also === "after") await again();
+    await settle();
+    // The message's own try again, a minute on, finds it gone in.
+    await db.admin`update jobs set due_at = now() where team_id = ${bot.t.id} and kind = 'leads.chat_message'`;
+    await settle();
+    const now = (await bot.lead(ref.projectId))!.thread_id;
+    expect(now).not.toBe(old);
+    const { model, prompt } = bot.launches().find((call) => call.sessionId === now)!;
+    if (changed.some((part) => part === "leads")) expect(model).toBe("claude-sonnet-5-5");
+    if (changed.some((part) => part === "agents")) expect(prompt).toContain("A person pinned this bot's agents to Sonnet 5.5");
+    for (const text of texts) {
+      const reached = [...bot.launches().map((call) => [call.sessionId, call.prompt]), ...bot.sends().map((call) => [call.sessionId, call.text])].filter(([, said]) => said?.includes(text));
+      expect(reached.map(([session]) => session)).toEqual([now]);
+      expect((await bot.message(text))?.held).toBe("0");
+    }
+  });
+}
 
 test("the lead of a bot with no repo on a one-lead machine is told of its agents' model when a person set one, and nothing on Auto", async () => {
   const bot = await a("ahead-own-work", [...AHEAD, CAP_ASSISTANT, CAP_ONE_LEAD_MODE]);

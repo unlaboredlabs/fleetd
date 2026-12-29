@@ -33,8 +33,10 @@ const PLAIN = MS.NOSUID | MS.NODEV;
 /** The boxes' idle first process, and what makes the web door's connections on a command box's network: nobody. */
 const NOBODY = 65534;
 
-/** The shell under every name a command box has, in one folder: what the program box has in place of programs. */
+/** The shell under every name a command box has: what the program box has in place of programs. Each name is where the
+ * command box has it too, as a program that looks up git's path asks for that path. */
 const FORWARD = `${RUN}/forward`;
+const BINS = ["/usr/bin", "/usr/local/bin"];
 /** What a program is started from, and what is gone the moment it runs: the loader, and a place for its files. */
 const LAUNCH = `${RUN}/launch`;
 const LOADER = "ld-linux-x86-64.so.2";
@@ -101,10 +103,12 @@ export function pairs(machine: Machine): Pairs {
   for (const dir of [FORWARD, `${LAUNCH}/program`, GUARD, EMPTY, MOUNTS, PAIRS]) folder(dir, 0o755);
   rmSync(DISKS, { recursive: true, force: true });
   folder(DISKS, 0o700);
-  const names = new Set([...readdirSync("/usr/bin"), ...readdirSync("/usr/local/bin")]);
-  copyFileSync(SHELL, `${FORWARD}/bash`);
-  chmodSync(`${FORWARD}/bash`, 0o755);
-  for (const name of names) if (name !== "bash") linkSync(`${FORWARD}/bash`, `${FORWARD}/${name}`);
+  copyFileSync(SHELL, `${FORWARD}/shell`);
+  chmodSync(`${FORWARD}/shell`, 0o755);
+  for (const bin of BINS) {
+    folder(`${FORWARD}${bin}`, 0o755);
+    for (const name of readdirSync(bin)) linkSync(`${FORWARD}/shell`, `${FORWARD}${bin}/${name}`);
+  }
   copyFileSync(`/usr/lib/x86_64-linux-gnu/${LOADER}`, `${LAUNCH}/${LOADER}`);
   chmodSync(`${LAUNCH}/${LOADER}`, 0o755);
   for (const box of ["program", "command"] as const) writeFileSync(`${GUARD}/${box}.bpf`, guard(box));
@@ -294,8 +298,7 @@ export function pairs(machine: Machine): Pairs {
       ];
       const programBox = await keeper(`${group}/keep`, `${own}/program`, [
         ...bind("/usr", `${own}/program/usr`, READ),
-        ...bind(FORWARD, `${own}/program/usr/bin`, READ),
-        ...bind(FORWARD, `${own}/program/usr/local/bin`, READ),
+        ...BINS.flatMap((bin) => bind(`${FORWARD}${bin}`, `${own}/program${bin}`, READ)),
         ...shared(`${own}/program`, DATA_ONLY),
         ...bind(files.private, `${own}/program${HOME_IN_BOX}`, DATA_ONLY),
         ...bind(files.work, `${own}/program${work}`, DATA_ONLY),
