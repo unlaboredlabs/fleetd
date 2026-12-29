@@ -155,6 +155,7 @@ for (const me of agents) {
     for (const seen of [program, command]) {
       same(seen.starts.sh, { code: 7, error: null, out: `${group}/command/own` }, "a shell command, with its exit code");
       same(seen.starts.git?.code, 0, `git: ${seen.starts.git?.out}`);
+      same(seen.starts["git by its path"]?.code, 0, `git by its path: ${JSON.stringify(seen.starts["git by its path"])}`);
     }
     same(text(`${pair.files.home}/ran-hook`).trim().split("\n"), [`${group}/command/own`, `${group}/command/own`], "where the hook ran, once per commit");
     same(command.starts["rg on the folder's PATH"], { code: 0, error: null, out: "the fake rg ran" }, "the fake rg, in the command box");

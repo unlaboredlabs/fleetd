@@ -26,7 +26,7 @@ import { ATTACHMENT_MAX_BYTES } from "../../../shared/contracts.ts";
 import { addressOf, helperFor, TOKEN_HOSTS } from "../../../shared/git_login.ts";
 import { within } from "../../sessions/file_rules.ts";
 import { SNAPSHOT_TREE, snapshotTree } from "../../worktree/snapshot.ts";
-import { BOX_DIR } from "./bootstrap.ts";
+import { BOX_DIR } from "./box_dir.ts";
 import { type BoxFs, noRecentGh, q, sh, unpack } from "./box_files.ts";
 
 export { prepare, sh, unpack, type BoxFs } from "./box_files.ts";

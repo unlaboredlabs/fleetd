@@ -190,8 +190,8 @@ jobs:
   fleetd-engine:
     # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
     # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were, each split over three runners. Runs when engine/, something fleetd-build reads or an app file the
-    # engine reads changed.
+    # as they were, each split over three runners by the files' times in engine/test/timings.json, the slowest first. Runs
+    # when engine/, something fleetd-build reads or an app file the engine reads changed.
     name: fleetd engine (teams ${{ matrix.teams }}, ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -245,7 +245,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         env:
           ENGINE_TEAMS: ${{ matrix.teams }}
-        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timeout=20000
+        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json --timeout=20000
 
   fleetd:
     # fleetd's check: passes when fleetd-build, fleetd-engine and every shard of fleetd-tests passed (each reports success at once when
