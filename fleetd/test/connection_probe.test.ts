@@ -1,6 +1,6 @@
 // The Test of an added endpoint against a stand-in: its kind, its models, each failure in one sentence, and the key in
 // none of them.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -264,7 +264,14 @@ test("a dead address, one that sends requests on and one that may not be called"
   const { address } = s;
   s.stop();
   expect(failed(await testConnection(address, KEY, undefined))).toEqual({ at: "address", why: "unreachable", text: `Can't reach ${new URL(address).host}: nothing answers at this address` });
-  expect(failed(await testConnection("https://nothing.invalid/v1", KEY, undefined)).text).toBe("Can't reach nothing.invalid: nothing answers at this address");
+  // A DNS miss without depending on the machine's resolver or its timeouts.
+  const dns = spyOn(globalThis, "fetch").mockRejectedValue(Object.assign(new Error("getaddrinfo ENOTFOUND nothing.invalid"), { code: "ENOTFOUND" }));
+  try {
+    expect(failed(await testConnection("https://nothing.invalid/v1", KEY, undefined)).text).toBe("Can't reach nothing.invalid: nothing answers at this address");
+    expect(dns.mock.calls[0]?.[0]).toBe("https://nothing.invalid/v1/models");
+  } finally {
+    dns.mockRestore();
+  }
   // Plain http leaves one's own network: refused before anything is sent.
   expect(failed(await testConnection("http://models.example.com/v1", KEY, undefined)).why).toBe("refused_address");
 });
