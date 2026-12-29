@@ -1,0 +1,146 @@
+// The whole jobs CI doesn't start again (scripts/reuse/jobs.ts): one that passed on the same files, at the first try, in a run
+// of this repository's own branches.
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { adopt, type Api } from "../scripts/reuse/adopt.ts";
+import { outside } from "../scripts/reuse/closure.ts";
+import { JOBS } from "../scripts/reuse/jobs.ts";
+import { leave } from "../scripts/reuse/only.ts";
+import { toStart } from "../scripts/reuse/plan.ts";
+import { Tree } from "../scripts/reuse/record.ts";
+import { Store } from "../scripts/reuse/store.ts";
+
+const FILES = { ".github/workflows/ci.yml": "1", "app/desktop/src/a.ts": "1", "app/desktop/package.json": "1", "fleetd/src/shared/text.ts": "1", "docs/a.md": "1" };
+const tree = (changed: Record<string, string> = {}) =>
+  new Tree(JSON.stringify(changed), Object.entries({ ...FILES, ...changed }).map(([path, sha]) => `100644 blob ${sha}\t${path}\0`).join(""));
+/** What app/desktop's sources name outside it. */
+const named = () => ["fleetd/src/shared/text.ts"];
+const start = (store: Store, at: Tree, setting = "s", main = true) => Object.keys(toStart(["site", "desktop"], store, setting, at, main, named));
+
+/** What GitHub says of a run of ours. */
+const CI = { path: ".github/workflows/ci.yml", conclusion: "success" };
+
+/** GitHub with pull request 7's one run, in which the jobs ended so. */
+function run(asked: Record<string, string>, jobs: { name: string; conclusion: string | null }[], fork = false): Api {
+  const left = Store.empty();
+  left.ask(asked);
+  return async (path) => {
+    if (path === "/actions/runs/70/attempts/1") return Response.json(CI);
+    if (path.endsWith("/zip")) return new Response(left.bytes() as Uint8Array<ArrayBuffer>);
+    if (path === "/actions/runs/70/attempts/1/jobs?per_page=100") return Response.json({ total_count: jobs.length, jobs: jobs.map((job) => ({ status: "completed", ...job })) });
+    return Response.json({ artifacts: [{ id: 1, name: "passes-7-0", expired: false, workflow_run: { id: 70, repository_id: 1, head_repository_id: fork ? 2 : 1 } }] });
+  };
+}
+const asked = toStart(["site", "desktop"], Store.empty(), "s", tree(), false, named);
+const after = async (jobs: { name: string; conclusion: string | null }[], fork = false) => (await adopt(run(asked, jobs, fork), 7))?.store ?? Store.empty();
+const GREEN = [
+  { name: "site", conclusion: "success" },
+  { name: "desktop-parts (lint)", conclusion: "success" },
+  { name: "desktop-parts (tests)", conclusion: "success" },
+  { name: "desktop", conclusion: "success" },
+];
+
+test("main starts no job its pull request passed on the same tree, and none whose files are the same", async () => {
+  const store = await after(GREEN);
+  expect(start(store, tree())).toEqual([]);
+  // `site` reads every file, `desktop` its own.
+  expect(start(store, tree({ "docs/a.md": "2" }))).toEqual(["site"]);
+});
+
+test("a changed file of a job's, a workflow, Bun or the runner's image starts it again", async () => {
+  const store = await after(GREEN);
+  for (const path of ["app/desktop/src/a.ts", "app/desktop/package.json", "app/desktop/src/new.ts", "fleetd/src/shared/text.ts", ".github/workflows/ci.yml", ".github/actions/new.yml"]) {
+    expect(start(store, tree({ [path]: "2" }))).toEqual(["site", "desktop"]);
+  }
+  expect(start(store, tree(), "another image")).toEqual(["site", "desktop"]);
+});
+
+test("a job that failed, was cancelled, skipped or still runs is started", async () => {
+  for (const conclusion of ["failure", "timed_out", "cancelled", "skipped", null]) {
+    expect(start(await after([...GREEN.slice(0, 2), { name: "desktop-parts (tests)", conclusion }]), tree())).toEqual(["desktop"]);
+  }
+  expect(start(await after(GREEN.slice(0, 1)), tree())).toEqual(["desktop"]);
+  // A newer push cut its parts off: `desktop` itself, which reports them, is red then, and that says nothing of the files.
+  const cut = await after([{ name: "desktop-parts (tests)", conclusion: "cancelled" }, { name: "desktop", conclusion: "failure" }]);
+  expect(start(cut.merge(await after(GREEN)), tree())).toEqual([]);
+});
+
+test("nothing a fork's run says counts", async () => {
+  expect(start(await after(GREEN, true), tree())).toEqual(["site", "desktop"]);
+});
+
+test("a failure on the same files outlives any pass", async () => {
+  const store = await after([{ name: "desktop-parts (tests)", conclusion: "failure" }]);
+  store.merge(await after(GREEN));
+  expect(start(Store.from(store.bytes()), tree())).toEqual(["desktop"]);
+  expect(start(store.tidy(Date.now(), () => true), tree())).toEqual(["desktop"]);
+});
+
+test("a job depends on every file its own sources name outside its folders, on what those name, and on their settings", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "closure-"));
+  try {
+    const files: Record<string, string> = {
+      "app/a.ts": `import { b } from "../lib/b.ts"; import "./own.ts"; import x from "../lib/dir"; import { gone } from "../lib/gone.ts";`,
+      "app/own.ts": `readFileSync(\`\${import.meta.dir}/../data/words.md\`)`,
+      "app/tsconfig.json": `{ "include": ["../typed/c.ts"] }`,
+      "lib/b.ts": `import "./deep"; export * from "../app/own.ts";`,
+      "lib/deep.tsx": "",
+      "lib/dir/index.ts": "",
+      "lib/unread.ts": "",
+      "lib/package.json": "{}",
+      "data/words.md": "../lib/unread.ts",
+      "typed/c.ts": "",
+      "tsconfig.json": "{}",
+    };
+    for (const [path, text] of Object.entries(files)) await Bun.write(join(repo, path), text);
+    const tree = new Tree("t", Object.keys(files).map((path) => `100644 blob 1\t${path}\0`).join(""));
+    expect(outside(repo, tree, ["app"])).toEqual(["data/words.md", "lib/b.ts", "lib/deep.tsx", "lib/dir/index.ts", "lib/package.json", "tsconfig.json", "typed/c.ts"]);
+  } finally {
+    rmSync(repo, { recursive: true });
+  }
+});
+
+test("a job finds in its checkout only what its result is kept under", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "only-"));
+  try {
+    const files = ["app/a.ts", "app/sub/b.ts", "lib/deep/c.ts", "lib/d.ts", "names/one.ts", "names/in/two.ts", "root.json"];
+    for (const path of files) await Bun.write(join(repo, path), "text");
+    const tree = new Tree("t", files.map((path) => `100644 blob 1\t${path}\0`).join(""));
+    expect(leave(repo, tree, ["*"])).toBe(0);
+    expect(leave(repo, tree, ["app/**", "lib/d.ts/**", "names/"])).toBe(4);
+    const left = [...new Bun.Glob("**/*").scanSync({ cwd: repo, onlyFiles: false })].sort();
+    expect(left).toEqual(["app", "app/a.ts", "app/sub", "app/sub/b.ts", "lib", "lib/d.ts", "names", "names/in", "names/one.ts"]);
+    expect(await Bun.file(join(repo, "names/one.ts")).text()).toBe("");
+    expect(await Bun.file(join(repo, "app/a.ts")).text()).toBe("text");
+  } finally {
+    rmSync(repo, { recursive: true });
+  }
+});
+
+test("each job's checks are ci.yml's, and every folder it starts from is there", async () => {
+  const repo = join(import.meta.dir, "../..");
+  const { jobs } = Bun.YAML.parse(await Bun.file(join(repo, ".github/workflows/ci.yml")).text()) as { jobs: Record<string, { name?: string; strategy?: unknown }> };
+  const names = Object.entries(jobs).map(([id, job]) => job.name ?? (job.strategy ? `${id} (a)` : id));
+  for (const [id, job] of Object.entries(JOBS)) {
+    expect(names.filter((name) => job.names.test(name)), id).not.toEqual([]);
+    for (const path of job.paths) if (path !== "*" && path !== "/") expect(await Bun.file(join(repo, path)).stat().then(() => path, () => `${path} is gone`)).toBe(path);
+  }
+});
+
+test("the budgets' plan reads what plans left alone, no test's results", async () => {
+  const read: string[] = [];
+  const left = Store.empty();
+  left.ask(toStart(["desktop"], Store.empty(), "s", tree(), false, named));
+  const of = { id: 70, repository_id: 1, head_repository_id: 1 };
+  const api: Api = async (path) => {
+    if (path.endsWith("/zip")) read.push(path.split("/").at(-2)!);
+    if (path.endsWith("/zip")) return new Response(left.bytes() as Uint8Array<ArrayBuffer>);
+    if (path === "/actions/runs/70/attempts/1") return Response.json(CI);
+    if (path.includes("/jobs?")) return Response.json({ total_count: 1, jobs: [{ name: "desktop-parts (all)", status: "completed", conclusion: "success" }] });
+    return Response.json({ artifacts: ["0", "1", "9", "90"].map((part, id) => ({ id, name: `passes-7-${part}`, expired: false, workflow_run: of })).filter((each) => !path.includes("name=") || each.id === 0) });
+  };
+  expect(start((await adopt(api, 7, true))!.store, tree())).toEqual(["site"]);
+  expect(read.sort()).toEqual(["0", "3"]);
+});

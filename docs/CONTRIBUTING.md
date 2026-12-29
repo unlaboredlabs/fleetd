@@ -120,7 +120,7 @@ fix on a branch whose fleetd check passed doesn't run it again.
 In CI a test file of `fleetd/` or `engine/` runs only when something it read has changed since it last passed
 (`fleetd/scripts/reuse/`). Each runs under a trace that sees every file it and the programs it starts open, look for or
 list; the result is kept with all of those, Bun's version, the runner's image and the job's own lines in `ci.yml`. The
-`fleetd plan` job says how many run. What this asks of a test:
+`Scope` job says how many run. What this asks of a test:
 
 - It reaches no other computer: CI runs it on a network that leads nowhere.
 - What it gets of the environment is named in `suites.ts`, and one that starts `sudo` is too.
@@ -129,6 +129,11 @@ list; the result is kept with all of those, Bun's version, the runner's image an
 - Listing a folder makes it run when a file is added there, and reading every file of a folder when any of them changes.
 
 A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
+Nor does a whole job (the build, the compiled program, the site, the desktop and phone apps' checks) start again on files it passed on:
+its folders in `fleetd/scripts/reuse/jobs.ts`, every file outside them that their sources name by a relative path, all of `.github`,
+Bun's version and the runner's image. A job that reads a file in another way needs its folder there. So main starts nothing on the tree its
+pull request just passed on. A run started by hand and each night's (`fresh.yml`) take no kept result.
+
 The repository variable `TEST_REUSE=off` turns all of it off at once.
 
 ## The site

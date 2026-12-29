@@ -1,0 +1,42 @@
+// The files outside a job's own folders that its sources name by their path: what they import, a fixture they read, a
+// setting, and what those name in turn. A job that isn't traced (jobs.ts) depends on these as on its own files.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Tree } from "./record.ts";
+
+const SOURCE = /\.(?:[cm]?[jt]sx?|json|html|css|sh)$/;
+/** What names more in turn: a module, a TypeScript project. */
+const CODE = /\.[cm]?[jt]sx?$|(?:^|\/)tsconfig[^/]*\.json$/;
+/** A quoted relative path: `"../a.ts"`, `` `${import.meta.dir}/../a` ``. */
+const NAMED = /["'`](?:\$\{import\.meta\.dir(?:name)?\}\/)?(\.{1,2}\/[^"'`$\s]+)["'`]/g;
+const ENDS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".js", ".mjs"];
+/** A recorded fixture names no path of ours. */
+const LARGE = 2_000_000;
+
+/** What the files under `folders` name outside them, as files and folders of `tree`, the checkout at `repo`. */
+export function outside(repo: string, tree: Tree, folders: string[]): string[] {
+  const own = (path: string) => folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  const file = (path: string) => !["none", "folder"].includes(tree.is(path));
+  const found = new Set<string>();
+  const todo = [...tree.paths()].filter((path) => own(path) && SOURCE.test(path));
+  const add = (path: string) => {
+    if (own(path) || found.has(path)) return;
+    found.add(path);
+    if (CODE.test(path)) todo.push(path);
+    // What each folder above it sets for it.
+    for (let folder = path; folder; ) {
+      folder = folder.includes("/") ? dirname(folder) : "";
+      for (const name of ["package.json", "tsconfig.json"].map((name) => join(folder, name))) if (file(name)) add(name);
+    }
+  };
+  for (let source = todo.pop(); source; source = todo.pop()) {
+    const text = readFileSync(join(repo, source), "utf8");
+    if (text.length > LARGE) continue;
+    for (const [, named] of text.matchAll(NAMED)) {
+      const at = join(dirname(source), named!).replace(/\/$/, "");
+      const path = at.startsWith("..") ? undefined : (ENDS.map((end) => at + end).find(file) ?? (tree.has(at) ? at : undefined));
+      if (path) add(path);
+    }
+  }
+  return [...found].sort();
+}

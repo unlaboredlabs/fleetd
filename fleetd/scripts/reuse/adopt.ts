@@ -6,6 +6,7 @@
 // code came from (`head_repository_id`), and that a run can't change. And only from a run of ci.yml that nobody cancelled.
 // One that still runs may count: the train merges before a pull request's slowest jobs end, and a job leaves its results only
 // when it has ended.
+import { ended } from "./jobs.ts";
 import { Store } from "./store.ts";
 
 /** A GET of GitHub's REST API, `path` after the repository's. */
@@ -43,20 +44,28 @@ async function counts(api: Api, run: number): Promise<boolean> {
   return path.split("@")[0] === ".github/workflows/ci.yml" && (conclusion === null || conclusion === "success" || conclusion === "failure");
 }
 
-/** What the newest run that counts of pull request `number` left, and that run's id; nothing when it left none we may take. */
-export async function adopt(api: Api, number: number): Promise<{ store: Store; run: number } | undefined> {
+/** The parts that plans write (plan.ts), and in them which whole jobs a run was given: the run's own, and the budgets'. */
+const PLANS = [0, 90];
+
+/** What the newest run that counts of pull request `number` left (its plans alone, with `plans`), and that run's id; nothing when it left none we may take. */
+export async function adopt(api: Api, number: number, plans = false): Promise<{ store: Store; run: number } | undefined> {
   // Their ids don't follow time: a later run's may be the smaller.
   const all = (await list(api, `/actions/artifacts?name=passes-${number}-0&per_page=100`)).filter((a) => own(a)).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  for (const run of new Set(all.slice(0, LOOKS).map((a) => a.workflow_run!.id))) if (await counts(api, run)) return { store: await left(api, run, `${number}`), run };
+  for (const run of new Set(all.slice(0, LOOKS).map((a) => a.workflow_run!.id))) if (await counts(api, run)) return { store: await left(api, run, `${number}`, { plans }), run };
   return undefined;
 }
 
-/** All that run `run` left under `passes-<name>-<part>`: a part that can't be read, or one of `planned` that isn't there, may be the one with a failure, so then it throws. */
-export async function left(api: Api, run: number, name: string, planned: number[] = []): Promise<Store> {
+/** All that run `run` left under `passes-<name>-<part>`, and how the jobs it was given ended: a part that can't be read, or one of
+ * `planned` that isn't there, may be the one with a failure, so then it throws. */
+export async function left(api: Api, run: number, name: string, { plans = false, planned = [] }: { plans?: boolean; planned?: number[] } = {}): Promise<Store> {
   const store = Store.empty();
-  const parts = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run) && new RegExp(`^passes-${name}-\\d+$`).test(a.name));
+  const parts = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run) && new RegExp(`^passes-${name}-${plans ? `(?:${PLANS.join("|")})` : "\\d+"}$`).test(a.name));
   for (const part of planned) if (!parts.some((a) => a.name === `passes-${name}-${part}`)) throw new Error(`part ${part} left none`);
-  for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) store.merge(Store.read(bytes));
+  for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) {
+    const part = Store.read(bytes);
+    store.merge(part);
+    for (const [key, passed] of await ended(api, run, part.asked)) store.ended(key, passed, Date.now());
+  }
   return store;
 }
 

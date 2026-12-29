@@ -99,13 +99,18 @@ export function jobText(workflow: string, job: string): string {
   return head + own[0];
 }
 
+/** Bun and the runner's image. */
+export const computer = (env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): Record<string, string> => ({
+  bun,
+  computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
+});
+
 /** The word for where these tests run: Bun, the runner's image, the job's own lines in ci.yml and the code that keeps results. */
 export function where(repo: string, job: string, env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): string {
   const code = createHash("sha256");
   for (const name of readdirSync(import.meta.dir).sort()) code.update(name).update(readFileSync(join(import.meta.dir, name)));
   return setting({
-    bun,
-    computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
+    ...computer(env, bun),
     job: jobText(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), job),
     code: code.digest("hex"),
   });

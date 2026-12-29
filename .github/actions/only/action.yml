@@ -1,0 +1,18 @@
+# Right after the checkout of a job whose result is kept as a whole (fleetd/scripts/reuse/jobs.ts): leaves in it only the files that
+# result holds for, so a job that reads one nobody named there fails on the pull request that adds the read.
+name: Only the job's own files
+description: Takes every file out of the checkout that the job's kept result doesn't depend on.
+inputs:
+  job:
+    description: The job's name in fleetd/scripts/reuse/jobs.ts.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.3
+    - shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+      run: bun fleetd/scripts/reuse/only.ts "$JOB"

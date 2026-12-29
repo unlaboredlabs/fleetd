@@ -12,14 +12,25 @@ export type Result = { test: string; setting: string; passed: boolean; inputs: I
 
 /** By setting then test, newest first: the hash, the inputs as steps between places in `names`, and 1 for a pass, 0 for a failure. */
 type Results = Record<string, Record<string, [string, number[], 0 | 1][]>>;
-/** `failed`: the tests `fail` was told of. */
-type Data = { version: number; names: string[]; at: Record<string, number>; times: Record<string, number>; results: Results; failed?: string[] };
+type Data = {
+  version: number;
+  names: string[];
+  at: Record<string, number>;
+  times: Record<string, number>;
+  results: Results;
+  /** The tests `fail` was told of. */
+  failed?: string[];
+  /** How a whole job ended, by its key (jobs.ts): when, and 1 for a pass, 0 for a failure. */
+  jobs: Record<string, [number, 0 | 1]>;
+  /** The jobs a run was given, with their keys: written as it starts, so whoever reads it asks GitHub how they ended. */
+  asked: Record<string, string>;
+};
 
 /** Bumped when a kept result no longer means what it did. */
 const VERSION = 1;
 /** How many passes are kept for a test, and how many failures: a revert, or two pull requests side by side, find theirs again. */
 const EACH = 4;
-/** A setting no run used for this long is dropped: a runner image that is gone. */
+/** A setting no run used for this long is dropped, a runner image that is gone, and a job's result as old. */
 const SETTING_MS = 14 * 24 * 60 * 60_000;
 
 export class Store {
@@ -30,7 +41,7 @@ export class Store {
   }
 
   static empty(): Store {
-    return new Store({ version: VERSION, names: [], at: {}, times: {}, results: {} });
+    return new Store({ version: VERSION, names: [], at: {}, times: {}, results: {}, jobs: {}, asked: {} });
   }
 
   /** The store in `bytes`; an empty one for a file that can't be read or is another version's. */
@@ -94,13 +105,33 @@ export class Store {
     return this.unpass((test) => failed.has(test));
   }
 
-  /** Forgets every pass, or those of the tests `of` picks; what failed stays. */
-  unpass(of: (test: string) => boolean = () => true): this {
-    for (const tests of Object.values(this.data.results)) for (const [test, each] of Object.entries(tests)) if (of(test)) tests[test] = each.filter(([, , passed]) => passed === 0);
+  /** Forgets every pass, a whole job's too, or those of the tests `of` picks; what failed stays. */
+  unpass(of?: (test: string) => boolean): this {
+    for (const tests of Object.values(this.data.results)) for (const [test, each] of Object.entries(tests)) if (!of || of(test)) tests[test] = each.filter(([, , passed]) => passed === 0);
+    if (!of) this.data.jobs = Object.fromEntries(Object.entries(this.data.jobs).filter(([, [, passed]]) => passed === 0));
     return this;
   }
 
-  /** Takes over what `other` has. */
+  /** Whether a job with this key passed, and never failed. */
+  passed(key: string): boolean {
+    return this.data.jobs[key]?.[1] === 1;
+  }
+
+  /** Keeps how a job with this key ended. A failure stays: a pass beside it is another try's luck. */
+  ended(key: string, passed: boolean, nowMs: number): void {
+    const before = this.data.jobs[key];
+    this.data.jobs[key] = [Math.max(nowMs, before?.[0] ?? 0), passed && before?.[1] !== 0 ? 1 : 0];
+  }
+
+  get asked(): Record<string, string> {
+    return this.data.asked;
+  }
+
+  ask(jobs: Record<string, string>): void {
+    this.data.asked = jobs;
+  }
+
+  /** Takes over what `other` has, but not what its run was asked. */
   merge(other: Store): this {
     for (const [test, ms] of Object.entries(other.data.times)) this.took(test, ms);
     for (const test of other.data.failed ?? []) this.fail(test);
@@ -109,15 +140,17 @@ export class Store {
         for (const [hash, steps, passed] of results.toReversed()) this.add({ test, setting, passed: passed === 1, hash, inputs: other.inputs(steps) }, other.data.at[setting]!);
       }
     }
+    for (const [key, [at, passed]] of Object.entries(other.data.jobs)) this.ended(key, passed === 1, at);
     return this;
   }
 
   /** What a later run can use of this: no setting unused for long, no test file that `has` says is gone, no name only they used. */
   tidy(nowMs: number, has: (test: string) => boolean): Store {
-    const { results, at, times } = this.data;
+    const { results, at, times, jobs } = this.data;
     const live = Object.entries(results).filter(([setting]) => nowMs - at[setting]! <= SETTING_MS);
     const only = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([test]) => has(test)));
-    const data = { ...this.data, times: only(times), results: Object.fromEntries(live.map(([setting, tests]) => [setting, only(tests)])) };
+    const data = { ...this.data, times: only(times), results: Object.fromEntries(live.map(([setting, tests]) => [setting, only(tests)])),
+      jobs: Object.fromEntries(Object.entries(jobs).filter(([, [when]]) => nowMs - when <= SETTING_MS)) };
     return Store.empty().merge(new Store(data));
   }
 
