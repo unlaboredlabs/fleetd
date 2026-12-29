@@ -140,7 +140,8 @@ export class Mux {
     link.on("error", (e) => this.close(`the link failed: ${e.message}`));
     link.on("close", () => this.close("the link closed"));
     link.on("end", () => this.close("the other side closed the link"));
-    // A link slower than its channels holds them all back, whatever credit the other side grants.
+    // A link slower than its channels holds them all back, whatever credit the other side grants. Each goes on in its
+    // turn: whoever filled the link last comes after all that waited meanwhile (`#attach`).
     link.on("drain", () => {
       for (const c of this.#channels.values()) if (c.credit > 0 && !c.sentEnd) c.local.resume();
     });
@@ -197,9 +198,11 @@ export class Mux {
     const data = (chunk: Buffer) => {
       if (c.sentEnd) return;
       c.untaken?.sent.push(chunk);
+      const waited = this.link.writableNeedDrain;
       for (let at = 0; at < chunk.length; at += CHUNK) this.#send(frame(FRAME.DATA, id, chunk.subarray(at, at + CHUNK)));
       c.credit -= chunk.length;
       if (c.credit <= 0 || this.link.writableNeedDrain) local.pause();
+      if (!waited && this.link.writableNeedDrain && this.#channels.delete(id)) this.#channels.set(id, c);
     };
     const error = () => local.destroy();
     local.on("data", data).on("end", end).on("close", end).on("error", error);

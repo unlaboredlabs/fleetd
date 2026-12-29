@@ -133,33 +133,34 @@ test("an end that asks for nothing, or for too much, gets no more than it may; o
   }
 }, 20_000);
 
-test("another channel's word gets through while a large copy fills a slow line", async () => {
-  /** The longest that one of ten words took, sent while a copy runs. */
-  const longest = async (window?: number) => {
-    const rate = 5 * MB;
-    const [a, b] = line(rate);
+test("another channel's words get through while large copies fill a slow line, and each copy gets its turn", async () => {
+  /** The longest that one of the words took, sent while `copies` run that were there first, and what came of each copy. */
+  const run = async (copies: number, window?: number) => {
+    const [a, b] = line(5 * MB);
     const came: number[] = [];
     const words = new Duplex({ read() {}, write: (_c, _e, done) => (came.push(performance.now()), done()) });
-    const files = reader(Number.POSITIVE_INFINITY);
-    new Mux(b, hooks((channel) => (channel === 2 ? files.end : words)));
+    const files = Array.from({ length: copies }, () => 0);
+    const taken = (n: number) => new Duplex({ read() {}, write: (chunk: Buffer, _e, done) => ((files[n]! += chunk.length), done()) });
+    new Mux(b, hooks((channel) => (channel === 100 ? words : taken(channel - 1))));
     const mux = new Mux(a, hooks());
-    mux.open(2, target(window), file(64 * MB));
+    for (let n = 0; n < copies; n++) mux.open(n + 1, target(window), file(64 * MB));
     const says = new Duplex({ read() {}, write: (_c, _e, done) => done() });
-    mux.open(3, target(), says);
+    mux.open(100, target(), says);
     await Bun.sleep(1_500);
     const said: number[] = [];
-    for (let n = 0; n < 10; n++) {
+    for (let n = 0; n < 35; n++) {
       said.push(performance.now());
-      says.push(Buffer.from(`word ${n}`));
-      await Bun.sleep(150);
+      says.push(Buffer.from("word"));
+      await Bun.sleep(50);
     }
     while (came.length < said.length) await Bun.sleep(10);
     mux.close("done");
-    return Math.max(...said.map((at, n) => came[n]! - at));
+    return { longest: Math.max(...said.map((at, n) => came[n]! - at)), files };
   };
-  const [plain, wide] = await Promise.all([longest(), longest(WIDE)]);
-  // What waits before it is a window at most, at the line's speed: 0.6 s here, and nothing without the room, as one
-  // window a round trip doesn't fill this line.
-  expect(plain).toBeLessThan(MS / 2 + (WINDOW / (5 * MB)) * 1000 + 300);
-  expect(wide).toBeLessThan(MS / 2 + (WIDE / (5 * MB)) * 1000 + 300);
+  const [plain, wide, two] = await Promise.all([run(1), run(1, WIDE), run(2, WIDE)]);
+  // What waits before a word is what the link hasn't sent yet, 0.2 s here, however long the copies go on, and nothing
+  // without the room, as one window a round trip doesn't fill this line.
+  const most = MS / 2 + (UNSENT / (5 * MB)) * 1000 + 300;
+  for (const { longest } of [plain, wide, two]) expect(longest).toBeLessThan(most);
+  expect(Math.min(...two.files)).toBeGreaterThan(Math.max(...two.files) / 2);
 }, 20_000);
