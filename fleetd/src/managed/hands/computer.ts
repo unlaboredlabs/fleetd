@@ -29,7 +29,7 @@ import { concat } from "../../shared/bytes.ts";
 import { BASE, HOME, keepsHome, TMP, under } from "../../shared/managed/files.ts";
 import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
-import { BOX_DIR } from "../../node/sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
 import { BOX_ENV } from "../vm/pair.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";

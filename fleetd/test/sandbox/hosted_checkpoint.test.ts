@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { boatStandIn, KEY, localRunner, type StandIn } from "./stand_ins.ts";
 import { provider } from "../../src/sandbox/providers/index.ts";
 import { Boxes, setBoxes } from "../../src/node/sandbox/remote/boxes.ts";
-import { BOX_DIR } from "../../src/node/sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../../src/node/sandbox/remote/box_dir.ts";
 import { BOX_CLAUDE, boxEnd, checkpoint, hasBox, hostedBox, hostedPlace, hostedProbe, readRecord, teardown } from "../../src/node/place/hosted.ts";
 import { configDir, sessionFile } from "../../src/node/runner/claude.ts";
 import { causeMessage } from "../../src/node/sessions/state.ts";
