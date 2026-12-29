@@ -28,7 +28,7 @@ test("the image is published only from a run in which every other job held", () 
   expect(text).not.toContain("continue-on-error");
 });
 
-test("the programs cache never uploads Antigravity", () => {
+test("the programs cache never uploads Antigravity or Grok Build", () => {
   const save = jobs.programs!.steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
   const paths = save?.with?.path?.trim().split("\n");
   expect(paths).toEqual(["claude", "codex", "opencode"].map((name) => "${{ runner.temp }}/machine-programs/programs/" + name));

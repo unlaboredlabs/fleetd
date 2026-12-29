@@ -373,7 +373,7 @@ export function pairs(machine: Machine): Pairs {
               ["cgroup", `${group}/program`],
               ["seccomp", `${GUARD}/program.bpf`],
               ["tree", LAUNCH],
-              ["tree", program.files],
+              ["tree", where.helper?.files ?? program.files],
               ["enter", programBox, "minp"],
               // A copy of the box's mounts for this start alone: the program's files come into it, and go with it.
               ["unshare", "m"],
@@ -385,7 +385,7 @@ export function pairs(machine: Machine): Pairs {
               ...program.keeps.map((keep) => ["allow", `/launch/program/${keep}`]),
               ["allow", "/usr/bin/bash"],
             ),
-            `${PROGRAM_IN_BOX}/${program.start}`,
+            `${PROGRAM_IN_BOX}/${where.helper?.start ?? program.start}`,
             ...args,
           ],
         },

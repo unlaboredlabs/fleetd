@@ -14,7 +14,7 @@ export type Asked = {
   tty?: { rows: number; cols: number };
 };
 /** What the program gets back. `exit` ends it: the shell ends with that code. */
-export type Answer = { out(bytes: Uint8Array): void; err(bytes: Uint8Array): void; exit(code: number): void };
+export type Answer = { out(bytes: Uint8Array): void; err(bytes: Uint8Array): void; exit(code: number): void; grok(): void };
 /**
  * What the program does to the command while it runs. While a promise `input` returned is open nothing more is read
  * from that shell, so a program that writes faster than the command takes is held back itself. `closed`: the shell
@@ -30,7 +30,7 @@ export type Told = {
 };
 
 const FROM = { exe: 1, arg: 2, variable: 3, cwd: 4, tty: 5, go: 6, input: 7, end: 8, signal: 9, size: 10 } as const;
-const TO = { out: 16, err: 17, exit: 18 } as const;
+const TO = { out: 16, err: 17, exit: 18, grok: 19 } as const;
 /** No argument or variable is longer (the kernel's own limit for one is far below). */
 const MOST = 16 << 20;
 
@@ -51,6 +51,7 @@ export function serveCommands(path: string, handle: (asked: Asked, answer: Answe
       socket.write(bytes);
     };
     const answer: Answer = {
+      grok: () => send(TO.grok, new Uint8Array()),
       out: (bytes) => send(TO.out, bytes),
       err: (bytes) => send(TO.err, bytes),
       exit: (code) => {

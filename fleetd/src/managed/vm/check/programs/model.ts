@@ -21,7 +21,7 @@ const sse = (events: Wire[], named: boolean): Response =>
   new Response(events.map((event) => `${named ? `event: ${event.type}\n` : ""}data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 
 /** OpenAI's Responses: the n-th answer of a script. */
-function responses(steps: Step[], n: number): Response {
+function responses(steps: Step[], n: number, grok = false): Response {
   const step = steps[n - 1];
   const item: Wire = !step
     ? { type: "message", id: `m${n}`, role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: LAST }] }
@@ -32,10 +32,11 @@ function responses(steps: Step[], n: number): Response {
     [
       { type: "response.created", response: { id: `r${n}`, status: "in_progress" } },
       { type: "response.output_item.added", item },
+      ...(grok && !step ? [{ type: "response.output_text.delta", delta: LAST, output_index: 0, content_index: 0 }] : []),
       { type: "response.output_item.done", item },
       { type: "response.completed", response: { id: `r${n}`, status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
     ],
-    false,
+    grok,
   );
 }
 
@@ -97,11 +98,15 @@ export function model(steps: Step[]): { port: number; played: Played; stop(): vo
           usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
         }], false);
       }
+      if (pathname === "/v1/models") return Response.json({ data: [{ id: "grok-4.7", context_window: 200000, reasoning_efforts: ["low", "medium", "high"] }] });
+      if (pathname === "/v1/api-key") return Response.json({});
       if (pathname.endsWith("/responses")) {
+        const grok = body.model === "grok-4.7";
+        if (grok && !body.tools?.some((tool: Wire) => tool.name === "Shell")) return responses([], 1, true);
         const n = ++turns;
         const before = steps[n - 2];
         if (before) played.told[before.name] = JSON.stringify(body.input?.at(-1)?.output ?? body.input?.at(-1));
-        return responses(steps, n);
+        return responses(steps, n, grok);
       }
       if (pathname.endsWith("/messages/count_tokens")) return Response.json({ input_tokens: 1 });
       if (pathname.endsWith("/messages")) {

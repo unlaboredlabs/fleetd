@@ -2,6 +2,7 @@
 import { chmod, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { ensure as ensureOpenCode } from "../node/runner/opencode.ts";
+import { RELEASE as grok } from "../node/runner/grok_spec.ts";
 import { TESTED } from "../node/runner/claude_pins.ts";
 import { TESTED as AGY } from "../node/runner/antigravity_spec.ts";
 import { DOWNLOAD_WAIT_MS, ensureCodex, untar } from "../node/runner/codex_install.ts";
@@ -11,10 +12,11 @@ import { fileSha256 } from "../update/index.ts";
 const root = "/data/programs";
 
 /** Called before mounting the program's version directory read-only in a new pair. */
-export async function ensureProgram(name: "claude" | "codex" | "antigravity" | "opencode"): Promise<void> {
+export async function ensureProgram(name: "claude" | "codex" | "antigravity" | "opencode" | "grok"): Promise<void> {
   if (name === "codex") await ensureCodex(undefined, join(root, "codex"));
   else if (name === "opencode") await ensureOpenCode(join(root, name));
   else if (name === "antigravity") await ensureAntigravity(join(root, name));
+  else if (name === "grok") await ensureGrok(join(root, name));
   else await ensureClaude(join(root, "claude"));
 }
 
@@ -28,6 +30,14 @@ export function ensureClaude(dir: string, get = download, sum = CLAUDE_LINUX_X64
   return ensure(dir, "claude", TESTED, sum, async temp => {
     const response = await get(`${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`);
     if (!response.ok) throw new Error(`Claude Code ${TESTED} download failed (HTTP ${response.status})`);
+    await Bun.write(temp, response);
+  });
+}
+
+export function ensureGrok(dir: string, get = download) {
+  return ensure(dir, "grok", grok.version, grok.sha256["linux-x86_64"]!, async temp => {
+    const response = await get(grok.url("linux-x86_64"));
+    if (!response.ok) throw new Error(`Grok Build download failed (HTTP ${response.status})`);
     await Bun.write(temp, response);
   });
 }

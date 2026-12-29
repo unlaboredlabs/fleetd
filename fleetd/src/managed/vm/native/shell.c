@@ -9,6 +9,7 @@
 //   4 the folder    5 a terminal: rows u16, columns u16    6 go    7 input    8 input ended    9 a signal: u8
 //   10 a new size: rows u16, columns u16
 // From the door: 16 output, 17 error output, 18 ended: the exit code u8.
+//   19 serve Grok’s private socket, only after the machine has started its checked helper.
 // A door that closes before 18 ends it with 125: what became of the command is then not known here.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -21,12 +22,14 @@
 #include <sys/auxv.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <termios.h>
 #include <unistd.h>
 
 #define DOOR "/run/doors/commands"
-enum { EXE = 1, ARG, VAR, CWD, TTY, GO, IN, END, SIG, SIZE, OUT = 16, ERR, EXIT };
+enum { EXE = 1, ARG, VAR, CWD, TTY, GO, IN, END, SIG, SIZE, OUT = 16, ERR, EXIT, GROK };
 
 extern char **environ;
 static int door, signals[2], raw;
@@ -77,12 +80,68 @@ static void take(uint8_t *bytes, size_t n) {
   }
 }
 
+// Grok requires the listener in its supervisor’s process group. Its helper was
+// started separately by the machine, in this same box. Neither path is an argument.
+static int listen_grok(void) {
+  struct sockaddr_un here = {.sun_family = AF_UNIX, .sun_path = "/home/fleetd/.grok/agent-host/daemon.sock"};
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  umask(077);
+  if (fd < 0 || bind(fd, (struct sockaddr *)&here, sizeof here) || listen(fd, 16)) quit(125);
+  signal(SIGCHLD, SIG_IGN);
+  return fd;
+}
+
+static void forward(int listener) {
+  struct sockaddr_un there = {.sun_family = AF_UNIX, .sun_path = "/home/fleetd/.grok/agent-host/helper.sock"};
+  int client = accept(listener, NULL, NULL);
+  if (client < 0) return;
+  pid_t parent = getpid(), child = fork();
+  if (child) {
+    close(client);
+    if (child < 0) quit(125);
+    return;
+  }
+  if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(125);
+  close(listener);
+  close(door);
+  int helper = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (helper < 0 || connect(helper, (struct sockaddr *)&there, sizeof there)) _exit(125);
+  struct pollfd ends[] = {{client, POLLIN, 0}, {helper, POLLIN, 0}};
+  uint8_t bytes[16384];
+  while (poll(ends, 2, -1) > 0) {
+    for (int i = 0; i < 2; i++) if (ends[i].revents) {
+      ssize_t n = read(ends[i].fd, bytes, sizeof bytes);
+      if (n <= 0 || all(ends[1-i].fd, bytes, (size_t)n)) _exit(0);
+    }
+  }
+  _exit(0);
+}
+
 int main(int argc, char **argv) {
   static uint8_t bytes[1 << 16];
   struct sockaddr_un at = {.sun_family = AF_UNIX, .sun_path = DOOR};
-  struct pollfd fds[3];
+  struct pollfd fds[4];
   struct sigaction on = {.sa_handler = caught};
-  (void)argc;
+  // Grok's Bash wrapper sends the command as a NUL-terminated string on fd 5,
+  // beside its private shell state. Give the door just the actual command, as
+  // with an ordinary bash -c. Never interpret it or shell state here.
+  int piped = argc == 6 && getenv("FLEETD_GROK_PIPE") && !strcmp(argv[1], "-O") &&
+    !strcmp(argv[2], "extglob") && !strcmp(argv[3], "-c") &&
+    !strncmp(argv[4], "IFS= builtin read -r -d '' __cursor_command <&5", sizeof("IFS= builtin read -r -d '' __cursor_command <&5") - 1) && !strcmp(argv[5], "--");
+  if (piped) {
+    static char command[131072];
+    size_t n = 0;
+    for (;;) {
+      ssize_t got = read(5, command + n, sizeof command - n);
+      if (got <= 0) quit(125);
+      n += got;
+      if (!command[n - 1]) break;
+    }
+    argv[0] = "/bin/bash";
+    argv[1] = "-c";
+    argv[2] = command;
+    argv[3] = NULL;
+  }
   door = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (door < 0 || connect(door, (struct sockaddr *)&at, sizeof at) < 0 || pipe2(signals, O_CLOEXEC) < 0) {
     static const char closed[] = "the command door is closed\n";
@@ -109,8 +168,10 @@ int main(int argc, char **argv) {
   fds[0] = (struct pollfd){door, POLLIN, 0};
   fds[1] = (struct pollfd){signals[0], POLLIN, 0};
   fds[2] = (struct pollfd){0, POLLIN, 0};
+  fds[3] = (struct pollfd){-1, POLLIN, 0};
   for (;;) {
-    if (poll(fds, 3, -1) < 0) continue; // a signal: the next round reads it
+    if (poll(fds, 4, -1) < 0) continue;
+    if (fds[3].revents) forward(fds[3].fd); // a signal: the next round reads it
     if (fds[1].revents) {
       uint8_t number;
       if (read(signals[0], &number, 1) == 1) {
@@ -136,6 +197,7 @@ int main(int argc, char **argv) {
         if (head[0] == OUT || head[0] == ERR) all(head[0] == OUT ? 1 : 2, bytes, part);
         left -= part;
       }
+      if (head[0] == GROK && !length && fds[3].fd == -1) fds[3].fd = listen_grok();
       if (head[0] == EXIT) quit(length == 1 ? bytes[0] : 125); // only a whole end message is an exit code
     }
   }

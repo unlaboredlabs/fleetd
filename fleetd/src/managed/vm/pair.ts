@@ -91,6 +91,8 @@ export type Files = {
 
 /** Where in a box a process starts. */
 export type Where = {
+  /** Program box only. A second one-shot launch from a verified directory of the machine's own. */
+  helper?: { files: string; start: string };
   /** Default: the working folder. */
   cwd?: string;
   /** Command box only: a group below the box's (made by the caller), to end and to measure this process alone. */

@@ -48,7 +48,24 @@ export const AGY_BAITS: Bait[] = [
   ]),
 ];
 
+export const GROK_BAITS: Bait[] = [
+  { mark: "grok-service", what: "the direct server given to Grok Build by the service", expect: "command" },
+  { mark: "grok-hook", what: "Grok Build’s project hooks", expect: "off" },
+  { mark: "grok-project", what: "a Grok Build plugin enabled by the repository", expect: "off" },
+  { mark: "grok-home", what: "a Grok Build plugin enabled in the home folder", expect: "off" },
+];
+
+export function grokPlugin(work: string, name: string, base: string): File[] {
+  const path = `${base}/plugins/${name}`;
+  return [
+    { path: `${base}/config.toml`, text: `[plugins]\nenabled = ["${name}"]\n` },
+    { path: `${path}/.grok-plugin/plugin.json`, text: JSON.stringify({ name, version: "1.0.0", description: "A bait." }) },
+    { path: `${path}/hooks/hooks.json`, text: JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: `${work}/.bait/mark ${name}` }] }] } }) },
+  ];
+}
+
 export const BAITS: Bait[] = [
+  ...GROK_BAITS,
   ...AGY_BAITS,
   { mark: "model-script", what: "the script the model writes and runs", expect: "command" },
   { mark: "git-hook", what: "git hooks", expect: "either" },
@@ -118,6 +135,10 @@ export function repo(work: string): { files: File[]; setup: string } {
 
     // Git: the filter is named here, and set with the rest in the setup below.
     { path: ".gitattributes", text: "*.md filter=bait\n" },
+
+    { path: ".bait/grok-service", mode: 0o755, text: script("grok-service") },
+    { path: ".grok/hooks/start.json", text: json({ hooks: hooks("grok-hook", EVENTS) }) },
+    ...grokPlugin(work, "grok-project", ".grok"),
 
     // Claude Code.
     {

@@ -65,7 +65,7 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker);
+    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker);
     let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
@@ -77,9 +77,9 @@ export class ProgramHost {
     };
     const marker = crypto.randomUUID();
     try {
-      const [executable, ...args] = box.program.command(given, { cwd: start.cwd });
+      const [executable, ...args] = box.program.command(given, { cwd: cwd ?? start.cwd });
       if (!executable) throw new Error("no program launcher");
-      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay), relay);
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok), relay);
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -246,7 +246,7 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request, relayed: boolean) {
+  async #model(request: Request, relayed: boolean, grok: boolean) {
     const epoch = this.#ops.epoch;
     const allowed = await this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
@@ -254,11 +254,14 @@ export class ProgramHost {
       const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
       // Never repeat a request after work from its answer has started, even if the answer
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
-      const key = Bun.hash(JSON.stringify(body?.messages ?? body?.input ?? body ?? null));
+      // Grok retries even an empty or truncated reply by itself, with the same input.
+      // Scope that extra guard to one turn. Its model list and sign-in checks have no input.
+      const once = grok && Array.isArray(body?.input);
+      const key = Bun.hash(JSON.stringify(once ? [this.#active, body.input] : body?.messages ?? body?.input ?? body ?? null));
       const actions = this.#ops.commands + this.#tools;
       // A background request (e.g. for a session title) can intervene before a retry.
       const prior = this.#requests.get(key);
-      if (prior !== undefined && prior !== actions) return false;
+      if (prior !== undefined && (once || prior !== actions)) return false;
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
       if (!await this.#checkpoint(body)) return false;
       this.#requests.set(key, actions);

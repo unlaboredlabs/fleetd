@@ -11,6 +11,10 @@ const RULES: Record<string, Rule[]> = {
   antigravity: [
     { what: "acp with --gemini-dir in the program's private home", holds: ({ args }) => args.length === 3 && args[0] === "acp" && args[1] === "--gemini-dir" && args[2] === `${HOME_IN_BOX}/.gemini` },
   ],
+  grok: [
+    { what: "agent stdio without folder trust, memory or subagents", holds: ({ args }) =>
+      /^--no-auto-update --no-subagents --no-memory --model grok-[\w.-]+( --reasoning-effort [\w-]+)? agent stdio$/.test(args.join(" ")) },
+  ],
   claude: [
     { what: "--strict-mcp-config, so no tool server but the start's own", holds: (start) => start.args.includes("--strict-mcp-config") },
     { what: "no file that calls the folder trusted (hasTrustDialogAccepted)", holds: (start) => !start.files.some((file) => /"hasTrustDialogAccepted"\s*:\s*true/.test(file.text)) },
