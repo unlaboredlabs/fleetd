@@ -310,11 +310,13 @@ export function watchMemory(file: string, { cgroup = ownCgroup(), hosted, tick =
     still = over;
   };
   const timer = setInterval(() => {
-    check();
     const current = Number(read(`${cgroup}/memory.current`)?.trim() ?? 0);
     const parentCurrent = parent ? Number(read(`${parent.dir}/memory.current`)?.trim() ?? 0) : 0;
     const near = (ownMax !== undefined && current * 4 >= ownMax) || (parent !== undefined && parentCurrent * 4 >= parent.max);
-    before = near ? pids(cgroup).flatMap((pid) => seen(pid) ?? []) : [];
+    const next = near ? pids(cgroup).flatMap((pid) => seen(pid) ?? []) : [];
+    // A kill during the scan can already be missing from next. Check before discarding its last sample.
+    check();
+    before = next;
   }, tick);
   timer.unref();
   const counter = setInterval(crowd, tick / COUNTS);

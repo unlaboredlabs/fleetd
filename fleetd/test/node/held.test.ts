@@ -1,6 +1,6 @@
 import { ptr } from "bun:ffi";
 import { expect, test } from "bun:test";
-import { mkdtempSync, openSync, rmSync, writeFileSync, closeSync } from "node:fs";
+import { mkdtempSync, openSync, rmSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Hold, sayHolds } from "../../src/node/held.ts";
@@ -10,6 +10,11 @@ test.if(process.platform === "linux")("a wait of the node's one thread is said w
   const dir = mkdtempSync(join(tmpdir(), "held-"));
   const pipe = join(dir, "a file that is slow to come");
   Bun.spawnSync(["mkfifo", pipe]);
+  // A child process can itself show up in the main loop's epoll when it exits beside the open.
+  const source = URL.createObjectURL(new Blob([`import { writeFileSync } from "node:fs";
+    await Bun.sleep(1000);
+    writeFileSync(${JSON.stringify(pipe)}, "");`], { type: "application/javascript" }));
+  const writer = new Worker(source);
   const said: Hold[] = [];
   const heard = Promise.withResolvers<void>();
   const stop = sayHolds((hold) => {
@@ -17,9 +22,7 @@ test.if(process.platform === "linux")("a wait of the node's one thread is said w
     if (hold.on.some((call) => call.includes(pipe))) heard.resolve();
   });
   try {
-    writeFileSync(join(dir, "go.sh"), `sleep 1; : > "$1"`);
     // Opening it waits for the other end, as a cold file's folder waits for the disk.
-    Bun.spawn(["sh", join(dir, "go.sh"), pipe]);
     closeSync(openSync(pipe, "r"));
     await heard.promise;
     const hold = said.find((h) => h.on.some((call) => call.includes(pipe)));
@@ -28,6 +31,8 @@ test.if(process.platform === "linux")("a wait of the node's one thread is said w
     expect(hold?.on.filter((call) => !/^call \d+$/.test(call))).toEqual([expect.stringMatching(/^call \d+ \/.*a file that is slow to come$/)]);
   } finally {
     stop();
+    writer.terminate();
+    URL.revokeObjectURL(source);
     rmSync(dir, { recursive: true, force: true });
   }
 });

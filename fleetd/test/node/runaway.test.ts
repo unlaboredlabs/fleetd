@@ -4,7 +4,8 @@
 // The runaway is a small copy: a perl script that starts itself up to `DEPTH` deep.
 // Real sessions run in scopes with small limits, skipped where no user systemd manager answers (most CI runners);
 // there the same watch runs on a stand-in for the cgroup's files, with real processes.
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quotaArgs } from "../../src/node/heavy_slots.ts";
@@ -181,7 +182,7 @@ describe.skipIf(!linux)("on a stand-in for the cgroup", () => {
     const file = join(cgroup, "note");
     const told: string[] = [];
     const stop = watchMemory(file, { cgroup, tick: 10, agent: () => agent.pid, tell: (text) => told.push(text) });
-    return { say, file, output, told, large, small, agent, done: async () => {
+    return { cgroup, say, file, output, told, large, small, agent, done: async () => {
       stop();
       for (const p of [agent, large, small]) p.kill("SIGKILL");
       for (const p of running(`sleep 9${process.pid}0`)) process.kill(p.pid, "SIGKILL");
@@ -222,15 +223,25 @@ describe.skipIf(!linux)("on a stand-in for the cgroup", () => {
 
   test("the kernel's kill at a memory cap: nothing else ends, and the agent hears what was killed", async () => {
     const s = await stand({ "memory.max": `${100 * MB}`, "memory.current": `${99 * MB}` });
+    // The kill happens while collecting the next sample. Only the previous one still has its victim.
+    const victim = running(`sleep ${nap(4)}`)[0]!.pid;
+    const read = fs.readFileSync;
+    let samples = 0;
+    const spy = spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof read>) => {
+      if (args[0] === join(s.cgroup, "cgroup.procs") && ++samples === 2) {
+        process.kill(victim, "SIGKILL");
+        s.say({ "memory.events": "oom 1\noom_kill 1\n" });
+        return read(args[0], "utf8").split("\n").filter((pid) => Number(pid) !== victim).join("\n");
+      }
+      return read(...args);
+    }) as typeof read);
     try {
-      await Bun.sleep(200);
-      process.kill(running(`sleep ${nap(4)}`)[0]!.pid, "SIGKILL");
-      s.say({ "memory.events": "oom 1\noom_kill 1\n" });
       await until("the words", () => s.told.length > 0);
       expect(s.told[0]).toContain(`UTC the kernel killed \`sleep ${nap(4)}\` (pid `);
       expect(s.told[0]).toContain("this session went past its memory cap of 0.1 GB");
       expect([s.large.exitCode, running(`sleep ${nap(3)}`).length]).toEqual([null, 8]);
     } finally {
+      spy.mockRestore();
       await s.done();
     }
   });
