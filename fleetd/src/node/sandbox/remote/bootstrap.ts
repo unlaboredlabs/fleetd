@@ -19,18 +19,9 @@ import { START_LOG } from "../../../sandbox/providers/boat.ts";
 import { word } from "../../../sandbox/providers/recipe.ts";
 import { NO_SMTP, noQuery, shq } from "../../../sandbox/providers/shell.ts";
 import { FRAME } from "../mux.ts";
+import { BOX_DIR, DEFAULT_BOX_DIR } from "./box_dir.ts";
 import boot from "./boot.mjs" with { type: "text" };
 import service from "./guest_service.sh" with { type: "text" };
-
-/** Where the box keeps fleetd and the guest's files: the box user's own, outside any path the node mirrors. */
-const DEFAULT_BOX_DIR = "/tmp/.fleetd-box";
-export let BOX_DIR = DEFAULT_BOX_DIR;
-
-/** Tests: a stand-in box runs on the test's machine, where test runs side by side would share one BOX_DIR (its
- * sessions' bundles, which a box's sealing clears by a glob): each test process takes its own (test/preload.ts). */
-export function setBoxDir(dir: string): void {
-  BOX_DIR = dir;
-}
 
 /** The script, run under the template's Bun with `bun -e`: in ./boot.mjs, a text file, so this module holds no in-box
  * code of its own (it's box side: docs/CONTRIBUTING.md "The package"). */

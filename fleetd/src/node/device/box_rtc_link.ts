@@ -6,7 +6,7 @@ import type { BrowserControl } from "../../shared/contracts.ts";
 import type { BrowserRtcFrame, BrowserRtcReport, BrowserWatchFrame } from "../../shared/screens_wire.ts";
 import type { AndroidBox, PartEvents, PartHandle, PartLink } from "../place/box_emulator.ts";
 import { pack, recordReader } from "../rtc/records.ts";
-import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../sandbox/remote/box_dir.ts";
 
 export type RtcPartEvents = PartEvents & {
   rtc(report: BrowserRtcReport): void;

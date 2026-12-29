@@ -37,7 +37,7 @@ import { binDir as bunCopiesDir } from "../bun_copies.ts";
 import type { Box } from "../sandbox/box.ts";
 import { boxes, type BoxRecord, type Boxes, EXTEND_MS, LIFETIME_MS } from "../sandbox/remote/boxes.ts";
 import { canPushFromBox, fetchNew, keepMirrored, mirror, mtimeOf, named, prepare, pushedHeadInBox, readChatFile, sh, syncIn, syncOut } from "../sandbox/remote/files.ts";
-import { BOX_DIR } from "../sandbox/remote/bootstrap.ts";
+import { BOX_DIR } from "../sandbox/remote/box_dir.ts";
 import { homeDir, nowIso } from "../util.ts";
 import { sessionVarsPath } from "../secrets/env.ts";
 import { claudeEndpoint, probe, unreached } from "./endpoint.ts";
