@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS op(
   left INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused(no INTEGER PRIMARY KEY, paths TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS file(
   dir TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS file(
 CREATE INDEX IF NOT EXISTS file_changed ON file(lot, dir, name) WHERE lot > 0;
 CREATE INDEX IF NOT EXISTS file_young ON file(young) WHERE young = 1;
 CREATE INDEX IF NOT EXISTS file_held ON file(held) WHERE held = 1;
+CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
 `;
 
 /** `closed`: its place was closed, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of

@@ -185,10 +185,17 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
     expect(record.text(join(work, "out"))).toBe("made\n");
     expect(await run("1.2", "id -u; test -t 0 && echo terminal > /dev/tty", true)).toEqual([{ how: "exit", code: 0 }, `${uid}\r\nterminal\r\n`]);
     // What a computer's user can do today, a command can: here, sudo.
-    expect(await run("1.3", "sudo -n id -u")).toEqual([{ how: "exit", code: 0 }, "0\n"]);
+    expect(await run("1.3", "sudo -n id -u; sudo -n sh -c 'umask 077; mkdir roots; echo x > roots/x'")).toEqual([{ how: "exit", code: 0 }, "0\n"]);
+    expect(record.text(join(work, "roots/x"))).toBe("x\n");
   } finally {
     Bun.spawnSync(["sudo", "-n", "sh", "-c", `for g in ${all}/run/op-* ${all}/op-helper; do echo 1 > $g/cgroup.kill; done; sleep 0.5; rmdir ${all}/run/* ${all}/op-helper ${all}/run ${all}; rm -rf "$1"`, "sh", home.dir]);
   }
+}, 90_000);
+
+test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("in a folder of another user, it does what that user may do", async () => {
+  const child = Bun.spawn(["sudo", "-n", process.execPath, join(import.meta.dir, "hands-root.ts"), cgroup!.dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect([out, err, code]).toEqual(["all of it\n", "", 0]);
 }, 90_000);
 
 test("its things are on the mount of the work folder", () => {

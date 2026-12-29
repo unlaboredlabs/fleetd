@@ -113,7 +113,8 @@ export class ProgramHost {
   }
 
   async #command(session: Session, cmd: SessionCommand) {
-    if (this.#closing) return;
+    // A run given again must not stop what it runs, nor take the notice with it.
+    if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
       this.#retry = undefined;
       await this.#ops.stop(false);

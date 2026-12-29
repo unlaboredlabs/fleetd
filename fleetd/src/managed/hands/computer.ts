@@ -195,7 +195,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       output: { path: output, dir: output },
       // Here everything comes back.
       returnBytes: Number.POSITIVE_INFINITY,
-      ...(parts.root ? { owner: { uid, gid }, launch: as(uid, gid) } : {}),
+      ...(parts.root ? { owner: { uid, gid, sudo: true }, launch: as(uid, gid) } : {}),
     });
     const key = Buffer.from(crypto.randomUUID());
     const server = createServer((socket) => greet(socket, key, place));

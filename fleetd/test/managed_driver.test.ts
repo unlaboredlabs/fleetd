@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { type Launch, ProgramHost, programs } from "../src/managed/driver/index.ts";
-import { FLEETD_IN_BOX } from "../src/managed/vm/pair.ts";
+import { FLEETD_IN_BOX, WEB_ENV } from "../src/managed/vm/pair.ts";
 import { checkHooks } from "../src/managed/driver/command.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
@@ -168,6 +168,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
   program.start = (...args) => {
     const prepared = launch(...args);
     expect(prepared.env[name]).toBe(start.env[name]);
+    if (kind === "opencode") expect(prepared.env).toMatchObject(WEB_ENV);
     if (isClaude && !apiKey) expect(prepared.env.ANTHROPIC_API_KEY).toBeUndefined();
     return prepared;
   };
@@ -380,6 +381,23 @@ for (const kind of ["claude", "codex"] as const) {
     await until(() => f.seen().includes("interrupt"));
   }, 15000);
 }
+
+test("a message given again stops nothing and is read once", async () => {
+  const f = await fixture("claude");
+  const again = () => f.client.send({ Send: { text: "hold", run_id: "again", mode: "now" } });
+  again();
+  await until(() => f.seen().includes("hold"));
+  void f.command();
+  await until(() => !!f.service.end);
+  again();
+  f.send("hold steering", "boundary");
+  await until(() => f.seen().includes("steering"));
+  expect(f.service.stopped).toBeUndefined();
+  f.client.send("Interrupt");
+  await until(() => !!f.service.stopped);
+  f.service.stopped!();
+  f.service.end!();
+}, 15000);
 
 test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
   const f = await fixture("claude");

@@ -8,9 +8,9 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { chmodSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { answer, type Lot, take } from "../../shared/managed/files.ts";
+import { answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files } from "./files.ts";
@@ -21,7 +21,8 @@ import { Notices } from "./notices.ts";
 import { hashOf, outgoing } from "./out.ts";
 import { type Launch, launchHere, Run } from "./run.ts";
 import { type Op, State } from "./state.ts";
-import { type Owner, type Root, Tree } from "./tree.ts";
+import { type Root, Tree } from "./tree.ts";
+import type { Owner } from "./user.ts";
 
 /** One link to the keeper, whole messages out and any pieces in. A `send` that waits holds back what isn't urgent. */
 export interface Link {
@@ -121,9 +122,10 @@ export class Place {
     this.#state = new State(join(state, "state.sqlite"), disk, base);
     const bin = join(state, "bin");
     mkdirSync(bin, { recursive: true });
+    if (owner) chownSync(bin, owner.uid, owner.gid);
     this.#tree = new Tree(files, bin, owner);
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => new Set([...this.#runs.values()].flatMap((run) => run.leaf.mapped())));
-    this.#in = new Incoming(this.#files, this.#tree, join(state, "in"));
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()));
+    this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
   }
 
   async #open(): Promise<void> {
@@ -138,7 +140,11 @@ export class Place {
       await this.#look(new Set());
     });
     const size = this.#state.left().length > 0;
-    for (const op of this.#state.open()) if (!op.ended) this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
+    for (const op of this.#state.open()) {
+      if (op.ended) continue;
+      this.#sayUnread(op.op);
+      this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
+    }
   }
 
   /** Stops what runs and writes everything down. The disk can be opened again, on another machine too. */
@@ -155,6 +161,7 @@ export class Place {
     const sync = async () => (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
     this.#state.close(await sync());
     await sync();
+    this.#in.close();
     await this.#tree.close();
     closeQuietly(this.#whole);
     this.#notices.close();
@@ -372,6 +379,7 @@ export class Place {
     const over = () =>
       this.#files.alone(async () => {
         const held = await this.#look(new Set(left ? [name] : []));
+        this.#sayUnread(name);
         this.#state.ended(this.#end(name, ended, left ? "running" : held ? "size" : undefined));
       });
     // It has no end without all of its files. What stands in the way, a full disk say, may go.
@@ -387,6 +395,26 @@ export class Place {
       return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
     });
     return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own };
+  }
+
+  /** What changed and can't be brought back, as nobody but another user may read it, is said at the end of the output: the
+   * agent would think it has it. */
+  #sayUnread(name: string): void {
+    const paths = this.#files.unread();
+    if (!paths.length) return;
+    const run = this.#runs.get(name);
+    const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
+    const i = sizes[1] === undefined ? 0 : 1;
+    const file = this.#output(name, i ? 2 : 1);
+    const size = sizes[i] ?? 0;
+    const line = run?.command.tty ? "\r\n" : "\n";
+    const text = Buffer.from(`${size && readAt(file, size - 1, 1)[0] !== 10 ? line : ""}fleetd: can't be read, so not brought back: ${named(paths).join(", ")}${line}`);
+    const passed = this.#passed(this.#state.op(name)!);
+    // Beyond what is passed on it is in the whole output.
+    if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
+    else if (run) run.passed[i] += text.length;
+    appendFileSync(file, text);
+    this.#files.said();
   }
 
   /** Puts the whole of an output where commands can read it, and takes the oldest of those away. */
@@ -539,8 +567,8 @@ export class Place {
       const running = [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
       const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
       if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
-      this.#files.seal();
-      asked.lot = { no: meta.own, pieces: outgoing(this.#files, this.#tree, { no: meta.own, after: asked.own, seen: meta.us }) };
+      const no = this.#files.seal();
+      asked.lot = { no, pieces: outgoing(this.#files, this.#tree, { no, after: asked.own, seen: meta.us }) };
     }
     this.#tree.forget();
     const { value, done } = asked.lot.pieces.next();
