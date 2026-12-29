@@ -814,8 +814,12 @@ jobs:
           ./gradlew assembleRelease --no-daemon --build-cache -PreactNativeArchitectures="$ABIS"
           if [ -n "${CCACHE_DIR:-}" ]; then ccache --show-stats; fi
       # Saved only for inputs no entry has yet: the same inputs compile the same objects.
-      - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
-        run: rm -rf "$EXPO_METRO_CACHE_RESTORE_DIR" && mkdir -p .ccache && mv "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
+      - name: Metro's cache
+        if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.ccache"
+          rm -rf "$GITHUB_WORKSPACE"/.ccache/metro-*
+          mv "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
       - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
         uses: actions/cache/save@v5
         with:

@@ -28,8 +28,11 @@ archive() {
 # The compiler's errors in the source, each once. One in a file under build/ is about what the build put there itself.
 errors() { grep -E '^/.+:[0-9]+:([0-9]+:)? error: ' "$log" | grep -vF "$PWD/build/" | sort -u | head -n 20; }
 
-# The JavaScript files Metro has transformed travel with it: read from there, all it used written beside.
-export EXPO_METRO_CACHE_RESTORE_DIR="$cas/metro" EXPO_METRO_CACHE_OUTPUT_DIR="$RUNNER_TEMP/metro"
+# The JavaScript files Metro has transformed travel with it: read from there, all it used written beside. Its own keys
+# miss two things, so the folder's name has them: the version of every package that transforms, and an image's other
+# sizes (@2x), whose hashes are written into the image's module.
+js="$({ find package-lock.json metro.config.js patches assets -type f -print0 2>/dev/null || true; } | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-64)"
+export EXPO_METRO_CACHE_RESTORE_DIR="$cas/metro-$js" EXPO_METRO_CACHE_OUTPUT_DIR="$RUNNER_TEMP/metro"
 rm -rf "$EXPO_METRO_CACHE_OUTPUT_DIR"
 mkdir -p "$EXPO_METRO_CACHE_OUTPUT_DIR"
 
@@ -59,8 +62,8 @@ fi
 tail -n 20 "$log"
 echo "Xcode's compilation cache: $(grep -ciE 'cache hit' "$log" || true) hits, $(grep -ciE 'cache miss' "$log" || true) misses"
 if [ -d "$cas" ]; then
-  rm -rf "$cas/metro"
-  cp -R "$EXPO_METRO_CACHE_OUTPUT_DIR" "$cas/metro"
+  rm -rf "$cas"/metro-*
+  cp -R "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
 fi
 if [ -d "$cas" ] && [ -s "$jsi/.build-hash" ]; then
   rm -rf "$cas/jsi"
