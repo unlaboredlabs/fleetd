@@ -3,10 +3,26 @@ import { renameSync } from "node:fs";
 import type { Claim, WorkClaimOutput } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { lockScope } from "../../src/tasks/work/store.ts";
+import { testEnv } from "../env.ts";
 import { clock } from "../link/fixtures.ts";
 import { a, ada, agent, bot, db, git, gitAt, heard, held, hosted, mine, oldMerge, installGitHub, onGitHub, one, onlyShop, push, pushMain, recorded, stateOf } from "./landings_kit.ts";
 
 installGitHub();
+
+/** Add a long run of empty commits to the person's main in one git process. */
+function steps(made: number, subjects: string[]) {
+  const author = Math.floor(Date.now() / 1000);
+  const stream = subjects.map((subject, i) => [
+    "commit refs/heads/main",
+    `author Ada <ada@example.com> ${author} +0000`,
+    `committer Ada <ada@example.com> ${Math.floor(made / 1000)} +0000`,
+    `data ${Buffer.byteLength(subject)}`,
+    subject,
+    i === 0 ? "from refs/heads/main^0\n" : "",
+  ].join("\n")).join("\n");
+  const ran = Bun.spawnSync(["git", "fast-import", "--quiet"], { cwd: mine, env: testEnv(), stdin: Buffer.from(stream) });
+  if (ran.exitCode !== 0) throw new Error(ran.stderr.toString());
+}
 
 test("a gap of more commits than one scan reads: each is recorded, and the lead hears of them in one line, with their number and the newest five", async () => {
   const github = onGitHub(["web", "gap"]);
@@ -17,7 +33,7 @@ test("a gap of more commits than one scan reads: each is recorded, and the lead 
     await db.admin`update work_projects set updated_ms = ${clock.at}, scan_failing = true, scan_why = 'refused', scan_failed_ms = ${clock.at + 1} where team_id = ${a.id} and project_id = 'gap'`;
     clock.at += 60_000;
     git(mine, "pull", "--quiet", "--ff-only");
-    for (let i = 1; i <= 203; i++) gitAt(clock.at, mine, "commit", "--quiet", "--allow-empty", "-m", `Gap ${i}`);
+    steps(clock.at, Array.from({ length: 203 }, (_, i) => `Gap ${i + 1}`));
     pushMain();
     await github.scan(own);
     expect(await recorded(own.repoKey)).toHaveLength(200);
@@ -147,7 +163,7 @@ test("a push of more commits than a machine's answer keeps: its merges end the c
       gitAt(made, mine, "commit", "--quiet", "--allow-empty", "-m", `Merge branch '${branch}'`);
       return git(mine, "rev-parse", "HEAD");
     });
-    for (let n = 0; n < 100; n++) gitAt(made, mine, "commit", "--quiet", "--allow-empty", "-m", `Step ${n}`);
+    steps(made, Array.from({ length: 100 }, (_, i) => `Step ${i}`));
     pushMain();
     clock.at += 60_000;
     const since = await claimed("release/large");

@@ -349,9 +349,13 @@ export function onGitHub(names: string[]) {
     pulls: [] as MergedPull[],
     unchanged: 0,
   };
-  const said = (sha: string) => {
-    const [parents, email, authored, committed, ...message] = git(origin, "show", "-s", "--format=%P%n%ae%n%aI%n%cI%n%B", sha).split("\n");
-    return { sha, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } } };
+  // Read a page in the requested order, without starting one git process per commit.
+  const said = (shas: string[]) => {
+    if (!shas.length) return [];
+    return git(origin, "show", "-s", "--no-walk=unsorted", "-z", "--format=format:%H%n%P%n%ae%n%aI%n%cI%n%B", ...shas).split("\0").map((entry) => {
+      const [sha, parents, email, authored, committed, ...message] = entry.split("\n");
+      return { sha, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message: message.join("\n").trim(), author: { email, date: authored }, committer: { date: committed } } };
+    });
   };
   gh.extra = async (request, url) => {
     const m = /^\/repos\/acme\/([^/]+)\/(.+)$/.exec(url.pathname);
@@ -378,12 +382,12 @@ export function onGitHub(names: string[]) {
       if (Bun.spawnSync(["git", "cat-file", "-e", range[1]!], { cwd: origin }).exitCode !== 0) return Response.json({ message: "Not Found" }, { status: 404 });
       const all = git(origin, "rev-list", "--reverse", "--topo-order", `${range[1]}..${range[2]}`).split("\n").filter(Boolean);
       const page = Number(url.searchParams.get("page") ?? 1);
-      return Response.json({ merge_base_commit: { sha: git(origin, "merge-base", range[1]!, range[2]!) }, total_commits: all.length, commits: all.slice((page - 1) * 100, page * 100).map(said) });
+      return Response.json({ merge_base_commit: { sha: git(origin, "merge-base", range[1]!, range[2]!) }, total_commits: all.length, commits: said(all.slice((page - 1) * 100, page * 100)) });
     }
     const one = /^commits\/([0-9a-f]{40})$/.exec(path);
-    if (one) return Response.json({ ...said(one[1]!), files: git(origin, "show", "--name-only", "--format=", "-m", "--first-parent", one[1]!).split("\n").map((filename) => ({ filename })) });
+    if (one) return Response.json({ ...said([one[1]!])[0], files: git(origin, "show", "--name-only", "--format=", "-m", "--first-parent", one[1]!).split("\n").map((filename) => ({ filename })) });
     const page = Number(url.searchParams.get("page") ?? 1);
-    if (path === "commits") return Response.json(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).slice((page - 1) * 100, page * 100).map(said));
+    if (path === "commits") return Response.json(said(git(origin, "rev-list", "--topo-order", `--since=${url.searchParams.get("since")}`, url.searchParams.get("sha")!).split("\n").filter(Boolean).slice((page - 1) * 100, page * 100)));
     if (path === "activity") return Response.json(state.history && url.searchParams.get("ref") === "refs/heads/main" ? pushes.slice(0, state.kept) : []);
     if (path === "pulls" || path.endsWith("/pulls")) return Response.json([]);
     return undefined;
