@@ -47,6 +47,7 @@ class Service {
   readonly order: string[] = [];
   grokReply?: "cut" | "refuse";
   cut = false;
+  plan?: () => Response;
   readonly requests: string[] = [];
   readonly environments: Record<string, string>[] = [];
   conversation = Buffer.alloc(0);
@@ -192,7 +193,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     unix: model,
     async fetch(request) {
       service.requests.push(await request.clone().text());
-      if (new URL(request.url).pathname === "/v1internal:loadCodeAssist") return Response.json({});
+      if (new URL(request.url).pathname === "/v1internal:loadCodeAssist") return service.plan?.() ?? Response.json({});
       expect(request.headers.has("content-encoding")).toBe(false);
       if (isAgy) {
         expect(request.headers.get("x-goog-api-key")).toBe(google ? null : local);
@@ -793,6 +794,20 @@ test("Antigravity on a Google sign-in holds a stand-in that never expires, and i
   cut.send("first");
   await until(() => cut.events.some(e => e.RunEnded));
   expect(cut.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue") });
+});
+
+for (const [code, status, message, failed] of [
+  [401, 401, "Google no longer accepts this sign-in. Sign in with Google again.", "auth"],
+  [400, 400, "A network issue interrupted the renewal of the Google sign-in.", "network"],
+] as const) test(`Antigravity without its plan ends the turn with the service's reason (${code}), and the next has a new program`, async () => {
+  const service = new Service();
+  service.plan = () => Response.json({ error: { code, message } }, { status });
+  const f = await fixture("antigravity", service, "account");
+  f.send("first");
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed).toMatchObject({ class: failed, message: expect.stringContaining(message) });
+  expect(f.seen()).toContain("plan 400");
+  await f.server.done;
 });
 
 test("managed Antigravity refuses a start with no sign-in before writing any program file", () => {

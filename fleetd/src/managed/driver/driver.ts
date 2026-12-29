@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
+import { classify, evidence } from "../../node/runner/host/failure.ts";
 import { type Box, handler, type Handle } from "./command.ts";
 import { GOOGLE_MODEL } from "./gemini.ts";
 import { modelDoor } from "./model.ts";
@@ -43,6 +44,8 @@ export class ProgramHost {
   #runEpoch = 0;
   readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
+  /** Why Antigravity on a Google sign-in got no plan or no models. */
+  #unready?: { code: number; message: string };
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
 
@@ -80,7 +83,7 @@ export class ProgramHost {
     try {
       const [executable, ...args] = box.program.command(given, { cwd: cwd ?? start.cwd });
       if (!executable) throw new Error("no program launcher");
-      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok, !!signIn?.google), relay);
+      model = modelDoor(box.doors.model, box.doors.upstream, signIn, request => this.#model(request, !!relay, !!signIn?.grok, !!signIn?.google), relay, why => this.#unready ??= why);
       commands = await serveCommands(box.doors.commands, handler(box, program, this.#ops, paths => this.#mark(paths)));
       const child = spawn(executable, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: true });
       child.once("exit", cleanup);
@@ -182,8 +185,16 @@ export class ProgramHost {
       // A steer takes over an existing turn. A queued send can be withdrawn without ever starting.
       if ("RunEnded" in e && e.RunEnded.run_id === this.#active &&
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
-        const { run_id, outcome, exited } = e.RunEnded;
+        const { run_id, exited } = e.RunEnded;
+        let { outcome } = e.RunEnded;
         this.#active = undefined;
+        // agy asks for its plan and models as it starts. Without them it never reaches a model and doesn't say why, not
+        // in a later turn either. Say it here, and let the next turn have a new program.
+        if (this.#unready && !this.#requests.size && typeof outcome === "object" && "Failed" in outcome) {
+          const { code, message } = this.#unready;
+          outcome = e.RunEnded.outcome = { Failed: classify(evidence({ isError: true, text: message, apiErrorStatus: code, runner: "antigravity" })) ?? { class: "other", message } };
+          this.#server!.stop();
+        }
         // A conflict denied the model request. Wait for the program to end that attempt
         // before continuing the same run with the warning. Never restart an interrupted run.
         const retry = this.#retry === run_id;

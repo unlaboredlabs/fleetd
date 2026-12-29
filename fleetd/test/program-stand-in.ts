@@ -27,6 +27,8 @@ const internal = (op: string, body: object) => fetch(`http://localhost/v1interna
   },
 });
 
+let planned = true;
+
 let active: string | undefined;
 async function model(text: string) {
   const response = await fetch("http://localhost/model?a=1", {
@@ -79,7 +81,11 @@ for await (const raw of console) {
   else if (method === "session/new" || method === "session/resume") {
     note(method);
     note(JSON.stringify(params.mcpServers));
-    if (google) note(`plan ${(await internal("loadCodeAssist", { project: "" })).status}`);
+    if (google) {
+      const { ok, status } = await internal("loadCodeAssist", { project: "" });
+      planned = ok;
+      note(`plan ${status}`);
+    }
     const configOptions = grok ? [{ id: "model", currentValue: "grok-4.7" }, { id: "thought_level", currentValue: "high" }] : undefined;
     emit({ jsonrpc: "2.0", id, result: { sessionId: thread, configOptions } });
   } else if (method === "session/cancel") {
@@ -87,6 +93,10 @@ for await (const raw of console) {
     emit({ jsonrpc: "2.0", id: active, result: { stopReason: "cancelled" } });
   } else if (method === "session/prompt") {
     note(params.prompt[0].text);
+    if (!planned) {
+      emit({ jsonrpc: "2.0", id, error: { code: -32603, message: "failed to construct executor: plan model not specified; you must specify a valid model" } });
+      continue;
+    }
     if (grok && params.prompt[0].text.includes("hold")) {
       active = id;
       continue;
