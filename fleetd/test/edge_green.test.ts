@@ -69,11 +69,12 @@ function publishAs(
   run(["git", "remote", "add", "origin", `${dir}/origin.git`]);
   if (tagged !== undefined) run(["git", "push", "-q", "origin", `${{ one, two }[tagged]}:refs/tags/build-0.9.12`]);
   Bun.write(join(dir, "dist/fleetd-bun-linux-x64"), "cli\n");
-  // gh: every call logged; no release exists, so each read fails as GitHub's does, and a release's asset list is empty.
+  // gh: every call logged; no release exists but the draft it made, so each other read fails as GitHub's does, and a release's asset list is empty.
   // bun (rollout.ts) logged beside it.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\ncase "$*" in *--json*) exit 0;; esac\n` +
+    `#!/bin/sh\necho "$*" >> "${dir}/gh.log"\n` +
+      `case "$*" in *isDraft*) grep -q "^release create $3 --draft" "${dir}/gh.log" && echo true && exit; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
       `case "$2" in\n` +
       `  */commits/main) echo ${main === "two" ? two : "main"}; exit;;\n` +
       `  */compare/${two}...main) echo ahead; exit;;\n  */compare/*) echo identical; exit;;\n` +

@@ -58,7 +58,10 @@ cmd="$2"; tag="$3"; dir="$root/releases/$3"; shift 3
 case "$cmd" in
   view) [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
     case "$*" in "--json assets") release_assets "$dir" ;; *isDraft*) [ -e "$root/drafts/$tag" ] && echo true || echo false ;; esac ;;
-  create) mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; }
+  create)
+    # Not there when the publish looked, and out by now.
+    if [ -n "\${OUT_BY_CREATE:-}" ] && [ "$tag" = build-0.9.12 ]; then mkdir "$dir"; echo "being downloaded" > "$dir/fleetd-bun-linux-x64-0000000000000000"; fi
+    mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; }
     case " $* " in *" --draft "*) mkdir -p "$root/drafts"; : > "$root/drafts/$tag" ;; esac ;;
   delete) rm -r "$dir" "$root/drafts/$tag" ;;
   edit|delete-asset) [ -d "$dir" ] || exit 1; [ "$*" != --draft=false ] || rm -f "$root/drafts/$tag" ;;

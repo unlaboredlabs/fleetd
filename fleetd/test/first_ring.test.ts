@@ -52,7 +52,7 @@ test("a listed build is looked at at once, an Edge run that didn't succeed leads
   // failed or was cut off; after one that succeeded a second look would check the same build again.
   expect(WORKFLOW.jobs.plan.if).toContain(`!contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion)`);
   // Both kinds take turns, so neither checks what the other is checking.
-  expect(WORKFLOW.concurrency.group).toContain("(github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring'");
+  expect(WORKFLOW.concurrency.group).toContain("(github.event_name == 'workflow_run' && !contains(fromJSON('[\"success\", \"skipped\"]'), github.event.workflow_run.conclusion) || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring'");
   const step = WORKFLOW.jobs.check.steps.find((s) => s.run?.includes("first-ring.ts check"))!.name!;
   const named = (dry: string) => step.replace("${{ matrix.build }}", "0.9.151").replace("${{ env.DRY == '1' && ' (dry run)' || '' }}", dry);
   expect([...failedIn(["Set up the workspace and its node on 0.9.148", named(""), "Pass 0.9.152", ""])]).toEqual(["0.9.151"]);

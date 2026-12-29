@@ -38,9 +38,10 @@ on:
         default: false
 
 # One at a time: a run that waits is replaced by a newer one, which checks what it would have. One by hand, for one
-# build or a dry run, waits for nobody and is replaced by none.
+# build or a dry run, waits for nobody and is replaced by none. Nor does one that checks nothing (plan's own test)
+# join them: it would replace the waiting check of the very build whose Edge run has just ended.
 concurrency:
-  group: ${{ (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring' || format('first-ring-{0}', github.event_name == 'pull_request' && github.ref || github.run_id) }}
+  group: ${{ (github.event_name == 'workflow_run' && !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion) || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring' || format('first-ring-{0}', github.event_name == 'pull_request' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

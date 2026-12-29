@@ -56,6 +56,35 @@ test.concurrent("a draft that a run cut off left under this number is never take
   expect(p.releases["build-0.9.12"]).not.toHaveProperty("fleetd-bun-linux-x64-0000000000000000");
 });
 
+/** 0.9.12 is out already, as its first publish left it: this one is that publish run again. */
+const out = (dir: string) => {
+  mkdirSync(join(dir, "releases/build-0.9.12"));
+  writeFileSync(join(dir, "releases/build-0.9.12/fleetd-bun-linux-x64-0000000000000000"), "being downloaded\n");
+};
+const OUT = { "fleetd-bun-linux-x64-0000000000000000": "being downloaded\n" };
+
+test.concurrent("a publish run again never deletes the build that is out, also when GitHub doesn't say that it is", async () => {
+  const p = await publish("out-unread", ["before 99 release view build-0.9.12 --json isDraft"], { SIM_HANG: "1" }, out);
+  expect([p.status, p.log]).toEqual([1, expect.stringContaining("couldn't read whether build-0.9.12 is there already")]);
+  expect(p.releases["build-0.9.12"]).toEqual(OUT);
+  expect(p.calls.filter((c) => /^ask release (create|delete|edit|upload) /.test(c))).toEqual([]);
+  // One that GitHub won't let it make, and that turns out to be out, stays too: only a draft goes.
+  const refused = await publish("out-refused", [], { OUT_BY_CREATE: "1" });
+  expect(refused.status).toBe(1);
+  expect(refused.releases["build-0.9.12"]).toEqual(OUT);
+  expect(refused.calls.filter((c) => c.startsWith("ask release delete build-0.9.12"))).toEqual([]);
+});
+
+test.concurrent("a publish run again puts nothing on the build that is out before CI passed", async () => {
+  const [red, passed] = await Promise.all([publish("out-red", [], { WAIT_FOR_CI: "true", CI: "failure" }, out), publish("out-green", [], { WAIT_FOR_CI: "true", CI: "success" }, out)]);
+  expect([red.status, red.releases["build-0.9.12"]]).toEqual([1, OUT]);
+  expect(red.calls.filter((c) => /^ask (release (create|delete|edit|upload)|api -X) /.test(c))).toEqual([]);
+  expect([passed.status, consistent(passed).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
+  expect(passed.releases["build-0.9.12"]).toMatchObject(OUT);
+  const at = (call: RegExp) => passed.calls.findIndex((c) => call.test(c));
+  expect(at(/ci\.yml\/runs/)).toBeLessThan(at(/^ask release upload build-0\.9\.12 /));
+});
+
 test.concurrent("a self-check GitHub refuses to start ends the run red, with the build out: the run's end starts it", async () => {
   const p = await publish("unchecked", [], { NO_DISPATCH: "1" });
   expect([p.status, p.log]).toEqual([1, expect.stringContaining("refused to start its self-check")]);

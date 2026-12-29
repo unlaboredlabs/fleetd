@@ -290,10 +290,11 @@ if [ "$numbered" = true ]; then
     echo "::error::$own is already ${tagged%%[[:space:]]*}'s build, not $RELEASE_SHA's: a build number never goes to two builds (build-release.yml's plan)"
     exit 1
   fi
-  # refused <answer>: ends the publish when GitHub won't have the build's release, with none of it left behind.
+  # refused <answer>: ends the publish when GitHub won't have the build's release, with no draft of it left behind.
+  # Only what is a draft for sure goes: a release that is out may be listed, with its files being downloaded.
   refused() {
     echo "$1" >&2
-    gh release delete "$own" --yes >/dev/null 2>&1 || true
+    if [ "$(gh release view "$own" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$own" --yes >/dev/null 2>&1 || true; fi
     net "$here/overtaken.sh" "$RELEASE_SHA" "$1" || exit 1
     # Nothing is out yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
     # and carries this change. Its number is still free.
@@ -301,8 +302,15 @@ if [ "$numbered" = true ]; then
     exit 0
   }
   # A draft of this number is what a run that was cut off left: it never took the number, so it may be another
-  # commit's, and it goes.
-  draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>/dev/null || true)"
+  # commit's, and it goes. Only GitHub's own "not found" says there is none.
+  if ! draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
+    if ! grep -q "release not found" "$prev/own.err"; then
+      cat "$prev/own.err" >&2
+      echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
+      exit 1
+    fi
+    draft=""
+  fi
   if [ "$draft" = true ]; then
     gh release delete "$own" --yes
     draft=""
@@ -317,6 +325,8 @@ if [ "$numbered" = true ]; then
       sleep 2
     done
   fi
+  # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
+  if [ "$draft" = false ]; then green; fi
   mine=()
   for pin in ${pins[@]+"${pins[@]}"}; do
     [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
@@ -325,11 +335,13 @@ if [ "$numbered" = true ]; then
   if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
   if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
   feeds=()
-  if ! green; then
-    if [ "$draft" = true ]; then gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: the next build deletes it"; fi
-    exit 1
+  if [ "$draft" = true ]; then
+    if ! green; then
+      gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: the next build deletes it"
+      exit 1
+    fi
+    out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
   fi
-  if [ "$draft" = true ]; then out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"; fi
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
   BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" timeout -k 5 "$(net_left)" bun "$here/rollout.ts" add
