@@ -167,6 +167,21 @@ test.each([
   expect(read.inputs).toContain("suite/seeds/");
 });
 
+
+test.each([
+  ["a hard link to it", "ln ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w"],
+  ["a program's own folder in /proc", "cd ../shared && cat /proc/self/cwd/word.txt"],
+  ["a folder it has open", "cat /dev/fd/9/word.txt 9< ../shared"],
+  ["the folder above where a link leads", "ln -s $PWD/src $TMPDIR/l && cat $TMPDIR/l/../../shared/word.txt"],
+  ["another name for a moment", "mv ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w && mv $TMPDIR/w ../shared/word.txt"],
+])("a file read through %s is one it read", async (_, how) => {
+  const { repo } = await changed(write(TEST, `import { expect, test } from "bun:test";\ntest("reads", () => { expect(Bun.spawnSync(["sh", "-c", ${JSON.stringify(how)}]).stdout.toString()).toBe("word\\n"); });\n`));
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("shared/word.txt");
+});
+
 test("a new file beside a module the test or its preload imports changes nothing", async () => {
   expect(await holds(write("suite/src/new.ts", "export {};\n"))).toBe(true);
   expect(await holds(write("suite/test/new.test.ts", "export {};\n"))).toBe(true);

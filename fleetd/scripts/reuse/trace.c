@@ -53,13 +53,16 @@
 /** Paths as they are built and compared; one that doesn't fit is said to be unknown. */
 #define LONG (2 * PATH_MAX)
 
-enum kind { PATH0, AT, OPEN0, OPENAT, OPENAT2, CREAT, EXEC, EXECAT, LIST, WATCH, CONNECT, MOVES };
+enum kind { PATH0, AT, OPEN0, OPENAT, OPENAT2, CREAT, EXEC, EXECAT, LIST, WATCH, CONNECT, MOVES, NAMES, NAMESAT };
 static const struct { int nr; enum kind kind; } calls[] = {
 #ifdef SYS_open
   {SYS_open, OPEN0}, {SYS_creat, CREAT}, {SYS_stat, PATH0}, {SYS_lstat, PATH0}, {SYS_access, PATH0}, {SYS_readlink, PATH0}, {SYS_getdents, LIST},
+  {SYS_link, NAMES}, {SYS_rename, NAMES},
 #endif
   {SYS_openat, OPENAT}, {SYS_openat2, OPENAT2}, {SYS_statx, AT}, {SYS_newfstatat, AT}, {SYS_faccessat, AT}, {SYS_faccessat2, AT}, {SYS_readlinkat, AT},
   {SYS_execve, EXEC}, {SYS_execveat, EXECAT}, {SYS_getdents64, LIST}, {SYS_inotify_add_watch, WATCH}, {SYS_connect, CONNECT},
+  // A file under another name is read there with nothing here to show for it.
+  {SYS_linkat, NAMESAT}, {SYS_renameat, NAMESAT}, {SYS_renameat2, NAMESAT},
   // What changes where a path leads.
   {SYS_chdir, MOVES}, {SYS_fchdir, MOVES}, {SYS_chroot, MOVES}, {SYS_pivot_root, MOVES}, {SYS_unshare, MOVES}, {SYS_setns, MOVES},
   {SYS_mount, MOVES}, {SYS_umount2, MOVES}, {SYS_move_mount, MOVES},
@@ -333,8 +336,29 @@ static int text(pid_t tid, uint64_t from, char *to) {
   return 0; // Too long a name for the kernel too.
 }
 
+/** Makes a path to the caller's own folder of /proc, or its open files in /dev, one that means the same here. */
+static void own_proc(char *path, pid_t tid) {
+  static const char *const all[][2] = {{"/proc/self", ""}, {"/proc/thread-self", ""}, {"/dev/fd", "/fd"}};
+  for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+    const char *rest = below(path, all[i][0]);
+    char to[LONG];
+    if (rest && snprintf(to, sizeof to, "/proc/%d%s%s%s", tid, all[i][1], *rest ? "/" : "", rest) < PATH_MAX) strcpy(path, to);
+  }
+}
+
+/** `path` goes through one of /proc's links to where a program is or a file it has open. */
+static int leads_out(const char *path) {
+  return below(path, "/proc") && (strstr(path, "/cwd") || strstr(path, "/root") || strstr(path, "/fd/"));
+}
+
+static int goes_up(const char *path) {
+  for (const char *at = path; (at = strstr(at, "..")); at += 2)
+    if ((at == path || at[-1] == '/') && (at[2] == '/' || at[2] == 0)) return 1;
+  return 0;
+}
+
 static void path_call(pid_t tid, int dirfd, uint64_t name, enum look look, int exec) {
-  char given[PATH_MAX], dir[LONG], path[LONG], at[LONG], link[32];
+  char given[PATH_MAX], dir[LONG], path[LONG], asked[LONG], at[LONG], link[32];
   if (name == 0 || !text(tid, name, given) || given[0] == 0) return;
   size_t is = strlen(mark);
   if (strncmp(given, mark, is) == 0 && (given[is] == 0 || strcmp(given + is, "-search") == 0) && commands_own(tid)) {
@@ -344,8 +368,9 @@ static void path_call(pid_t tid, int dirfd, uint64_t name, enum look look, int e
   }
   struct thread *t = thread_of(tid);
   if (!place(t)) return;
+  own_proc(given, tid);
   if (given[0] == '/') {
-    if (!join(path, "/", given)) return;
+    if (!join(path, "/", given) || snprintf(asked, sizeof asked, "%s%s", t->root[1] ? t->root : "", given) >= (int)sizeof asked) return;
     if (t->root[1]) {
       strcpy(at, path);
       if (!join(dir, t->root, at + 1)) return;
@@ -357,23 +382,26 @@ static void path_call(pid_t tid, int dirfd, uint64_t name, enum look look, int e
       snprintf(link, sizeof link, "fd/%d", dirfd);
       if (!leads(dir, tid, link)) return; // No such handle: the call fails.
     }
-    if (!join(path, dir, given)) return;
+    if (!join(path, dir, given) || snprintf(asked, sizeof asked, "%s/%s", dir, given) >= (int)sizeof asked) return;
   }
+  // `<link>/..` is the folder above where the link leads, not the one the link is in: only the path as it was asked for says.
+  int up = goes_up(given);
+  if (!up) strcpy(asked, path);
   if (exec && strcmp(strrchr(path, '/'), "/sudo") == 0 && access(path, X_OK) == 0) put('s', "");
   int seen = named_here(at, t, path) && below(at, folder);
-  if (!seen && !t->elsewhere && system_path(path)) return;
+  if (!seen && !up && !t->elsewhere && system_path(path) && !leads_out(path)) return;
   char led[LONG], there[LONG];
-  int found = real(led, t, path);
+  int found = real(led, t, asked);
   if (seen) see(at, look, found);
   if (found) {
     if (strcmp(led, path) != 0 && named_here(there, t, led)) see(there, look, 1);
     return;
   }
   // Nothing by that name: it is still looked for in a folder, which a link may lead to.
-  char *last = strrchr(path, '/');
-  if (seen || last == path) return;
+  char *last = strrchr(asked, '/');
+  if ((seen && !up) || last == asked) return;
   *last = 0;
-  if (real(led, t, path) && strcmp(led, path) != 0 && join(at, led, last + 1) && named_here(there, t, at)) see(there, look, 0);
+  if (real(led, t, asked) && strcmp(led, asked) != 0 && join(at, led, last + 1) && named_here(there, t, at)) see(there, look, 0);
 }
 
 static void connects(pid_t tid, uint64_t from, uint64_t size) {
@@ -434,6 +462,8 @@ static void call(pid_t tid, const struct seccomp_data *data) {
         if (join(at, t->cwd, path)) listed(t, at);
       }
       break;
+    case NAMES: path_call(tid, AT_FDCWD, arg[0], LOOK, 0); path_call(tid, AT_FDCWD, arg[1], MAKES, 0); break;
+    case NAMESAT: path_call(tid, (int)arg[0], arg[1], LOOK, 0); path_call(tid, (int)arg[2], arg[3], MAKES, 0); break;
     case CONNECT: connects(tid, arg[1], arg[2]); break;
     case MOVES:
       if (data->nr == SYS_chdir) path_call(tid, AT_FDCWD, arg[0], LOOK, 0);
