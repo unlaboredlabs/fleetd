@@ -13,12 +13,13 @@ export type Job = {
   names: RegExp;
   /** The folders and files it starts from; `<folder>/` for that folder's names alone, `*` for the whole tree. */
   paths: string[];
-  /** Main's differs from a pull request's: neither says anything about the other. */
+  /** Main's differs from a pull request's: neither says anything about the other, and a pull request's always runs, as people
+   * install what it built from the newest commit (screen_open). */
   own?: boolean;
 };
 
-/** Every job reads the workflows: a change there runs them all. */
-const ALWAYS = [".github", ".gitattributes", ".gitignore"];
+/** Every job reads the workflows, and has its checkout made ready by the code here (only.ts): a change there runs them all. */
+const ALWAYS = [".github", ".gitattributes", ".gitignore", "fleetd/scripts/reuse"];
 
 const DESKTOP = ["app/desktop"];
 
@@ -54,6 +55,7 @@ type Ran = { name: string; status: string; conclusion: string | null };
 
 /**
  * How the jobs `asked` names ended in run `run`, by their keys: true for one all of whose checks passed at the first try.
+ * The nightly run starts them as ci.yml's own (fresh.yml), so there each has `fresh / ` before its name.
  * One still running, cancelled or skipped says nothing, nor does one a second try turned green.
  */
 export async function ended(api: Api, run: number, asked: Record<string, string>): Promise<Map<string, boolean>> {
@@ -64,7 +66,7 @@ export async function ended(api: Api, run: number, asked: Record<string, string>
   const { jobs, total_count } = (await answer.json()) as { jobs: Ran[]; total_count: number };
   if (total_count > jobs.length) return out;
   for (const [id, at] of Object.entries(asked)) {
-    const ran = jobs.filter((job) => JOBS[id]?.names.test(job.name));
+    const ran = jobs.filter((job) => JOBS[id]?.names.test(job.name.replace(/^fresh \/ /, "")));
     if (ran.length > 0 && ran.every((job) => job.conclusion === "success")) out.set(at, true);
     else if (ran.some((job) => job.conclusion === "failure" || job.conclusion === "timed_out")) out.set(at, false);
   }

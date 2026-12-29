@@ -27,7 +27,7 @@ type Data = {
 };
 
 /** Bumped when a kept result no longer means what it did. */
-const VERSION = 1;
+const VERSION = 2;
 /** How many passes are kept for a test, and how many failures: a revert, or two pull requests side by side, find theirs again. */
 const EACH = 4;
 /** A setting no run used for this long is dropped, a runner image that is gone, and a job's result as old. */

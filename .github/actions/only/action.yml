@@ -6,13 +6,28 @@ inputs:
   job:
     description: The job's name in fleetd/scripts/reuse/jobs.ts.
     required: true
+  computer:
+    description: The computer it was planned for, plan.ts's `computer`.
+    required: true
 runs:
   using: composite
   steps:
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version: 1.4.3
-    - shell: bash
+    - id: only
+      shell: bash
       env:
         JOB: ${{ inputs.job }}
-      run: bun fleetd/scripts/reuse/only.ts "$JOB"
+        COMPUTER: ${{ inputs.computer }}
+      run: |
+        bun fleetd/scripts/reuse/only.ts "$JOB" "$COMPUTER"
+        echo "$ImageOS $ImageVersion" > "$RUNNER_TEMP/elsewhere"
+    # Its name alone counts (adopt.ts): a job's end isn't kept for a computer it didn't run on.
+    - if: steps.only.outputs.elsewhere == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}-elsewhere-${{ inputs.job }}-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/elsewhere
+        overwrite: true
+        retention-days: 7

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { outside } from "../scripts/reuse/closure.ts";
 import { JOBS } from "../scripts/reuse/jobs.ts";
+import { keep } from "../scripts/reuse/keep.ts";
 import { leave } from "../scripts/reuse/only.ts";
 import { toStart } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
@@ -23,18 +24,19 @@ const start = (store: Store, at: Tree, setting = "s", main = true) => Object.key
 const CI = { path: ".github/workflows/ci.yml", conclusion: "success" };
 
 /** GitHub with pull request 7's one run, in which the jobs ended so. */
-function run(asked: Record<string, string>, jobs: { name: string; conclusion: string | null }[], fork = false): Api {
+function run(asked: Record<string, string>, jobs: { name: string; conclusion: string | null }[], fork = false, more: string[] = []): Api {
   const left = Store.empty();
   left.ask(asked);
   return async (path) => {
     if (path === "/actions/runs/70/attempts/1") return Response.json(CI);
     if (path.endsWith("/zip")) return new Response(left.bytes() as Uint8Array<ArrayBuffer>);
     if (path === "/actions/runs/70/attempts/1/jobs?per_page=100") return Response.json({ total_count: jobs.length, jobs: jobs.map((job) => ({ status: "completed", ...job })) });
-    return Response.json({ artifacts: [{ id: 1, name: "passes-7-0", expired: false, workflow_run: { id: 70, repository_id: 1, head_repository_id: fork ? 2 : 1 } }] });
+    const names = path.includes("name=") ? ["passes-7-0"] : ["passes-7-0", ...more];
+    return Response.json({ artifacts: names.map((name, i) => ({ id: i + 1, name, expired: false, workflow_run: { id: 70, repository_id: 1, head_repository_id: fork ? 2 : 1 } })) });
   };
 }
 const asked = toStart(["site", "desktop"], Store.empty(), "s", tree(), false, named);
-const after = async (jobs: { name: string; conclusion: string | null }[], fork = false) => (await adopt(run(asked, jobs, fork), 7))?.store ?? Store.empty();
+const after = async (jobs: { name: string; conclusion: string | null }[], fork = false, more: string[] = []) => (await adopt(run(asked, jobs, fork, more), 7))?.store ?? Store.empty();
 const GREEN = [
   { name: "site", conclusion: "success" },
   { name: "desktop-parts (lint)", conclusion: "success" },
@@ -51,7 +53,7 @@ test("main starts no job its pull request passed on the same tree, and none whos
 
 test("a changed file of a job's, a workflow, Bun or the runner's image starts it again", async () => {
   const store = await after(GREEN);
-  for (const path of ["app/desktop/src/a.ts", "app/desktop/package.json", "app/desktop/src/new.ts", "fleetd/src/shared/text.ts", ".github/workflows/ci.yml", ".github/actions/new.yml"]) {
+  for (const path of ["fleetd/scripts/reuse/only.ts", "app/desktop/src/a.ts", "app/desktop/package.json", "app/desktop/src/new.ts", "fleetd/src/shared/text.ts", ".github/workflows/ci.yml", ".github/actions/new.yml"]) {
     expect(start(store, tree({ [path]: "2" }))).toEqual(["site", "desktop"]);
   }
   expect(start(store, tree(), "another image")).toEqual(["site", "desktop"]);
@@ -65,6 +67,41 @@ test("a job that failed, was cancelled, skipped or still runs is started", async
   // A newer push cut its parts off: `desktop` itself, which reports them, is red then, and that says nothing of the files.
   const cut = await after([{ name: "desktop-parts (tests)", conclusion: "cancelled" }, { name: "desktop", conclusion: "failure" }]);
   expect(start(cut.merge(await after(GREEN)), tree())).toEqual([]);
+});
+
+test("a job GitHub ran on another computer than it was planned for says nothing about that one", async () => {
+  expect(start(await after(GREEN, false, ["passes-7-elsewhere-desktop-1"]), tree())).toEqual(["desktop"]);
+  expect(start(await after(GREEN, false, ["passes-7-elsewhere-desktop-packaged-0", "passes-8-elsewhere-desktop-1"]), tree())).toEqual([]);
+});
+
+test("a job that fails on main, or in the nightly run that starts ci.yml's jobs as its own, is started again", async () => {
+  for (const prefix of ["", "fresh / "]) {
+    const store = Store.empty();
+    store.ended("K", true, Date.now() - 1000);
+    const plan = Store.empty();
+    plan.ask({ "desktop-packaged": "K" });
+    const api: Api = async (path) => {
+      if (path.endsWith("/zip")) return new Response(plan.bytes() as Uint8Array<ArrayBuffer>);
+      if (path.includes("/jobs?")) return Response.json({ total_count: 1, jobs: [{ name: `${prefix}desktop-packaged`, status: "completed", conclusion: "failure" }] });
+      return Response.json({ artifacts: [{ id: 1, name: "passes-main-0", expired: false, workflow_run: { id: 9, repository_id: 1, head_repository_id: 1 } }] });
+    };
+    expect((await keep(store, api, 9)).passed("K")).toBe(false);
+  }
+});
+
+test("a pull request builds the Android app anew each time, for whoever installs it from the newest commit; main keeps its own", () => {
+  const android = (main: boolean, store: Store) => toStart(["mobile", "android"], store, "s", tree(), main, named);
+  for (const main of [true, false]) {
+    const store = Store.empty();
+    for (const at of Object.values(android(main, store))) store.ended(at, true, Date.now());
+    expect(Object.keys(android(main, store))).toEqual(main ? [] : ["android"]);
+    expect(Object.keys(android(!main, store))).toEqual(["android"]);
+  }
+});
+
+test("a store from before whole jobs were kept has nothing of theirs, and stops no plan", () => {
+  const old = Bun.gzipSync(JSON.stringify({ version: 1, names: [], at: {}, times: {}, results: {} }));
+  expect(start(Store.from(old), tree())).toEqual(["site", "desktop"]);
 });
 
 test("nothing a fork's run says counts", async () => {

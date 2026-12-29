@@ -70,6 +70,7 @@ jobs:
     outputs:
       tests: ${{ steps.plan.outputs.tests }}
       jobs: ${{ steps.plan.outputs.jobs }}
+      computer: ${{ steps.plan.outputs.computer }}
       kept: ${{ steps.kept.outcome == 'success' }}
       desktop: ${{ steps.desktop.outputs.run }}
       screens: ${{ steps.desktop.outputs.screens }}
@@ -105,7 +106,7 @@ jobs:
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
           if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           # The hub's feature list and default prompts are read by the app's tests and fixtures.
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml .github/desktop-lint.mjs .github/release/desktop-fuses-check.sh \
+          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop fleetd/scripts/reuse .github/workflows/ci.yml .github/desktop-lint.mjs .github/release/desktop-fuses-check.sh \
             fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
             run=false
             echo "app/desktop didn't change."
@@ -168,7 +169,7 @@ jobs:
           fi
           # The nightly run too.
           if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
+          scope app "mobile" app/mobile fleetd/scripts/reuse .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
             app/desktop/src/renderer/src/data/chat-contract.ts \
             app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
             app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
@@ -236,6 +237,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: fleetd-build
+          computer: ${{ needs.scope.outputs.computer }}
       # tsc-rs comes from npm, pinned in bun.lock (its native binary is the @tsc-rs/<platform> package).
       - run: bun install --frozen-lockfile
       - name: Generated files are current (migrations, docs pages, setup steps)
@@ -287,6 +289,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: fleetd-binary
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -527,6 +530,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: desktop
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
@@ -649,6 +653,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: desktop-packaged
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
@@ -696,16 +701,13 @@ jobs:
         # SIGUSR1, and both MP4s must be H.264 with frames.
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/record-smoke.ts
       - name: The web app in Safari's engine, at an iPhone's and an iPad's size
-        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts).
+        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts). In
+        # Playwright's own image of package.json's version, named by its sum: WebKit and the 190 Ubuntu packages it stands on
+        # are part of what this job's result is kept for, and apt would bring that day's.
         run: |
-          # The browser's Ubuntu packages, half a minute's work. The runner's nearest mirror once sent them at 70 kB/s until
-          # the job's own limit cut it off: a try is given up after 2 minutes, and the next ones leave that mirror
-          # out. As root, or the time limit couldn't stop apt.
-          deps() { sudo timeout -k 10 120 "$(command -v node)" node_modules/@playwright/test/cli.js install-deps webkit; }
-          deps || { sudo sed -i /azure/d /etc/apt/apt-mirrors.txt; sudo dpkg --configure -a; deps; } || deps
-          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install webkit
           pnpm build:web
-          node scripts/web-touch-check.ts
+          docker run --rm --ipc=host -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$(command -v node):/usr/local/bin/node:ro" -w "$PWD" \
+            mcr.microsoft.com/playwright:v1.64.1-resolute@sha256:f76885029244e5a384243a930ff283cef67d90653978ee27a77dd4cff8882fb4 node scripts/web-touch-check.ts
 
   desktop-budgets-plan:
     # Whether the budgets passed on the same files before. Their time is only worth what the same image measured, and no job on
@@ -718,6 +720,7 @@ jobs:
       actions: read
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      computer: ${{ steps.plan.outputs.computer }}
     env:
       PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
     steps:
@@ -774,6 +777,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: desktop-budgets
+          computer: ${{ needs.desktop-budgets-plan.outputs.computer }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
@@ -848,6 +852,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: desktop-mac-layout
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
@@ -884,6 +889,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: mobile
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -916,6 +922,7 @@ jobs:
       - uses: ./.github/actions/only
         with:
           job: android
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24

@@ -6,7 +6,7 @@
 // request's earlier runs, or one of the pull requests a batch or a push to main names (adopt.ts). `<store.gz>`: main's, where
 // there is one. Writes what it took over from pull requests to `<out>`, and the jobs to $GITHUB_OUTPUT as `tests`:
 // `[{"part":1,"engine":true,"names":"a b"}]`, empty when nothing has to run. Of the whole jobs $JOBS names (jobs.ts), those
-// no kept result holds for go there as `jobs`, `["desktop"]`. With `jobs` only those are planned. TEST_REUSE=off runs everything.
+// no kept result holds for go there as `jobs`, `["desktop"]`, and as `computer` the word for the one they were planned for. With `jobs` only those are planned. TEST_REUSE=off runs everything.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api, github, numbers } from "./adopt.ts";
@@ -64,14 +64,16 @@ export function fixed(tests: { name: string; ms: number; engine: boolean }[]): P
 /** The tests of `tree` no result of `store` holds for. */
 export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
 
-/** Of the jobs `wanted`, those no result of `store` holds for, each with its key. */
+/** Of the jobs `wanted`, those that run: no result of `store` holds for them, or they always do (jobs.ts); each with its key. */
 export function toStart(wanted: string[], store: Store, setting: string, tree: Tree, main: boolean, outside: Outside): Record<string, string> {
-  const keys = wanted.map((id): [string, string] => {
+  const start: Record<string, string> = {};
+  for (const id of wanted) {
     const job = JOBS[id];
     if (!job) throw new Error(`no such job: ${id}`);
-    return [id, key(id, job, setting, tree, main, outside)];
-  });
-  return Object.fromEntries(keys.filter(([, at]) => !store.passed(at)));
+    const at = key(id, job, setting, tree, main, outside);
+    if ((job.own && !main) || !store.passed(at)) start[id] = at;
+  }
+  return start;
 }
 
 type Repo = { id: number } | null;
@@ -112,11 +114,12 @@ if (import.meta.main) {
   const tests = only === "jobs" ? [] : testsOf(tree);
   const run = off ? tests : toRun(tests, store, where(repo, JOB), tree);
   const wanted = (env.JOBS ?? "").split(/\s+/).filter(Boolean);
-  const start = toStart(wanted, off ? Store.empty() : store, word(computer()), tree, main, (folders) => outside(repo, tree, folders));
+  const here = word(computer());
+  const start = toStart(wanted, off ? Store.empty() : store, here, tree, main, (folders) => outside(repo, tree, folders));
   theirs.ask(start);
   writeFileSync(out, theirs.bytes());
   const jobs = (main ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));
-  appendFileSync(env.GITHUB_OUTPUT!, `tests=${JSON.stringify(jobs)}\njobs=${JSON.stringify(Object.keys(start))}\n`);
+  appendFileSync(env.GITHUB_OUTPUT!, `tests=${JSON.stringify(jobs)}\njobs=${JSON.stringify(Object.keys(start))}\ncomputer=${here}\n`);
   console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? ` (${off})` : ""}; ${theirs.size} results of pull requests taken over`);
   if (wanted.length > 0) console.log(`Jobs to run: ${Object.keys(start).join(" ") || "none"}; passed on the same files: ${wanted.filter((id) => !(id in start)).join(" ") || "none"}`);
 }

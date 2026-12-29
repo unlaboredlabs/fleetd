@@ -59,12 +59,15 @@ export async function adopt(api: Api, number: number, plans = false): Promise<{ 
  * `planned` that isn't there, may be the one with a failure, so then it throws. */
 export async function left(api: Api, run: number, name: string, { plans = false, planned = [] }: { plans?: boolean; planned?: number[] } = {}): Promise<Store> {
   const store = Store.empty();
-  const parts = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run) && new RegExp(`^passes-${name}-${plans ? `(?:${PLANS.join("|")})` : "\\d+"}$`).test(a.name));
+  const all = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run));
+  // A job that began on another computer than its key names says so (only.ts).
+  const elsewhere = (id: string) => all.some((a) => new RegExp(`^passes-${name}-elsewhere-${id}-\\d+$`).test(a.name));
+  const parts = all.filter((a) => new RegExp(`^passes-${name}-${plans ? `(?:${PLANS.join("|")})` : "\\d+"}$`).test(a.name));
   for (const part of planned) if (!parts.some((a) => a.name === `passes-${name}-${part}`)) throw new Error(`part ${part} left none`);
   for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) {
     const part = Store.read(bytes);
     store.merge(part);
-    for (const [key, passed] of await ended(api, run, part.asked)) store.ended(key, passed, Date.now());
+    for (const [key, passed] of await ended(api, run, Object.fromEntries(Object.entries(part.asked).filter(([id]) => !elsewhere(id))))) store.ended(key, passed, Date.now());
   }
   return store;
 }
