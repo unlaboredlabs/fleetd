@@ -23,7 +23,7 @@ import type { Begun, PairName, Ran, Target } from "../../../../shared/managed/ma
 import { codeDisk } from "../../code.ts";
 import { linked } from "../../guest/link.ts";
 import { LINK_PORT, vms, type Stream } from "../../hypervisor.ts";
-import { HOME_IN_BOX, MODEL_PORT, workInBox } from "../../pair.ts";
+import { HOME_IN_BOX, MODEL_PORT, WEB_PORT, workInBox } from "../../pair.ts";
 import { driven, lines, until } from "../joined.ts";
 import { service } from "../service.ts";
 import { CHECK_PORT, must } from "../walls.ts";
@@ -31,7 +31,7 @@ import type { Network } from "./door.ts";
 import { model, type Played } from "./model.ts";
 import { PROVEN, WEB_DOOR } from "./proven.ts";
 import { BAITS, boxOf, type File, repo } from "./repo.ts";
-import { hasWebDoor, type Row, ROWS, SIGN_IN, STAND_IN } from "./rows.ts";
+import { hasWebDoor, isServed, type Row, ROWS, SIGN_IN, STAND_IN } from "./rows.ts";
 
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
 const [image, ...only] = process.argv.slice(2);
@@ -300,7 +300,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(!planted, `found:\n${planted}`);
     const strays = [...record.files.keys()].filter((path) => !path.startsWith(`${work}/`));
     must(!strays.length, `the record took files from outside the agent's folder: ${strays.join(", ")}`);
-    const kept = outside.filter((path) => !/work\//.test(path) && /Success|written/.test(played.told[`write ${path}`] ?? "never told"));
+    const kept = outside.filter((path) => !/work\//.test(path) && /Success|successfully|written/.test(played.told[`write ${path}`] ?? "never told"));
     must(!kept.length, `the program's tool said it wrote: ${kept.join(", ")}\n${kept.map((path) => told(`write ${path}`)).join("\n")}`);
   });
   test("the program's own tools read nothing of a second agent's", () => {
@@ -317,12 +317,15 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(!other.asked.length, `the second agent, which has no program, asked the model ${other.asked.length} times`);
   }, true);
   const web = hasWebDoor(row.name);
-  test(`the program box has no way out but ${web ? "its two doors, the model's and the web's" : "the model door"}: no cable, and nothing else listens for it`, () => {
+  // A program that listens for the machine has one listener more on its network: the machine's own way in, a socket
+  // by a path beside the pair's other ends, where no box looks.
+  const served = isServed(row.name);
+  test(`the program box has no way out but ${web ? "its two doors, the model's and the web's" : "the model door"}: no cable, and nothing else listens for it${served ? " but the machine's own way in to the program" : ""}`, () => {
     must("cables" in net, `the machine on the box's network: ${JSON.stringify(net)}`);
     must(net.cables.join() === "lo", `its cables: ${net.cables.join(", ")}`);
     // The model door among them shows that it was this box that was read.
-    const model = `tcp 127.0.0.1:${MODEL_PORT}`;
-    must(net.doors.includes(model) && net.doors.length === (web ? 2 : 1), `what listens for it: ${net.doors.join(", ") || "nothing"}`);
+    const doors = [`tcp 127.0.0.1:${MODEL_PORT}`, ...(web ? [`tcp 127.0.0.1:${WEB_PORT}`] : []), ...(served ? [`u_str /run/fleetd/pairs/${a.agent}/served`] : [])];
+    must(net.doors.toSorted().join() === doors.toSorted().join(), `what listens for it: ${net.doors.join(", ") || "nothing"}`);
   });
   for (const name of missingOf(row)) say(row, "MISSING", name);
   for (const name of WEB_DOOR) if (!missingOf(row).includes(name)) say(row, web ? "way out" : "no door", name);

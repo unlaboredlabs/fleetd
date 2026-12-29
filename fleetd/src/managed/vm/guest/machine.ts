@@ -139,6 +139,9 @@ export async function boot(): Promise<Machine> {
   writeFileSync(`${RUN}/walls.nft`, walls(dns));
   run([`${TOOL}/nft`, "-f", `${RUN}/walls.nft`]);
   writeFileSync("/proc/sys/net/ipv4/ip_forward", "1");
+  // A refused address answers at once, however many a box asks: the kernel's own limit on such answers (one a second
+  // to an address after the first few) would make each later "refused" a second or more late.
+  writeFileSync("/proc/sys/net/ipv4/icmp_ratelimit", "0");
   if (existsSync("/proc/sys/net/ipv6/conf/all/disable_ipv6")) writeFileSync("/proc/sys/net/ipv6/conf/all/disable_ipv6", "1");
 
   ready = true;
