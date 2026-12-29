@@ -30,6 +30,8 @@ const gateway = [...wrapper, FLEETD_IN_BOX, "mcp-gateway"];
 const extra = { tools: { command: "/bin/sh", args: [...wrapper.slice(1), "test-tools"] } };
 const tools = JSON.stringify({ mcpServers: { fleetd: { command: "/bin/sh", args: [...wrapper.slice(1), FLEETD_IN_BOX, "agent-mcp"] }, ...extra } });
 const gatewayEnv = JSON.stringify({ mcpServers: extra });
+/** What the programs set on their commands, so a tool knows that an agent runs it. */
+const MARKS = { CLAUDECODE: "1", AI_AGENT: "local", CODEX_CI: "1", CODEX_THREAD_ID: thread, OPENCODE: "1" };
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const stop of cleanup.splice(0)) await stop(); });
 
@@ -116,7 +118,7 @@ class Service {
                 break;
               }
               this.environments.push(m.env);
-              if (m.argv[3] !== "tool-server") expect(m.env).toEqual({ LANG: "C" });
+              if (m.argv[3] !== "tool-server") expect(m.env).toEqual({ LANG: "C", ...MARKS });
               if (this.refused.length) {
                 send({ t: "end", op: m.op, result: { how: "not run", why: "edit conflict" }, refused: this.refused.splice(0), output: [0, 0] });
                 break;
@@ -340,7 +342,7 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     const ended = Promise.withResolvers<number>();
     const stream = shell({ exe: "/bin/bash", argv, cwd: "/work", env: {
       XAI_API_KEY: "local", CURSOR_PRIVATE_INFERENCE_API_KEY: "local", GROK_HOME: "local", FLEETD_GROK_PIPE: "1",
-      LANG: "C", [agy.GATEWAY_ENV]: gatewayEnv, OPENCODE_PASSWORD: "local", OPENCODE_DISABLE_PROJECT_CONFIG: "1", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
+      LANG: "C", ...MARKS, [agy.GATEWAY_ENV]: gatewayEnv, OPENCODE_PASSWORD: "local", OPENCODE_DISABLE_PROJECT_CONFIG: "1", GEMINI_API_KEY: "local", GOOGLE_GEMINI_BASE_URL: "local", AGY_ACP_FORCE_FILE_STORAGE: "1", CLAUDE_CODE_MESSAGING_TOKEN: "omitted", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/agent",
       HTTP_PROXY: "local", https_proxy: "local", NO_PROXY: "localhost", ANTHROPIC_API_KEY: "local", CLAUDE_CODE_OAUTH_TOKEN: "local", [codex.AUTH_ENV]: "local",
     } }, {
       out() {}, err(bytes) { output += Buffer.from(bytes); }, exit: ended.resolve,
@@ -1222,7 +1224,7 @@ for (const kind of ["claude", "codex", "antigravity", "grok", "opencode"] as con
       f.service.end!();
       expect((await ran).code).toBe(0);
     }
-    const clean = { LANG: "C" };
+    const clean = { LANG: "C", ...MARKS };
     const server = { ...clean, FLEETD_MONITOR_SOCK: "/home/fleetd/.fleetd/node/monitor.sock" };
     expect(f.service.environments).toEqual([server, { ...server, [agy.GATEWAY_ENV]: gatewayEnv }, clean, server]);
   });
