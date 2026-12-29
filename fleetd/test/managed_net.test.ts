@@ -38,6 +38,13 @@ test.skipIf(!way)("a machine reaches the public internet and nothing else, and n
     again: walled,
     // The same machine with the walls taken away: it is they that hold.
     without: { internet: true, "other machine": true, "its gateway, the server": true, "the server's public address": true, "the other machine's gateway": true, "private neighbour": true, "metadata address": true },
+    // Another table's rules that drop what a server passes on: no machine would have a way out, and the walls say it.
+    stranger: {
+      "the walls say": "another firewall on this server drops what it passes on, so a machine would have no way out: turn it off (ip filter FORWARD)",
+      "a machine reaches the internet": false,
+      "the walls are up": true,
+      "with it gone, the walls say": "nothing",
+    },
     // A machine that went, with an answer to it still to come: the next one isn't given its address while the kernel
     // remembers, nor the port the first left from. With the address put there by hand, the answer arrives.
     after: {
