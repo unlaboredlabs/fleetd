@@ -419,7 +419,7 @@ jobs:
           ../../.github/release/mobile-sign.sh ios-project
       - name: Archive
         run: >-
-          ../../.workflow/.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive"
+          ../../.workflow/.github/release/ios-build.sh archive "$RUNNER_TEMP/fleetd.xcarchive"
           ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+"SOURCEMAP_FILE=$RUNNER_TEMP/ios.map"}
       - name: Source map
         if: env.EXPO_PUBLIC_FLEETD_SHARE_USAGE != ''
