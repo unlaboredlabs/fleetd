@@ -74,7 +74,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in, in a
       // file only it names so. A repository's own hook comes this way too, and doesn't end so: all of it counts.
       // The rest around the text changes with its versions: a text not found is "", which goes to the computer and is counted.
-      if (/>\|?\s*[^\s'"`;&|$()<>]*\/claude-\w+-cwd\s*$/.test(script)) {
+      if (/>\|?\s*\/(?:[^\s'"`;&|$()<>]*\/)?claude-[0-9a-f]{4,}-cwd\s*$/.test(script)) {
         const last = lastEval(script);
         return { command: last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "" };
       }
