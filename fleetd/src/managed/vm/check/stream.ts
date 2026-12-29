@@ -131,8 +131,8 @@ await wall("a cut stream leaves the pairs running, and the next one finds them",
   must((await late(1000, waiting)) === "late", "a model call was answered while there is no stream");
   must(all.get("a")!.command.alive(), "the pair's command ended with the stream");
   s = dial();
-  same(await waiting, [200, named(a1, "model")], "a model call made while there was no stream");
   same(await s.ask({ ask: "pairs" }), [a1, b1], "the pairs on the next stream");
+  same(await waiting, [200, named(a1, "model")], "a model call made while there was no stream");
   same([await s.talk({ ...a1, to: "driver" }), await call("a")], ["a/1/driver\n", [200, named(a1, "model")]], "a channel each way on the next stream");
   command.kill(9);
 });

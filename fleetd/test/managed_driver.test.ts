@@ -136,7 +136,7 @@ class Between {
   cut = false;
   #model = "";
   #service?: ReturnType<typeof serviceEnd>;
-  readonly #line = machineLink({ joined() {} } as unknown as Asked, 1500);
+  readonly #line = machineLink({ joined() {}, pairs: () => [] } as unknown as Asked, 3000);
   readonly #server = createServer((socket) => void this.#line.door({ agent: "a", make: 1 }, "model", socket.on("error", () => {})));
 
   async open(upstream: string, model: string) {
@@ -163,6 +163,14 @@ class Between {
       }, 20));
     });
     this.#line.join(machine);
+    void this.#service.ask({ ask: "pairs" }).catch(() => {});
+  }
+  /** A stream that reaches no instance: nothing on it is read until it is cut. */
+  async nobody(ms: number) {
+    const [machine, far] = ends();
+    this.#line.join(machine);
+    await Bun.sleep(ms);
+    far.destroy();
   }
   leave() { this.#service!.cut(); }
   close() {
@@ -1031,7 +1039,7 @@ test("managed Grok Build refuses account sign-in before writing any program file
 const models = (service: Service) => service.order.filter(m => m === "model").length;
 const long = { input: [{ type: "message", role: "user", content: "x".repeat(400_000) }] };
 
-test("Codex: a model call the service refuses, or that finds no stream, waits and arrives once and whole", async () => {
+test("Codex: a model call the service refuses, or that finds no stream or one no instance took, waits and arrives once and whole", async () => {
   const between = new Between();
   const f = await fixture("codex", undefined, "key", between);
   f.send("hold");
@@ -1042,7 +1050,7 @@ test("Codex: a model call the service refuses, or that finds no stream, waits an
     else between.leave();
     const pending = f.request(long);
     if (!there) {
-      expect(await Promise.race([pending, Bun.sleep(400)])).toBeUndefined();
+      expect(await Promise.race([pending, between.nobody(400)])).toBeUndefined();
       between.join();
     }
     const answer = await pending;
@@ -1066,9 +1074,9 @@ test("Codex: a model call refused for too long fails in plain words, one given u
   expect(models(f.service)).toBe(0);
   between.refused = 0;
   const socket = createConnection(join(f.dir, "upstream")).on("error", () => {});
-  socket.write("POST /model?a=1 HTTP/1.1\r\nhost: a\r\ncontent-length: 400000\r\n\r\n" + "x".repeat(400_000));
+  socket.write("POST /model?a=1 HTTP/1.1\r\nhost: a\r\ncontent-length: 16897216\r\n\r\n" + "x".repeat(16_897_216));
   await until(() => between.refused > 0);
-  socket.end();
+  await new Promise<void>(sent => socket.end(sent));
   await Bun.sleep(50);
   between.refuse = 0;
   await Bun.sleep(700);

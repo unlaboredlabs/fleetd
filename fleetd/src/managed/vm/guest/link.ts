@@ -33,15 +33,17 @@ export type Link = {
 
 /**
  * A model call waits this long for the service to take it, then its connection is ended and the program's driver says
- * so. While a workspace changes instances the service refuses its calls, or there is no stream, and Codex and
- * Antigravity end their turn on a refusal. Only a call that no instance read goes again: one whose stream was cut after
- * it was sent may have reached the model. Shorter than the silence that has an agent stopped as stuck (hub/watchdog/rules.ts).
+ * so. While a workspace changes instances the service refuses its calls, or there is no stream, or one that no instance
+ * took yet, and Codex and Antigravity end their turn on a refusal. Only a call that no instance read goes again: one
+ * whose stream was cut after it was sent may have reached the model. Shorter than the silence that has an agent stopped
+ * as stuck (hub/watchdog/rules.ts).
  */
 const MODEL_WAIT_MS = 5 * 60_000;
 /** The pause before a call goes again, twice as long each time up to the most. */
 const AGAIN_MS = { first: 250, most: 2_000 };
-/** What of a waiting call is read meanwhile: nearly any call whole, so that one given up is seen to end and isn't sent. */
-const MODEL_AHEAD = 16 << 20;
+/** What of a waiting call is read meanwhile: any call whole, as the service takes none over 64 MB, so that one given up is
+ * seen to end and isn't sent. */
+const MODEL_AHEAD = 65 << 20;
 
 /** The first channel number the machine gives its own channels; from NODE_CHANNELS up they are the service's. */
 const FIRST = 2;
@@ -174,6 +176,8 @@ const secrets = (value: unknown, what: string): Secret[] => {
 
 export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   let mux: Mux | undefined;
+  /** The stream that asked something. Until one did it may have reached no instance, and is cut with nothing on it read. */
+  let taken: Mux | undefined;
   let next = FIRST;
   const answer = async (q: Record<string, unknown>): Promise<unknown> => {
     if (q.ask === "pairs") return asked.pairs();
@@ -209,10 +213,13 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
       mux?.close("a newer stream took its place");
       const mine: Mux = new Mux(stream, {
         // An answer for a stream that is gone goes nowhere: the service asks again on the next.
-        control: (q) => void answer(q).then(
-          (ok) => mine.control({ id: q.id, ok }),
-          (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
-        ),
+        control: (q) => {
+          taken = mine;
+          void answer(q).then(
+            (ok) => mine.control({ id: q.id, ok }),
+            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
+          );
+        },
         open: (channel, target) => {
           const to = target as unknown as Record<string, unknown> | null;
           if (channel < NODE_CHANNELS || to === null || typeof to !== "object" || !ENDS.includes(to.to as End)) return undefined;
@@ -252,7 +259,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
           if (sent?.length) end.unshift(sent);
           setTimeout(() => ask(Math.min(pause * 2, AGAIN_MS.most)), pause);
         };
-        if (!mux) return again();
+        if (!mux || mux !== taken) return again();
         mux.open(next++, target, end, again);
       };
       ask(AGAIN_MS.first);
