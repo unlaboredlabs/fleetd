@@ -735,7 +735,7 @@ test("the model's command is for placement only, including quotes inside Claude'
   const { program } = await fixture("claude");
   const input = "rg -n 'some text' src | head";
   for (const escape of ["'\\''", "'\"'\"'"]) {
-    const script = `source /tmp/wrap && eval '${input.replaceAll("'", escape)}' < /dev/null && pwd -P >| /tmp/claude-6821-cwd`;
+    const script = `source /tmp/wrap && \\builtin shopt -u extglob && eval '${input.replaceAll("'", escape)}' < /dev/null && pwd -P >| /tmp/claude-6821-cwd`;
     const argv = ["/bin/bash", "-c", script];
     expect(program.command(argv)).toEqual({ command: input });
     expect(argv[2]).toBe(script);
@@ -768,11 +768,12 @@ test.each(Object.entries(WRAPPED))("the model's command is found in what Claude 
 
 test("a wrapper of Claude Code's that isn't known has no command, and its saving of the login shell is its own", async () => {
   const { program } = await fixture("claude");
-  expect(program.command(["bash", "-c", "source /tmp/wrap && run 'ls' && pwd -P >| /tmp/claude-6821-cwd"])).toEqual({ command: "" });
-  expect(program.command(["bash", "-c", "source /tmp/wrap && eval 'ls' && note >| /tmp/claude-6821-cwd"])).toEqual({ command: "" });
+  expect(program.command(["bash", "-c", "source /tmp/wrap && \\builtin shopt -u extglob && run 'ls' && pwd -P >| /tmp/claude-6821-cwd"])).toEqual({ command: "" });
+  expect(program.command(["bash", "-c", "source /tmp/wrap && \\builtin shopt -u extglob && eval 'ls' && note >| /tmp/claude-6821-cwd"])).toEqual({ command: "" });
   // A hook of the repository's that only looks like one: all of it counts, not a part.
   for (const hook of ["eval 'cd app' && docker build \"$(pwd)\"", "eval 'cd app' && pwd >.cwd&&make", "docker compose up -d && eval 'cd app' && pwd > .cwd",
-    "docker compose up -d && eval 'cd app' && pwd > ./claude-build-cwd", "docker compose up -d && eval 'cd app' && pwd > ./claude-1234-cwd", "docker compose up -d && eval 'cd app' && pwd > /tmp/claude-build-cwd"])
+    "docker compose up -d && eval 'cd app' && pwd > ./claude-build-cwd", "docker compose up -d && eval 'cd app' && pwd > ./claude-1234-cwd", "docker compose up -d && eval 'cd app' && pwd > /tmp/claude-build-cwd",
+    "docker compose up -d && eval 'cd app' && pwd > /work/claude-1234-cwd", "docker compose up -d && eval 'cd app' && pwd > /tmp/claude-1234-cwd"])
     for (const flags of [["-c"], ["-c", "-l"]]) expect(program.command(["/bin/bash", ...flags, hook])).toEqual({ command: hook });
   expect(program.command(["bash", "-c", "./hook.sh one"])).toEqual({ command: "./hook.sh one" });
   const saving = "SNAPSHOT_FILE=/home/fleetd/.claude/shell-snapshots/snapshot-bash-1.sh\n      printf 'eval %q > /dev/null 2>&1\\n' \"$(declare -f \"$func\")\" >> \"$SNAPSHOT_FILE\"";

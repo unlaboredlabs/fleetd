@@ -75,10 +75,11 @@ function literal(text: string): string | undefined {
   return out;
 }
 
-/** The last `eval` of a script that isn't inside a quoted text, with one word after it: what it runs, and what follows. */
-export function lastEval(script: string): { runs: string | undefined; then: string } | undefined {
+/** The last `eval` of a script that isn't inside a quoted text, with one word after it: what comes before, what it runs, and what follows. */
+export function lastEval(script: string): { before: string; runs: string | undefined; then: string } | undefined {
   let found: ReturnType<typeof lastEval>;
   let after = false;
+  let before = "";
   for (let at = 0; at < script.length;) {
     if (script[at] === "#") {
       at = script.indexOf("\n", at);
@@ -92,8 +93,9 @@ export function lastEval(script: string): { runs: string | undefined; then: stri
       continue;
     }
     at += text.length;
-    if (after) found = { runs: literal(text), then: script.slice(at) };
+    if (after) found = { before, runs: literal(text), then: script.slice(at) };
     after = !after && literal(text) === "eval";
+    if (after) before = script.slice(0, at - text.length);
   }
   return found;
 }
