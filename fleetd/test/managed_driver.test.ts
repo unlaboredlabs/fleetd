@@ -51,10 +51,16 @@ class Service {
   grokReply?: "cut" | "refuse";
   cut = false;
   plan?: () => Response;
+  /** What the model says to Claude Code and Codex, instead of half an answer. */
+  reply?: (request: Request) => Response | Promise<Response>;
   readonly requests: string[] = [];
   watch?: (request: WatchRequest, finish: (out: string, code?: number, limit?: "time") => void) => void;
   readonly environments: Record<string, string>[] = [];
   conversation = Buffer.alloc(0);
+  /** The conversation at each save. */
+  readonly saved: Buffer[] = [];
+  /** The link breaks at the next save. */
+  lost = false;
   notice?: string;
   hold = false;
   through?: () => void;
@@ -91,10 +97,12 @@ class Service {
               break;
             }
             case "talk":
+              if (this.lost) return service.close();
               this.conversation = Buffer.concat([this.conversation.subarray(0, m.at), data]);
               if (m.turnEnded) this.order.push("turn ended");
               if (m.last) {
                 this.refused = [];
+                this.saved.push(this.conversation);
                 send({ t: "talked", length: this.conversation.length });
               }
               break;
@@ -188,6 +196,8 @@ class Between {
   }
 }
 
+const models = (service: Service) => service.order.filter(m => m === "model").length;
+
 type Kind = "opencode" | "claude" | "codex" | "antigravity" | "grok";
 async function fixture(kind: Kind, service = new Service(), auth: "key" | "account" | "none" = "key", between?: Between) {
   const dir = mkdtempSync(join(tmpdir(), "driver-"));
@@ -259,16 +269,12 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       service.requests.push(await request.clone().text());
       if (new URL(request.url).pathname === "/v1internal:loadCodeAssist") return service.plan?.() ?? Response.json({});
       expect(request.headers.has("content-encoding")).toBe(false);
-      if (isAgy) {
-        expect(request.headers.get("x-goog-api-key")).toBe(google ? null : local);
-        expect(service.conversation.includes("call-1:*************:ok")).toBe(true);
-      }
+      if (isAgy) expect(request.headers.get("x-goog-api-key")).toBe(google ? null : local);
       expect(request.headers.get("authorization")).toBe(apiKey || (isAgy && !google) ? null : `Bearer ${local}`);
       expect(request.headers.get("x-api-key")).toBe(apiKey ? local : null);
       if (isClaude && !apiKey) expect(request.headers.get("anthropic-beta")).toBe("account");
       if (kind === "opencode") {
         expect(new URL(request.url).pathname).toBe("/x/chat/completions");
-        expect(service.conversation.includes("[hidden]")).toBe(true);
         service.order.push("model");
         return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
       }
@@ -276,12 +282,12 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
       await request.json();
       service.order.push("model");
       if (isGrok) {
-        expect(service.conversation.includes("*************")).toBe(true);
         if (service.grokReply === "refuse") return Response.json({ error: { message: "The request was refused." } }, { status: 403 });
         return new Response(service.grokReply === "cut" ? 'data: {"type":"response.created"}\n\n' : 'data: {"type":"response.completed"}\n\n', { headers: { "content-type": "text/event-stream" } });
       }
       if (google) return new Response(`data: {"response":{"candidates":[${service.cut ? "" : '{"finishReason":"STOP"}'}]}}\n\n`, { headers: { "content-type": "text/event-stream" } });
       if (isAgy) return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { "content-type": "text/event-stream" } });
+      if (service.reply) return service.reply(request);
       return new Response(new ReadableStream({ start(c) { c.enqueue(Buffer.from("half")); } }));
     },
   });
@@ -348,8 +354,8 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     const code = await ended.promise;
     return { code, output };
   };
-  const request = (body: object, key: string = local, compressed = false) => fetch("http://localhost/model?a=1", {
-    unix: doors.model, method: "POST",
+  const request = (body: object, key: string = local, compressed = false, signal?: AbortSignal) => fetch("http://localhost/model?a=1", {
+    unix: doors.model, method: "POST", signal,
     headers: apiKey ? { "x-api-key": key } : { authorization: `Bearer ${key}`, "anthropic-beta": "account", ...(compressed ? { "content-encoding": "zstd" } : {}) },
     body: compressed ? zstdCompressSync(Buffer.from(JSON.stringify(body))) : JSON.stringify(body),
   });
@@ -394,7 +400,7 @@ for (const kind of ["claude", "codex"] as const) {
     expect(kind === "claude" ? resumed.argv.join(" ") : resumed.seen()).toContain(kind === "claude" ? "--resume" : "thread/resume");
   }, 15000);
 
-  test(`${kind}: edits and tool results are saved before a model request, a crash after half an answer never replays work`, async () => {
+  test(`${kind}: edits and tool results are saved before the model's answer, a crash after half an answer never replays work`, async () => {
     const f = await fixture(kind);
     const { service } = f;
     f.send("hold");
@@ -406,20 +412,22 @@ for (const kind of ["claude", "codex"] as const) {
     const body = kind === "claude" ? { messages: [result.message] } : { input: [result.payload, { type: "message", role: "user", content: "follow-up" }] };
     expect((await f.request(body, "another-start")).status).toBe(403);
     expect(service.order).not.toContain("gate");
-    const pending = f.request(body, undefined, kind === "codex");
+    let answered = false;
+    const pending = f.request(body, undefined, kind === "codex").finally(() => answered = true);
     service.hold = true;
+    await until(() => models(service) === 1);
     await Bun.sleep(25);
     expect(service.through).toBeUndefined();
-    expect(service.order).not.toContain("model");
     appendFileSync(f.native, JSON.stringify(result) + "\n");
     await until(() => !!service.through);
     expect(service.record.text("/work/a")).toBe("new");
+    expect(answered).toBe(false);
     service.hold = false;
     service.through!();
     const answer = await pending;
     const stream = answer.body!.getReader();
     expect((await stream.read()).value).toEqual(Buffer.from("half"));
-    expect(service.order.slice(-3)).toEqual(["gate", "talk", "model"]);
+    expect(service.order).toEqual(["hello", "model", "gate", "talk"]);
     expectMasked(service);
     const shell = f.command();
     await until(() => !!service.end);
@@ -470,6 +478,222 @@ for (const kind of ["claude", "codex"] as const) {
     await until(() => f.seen().includes("interrupt"));
   }, 15000);
 }
+
+/** A tool result is in the program's log and its question to the model is out, while the service still saves. */
+async function question(kind: "claude" | "codex", service = new Service(), run_id: string = crypto.randomUUID(), model = "model-1") {
+  const f = await fixture(kind, service);
+  f.client.send({ Send: { text: "hold", run_id, mode: "plain" } });
+  await until(() => f.seen().includes("hold"));
+  const result = kind === "claude"
+    ? { message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "built" }] } }
+    : { payload: { type: "function_call_output", call_id: "call", output: "built" } };
+  appendFileSync(f.native, JSON.stringify(result) + "\n");
+  service.hold = true;
+  const body = { model, ...(kind === "claude" ? { messages: [result.message] } : { input: [result.payload] }) };
+  let answered = false;
+  const stop = new AbortController();
+  const answer = f.request(body, undefined, false, stop.signal).finally(() => answered = true);
+  answer.catch(() => {});
+  await until(() => models(service) === 1 && !!service.through);
+  return { ...f, body, answer, stop: () => stop.abort(), answered: () => answered, save: () => { service.hold = false; service.through!(); } };
+}
+
+const said = (...events: object[]) => new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+/** A whole answer that took 5 tokens, 7 from the cache and 2 to it, and 40 of output. */
+const spent = {
+  claude: () => said(
+    { type: "message_start", message: { usage: { input_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 2, output_tokens: 1 } } },
+    { type: "message_delta", usage: { output_tokens: 40 } }),
+  codex: () => said({ type: "response.completed", response: { usage: { input_tokens: 14, input_tokens_details: { cached_tokens: 7, cache_write_tokens: 2 }, output_tokens: 40 } } }),
+};
+const took = {
+  claude: { model: "model-1", inputTokens: 5, cacheReadTokens: 7, cacheWriteTokens: 2, runOutputTokens: 40 },
+  codex: { model: "model-1", inputTokens: 14, cacheReadTokens: 7, cacheWriteTokens: 2, runOutputTokens: 40 },
+};
+/** What Usage counts apart from the runs' own, by the run it is for. */
+const counted = (events: Record<string, any>[]) => events.flatMap(e => e.Spans ?? []).filter(s => s.kind === "run" && s.runId.endsWith("-leftover"))
+  .map(s => [s.runId.slice(0, -"-leftover".length - 37), s.extra]);
+
+for (const kind of ["claude", "codex"] as const) {
+  test(`${kind}: a save and the model's answer take as long as the longer of the two`, async () => {
+    for (const [save, think] of [[2000, 1500], [500, 1000]] as const) {
+      const service = new Service();
+      service.reply = async () => (await Bun.sleep(think), spent[kind]());
+      const f = await fixture(kind, service);
+      f.send("hold");
+      await until(() => f.seen().includes("hold"));
+      service.hold = true;
+      const from = performance.now();
+      const answer = f.request(kind === "claude" ? { messages: [] } : { input: [] }).then(r => r.text());
+      await until(() => !!service.through);
+      setTimeout(service.through!, save);
+      expect(await answer).toContain("40");
+      const ms = performance.now() - from;
+      expect(ms).toBeGreaterThanOrEqual(Math.max(save, think) - 5);
+      expect(ms).toBeLessThan(Math.max(save, think) + 400);
+    }
+  }, 20000);
+
+  test(`${kind}: nothing of an answer that is all there reaches the program before the save`, async () => {
+    for (const status of [200, 429]) {
+      const service = new Service();
+      const text = await spent[kind]().text();
+      service.reply = () => new Response(text, { status, headers: { "x-from": "model" } });
+      const f = await question(kind, service);
+      await Bun.sleep(150);
+      expect(f.answered()).toBe(false);
+      expect(service.order).not.toContain("talk");
+      f.save();
+      const answer = await f.answer;
+      expect(service.saved.at(-1)!.toString()).toContain("built");
+      expect([answer.status, answer.headers.get("x-from"), await answer.text()]).toEqual([status, "model", text]);
+      expect(models(service)).toBe(1);
+    }
+  }, 15000);
+
+  test(`${kind}: an answer is thrown away when the service is lost before the save, and the next driver begins at the last one`, async () => {
+    const service = new Service();
+    service.reply = spent[kind];
+    const before = await fixture(kind, service);
+    before.send("first");
+    await until(() => service.order.includes("turn ended"));
+    const last = service.conversation;
+    service.order.length = 0;
+    before.server.stop();
+    await before.server.done;
+    const f = await question(kind, service);
+    const command = f.command();
+    await until(() => !!service.end);
+    service.lost = true;
+    f.save();
+    await Bun.sleep(100);
+    expect(f.answered()).toBe(false);
+    f.server.stop();
+    await f.server.done;
+    expect(await f.answer.then(r => r.status, () => 0)).not.toBe(200);
+    expect(service.conversation).toEqual(last);
+    service.lost = false;
+    service.notice = "One command may have ended. Do not run it again.";
+    const next = await fixture(kind, service);
+    expect(last.toString().endsWith(readFileSync(next.native, "utf8"))).toBe(true);
+    expect(readFileSync(next.native, "utf8")).not.toContain("built");
+    next.send("continue");
+    await until(() => next.seen().includes("continue"));
+    expect(next.seen()).toContain(service.notice);
+    expect(service.place.ran).toHaveLength(1);
+    void command;
+  }, 15000);
+
+  test(`${kind}: stop during the save gives up the question, and its answer goes nowhere`, async () => {
+    const service = new Service();
+    const given = Promise.withResolvers<void>();
+    service.reply = request => {
+      request.signal.addEventListener("abort", () => given.resolve());
+      return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+    };
+    const f = await question(kind, service, "run");
+    await Bun.sleep(50);
+    f.client.send("Interrupt");
+    await until(() => f.seen().includes("interrupt"));
+    // The program drops its call, which reaches the model though the save still runs.
+    f.stop();
+    await given.promise;
+    await expect(f.answer).rejects.toThrow();
+    f.save();
+    await until(() => counted(f.events).length > 0);
+    expect(counted(f.events)).toEqual([["run", took[kind]]]);
+  }, 15000);
+
+  test(`${kind}: an answer to a program that doesn't drop its call is held back after a stop too`, async () => {
+    const f = await question(kind);
+    f.client.send("Interrupt");
+    await until(() => f.seen().includes("interrupt"));
+    f.save();
+    expect((await f.answer).status).toBe(409);
+  }, 15000);
+
+  test(`${kind}: a question that fails is told once what it rests on is saved, and can be asked again`, async () => {
+    const service = new Service();
+    let calls = 0;
+    service.reply = () => calls++ ? spent[kind]() : Response.json({ error: { message: "busy" } }, { status: 529, headers: { "retry-after": "1" } });
+    const f = await question(kind, service);
+    f.save();
+    const answer = await f.answer;
+    expect([answer.status, answer.headers.get("retry-after")]).toEqual([529, "1"]);
+    expect((await f.request(f.body)).status).toBe(200);
+    expect(models(service)).toBe(2);
+    // One that never gets there has failed long before the save is through.
+    const never = await fixture(kind);
+    await never.upstream.stop(true);
+    never.service.hold = true;
+    never.send("hold");
+    await until(() => never.seen().includes("hold"));
+    const failed = never.request(kind === "claude" ? { messages: [] } : { input: [] });
+    await until(() => !!never.service.through);
+    await Bun.sleep(50);
+    never.service.hold = false;
+    never.service.through!();
+    expect((await failed).status).toBe(502);
+  }, 15000);
+
+  test(`${kind}: what a thrown-away answer took is counted once, for its own run, even when it ends after that`, async () => {
+    for (const late of [false, true]) {
+      const service = new Service();
+      const given = Promise.withResolvers<void>();
+      if (!late) given.resolve();
+      service.reply = async () => (await given.promise, spent[kind]());
+      service.refused.push("/work/a");
+      const f = await question(kind, service, "run");
+      f.save();
+      expect((await f.answer).status).toBe(409);
+      service.refused = [];
+      f.client.send({ Send: { text: "finish", run_id: "after", mode: "boundary" } });
+      await until(() => f.events.some(e => e.RunEnded?.run_id === "after"));
+      if (late) expect(counted(f.events)).toEqual([]);
+      given.resolve();
+      await until(() => counted(f.events).length > 0);
+      await Bun.sleep(50);
+      expect(counted(f.events)).toEqual([["run", took[kind]]]);
+    }
+  }, 15000);
+
+  test(`${kind}: a thrown-away answer that is still coming ends with a stop and with the session`, async () => {
+    for (const end of ["stop", "session"]) {
+      const service = new Service();
+      let ended = false;
+      service.reply = request => {
+        request.signal.addEventListener("abort", () => ended = true);
+        return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+      };
+      service.refused.push("/work/a");
+      const f = await question(kind, service, "run");
+      f.save();
+      expect((await f.answer).status).toBe(409);
+      await Bun.sleep(50);
+      expect(ended).toBe(false);
+      if (end === "stop") f.client.send("Interrupt");
+      else f.server.stop();
+      await until(() => ended && counted(f.events).length > 0);
+      expect(counted(f.events)).toEqual([["run", took[kind]]]);
+    }
+  }, 15000);
+}
+
+test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
+  const usage = [
+    [{ type: "response.completed", response: { usage: { input_tokens: 300_000, output_tokens: 40 } } }, { inputTokens: 300_000, longInputTokens: 300_000, longOutputTokens: 40 }],
+    [{ usageMetadata: { promptTokenCount: 14, cachedContentTokenCount: 7, candidatesTokenCount: 30, thoughtsTokenCount: 10 } }, { inputTokens: 7, cacheReadTokens: 7, runOutputTokens: 40 }],
+  ] as const;
+  for (const [event, extra] of usage) {
+    const service = new Service();
+    service.reply = () => said(event);
+    service.refused.push("/work/a");
+    const f = await question("codex", service, "run", "gpt-6.3-astra");
+    f.save();
+    await until(() => counted(f.events).length > 0);
+    expect(counted(f.events)).toMatchObject([["run", extra]]);
+  }
+});
 
 test("a message given again stops nothing and is read once", async () => {
   const f = await fixture("claude");
@@ -530,7 +754,7 @@ test("the chat and model wait for the same edit gate, and a refused edit is repo
   f.client.send({ Send: { text: "hold edit, try model", run_id, mode: "plain" } });
   await until(() => !!f.service.through && statuses().length > 0);
   expect(statuses()).toEqual(["running"]);
-  expect(f.service.order).not.toContain("model");
+  expect(models(f.service)).toBe(1);
   const first = f.service.through!;
   first();
   await until(() => f.service.through !== first);
@@ -545,7 +769,8 @@ test("the chat and model wait for the same edit gate, and a refused edit is repo
   expect(new Set(f.seen().match(/^input .+$/gm)).size).toBe(2);
   expect(f.events.flatMap(e => e.RunStarted ?? [])).toEqual([{ run_id }]);
   expect(f.seen()).toContain("retry false");
-  expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
+  // The answer to the first question was thrown away.
+  expect(models(f.service)).toBe(2);
   expect(f.service.order.filter(m => m === "turn ended")).toHaveLength(1);
   expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([{ run_id, outcome: { Completed: { text: "done" } } }]);
 }, 15000);
@@ -804,14 +1029,15 @@ test("stop during the final edit check leaves the conflict for the next turn", a
   expect(f.seen().match(/Read them again/g)).toHaveLength(1);
 }, 15000);
 
-test("Antigravity saves the masked WAL result before the model, then resumes with the record's correction", async () => {
+test("Antigravity saves the masked WAL result before the answer, then resumes with the record's correction", async () => {
   const f = await fixture("antigravity");
   expect(f.argv).toEqual(["acp", "--gemini-dir", "/home/fleetd/.gemini"]);
   expect(f.program.command(["bash", "-c", "printf ok"])).toEqual({ command: "printf ok" });
   expect(f.program.command(["/bin/sh", "-c", 'exec "$@"', "tool-server", "server", "an arg"])).toEqual({ by: "program" });
   f.send("first");
   await until(() => f.service.order.includes("turn ended"));
-  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expectOrder(f.service);
+  expect(f.service.saved[0]!.includes("call-1:*************:ok")).toBe(true);
   expect(f.seen()).toContain(JSON.stringify(gateway.slice(1)));
   expect(f.seen()).toContain("agent-mcp");
   expect(f.seen()).toContain(agy.GATEWAY_ENV);
@@ -835,7 +1061,7 @@ for (const outcome of ["failed", "stopped", "background"]) {
     const f = await fixture("antigravity");
     f.send(outcome);
     await until(() => f.service.order.includes("turn ended"));
-    expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+    expectOrder(f.service);
   });
 }
 
@@ -849,7 +1075,7 @@ test("Antigravity on a Google sign-in holds a stand-in that never expires, and i
   // Its plan check comes before there is a conversation to save; a repeat with another request id after a tool ran is refused.
   expect(f.seen()).toContain("plan 200");
   expect(f.seen()).toContain("again 409");
-  expect(f.service.order.slice(0, 4)).toEqual(["hello", "gate", "talk", "model"]);
+  expect(f.service.saved[0]!.includes("call-1:*************:ok")).toBe(true);
   expect(f.service.order.filter(m => m === "model")).toHaveLength(1);
   f.service.requests.shift();
   expectMasked(f.service);
@@ -913,7 +1139,8 @@ test("OpenCode starts the server once, waits for the recorded edit and restores 
   expectMasked(f.service);
   const result = JSON.parse(f.service.requests[0]!).messages[0].content;
   expect(JSON.parse(result)).toEqual({ text: "***TOKEN***", login: "***LOGIN***", pin: "***PIN***" });
-  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expectOrder(f.service);
+  expect(f.service.saved[0]!.includes("[hidden]")).toBe(true);
   expect(f.events.find(e => e.Item?.status === "completed")?.Item.kind.path).toBe("/work/a");
   expect(f.service.conversation.includes("private-value")).toBe(false);
   f.service.notice = "Previous command finished.";
@@ -940,6 +1167,28 @@ test("OpenCode delivers a steer without starting a second turn and cancels an ou
   expect(f.seen()).not.toContain("/reply");
   expect(f.service.order).not.toContain("model");
 });
+
+test("OpenCode answers a steering message whose question met an edit conflict", async () => {
+  const f = await fixture("opencode");
+  f.client.send({ Send: { text: "hold first", run_id: "first", mode: "plain" } });
+  await until(() => f.seen().includes("hold first"));
+  f.client.send({ Send: { text: "please also do this", run_id: "steer", mode: "boundary" } });
+  await until(() => f.events.some(e => e.PermissionRequest));
+  f.service.refused.push("/work/other");
+  const ask = f.events.find(e => e.PermissionRequest)!.PermissionRequest;
+  f.client.send({ Answer: { request_id: ask.request_id, decision: { behavior: "allow" }, by: null } });
+  await until(() => f.events.filter(e => e.RunEnded).length === 2);
+  expect(f.service.requests).toHaveLength(1);
+  for (const text of ["hold first", "please also do this", "Read them again: /work/other"]) expect(f.service.requests[0]).toContain(text);
+  expect(f.events.flatMap(e => e.RunEnded ?? []).some(e => e.outcome.Failed)).toBe(false);
+  expect(f.events.flatMap(e => e.RunEnded ?? []).some(e => e.outcome.Completed)).toBe(true);
+}, 15000);
+
+/** One question, which leaves while what it rests on is saved, and one save more at the turn's end. */
+function expectOrder(service: Service) {
+  expect(models(service)).toBe(1);
+  expect(service.order.filter(m => m !== "model")).toEqual(["hello", "gate", "talk", "gate", "talk", "turn ended"]);
+}
 
 function expectMasked(service: Service) {
   expect(service.requests.length).toBeGreaterThan(0);
@@ -979,13 +1228,14 @@ for (const kind of ["claude", "codex", "antigravity", "grok", "opencode"] as con
   });
 }
 
-test("Grok Build saves the masked tool reply before the model and resumes with the record’s correction", async () => {
+test("Grok Build saves the masked tool reply before the answer and resumes with the record’s correction", async () => {
   const f = await fixture("grok");
   expect(f.argv).toContain("--no-subagents");
   expect(f.argv).not.toContain("--trust");
   f.send("first");
   await until(() => f.service.order.includes("turn ended"));
-  expect(f.service.order).toEqual(["hello", "gate", "talk", "model", "gate", "talk", "turn ended"]);
+  expectOrder(f.service);
+  expect(f.service.saved[0]!.includes("*************")).toBe(true);
   expectMasked(f.service);
   expect(f.service.conversation.includes("private-value")).toBe(false);
   const service = new Service();
@@ -1046,7 +1296,6 @@ test("managed Grok Build refuses account sign-in before writing any program file
   }, "/host", "http://localhost")).toThrow("workspace’s xAI key");
 });
 
-const models = (service: Service) => service.order.filter(m => m === "model").length;
 const long = { input: [{ type: "message", role: "user", content: "x".repeat(400_000) }] };
 
 test("Codex: a model call the service refuses, or that finds no stream or one no instance took, waits and arrives once and whole", async () => {

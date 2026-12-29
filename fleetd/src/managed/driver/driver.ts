@@ -8,10 +8,15 @@ import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { classify, evidence } from "../../node/runner/host/failure.ts";
+import { SpanBuilder } from "../../node/runner/host/spans.ts";
+import { LEFTOVER } from "../../hub/time/model.ts";
+import { familyOf } from "../../hub/reviews/second.ts";
+import { apart, isLong } from "../../shared/model_prices.ts";
+import type { RunUsage } from "../../shared/sessions.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX } from "../vm/pair.ts";
 import { type Box, handler, type Handle } from "./command.ts";
 import { GOOGLE_MODEL } from "./gemini.ts";
-import { modelDoor } from "./model.ts";
+import { modelDoor, type Question } from "./model.ts";
 import type { Conversation } from "./conversation.ts";
 import { type Link, Operations } from "./operations.ts";
 import { type Program, put, type Start } from "./program.ts";
@@ -62,6 +67,10 @@ export class ProgramHost {
   readonly #requests = new Map<number | bigint, number>();
   /** Why Antigravity on a Google sign-in got no plan or no models. */
   #unready?: { code: number; message: string };
+  /** The newest run and its start. */
+  #ran?: { id: string; ms: number };
+  /** Ends each answer that is thrown away but still being read. */
+  readonly #unused = new Set<() => void>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
 
@@ -100,6 +109,7 @@ export class ProgramHost {
       commands?.close();
       relay?.stop();
       void model?.stop(true);
+      for (const stop of this.#unused) stop();
     };
     const marker = crypto.randomUUID();
     try {
@@ -162,6 +172,7 @@ export class ProgramHost {
         if (cmd !== "Interrupt" && "Shutdown" in cmd) {
           this.#closing = true;
           monitors.stop();
+          for (const stop of this.#unused) stop();
           void this.#ops.stop(true).then(() => session.command(cmd), () => session.command(cmd));
           return;
         }
@@ -182,6 +193,7 @@ export class ProgramHost {
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
       this.#retry = undefined;
       this.#monitors?.cancel();
+      for (const stop of this.#unused) stop();
       await this.#ops.stop(false);
       if (this.#closing) return;
     }
@@ -214,6 +226,19 @@ export class ProgramHost {
     this.#session!.command({ Send: { run_id: id, mode: "boundary", text: this.#warning! } });
   }
 
+  /** The program never got this answer, so it can't count it. Usage gets it as a run span of its own, of no length, which
+   * can come after the run's end too. */
+  #count({ id, ms }: { id: string; ms: number }, model: string, usage: RunUsage) {
+    const { input, cacheRead, cacheWrite } = apart(familyOf(model), {
+      inputTokens: usage.inputTokens, cacheReadTokens: usage.cacheReadInputTokens, cacheWriteTokens: usage.cacheCreationInputTokens, outputTokens: usage.outputTokens,
+    });
+    const long = isLong(model, input + cacheRead + cacheWrite, ms) ? usage : undefined;
+    const spans = new SpanBuilder(this.options.start.sessionId);
+    const own = `${id}-${crypto.randomUUID()}${LEFTOVER}`;
+    spans.runStarted(own, ms);
+    this.#server!.event({ Spans: spans.runEnded(own, "ok", [undefined, undefined], ms, usage, model, long) });
+  }
+
   #event(e: RunnerEvent) {
     const epoch = this.#ops.epoch;
     void this.#ordered(async () => {
@@ -221,6 +246,7 @@ export class ProgramHost {
       if ("RunStarted" in e) {
         this.#active = owner(e.RunStarted.run_id);
         this.#runEpoch = epoch;
+        if (this.#ran?.id !== this.#active) this.#ran = { id: this.#active, ms: Date.now() };
         if (this.#continuations.has(e.RunStarted.run_id)) return;
       }
       if ("Queued" in e && this.#continuations.has(e.Queued.run_id)) return;
@@ -319,14 +345,20 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request, relayed: boolean, grok: boolean, google: boolean) {
+  #model(request: Request, relayed: boolean, grok: boolean, google: boolean): Question {
     // On a Google sign-in agy also asks for its plan and its models, before it has a conversation to save.
-    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return true;
+    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return { send: Promise.resolve(true), saved: Promise.resolve("saved") };
     const epoch = this.#ops.epoch;
-    const allowed = await this.#ordered(async () => {
+    const stopped = () => this.#gone || this.#ops.stopping || epoch !== this.#ops.epoch;
+    const send = Promise.withResolvers<boolean | string>();
+    let ran = this.#ran;
+    let model = "";
+    const saved = this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
       const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
       const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
+      ran = this.#ran;
+      model = String(body?.model ?? "");
       // Never repeat a request after work from its answer has started, even if the answer
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
       // Grok retries even an empty or truncated reply by itself, with the same input.
@@ -336,17 +368,33 @@ export class ProgramHost {
       const actions = this.#ops.commands + this.#tools;
       // A background request (e.g. for a session title) can intervene before a retry.
       const prior = this.#requests.get(key);
-      if (prior !== undefined && (once || prior !== actions)) return false;
-      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
-      if (!await this.#checkpoint(body)) return false;
-      this.#requests.set(key, actions);
+      if (prior !== undefined && (once || prior !== actions)) return send.resolve(false);
+      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
+      if (stopped()) return send.resolve(false);
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
-      if (relayed || !json.length) return true;
-      const mask = this.options.requestMasker();
-      const masked = mask.empty ? body : mask.jsonValue(body);
-      return masked === body ? true : JSON.stringify(masked);
-    });
-    return !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch && allowed;
+      const mask = relayed || !json.length ? undefined : this.options.requestMasker();
+      const masked = !mask || mask.empty ? body : mask.jsonValue(body);
+      const go = () => send.resolve(!stopped() && (masked === body || JSON.stringify(masked)));
+      // The model answers meanwhile. Nothing of that reaches the program before this is through. Only OpenCode's question
+      // waits: its relay takes each one it gets for read by the model, with a steering message in it.
+      if (!relayed) go();
+      if (!await this.#checkpoint(body)) {
+        send.resolve(false);
+        return "conflict";
+      }
+      this.#requests.set(key, actions);
+      go();
+      return "saved";
+    }).then(how => how && !stopped() ? how : "stopped");
+    saved.catch(send.reject);
+    return { send: send.promise, saved, unused: (usage, stop) => {
+      if (this.#closing || stopped()) stop();
+      this.#unused.add(stop);
+      void usage.then(usage => {
+        this.#unused.delete(stop);
+        if (usage && ran) this.#count(ran, model, usage);
+      });
+    } };
   }
 }

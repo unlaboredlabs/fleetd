@@ -11,6 +11,30 @@ let history = { info: session, messages: [{ type: "assistant", content: [tool] }
 let events: ReadableStreamDefaultController<Uint8Array>;
 const pending = Promise.withResolvers<void>();
 const send = (type: string, fields = {}) => events.enqueue(Buffer.from("data: " + JSON.stringify({ type, data: { sessionID: session.id, ...fields } }) + "\n\n"));
+/** Each prompt so far, a steer included: a question to the model has them all. */
+const texts: string[] = [];
+let failed = false;
+async function ask() {
+  const content = JSON.stringify({ text: "private-value", login: { user: "sample", key: "demo" }, pin: 486271 });
+  const result = fetch("http://localhost/chat/completions", {
+    unix: model, method: "POST", headers: { authorization: "Bearer " + config.providers.endpoint.settings.apiKey },
+    body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content }, ...texts.map(content => ({ role: "user", content }))] }),
+  });
+  await pending.promise;
+  if (tool.state.status === "running") {
+    Object.assign(tool.state, { status: "completed", content: "private-value" });
+    send("session.tool.success", { id: tool.id });
+  }
+  const answer = await result;
+  await answer.text();
+  failed = !answer.ok;
+  if (failed) {
+    send("session.step.failed", { error: { message: "HTTP " + answer.status } });
+    return send("session.execution.failed");
+  }
+  send("session.text.delta", { assistantMessageID: "m", delta: "done" });
+  send("session.execution.succeeded");
+}
 const data = (data: unknown) => Response.json({ data });
 
 const server = Bun.serve({
@@ -28,25 +52,19 @@ const server = Bun.serve({
     }
     note(path + " " + JSON.stringify(body));
     if (path.endsWith("/import")) history = body;
-    if (path.endsWith("/prompt") && !body.text.includes("hold")) {
+    if (path.endsWith("/prompt")) texts.push(body.text);
+    // After a question that failed, the next prompt asks again. OpenCode takes a moment to, in which another can join it.
+    if (path.endsWith("/prompt") && failed) {
+      failed = false;
+      setTimeout(ask, 100);
+    }
+    else if (path.endsWith("/prompt") && !body.text.includes("hold")) {
       send("session.tool.input.started", { id: tool.id, name: "write" });
       send("session.tool.called", { id: tool.id, input: { path: "/work/a" } });
       send("permission.asked", { id: "ask", source: { id: tool.id } });
     }
     if (path.endsWith("/interrupt")) send("session.execution.interrupted");
-    if (path.endsWith("/reply") && body.decision === "once") {
-      const content = JSON.stringify({ text: "private-value", login: { user: "sample", key: "demo" }, pin: 486271 });
-      const result = fetch("http://localhost/chat/completions", {
-        unix: model, method: "POST", headers: { authorization: "Bearer " + config.providers.endpoint.settings.apiKey },
-        body: JSON.stringify({ model: "model-1", messages: [{ role: "tool", tool_call_id: tool.id, content }] }),
-      });
-      await pending.promise;
-      Object.assign(tool.state, { status: "completed", content: "private-value" });
-      send("session.tool.success", { id: tool.id });
-      await (await result).text();
-      send("session.text.delta", { assistantMessageID: "m", delta: "done" });
-      send("session.execution.succeeded");
-    }
+    if (path.endsWith("/reply") && body.decision === "once") await ask();
     return data(session);
   },
 });
