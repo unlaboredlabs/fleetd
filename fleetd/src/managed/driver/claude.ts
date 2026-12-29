@@ -74,7 +74,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in.
       // The rest around it changes with its versions: a text not found is "", which goes to the computer and is counted.
       const last = lastEval(script);
-      if (last && /^\s*(?:<\s*\S+\s*)?&&.*\bpwd\b/s.test(last.then)) return { command: last.runs ?? "" };
+      if (last && /^\s*(?:<\s*\S+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*\S+\s*$/.test(last.then)) return { command: last.runs ?? "" };
       // At its start it saves what a login shell sets up, for the commands after it.
       if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };
       return { command: last || /-cwd\s*$/.test(script) ? "" : script };

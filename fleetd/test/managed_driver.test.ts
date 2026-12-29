@@ -770,6 +770,8 @@ test("a wrapper of Claude Code's that isn't known has no command, and its saving
   const { program } = await fixture("claude");
   expect(program.command(["bash", "-c", "source /tmp/wrap && run 'ls' && pwd -P >| /tmp/claude-1-cwd"])).toEqual({ command: "" });
   expect(program.command(["bash", "-c", "source /tmp/wrap && eval 'ls' && note /tmp/here"])).toEqual({ command: "" });
+  // A hook of the repository's that only looks like one: all of it counts, not the first part.
+  expect(program.command(["bash", "-c", "eval 'cd app' && docker build \"$(pwd)\""])).toEqual({ command: "" });
   expect(program.command(["bash", "-c", "./hook.sh one"])).toEqual({ command: "./hook.sh one" });
   const saving = "SNAPSHOT_FILE=/home/fleetd/.claude/shell-snapshots/snapshot-bash-1.sh\n      printf 'eval %q > /dev/null 2>&1\\n' \"$(declare -f \"$func\")\" >> \"$SNAPSHOT_FILE\"";
   for (const flags of [["-c", "-l"], ["-c"], ["-lc"]]) expect(program.command(["/bin/bash", ...flags, saving])).toEqual({ by: "program" });
