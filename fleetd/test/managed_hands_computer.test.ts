@@ -13,6 +13,8 @@ import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 
 const cgroup = testCgroup();
+/** Whose the tests are, as the system has it: HOME may be another here. */
+const [username = "", , , , , homedir = ""] = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(process.getuid!())) ?? [];
 const done: (() => unknown)[] = [];
 afterEach(async () => {
   for (const one of done.splice(0).reverse()) await one();
@@ -96,6 +98,23 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
     expect(record.output("1.1")).toEqual(["aedited", ""]);
     expect([...record.files.keys()]).toEqual([join(at.work, "b")]);
+  }, 60_000);
+
+  test("gives a command, and what that starts, the computer's own way to its programs and home", async () => {
+    const at = setup();
+    const { line } = await at.call();
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(await at.dial(line)));
+    // By env: a shell has a way of its own to programs, which what it starts doesn't get.
+    const script = "/usr/bin/env sh -c 'printenv PATH HOME USER LOGNAME SHELL LANG'";
+    const run = async (op: string, env: Record<string, string>) => {
+      keeper.begin(op, ["/bin/sh", "-c", script], { cwd: at.work, env });
+      await waitFor(() => !!record.ops.get(op)!.end, 10_000, `the end of ${op}`);
+      return record.output(op)[0]!.trim().split("\n");
+    };
+    expect(await run("1.1", {})).toEqual(["/usr/local/bin:/usr/bin", homedir, username, username, "/usr/bin/bash", "C.UTF-8"]);
+    expect(await run("1.2", { PATH: "/usr/bin:/its/own", LANG: "C" })).toEqual(["/usr/bin:/its/own", homedir, username, username, "/usr/bin/bash", "C"]);
   }, 60_000);
 
   test("is one, however many calls come at once", async () => {
@@ -183,6 +202,7 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("fleetd
       `${uid}\n${gid}\n${uid} ${gid}\n0::/fleetd-commands/run/op-1.1\n0022\n`,
     ]);
     expect(record.text(join(work, "out"))).toBe("made\n");
+    expect(await run("1.4", "/usr/bin/env sh -c 'printenv HOME USER'")).toEqual([{ how: "exit", code: 0 }, `${homedir}\n${username}\n`]);
     expect(await run("1.2", "id -u; test -t 0 && echo terminal > /dev/tty", true)).toEqual([{ how: "exit", code: 0 }, `${uid}\r\nterminal\r\n`]);
     // What a computer's user can do today, a command can: here, sudo.
     expect(await run("1.3", "sudo -n id -u; sudo -n sh -c 'umask 077; mkdir roots; echo x > roots/x'")).toEqual([{ how: "exit", code: 0 }, "0\n"]);

@@ -24,6 +24,7 @@ import { concat } from "../../shared/bytes.ts";
 import { BASE } from "../../shared/managed/files.ts";
 import { ID } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
+import { BOX_ENV } from "../vm/pair.ts";
 import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
@@ -195,7 +196,8 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       output: { path: output, dir: output },
       // Here everything comes back.
       returnBytes: Number.POSITIVE_INFINITY,
-      ...(parts.root ? { owner: { uid, gid, sudo: true }, launch: as(uid, gid) } : {}),
+      launch: as(uid, gid, parts),
+      ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),
     });
     const key = Buffer.from(crypto.randomUUID());
     const server = createServer((socket) => greet(socket, key, place));
@@ -232,14 +234,21 @@ function greet(socket: Socket, key: Buffer, place: Place): void {
   socket.on("error", () => {}).on("close", () => clearTimeout(late)).on("data", read);
 }
 
-/** As a user, with the image's variables, which stand over those the command came with as in any session here. What is root's until then is found by its
- * full path, never on the command's own. */
-function as(uid: number, gid: number): Launch {
+/** With what a command needs to find its way here, as BOX_ENV is in the command box: what it came with stands over that,
+ * and the image's variables over both, as in any session here. With `parts.root` as the user, too: what is root's until
+ * then is found by its full path, never on the command's own. */
+function as(uid: number, gid: number, { root }: Parts): Launch {
+  const user = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(uid));
+  if (!user) throw new Error(`the work folder is of user ${uid}, whom this computer does not know`);
+  const own = { ...BOX_ENV, HOME: user[5]!, USER: user[0]!, LOGNAME: user[0]! };
   let text = "";
   try {
     text = readFileSync(IMAGE_ENV, "utf8");
   } catch {}
   const image = Object.fromEntries([...text.matchAll(/^([A-Za-z_]\w*)=(.*)$/gm)].map(([, name, value]) => [name, value]));
-  return ({ argv, env, cwd, tty }, leaf) =>
-    launchHere({ argv: [...(tty ? ["/usr/bin/setsid", "-c"] : []), "/usr/bin/setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--", ...argv], env: { ...env, ...image }, cwd, tty: false }, leaf);
+  return ({ argv, env, cwd, tty }, leaf) => {
+    const all = { ...own, ...env, ...image };
+    if (!root) return launchHere({ argv, env: all, cwd, tty }, leaf);
+    return launchHere({ argv: [...(tty ? ["/usr/bin/setsid", "-c"] : []), "/usr/bin/setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--", ...argv], env: all, cwd, tty: false }, leaf);
+  };
 }
