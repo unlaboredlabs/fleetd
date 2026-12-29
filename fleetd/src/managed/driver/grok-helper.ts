@@ -96,8 +96,11 @@ export class Ending {
     else this.end();
   };
   end() {
+    const program = this.program();
+    // Its exit is told only once its output is read, which can be later than this.
+    if (program && (program.exitCode !== null || program.signalCode !== null)) return;
     this.ours = true;
-    this.program()?.kill();
+    program?.kill();
   }
   exited() {
     if (!this.ours) this.why = undefined;

@@ -51,6 +51,18 @@ test("Grok refuses files and links at either socket and a changed or linked help
   }
 });
 
+test("a killed Grok whose output is still being read when its helper's wait is over is reported as killed", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  const ending = new Ending(() => child);
+  child.kill("SIGKILL");
+  await exited;
+  ending.fail("Grok Build’s helper stopped unexpectedly.", 1);
+  await Bun.sleep(50);
+  ending.exited();
+  expect(ending.why).toBeUndefined();
+});
+
 for (const crash of ["program", "helper", "program, its helper's end seen first"]) {
   test(`a Grok crash of the ${crash} ends both processes, and says which it was`, async () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
