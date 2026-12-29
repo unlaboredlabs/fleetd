@@ -161,7 +161,7 @@ export type Make = {
   limits: Limits;
   /** The most the agent's disk can hold: its folders, its layer and its /tmp together. */
   diskGb: number;
-  /** Default `workInBox(agent)`. */
+  /** Default `workInBox(agent)`. Any other is `<home>/<folder>/<name>` too, and no hidden folder of the home's. */
   work?: string;
   /**
    * Called once the agent's disk is there and before a box is: what mounts a repository at `files.dir`, or opens

@@ -188,8 +188,12 @@ export async function joined(stream: Duplex): Promise<void> {
     same([(JSON.parse(served!) as Ran).code, (JSON.parse(answered!) as { result: { serverInfo: { name: string } } }).result.serverInfo.name], [0, "fleetd"], "fleetd's tool server in the command box");
 
     // An agent whose program still waits for its driver's link, which never comes, ends all the same.
-    await s.ask({ ask: "make", ...w, program: "stand-in", disk: "disk-w" });
-    s.open({ ...w, to: "session" }).write(`${JSON.stringify({ start: { ...program, cwd: workInBox(w.agent) } })}\n`);
+    // This one's folder has a place of its own, as a bot's has: it shows there, and nothing at the usual place.
+    const own = `${HOME_IN_BOX}/bots/one`;
+    await s.ask({ ask: "make", ...w, program: "stand-in", disk: "disk-w", work: own });
+    const [, ...where] = (await s.talk({ ...w, to: "guest" }, `${JSON.stringify({ argv: ["sh", "-c", `pwd; ls -d ${workInBox(w.agent)} || true`] })}\n`)).split("\n");
+    same(where.join("\n"), `${own}\n`, "where the agent's folder shows");
+    s.open({ ...w, to: "session" }).write(`${JSON.stringify({ start: { ...program, cwd: own } })}\n`);
     await Bun.sleep(500);
     same(await Promise.race([s.ask({ ask: "end", ...w }), Bun.sleep(20_000).then(() => "no answer in 20 s")]), true, "the end of an agent whose program never got its driver");
     same(await s.ask({ ask: "pairs" }), [a], "the pairs after it");

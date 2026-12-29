@@ -146,6 +146,8 @@ export function link(asked: Asked): Link {
       if (q.base !== undefined && !(Number.isSafeInteger(q.base) && (q.base as number) >= 0)) throw new Error("base: a lot's number");
       // What the folder is made of is checked by what makes it.
       if (q.folder !== undefined && (q.folder === null || typeof q.folder !== "object")) throw new Error("folder: a repository at a commit");
+      // Which places there are is for what makes the pair to say.
+      if (q.work !== undefined && typeof q.work !== "string") throw new Error("work: where its folder shows");
       await asked.make({
         ...named(q),
         program: q.program,
@@ -154,6 +156,7 @@ export function link(asked: Asked): Link {
         disk: q.disk,
         base: q.base as number | undefined,
         folder: q.folder as Folder | undefined,
+        work: q.work,
       });
     } else if (q.ask === "end") await asked.end(named(q));
     else if (q.ask === "secrets") asked.secrets(named(q), secrets(q.values, "values"));

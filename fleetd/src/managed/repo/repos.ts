@@ -2,8 +2,9 @@
 // its layer, all else is read from the copy every agent on it shares, disk and memory alike.
 //
 // A copy is a repository at one commit, laid out once and never written again: `files/work` is the working folder
-// with its whole `.git`. The first of a repository is fetched whole. One at another commit is itself a layer over a
-// whole one, with what was fetched since and the files that differ, so no layer lies on more than two.
+// with its own `.git`. If history won't fit, git gets old file contents on demand in the asking agent's layer.
+// A copy at another commit is itself a layer over the first, with what was fetched since and the files that differ,
+// so no layer lies on more than two.
 //
 // What holds, and where:
 //  - A copy counts only once it is whole: it is made in `new/` and moved to `copies/` with a last rename. Whatever is
@@ -21,7 +22,7 @@
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { cloneUrl, repoOfKey } from "../../shared/git_host.ts";
+import { cloneUrl, githubRepoOfKey, HOSTS, repoOfKey } from "../../shared/git_host.ts";
 import { Git, type Guard, lastLine, plain, refusedByHost, type SignIn, unknownToHost } from "./git.ts";
 import { mounts, overlay, unmount } from "./overlay.ts";
 
@@ -59,6 +60,8 @@ type Copy = {
   has: string[];
   /** The whole copy this one is a layer over. */
   on?: number;
+  /** All commits and trees, but only the file contents needed for checkout. */
+  partial?: true;
   bytes: number;
   /** When an agent last came or went, in ms. */
   used: number;
@@ -102,7 +105,7 @@ export type Options = {
   /** Bytes of the disk never filled by a copy. A tenth of it unless given. */
   keep?: number;
   /** Tests: where a repository is fetched from, and git's config for that. */
-  host?: { url: (repo: string) => string; config?: [string, string][] };
+  host?: { url: (repo: string) => string; config?: [string, string][]; bytes?: number };
 };
 
 export class Repos {
@@ -180,7 +183,7 @@ export class Repos {
         return copy && take(copy);
       };
       try {
-        const copy = find() ?? (await this.#turn(`repo ${repo}`, async () => find() ?? this.#roomy(() => this.#make(this.#base(repo), ask, take))));
+        const copy = find() ?? (await this.#turn(`repo ${repo}`, async () => find() ?? this.#copy(ask, take)));
         await this.#roomy(() => this.#lay(this.#layers.get(agent)!, copy, ask));
         beside(this.#tidy());
         return { ok: true, base: copy.commit };
@@ -238,7 +241,7 @@ export class Repos {
         const never = error instanceof Full && error.bytes + this.#keep() > this.#disk().total;
         for (let idle = this.#idle(); idle && !never; idle = this.#idle()) await this.#drop(idle);
         if (!never && !again && this.#gone !== before) continue;
-        if (never || (this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "This repository is larger than the disk of fleetd's server, so it can't be worked on there yet.");
+        if (never || (this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "Even without old file contents, this repository and its checked-out files need a larger disk on fleetd's server.");
         throw new No("room", "There's no room for this repository on the disk of fleetd's server right now: other agents' repositories fill it.");
       }
     }
@@ -249,7 +252,25 @@ export class Repos {
     return this.#disk().free <= this.#keep() || (error as { code?: unknown }).code === "ENOSPC";
   }
 
-  async #make(base: Copy | undefined, ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
+  /** GitHub's size is an estimate, and says nothing about the space for checked-out files. If it is absent or
+   * too low, the pack limit and the count before checkout still apply. Keep updates of a partial copy partial. */
+  async #copy(ask: Ask, take: (copy: Copy) => Copy): Promise<Copy> {
+    const make = (partial: boolean) => this.#roomy(() => this.#make(this.#base(ask.repo), ask, take, partial));
+    const last = [...this.#copies.values()].findLast((c) => c.repo === ask.repo);
+    if (last?.partial) return make(true);
+    if (!this.#base(ask.repo)) {
+      const bytes = this.o.host ? this.o.host.bytes : await githubBytes(ask);
+      if (bytes && bytes > this.#disk().free - this.#keep()) return make(true);
+    }
+    try {
+      return await make(false);
+    } catch (error) {
+      if (!(error instanceof No && (error.why === "big" || error.why === "room"))) throw error;
+      return make(true);
+    }
+  }
+
+  async #make(base: Copy | undefined, ask: Ask, take: (copy: Copy) => Copy, partial: boolean): Promise<Copy> {
     const { repo, commit } = ask;
     const n = this.#next++;
     const at = (...path: string[]) => this.#at("new", String(n), ...path);
@@ -266,14 +287,15 @@ export class Repos {
     try {
       for (const name of ["files", "work", "at"]) mkdirSync(at(name), { recursive: true });
       const copy: Copy = { n, repo, commit, has: [commit, ask.into.commit], ...(base ? { on: base.n } : {}), bytes: 0, used: Date.now(), boot: this.#boot };
+      if (partial) copy.partial = true;
       if (base) {
         overlay(at("at"), [this.#files(base.n)], at("files"), at("work"));
-        await this.#fill(ask, at("at", "work"), base, full.signal);
+        await this.#fill(ask, at("at", "work"), base, partial, full.signal);
         if (!(await gone(at("at")))) throw new Error("a new copy is still in use");
       } else {
         mkdirSync(at("files", "work"));
         chownSync(at("files", "work"), this.o.owner.uid, this.o.owner.gid);
-        await this.#fill(ask, at("files", "work"), undefined, full.signal);
+        await this.#fill(ask, at("files", "work"), undefined, partial, full.signal);
       }
       await rm(at("work"), { recursive: true, force: true });
       rmdirSync(at("at"));
@@ -299,15 +321,23 @@ export class Repos {
   }
 
   /** The repository at `work` brought to the commit, from nothing or from the copy below. */
-  async #fill(ask: Ask, work: string, base: Copy | undefined, signal: AbortSignal): Promise<void> {
+  async #fill(ask: Ask, work: string, base: Copy | undefined, partial: boolean, signal: AbortSignal): Promise<void> {
     const { repo, commit } = ask;
     const git = this.#git;
     const url = this.o.host?.url(repo) ?? `${cloneUrl(repoOfKey(repo)!)}.git`;
     const signed = { ...(ask.signIn ? { signIn: ask.signIn } : {}), signal };
-    const fetch = async (wanted: string, ...refs: string[]) => {
-      const { code, err } = await git.say(work, ["fetch", "--quiet", "--force", "--no-write-fetch-head", ...refs], signed);
+    const fetch = async (wanted: string, refs: string[], input?: string) => {
+      const maxFile = Math.floor(this.#disk().free - this.#keep());
+      if (maxFile <= 0) throw new Full();
+      const filter = partial ? ["--filter=blob:none"] : [];
+      // Like git's lazy fetch, ask for blobs without advertising commits whose contents we lack.
+      const negotiation = input === undefined ? [] : ["-c", "fetch.negotiationAlgorithm=noop"];
+      const { code, err } = await git.say(work, [...negotiation, "fetch", "--quiet", "--force", "--no-write-fetch-head", ...filter, ...refs], { ...signed, input, maxFile });
       signal.throwIfAborted();
       if (code === 0) return;
+      // SIGXFSZ. index-pack can also leave just a temporary file at the limit and say "invalid index-pack output".
+      const packs = join(work, ".git/objects/pack");
+      if (err.includes("died of signal 25") || readdirSync(packs).some((file) => file.startsWith("tmp_") && statSync(join(packs, file)).size === maxFile)) throw new Full();
       if (refusedByHost(err)) throw new No("access", `The host of ${repo} refused this agent's sign-in, or has no such repository.`);
       if (unknownToHost(err)) throw new No("commit", `The host of ${repo} doesn't have the commit ${wanted.slice(0, 12)}.`);
       console.warn(`repos: fetching ${repo} failed: ${lastLine(err)}`);
@@ -315,6 +345,11 @@ export class Repos {
     };
     const missing = async () => {
       const ids = [...new Set([commit, ask.into.commit])];
+      if (partial) {
+        // cat-file -e can itself fetch an absent commit, outside the signed, size-limited fetch above.
+        const local = await git.must(work, ["rev-parse", ...ids.map((id) => `--disambiguate=${id}`)], { signal });
+        return ids.filter((id) => !local.includes(id));
+      }
       const there = await Promise.all(ids.map((id) => git.say(work, ["cat-file", "-e", `${id}^{commit}`], { signal })));
       return ids.filter((_, i) => there[i]!.code !== 0);
     };
@@ -323,11 +358,22 @@ export class Repos {
       await git.must(work, ["config", "remote.origin.url", url]);
       await git.must(work, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
     }
+    if (partial && !base?.partial) {
+      // Many lazy fetches otherwise trigger a background repack of the entire shared history into this agent's layer.
+      await git.must(work, ["config", "gc.auto", "0"]);
+    }
     if (!base || (await missing()).length > 0) {
-      await fetch(commit, "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*");
+      await fetch(commit, ["--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"]);
       // A commit no branch or tag leads to any more can still be had by its name.
-      for (const id of await missing()) await fetch(id, "origin", id);
+      for (const id of await missing()) await fetch(id, ["origin", id]);
       await git.must(work, ["pack-refs", "--all"], { signal });
+    }
+    if (partial) {
+      // Asking for sizes first would make git fetch one blob at a time. Ask for the missing contents of this
+      // tree alone in one signed fetch. Once published, git's promisor remote uses the command box's own helper.
+      const objects = await git.must(work, ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", commit], { signal });
+      const blobs = objects.split("\n").filter((id) => id.startsWith("?")).map((id) => id.slice(1));
+      if (blobs.length) await fetch(commit, ["--no-tags", "--stdin", "origin"], blobs.join("\n") + "\n");
     }
     // What will be written: all files, or those that differ from the copy below, and git's index.
     let sizes: string;
@@ -502,6 +548,21 @@ export class Repos {
   #files(n: number): string {
     return this.#at("copies", String(n), "files");
   }
+}
+
+/** Only for the first fetch, with this agent's sign-in. Never follow a redirect with it. */
+async function githubBytes({ repo, signIn }: Ask): Promise<number | undefined> {
+  const name = githubRepoOfKey(repo);
+  if (!name) return;
+  const token = signIn?.env.GH_TOKEN;
+  try {
+    const response = await fetch(`https://api.${HOSTS.github.key}/repos/${name}`, {
+      headers: { "User-Agent": "fleetd", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      redirect: "error",
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (response.ok) return (await response.json() as { size: number }).size * 1024;
+  } catch {} // Only a hint. Git itself says whether the repository is accessible.
 }
 
 function check(ask: Ask): void {

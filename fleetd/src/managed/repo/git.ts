@@ -59,7 +59,7 @@ export class Git {
   constructor(private readonly guard: Guard, private readonly more: [string, string][] = []) {}
 
   /** `git args` in `cwd`. Its words are in English and hold no value of the sign-in. */
-  async say(cwd: string, args: string[], o: { signIn?: SignIn; signal?: AbortSignal; input?: string } = {}): Promise<Ran> {
+  async say(cwd: string, args: string[], o: { signIn?: SignIn; signal?: AbortSignal; input?: string; maxFile?: number } = {}): Promise<Ran> {
     if (o.signIn?.config.some(([key]) => !key.startsWith("credential."))) throw new Error("a sign-in may only name git's credential helper");
     const pairs = [...CONFIG, ...this.more, ...(o.signIn?.config ?? [])];
     const env: Record<string, string> = {
@@ -76,7 +76,10 @@ export class Git {
       env[`GIT_CONFIG_KEY_${i}`] = key;
       env[`GIT_CONFIG_VALUE_${i}`] = value;
     });
-    const ran = await run(this.guard(["git", ...args], cwd), cwd, env, o);
+    const argv = this.guard(["git", ...args], cwd);
+    // Even a single pack can fill the disk between two looks at the room.
+    if (o.maxFile !== undefined) argv.unshift("prlimit", `--fsize=${o.maxFile}`, "--");
+    const ran = await run(argv, cwd, env, o);
     for (const secret of Object.values(o.signIn?.env ?? {})) if (secret) ran.err = ran.err.replaceAll(secret, "***");
     return ran;
   }
