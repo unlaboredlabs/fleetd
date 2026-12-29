@@ -79,8 +79,8 @@ if (!root) {
 
   /** A machine's folder and what its agents ask with. */
   let count = 0;
-  const machine = async (more: Partial<Options> = {}) => {
-    const at = join(top, `m${++count}`);
+  const machine = async (more: Partial<Options> = {}, parent = top) => {
+    const at = join(parent, `m${++count}`);
     const o: Options = { dir: join(at, "repos"), owner: OWNER, keep: 0, host: { url: (repo) => `http://localhost:${server.port}/${repo}/.git`, config: [["protocol.http.allow", "always"]] }, ...more };
     const ask = (agent: string, commit: string, of: Partial<Ask> = {}): Ask => ({ agent, dir: join(at, agent, "dir"), layer: join(at, agent, "layer"), repo: REPO, may: [REPO], commit, into: { branch: "main", commit }, ...of });
     const work = (agent: string) => join(at, agent, "dir", "work");
@@ -378,6 +378,103 @@ if (!root) {
     expect(git(m.work("a"), "rev-parse", "--abbrev-ref", "origin/HEAD")).toBe("origin/main");
   });
 
+  test("history larger than the disk: a complete checkout, with old contents fetched only into the asking agent's layer", async () => {
+    const repo = "github.com/closed/large";
+    const host = source(repo);
+    commit(repo, { "a.txt": "first\n", "b.txt": "keep\nold\n" });
+    git(host, "config", "uploadpack.allowFilter", "true");
+    // A deleted file whose packed contents alone are larger than the disk below.
+    expect(as(host, "dd", "if=/dev/urandom", "of=old.bin", "bs=1M", "count=42").code).toBe(0);
+    commit(repo, {});
+    rmSync(join(host, "old.bin"));
+    const tip = commit(repo, { "a.txt": "second\n", "b.txt": "keep\nnew\n" });
+    git(host, "checkout", "-qb", "side");
+    commit(repo, { "side.txt": "side\n" });
+    git(host, "checkout", "-q", "main");
+    const full = owned(join(top, "full"));
+    git(full, "clone", "-q", "--no-local", host, ".");
+    git(full, "checkout", "-qb", "job");
+
+    const helper = '!f() { echo username=x; echo "password=$MADE_UP"; }; f';
+    const signIn = { config: [["credential.helper", helper]] as [string, string][], env: { MADE_UP: SECRET } };
+    const of = { repo, may: [repo], signIn, branch: "job" };
+    // Git in the command box: the helper and sign-in come from the command, never the copy.
+    const command = async (cwd: string, ...args: string[]) => {
+      const child = Bun.spawn(plain(OWNER)(["git", "-c", `credential.helper=${helper}`, ...args], cwd), {
+        cwd, env: { ...env, ...signIn.env, GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" }, stdout: "pipe", stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (code !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
+      return out;
+    };
+    await onDisk(async (disk) => {
+      const filtered: boolean[] = [];
+      const m = await machine({ keep: 2 * 1024 * 1024, guard: (argv, cwd) => {
+        if (argv[1] === "fetch") filtered.push(argv.includes("--filter=blob:none"));
+        return plain(OWNER)(argv, cwd);
+      } }, disk);
+      m.o.host!.bytes = 42 * 1024 * 1024;
+      const [one, two] = [m.work("one"), m.work("two")];
+      for (const agent of ["one", "two"]) expect(await m.repos.folder(m.ask(agent, tip, of))).toEqual({ ok: true, base: tip });
+      expect(filtered).toEqual([true, true]); // All refs, then this tree in one go.
+      expect(git(one, "config", "--local", "--list")).not.toContain("credential");
+      expect(git(one, "rev-parse", "--is-shallow-repository")).toBe("false");
+      expect(git(one, "config", "gc.auto")).toBe("0");
+      const before = tree(m.o.dir);
+      const missing = (at: string) => git(at, "rev-list", "--objects", "--all", "--missing=print").split("\n").filter((id) => id.startsWith("?")).sort();
+      const old = missing(two);
+      expect(old).toHaveLength(4);
+      asked = [];
+      for (const file of ["a.txt", "b.txt"]) expect(readFileSync(join(one, file))).toEqual(readFileSync(join(full, file)));
+      const same = async (...args: string[]) => expect(await command(one, ...args)).toBe(await command(full, ...args));
+      await same("log", "--all", "--format=%H %s");
+      expect(asked).toEqual([]);
+      await same("diff", "HEAD~2", "HEAD", "--", "a.txt");
+      await same("blame", "b.txt");
+      await same("checkout", "-qb", "change", "origin/side");
+      expect(readFileSync(join(one, "side.txt"))).toEqual(readFileSync(join(full, "side.txt")));
+      for (const at of [one, full]) writeFileSync(join(at, "side.txt"), "mine\n");
+      await same("commit", "-qam", "mine");
+      await command(one, "push", "-q", "origin", "change");
+      expect(git(host, "rev-parse", "change")).toBe(git(full, "rev-parse", "HEAD"));
+      expect(asked.some((a) => a.login === `Basic ${btoa(`x:${SECRET}`)}`)).toBe(true);
+      expect(missing(one)).toHaveLength(1);
+      expect(missing(two)).toEqual(old);
+      expect(tree(m.o.dir)).toEqual(before);
+      // The other command has no sign-in. It can't borrow the first one's sign-in or the contents it fetched.
+      asked = [];
+      await expect(online(two, "show", "HEAD~2:a.txt")).rejects.toThrow();
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.every((request) => request.login === null)).toBe(true);
+      // Offline: this is cached for one and still missing for two. No incomplete diff or invented contents.
+      const offline = ["git", "-c", `url.http://127.0.0.1:1/offline.insteadOf=${m.o.host!.url(repo)}`, "show", `${tip}~2:a.txt`];
+      expect(as(one, ...offline).out).toBe("first");
+      const failed = as(two, ...offline);
+      expect(failed.code).not.toBe(0);
+      expect(failed.out).toBe("");
+      expect(failed.err).toMatch(/could not fetch|failed to connect/i);
+      // A new tip after a restart still uses a filtered fetch. The original copy stays put under both agents.
+      delete m.o.host!.bytes;
+      const again = await Repos.open(m.o);
+      const next = commit(repo, { "a.txt": "third\n" });
+      expect(await again.folder(m.ask("three", next, of))).toEqual({ ok: true, base: next });
+      expect(filtered).toEqual([true, true, true, true]);
+      expect(readFileSync(join(m.work("three"), "a.txt"), "utf8")).toBe("third\n");
+      expect(git(two, "rev-parse", "HEAD")).toBe(tip);
+      expect(readFileSync(join(two, "a.txt"), "utf8")).toBe("second\n");
+      for (const agent of ["one", "two", "three"]) await again.end(agent);
+      await again.free(Number.MAX_SAFE_INTEGER);
+
+      // With no size hint, even an unexpectedly large incoming pack stops short and is retried in part.
+      filtered.length = 0;
+      m.o.host!.config!.push(["fetch.unpackLimit", "1"]); // Exercise index-pack even for this small object count.
+      expect(await again.folder(m.ask("four", next, of))).toEqual({ ok: true, base: next });
+      expect(filtered).toEqual([false, true, true]);
+      expect(again.used().free).toBeGreaterThan(30 * 1024 * 1024);
+      await again.end("four");
+    });
+  }, 30_000);
+
   test("no room is said before anything is half there: idle copies go first, then it's \"room\", or \"big\" for one that never fits", async () => {
     const lines = "a line that packs well\n".repeat(400_000); // 9 MB
     const small = commit("github.com/acme/small", { "a.txt": "a\n" });
@@ -390,7 +487,7 @@ if (!root) {
       const of = (repo: string) => ({ repo, may: [repo] });
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
-      expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big" });
+      expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big", text: expect.stringContaining("checked-out files need a larger disk") });
       // The one's files wouldn't fit beside the others', the next one's fetch already doesn't.
       expect(await m.repos.folder(m.ask("d", other, of("github.com/acme/other")))).toMatchObject({ ok: false, why: "room" });
       expect(await m.repos.folder(m.ask("e", packed, of("github.com/acme/packed")))).toMatchObject({ ok: false, why: "room" });
