@@ -18,7 +18,7 @@ import { type Program, put, type Start } from "./program.ts";
 
 // A literal timer can run beside the program even while the computer owns the files.
 // Redirects, expansions and any other commands must still go through normal placement.
-const timer = /^sleep[ \t]+\d+(?:\.\d+)?[smhd]?(?:[ \t]*(?:;|&&)[ \t]*(?:echo|printf)[ \t]+[\w .:_-]+)?$/;
+const timer = /^sleep[ \t]+\d+(?:\.\d+)?[smhd]?(?:[ \t]*(?:;|&&)[ \t]*(?:echo|printf)(?:[ \t]+(?:[\w.:,%+-]+|(['"])(?:[\w .:!?,%+/-]|\\[nrt])*\1))*)?[ \t]*;?$/;
 
 export interface Launch {
   start: Start;

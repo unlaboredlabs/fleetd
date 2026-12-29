@@ -1185,14 +1185,19 @@ test("only literal timers and Mac log followers insist on the command box during
     if (m.command === "mac logs 11 -f") finish("first line\nlast line\n", 23);
     else finish("");
   };
-  arm("sleep 240; printf ready");
-  arm("mac logs 11 -f");
-  for (const command of ['sleep 1; printf ready > "$TMPDIR/log"', "sleep 1; printf $(cat result)", "mac logs 11 -f | tail"]) {
-    arm(command);
-  }
-  await until(() => wakes.length >= 5);
-  expect(requests.map(m => m.by)).toEqual(["program", "program", undefined, undefined, undefined]);
-  expect(requests[1]!.argv).toEqual([FLEETD_IN_BOX, "mac", "logs", "11", "-f"]);
-  expect(requests[1]!.env).toMatchObject({ FLEETD_THREAD_ID: "example", FLEETD_NODE_SOCK: "/home/fleetd/.fleetd/node/node.sock", FLEETD_MAC_HOME: "/home/fleetd/.fleetd" });
+  const local = [
+    "mac logs 11 -f", "sleep 240; printf ready", "sleep 240;", "sleep 240; printf 'ready\\n'",
+    'sleep 240; echo "ready"', 'sleep 240; printf "ready";', "sleep 1 && printf '%s\\n' 'all done';",
+  ];
+  const ordinary = [
+    'sleep 1; printf ready > "$TMPDIR/log"', 'sleep 1; echo "ready" >> log', "sleep 1; printf $(cat result)",
+    'sleep 1; echo "$(cat result)"', 'sleep 1; echo "`cat result`"', 'sleep 1; echo "$HOME"', "mac logs 11 -f | tail",
+  ];
+  for (const command of [...local, ...ordinary]) arm(command);
+  await until(() => wakes.length >= local.length + ordinary.length);
+  expect(requests.filter(m => m.by === "program").map(m => m.command)).toEqual(local);
+  expect(requests.filter(m => !m.by).map(m => m.command)).toEqual(ordinary);
+  expect(requests[0]!.argv).toEqual([FLEETD_IN_BOX, "mac", "logs", "11", "-f"]);
+  expect(requests[0]!.env).toMatchObject({ FLEETD_THREAD_ID: "example", FLEETD_NODE_SOCK: "/home/fleetd/.fleetd/node/node.sock", FLEETD_MAC_HOME: "/home/fleetd/.fleetd" });
   expect(wakes.filter(w => w.startsWith('Monitor "mac logs 11 -f"'))).toEqual(['Monitor "mac logs 11 -f" exited (code 23).\nfirst line\nlast line']);
 });
