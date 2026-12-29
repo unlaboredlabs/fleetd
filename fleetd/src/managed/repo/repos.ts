@@ -330,7 +330,9 @@ export class Repos {
       const maxFile = Math.floor(this.#disk().free - this.#keep());
       if (maxFile <= 0) throw new Full();
       const filter = partial ? ["--filter=blob:none"] : [];
-      const { code, err } = await git.say(work, ["fetch", "--quiet", "--force", "--no-write-fetch-head", ...filter, ...refs], { ...signed, input, maxFile });
+      // Like git's lazy fetch, ask for blobs without advertising commits whose contents we lack.
+      const negotiation = input === undefined ? [] : ["-c", "fetch.negotiationAlgorithm=noop"];
+      const { code, err } = await git.say(work, [...negotiation, "fetch", "--quiet", "--force", "--no-write-fetch-head", ...filter, ...refs], { ...signed, input, maxFile });
       signal.throwIfAborted();
       if (code === 0) return;
       // SIGXFSZ. index-pack can also leave just a temporary file at the limit and say "invalid index-pack output".

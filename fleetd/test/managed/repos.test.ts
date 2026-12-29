@@ -391,6 +391,7 @@ if (!root) {
     git(host, "checkout", "-qb", "side");
     commit(repo, { "side.txt": "side\n" });
     git(host, "checkout", "-q", "main");
+    git(host, "repack", "-adb"); // A host using bitmaps can omit blobs reachable from commits we advertise.
     const full = owned(join(top, "full"));
     git(full, "clone", "-q", "--no-local", host, ".");
     git(full, "checkout", "-qb", "job");
@@ -410,7 +411,7 @@ if (!root) {
     await onDisk(async (disk) => {
       const filtered: boolean[] = [];
       const m = await machine({ keep: 2 * 1024 * 1024, guard: (argv, cwd) => {
-        if (argv[1] === "fetch") filtered.push(argv.includes("--filter=blob:none"));
+        if (argv.includes("fetch")) filtered.push(argv.includes("--filter=blob:none"));
         return plain(OWNER)(argv, cwd);
       } }, disk);
       m.o.host!.bytes = 42 * 1024 * 1024;
