@@ -1144,9 +1144,13 @@ async function switchWait(tx: Tx, r: ProjectRef, reason: string) {
   if (changed.length) await retell(tx, clock, r);
 }
 
+/** Input waits, held outside the queue: a switch not begun yet goes on for it (`switchIfDue`). Answers what it waits for. */
 export async function waitingToSwitch(tx: Tx, r: ProjectRef, wait: string): Promise<string> {
   const row = await rowOf(tx, r);
-  if (Number(row?.switch_due) === 1 && !row?.switch_id && !row?.switch_candidate) await addJob(tx, SWITCH_JOB, { projectRef: r });
+  const due = Number(row?.switch_due);
+  // A Google lead's on fleetd's computers is kept as a candidate, for the job that knows it (`queueSwitch`).
+  const reserved = due === 0 && !!row?.switch_candidate && row.switch_candidate_ms === null;
+  if (!row?.switch_id && (reserved || (due === 1 && !row?.switch_candidate))) await addJob(tx, reserved ? SWITCH_WAIT_JOB : SWITCH_JOB, { projectRef: r });
   return row?.switch_error ? switchFailed(row.switch_error) : wait;
 }
 
