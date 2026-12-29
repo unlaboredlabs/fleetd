@@ -41,6 +41,12 @@ export type Make = PairName & {
   base?: number;
   /** The repository the agent's folder starts as. None: an empty folder. */
   folder?: Folder;
+  /**
+   * Where the agent's own folder shows in its two boxes, for one whose folder has a place of its own already (a
+   * bot's): `<home>/<folder>/<name>`. None: the usual place. A path only: what shows there is always this agent's
+   * folder, and one that isn't of that shape is refused.
+   */
+  work?: string;
 };
 export type Secret = [name: string, value: string];
 

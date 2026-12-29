@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 import { serveCommands } from "../guest/door.ts";
 import { DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, WEB_URL, type Limits, type Make, type Pair, type Program } from "../pair.ts";
+import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, WEB_URL, workInBox, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
 import { askWeb, held, must, output, same, text, walls } from "./walls.ts";
@@ -422,7 +422,24 @@ await wall("a pair that is there, or one with a name that leads elsewhere, isn't
   for (const agent of ["", "../x", "a/b", ".x"]) must(await refusedToMake({ agent, program: stand, limits, diskGb: 1 / 16 }), `an agent named ${JSON.stringify(agent)}`);
   must(await refusedToMake({ agent: "x", program: { ...stand, start: "../../fleetd/starter" }, limits, diskGb: 1 / 16 }), "a program outside its folder");
   must(await refusedToMake({ agent: "x", program: { ...stand, own: ["/home/fleetd"] }, limits, diskGb: 1 / 16 }), "a program's own folder outside /tmp");
-  must(await refusedToMake({ agent: "x", program: stand, limits, diskGb: 1 / 16, work: "/home/fleetd/../../etc" }), "a working folder outside the home");
+  const elsewhere = ["", "/", "/etc", "/tmp/x", "/run/fleetd/agents/a", "bots/x", "/home/fleetd", "/home/fleetd/", "/home/fleetd/bots", "/home/fleetd/bots/", "/home/fleetd//x", "/home/fleetd/bots/..", "/home/fleetd/bots/.", "/home/fleetd/../../etc", "/home/fleetd/bots/../../etc", "/home/fleetd/.claude/projects", "/home/fleetd/.fleetd/node", "/home/fleetd/bots/a/b", "/home/fleetd/bots/a\nmount", "/home/other/bots/a"];
+  for (const work of elsewhere) must(await refusedToMake({ agent: "x", program: stand, limits, diskGb: 1 / 16, work }), `a working folder at ${JSON.stringify(work)}`);
+});
+
+await wall("a folder with a place of its own is that agent's there, and nobody else's", async () => {
+  // Two agents that name one place, and one that names where another agent's folder usually shows.
+  const [place, taken] = [`${HOME_IN_BOX}/bots/My bot`, workInBox("a")];
+  const placed: [Stood, string][] = [];
+  for (const [agent, work] of [["p", place], ["q", place], ["r", taken]] as const) placed.push([await stood(agent, stand, { memoryMb: 128, processes: 48 }, { work, diskGb: 1 / 16 }), work]);
+  for (const [{ pair }, work] of placed) {
+    same(pair.work, work, "where the pair says its folder is");
+    same((await shell(pair, `pwd; ls -A; echo ${pair.agent} > mine`)).out, work, `the command box of ${pair.agent}: where it starts, and what is there`);
+  }
+  for (const [{ pair }, work] of placed) {
+    same((await script(pair, `console.log(require("node:fs").readFileSync(${JSON.stringify(`${work}/mine`)}, "utf8").trim(), require("node:fs").readdirSync(${JSON.stringify(work)}).join())`)).out, `${pair.agent} mine`, `the program box of ${pair.agent}: what its command box wrote`);
+    same(readFileSync(`${pair.files.work}/mine`, "utf8"), `${pair.agent}\n`, `the folder of ${pair.agent} on its own disk`);
+  }
+  for (const [each] of placed) await each.end();
 });
 
 await wall("the command box's programs are the listed ones", () => {
