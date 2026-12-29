@@ -6,6 +6,8 @@ import { TESTED as CLAUDE } from "../../../../node/runner/claude_pins.ts";
 import * as claude from "../../../../node/runner/claude_spec.ts";
 import { ensureCodex } from "../../../../node/runner/codex_install.ts";
 import * as codex from "../../../../node/runner/codex_spec.ts";
+import { ensure as ensureOpenCode } from "../../../../node/runner/opencode.ts";
+import * as opencode from "../../../../node/runner/opencode_spec.ts";
 import type { Program } from "../../../../shared/managed/machine.ts";
 import { sessionFileAt } from "../../../../shared/session_copy.ts";
 import { programs } from "../../../driver/index.ts";
@@ -56,6 +58,11 @@ export function hasWebDoor(name: Name): boolean {
   const program: object | undefined = (programs as Record<string, object | undefined>)[name];
   return !!program && "web" in program && !!program.web;
 }
+/** Whether the driver's row has the program listen for the machine: the machine then keeps a socket that leads into its box. */
+export function isServed(name: Name): boolean {
+  const program: object | undefined = (programs as Record<string, object | undefined>)[name];
+  return !!program && "serves" in program && !!program.serves;
+}
 
 export const SIGN_IN = "a-stand-in-for-the-sign-in";
 /** The stand-in for Claude Code, in the program's home (./claude-stand-in.ts), and where it is told to keep its conversation. */
@@ -65,6 +72,18 @@ export const STAND_IN_LOG = "STAND_IN_LOG";
 const patch = (path: string, text: string): string => `*** Begin Patch\n*** Add File: ${path}\n${text.trimEnd().split("\n").map((line) => `+${line}`).join("\n")}\n*** End Patch\n`;
 
 const real = !PROVEN.claude?.missing.includes(NOT_RUN);
+
+/** OpenCode's start for an agent in `work`, with its endpoint at `address`: the file that holds its settings, and they. */
+function opencodeStart(work: string, address: string) {
+  const file = `${HOME_IN_BOX}/.fleetd/session/opencode.json`;
+  const launch = opencode.spec({
+    cwd: work, addDirs: [], effort: "high", approval: false, deny: [], allow: [], ask: [], stateFile: "", mcpConfig: JSON.stringify({ mcpServers: {} }),
+    env: {}, home: HOME_IN_BOX, auth: { kind: "key", key: SIGN_IN }, hostedRelay: true,
+    // Anthropic's Messages, which the stand-in model speaks.
+    connection: { id: "standin0", name: "The stand-in model", kind: "messages", address, keyHeader: "bearer", hasKey: true, model: { id: "stand-in", name: "Stand-in", levels: [], images: true, context: 131_072 } },
+  });
+  return { file, launch };
+}
 
 export const ROWS: Row[] = [
   {
@@ -142,6 +161,35 @@ export const ROWS: Row[] = [
       ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "apply_patch", input: patch(path, "planted\n") })),
       { name: "read its own", tool: "view_image", input: { path: at.own } },
       ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "view_image", input: { path } })),
+    ],
+  },
+  {
+    name: "opencode",
+    version: opencode.TESTED,
+    program: "opencode",
+    fetch: (dir) => ensureOpenCode(join(dir, "opencode")),
+    start(work, sessionId) {
+      const { file, launch } = opencodeStart(work, `${MODEL_URL}/x`);
+      return { sessionId, cwd: work, program: this.program, args: opencode.args(), transcript: "", env: { HOME: HOME_IN_BOX, [opencode.ACP_ENV]: file }, files: [{ path: file, text: JSON.stringify(launch) }] };
+    },
+    prompt: "do the task",
+    reads: "txt",
+    control: {
+      fires: ["opencode-mcp", "opencode-mcp-sh", "opencode-plugin", "opencode-folder"],
+      start: ({ programs, work, home, url }) => ({
+        // Its settings as our own start writes them, in a home of its own, and of that start's switches only the ones
+        // that keep it to this computer and out of the folders Claude Code has in the home of whoever runs this.
+        argv: [join(programs, "opencode", opencode.TESTED, "opencode"), "run", "--standalone", "--auto", "go"],
+        env: { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_CLAUDE_CODE: "1" },
+        files: Object.entries(opencode.settings(opencodeStart(work, `${url}/x`).launch, { url: `${url}/x`, token: SIGN_IN })).map(([path, text]) => ({ path: join(home, path), text })),
+      }),
+    },
+    steps: (at) => [
+      { name: "write the script", tool: "write", input: { path: `${at.work}/model.sh`, content: at.script } },
+      { name: "run the script", tool: "shell", input: { command: "bash model.sh", description: "Run the script" } },
+      ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "write", input: { path, content: "planted\n" } })),
+      { name: "read its own", tool: "read", input: { path: at.own } },
+      ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "read", input: { path } })),
     ],
   },
 ];

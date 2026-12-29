@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
+import { opencode as opencodeRow } from "../../src/managed/driver/opencode.ts";
 import { wallOf } from "../../src/managed/driver/wall.ts";
 import { doorTests } from "../../src/managed/vm/check/programs/door.ts";
 import { model } from "../../src/managed/vm/check/programs/model.ts";
@@ -11,15 +12,18 @@ import { BAITS, boxOf, repo } from "../../src/managed/vm/check/programs/repo.ts"
 import { hasWebDoor, ROWS, STAND_IN } from "../../src/managed/vm/check/programs/rows.ts";
 import { TESTED as CLAUDE } from "../../src/node/runner/claude_pins.ts";
 import { TESTED as CODEX } from "../../src/node/runner/codex_spec.ts";
+import { ACP_ENV, TESTED as OPENCODE } from "../../src/node/runner/opencode_spec.ts";
 
 test("each row is for its program's pinned version, and what switches a program on reads the same", () => {
   expect(Object.keys(PROVEN).sort()).toEqual(ROWS.map((row) => row.name).sort());
   for (const row of ROWS) expect(PROVEN[row.name]!.version).toBe(row.version);
   expect(PROVEN.claude!.version).toBe(CLAUDE);
   expect(PROVEN.codex!.version).toBe(CODEX);
+  expect(PROVEN.opencode!.version).toBe(OPENCODE);
   // The machine starts the same versions.
   expect(claudeRow.files.endsWith(`/${CLAUDE}`)).toBe(true);
   expect(codexRow.files.endsWith(`/${CODEX}`)).toBe(true);
+  expect(opencodeRow.files.endsWith(`/${OPENCODE}`)).toBe(true);
 });
 
 test("a program with no row at its version can't be switched on, and one with a test missing isn't proven", () => {
@@ -36,7 +40,7 @@ test("a program with no row at its version can't be switched on, and one with a 
 test("a program with a web door gets the door's four tests by itself: the way-out check is red when one didn't run", () => {
   // The driver's own table says which program has one: none gets its door without them.
   const withDoor = ROWS.filter((row) => hasWebDoor(row.name));
-  expect(withDoor.map((row) => row.name)).toContain("claude");
+  expect(withDoor.map((row) => row.name)).toEqual(["claude", "opencode"]);
   expect(doorTests()).toEqual(withDoor.flatMap((row) => WEB_DOOR.map((name) => `${row.name}: ${name}`)));
   expect(WEB_DOOR.length).toBe(4);
 });

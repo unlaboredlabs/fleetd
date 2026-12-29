@@ -51,6 +51,9 @@ on:
       - fleetd/src/node/runner/codex_release.ts
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
+      - fleetd/src/node/runner/opencode_release.ts
+      - fleetd/src/node/runner/opencode.ts
+      - fleetd/src/node/runner/opencode_spec.ts
       # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
       - app/desktop/src/shared/toolOptions.ts
       - fleetd/src/shared/tool_options.ts
@@ -74,6 +77,9 @@ on:
       - fleetd/src/node/runner/codex_release.ts
       - fleetd/src/node/runner/codex_install.ts
       - fleetd/src/node/runner/codex_spec.ts
+      - fleetd/src/node/runner/opencode_release.ts
+      - fleetd/src/node/runner/opencode.ts
+      - fleetd/src/node/runner/opencode_spec.ts
       # What Codex is started without (its hooks and plugins among them), and what sends it its settings.
       - app/desktop/src/shared/toolOptions.ts
       - fleetd/src/shared/tool_options.ts
@@ -198,7 +204,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/machine-programs
-          key: machine-programs-${{ hashFiles('fleetd/src/node/runner/claude_pins.ts', 'fleetd/src/node/runner/codex_release.ts', 'fleetd/src/sandbox/providers/recipe.ts', 'fleetd/src/managed/vm/check/programs/proven.ts') }}
+          key: machine-programs-${{ hashFiles('fleetd/src/node/runner/claude_pins.ts', 'fleetd/src/node/runner/codex_release.ts', 'fleetd/src/node/runner/opencode_release.ts', 'fleetd/src/sandbox/providers/recipe.ts', 'fleetd/src/managed/vm/check/programs/proven.ts') }}
       - name: Open /dev/kvm to this job
         working-directory: ${{ github.workspace }}
         run: |

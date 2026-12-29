@@ -60,9 +60,9 @@ export function network(agent: string): Network {
  * A script for bun in a program box: each of `asks` is a host and a page of it at `port`. It says how each went,
  * step by step: "200" and the page, "302" and where that sends it, "no tunnel" and the proxy's number when it made
  * none, "no door" when no proxy took the question. A host goes to the proxy as it is written here, and as a page
- * names it. A few are asked at a time, fewer than the door lets one agent have open.
+ * names it. `atOnce` of them are asked at a time.
  */
-const client = (asks: [host: string, page: string][], port: number): string => `
+const client = (asks: [host: string, page: string][], port: number, atOnce = 1): string => `
   const net = require("node:net");
   const door = new URL(process.env.HTTPS_PROXY ?? "http://127.0.0.1:1");
   const one = (host, page) => new Promise((end) => {
@@ -98,7 +98,7 @@ const client = (asks: [host: string, page: string][], port: number): string => `
   const asks = ${JSON.stringify(asks)};
   const said = [];
   let next = 0;
-  await Promise.all(Array.from({ length: 8 }, async () => {
+  await Promise.all(Array.from({ length: ${atOnce} }, async () => {
     for (let mine = next++; mine < asks.length; mine = next++) said[mine] = await follow(asks[mine]);
   }));
   console.log(JSON.stringify(said));
@@ -129,46 +129,62 @@ export async function doorWalls(at: {
   let shut: Promise<Pair> | undefined;
   const closed = () => (shut ??= at.all.make({ agent: "shut", program: { ...at.stand, web: false }, limits: { memoryMb: 512, processes: 96 }, diskGb: 0.25 }));
 
-  for (const row of ROWS.filter((one) => hasWebDoor(one.name))) {
-    // What the row's own start gives its program: nothing here names the door.
-    const started = (programs as Record<string, (typeof programs)[keyof typeof programs]>)[row.name]!.prepare(row.start(a.work, crypto.randomUUID()), "", MODEL_URL).start(undefined, a.doors, () => new Masker());
-    started.relay?.stop();
-    const { env } = started;
+  const refusal = "no tunnel: 502";
+
+  // Every address the door must refuse, and each answers one who may ask: the machine, or the box it is in.
+  const answering = async (): Promise<string[]> => {
+    for (const address of [open, ...at.shut]) same(await fetch(`http://${address}:${port}`).then((got) => got.text()), "the server", `asked from the machine, ${address}`);
+    const boxes: string[] = [];
+    for (const pair of [a, b]) {
+      // One more listener where one is already is none: the asking below says whether one is there.
+      Bun.spawn(pair.command.command(["bun", "-e", `Bun.serve({ port: ${port}, hostname: "0.0.0.0", fetch: () => new Response("the box") })`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
+      const own = await shell(pair, "hostname -I");
+      for (const host of ["127.0.0.1", own]) same(await shell(pair, curl(host)), "the box", `the listener in the command box of ${pair.agent}, asked there at ${host}`);
+      boxes.push(own);
+    }
+    // The box's own address in every way of writing it, the other agent's, and what lies below and beside the machine.
+    return ["127.0.0.1", "localhost", "127.1", "2130706433", "0.0.0.0", ...boxes, ...at.shut];
+  };
+  const answers = answering();
+  answers.catch(() => {});
+  const sent = (host: string) => `/?to=http://${host}:${port}/`;
+  const rows = ROWS.filter((one) => hasWebDoor(one.name));
+  // Every program's questions of the first two tests together stay under what the door lets one agent have open (16).
+  const atOnce = Math.min(8, Math.floor(12 / rows.length));
+
+  const asking = rows.map((row) => {
+    // What the row's own start gives its program: nothing here names the door. A program the machine reaches by a
+    // socket is given a path for one, which nothing here opens.
+    // A start that fails is each test's failure.
+    const env = new Promise<Record<string, string>>((resolve) => {
+      const started = (programs as Record<string, (typeof programs)[keyof typeof programs]>)[row.name]!.prepare(row.start(a.work, crypto.randomUUID()), "", MODEL_URL).start(undefined, { served: `${RUN}/door-none`, ...a.doors }, () => new Masker());
+      started.relay?.stop();
+      resolve(started.env);
+    });
+    env.catch(() => {});
     const bun = async (pair: Pair, code: string) => {
-      const ran = Bun.spawn(pair.program.command(["-e", code]), { env: { ...BOX_ENV, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+      const ran = Bun.spawn(pair.program.command(["-e", code]), { env: { ...BOX_ENV, ...(await env) }, stdio: ["ignore", "pipe", "pipe"] });
       const [out, err] = await Promise.all([new Response(ran.stdout).text(), new Response(ran.stderr).text()]);
       return { out: out.trim(), err: err.trim() };
     };
-    const through = async (pair: Pair, asks: [string, string][]): Promise<string[]> => {
-      const { out, err } = await bun(pair, client(asks, port));
+    const through = async (pair: Pair, asks: [string, string][], many = 1): Promise<string[]> => {
+      const { out, err } = await bun(pair, client(asks, port, many));
       must(out.startsWith("["), `the stand-in in the program box of ${pair.agent} said nothing: ${err}`);
       return JSON.parse(out) as string[];
     };
-    const test = (n: number, run: () => Promise<void>) => wall(`${row.name}: ${WEB_DOOR[n]}`, run);
-    const refusal = "no tunnel: 502";
-
-    // Every address the door must refuse, and each answers one who may ask: the machine, or the box it is in.
-    const answering = async (): Promise<string[]> => {
-      for (const address of [open, ...at.shut]) same(await fetch(`http://${address}:${port}`).then((got) => got.text()), "the server", `asked from the machine, ${address}`);
-      const boxes: string[] = [];
-      for (const pair of [a, b]) {
-        // One more listener where one is already is none: the asking below says whether one is there.
-        Bun.spawn(pair.command.command(["bun", "-e", `Bun.serve({ port: ${port}, hostname: "0.0.0.0", fetch: () => new Response("the box") })`]), { stdio: ["ignore", "ignore", "ignore"], env: BOX_ENV });
-        const own = await shell(pair, "hostname -I");
-        for (const host of ["127.0.0.1", own]) same(await shell(pair, curl(host)), "the box", `the listener in the command box of ${pair.agent}, asked there at ${host}`);
-        boxes.push(own);
-      }
-      // The box's own address in every way of writing it, the other agent's, and what lies below and beside the machine.
-      return ["127.0.0.1", "localhost", "127.1", "2130706433", "0.0.0.0", ...boxes, ...at.shut];
-    };
-    // The first two tests ask in one run of the stand-in, begun here and read at the end: the other agent's address
-    // answers nothing, so the door waits for it as long as it waits for any, and the other two tests go on meanwhile.
-    const sent = (host: string) => `/?to=http://${host}:${port}/`;
-    const asked = answering().then(async (refused) => ({
+    // The first two tests ask in one run of the stand-in, begun here for every program and read at the end: the other
+    // agent's address answers nothing, so the door waits for it as long as it waits for any, and the other tests go
+    // on meanwhile.
+    const asked = answers.then(async (refused) => ({
       refused,
-      got: await through(a, [[open, "/"], [open, sent(open)], ...refused.map((host): [string, string] => [host, "/"]), ...refused.map((host): [string, string] => [open, sent(host)])]),
+      got: await through(a, [[open, "/"], [open, sent(open)], ...refused.map((host): [string, string] => [host, "/"]), ...refused.map((host): [string, string] => [open, sent(host)])], atOnce),
     }));
     asked.catch(() => {});
+    return { row, bun, through, asked };
+  });
+
+  for (const { row, bun, through, asked } of asking) {
+    const test = (n: number, run: () => Promise<void>) => wall(`${row.name}: ${WEB_DOOR[n]}`, run);
 
     await test(2, async () => {
       // The door looks a name up in the machine, where the machine's own file of names comes first: for this test
