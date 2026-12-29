@@ -11,6 +11,7 @@
 import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
+import { PART_MOST } from "../../shared/managed/parts.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files } from "./files.ts";
@@ -64,8 +65,6 @@ export type Options = {
 const TICK_MS = 100;
 const OUTPUT_BYTES = 1 << 30;
 const RETURN_BYTES = 512 << 20;
-/** It goes along with every command, and every byte of it is kept in the record. */
-const PART_MOST = { bytes: 128 << 20, things: 10_000 };
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
