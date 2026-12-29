@@ -745,6 +745,36 @@ test("the model's command is for placement only, including quotes inside Claude'
   expect(program.command(["git", "status"])).toEqual({ by: "program" });
 });
 
+// What Claude Code hands a managed agent's shell, word for word, with COMMAND where the model's text is: 2.1.358 with no
+// saved login shell, and 2.1.355 with one (its folders' names shortened).
+const WRAPPED = { login: ["-c", "-l"], saved: ["-c"] };
+test.each(Object.entries(WRAPPED))("the model's command is found in what Claude Code hands its shell (%s)", async (name, flags) => {
+  const { program } = await fixture("claude");
+  const script = (await Bun.file(new URL(`fixtures/claude_shell/${name}.txt`, import.meta.url)).text()).trimEnd();
+  const argv = (words: string) => ["/usr/bin/bash", ...flags, script.replace("COMMAND", () => words)];
+  const quoted = (text: string) => `'${text.replaceAll("'", `'"'"'`)}'`;
+  for (const text of [
+    "tr '\\0' '\\n' < /proc/$$/cmdline; echo; whoami; hostname", "ls -l /tmp | head -3; hostname", "rg -n \"it's\" src # don't",
+    "cat <<'EOF' > a.txt\n&& eval 'make' && pwd -P >| /tmp/x-cwd\nEOF", "eval \"$(cat run)\" && pwd", "ls",
+  ]) {
+    expect(program.command(argv(quoted(text)))).toEqual({ command: text });
+    expect(program.command(argv(`${quoted(text)} < /dev/null`))).toEqual({ command: text });
+  }
+  expect(program.command(argv("ls"))).toEqual({ command: "ls" });
+  // One that it can't tell for sure has no text, and goes to the computer.
+  expect(program.command(argv('"$__text"'))).toEqual({ command: "" });
+  expect(program.command(argv("$'make'"))).toEqual({ command: "" });
+});
+
+test("a wrapper of Claude Code's that isn't known has no command, and its saving of the login shell is its own", async () => {
+  const { program } = await fixture("claude");
+  expect(program.command(["bash", "-c", "source /tmp/wrap && run 'ls' && pwd -P >| /tmp/claude-1-cwd"])).toEqual({ command: "" });
+  expect(program.command(["bash", "-c", "source /tmp/wrap && eval 'ls' && note /tmp/here"])).toEqual({ command: "" });
+  expect(program.command(["bash", "-c", "./hook.sh one"])).toEqual({ command: "./hook.sh one" });
+  const saving = "SNAPSHOT_FILE=/home/fleetd/.claude/shell-snapshots/snapshot-bash-1.sh\n      printf 'eval %q > /dev/null 2>&1\\n' \"$(declare -f \"$func\")\" >> \"$SNAPSHOT_FILE\"";
+  for (const flags of [["-c", "-l"], ["-c"], ["-lc"]]) expect(program.command(["/bin/bash", ...flags, saving])).toEqual({ by: "program" });
+});
+
 test("the chat and model wait for the same edit gate, and a refused edit is reported once", async () => {
   const f = await fixture("claude");
   const statuses = () => f.events.filter(e => e.Item?.kind.type === "file_change").map(e => e.Item.status);

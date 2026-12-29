@@ -54,7 +54,48 @@ export function shell(argv: string[]) {
   if (!/(^|\/)(ba|z)?sh$/.test(argv[0]!)) return;
   if (argv[2] === 'exec "$@"' && argv[3] === "tool-server") return;
   // Unknown shell invocation, including a script file, must go through placement too.
-  return argv[1] === "-c" || argv[1] === "-lc" ? argv[2] ?? "" : "";
+  let at = 1;
+  // `-c -l <text>` too: what follows `-c` isn't the text while it is another option.
+  while (/^-[cl]+$/.test(argv[at] ?? "")) at++;
+  return argv.slice(1, at).some(option => option.includes("c")) ? argv[at] ?? "" : "";
+}
+
+// One word of a shell's text, with its quoted parts.
+const word = /(?:[^\s'"\\;&|()<>]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/sy;
+
+/** What the shell makes of a word. Undefined: it would first fill something in. */
+function literal(text: string): string | undefined {
+  let out = "";
+  for (const [part] of text.matchAll(/'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^'"\\]+/gs)) {
+    if (part[0] === "'") out += part.slice(1, -1);
+    else if (part[0] === "\\") out += part === "\\\n" ? "" : part[1];
+    else if (/[$`]/.test(part) || (part[0] !== '"' && /[*?[~{]/.test(part))) return;
+    else out += part[0] === '"' ? part.slice(1, -1).replace(/\\(["\\\n])/g, (_, one) => one === "\n" ? "" : one) : part;
+  }
+  return out;
+}
+
+/** The last `eval` of a script that isn't inside a quoted text, with one word after it: what it runs, and what follows. */
+export function lastEval(script: string): { runs: string | undefined; then: string } | undefined {
+  let found: ReturnType<typeof lastEval>;
+  let after = false;
+  for (let at = 0; at < script.length;) {
+    if (script[at] === "#") {
+      at = script.indexOf("\n", at);
+      if (at < 0) break;
+      continue;
+    }
+    word.lastIndex = at;
+    const text = word.exec(script)?.[0];
+    if (!text) {
+      if (!/[ \t]/.test(script[at++]!)) after = false;
+      continue;
+    }
+    at += text.length;
+    if (after) found = { runs: literal(text), then: script.slice(at) };
+    after = !after && literal(text) === "eval";
+  }
+  return found;
 }
 
 // Before starting the program, in its private home. Replace even a file left by a dead program

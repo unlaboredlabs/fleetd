@@ -8,7 +8,7 @@ import { classify } from "../../node/runner/host/failure.ts";
 import { StreamMapper } from "../../node/runner/host/mapper.ts";
 import { claudeDriver } from "../../node/runner/host/session.ts";
 import { jsonLines } from "./conversation.ts";
-import { type Program, shell, type Start } from "./program.ts";
+import { lastEval, type Program, shell, type Start } from "./program.ts";
 import { WEB_ENV } from "../vm/pair.ts";
 
 function results(message: any): string[] {
@@ -71,17 +71,13 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
     command(argv) {
       const script = shell(argv);
       if (script === undefined) return { by: "program" };
-      // Claude puts the model's text in one shell-quoted argument to eval, then records the new cwd.
-      const wrapper = /&&\s+eval (.+?)(?: < \/dev\/null)? && pwd -P >\| \S+$/s.exec(script);
-      const arg = wrapper?.[1];
-      if (!arg) {
-        if (script.includes(".claude/shell-snapshots/") && !script.includes("eval ")) return { by: "program" };
-        return { command: script };
-      }
-      if (/^[\w./:-]+$/.test(arg)) return { command: arg };
-      if (!arg.startsWith("'") || !arg.endsWith("'")) return { command: "" };
-      const parts = arg.slice(1, -1).split(/'(?:\\'|"'")'/);
-      return { command: parts.some(part => part.includes("'")) ? "" : parts.join("'") };
+      // Claude Code puts the model's text in one word after the last `eval`, and then notes the folder it ended in.
+      // The rest around it changes with its versions: a text not found is "", which goes to the computer and is counted.
+      const last = lastEval(script);
+      if (last && /^\s*(?:<\s*\S+\s*)?&&.*\bpwd\b/s.test(last.then)) return { command: last.runs ?? "" };
+      // At its start it saves what a login shell sets up, for the commands after it.
+      if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };
+      return { command: last || /-cwd\s*$/.test(script) ? "" : script };
     },
   };
 }
