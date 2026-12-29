@@ -61,7 +61,8 @@ export function fixed(tests: { name: string; ms: number; engine: boolean }[]): P
 /** The tests of `tree` no result of `store` holds for. */
 export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
 
-type Event = { pull_request?: { number: number; title: string; head: { ref: string } }; commits?: { message: string }[] };
+type Repo = { id: number } | null;
+type Event = { pull_request?: { number: number; title: string; head: { ref: string; repo: Repo }; base: { repo: Repo } }; commits?: { message: string }[] };
 
 /** The pull requests whose runs may have tested what this event brings. */
 export function from(event: Event): number[] {
@@ -70,6 +71,9 @@ export function from(event: Event): number[] {
   if (!pull) return numbers((event.commits ?? []).map((commit) => commit.message.split("\n")[0]).join("\n"));
   return [...new Set([pull.number, ...(pull.head.ref.endsWith("train/batch") ? numbers(pull.title) : [])])];
 }
+
+/** Whether a fork's code asks. The cache a pull request reads is one its own earlier code could write, so there every test runs. */
+export const forks = ({ pull_request: pull }: Event): boolean => pull !== undefined && pull.head.repo?.id !== pull.base.repo?.id;
 
 /** Everything the runs of `pulls` left; one that can't be read is as one that left nothing. */
 async function adopted(api: Api, pulls: number[]): Promise<Store> {
@@ -86,8 +90,8 @@ if (import.meta.main) {
   if (!kept || !out) throw new Error("bun fleetd/scripts/reuse/plan.ts <store.gz> <out>");
   const env = process.env;
   const repo = join(import.meta.dir, "../../..");
-  const off = env.TEST_REUSE === "off";
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")) as Event;
+  const off = env.TEST_REUSE === "off" ? "TEST_REUSE=off" : forks(event) ? "a fork's" : undefined;
   const [tree, theirs] = await Promise.all([Tree.read(repo), off ? Store.empty() : adopted(github(env), from(event))]);
   writeFileSync(out, theirs.bytes());
   const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined).merge(theirs);
@@ -95,5 +99,5 @@ if (import.meta.main) {
   const run = off ? tests : toRun(tests, store, where(repo, JOB), tree);
   const jobs = (env.GITHUB_REF === "refs/heads/main" ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));
   appendFileSync(env.GITHUB_OUTPUT!, `tests=${JSON.stringify(jobs)}\n`);
-  console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? " (TEST_REUSE=off)" : ""}; ${theirs.size} results of pull requests taken over`);
+  console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? ` (${off})` : ""}; ${theirs.size} results of pull requests taken over`);
 }

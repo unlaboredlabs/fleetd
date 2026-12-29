@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
-import { fixed, from, parts } from "../scripts/reuse/plan.ts";
+import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
 import { Store } from "../scripts/reuse/store.ts";
 import { SUITES, testsOf } from "../scripts/reuse/suites.ts";
@@ -106,9 +106,14 @@ test("what a fork's pull request left is never read, whatever it is named and ho
 test("a push to main asks for the pull requests its commits' subjects name, a batch for the ones in it", () => {
   const commits = [{ message: "Two at once (#12)\n\nAs #3 did." }, { message: "batch: One (#13); Other (#14) (#15)" }];
   expect(from({ commits })).toEqual([12, 13, 14, 15]);
-  const pull = (ref: string) => ({ pull_request: { number: 15, title: "batch: One (#13); Other (#14)", head: { ref } } });
+  const pull = (ref: string) => ({ pull_request: { number: 15, title: "batch: One (#13); Other (#14)", head: { ref, repo: { id: 1 } }, base: { repo: { id: 1 } } } });
   expect(from(pull("fleetd/train/batch"))).toEqual([15, 13, 14]);
   expect(from(pull("another"))).toEqual([15]);
+});
+
+test("a fork's pull request takes nothing kept, a deleted fork's neither", () => {
+  const pull = (repo: { id: number } | null) => ({ pull_request: { number: 15, title: "", head: { ref: "a", repo }, base: { repo: { id: 1 } } } });
+  expect([pull({ id: 2 }), pull(null), pull({ id: 1 }), { commits: [] }].map(forks)).toEqual([true, true, false, false]);
 });
 
 test("each test runs once, the slowest first, in no more jobs than its time needs", () => {
