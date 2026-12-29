@@ -14,7 +14,7 @@ function scopePaths(): string[] {
   const body = /\npaths=\(\n([\s\S]*?)\n\)\n/.exec(readFileSync(join(REPO, SCOPE), "utf8"))?.[1];
   expect(body).toBeDefined();
   const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, { steps: { id?: string; run?: string }[] }> };
-  const [script, ...adds] = ci.jobs["fleetd-engine"]!.steps.find((s) => s.id === "scope")!.run!.trim().split(/\s+/);
+  const [script, ...adds] = ci.jobs.scope!.steps.find((s) => s.id === "engine")!.run!.trim().split(/\s+/);
   expect(script).toBe(SCOPE);
   return [...body!.replace(/#.*/g, "").split(/\s+/).filter(Boolean), ...adds];
 }

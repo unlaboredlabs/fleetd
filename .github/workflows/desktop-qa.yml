@@ -6,8 +6,8 @@ name: Desktop QA
 # scale 1; macOS runs it at scale 2 with the platform bits (the app menu).
 # The contact sheet (index.html), the PNGs with their annotated overlays and findings.json are the run's artifacts.
 #
-# The screens are sharded across jobs (Playwright's --shard; every test is its own unit), 4 on Linux and 4 on macOS:
-# one job ran them in 8 (Linux) and 19 (macOS) minutes, and the screens keep coming (some 45 a day in November 2026).
+# CI calls this on PRs with four or eight Linux jobs. Linux groups tests by measured time, macOS by count.
+# One job ran them in 8 (Linux) and 19 (macOS) minutes, and the screens keep coming (some 45 a day in November 2026).
 # With 3, a macOS shard ran 22-25 minutes of tests on a slow runner (GitHub's macOS runners differ about twofold) and
 # twice hit its 30-minute limit. Add a shard when one's Screens step passes about 22 minutes on a slow runner,
 # rather than raising the limit. Each shard has its own contact sheet, artifact desktop-qa-<os>-<shard>.
@@ -21,31 +21,26 @@ name: Desktop QA
 # full without one, so a run after a red one runs in full and never passes without running. Manual runs and mac.yml's are never cancelled.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
   workflow_call:
     inputs:
+      split:
+        description: Use eight Linux shards on a PR with no backend checks
+        type: boolean
+        default: false
       macos:
         description: The macOS shards (scale 2, with the platform bits) instead of Linux's
         type: boolean
         default: false
 
-# As in ci.yml: a newer push to a PR cancels its run; runs on the train's batch PR are never cancelled. On main, a
-# push run shares one group with the other push runs, so a newer one cancels it; manual runs and mac.yml's each have
-# their own.
+# The caller cancels older PR runs. Only standalone main pushes share a group.
 concurrency:
   group: >-
-    ${{ inputs.macos && format('{0}-{1}-macos', github.workflow, github.run_id)
-    || github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}-main', github.workflow)
-    || (github.ref == 'refs/heads/main' || endsWith(github.head_ref || github.ref, 'train/batch'))
-    && format('{0}-{1}', github.workflow, github.run_id)
-    || format('{0}-{1}', github.workflow, github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: >-
-    ${{ !inputs.macos && (github.event_name == 'push' && github.ref == 'refs/heads/main'
-    || github.ref != 'refs/heads/main' && !endsWith(github.head_ref || github.ref, 'train/batch')) }}
+    ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.macos
+    && 'desktop-qa-main' || format('desktop-qa-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.macos }}
 
 permissions:
   contents: read
@@ -54,15 +49,11 @@ jobs:
   qa:
     strategy:
       fail-fast: false
-      # Linux's 4 shards, or macOS's 4 when mac.yml calls this workflow.
+      # The Mac and main keep four jobs each.
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.macos
-          && '[{"os":"macos-latest","scale":2,"shard":1,"of":4},{"os":"macos-latest","scale":2,"shard":2,"of":4},
-          {"os":"macos-latest","scale":2,"shard":3,"of":4},{"os":"macos-latest","scale":2,"shard":4,"of":4}]'
-          || '[{"os":"ubuntu-latest","scale":1,"shard":1,"of":4},{"os":"ubuntu-latest","scale":1,"shard":2,"of":4},
-          {"os":"ubuntu-latest","scale":1,"shard":3,"of":4},{"os":"ubuntu-latest","scale":1,"shard":4,"of":4}]') }}
-    name: qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})
+        os: ${{ fromJSON(inputs.macos && '["macos-latest"]' || '["ubuntu-latest"]') }}
+        shard: ${{ fromJSON(inputs.split && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4]') }}
+    name: qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -72,7 +63,7 @@ jobs:
       run:
         working-directory: app/desktop
     env:
-      QA_SCALE: ${{ matrix.scale }}
+      QA_SCALE: ${{ inputs.macos && 2 || 1 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -94,10 +85,9 @@ jobs:
             if [ -n "$last" ] && git fetch -q --depth=1 origin "$last"; then base=$last; else base=; fi
             echo "Comparing with ${base:-nothing: no earlier finished run found, so it runs in full}."
           fi
-          if [ "${{ github.event_name }}" != workflow_dispatch ] && [ "${{ github.event_name }}" != schedule ] \
-            && [ "${{ inputs.macos }}" != true ] \
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
             && [ -n "$base" ] && git rev-parse -q --verify "$base" >/dev/null \
-            && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml; then
+            && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml '.github/desktop-screen*'; then
             run=false
             echo "app/desktop didn't change."
           fi
@@ -144,7 +134,15 @@ jobs:
         run: pnpm qa:build
       - if: steps.scope.outputs.run == 'true'
         name: Screens
-        run: pnpm qa --shard=${{ matrix.shard }}/${{ matrix.of }}
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            node ../../.github/desktop-screens.mjs "$SHARD"
+            pnpm qa --test-list "$RUNNER_TEMP/screens.txt"
+          else
+            pnpm qa --shard="$SHARD"
+          fi
       - if: always() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7
         with:
