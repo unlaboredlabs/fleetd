@@ -238,11 +238,18 @@ export function prLabel(url: string): string {
  * `acme/shop#12`) unless `repos` has only one.
  */
 export function changeRef(text: string, repos: readonly string[]): { repo: string; number: number } | undefined {
-  const named = prLink(text.trim());
-  if (named) return named;
-  const m = /^(?:(\S+?)\s*)??([#Cc])([1-9][0-9]{0,8})$/.exec(text.trim());
+  const value = text.trim();
+  const match = (repo: string) => repos.find((r) => r.toLowerCase() === repo.toLowerCase());
+  const named = prLink(value);
+  if (named) {
+    const repo = match(named.repo);
+    return repo ? { repo, number: named.number } : undefined;
+  }
+  const m = /([#Cc])([1-9][0-9]{0,8})$/.exec(value);
   if (!m) return undefined;
-  const wanted = m[1] && parseRepo(m[1]);
-  const repo = m[1] ? repos.find((r) => r.toLowerCase() === wanted?.toLowerCase()) : repos.length === 1 ? repos[0] : undefined;
-  return repo ? { repo, number: m[2] === "#" ? Number(m[3]) : ownNumber(Number(m[3])) } : undefined;
+  const prefix = value.slice(0, m.index);
+  if (prefix && m[1] !== "#" && !/\s$/.test(prefix)) return undefined;
+  const wanted = prefix ? parseRepo(prefix) : repos.length === 1 ? repos[0] : undefined;
+  const repo = wanted && match(wanted);
+  return repo ? { repo, number: m[1] === "#" ? Number(m[2]) : ownNumber(Number(m[2])) } : undefined;
 }

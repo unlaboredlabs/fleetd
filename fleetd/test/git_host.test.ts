@@ -3,6 +3,7 @@ import {
   changeLabel, changeRef, cloneUrl, commitUrl, fileUrl, githubPrLink, githubRemoteRepo, githubRepo, githubRepoOfKey, hostOf, nameOf, onePrUrl, ownerOf,
   ownNumber, parsePrUrl, parseRepo, pathOf, prLabel, prUrl, repoKeyOf, repoOfKey, repoToAdd, runUrl, webHostOf,
 } from "../src/shared/git_host.ts";
+import defs from "../../app/desktop/src/shared/contracts/schema/defs.json";
 import { prKey } from "../src/hub/reviews/verdict_input.ts";
 import { targetOf, targetUrl } from "../src/hub/tasks/ci_rules.ts";
 import { parsePrUrl as trainPr } from "../src/hub/train/states.ts";
@@ -33,6 +34,11 @@ for (const [id, key, web] of [
     }
     expect(prUrl(repo, 42)).toBe(`${page}/pull/42`);
     expect(parsePrUrl(prUrl(repo, 42))).toEqual({ repo, number: 42 });
+    for (const number of [42, ownNumber(42)]) {
+      const url = prUrl(repo, number);
+      expect(parsePrUrl(url)).toEqual({ repo, number });
+      expect(url).toMatch(new RegExp(defs.$defs.GitPrUrl.pattern));
+    }
     expect(commitUrl(repo, "abc")).toBe(`${page}/commit/abc`);
     expect(runUrl(repo, 9)).toBe(id === "github" ? `${page}/actions/runs/9` : undefined);
     expect(fileUrl(repo, "abc", "a/b")).toBe(id === "origin" ? undefined : `${page}/blob/abc/a/b`);
@@ -144,6 +150,7 @@ test("a change without a pull request has its own number, address and label", ()
   // A pull request's address is never fleetd's, and fleetd's never another host's.
   for (const bad of ["fleetd://github.com/acme/shop/pull/12", "fleetd://evil.test/acme/shop/pull/1000000012", "fleetd://github.com/acme/pull/1000000012"]) {
     expect(parsePrUrl(bad)).toBeUndefined();
+    expect(bad).not.toMatch(new RegExp(defs.$defs.GitPrUrl.pattern));
   }
 });
 
@@ -158,5 +165,5 @@ test("a change is named by its label, its repo said where a bot has several", ()
   }
   expect(changeRef("acme/shop#12", two)).toEqual({ repo: "acme/shop", number: 12 });
   expect(changeRef("git.cafe/acme/api #3", two)).toEqual({ repo: "git.cafe/acme/api", number: 3 });
-  for (const text of ["other/repo C12", "C0", "C", "12", "fix C12 now"]) expect(changeRef(text, two)).toBeUndefined();
+  for (const text of ["other/repo C12", "acme/shopC12", prUrl("other/repo", 12), prUrl("other/repo", ownNumber(12)), "C0", "C", "12", "fix C12 now"]) expect(changeRef(text, two)).toBeUndefined();
 });

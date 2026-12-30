@@ -323,6 +323,9 @@ test("a PR's worktree on these hosts takes the branch at the head the workspace 
   await expect(prHead(repo, "https://cursor.com/codebase/acme/elsewhere/pull/7", undefined, head)).rejects.toThrow("no remote is origin.cursor.com/acme/elsewhere");
   // A change with no pull request has no ref on GitHub either: its branch is where its head is.
   sh(repo, `git remote set-url origin https://github.com/Acme/Shop.git && git config url.file://${origin}.insteadOf https://github.com/Acme/Shop.git`);
+  // Ordinary GitHub PRs still use the published ref even if the workspace names a different head.
+  sh(work, "git push -q origin main:refs/pull/12/head");
+  expect(await prHead(repo, prUrl("acme/shop", 12), undefined, head)).toBe(sh(work, "git rev-parse main"));
   expect(await prHead(repo, prUrl("acme/shop", ownNumber(12)), undefined, head)).toBe(head);
   await expect(prHead(repo, prUrl("acme/shop", ownNumber(12)), undefined, "a".repeat(40))).rejects.toThrow("no branch of origin is at C12's head aaaaaaaaaaaa");
 });
