@@ -90,7 +90,7 @@ export async function open(tx: Tx, repo: string): Promise<OwnChange[]> {
 
 /** The newest hundred that were made or ended last, open or not, the latest first. */
 export async function recent(tx: Tx, repo: string): Promise<OwnChange[]> {
-  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} order by coalesce(closed_ms, created_ms) desc, number desc limit 100`).map(read);
+  return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} order by coalesce(closed_ms, created_ms) desc, number desc limit 100`).map(read);
 }
 
 async function unlanded(tx: Tx, repo: string, branch: string): Promise<OwnChange | undefined> {
@@ -162,4 +162,18 @@ export async function landed(tx: Tx, repo: string, number: number, sha: string, 
 
 export async function withdraw(tx: Tx, repo: string, number: number, nowMs: number): Promise<void> {
   await tx`update own_changes set closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null`;
+}
+
+/** What may be on this change's temporary landing ref. Keep both sides of a pending push across a crash. */
+export async function landRef(tx: Tx, repo: string, number: number, before: string | undefined, next: string | undefined, now: number): Promise<void> {
+  const key = `land:${repo.toLowerCase()}:${number}`;
+  if (before) {
+    const [known] = await tx`select 1 from train_waits where change_id = ${key} and kind = 'land_ref' and (head = ${before} or state = ${before})`;
+    if (!known) throw new Error(`The landing branch for ${changeLabel(number)} in ${repo} is already in use`);
+  }
+  if (next) {
+    await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+      values (${key}, 'land_ref', ${repo.toLowerCase()}, ${next}, ${now}, ${before ?? ""})
+      on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state, since_ms = excluded.since_ms`;
+  }
 }

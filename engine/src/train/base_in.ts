@@ -44,7 +44,9 @@ export async function labelFirst(deps: TrainDeps, service: Service, team: string
 export async function takeBaseIn(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<Admitted | undefined> {
   const { repo } = change;
   const sha = pull.head.sha.toLowerCase();
-  if (pull.state !== "open" || pull.merged || isHeld(pull) || baseHold(pull) !== undefined) return { sha };
+  // Only the landing push starts checks for a change without a PR, including one held for a person.
+  const own = isOwn(change.prNumber);
+  if (pull.state !== "open" || pull.merged || (!own && isHeld(pull)) || baseHold(pull) !== undefined) return { sha };
   const read = <T>(work: (tx: Tx) => Promise<T>) => service.db.transaction(team, work);
   const head = { ...change, headSha: sha };
   if (await labelFirst(deps, service, team, head, pull.base.ref)) return { sha };
@@ -55,10 +57,10 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
   // Where a push drops an approval the base is merged in, as a rebase would drop it: git only rebases.
   const merge = rules.approval && rules.dismissStale;
   if (rules.unread || (merge && rebasesWithGit(repo))) return { sha };
-  if ((await mergeDecision(deps, service, team, read, head)).by === "person") return { sha };
+  if (!own && (await mergeDecision(deps, service, team, read, head)).by === "person") return { sha };
   try {
     // A migration must be checked against the original fork point before any rebase (./regen.ts).
-    const config = await regenerateConfig(deps, service, team, repo, pull.base.ref);
+    const config = own ? undefined : await regenerateConfig(deps, service, team, repo, pull.base.ref);
     if (config === null) return { sha };
     const dir = config?.migrations;
     if (dir && (await deps.github.addedFiles(service, team, repo, change.prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { sha };

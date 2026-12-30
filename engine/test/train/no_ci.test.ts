@@ -1,6 +1,7 @@
 // Whether any CI runs on a PR nothing reported on (src/train/no_ci.ts), read from GitHub's API as a local stand-in
 // answers it: its workflow files, required checks, rules, pushes and events. What GitHub doesn't tell for sure is CI.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { ownNumber } from "fleetd/shared/git_host";
 import type { CheckRun } from "fleetd/hub/train/checks";
 import { Conditional, Github, Tally } from "../../src/github/client.ts";
 import type { Instance } from "../../src/instance.ts";
@@ -470,4 +471,11 @@ test("other heads are read once in ten minutes, afresh for a merge, and one sile
   } finally {
     late = 0;
   }
+});
+
+test("a landing waits for its own push workflow, never for a pull request event", async () => {
+  const change = { ...PULL, number: ownNumber(1) };
+  const recent = { [`${REPO}/pulls`]: [change] };
+  expect(await none({ ...recent, ...workflow("{ push: { branches: ['fleetd/land/**'] } }") }, change)).toBe(false);
+  expect(await none({ ...recent, ...workflow("[pull_request, pull_request_target]") }, change)).toBe(true);
 });

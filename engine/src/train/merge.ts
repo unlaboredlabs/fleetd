@@ -1432,7 +1432,9 @@ async function gather(deps: TrainDeps, service: Service, team: string, write: Wr
       continue;
     }
     // Regenerated first (./regen.ts), or still being regenerated: it keeps its place, and its new head comes as a push.
-    if (await earlyMigration(deps, service, team, change, pull)) {
+    const migration = await earlyMigration(deps, service, team, change, pull);
+    if (migration) {
+      if (typeof migration === "string") await write((at) => needsRebase(at, change, migration, out));
       held = true;
       continue;
     }

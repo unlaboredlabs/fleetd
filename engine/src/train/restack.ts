@@ -8,7 +8,7 @@
 // the new base, and CI runs on it there (the train rebases it onto that base first, which a landed branch is always
 // behind). A base whose PR was closed without merging, or a move GitHub refuses, holds it with a line saying so, and
 // the train merges nothing into that base.
-import { hostOf, prUrl, repoKeyOf } from "fleetd/shared/git_host";
+import { hostOf, isOwn, prUrl, repoKeyOf } from "fleetd/shared/git_host";
 import { rebasesWithGit } from "fleetd/hub/train/host_rules";
 import type { Change } from "fleetd/contracts";
 import { DEFAULT_BRANCH_PREFIX } from "fleetd/hub/tasks/render";
@@ -66,7 +66,13 @@ export async function landedBase(deps: TrainDeps, service: Service, team: string
   for (let depth = 0; depth < DEPTH && base !== main; depth++) {
     const from = (await deps.github.pullsFrom(service, team, repo, base)).filter((p) => p.head.ref === base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
     if (from.some((p) => p.state === "open")) break;
-    const newest = from.sort((x, y) => y.number - x.number)[0];
+    // A fleetd number and a PR number have independent counters. On an ambiguous date prefer a withdrawal.
+    const mixed = from.some((p) => isOwn(p.number)) && from.some((p) => !isOwn(p.number));
+    const newest = from.sort((x, y) => {
+      if (!mixed) return y.number - x.number;
+      return Date.parse(y.created_at ?? "") - Date.parse(x.created_at ?? "") ||
+        Number(!!(x.merged || x.merged_at)) - Number(!!(y.merged || y.merged_at));
+    })[0];
     if (!newest) break;
     // Only a writer's branch, or the branch of a PR the Change waits on, is a stack's: a long-lived branch that once
     // merged stays where its PRs go.

@@ -9,6 +9,7 @@
 //
 // A server that dies in between: the commit the base is asked to move to is written down first (`own.trying`), and the
 // next look at the change finds whether the base has it. The writer's branch is only ever read.
+import { randomUUID } from "node:crypto";
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
 import type { Service, Tx } from "../area.ts";
@@ -16,6 +17,7 @@ import { GithubError } from "../github/index.ts";
 import { supported } from "../github/unsupported.ts";
 import { kept } from "../github/told.ts";
 import type { BranchUpdate, Pull, TrainGithub } from "./host.ts";
+import { take } from "./lease.ts";
 import * as own from "./own.ts";
 import type { OwnChange } from "./own.ts";
 import type { OwnGit } from "./own_git.ts";
@@ -29,7 +31,7 @@ const BASE_MOVED = "Base branch was modified. Review and try the merge again.";
 /** The branch the change's commit is on until it lands: `fleetd/land/12` of C12. CI runs on it. */
 export const landBranch = (number: number) => `fleetd/land/${number - ownNumber(0)}`;
 /** Where the base and the writer's branch are merged to find that commit's files, for that moment only. */
-const scratchBranch = (number: number) => `fleetd/scratch/${changeLabel(number)}`;
+const scratchBranch = (number: number) => `fleetd/scratch/${changeLabel(number)}-${randomUUID()}`;
 
 const TRAILERS = /^(?:[A-Za-z][A-Za-z-]*: .+\n?)+$/;
 /** The message of the change's commit: its title and text, and its number as a trailer. */
@@ -49,9 +51,24 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     if (!change) throw new GithubError(`${repo} has no change ${changeLabel(n)}`, 404);
     return change;
   };
+  // Once an advance is in flight a new hold or withdrawal must be refused, even on a different instance.
+  const exclusive = async <T>(service: Service, team: string, repo: string, n: number, work: () => Promise<T>): Promise<T> => {
+    const lease = await rows(service, team, (tx) => take(tx, service, team, `land:${repo.toLowerCase()}:${n}`));
+    if (!lease) throw new GithubError(`${changeLabel(n)} is being updated. Try again in a moment.`, 409);
+    lease.start();
+    try {
+      return await work();
+    } finally {
+      await lease.release();
+    }
+  };
   const dropLand = async (service: Service, team: string, repo: string, n: number) => {
     try {
-      if ((await git.defaultBranch(service, team, repo)) !== landBranch(n)) await host.deleteBranch(service, team, repo, landBranch(n));
+      const branch = landBranch(n);
+      const at = await shaOf(service, team, repo, branch);
+      if (!at || (await git.defaultBranch(service, team, repo)) === branch) return;
+      await rows(service, team, (tx) => own.landRef(tx, repo, n, at, undefined, service.clock.now()));
+      await git.drop(service, team, repo, branch, at);
     } catch (error) {
       console.warn(`train: ${landBranch(n)} of ${repo} not deleted: ${(error as Error).message}`);
     }
@@ -128,14 +145,15 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     const { repo } = change;
     if (await host.contains(service, team, repo, base, tip)) return (await host.commit(service, team, repo, tip)).tree;
     const scratch = scratchBranch(change.number);
-    await host.deleteBranch(service, team, repo, scratch);
     supported(await host.createBranch(service, team, repo, scratch, base), "create a branch");
+    let at = base;
     try {
       const merged = supported(await host.mergeInto(service, team, repo, scratch, tip, `Try ${changeLabel(change.number)}`), "merge into a branch");
       if (merged.kind === "conflict") return undefined;
-      return (await host.commit(service, team, repo, merged.kind === "merged" ? merged.sha : base)).tree;
+      if (merged.kind === "merged") at = merged.sha;
+      return (await host.commit(service, team, repo, at)).tree;
     } finally {
-      await host.deleteBranch(service, team, repo, scratch).catch((error: unknown) => console.warn(`train: ${scratch} of ${repo} not deleted: ${(error as Error).message}`));
+      await git.drop(service, team, repo, scratch, at).catch((error: unknown) => console.warn(`train: ${scratch} of ${repo} not deleted: ${(error as Error).message}`));
     }
   };
 
@@ -146,7 +164,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     // Ended, without its base, or pushed to since the caller read it.
     if (change.closedMs !== undefined || tip === undefined || base === undefined || (at !== tip && at !== made?.sha)) return { kind: "unknown" };
     const main = await git.defaultBranch(service, team, repo);
-    if ([main, change.base, change.branch].some((ref) => ref === landBranch(change.number) || ref === scratchBranch(change.number))) {
+    if ([main, change.base, change.branch].some((ref) => ref === landBranch(change.number))) {
       throw new GithubError("A temporary branch of the train is in use as a writer or base branch", 422);
     }
     if (made?.base === base) return at === made.sha ? { kind: "current" } : { kind: "rebased", sha: made.sha };
@@ -155,7 +173,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     if (tree === (await host.commit(service, team, repo, base)).tree) throw new GithubError(`${changeLabel(change.number)} adds nothing to ${change.base}`, 422);
     const sha = await git.make(service, team, repo, { tree, parent: base, by: tip, message: commitMessage(change) });
     // The branch first: written down first, a commit no branch has would wait for a CI that never starts.
-    await git.point(service, team, repo, landBranch(change.number), sha);
+    const branch = landBranch(change.number);
+    const before = await shaOf(service, team, repo, branch);
+    await rows(service, team, (tx) => own.landRef(tx, repo, change.number, before, sha, service.clock.now()));
+    await git.point(service, team, repo, branch, sha, before);
     await rows(service, team, (tx) => own.landing(tx, repo, change.number, change.base, { sha, tip, base }));
     return { kind: "rebased", sha };
   };
@@ -176,15 +197,28 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     const from = change.landing!.base;
     const { base } = change;
     try {
-      await git.advance(service, team, repo, base, from, sha);
+      await git.advance(service, team, repo, base, from, sha, { branch: change.branch, tip: change.landing!.tip });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
       const at = (await host.branchSha(service, team, repo, base)).toLowerCase();
-      if (!(await host.contains(service, team, repo, sha, at))) throw at === from ? error : new GithubError(BASE_MOVED, 405);
+      if (!(await host.contains(service, team, repo, sha, at))) {
+        if ((await shaOf(service, team, repo, change.branch)) !== change.landing!.tip) throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
+        throw at === from ? error : new GithubError(BASE_MOVED, 405);
+      }
     }
     await landed(service, team, change, sha);
     return sha;
   };
+
+  // A crash after GitHub accepted the update can leave the row open. Reconcile before accepting a stop.
+  const stop = (service: Service, team: string, repo: string, n: number, withdraw: boolean) =>
+    exclusive(service, team, repo, n, async () => {
+      const { change } = await look(service, team, repo, n);
+      if (change.landedSha) throw new GithubError(`${changeLabel(n)} already landed`, 409);
+      if (!withdraw) return rows(service, team, (tx) => own.label(tx, repo, n, HOLD_LABEL, true));
+      await rows(service, team, (tx) => own.withdraw(tx, repo, n, service.clock.now()));
+      await dropLand(service, team, repo, n);
+    });
 
   const files = async (service: Service, team: string, repo: string, n: number): Promise<MergeFile[] | undefined> => {
     const pull = await pullOf(service, team, repo, n);
@@ -200,8 +234,8 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   return {
     ...host,
     pull: (service, team, repo, n) => (isOwn(n) ? pullOf(service, team, repo, n) : host.pull(service, team, repo, n)),
-    rebase: (service, team, repo, pull, ...rest) => (isOwn(pull.number) ? rebase(service, team, repo, pull) : host.rebase(service, team, repo, pull, ...rest)),
-    merge: (service, team, repo, n, ...rest) => (isOwn(n) ? merge(service, team, repo, n, rest[0]) : host.merge(service, team, repo, n, ...rest)),
+    rebase: (service, team, repo, pull, ...rest) => (isOwn(pull.number) ? exclusive(service, team, repo, pull.number, () => rebase(service, team, repo, pull)) : host.rebase(service, team, repo, pull, ...rest)),
+    merge: (service, team, repo, n, ...rest) => (isOwn(n) ? exclusive(service, team, repo, n, () => merge(service, team, repo, n, rest[0])) : host.merge(service, team, repo, n, ...rest)),
     // What is said of a change, its reviews and people's comments, is in fleetd's own rows already.
     comment: async (service, team, repo, n, ...rest) => (isOwn(n) ? (rest[1] ?? n) : await host.comment(service, team, repo, n, ...rest)),
     people: async (service, team, repo, numbers) => {
@@ -221,13 +255,15 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     pullFiles: (service, team, repo, n) => (isOwn(n) ? files(service, team, repo, n) : host.pullFiles(service, team, repo, n)),
     close: async (service, team, repo, n, comment) => {
       if (!isOwn(n)) return await host.close(service, team, repo, n, comment);
-      await rows(service, team, (tx) => own.withdraw(tx, repo, n, service.clock.now()));
-      await dropLand(service, team, repo, n);
+      await stop(service, team, repo, n, true);
     },
     pullEvents: async (service, team, repo, n, sinceMs) => (isOwn(n) ? [] : await host.pullEvents(service, team, repo, n, sinceMs)),
     holdActor: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.holdActor(service, team, repo, n)),
     issueComments: async (service, team, repo, n, sinceMs) => (isOwn(n) ? [] : await host.issueComments(service, team, repo, n, sinceMs)),
-    addLabel: (service, team, repo, n, name) => (isOwn(n) ? rows(service, team, (tx) => own.label(tx, repo, n, name, true)) : host.addLabel(service, team, repo, n, name)),
+    addLabel: (service, team, repo, n, name) => {
+      if (!isOwn(n)) return host.addLabel(service, team, repo, n, name);
+      return name.toLowerCase() === HOLD_LABEL ? stop(service, team, repo, n, false) : rows(service, team, (tx) => own.label(tx, repo, n, name, true));
+    },
     removeLabel: (service, team, repo, n, name) => (isOwn(n) ? rows(service, team, (tx) => own.label(tx, repo, n, name, false)) : host.removeLabel(service, team, repo, n, name)),
     labelledPulls: async (service, team, repo, name) => [
       ...(await host.labelledPulls(service, team, repo, name)),
