@@ -324,15 +324,18 @@ export class Files {
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) return false;
     const unread = unreadable(was?.held);
-    if (!moved && sameFile && change === TOUCHED && !unread) {
+    const touched = !moved && sameFile && change === TOUCHED && !unread;
+    const sameBytes = touched || (!unread && was && was.size === st.size && ((moved && st.size === 0) || (!!was.hash && (yield* this.#content(path, kind)) === was.hash)));
+    // A restore can change all the times. Even while awake, Git freshens existing objects when adding
+    // the same content again. Each clone has its own packs until we actually send one.
+    if (sameBytes && (kind === "link" || was.mode === mode) && (moved || (!was.bytes && path.includes("/.git/objects/")))) {
+      this.#put.run(next);
+      return false;
+    }
+    if (touched) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
     } else {
-      const sameBytes = !unread && was && was.size === st.size && ((moved && st.size === 0) || (!!was.hash && (yield* this.#content(path, kind)) === was.hash));
-      if (moved && sameBytes && (kind === "link" || (was.mode === mode && was.mtime === st.mtimeMs))) {
-        this.#put.run(next);
-        return false;
-      }
       if (sameTimes && sameBytes) return false;
       const number = lot();
       next.lot = number;

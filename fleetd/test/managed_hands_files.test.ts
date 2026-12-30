@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { Place } from "../src/managed/hands/place.ts";
 import { answer } from "../src/shared/managed/files.ts";
 import { keeperward, type Placeward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { link } from "./fake-managed.ts";
 import { tree } from "./hands-copy.ts";
-import { waitFor } from "./helpers.ts";
-import { useCgroup, setup } from "./managed_hands_kit.ts";
+import { tempHome, waitFor } from "./helpers.ts";
+import { done, useCgroup, setup } from "./managed_hands_kit.ts";
 
 describe.skipIf(!useCgroup())("a place where commands run", () => {
   test("the end of a command that wasn't run comes after all of the files that are the reason", async () => {
@@ -37,11 +37,20 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
     await waitFor(() => existsSync(at.file("ok")), 5_000);
     const { place } = at;
+    const refusals: unknown[] = [];
     const [mine, its] = link();
     const got: { no: number; refused: string[] }[] = [];
     let closed = false;
     const reader = new Reader(keeperward);
-    mine.listen({ closed: () => (closed = true), bytes: (chunk) => reader.push(chunk).forEach(({ message: m }) => m.t === "got" && got.push(m)) });
+    mine.listen({
+      closed: () => (closed = true),
+      bytes(chunk) {
+        for (const { message: m } of reader.push(chunk)) {
+          if (m.t === "got") got.push(m);
+          if (m.t === "refused") refusals.push(m);
+        }
+      },
+    });
     place.join(its);
     const { disk, own } = at.record;
     const us = at.record.lot;
@@ -56,6 +65,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     // One nobody removed is another copy than the sender thinks.
     mine.send(encode({ ...head, no: us + 3, after: us + 2, entries: [same("never")] }));
     await waitFor(() => closed, 5_000, "the link to be closed");
+    expect(refusals).toEqual([{ t: "refused", why: "files", detail: "missing-file" }]);
   });
 
   test("both wrote one file: what is there stands, and the command that needed the edit doesn't run", async () => {
@@ -221,6 +231,30 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     expect(at.has("map")?.slice(0, 7)).toBe("-----B-");
   }, 30_000);
 
+  test("independent clones can refresh a pack that only one of them has", async () => {
+    const home = tempHome();
+    done.push(home.done);
+    const computer = `${home.dir}/computer`;
+    const box = `${home.dir}/box`;
+    await Bun.$`/bin/sh -ec ${`git init -q -b main origin
+      for n in one two; do echo $n > origin/a; git -C origin add a; git -C origin -c user.name=test -c user.email=test@example.com commit -qm $n; done
+      git clone -q --no-local origin computer
+      git clone -q --no-local --depth=1 origin box
+      touch -t 202501010000 computer/.git/objects/pack/*.pack`}`.cwd(home.dir).quiet();
+    const pack = (await Bun.$`ls .git/objects/pack/*.pack`.cwd(computer).quiet()).text().trim();
+    expect(existsSync(`${box}/${pack}`)).toBe(false);
+    const at = await setup({ files: [{ path: "/work", dir: computer }] });
+    const { step, sent } = await relay(at.place, box);
+    const stamp = () => statSync(`${computer}/${pack}`).mtimeMs;
+    const before = stamp();
+    await Bun.$`cp a b && git add b`.cwd(computer).quiet();
+    expect(stamp()).toBeGreaterThan(before);
+    await step();
+    expect(sent().same).not.toContain(`/work/${pack}`);
+    expect(existsSync(`${box}/${pack}`)).toBe(false);
+    expect((await Bun.$`git show :b`.cwd(box).quiet()).text()).toBe("two\n");
+  }, 30_000);
+
   test("sees what git does, and brings an old pack back by its time alone", async () => {
     const at = await setup();
     const { b, step, sent } = await relay(at.place);
@@ -269,9 +303,11 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
 });
 
 /** A second place, and a keeper that only passes the first one's lots on to it. `step` ends once all changes up to now are there. */
-async function relay(from: Place) {
+async function relay(from: Place, box?: string) {
   // The same paths for both, in folders of their own.
-  const b = await setup({}, "d2", from.options.files[0]!.path);
+  const path = from.options.files[0]!.path;
+  const base = box ? 1 : 0;
+  const b = await setup(box ? { base, files: [{ path, dir: box }] } : {}, "d2", path);
   const ends = [from, b.place].map((place) => {
     const [mine, its] = link();
     place.join(its);
@@ -282,6 +318,7 @@ async function relay(from: Place) {
   let own = 0;
   let us = 0;
   let through = 0;
+  let refusal: unknown;
   const say = (i: 0 | 1, m: Placeward, data?: Uint8Array) => ends[i]!.send(encode(m, data));
   ends.forEach((end, i) => {
     const reader = new Reader(keeperward);
@@ -289,27 +326,29 @@ async function relay(from: Place) {
       closed: () => {},
       bytes: (chunk) => {
         for (const { message: m, data } of reader.push(chunk)) {
+          if (m.t === "refused") refusal = m;
           if (m.t === "gated") through = m.n;
-          if (m.t === "got" && m.last) us = m.no;
+          if (m.t === "got" && m.last) us = m.no - base;
           if (m.t !== "lot") continue;
           if (i === 1) throw new Error("the second place changed something");
           seen.bytes += data.length;
           seen.same.push(...m.entries.filter((e) => e.kind === "same").map((e) => e.path));
-          say(1, { ...m, seen: 0 }, data);
+          say(1, { ...m, no: m.no + base, after: m.after + base, seen: 0 }, data);
           if (m.last) for (const piece of answer({ no: (own = m.no), after: m.after }, [])) say(0, piece);
         }
       },
     });
   });
   say(0, { t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 });
-  say(1, { t: "hello", protocol: PROTOCOL, holder: 1, disk: "d2", us: 0, own: 0 });
+  say(1, { t: "hello", protocol: PROTOCOL, holder: 1, disk: "d2", us: base, own: 0 });
   return {
     b,
     async step() {
       seen = { bytes: 0, same: [] };
       const n = ++gates;
       say(0, { t: "gate", n });
-      await waitFor(() => through === n && us === own, 20_000, "the changes to be there");
+      await waitFor(() => !!refusal || (through === n && us === own), 20_000, "the changes to be there");
+      expect(refusal).toBeUndefined();
     },
     sent: () => seen,
   };

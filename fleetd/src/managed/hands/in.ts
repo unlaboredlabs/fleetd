@@ -19,6 +19,8 @@ const TRIES = 100;
 /** An entry, and where its content or link is ready to be moved from. */
 type Ready = { entry: Entry; from?: string };
 
+export class MissingFile extends BadMessage {}
+
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
   #aside: number | undefined;
@@ -111,7 +113,7 @@ export class Incoming {
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
         // Removed here past what the sender had seen: that is refused below, as any other change is.
-        if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+        if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new MissingFile(`${entry.path} isn't here, and only its time came`);
       }
       const refused: string[] = [];
       await files.steps(this.#moves(lot, ready, refused));

@@ -12,9 +12,9 @@ import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync,
 import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
-import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
+import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files, YOUNG_MS } from "./files.ts";
-import { Incoming } from "./in.ts";
+import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeQuietly, O_CLOEXEC, self } from "./libc.ts";
 import { Notices } from "./notices.ts";
@@ -785,7 +785,13 @@ export class Place {
       // What it refused goes back as it is here.
       this.#asked?.wake();
     } catch (error) {
-      if (!isDiskFull(error)) throw error;
+      if (!isDiskFull(error)) {
+        // Never send an exception's text: it can include a private path.
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const detail = error instanceof MissingFile ? "missing-file" : error instanceof BadMessage ? "invalid-lot" : code && /^(E|SQLITE_)[A-Z0-9_]{1,48}$/.test(code) ? code : "apply-failed";
+        await this.#say(link, { t: "refused", why: "files", detail });
+        throw error;
+      }
       try {
         this.#in.drop();
       } catch {}

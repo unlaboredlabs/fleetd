@@ -17,6 +17,7 @@ import { TRAIN_CONTEXT, TRAIN_MARK } from "fleetd/hub/train/text";
 import { perInstance, type Service } from "../area.ts";
 import { FetchRefused, guardedFetch } from "../artifacts/fetch.ts";
 import type { At } from "../github/login.ts";
+import { DEPS } from "../github/deps.ts";
 import { BODY_MAX_BYTES } from "../github/client.ts";
 import { type Auth, forRepo, type Github, GithubError, NoLogin, rateLimitedUntil, unanswered, whole } from "../github/index.ts";
 import { changed, kept, KEPT_MS } from "../github/told.ts";
@@ -177,7 +178,7 @@ export function reportedOn(service: Service, team: string, repo: string): Known 
 }
 
 /** The train's GitHub through `open`: the team's App (`forRepo`) by default. */
-export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
+export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId): Full<TrainGithub> {
   const call = caller(open);
   const pushes: TrainGithub["pushes"] = (service, team, repo, branch) =>
     call(service, team, repo, async (g, auth) => {
@@ -217,10 +218,12 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
   return {
     pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => (await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true })) as Pull),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
-    checks: (service, team, repo, sha) =>
+    checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {
-        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true }, "check_runs")) as CheckRun[];
-        const combined = (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
+        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true, complete }, "check_runs")) as CheckRun[];
+        const combined = complete
+          ? { sha, statuses: await g.pages(`/repos/${repo}/commits/${sha}/status`, { auth, reads: true, complete, expectedSha: sha }, "statuses") as CommitStatus[] }
+          : (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
         if (!Array.isArray(combined?.statuses)) throw new Error(`GitHub's answer for ${repo}'s statuses on ${sha} had no list`);
         const shown = { runs, statuses: combined.statuses };
         remember(reportedOn(service, team, repo), sha, { ...shown, sha: combined.sha });
@@ -285,32 +288,38 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
       call(service, team, repo, (g, auth) => {
         return g.graphql(peopleQuery(numbers), { owner: ownerOf(repo), name: nameOf(repo) }, auth);
       }),
-    required: (service, team, repo, base) =>
+    required: (service, team, repo, base, fresh = false) =>
       // Kept for every instance once read whole (as the base's rules, ./merge.ts `RULES_TTL_MS`), until a merge is refused.
-      kept(service, team, repo, requiredOf(base), REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
+      kept(service, team, repo, requiredOf(base), fresh ? 0 : REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
         // A successful empty answer clears that source. An unread one adds its last known checks,
         // but never lets the train narrow the set of runs it waits for.
         // Persist whichever side answered before propagating a failed refresh for the job to retry.
         let failure: unknown;
+        type Check = { context?: string; integration_id?: number | null; app_id?: number | null };
+        type Classic = { contexts?: string[]; checks?: Check[] };
+        const sources: { name: string; appId: number }[] = [];
+        const namesOf = (checks: Check[]) => checks.flatMap(({ context, integration_id, app_id }) => {
+          if (!context) return [];
+          const appId = integration_id ?? app_id;
+          // The train posts its own status only after CI passes. A different App can require a real job of that name.
+          if (appId && appId > 0 && !(context === TRAIN_CONTEXT && appId === trainAppId)) sources.push({ name: context, appId });
+          return [context];
+        });
+        const classicOf = (p?: Classic | null) => Array.isArray(p?.contexts) || Array.isArray(p?.checks)
+          ? [...(p?.contexts ?? []), ...namesOf(p?.checks ?? [])] : undefined;
         let ruleChecks: string[] | undefined;
         let classicChecks: string[] | undefined;
         try {
           const rules = (await g.pages(`/repos/${repo}/rules/branches/${encodeURIComponent(base)}`, { auth, reads: true, complete: true })) as
-            { type?: string; parameters?: { required_status_checks?: { context?: string }[] } }[];
-          ruleChecks = rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []).flatMap((c) => c.context ? [c.context] : []);
+            { type?: string; parameters?: { required_status_checks?: Check[] } }[];
+          ruleChecks = namesOf(rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []));
         } catch (error) {
           if (noPlan(error)) ruleChecks = [];
           else if (error instanceof GithubRateLimited) throw error;
           else if (!absent(error, 404) && !absent(error, 403)) failure = error;
         }
         try {
-          const p = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true })) as {
-            contexts?: string[];
-            checks?: { context?: string }[];
-          } | null;
-          if (Array.isArray(p?.contexts) || Array.isArray(p?.checks)) {
-            classicChecks = [...(p?.contexts ?? []), ...(p?.checks ?? []).flatMap((c) => c.context ? [c.context] : [])];
-          }
+          classicChecks = classicOf(await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true }) as Classic | null);
         } catch (error) {
           // No protection on the branch, or none its plan has: nothing it requires.
           if (absent(error, 404) || noPlan(error)) classicChecks = [];
@@ -320,11 +329,9 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
             try {
               const b = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}`, { auth, reads: true })) as {
                 protected?: boolean;
-                protection?: { required_status_checks?: { contexts?: string[] } };
+                protection?: { required_status_checks?: Classic };
               } | null;
-              const contexts = b?.protection?.required_status_checks?.contexts;
-              if (Array.isArray(contexts)) classicChecks = contexts;
-              else if (b?.protected === false) classicChecks = [];
+              classicChecks = classicOf(b?.protection?.required_status_checks) ?? (b?.protected === false ? [] : undefined);
             } catch (error) {
               if (!absent(error, 403) && !absent(error, 404)) failure ??= error;
             }
@@ -336,7 +343,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         }));
         if (failure) throw failure;
         const names = new Set([...(known.ruleChecks ?? []), ...(known.classicChecks ?? [])]);
-        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined };
+        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined, ...(sources.length && { sources }) };
       }), (r) => r.complete),
     rules: (service, team, repo, base) =>
       call(service, team, repo, async (g, auth) => {

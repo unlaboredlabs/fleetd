@@ -20,6 +20,7 @@ import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, type Pull, type Tr
 import { take } from "./lease.ts";
 import * as own from "./own.ts";
 import type { OwnChange } from "./own.ts";
+import { passed } from "./own_checks.ts";
 import type { OwnGit } from "./own_git.ts";
 
 /** A person's hold, as the label a pull request has for it (./merge.ts). */
@@ -196,7 +197,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     const from = landing.base;
     // The App and repository lookup can fail without a write. Recheck the hold and record the attempt
     // together, once the next call is the mutation itself.
-    const beforeWrite = () => rows(service, team, async (tx) => {
+    const record = () => rows(service, team, async (tx) => {
       const current = await own.trying(tx, repo, n, sha, [HOLD_LABEL]);
       if (!current) {
         const now = await own.get(tx, repo, n);
@@ -206,6 +207,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       if (current.base !== base || current.landing?.tip !== landing.tip) throw new GithubError(BASE_MOVED, 405);
       await own.advancing(tx, current, attempt, service.clock.now());
     });
+    const beforeWrite = async () => {
+      if (!(await passed(host, service, team, repo, n, base, sha))) throw new GithubError(`A status check on ${sha.slice(0, 12)} is expected.`, 405);
+      await record();
+    };
     try {
       await git.advance(service, team, repo, base, from, sha, { branch, tip: landing.tip }, beforeWrite);
     } catch (error) {
