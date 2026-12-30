@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { settle } from "fleetd/box/session_state";
 import type { HubEvent, Task } from "fleetd/contracts";
+import { ExecutorError } from "fleetd/hub/executor/error";
 import { launchIds } from "fleetd/hub/executor/launch_call";
 import { applyMachineEvent, newShellState, transitionEvent } from "fleetd/hub/executor/shell_mapper";
 import { requestId } from "fleetd/hub/tasks/launch";
@@ -200,8 +201,8 @@ test.each(["leads", "agents"] as const)("%s: waiting for tool approval ends the 
   });
 });
 
-function steerFailure(runs: RunInfo[]) {
-  const summary: SessionSummary = { sessionId: thread.threadId, projectId: bot.projectId, title: "Ship it", model: neon, effort: "high",
+function steerFailure(runs: RunInfo[], model: string) {
+  const summary: SessionSummary = { sessionId: thread.threadId, projectId: bot.projectId, title: "Ship it", model, effort: "high",
     runtimeMode: "full-access", status: "running", createdAt: at, updatedAt: at };
   settle(summary, runs, at);
   const state = newShellState();
@@ -211,7 +212,8 @@ function steerFailure(runs: RunInfo[]) {
 }
 
 test.each(["follow-up", "launch", "pool_exhausted", "overloaded"] as const)("five retries keep unanswered instructions once in order: %s", async scenario => {
-  const { run, service, id } = await setup(`outage-${scenario.replace("_", "-")}`, "agents", neon);
+  const model = scenario === "pool_exhausted" ? astra : neon;
+  const { run, service, id } = await setup(`outage-${scenario.replace("_", "-")}`, "agents", model);
   const events = follower(clock, service);
   const sent: { id: string; text: string }[] = [];
   const runs: RunInfo[] = [];
@@ -224,6 +226,16 @@ test.each(["follow-up", "launch", "pool_exhausted", "overloaded"] as const)("fiv
     sent.push({ id: "steer", text: "Check both roles" });
     runs[1] = { id: "run", ordinal: 2, startedAt: at, status: "interrupted", supersededBy: "steer" };
     runs.push({ id: "steer", ordinal: 3, status: "failed", failure: { class: scenario, message: "HTTP 503" } });
+  }
+  if (scenario === "pool_exhausted") {
+    await run(async ({ tx }) => {
+      await tx`insert into claude_accounts (account, data) select 'gemini', data from claude_accounts where account = 'openai'`;
+      await setSwitch(tx, clock, neon, true);
+      await setPick(tx, clock, bot, "leads", { model: neon, reasoning: "high" });
+    });
+    // Codex confirms withdrawal before turn/start answers. The message remains stored.
+    sent.push({ id: "withdrawn", text: "Remove the client" });
+    runs.push({ id: "withdrawn", ordinal: 4, status: "interrupted", end: "requested" });
   }
   const launches: string[] = [];
   const queue = tasks(service.db, clock, {
@@ -262,9 +274,9 @@ test.each(["follow-up", "launch", "pool_exhausted", "overloaded"] as const)("fiv
     for (let attempt = 1; attempt <= 6; attempt++) {
       await run(async context => {
         const { tx } = context;
-        const event = attempt === 1 && steer ? steerFailure(runs) : {
+        const event = attempt === 1 && steer ? steerFailure(runs, model) : {
           ...thread, ...unavailable, at: new Date(clock.at).toISOString(), summary: "out",
-          data: { ...unavailable.data, model: neon, runId: sent.at(-1)!.id },
+          data: { ...unavailable.data, model, runId: sent.at(-1)!.id },
         };
         await append(tx, clock, event);
         const [row] = await tx`select seq from events order by seq desc limit 1`;
@@ -291,28 +303,41 @@ test.each(["follow-up", "launch", "pool_exhausted", "overloaded"] as const)("fiv
   } finally {
     calls.mockRestore();
   }
-  await handoff(id, 7, sent, runs);
+  if (scenario === "follow-up") {
+    const lost = ExecutorError.notConnected(thread.machineId);
+    await expect(handoff(id, 7, sent, lost)).rejects.toThrow(lost.message);
+    expect(await queue.start(id, "T1")).toMatchObject({ state: "queued", threadRef: thread });
+    expect(launches).toHaveLength(0);
+  }
+  await handoff(id, 7, sent, runs, 2);
   expect(await queue.start(id, "T1")).toMatchObject({ threadRef: { threadId: "replacement" } });
   expect(launches).toHaveLength(1);
   const instructions: string[] = launches[0]!.match(/Address the review|Check both roles|Keep the tests|Also update the docs/g) ?? [];
   expect(instructions).toEqual([
     ...(scenario === "launch" ? [] : ["Address the review"]), ...(steer ? ["Check both roles"] : []), "Keep the tests", "Also update the docs",
   ]);
+  expect(launches[0]).not.toContain("Remove the client");
   expect(launches[0]).not.toContain("Finished instruction");
   expect(launches[0]).not.toContain("the usage limit has reset");
 });
 
-async function handoff(id: string, attempt: number, input?: string | { id: string; text: string }[], runs: RunInfo[] = []) {
+async function handoff(id: string, attempt: number, input: string | { id: string; text: string }[] | Error, runs: RunInfo[] | Error = [], attempts = 1) {
   const service = app.service;
   const executor = executors(service);
   const calls = spyOn(executor, "call").mockRejectedValue(new Error("unavailable"));
   const actions = spyOn(executor.views, "actions").mockResolvedValue([]);
-  const inputs = typeof input === "string" ? [{ id: "run", text: input }] : input ?? [];
-  const history = spyOn(executor.views, "runs").mockResolvedValue(runs);
-  const messages = spyOn(executor.views, "messages").mockResolvedValue(inputs.map(item => ({ ...item, role: "user", createdAt: at })));
+  const history = spyOn(executor.views, "runs");
+  if (runs instanceof Error) history.mockRejectedValue(runs);
+  else history.mockResolvedValue(runs);
+  const messages = spyOn(executor.views, "messages");
+  if (input instanceof Error) messages.mockRejectedValue(input);
+  else {
+    const inputs = typeof input === "string" ? [{ id: "run", text: input }] : input;
+    messages.mockResolvedValue(inputs.map(item => ({ ...item, role: "user", createdAt: at })));
+  }
   try {
     const job = handoffJob({ actionTexts: async () => [], origin: async () => null, branchPr: async () => undefined, enqueue: async () => undefined });
-    await job.outside({ service, team: id, clock }, { kind: HANDOFF, jobId: "1", attempts: 0, data: { task: "T1", attempt } });
+    await job.outside({ service, team: id, clock }, { kind: HANDOFF, jobId: "1", attempts, data: { task: "T1", attempt } });
   } finally {
     history.mockRestore();
     messages.mockRestore();
@@ -320,6 +345,24 @@ async function handoff(id: string, attempt: number, input?: string | { id: strin
     calls.mockRestore();
   }
 }
+
+test.each(["missing", "exhausted"])("unreadable instructions leave a warning and no history: %s", async reason => {
+  const { run, service, id } = await setup(`unreadable-${reason}`, "agents", neon);
+  await run(async ({ tx }) => {
+    await append(tx, clock, limited);
+    await follower(clock, service).apply(tx, limited);
+  });
+  const missing = reason === "missing";
+  const error = missing ? ExecutorError.threadNotFound(thread.machineId, thread.threadId) : ExecutorError.notConnected(thread.machineId);
+  await handoff(id, 2, "Finished instruction", error, missing ? 1 : 3);
+  await run(async ({ tx }) => {
+    const kept = (await ready(tx, (await locked(tx, 1))!))!;
+    expect(kept.text).not.toContain("Finished instruction");
+    expect(kept.text).toContain("check the brief, the pull request and its comments");
+    expect(kept.text).toContain("ask the lead");
+    expect(kept.hasBrief).toBe(false);
+  });
+});
 
 test("three switches before a completed turn keep one brief and all corrections", async () => {
   const { run, service, id } = await setup("three-switches", "agents", neon);
@@ -397,7 +440,10 @@ test.each([{ recovered: false }, { recovered: true }])("another failed launch ke
     expect(next.attempt).toBe(3);
     expect(companyOf((await profiles.byName(tx, next.profile!))!.model)).toBe(recovered ? "claude" : "google");
   });
-  await handoff(id, 3, [{ id: runId, text: first }], [{ id: runId, status: "failed", ordinal: 1 }]);
+  const lost = ExecutorError.notConnected(thread.machineId);
+  await expect(handoff(id, 3, lost, lost)).rejects.toThrow(lost.message);
+  expect(await queue.start(id, "T1")).toMatchObject({ state: "queued", threadRef: { threadId: "replacement" } });
+  await handoff(id, 3, [{ id: runId, text: first }], [{ id: runId, status: "failed", ordinal: 1 }], 2);
   await run(async ({ tx }) => {
     const text = (await ready(tx, (await locked(tx, 1))!))!.text;
     expect(text.match(/Address the review/g)).toHaveLength(1);

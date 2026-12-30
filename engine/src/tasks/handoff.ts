@@ -12,6 +12,7 @@
 //   tried then: whichever instance tries launches with the same words.
 // The branch's PR is the PR lookup's (./pr.ts `prNow`: GitHub as the team's own App, else a PR URL in its report).
 import type { Task, ThreadRef } from "fleetd/contracts";
+import { ExecutorError } from "fleetd/hub/executor/error";
 import { withPending } from "fleetd/hub/tasks/launch";
 import { oneLine, tailOf } from "fleetd/hub/tasks/render";
 import { RETRY_MESSAGE, type RunInfo } from "fleetd/shared/sessions";
@@ -26,6 +27,7 @@ import * as store from "./executor/store.ts";
 import { type PrPorts, prNow } from "./pr.ts";
 import { lastAction, type Told, within } from "./resume.ts";
 import { type Handoff, locked, retryDue } from "./tasks.ts";
+import { within as deadline } from "./work/bind.ts";
 
 export const HANDOFF = "tasks.handoff";
 
@@ -33,6 +35,9 @@ export const HANDOFF = "tasks.handoff";
 const HANDOFF_TAIL = 1500;
 /** The most each node read for a handoff may take. */
 const HANDOFF_STEP_MS = 20_000;
+// Outside jobs retry indefinitely. Allow the initial read and two retries (after one and two minutes).
+const INPUT_TRIES = 3;
+const UNREADABLE = "The earlier instructions couldn't be read, so check the brief, the pull request and its comments before going on, and ask the lead if anything is unclear.";
 
 /** `tasks.handoff`: the handoff of the task's attempt. */
 type Kept = Handoff & { attempt: number };
@@ -56,19 +61,24 @@ export async function ready(tx: Tx, task: Task): Promise<Handoff | undefined> {
   return undefined;
 }
 
-type Input = { text: string; ordinal?: number; status?: RunInfo["status"] };
+type Input = { text: string; info?: RunInfo };
 
-async function linkedInputs(service: Service, team: string, thread: ThreadRef): Promise<Input[]> {
+async function linkedInputs(service: Service, team: string, thread: ThreadRef, attempts: number): Promise<Input[] | undefined> {
   const { views } = executors(service);
-  const [messages, runs] = await Promise.all([
-    within(HANDOFF_STEP_MS, views.messages(team, thread)),
-    within(HANDOFF_STEP_MS, views.runs(team, thread)),
-  ]);
-  const byId = new Map(runs?.map(run => [run.id, run]));
-  return (messages ?? []).filter(message => message.role === "user").map(message => {
-    const run = byId.get(message.runId ?? message.id);
-    return { text: message.text, ordinal: run?.ordinal, status: run?.status };
-  });
+  // Neither half is useful alone. Without the runs we could replay finished work.
+  let read;
+  try {
+    read = await deadline(Promise.all([views.messages(team, thread), views.runs(team, thread)]), HANDOFF_STEP_MS);
+    if (!read) throw new Error("Timed out reading the earlier instructions");
+  } catch (error) {
+    if (attempts >= INPUT_TRIES || (error instanceof ExecutorError && error.kind === "thread_not_found")) return;
+    throw error;
+  }
+  const [messages, runs] = read;
+  const byId = new Map(runs.map(run => [run.id, run]));
+  return messages.filter(message => message.role === "user").map(message => ({
+    text: message.text, info: byId.get(message.runId ?? message.id),
+  }));
 }
 
 /** `tasks.handoff`: reads the earlier thread's node for the task's handoff, writes it, and has the queue tried. */
@@ -83,7 +93,7 @@ export const handoffJob = (ports: PrPorts) =>
       if (!waits(row?.data, attempt)) return;
       const thread = row.data.threadRef;
       const hosted = row.switching && thread.machineId === RUNNER_ID
-        ? await tx<Input[]>`select text, (info ->> 'ordinal')::int as ordinal, info ->> 'status' as status
+        ? await tx<Input[]>`select text, info
             from ${computerRuns(tx)} r where session_id = ${thread.threadId}`
         : undefined;
       return { task: row.data, switching: row.switching, hosted, stored: await store.thread(tx, thread) };
@@ -94,10 +104,11 @@ export const handoffJob = (ports: PrPorts) =>
     const thread = task.threadRef;
     // A turn may have absorbed several messages before failing. Keep every input since
     // the last completed turn, even when the failed run names only the final correction.
-    const inputs = found.hosted ?? (found.switching ? await linkedInputs(service, team, thread) : []);
+    const inputs = found.hosted ?? (found.switching ? await linkedInputs(service, team, thread, job.attempts) : []);
     // When run metadata is incomplete, retain the order of the stored messages.
-    if (inputs.every(row => row.ordinal !== undefined)) inputs.sort((a, b) => a.ordinal! - b.ordinal!);
-    const unanswered = inputs.slice(inputs.findLastIndex(input => input.status === "completed") + 1);
+    if (inputs?.every(row => row.info)) inputs.sort((a, b) => a.info!.ordinal - b.info!.ordinal);
+    const unanswered = inputs?.slice(inputs.findLastIndex(row => row.info?.status === "completed") + 1)
+      .filter(({ info }) => !(info?.status === "interrupted" && info.end === "requested" && !info.startedAt && !info.supersededBy));
     const read = await gathered(ports, service, team, task, thread);
     const last = await lastAction(service, team, thread);
     await db.transaction(team, async (tx) => {
@@ -107,7 +118,7 @@ export const handoffJob = (ports: PrPorts) =>
       const doing = last ?? (stored?.thread.headline.trim() || undefined);
       const set = await prompts(tx).forThread(thread.machineId, thread.threadId);
       const retry = set.render("usage.continue", {});
-      const input = unanswered.flatMap(row => row.text.split("\n\n"))
+      const input = !unanswered ? UNREADABLE : unanswered.flatMap(row => row.text.split("\n\n"))
         .filter(part => part !== retry && part !== RETRY_MESSAGE).join("\n\n") || undefined;
       const text = set.render("task.handoff", {
         why: rec?.lastCause === "context_full" ? "its context filled up again after `/compact`" : (rec?.lastCauseText ?? ""),
@@ -118,7 +129,7 @@ export const handoffJob = (ports: PrPorts) =>
       const before: Told["before"] = stored?.tracked?.recreatedFrom;
       // The first message combines the brief and any pre-launch corrections. Reuse it
       // whole, with the current handoff last, so repeated switches don't add briefs.
-      const hasBrief = unanswered[0]?.ordinal === 1 && !!input;
+      const hasBrief = unanswered?.[0]?.info?.ordinal === 1 && !!input;
       const kept: Kept = {
         attempt, hasBrief, text: hasBrief ? withPending(input, text) : withPending(text, input),
         doing: doing === undefined ? "nothing it said" : oneLine(doing, 200), ...(before ? { before } : {}),
