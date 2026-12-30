@@ -4,7 +4,7 @@
 // actions as the view's own.
 import { requireNativeView } from "expo";
 import { useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from "react";
-import { Platform, Pressable, View, type AccessibilityActionEvent, type AccessibilityState, type NativeSyntheticEvent, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, Pressable, View, type GestureResponderEvent, type AccessibilityActionEvent, type AccessibilityState, type NativeSyntheticEvent, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 import { sfSymbol } from "./Icon";
 import { Menu, type MenuItem, type Rect } from "./Menu";
 
@@ -45,6 +45,7 @@ export function HoldMenu({
   color,
   align = "left",
   onPress,
+  glideSpeed,
   accessibilityRole,
   accessibilityLabel,
   accessibilityHint,
@@ -63,6 +64,8 @@ export function HoldMenu({
   color?: string | undefined;
   align?: "left" | "right";
   onPress?: (() => void) | undefined;
+  /** For iOS chat rows and pins, the list's speed at touch-down, undefined at rest. */
+  glideSpeed?: (() => number | undefined) | undefined;
   accessibilityRole?: "button" | "header" | undefined;
   accessibilityLabel?: string | undefined;
   accessibilityHint?: string | undefined;
@@ -102,6 +105,7 @@ export function HoldMenu({
     [nativeKey],
   );
   const onA11y = (e: AccessibilityActionEvent) => run(e.nativeEvent.actionName);
+  const Button = NativeMenu !== null && glideSpeed !== undefined ? GlideButton : Pressable;
   // On iOS, static bubbles (no tap handler or pressed style) need neither Pressable nor collapsable={false},
   // while keeping `accessible` true (matching Pressable's default) so VoiceOver and UIKit keep each bubble as one leaf.
   const face =
@@ -119,7 +123,8 @@ export function HoldMenu({
         {children}
       </View>
     ) : (
-      <Pressable
+      <Button
+        {...(NativeMenu !== null && glideSpeed !== undefined ? { glideSpeed } : {})}
         ref={NativeMenu === null ? ref : undefined}
         collapsable={NativeMenu === null ? false : undefined}
         onPress={onPress}
@@ -133,7 +138,7 @@ export function HoldMenu({
         style={style}
       >
         {children}
-      </Pressable>
+      </Button>
     );
   if (NativeMenu !== null) {
     return (
@@ -167,5 +172,49 @@ export function HoldMenu({
         />
       )}
     </>
+  );
+}
+
+/** About two and a half chat rows per second. */
+const READABLE_SPEED = 200;
+
+// During deceleration ScrollView captures the responder before Pressable can. The row still gets
+// the raw touch. Remember that row and speed at touch-down, then handle just that touch in onTouchEnd.
+function GlideButton({ glideSpeed, onPress, style, ...props }: PressableProps & { glideSpeed?: () => number | undefined }) {
+  const [lit, setLit] = useState(false);
+  const down = useRef<{ x: number; y: number; time: number; open: PressableProps["onPress"] } | null>(null);
+  const cancel = () => {
+    down.current = null;
+    setLit(false);
+  };
+  const isTap = ({ nativeEvent: e }: GestureResponderEvent) => {
+    const d = down.current;
+    return d !== null && (Math.hypot(e.pageX - d.x, e.pageY - d.y) <= 10 && e.timestamp - d.time <= 300);
+  };
+  return (
+    <Pressable
+      {...props}
+      style={lit && typeof style === "function" ? style({ pressed: true }) : style}
+      onTouchStart={({ nativeEvent: e }) => {
+        const speed = glideSpeed?.();
+        if (speed === undefined || e.touches.length !== 1) return cancel();
+        const slow = Math.abs(speed) <= READABLE_SPEED;
+        down.current = { x: e.pageX, y: e.pageY, time: e.timestamp, open: slow ? onPress : undefined };
+        setLit(slow);
+      }}
+      onTouchMove={(e) => {
+        if (down.current !== null && !isTap(e)) {
+          down.current.open = undefined;
+          setLit(false);
+        }
+      }}
+      onTouchCancel={cancel}
+      // React dispatches a normal press before onTouchEnd. Never run both.
+      onPress={(e) => { if (down.current === null) onPress?.(e); }}
+      onTouchEnd={(e) => {
+        if (isTap(e)) down.current?.open?.(e);
+        cancel();
+      }}
+    />
   );
 }
