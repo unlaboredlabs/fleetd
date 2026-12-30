@@ -123,15 +123,16 @@ export interface CheckLine {
   readonly tone: CheckTone;
 }
 
-/** A check run's state as a word and tone: failed, running, passed, or GitHub's own word for the rest. */
+/** A check run's state as a word and tone: failed, running, didn't run, passed, or GitHub's own word for the rest. */
 const checkLine = (c: PrCheck): CheckLine => {
+  if (c.conclusion === "skipped" || c.conclusion === "not_started") return { name: c.name, word: "didn’t run", tone: "working" };
   const conclusion = c.conclusion?.replaceAll("_", " ");
   if (c.state === "failing") return { name: c.name, word: conclusion !== undefined && conclusion !== "failure" ? conclusion : "failed", tone: "failed" };
   if (c.state === "pending") return { name: c.name, word: "running", tone: "working" };
   if (c.state === "passing") {
     return conclusion === undefined || conclusion === "success" ? { name: c.name, word: "passed", tone: "done" } : { name: c.name, word: conclusion, tone: "idle" };
   }
-  return { name: c.name, word: conclusion ?? "", tone: "idle" };
+  return { name: c.name, word: conclusion ?? "didn’t run", tone: "working" };
 };
 
 const CHECK_ORDER: Readonly<Record<CheckTone, number>> = { failed: 0, working: 1, done: 2, idle: 3 };

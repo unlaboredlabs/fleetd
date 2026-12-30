@@ -2,6 +2,7 @@
 // their names, each agent's state and where its work is, one line per step of an agent's work, and the work elsewhere
 // on the project's repo. Pure, so it is unit-tested.
 import type { AgentRow, ChangeState, ClaimOwner, LaneStatus, WorkItem, WorkListOutput, WorkStep } from "../../../shared/contracts";
+import { changeLabel } from "../../../shared/gitHost";
 import type { LiveAgent } from "../../src/data/selectors";
 import { projectKey, type ProjectKey } from "../../src/data/store";
 import { parseMs } from "../live/format";
@@ -162,7 +163,7 @@ export const workPlace = (row: Pick<AgentRow, "pr" | "branch">): WorkPlace | und
   const { pr, branch } = row;
   if (pr !== undefined) {
     const tone = pr.state === "ci_failed" || pr.state === "refused" ? "danger" : pr.state === "merged" ? "success" : "quiet";
-    return { kind: "pr", text: `#${String(pr.number)}`, state: PR_WORD[pr.state], tone };
+    return { kind: "pr", text: changeLabel(pr.number), state: PR_WORD[pr.state], tone };
   }
   if (branch !== undefined && branch !== "") {
     // fleetd names a writer's branch <prefix>T12-<slug>: the row says the slug, the task id stays in the tooltip.
