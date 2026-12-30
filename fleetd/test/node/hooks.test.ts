@@ -3,11 +3,39 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { GATE_DIR } from "../../src/node/worktree/hook_scripts.ts";
 import { gate } from "../../src/node/worktree/hooks.ts";
 import { tempHome } from "../helpers.ts";
 
 const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>
   spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", env: { ...process.env, ...env } });
+
+test("a repo pre-push hook can exit without reading refs and only its own message reaches stderr", async () => {
+  const home = tempHome();
+  try {
+    const cwd = home.dir;
+    git(cwd, ["init", "-q"]);
+    git(cwd, ["config", "core.hooksPath", ".git/hooks"]);
+    await gate(cwd, {});
+    const hook = join(cwd, ".git", "hooks", "pre-push");
+    const push = join(cwd, ".git", GATE_DIR, "hooks", "pre-push");
+    // Exceed the pipe buffer and ignore SIGPIPE so printf reports a write error when the reader exits.
+    const input = `refs/tags/v1 ${"1".repeat(40)} refs/tags/v1 ${"0".repeat(40)}\n`.repeat(2048);
+    const run = (script: string) => {
+      writeFileSync(hook, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      return spawnSync("sh", ["-c", 'trap "" PIPE; exec "$0" origin remote', push], { cwd, input, encoding: "utf8" });
+    };
+    const allowed = run("exit 0");
+    expect(allowed.status).toBe(0);
+    expect(allowed.stderr).toBe("");
+    const refused = run("echo 'repo refused' >&2; exit 1");
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toBe("repo refused\n");
+    expect(run("cat").stdout).toBe(input);
+  } finally {
+    home.done();
+  }
+});
 
 test("a writer's push goes only once the repo's pre-push check passed on its tree", async () => {
   const home = tempHome();
