@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { type Fault, type Faults } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -12,6 +13,24 @@ const once = (t: string, fault: Fault): Faults => {
 };
 
 describe.skipIf(!useCgroup())("a place where commands run", () => {
+  test("a full disk during the last scan reports the failure and leaves unsaved work for the next scan", async () => {
+    const at = await setup();
+    at.join();
+    const scan = spyOn(Files.prototype, "weigh").mockImplementation(() => {
+      throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    });
+    try {
+      at.begin("1", "echo mine > edit");
+      expect(await at.end("1", 2500)).toEqual({ result: { how: "exit", code: 1 }, left: "size" });
+      expect(at.record.output("1")[1]).toContain("disk is full");
+      expect(at.read("edit")).toBe("mine\n");
+    } finally {
+      scan.mockRestore();
+    }
+    await at.gate();
+    expect(at.has("edit")).toBe("mine\n");
+  });
+
   test("runs a command and brings back what it wrote, before its end", async () => {
     const at = await setup();
     at.join();

@@ -1,11 +1,11 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
-import { clock as hostClock, room as hostRoom } from "../src/managed/server/host.ts";
+import { clock as hostClock, disks, room as hostRoom } from "../src/managed/server/host.ts";
 import { keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
 import { vmLinks } from "../src/managed/server/vmlink.ts";
 import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, START_MS, VM_MB } from "../src/managed/server/server.ts";
@@ -47,7 +47,7 @@ function rig(stayMs?: number) {
   const clock = { boot: "this-start", now: () => time.now };
   const vms = new FakeVms();
   const nets = new FakeNets();
-  const room: Room = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
+  const room: Room & { diskGb: number } = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
   const off: string[] = [];
   const log: string[] = [];
   /** What the reports said of machines, each line once: `<machine> <why>`. */
@@ -64,7 +64,7 @@ function rig(stayMs?: number) {
       kept: join(dir, "kept"),
       room: () => room,
       files: () => files.get(),
-      disks: { path: async (part) => `/disks/${part}`, spare() {} },
+      disks: { sizeGb: 12, path: async (part) => `/disks/${part}`, free: () => room.diskGb, spare() {} },
       stay,
       nets,
       linked: (_, name) => (linked.add(name), () => void linked.delete(name)),
@@ -90,6 +90,45 @@ function rig(stayMs?: number) {
   const reported = (workspace: string) => pool.last?.vms.find((vm) => vm.workspace === workspace);
   return { time, vms, nets, linked, room, off, log, said, pool, files, program, join: join_, did, reported };
 }
+
+test("the server counts sparse disks at full size, making room from idle caches before a start", async () => {
+  const dir = folder();
+  const gb = 2 ** 30;
+  // 31 GiB available after the system and tools, including whatever the disk files take.
+  const space = () => 31 * gb - readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).blocks * 512, 0);
+  const host = disks(dir, undefined, space);
+  const busy = new Set(["one"]);
+  const one = await host.path("one", busy);
+  expect(statSync(one).size).toBe(14 * gb);
+  expect(statSync(one).blocks).toBe(0);
+  expect(host.free(busy)).toBe(14);
+  const idle = await host.path("old", new Set(["old", "one"]));
+  writeFileSync(idle, "old");
+  truncateSync(idle, 16 * gb);
+  expect(disks(dir, undefined, space).free(busy)).toBe(14);
+  busy.add("two");
+  const two = await host.path("two", busy);
+  expect(existsSync(idle)).toBe(false);
+  expect(existsSync(one)).toBe(true);
+  expect(host.free(busy)).toBe(0);
+  truncateSync(two, 16 * gb);
+  expect(statSync(await host.path("two", busy)).size).toBe(14 * gb);
+});
+
+test("zero uncommitted disk refuses another machine but lets the first keep running", async () => {
+  const r = rig();
+  const server = r.program();
+  server.start();
+  r.join(server);
+  r.pool.want(W1);
+  await settle();
+  r.room.diskGb = 0;
+  r.pool.want(W2);
+  await settle();
+  expect(r.pool.refusals.at(-1)?.why).toBe("room");
+  expect(r.did("start")).toBe(1);
+  expect(r.reported("w1")?.state).toBe("ready");
+});
 
 test("an order that comes twice, or late, is done once", async () => {
   const r = rig();
@@ -941,7 +980,7 @@ test.skipIf(process.platform !== "linux")("the server's own clock and room are r
   const clock = hostClock();
   expect(clock.boot.length).toBeGreaterThan(8);
   expect(Math.abs(clock.now() - clock.now())).toBeLessThan(1_000);
-  const room = hostRoom(tmpdir())();
+  const room = hostRoom()();
   expect(room.memoryMb).toBeGreaterThan(room.availableMb);
   expect(room.availableMb).toBeGreaterThan(0);
   expect(room.cpus).toBeGreaterThanOrEqual(1);

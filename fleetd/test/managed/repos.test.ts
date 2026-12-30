@@ -251,7 +251,9 @@ if (!root) {
     expect(copies(m.repos).map((c) => c.commit)).toEqual([old, last]);
     // The whole one stays under the newest, which stays for the next agent.
     await m.repos.end("b");
+    expect(m.repos.reclaimable()).toBe(0);
     await m.repos.end("d");
+    expect(m.repos.reclaimable()).toBe(m.repos.used().copies.reduce((n, c) => n + c.bytes, 0));
     expect(copies(m.repos)).toEqual([{ commit: old, whole: true, agents: [] }, { commit: last, whole: false, agents: [] }]);
     asked = [];
     expect(await m.repos.folder(m.ask("e", last, of))).toEqual({ ok: true, base: last });
@@ -489,6 +491,10 @@ if (!root) {
     await onDisk(async (at) => {
       const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024 });
       const of = (repo: string) => ({ repo, may: [repo] });
+      // Space promised to agents without repository layers can be had on a different machine.
+      m.o.pending = () => 32 << 20;
+      expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: false, why: "room" });
+      delete m.o.pending;
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
       expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big", text: expect.stringContaining("checked-out files need a larger disk") });

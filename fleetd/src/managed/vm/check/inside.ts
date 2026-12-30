@@ -7,10 +7,12 @@
 // needs the loader, like them) and the starter (one that needs no loader). A part that brings a real program adds
 // a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
 // commands reach the command box.
-import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
 import { programs } from "../../driver/index.ts";
+import { Repos } from "../../repo/repos.ts";
+import { ADMIT, capacity } from "../guest/disk.ts";
 import { serveCommands } from "../guest/door.ts";
 import { CAPTURE_PORT, DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
@@ -616,6 +618,82 @@ await wall("the command box's programs are the listed ones", () => {
 await wall("a command in the locale every box is started in gets no warning, and a letter of two bytes counts as one", async () => {
   const got = await shell(agents[0]!.pair, `LC_ALL=${BOX_ENV.LANG} bash -c 'x=é; echo "\${#x}"'`);
   same([got.out, got.err, got.code], ["1", "", 0], "bash, asked for the locale by name");
+});
+
+await wall("a new agent gets the space of an idle repository copy before the machine refuses it", async () => {
+  const dir = `${DATA}/repos`;
+  const copy = `${dir}/copies/1`;
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(`${copy}/copy.json`, JSON.stringify({ n: 1, repo: "github.com/example/repo", commit: "a".repeat(40), used: 1, bytes: 2 ** 31 }));
+  same((await output(["fallocate", "-l", "2G", `${copy}/files`])).code, 0, "making the copy");
+  const repos = await Repos.open({ dir, owner: BOX_USER, keep: ADMIT });
+  const { space, admit } = capacity(repos, all.disks);
+  const { diskMb, disk } = space();
+  same([disk?.sizeMb, disk?.agentMb, disk?.reposMb], [4096, 2048, 2048], "the disk sizes");
+  must(disk!.freeMb < 2048 && diskMb! >= 2048, "the idle copy didn't count as available");
+  await admit();
+  must(!existsSync(copy), "the idle copy is still there");
+  same((await output(["fallocate", "-l", "2G", `${dir}/busy`])).code, 0, "the busy space");
+  try {
+    same(await admit().then(() => "admitted", (e) => e.why), "room", "the refusal");
+    same(space().diskMb, 0, "the machine's answer after eviction");
+    must(existsSync(`${dir}/busy`), "something else was removed");
+  } finally {
+    rmSync(`${dir}/busy`);
+  }
+});
+
+await wall("a disk held longer than the first ten seconds goes in the end, while the other agents go on", async () => {
+  const started = all.make({ agent: "slow", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 16 });
+  const mounting = existsSync(`${RUN}/agents/slow/private`);
+  const pair = await started;
+  const fd = openSync(pair.files.private, "r");
+  const ending = pair.end().catch((e: Error) => e.message);
+  try {
+    same((await shell(agents[0]!.pair, "echo here")).out, "here", "another agent while the disk is busy");
+    await Bun.sleep(10_500);
+  } finally {
+    closeSync(fd);
+  }
+  same(await Promise.race([ending, Bun.sleep(5_000).then(() => "still held")]), undefined, "the last unmount");
+  must(!existsSync(`${DATA}/agents/slow.disk`), "the file is still there");
+  must(!mounting, "making a disk ran to the mount without yielding");
+});
+
+await wall("concurrent writers stop before the machine fills, the helper can save and deleted data gives space back", async () => {
+  const writers: Pair[] = [];
+  const space = (dir: string) => {
+    const s = statfsSync(dir);
+    return s.bavail * s.bsize;
+  };
+  try {
+    // Leave only a little over the saving line on this 4 GiB machine.
+    const extra = space(DATA) - (1536 << 20);
+    same((await output(["fallocate", "-l", String(extra), `${DATA}/padding`])).code, 0, "the padding");
+    for (const agent of ["fast1", "fast2", "fast3"]) writers.push(await all.make({ agent, program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 2 }));
+    const first = writers[0]!;
+    const size = () => statSync(`${DATA}/agents/${first.agent}.disk`).blocks * 512;
+    const before = size();
+    const results = await Promise.all(writers.map((pair) => shell(pair, "dd if=/dev/zero of=big bs=1M count=256 conv=fsync")));
+    const free = space(DATA);
+    must(free >= 2 ** 30, `only ${free} bytes left for saving`);
+    for (const ran of results) must(ran.code !== 0 && ran.err.includes("No space left"), `a writer: ${ran.code} ${ran.err}`);
+    const program = await script(first, 'require("node:fs").writeFileSync("more", Buffer.alloc(100 << 20))');
+    must(program.err.includes("ENOSPC"), `the program: ${program.err}`);
+    // With no user blocks available, the helper can still save on each agent's own disk.
+    for (const pair of writers) writeFileSync(`${pair.files.state}/saved`, Buffer.alloc(1 << 20));
+    const full = size();
+    must(full > before, "the writer wrote nothing");
+    same((await shell(first, "rm big && sync")).code, 0, "deleting the big file");
+    must(size() < full, "deleting data didn't return blocks to the machine");
+    await first.end();
+    const again = await all.make({ agent: first.agent, program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 2 });
+    writers.push(again);
+    must(space(again.files.work) < 512 << 20, "a new mount lost its limit");
+  } finally {
+    await Promise.all(writers.map((pair) => pair.end()));
+    rmSync(`${DATA}/padding`, { force: true });
+  }
 });
 
 await wall("nothing of an agent is left once all have ended", async () => {

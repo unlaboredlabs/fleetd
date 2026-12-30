@@ -5,13 +5,16 @@
 // once the agent has ended, it holds what it held before.
 import { existsSync, readdirSync } from "node:fs";
 import { programs } from "../../driver/index.ts";
-import { RUN } from "../guest/machine.ts";
+import { DATA, RUN, run } from "../guest/machine.ts";
 import { main } from "../guest/main.ts";
 import { held, must, same, walls } from "./walls.ts";
 
+const stand = { ...programs.claude, name: "stand-in", files: "/usr/local/bin", start: "bun", shares: [], own: [], memoryMb: 384, processes: 64 };
 await main({
-  programs: { "stand-in": { ...programs.claude, name: "stand-in", files: "/usr/local/bin", start: "bun", shares: [], own: [], memoryMb: 384, processes: 64 } },
-  ensure: async () => {},
+  programs: { "stand-in": stand, large: stand },
+  ensure: async (name) => {
+    if (name === "large") run(["/usr/bin/fallocate", "-l", "2G", `${DATA}/large`]);
+  },
 });
 const before = held();
 const { wall, done } = await walls();

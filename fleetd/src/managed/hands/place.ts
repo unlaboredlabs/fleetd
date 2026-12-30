@@ -443,8 +443,47 @@ export class Place {
         this.#sayFiles(name);
         this.#state.ended(this.#end(name, ended, left ? "running" : held ? "size" : undefined));
       });
-    // It has no end without all of its files. What stands in the way, a full disk say, may go.
-    while (!(await over().then(() => true, () => this.#closed))) await Bun.sleep(1_000);
+    // A later scan can bring these changes back, as for files too big to send. Don't keep the agent
+    // waiting for space that only it can free. The helper can still write in the disk's root reserve.
+    for (;;) {
+      try {
+        await over();
+        break;
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOSPC" && code !== "SQLITE_FULL" && !/database or disk is full/.test(String(error))) {
+          if (this.#closed) break;
+          await Bun.sleep(1_000);
+          continue;
+        }
+        this.#notices.lost = true;
+        const text = Buffer.from("\nfleetd: The disk is full. Some changes may still be here. Free space and check your files before trying again.\n");
+        const fd = run.command.merge || run.command.tty ? 1 : 2;
+        const output: Two = [...run.passed];
+        const end: End = { t: "end", op: name, result: { how: "exit", code: 1 }, output, left: left ? "running" : "size", lot: this.#state.meta.own };
+        try {
+          if (output[0] + output[1] + text.length <= LIMITS.outputBytes) {
+            appendFileSync(this.#output(name, fd), text);
+            output[fd - 1]! += text.length;
+          }
+          this.#state.ended(end);
+        } catch {
+          // Even the record is unwritable. Say what happened on the current link, leaving the command
+          // begun on disk so a restart can't run it a second time.
+          const asked = this.#asked;
+          if (asked) {
+            const sent = asked.ops.get(name)?.sent ?? [0, 0];
+            end.output = [...sent];
+            if (sent[0] + sent[1] + text.length <= LIMITS.outputBytes) {
+              void this.#say(asked.link, { t: "output", op: name, fd, at: sent[fd - 1]! }, text);
+              end.output[fd - 1]! += text.length;
+            }
+            this.#tell(end);
+          }
+        }
+        break;
+      }
+    }
     if (!left) this.#over(name, run);
     this.#asked?.wake();
   }
