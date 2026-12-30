@@ -737,12 +737,21 @@ export async function prGet(
   const read: Read<GhDetail & { held?: boolean }> = local ? ownDetail(local, changes[0]) : isOwn(number) ? {} :
     await new PrReads(deps, call.service, call.team).detail(repo, number, version);
   const detail = read.value;
+  if (local?.hostPr && detail) {
+    const linked = await new PrReads(deps, call.service, call.team).detail(repo, local.hostPr);
+    if (linked.value) {
+      detail.reviews = linked.value.reviews;
+      detail.pull.reviewDecision = linked.value.pull.reviewDecision;
+    }
+    read.error ??= linked.error;
+  }
   if (!detail && changes.length === 0) throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? `${hostOf(repo).name} has no such PR.`}`, "pr_list shows the bot's PRs.");
   let loadedThreads: ChangeThread[] | undefined;
   let threadsError: string | undefined;
   if (input.threads === true && (isOwn(number) || onGithub(repo))) {
     try {
       loadedThreads = await listThreads(threadsBackend, call.service, call.team, repo, number);
+      if (local?.hostPr) loadedThreads.push(...await listThreads(threadsBackend, call.service, call.team, repo, local.hostPr));
     } catch (error) {
       threadsError = error instanceof Error ? error.message : `${hostOf(repo).name} couldn't read threads.`;
     }
@@ -785,7 +794,7 @@ export async function prGet(
   });
   if (detail) {
     for (const r of detail.reviews) {
-      const entry = personReview(r, head);
+      const entry = personReview(r, local?.tip ?? head);
       if (!entry) continue;
       reviews.push(entry);
       if (r.commit?.oid) record.reviewers.push({ who: entry.login ? { login: entry.login } : {}, at: entry.at, headSha: r.commit.oid, verdict: entry.verdict });
@@ -807,7 +816,8 @@ export async function prGet(
   // The train's own record of the commit it landed comes first: GitHub's can be stale or absent for a batch it closed.
   const mergeSha = (change?.state === "merged" ? change.mergedSha : undefined) ?? detail?.mergeCommit?.oid ?? change?.mergedSha;
   // Only GitHub documents pages of their own for these.
-  const tabs = onGithub(repo) ? { files: `${pr.url}/files`, checks: `${pr.url}/checks` } : { files: pr.url, checks: pr.url };
+  const url = pr.hostPr?.url ?? pr.url;
+  const tabs = onGithub(repo) && (!local || local.hostPr) ? { files: `${url}/files`, checks: `${url}/checks` } : { files: pr.url, checks: pr.url };
   return {
     pr, can, record,
     body: clip(redact(detail?.body ?? ""), 8000),

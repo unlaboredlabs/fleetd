@@ -244,7 +244,10 @@ async function decide(
   const linked = (pull && await pendingDraft(tx, of.service, repo, pull)) ?? await canonical(tx, repo, prNumber);
   if (linked !== prNumber) {
     const change = await records.latestFor(tx, repo, linked);
-    if (change && sameRef(change.projectRef, projectRef)) return { change };
+    if (change && sameRef(change.projectRef, projectRef)) {
+      if (source) await requireReviewOrders(tx, projectRef, change, source.direct);
+      return { change };
+    }
     return { error: err("invalid", "This draft belongs to a change already in fleetd.") };
   }
   const prUrl = pullUrl(repo, prNumber);
