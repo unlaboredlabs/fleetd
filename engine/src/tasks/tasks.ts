@@ -939,6 +939,7 @@ export function tasks(
           await steers.dropHeld(tx, clock, failed);
         }
         await emit(tx, clock, failed, "task.failed", `${taskId} failed to start: ${started.message}`);
+        console.warn(`tasks: ${team}: ${taskId} failed to start on ${reserved.machine}: ${started.message}`);
         await partialResearch(tx, clock, failed, at);
         // A helper queued at its spawn and refused now: its writer waits on it, so it hears why (./helpers.ts).
         if (failed.helperOf !== undefined) await answerLater(tx, failed, false);

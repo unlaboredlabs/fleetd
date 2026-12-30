@@ -7,6 +7,7 @@ import type { Task } from "fleetd/contracts";
 import { NodeCommandError } from "fleetd/hub/link/commands";
 import { CHECKER_PROMPT, CHECKER_TOOLS } from "fleetd/hub/reviews/screens_rules";
 import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_REPO_ACCESS, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS, CAP_WORKTREE_SETUP } from "fleetd/shared/node_link";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { SessionCall, SessionLaunch } from "fleetd/shared/sessions";
 import type { Instance } from "../../src/instance.ts";
 import { answer, leadOps } from "../../src/leads/calls.ts";
@@ -14,6 +15,7 @@ import { agentMessage as peerMessage } from "../../src/leads/dm.ts";
 import { START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
 import { taskMessage as message } from "../../src/leads/steer.ts";
+import { links } from "../../src/link/links.ts";
 import * as plugs from "../../src/plugs/frame.ts";
 import { bindWork, repos } from "../../src/projects/store.ts";
 import { envApply } from "../../src/projects/settings.ts";
@@ -584,6 +586,23 @@ test("an agent on an endpoint's model starts on a linked machine that runs OpenC
   expect(await launched(2)).toMatchObject({ connection: { address, reach: { tailnet: "acme-net.ts.net" } } });
   old.node.close();
   m.node.close();
+});
+
+test("a link that drops while a start reads what it needs is a machine that is away, on fleetd's computers too, and one that answers nothing isn't", async () => {
+  const over = links(one.service);
+  const { request } = over;
+  try {
+    for (const machineId of ["devbox", RUNNER_ID]) {
+      const fails = (reason: "lost" | "no_reply") => {
+        over.request = () => Promise.reject(new NodeCommandError(machineId, reason, "the link dropped while the command ran"));
+        return executors(one.service).launchRead("a-team", machineId, { op: "default_branch", projectId: "p1" }).catch((error: unknown) => error);
+      };
+      expect([machineId, await fails("lost")]).toMatchObject([machineId, { kind: "not_connected" }]);
+      expect([machineId, await fails("no_reply")]).toMatchObject([machineId, { kind: "node_failed" }]);
+    }
+  } finally {
+    over.request = request;
+  }
 });
 
 test.each(["offline", "lost"])("a writer waits for GitHub token delivery and starts once it succeeds: %s", async (reason) => {
