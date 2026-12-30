@@ -5,7 +5,13 @@ import type { Instance } from "../../src/instance.ts";
 import { tasks } from "../../src/tasks/tasks.ts";
 import { project, team, type TestDb } from "../harness.ts";
 
+import { choice } from "../../src/train/how_lands.ts";
 import { saveWriterPlan } from "../../src/train/plan.ts";
+
+/** The train's GitHub stand-in allows a direct landing unless a test adds a rule. */
+export function allowLanding(...instances: Instance[]) {
+  for (const i of instances) choice(i.service).reads = { facts: async () => ({ base: "main", archived: false, rules: [], landRules: [], files: [], required: [] }) };
+}
 
 /** A lead assigned one reviewer to this writer. Integration fixtures with their own plan override it. */
 export const planned = (one: Instance, teamId: string, author: string) =>

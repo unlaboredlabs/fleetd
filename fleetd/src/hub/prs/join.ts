@@ -24,7 +24,7 @@ import type {
 import { redact } from "../../shared/redact.ts";
 import type { Run } from "../reviews/plan.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { askedToMerge, BLOCKED_PREFIX, heldFor } from "../train/notes.ts";
+import { askedToMerge, BLOCKED_PREFIX, heldFor, RULES_HELD } from "../train/notes.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
 import { clip, TRAIN_CONTEXT } from "../train/text.ts";
 import type { GhCheck, GhFile, GhPull } from "./shapes.ts";
@@ -242,13 +242,14 @@ const SCREENS = `${BLOCKED_PREFIX}checked on screens: `;
 export function queue(change: Change, length: number, canMerge = false): PrQueue {
   const held = change.state === "needs_rebase" || change.state === "ci_failed" || change.state === "refused";
   const out: PrQueue = { changeId: change.changeId, state: change.state, length };
-  if (change.position !== undefined) out.position = change.position;
-  if (change.mergeRule !== undefined) out.mergeRule = clip(change.mergeRule, 500);
   const waits = heldFor(change);
+  if (change.position !== undefined && waits !== "rules") out.position = change.position;
+  if (change.mergeRule !== undefined) out.mergeRule = clip(change.mergeRule, 500);
   if (waits !== undefined) out.heldFor = waits;
   if (canMerge) out.canMerge = true;
   if (askedToMerge(change) && !TERMINAL_STATES.includes(change.state)) out.askedBy = change.mergeAsked!.by;
   if (held && change.lastError !== undefined) out.reason = clip(redact(change.lastError), 2000);
+  else if (waits === "rules") out.reason = clip(redact(change.lastError!.slice(RULES_HELD.length)), 2000);
   // A PR the train holds back says why: its label, a person's approval, or a review limit choice.
   else if ((change.state === "ready" || waits === "review") && change.lastError?.startsWith(HELD)) {
     out.reason = clip(redact(change.lastError.slice(HELD.length)), 2000);

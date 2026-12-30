@@ -9,22 +9,24 @@
 //
 // Not offered yet (`choice(service).offered`): what people and agents need around such a change comes first. Until then
 // the settings say nothing of it and ask the database nothing more.
-import type { Landing, ProjectRef, ProjectRepo, RepoLanding } from "fleetd/contracts";
+import type { Change, Landing, ProjectRef, ProjectRepo, RepoLanding } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { type LandingLook, landingNotes, lookAt, NOT_READ, otherHost } from "fleetd/hub/train/how_lands";
+import { RULES_HELD } from "fleetd/hub/train/notes";
 import { ToolError } from "fleetd/shared/errors";
-import { repoOfKey } from "fleetd/shared/git_host";
+import { isOwn, repoOfKey } from "fleetd/shared/git_host";
 import { append, type Caller, isHuman, perInstance, type Service, type Tx } from "../area.ts";
 import { onGithub } from "../hosts/index.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import type { LandingReads } from "./how_lands_reads.ts";
+import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
 /** How long a look at a repo answers the settings before an open takes it again. */
 export const KEPT_MS = 10 * 60_000;
 
 /** This instance's own; a test offers the choice and puts a stand-in in `reads`. */
-export const choice = perInstance(() => ({ offered: false, reads: undefined as LandingReads | undefined, looking: new Map<string, Promise<void>>() }));
+export const choice = perInstance(() => ({ offered: false, reads: undefined as LandingReads | undefined, looking: new Map<string, Promise<unknown>>() }));
 
 // Made at the first look, not as the module loads: the projects area's settings, which call this, load before the train's deps do.
 async function readsOf(service: Service): Promise<LandingReads> {
@@ -82,23 +84,63 @@ export function landingsShown(service: Service, team: string, r: ProjectRef, kep
 async function keep(tx: Tx, repo: string, look: LandingLook, startedMs: number): Promise<boolean> {
   const kept = await tx`insert into repo_landing (repo, look, look_ms) values (${repo}, ${JSON.stringify(look)}::text::jsonb, ${startedMs})
     on conflict (team_id, repo) do update set look = excluded.look, look_ms = excluded.look_ms where repo_landing.look_ms is null or repo_landing.look_ms <= excluded.look_ms returning 1`;
+  if (kept.length && !look.cant) await tx`delete from train_waits where repo = ${repo} and kind = 'landing_rule'`;
   return kept.length > 0;
 }
 
 const lookNow = async (service: Service, team: string, repo: string): Promise<LandingLook> => lookAt(repo, await (await readsOf(service)).facts(service, team, repo));
 
+/** Refresh the answer shared by the settings and the train. A concurrent, newer read wins. */
+async function refreshLook(service: Service, team: string, r: ProjectRef, repo: string, was?: LandingLook | null): Promise<LandingLook> {
+  const started = service.clock.now();
+  const now = await lookNow(service, team, repo);
+  return service.db.transaction(team, async (tx) => {
+    if (!(await keep(tx, repo, now, started))) {
+      const [newer] = await tx<{ look: LandingLook }[]>`select look from repo_landing where repo = ${repo}`;
+      return newer!.look;
+    }
+    if (!Bun.deepEquals(now, was)) {
+      await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
+    }
+    return now;
+  });
+}
+
+/** Only direct changes wait on a new restriction, even after a switch back to PRs. Share one read
+ * per minute while polling, but ask again before preparing the branch and before moving main. */
+export async function landingHold(service: Service, team: string, change: Change, fresh = false): Promise<string | undefined> {
+  if (!isOwn(change.prNumber)) return;
+  const { repo, projectRef: r } = change;
+  const { db, clock } = service;
+  const started = clock.now();
+  const [row] = await db.transaction(team, (tx) => tx<{ look: LandingLook | null; look_ms: string | null }[]>`
+    select look, look_ms from repo_landing where repo = ${repo}`);
+  let look = row?.look;
+  if (fresh || !look || started - Number(row?.look_ms) >= 60_000 || change.lastError === RULES_HELD + NOT_READ.line) {
+    try {
+      look = await refreshLook(service, team, r, repo, look);
+    } catch (error) {
+      warnHourly(service, `landing ${team}\0${repo}`, (error as Error).message, `train: ${repo}'s rules not read: ${(error as Error).message}`);
+      return RULES_HELD + NOT_READ.line;
+    }
+  }
+  const { cant } = look;
+  if (!cant) return;
+  // One notice per affected bot for the whole pause, including across pushes and restarts.
+  await db.transaction(team, async (tx) => {
+    const first = await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+      values (${`landing:${repo}:${r.machineId}/${r.projectId}`}, 'landing_rule', ${repo}, ${cant.line}, ${started}, 'told')
+      on conflict do nothing returning 1`;
+    if (first.length) await wake(tx, clock, r, `Changes without pull requests in ${repo} are on hold. ${cant.line} Tell the person once. The train will resume on its own when the rule allows it.`);
+  });
+  return RULES_HELD + cant.line;
+}
+
 function lookBeside(service: Service, team: string, r: ProjectRef, repo: string, was: LandingLook | undefined): void {
   const { looking } = choice(service);
   const key = `${team}\u0000${repo}`;
   if (looking.has(key)) return;
-  const look = (async () => {
-    const started = service.clock.now();
-    const now = await lookNow(service, team, repo);
-    await service.db.transaction(team, async (tx) => {
-      if (!(await keep(tx, repo, now, started)) || (was && Bun.deepEquals(now, was))) return;
-      await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
-    });
-  })()
+  const look = refreshLook(service, team, r, repo, was)
     .catch((error: Error) => warnHourly(service, `landing ${key}`, error.message, `train: ${repo}'s rules not read for how its changes land: ${error.message}`))
     .finally(() => looking.delete(key));
   looking.set(key, look);

@@ -32,11 +32,11 @@ export async function sideChanged(tx: Tx, clock: Clock, was: Change, now: Change
 }
 
 /**
- * Tells the time projector (../status/time/project.ts) that a ready Change's hold changed without leaving `ready`.
+ * Refreshes open pages when a queued or ready Change's hold changes without a state change.
  * A state it moves to says so in its own event (`holdSide`).
  */
 export async function holdChanged(tx: Tx, clock: Clock, was: Change, now: Change): Promise<void> {
-  if (was.state !== now.state || now.state !== "ready") return;
+  if (was.state !== now.state || (now.state !== "ready" && now.state !== "queued")) return;
   const wasHeld = heldFor(was);
   const nowHeld = heldFor(now);
   if (wasHeld === nowHeld) return;
