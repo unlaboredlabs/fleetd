@@ -697,6 +697,44 @@ test("claude: a model call that beats RunStarted still counts a thrown-away answ
   expect(f.seen()).toContain("Read them again: /work/a");
 }, 15000);
 
+test("claude: a queued send whose model call beats RunStarted counts its own thrown-away answer and retries a conflict", async () => {
+  const service = new Service();
+  const allow = Promise.withResolvers<void>();
+  service.reply = async () => { await allow.promise; return spent.claude(); };
+  const f = await fixture("claude", service);
+  const event = f.server.event.bind(f.server);
+  f.server.event = e => {
+    if ("RunEnded" in e && e.RunEnded.run_id === "first") service.refused.push("/work/a");
+    event(e);
+  };
+  f.client.send({ Send: { text: "try model", run_id: "first", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunStarted?.run_id === "first") && models(service) === 1);
+  f.client.send({ Send: { text: "late start try model", run_id: "second", mode: "boundary" } });
+  await Bun.sleep(50);
+  allow.resolve();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "second"));
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["second", took.claude]]);
+  expect(f.seen()).toContain("Read them again: /work/a");
+}, 15000);
+
+test("claude: an interrupt during the first edit check before RunStarted does not restart the run", async () => {
+  const service = new Service();
+  service.hold = true;
+  service.reply = spent.claude;
+  service.refused.push("/work/a");
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "run", mode: "plain" } });
+  await until(() => !!service.through && models(service) === 1);
+  f.client.send("Interrupt");
+  await Bun.sleep(50);
+  service.hold = false;
+  service.through!();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "run"));
+  expect(f.seen()).not.toContain("Read them again:");
+  expect(models(service)).toBe(1);
+}, 15000);
+
 test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
   const usage = [
     [{ type: "response.completed", response: { usage: { input_tokens: 300_000, output_tokens: 40 } } }, { inputTokens: 300_000, longInputTokens: 300_000, longOutputTokens: 40 }],
