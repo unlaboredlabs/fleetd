@@ -9,7 +9,10 @@ import { prUrl } from "fleetd/shared/git_host";
 import type { Instance } from "../../src/instance.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue, type TrainDeps } from "../../src/train/changes.ts";
-import { MERGE_MODE, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
+import { MERGE_MODE, REVIEW_TASKS, WHO_MERGES } from "../../src/train/host.ts";
+import { handIn } from "../../src/train/hand_in.ts";
+import { withOwn } from "../../src/train/own_host.ts";
+import { runOf } from "../../src/train/plan.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, instance, type TestDb } from "../harness.ts";
 import { GitStandin } from "./git_standin.ts";
@@ -38,41 +41,56 @@ export class World {
   teamId!: string;
   private projectRef!: { machineId: string; projectId: string };
   private author!: string;
+  private workstreamId!: string;
+  private readonly repos = new Map<string, GitStandin>();
 
   private constructor(readonly db: TestDb, checkMs: number) {
     this.host = new GitStandin(this.root, REPO, this.now, checkMs);
+    this.repos.set(REPO, this.host);
   }
-  static async make(db: TestDb, { checkMs = 0 } = {}): Promise<World> {
+  static async make(db: TestDb, { checkMs = 0, mergeMode = "test_first" } = {}): Promise<World> {
     const w = new World(db, checkMs);
     await w.host.init({ "README.md": "start\n", "shared.txt": "one\ntwo\nthree\n" });
     await w.start("one");
-    const seeded = await seedTrainTeam(db, w.server.instance, { now: w.now }, `landing${crypto.randomUUID().slice(0, 6)}`, { merges: "fleetd" });
+    const seeded = await seedTrainTeam(db, w.server.instance, { now: w.now }, `landing${crypto.randomUUID().slice(0, 6)}`, { merges: "fleetd", mergeMode });
     w.teamId = seeded.teamId;
     w.projectRef = seeded.projectRef;
     w.author = seeded.author;
+    w.workstreamId = seeded.workstreamId;
     await db.admin`update tasks set data = data || ${{ branch: "agent" }}::jsonb where team_id = ${w.teamId} and data ->> 'taskId' = ${w.author}`;
     // The default branch, as the train's look at main's CI has it.
     await db.admin`insert into train_main_ci (team_id, repo, base) values (${w.teamId}, ${REPO}, 'main') on conflict (team_id, repo) do update set base = 'main'`;
     return w;
   }
 
+  async addRepo(repo: string): Promise<GitStandin> {
+    const host = new GitStandin(join(this.root, repo), repo, this.now, this.host.checkMs);
+    await host.init({ "README.md": "another repo\n" });
+    this.repos.set(repo, host);
+    return host;
+  }
+
   private async start(name: string): Promise<void> {
     /** The host's methods, each telling the test before and after. */
-    const heard = <T extends object>(of: T): T =>
+    const heard = <T extends "github" | "own">(port: T): GitStandin[T] =>
       Object.fromEntries(
-        Object.entries(of).map(([method, call]) => [method, async (...args: unknown[]) => {
+        Object.keys(this.host[port]).map((method) => [method, async (...args: unknown[]) => {
           if (this.dead) throw new Error("server stopped");
           this.calls.push(`${method} ${JSON.stringify(args.slice(2))}`);
           await this.onCall?.(`before ${method}`, name);
+          const host = this.repos.get(args[2] as string);
+          if (!host) throw new Error("Unknown repo " + args[2]);
+          const call = host[port][method as keyof GitStandin[T]];
           const answer = await (call as (...a: unknown[]) => Promise<unknown>)(...args);
           await this.onCall?.(`after ${method}`, name);
           return answer;
         }]),
-      ) as T;
-    const host = heard<TrainGithub>(this.host.github);
+      ) as GitStandin[T];
+    // A crash between recording an outstanding write and sending it must be recoverable too.
+    this.host.beforeAdvance = () => this.onCall?.("before updateRefs", name);
     const deps: TrainDeps = {
-      host: { ...simulated, whoMerges: WHO_MERGES, mergeMode: MERGE_MODE, branchPrefix: async () => undefined },
-      github: host,
+      host: { ...simulated, githubRepos: async () => [...this.repos.keys()], whoMerges: WHO_MERGES, mergeMode: MERGE_MODE, branchPrefix: async () => "agent-" },
+      github: withOwn(heard("github"), heard("own")),
       reviewers: { ...REVIEW_TASKS, message: async (_s, _t, _r, _task, text) => void this.told.push(text) },
     };
     const train = trainArea(deps, {
@@ -126,11 +144,39 @@ export class World {
     await this.host.push(branch, sha);
     return sha;
   }
-  /** The writer opens a PR and puts it on the train. */
-  async ready(branch: string, title: string): Promise<string> {
+  /** A direct submission through the service. */
+  async direct(branch: string, title: string, { base = "main" } = {}): Promise<string> {
+    const input = { repo: REPO, branch, title, base, body: "", taskId: this.author };
+    return (await this.ask(({ instance, deps }) => handIn(deps, instance.service, this.teamId, this.projectRef, input))).changeId;
+  }
+  /** An outside contributor has no writer task. Their PR joins the same order. */
+  async pr(branch: string, title: string, { host = this.host, outside = false, base = "main" } = {}): Promise<string> {
     const { service } = this.server.instance;
-    const n = await this.host.github.openPull(service, this.teamId, REPO, branch, "main", title, "");
-    return (await this.ask(({ instance: i, deps }) => enqueue(deps, i.service, this.teamId, this.projectRef, { prUrl: prUrl(REPO, n), taskId: this.author }))).changeId;
+    const n = await host.github.openPull(service, this.teamId, host.repo, branch, base, title, "");
+    return this.enqueuePr(n, host, outside);
+  }
+  async enqueuePr(n: number, host = this.host, outside = false): Promise<string> {
+    const input = { prUrl: prUrl(host.repo, n), ...(outside ? { workstreamId: this.workstreamId } : { taskId: this.author }) };
+    return (await this.ask(({ instance: i, deps }) => enqueue(deps, i.service, this.teamId, this.projectRef, input))).changeId;
+  }
+  /** The lead assigns a reviewer when the train asks for one on an outside PR. */
+  async plan(id: string): Promise<void> {
+    const { instance: { service }, deps } = this.server;
+    const pending = () => service.db.transaction(this.teamId, async (tx) => (await runOf(tx, id))?.pending);
+    await this.until(async () => (await pending())?.kind === "plan");
+    const { repo, prNumber, headSha } = await this.change(id);
+    const lead: LeadCaller = { projectRef: this.projectRef, by: "lead:m1/p1", agent: { kind: "lead" } };
+    await leadCalls(deps).review_plan!(service, this.teamId, lead, {
+      repo, number: prNumber, headSha, request: (await pending())!.request, action: "plan", reviewers: [{ model: "claude-opus-5-5", effort: "high" }],
+    });
+  }
+  async pull(id: string) {
+    const { repo, prNumber } = await this.change(id);
+    return this.server.deps.github.pull(this.server.instance.service, this.teamId, repo, prNumber);
+  }
+  async retarget(id: string, base: string): Promise<void> {
+    const { repo, prNumber } = await this.change(id);
+    await this.server.deps.github.retarget(this.server.instance.service, this.teamId, repo, prNumber, base);
   }
   /** What a person does to the change: a hold put on or taken off, or it is withdrawn. */
   async person(changeId: string, does: "hold" | "release" | "withdraw"): Promise<void> {
@@ -167,11 +213,12 @@ export class World {
     return ran + (await this.reviews()) > 0;
   }
   /** Goes on until `done`; `each` runs once a turn, before it is asked. */
-  async until(done: () => Promise<boolean>, each?: () => Promise<void>): Promise<void> {
+  async until(done: () => Promise<boolean>, each?: () => Promise<void>, strideMs = 5): Promise<void> {
     for (let turn = 0; turn < 200; turn++) {
       // A check that ended wakes the train, as GitHub's webhook does.
       const now = this.now();
-      const ended = [...this.host.checks.values()].some((c) => c.doneMs > this.checkedMs && c.doneMs <= now);
+      const checks = [...this.repos.values()].flatMap((host) => [...host.checks.values()]);
+      const ended = checks.some((c) => c.doneMs > this.checkedMs && c.doneMs <= now);
       this.checkedMs = now;
       if (ended) await this.db.admin`update jobs set due_at = least(due_at, now()) where team_id = ${this.teamId} and kind in ('train.step', 'train.pass')`;
       await each?.();
@@ -181,9 +228,9 @@ export class World {
         select extract(epoch from min(greatest(due_at, coalesce(leased_until, due_at))) - now())::float8 * 1000 ms from jobs
         where team_id = ${this.teamId} and kind like 'train.%' and kind <> 'train.watch'`;
       const at = this.now();
-      const waits = [...(typeof job?.ms === "number" ? [job.ms] : []), ...[...this.host.checks.values()].filter((c) => c.doneMs > at).map((c) => c.doneMs - at)];
+      const waits = [...(typeof job?.ms === "number" ? [job.ms] : []), ...checks.filter((c) => c.doneMs > at).map((c) => c.doneMs - at)];
       if (waits.length === 0) throw new Error("nothing is left to wait for");
-      const ms = Math.max(5, Math.min(...waits) + 1);
+      const ms = Math.max(strideMs, Math.min(...waits) + 1);
       this.skipped += ms;
       await this.db.admin`update jobs set due_at = due_at - make_interval(secs => ${ms / 1000}), leased_until = leased_until - make_interval(secs => ${ms / 1000}) where team_id = ${this.teamId}`;
       // One the dead server was taking as it died is held until it runs out.
