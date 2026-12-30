@@ -384,7 +384,7 @@ function expanded(text: string, box: Box): string | undefined {
     if (name === "HOME") return HOME;
     if (name === "TMPDIR") return TMP;
     known &&= box.sets.has(name) || /^[^A-Za-z_]/.test(name);
-    return all === `$${name}` || all === `\${${name}}` ? `$${name}\0` : "$";
+    return /^\w/.test(name) && (all === `$${name}` || all === `\${${name}}`) ? `$${name}\0` : "$";
   });
   return known ? out : undefined;
 }

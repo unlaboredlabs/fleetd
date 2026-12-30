@@ -963,6 +963,10 @@ test("a link that leads out of the folders kept in step, and a repository with a
       writeFileSync(join(dir, path), before);
     }
     expect(await place("git status")).toBe("box");
+
+    // What only the shell knows, as a word of its own. It can look like a pattern, so no link leads out here.
+    for (const name of ["current.txt", "tools", "docs/deep/on"]) rmSync(join(dir, name));
+    for (const text of ["git status; echo $?", "grep -q x a.txt; rc=$?; echo $rc", "[ $? -eq 0 ] && echo ok", "cat a.txt || exit $?", "echo x > $TMPDIR/out.$$", "if [ $# -gt 0 ]; then echo y; fi", 'cat "$@" $* ${?} $1', "echo $! $-"]) expect(await place(text), text).toBe("box");
   } finally {
     for (const one of [dir, tools]) rmSync(one, { recursive: true, force: true });
   }
