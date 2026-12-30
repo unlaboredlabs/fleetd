@@ -334,6 +334,15 @@ test("a required skipped scan takes priority over a cancelled or failed build", 
   }
 });
 
+test("a merged PR identifies the configured App by its bot user id", async () => {
+  const host = trainGithub(open, 12345, "fleetd");
+  const pull = { ...PULL, merged: true, merged_by: { login: "fleetd[bot]", type: "Bot", id: 42 } };
+  answers = { [`${REPO}/pulls/2`]: pull, "/users/fleetd[bot]": { id: 42 } };
+  expect((await host.pull(one.service, workspace, "acme/web", 2)).trainBotId).toBe(42);
+  delete answers["/users/fleetd[bot]"];
+  expect((await host.pull(one.service, workspace, "acme/web", 2)).trainBotId).toBeUndefined();
+});
+
 test("only the configured App's own train status can wait until after CI", async () => {
   const host = trainGithub(open, 12345);
   const t = await team(db, "train-status");
