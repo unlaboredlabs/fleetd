@@ -31,6 +31,14 @@ export interface Link {
   listen(on: { bytes: (chunk: Uint8Array) => void; closed: () => void }): void;
 }
 
+/** Errors may contain paths or command data. Keep the operation and error code in the helper log. */
+function disconnect(link: Link, why: string, error?: unknown): void {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  const detail = code && /^(E|SQLITE_)[A-Z0-9_]{1,48}$/.test(code) ? code : error instanceof Error ? error.name : "";
+  console.error("Command connection closed:", why, detail);
+  link.close();
+}
+
 export type Options = {
   /** The disk's name, which the keeper gave it. */
   disk: string;
@@ -347,7 +355,7 @@ export class Place {
       } catch (e) {
         // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
         if (e instanceof OtherProtocol) this.#fire(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
-        link.close();
+        disconnect(link, "handling a message", e);
       }
     });
   }
@@ -358,9 +366,9 @@ export class Place {
   #fire(link: Link, message: Keeperward): void {
     try {
       const done = this.#say(link, message);
-      if (done instanceof Promise) done.catch(() => link.close());
-    } catch {
-      link.close();
+      if (done instanceof Promise) done.catch((e) => disconnect(link, "sending a reply", e));
+    } catch (e) {
+      disconnect(link, "sending a reply", e);
     }
   }
   /** To the keeper, if it is there. */
@@ -393,7 +401,7 @@ export class Place {
         }
         if (incomplete) {
           asked.sleep = false;
-          if (!m.check) return link.close();
+          if (!m.check) return disconnect(link, "incomplete file scan");
         } else {
           asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
         }
@@ -435,25 +443,31 @@ export class Place {
     const { meta } = this.#state;
     if (m.holder < meta.holder) {
       this.#fire(link, { t: "refused", why: "holder" });
-      return link.close();
+      return disconnect(link, "older holder");
     }
     if (this.#poisoned) {
       await this.#say(link, { t: "refused", why: "room" });
-      return link.close();
+      return disconnect(link, "disk full");
     }
+    // Prepare the reply before marking the disk in use. If the restored mount fails here,
+    // a new machine can still take the last completed save.
+    this.#in.drop();
+    this.#flushEnds();
+    this.#files.also(m.also ?? []);
+    const mine = m.disk === meta.disk;
+    const open = this.#state.open().map(({ op }) => op);
+    const left = this.#state.left();
+    const refusedLots = mine ? this.#state.refused(m.us) : [];
+    if (mine) this.#got(m.own);
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
-    this.#flushEnds();
     this.#cutoff = false;
-    this.#files.also(m.also ?? []);
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
     const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], wake: resolve };
     this.#asked = asked;
-    if (old && old.link !== link) old.link.close();
+    if (old && old.link !== link) disconnect(old.link, "replaced by another connection");
     old?.wake();
-    this.#in.drop();
-    const mine = m.disk === meta.disk;
     const also = ALSO.filter((path) => this.#tree.roots.includes(path));
     this.#fire(link, {
       t: "ready",
@@ -462,20 +476,19 @@ export class Place {
       boot: `boot-${meta.boot}`,
       us: meta.us,
       own: meta.own,
-      open: this.#state.open().map(({ op }) => op),
-      left: this.#state.left(),
+      open,
+      left,
       ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
     if (!mine) return;
     // The answers it may not have had: to each lot with paths refused, and to the newest.
     let after = m.us;
-    for (const { no, refused } of this.#state.refused(after)) {
+    for (const { no, refused } of refusedLots) {
       this.#answer({ no, after }, refused);
       after = no;
     }
     if (after < meta.us) this.#answer({ no: meta.us, after }, []);
-    this.#got(m.own);
     asked.own = Math.min(m.own, meta.own);
     void this.#pump(asked, promise);
   }
@@ -836,8 +849,8 @@ export class Place {
         woken = next.promise;
         asked.wake = next.resolve;
       }
-    } catch {
-      asked.link.close();
+    } catch (e) {
+      disconnect(asked.link, "sending files or output", e);
     } finally {
       // It may have a file open.
       asked.lot?.pieces.return();
