@@ -8,6 +8,10 @@ import { Conditional, Github, Tally } from "../../src/github/client.ts";
 import { UNREAD_WORKFLOW } from "../../src/train/host.ts";
 import { landingReads } from "../../src/train/how_lands_reads.ts";
 
+import { database } from "../harness.ts";
+import { choice, howLands } from "../../src/train/how_lands.ts";
+import { World } from "./landing_world.ts";
+
 const service = {} as Service;
 const clock = { now: () => Date.UTC(2031, 4, 6, 7, 8, 9) };
 const REPO = "acme/web";
@@ -212,3 +216,51 @@ test("a read that fails is thrown, never taken for no rule; a plan without rules
 test("a repo on another host isn't offered it", () => {
   expect(otherHost("git.cafe/acme/web").cant).toEqual({ why: "host", line: "GitCafe: fleetd can't yet make sure that only it writes the main branch there." });
 });
+
+for (const when of ["before review", "in CI", "just before merging"] as const) {
+  test(`a new GitHub rule ${when} holds direct changes, tells the lead once and clears automatically`, async () => {
+    const db = await database();
+    const w = await World.make(db, { checkMs: 60_000 });
+    try {
+      const t = w.teamId;
+      await db.admin`insert into repo_landing (team_id, repo, how) values (${t}, ${REPO}, 'fleetd')`;
+      choice(w.service).reads = reads;
+      const start = await w.host.tip("main");
+      await w.write("agent-a", { a: "one" });
+      const id = await w.direct("agent-a", "Add a");
+      if (when !== "before review") await w.until(async () => (await w.change(id)).state === "ci");
+      if (when === "just before merging") {
+        w.onCall = (at) => {
+          if (at === "after checks") said.main = [rule("pull_request")];
+        };
+      } else said.main = [rule("pull_request")];
+      // Keep the real lead notices in the inbox. This world has no running lead to receive them.
+      const keepNotices = async () => { await db.admin`update jobs set due_at = 'infinity' where team_id = ${t} and kind = 'leads.wake_flush'`; };
+      const end = w.now() + 3 * 60_000;
+      await w.until(async () => w.now() >= end, keepNotices);
+      const reason = "GitHub's rules for main only accept pull requests.";
+      expect((await w.change(id)).lastError).toContain(reason);
+      expect(await w.host.tip("main")).toBe(start);
+      if (when === "before review") expect(w.host.checks.size).toBe(0);
+      // A second direct change waits on the same rule. A PR can pass both.
+      await w.write("agent-b", { b: "two" });
+      const second = await w.direct("agent-b", "Add b");
+      await w.write("agent-c", { c: "three" });
+      const pr = await w.pr("agent-c", "Add c");
+      await w.until(async () => (await w.change(pr)).state === "merged", keepNotices);
+      expect((await w.change(second)).lastError).toContain(reason);
+      expect(await w.host.git("log", "--format=%s", start + "..main")).not.toContain("C1");
+      expect(await w.service.db.transaction(t, (tx) => howLands(tx, REPO))).toBe("fleetd");
+      const notices = await db.admin`select 1 from lead_triggers where team_id = ${t} and position(${reason} in trigger ->> 'text') > 0`;
+      expect(notices).toHaveLength(1);
+      expect(w.told).toEqual([]);
+      w.onCall = undefined;
+      said.main = [];
+      await w.until(async () => (await w.records()).every((c) => c.state === "merged"));
+      expect(w.host.pulls.size).toBe(1);
+    } finally {
+      await w.stop();
+      await db.drop();
+    }
+  }, 60_000);
+}

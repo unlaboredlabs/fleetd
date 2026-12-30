@@ -9,15 +9,17 @@
 //
 // Not offered yet (`choice(service).offered`): what people and agents need around such a change comes first. Until then
 // the settings say nothing of it and ask the database nothing more.
-import type { Landing, ProjectRef, ProjectRepo, RepoLanding } from "fleetd/contracts";
+import type { Change, Landing, ProjectRef, ProjectRepo, RepoLanding } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { type LandingLook, landingNotes, lookAt, NOT_READ, otherHost } from "fleetd/hub/train/how_lands";
+import { RULES_HELD } from "fleetd/hub/train/notes";
 import { ToolError } from "fleetd/shared/errors";
-import { repoOfKey } from "fleetd/shared/git_host";
+import { isOwn, repoOfKey } from "fleetd/shared/git_host";
 import { append, type Caller, isHuman, perInstance, type Service, type Tx } from "../area.ts";
 import { onGithub } from "../hosts/index.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import type { LandingReads } from "./how_lands_reads.ts";
+import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
 /** How long a look at a repo answers the settings before an open takes it again. */
@@ -82,10 +84,46 @@ export function landingsShown(service: Service, team: string, r: ProjectRef, kep
 async function keep(tx: Tx, repo: string, look: LandingLook, startedMs: number): Promise<boolean> {
   const kept = await tx`insert into repo_landing (repo, look, look_ms) values (${repo}, ${JSON.stringify(look)}::text::jsonb, ${startedMs})
     on conflict (team_id, repo) do update set look = excluded.look, look_ms = excluded.look_ms where repo_landing.look_ms is null or repo_landing.look_ms <= excluded.look_ms returning 1`;
+  if (kept.length && !look.cant) await tx`delete from train_waits where repo = ${repo} and kind = 'landing_rule'`;
   return kept.length > 0;
 }
 
 const lookNow = async (service: Service, team: string, repo: string): Promise<LandingLook> => lookAt(repo, await (await readsOf(service)).facts(service, team, repo));
+
+/** Only direct changes wait on a new restriction, even after a switch back to PRs. Share one read
+ * per minute while polling, but ask again before preparing the branch and before moving main. */
+export async function landingHold(service: Service, team: string, change: Change, fresh = false): Promise<string | undefined> {
+  if (!isOwn(change.prNumber)) return;
+  const { repo, projectRef: r } = change;
+  const { db, clock } = service;
+  const started = clock.now();
+  const [row] = await db.transaction(team, (tx) => tx<{ look: LandingLook | null; look_ms: string | null }[]>`
+    select look, look_ms from repo_landing where repo = ${repo}`);
+  let look = row?.look;
+  if (fresh || !look || started - Number(row?.look_ms) >= 60_000) {
+    try {
+      look = await lookNow(service, team, repo);
+    } catch (error) {
+      warnHourly(service, `landing ${team}\0${repo}`, (error as Error).message, `train: ${repo}'s rules not read: ${(error as Error).message}`);
+      return RULES_HELD + NOT_READ.line;
+    }
+    const now = look;
+    await db.transaction(team, async (tx) => {
+      if (!(await keep(tx, repo, now, started)) || Bun.deepEquals(row?.look, now)) return;
+      await append(tx, clock, { at: isoMs(clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
+    });
+  }
+  const { cant } = look;
+  if (!cant) return;
+  // One notice per affected bot for the whole pause, including across pushes and restarts.
+  await db.transaction(team, async (tx) => {
+    const first = await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+      values (${`landing:${repo}:${r.machineId}/${r.projectId}`}, 'landing_rule', ${repo}, ${cant.line}, ${started}, 'told')
+      on conflict do nothing returning 1`;
+    if (first.length) await wake(tx, clock, r, `Changes without pull requests in ${repo} are on hold. ${cant.line} Tell the person once. The train will resume on its own when the rule allows it.`);
+  });
+  return RULES_HELD + cant.line;
+}
 
 function lookBeside(service: Service, team: string, r: ProjectRef, repo: string, was: LandingLook | undefined): void {
   const { looking } = choice(service);

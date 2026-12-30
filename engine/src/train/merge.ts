@@ -99,6 +99,7 @@ import { chainAlive, ensureWatch, landedUntested, watchMerged } from "./watched.
 import { repos } from "../projects/store.ts";
 import { baseOf } from "./main_ci.ts";
 import { directCi, NO_CI_WAIT } from "./own_checks.ts";
+import { landingHold } from "./how_lands.ts";
 import { earlierHeads, goneChecks, lastCheck, neverStarts, withoutCi } from "./no_ci.ts";
 import * as records from "./records.ts";
 import { wontRerun } from "./rerun.ts";
@@ -644,6 +645,11 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     await write((at) => release(at, [head], HELD));
     return "moved";
   }
+  const restriction = await landingHold(service, team, head);
+  if (restriction) {
+    await write((at) => release(at, [head], restriction));
+    return "moved";
+  }
   // A new hold during priority CI gives the line back at once rather than waiting until CI times out.
   if (head.urgent) {
     if (pull.draft) {
@@ -960,6 +966,11 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     return false;
   });
   if (!stillReady) return "moved";
+  const restriction = await landingHold(service, team, head, true);
+  if (restriction) {
+    await write((at) => release(at, [head], restriction));
+    return "moved";
+  }
   // By the method the repo's rules allow (the hub's `rules(...).method`).
   const rules = await rulesOf(deps, service, team, head.repo, base);
   const { method } = rules;
@@ -1014,6 +1025,13 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     // The rules may have changed since they were read: the next try reads them again, and so does the approval of one
     // where the base's rules are the train's to keep.
     await rulesAgain(service, team, head.repo, base);
+    if (!after.merged && after.state === "open" && isOwn(head.prNumber)) {
+      const hold = await landingHold(service, team, head, true);
+      if (hold) {
+        await write((at) => release(at, [head], hold));
+        return "moved";
+      }
+    }
     // Refused for an approval it doesn't have, by GitHub's own answer: it waits in line for one.
     const awaits = !after.merged && (provesApproval(head.repo)
       ? await awaitsApproval(deps, service, team, head, await rulesOf(deps, service, team, head.repo, base))
@@ -1437,6 +1455,12 @@ async function gather(deps: TrainDeps, service: Service, team: string, write: Wr
     if (!cleared) {
       await moveTo((c) => ({ ...c, state: "reviewing" }), (at, c) => schedulePass(at.tx, c, clock.now(), 0));
       return "moved";
+    }
+    const restriction = await landingHold(service, team, change);
+    if (restriction) {
+      held = true;
+      await write((at) => holdNote(at, change, restriction));
+      continue;
     }
     // Its holds, in the hub's order: the `hold` label, a person merging it (its bot's Who merges and risk rules), a PR
     // of `after` that hasn't merged (a failed one the lead hears of), and a person's approval its base requires that

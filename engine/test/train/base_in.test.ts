@@ -16,7 +16,7 @@ import { GithubRateLimited, GithubSignedOut, GithubUnavailable, MERGE_MODE, type
 import { mergeReady } from "../../src/train/records.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, database, instance, type TestDb, stopCluster } from "../harness.ts";
-import { drain, ownTests, putPull, seedTrainTeam, simulated, waiting } from "./standin.ts";
+import { allowLanding, drain, ownTests, putPull, seedTrainTeam, simulated, waiting } from "./standin.ts";
 
 const NOW = Date.UTC(2032, 1, 2, 3, 4, 5);
 const MINUTE = 60_000;
@@ -135,6 +135,7 @@ beforeAll(async () => {
   const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area));
   one = await instance(db, "one", { clock, areas });
   two = await instance(db, "two", { clock, areas });
+  allowLanding(one, two);
 });
 afterAll(() => stopCluster(db, one, two));
 
