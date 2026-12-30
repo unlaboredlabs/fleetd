@@ -25,8 +25,9 @@ export async function checkedFile(home: string, file: string, sum: string) {
 }
 
 export async function verifiedHelper(home: string) {
-  const target = await mkdtemp(join(dirname(home), "grok-"));
+  let target: string | undefined;
   try {
+    target = await mkdtemp(join(dirname(home), "grok-"));
     const sums = await checkedFile(home, "SHA256SUMS", manifest);
     for (const line of sums.toString().trim().split("\n")) {
       const [sum, file] = line.split("  ./");
@@ -39,8 +40,9 @@ export async function verifiedHelper(home: string) {
     }
     await chmod(target, 0o755);
     return target;
-  } catch {
-    await rm(target, { force: true, recursive: true });
+  } catch (error) {
+    if (target) await rm(target, { force: true, recursive: true });
+    if ((error as NodeJS.ErrnoException)?.code === "ENOSPC") throw new Error("Grok Build’s helper could not be unpacked because the disk is full.");
     throw new Error("Grok Build’s helper files did not match the checked version.");
   }
 }

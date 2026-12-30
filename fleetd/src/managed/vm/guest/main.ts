@@ -129,7 +129,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     const gone = () => {
       if (host === mine) host = undefined;
     };
-    mine.started.then(({ server }) => server.done.then(gone), gone);
+    mine.started.then(({ server }) => server.done.then(gone, gone), gone);
   };
   const session = async (near: Duplex) => {
     const say = (line: Begun) => `${JSON.stringify(line)}\n`;
@@ -230,8 +230,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
         early = undefined;
         if (host) host.program.connect(linked(near));
         else early = linked(near);
-      } else if (to === "session") void session(near);
-      else void guest(near);
+      } else if (to === "session") void session(near).catch(() => near.destroy());
+      else void guest(near).catch(() => near.destroy());
       return far;
     },
     secrets(values) {
@@ -251,7 +251,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       host = undefined;
       // One that still waits for its driver's link has started nothing, and no link can come to it any more: it isn't
       // waited for.
-      const over = last?.started.then(({ server }) => (server.stop(), server.done), () => {});
+      const over = last?.started.then(({ server }) => (server.stop(), server.done.catch(() => {})), () => {});
       await Promise.race([over, Bun.sleep(LAST_MS)]);
       await place.close();
     },

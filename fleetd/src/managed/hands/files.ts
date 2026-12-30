@@ -82,6 +82,8 @@ export class Files {
     readonly hashOf: (path: string) => Generator<void, string | undefined>,
     /** The numbers of the files that commands may have written to through a memory map since this was asked last. */
     readonly mapped: () => number[],
+    /** Whether user space still has margin for index writes before reaching the root reserve. */
+    readonly room?: () => boolean,
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
@@ -105,20 +107,37 @@ export class Files {
     return next;
   }
 
-  /** Long work, a few milliseconds at a time. Each part is kept as a whole. */
-  async steps(work: Iterable<void>): Promise<void> {
+  #hasRoom(): boolean {
+    return !this.room || this.room();
+  }
+
+  /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room. */
+  async steps(work: Iterable<void>, bounded = false): Promise<boolean> {
     const all = this.#settled(work);
+    let room = true;
     const part = this.state.db.transaction((until: number): boolean => {
-      while (!all.next().done) if (performance.now() >= until) return false;
+      for (let n = 0; !all.next().done; n++) {
+        if ((n & 63) === 63 && bounded && !this.#hasRoom()) return !(room = false);
+        if (performance.now() >= until) return false;
+      }
       return true;
     });
     try {
-      while (!part(performance.now() + TURN_MS)) await new Promise(setImmediate);
+      for (;;) {
+        if (bounded && !this.#hasRoom()) {
+          this.notices.lost = true;
+          return false;
+        }
+        if (part(performance.now() + TURN_MS)) break;
+        await new Promise(setImmediate);
+      }
     } catch (e) {
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
       throw e;
     }
+    if (!room) this.notices.lost = true;
+    return room;
   }
 
   /** Does `work` once what was begun and not ended is: the rows still speak of what was taken from its place for that. */
@@ -175,8 +194,8 @@ export class Files {
     return true;
   }
 
-  /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. */
-  async look(all: boolean): Promise<void> {
+  /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room. */
+  async look(all: boolean): Promise<boolean> {
     // A second round only if the first found a reason to: that is rare, and what changes meanwhile needn't be in it.
     for (let round = 0; round < 2; round++) {
       const at = Date.now();
@@ -185,20 +204,21 @@ export class Files {
       if (this.notices.lost && all) {
         this.notices.lost = false;
         this.notices.paths.clear();
-        await this.steps(this.#walks(all, () => this.lot()));
+        if (!(await this.steps(this.#walks(all, () => this.lot()), true))) return false;
         this.state.walked();
       }
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
-        this.#mapped.clear();
       }
-      if (this.notices.paths.size) await this.steps(this.#noticed(all));
+      if (this.notices.paths.size && !(await this.steps(this.#noticed(all), true))) return false;
+      if (all) this.#mapped.clear();
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
-      if (!all || !this.notices.lost) return;
+      if (this.#hasRoom()) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      if (!all || !this.notices.lost) return true;
     }
+    return true;
   }
 
   #ask(): void {
@@ -466,6 +486,7 @@ export class Files {
   }
   /** The hash of what was sent, if that is still what the row speaks of. */
   sent(row: Row, hash: string): void {
+    if (!this.#hasRoom()) return;
     this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, row.dir, row.name, row.ino, row.bytes);
   }
 
@@ -570,6 +591,7 @@ export class Files {
     const waiting = `kind = 'file' AND lot > 0 AND (held = ${MUCH} OR (held = 0 AND lot > $got AND bytes > $got))${this.#not(() => true)}`;
     const { bytes } = db.query<{ bytes: number | null }, { got: number }>(`SELECT sum(size) AS bytes FROM file WHERE ${waiting}`).get({ got: meta.got })!;
     const over = (bytes ?? 0) - most;
+    if (over <= 0 && !db.query(`SELECT 1 FROM file WHERE held = ${MUCH} LIMIT 1`).get()) return false;
     let left: string | undefined;
     if (over > 0) {
       const sizes = new Map<string, number>();

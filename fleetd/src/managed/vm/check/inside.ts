@@ -690,17 +690,62 @@ await wall("full command output still leaves room to save the end, reconnect and
   };
   try {
     const first = connect();
+    // Seed a git repo in work (refreshed past the racy-git second so plain git status needs no index rewrite).
+    first.begin("repo", ["sh", "-c", 'git init -q && git config user.email a@b && git config user.name a && echo hello > tracked && git add tracked && git commit -qm init && sleep 1.1 && git status >/dev/null && echo extra > untracked'], { cwd: work });
+    await wait("repo init", () => !!record.ops.get("repo")?.end);
+    same(record.ops.get("repo")!.end!.result, { how: "exit", code: 0 }, "repo init exit");
     const { bavail, bsize } = statfsSync(files.home);
     first.begin("fill", ["sh", "-c", `fallocate -l ${bavail * bsize - (2 << 20)} "$HOME/junk" && head -c 32M /dev/zero`], { cwd: work });
     await wait("no end on a full disk", () => !!record.ops.get("fill")?.end);
     const gate = first.gate();
     await wait("saved closed the link", () => first.gated.has(gate));
-    must(record.ops.get("fill")!.out[0].length > 0 && record.output("fill")[1].includes("disk is full"), "no output or disk error");
+    same(record.ops.get("fill")!.end!.result, { how: "exit", code: 0 }, "fill exit without SIGTERM");
+    same(record.ops.get("fill")!.end!.limit, undefined, "fill limit");
+    must(record.ops.get("fill")!.out[0].length > 0 && record.output("fill")[1].includes("disk is full") && record.output("fill")[1].includes("output was cut"), "no output or disk error");
     same(readdirSync(`${files.state}/output`), [], "saved output files");
     const next = connect();
     next.begin("free", ["rm", `${HOME_IN_BOX}/junk`], { cwd: work });
     await wait("could not reconnect and remove the file", () => !!record.ops.get("free")?.end);
     same(record.ops.get("free")!.end!.result, { how: "exit", code: 0 }, "freeing space");
+    // Fill user space all the way to bavail === 0 from the agent's own files (not stdout).
+    next.begin("exhaust", ["sh", "-c", 'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true'], { cwd: work });
+    await wait("exhaust did not finish", () => !!record.ops.get("exhaust")?.end);
+    const exhaustGate = next.gate();
+    await wait("exhaust saved", () => next.gated.has(exhaustGate));
+    same(statfsSync(files.home).bavail, 0, "user space was not exhausted");
+    for (const [op, argv, expectOut] of [
+      ["df", ["df", HOME_IN_BOX], "/"],
+      ["du", ["du", "-s", HOME_IN_BOX], HOME_IN_BOX],
+      ["ls", ["ls", "-la", HOME_IN_BOX], "full"],
+      ["git", ["git", "status"], "untracked"],
+    ] as const) {
+      next.begin(op, [...argv], { cwd: work });
+      await wait(`${op} on full disk`, () => !!record.ops.get(op)?.end);
+      same(record.ops.get(op)!.end!.result, { how: "exit", code: 0 }, `${op} exit: ${JSON.stringify(record.output(op))}`);
+      same(record.ops.get(op)!.end!.limit, undefined, `${op} limit`);
+      must(record.output(op)[0].includes(expectOut), `${op} output missing ${expectOut}: ${JSON.stringify(record.output(op))}`);
+    }
+    next.begin("spam", ["head", "-c", "32M", "/dev/zero"], { cwd: work });
+    await wait("spam on full disk", () => !!record.ops.get("spam")?.end);
+    const spamGate = next.gate();
+    await wait("spam saved", () => next.gated.has(spamGate));
+    same(record.ops.get("spam")!.end!.result, { how: "exit", code: 0 }, "spam own exit code");
+    same(record.ops.get("spam")!.end!.limit, undefined, "spam no output limit");
+    must(record.ops.get("spam")!.out[0].length === (256 << 10) && record.output("spam")[1].includes("output was cut"), "spam 256 KiB cap or notice");
+    next.begin("clean", ["sh", "-c", 'echo cleaning; sleep 0.2; rm "$HOME/full" "$HOME/full2"'], { cwd: work });
+    await wait("verbose cleanup on full disk", () => !!record.ops.get("clean")?.end);
+    same(record.ops.get("clean")!.end!.result, { how: "exit", code: 0 }, "verbose cleanup exit");
+    same(record.ops.get("clean")!.end!.limit, undefined, "verbose cleanup limit");
+    same(record.output("clean"), ["cleaning\n", ""], "verbose cleanup output");
+    must(statfsSync(files.home).bavail > 0, "verbose cleanup did not free space");
+    // Fill again and test rm -v finishes and frees space.
+    next.begin("exhaust2", ["sh", "-c", 'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true'], { cwd: work });
+    await wait("exhaust2", () => !!record.ops.get("exhaust2")?.end);
+    same(statfsSync(files.home).bavail, 0, "user space not exhausted before rm -v");
+    next.begin("rmv", ["rm", "-v", `${HOME_IN_BOX}/full`, `${HOME_IN_BOX}/full2`], { cwd: work });
+    await wait("rm -v on full disk", () => !!record.ops.get("rmv")?.end);
+    same(record.ops.get("rmv")!.end!.result, { how: "exit", code: 0 }, "rm -v exit");
+    must(record.output("rmv")[0].includes("full") && statfsSync(files.home).bavail > 0, "rm -v output or freed space");
     next.begin("again", ["sh", "-c", 'fallocate -l 32M "$HOME/new" && echo done'], { cwd: work });
     await wait("no next command", () => !!record.ops.get("again")?.end);
     same(record.output("again")[0], "done\n", "using the space again");
@@ -732,6 +777,68 @@ await wall("full command output still leaves room to save the end, reconnect and
   } finally {
     await place.close();
     await pair.end();
+  }
+});
+
+await wall("a squeezed peer still reads and runs git status, and 150,000 files on a full disk leave the peer alive", async () => {
+  const wait = async (what: string, ready: () => boolean, ms = 30_000) => {
+    for (const end = Date.now() + ms; !ready(); await Bun.sleep(10)) must(Date.now() < end, what);
+  };
+  const openPlace = async (pair: Pair) => {
+    const place = await Place.open({
+      disk: pair.agent, state: pair.files.state, files: [{ path: pair.work, dir: pair.files.work }], owner: pair.owner,
+      cgroup: pair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: pair.files.output },
+      launch: ({ argv }, leaf) => ({ argv: pair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+    });
+    const record = new FakeRecord(pair.agent);
+    const keeper = new FakeKeeper(record);
+    const [a, b] = link();
+    place.join(a);
+    keeper.join(b);
+    return { place, record, keeper };
+  };
+  // 1. Peer squeezed to bavail === 0 by another agent filling the machine's shared space.
+  const hog = await all.make({ agent: "hog", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 2 });
+  const peer = await all.make({ agent: "peer", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 2 });
+  const peerPlace = await openPlace(peer);
+  try {
+    peerPlace.keeper.begin("init", ["sh", "-c", 'git init -q && git config user.email a@b && git config user.name a && echo hi > note && git add note && git commit -qm init && sleep 1.1 && git status >/dev/null && echo extra > untracked'], { cwd: peer.work });
+    await wait("peer git init", () => !!peerPlace.record.ops.get("init")?.end);
+    const extra = statfsSync(DATA).bavail * statfsSync(DATA).bsize - (1104 << 20);
+    same((await output(["fallocate", "-l", String(extra), `${DATA}/squeeze`])).code, 0, "squeeze padding");
+    await shell(hog, 'for i in $(seq 1 40); do dd if=/dev/zero of=big.$i bs=1M count=64 conv=fsync 2>/dev/null; dd if=/dev/zero of=tail.$i bs=4096 count=256 conv=fsync 2>/dev/null; sleep 0.02; done; true');
+    await wait("peer squeezed to bavail 0", () => statfsSync(peer.files.work).bavail === 0);
+    peerPlace.keeper.begin("read", ["cat", "note"], { cwd: peer.work });
+    await wait("squeezed peer read", () => !!peerPlace.record.ops.get("read")?.end);
+    same(peerPlace.record.ops.get("read")!.end!.result, { how: "exit", code: 0 }, `squeezed peer read exit: ${JSON.stringify(peerPlace.record.output("read"))}`);
+    same(peerPlace.record.output("read")[0], "hi\n", "squeezed peer read output");
+    peerPlace.keeper.begin("status", ["git", "status"], { cwd: peer.work });
+    await wait("squeezed peer git status", () => !!peerPlace.record.ops.get("status")?.end);
+    same(peerPlace.record.ops.get("status")!.end!.result, { how: "exit", code: 0 }, `squeezed peer git status exit: ${JSON.stringify(peerPlace.record.output("status"))}`);
+    must(peerPlace.record.output("status")[0].includes("untracked"), "squeezed peer git status output");
+  } finally {
+    rmSync(`${DATA}/squeeze`, { force: true });
+    await peerPlace.place.close();
+    await peer.end();
+    await hog.end();
+  }
+  // 2. 150,000 small files on the smallest disk that holds 150,000 inodes (2.5 GiB: 163,840 inodes, 25.6 MiB 1% reserve < ~37 MiB index) and then full.
+  const many = await all.make({ agent: "many", program: stand, limits: { memoryMb: 256, processes: 48 }, diskGb: 2.5 });
+  const manyPlace = await openPlace(many);
+  try {
+    manyPlace.keeper.begin("crowd", [
+      "python3", "-c",
+      'import os, subprocess\nfor d in range(150):\n p = f"many/{d}"\n os.makedirs(p, exist_ok=True)\n for i in range(1000):\n  open(f"{p}/{i}", "w").close()\nsubprocess.run(["sh", "-c", \'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true\'], check=False)',
+    ], { cwd: many.work });
+    await wait("150k files + full disk end", () => !!manyPlace.record.ops.get("crowd")?.end, 60_000);
+    same(statfsSync(many.files.work).bavail, 0, "150k disk not full");
+    same(manyPlace.record.ops.get("crowd")!.end!.result, { how: "exit", code: 0 }, "150k exit");
+    same(manyPlace.record.ops.get("crowd")!.end!.left, "size", "150k left size");
+    // The peer agent on the same machine lives on.
+    same((await shell(agents[0]!.pair, "echo alive")).out, "alive", "other agent alive after 150k full disk");
+  } finally {
+    await manyPlace.place.close();
+    await many.end();
   }
 });
 

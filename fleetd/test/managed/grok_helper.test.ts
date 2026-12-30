@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -45,6 +45,12 @@ test("Grok refuses files and links at either socket and a changed or linked help
         else await expect(checkSockets(home)).rejects.toThrow("socket is already in use");
         rmSync(path);
       }
+    }
+    const mkdtemp = spyOn(await import("node:fs/promises"), "mkdtemp").mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+    try {
+      await expect(verifiedHelper(home)).rejects.toThrow("disk is full");
+    } finally {
+      mkdtemp.mockRestore();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

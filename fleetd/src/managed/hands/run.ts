@@ -32,6 +32,8 @@ const TERM_MS = 3_000;
 /** For what is on its way out as the command ends. */
 const GRACE_MS = 50;
 const END_OF_INPUT = 4;
+/** Fixed output budget per command when user space is full, both streams together. */
+export const FULL_OUTPUT = 256 << 10;
 
 export type Ended = { result: Result; limit?: "time" | "memory" | "output" };
 
@@ -47,6 +49,7 @@ export class Run {
   closed: boolean;
   seq = 0;
   diskFull = false;
+  #seen = 0;
   #limit: Ended["limit"];
   #stdin: Stdin | undefined;
   #terminal: Bun.Terminal | undefined;
@@ -142,27 +145,39 @@ export class Run {
     const { sizes, passed, options } = this;
     return {
       take: (bytes) => {
-        if (!bytes.length || this.#limit === "output" || this.diskFull) return;
-        const room = LIMITS.outputBytes - passed[0] - passed[1];
-        const some = Math.min(bytes.length, room);
-        const full = some < bytes.length && sizes[0] === passed[0] && sizes[1] === passed[1];
+        if (!bytes.length || this.#limit === "output") return;
+        this.#seen += bytes.length;
+        if (this.#seen > options.outputBytes) return this.#stop("output");
+        if (this.diskFull) return;
+        let write = bytes;
+        let cut = false;
+        let some = 0;
         try {
           // We own the file as root, but command output must stop at the user's limit. Leave the
-          // reserved blocks for recording the end, accepting saved and running a cleanup command.
+          // reserved blocks for records while still giving each command a small fixed budget so
+          // every command runs on to its own end and can still be read.
           const { bavail, bsize } = statfsSync(options.files[i]);
-          if (bavail * bsize < bytes.length + 4 * bsize) {
-            this.diskFull = true;
-            return this.#stop("output");
+          const block = bsize || 4096;
+          if (bavail * block < bytes.length + 4 * block) {
+            const allow = Math.min(bytes.length, Math.max(0, FULL_OUTPUT - sizes[0] - sizes[1]));
+            cut = allow < bytes.length;
+            if (!allow) {
+              this.diskFull = true;
+              return;
+            }
+            write = bytes.subarray(0, allow);
           }
+          const room = LIMITS.outputBytes - passed[0] - passed[1];
+          some = Math.min(write.length, room);
+          const full = some < write.length && sizes[0] === passed[0] && sizes[1] === passed[1];
           if (full) options.full(i ? [passed[0], passed[1] + some] : [passed[0] + some, passed[1]]);
-          for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
+          for (let at = 0; at < write.length; ) at += writeSync(fd, write, at);
         } catch {
           this.diskFull = true;
-          this.#stop("output");
         }
         sizes[i] = fstatSync(fd).size;
         passed[i] = Math.min(passed[i] + some, sizes[i]);
-        if (sizes[0] + sizes[1] > options.outputBytes) this.#stop("output");
+        if (cut) this.diskFull = true;
         options.more();
       },
       end: () => closeSync(fd),
