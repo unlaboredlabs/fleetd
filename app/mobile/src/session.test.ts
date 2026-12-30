@@ -753,6 +753,27 @@ describe("Session", () => {
     const s3 = reduce(s2, { t: "status", rows: structuredClone(rows) });
     expect(s3).toBe(s2);
   });
+
+  it("remembers each chat's scroll place across switches within the session", () => {
+    const { session } = setup();
+    session.openChat(KEY);
+    session.scrolledTo(KEY, { offset: 640, rows: 14 });
+    expect(session.scrollPlace(KEY)).toEqual({ offset: 640, rows: 14 });
+
+    session.openChat(SHOP_KEY);
+    expect(session.scrollPlace(SHOP_KEY)).toBeUndefined();
+    session.scrolledTo(SHOP_KEY, { offset: 220, rows: 5 });
+
+    // Switching back preserves both chats' scroll places.
+    session.openChat(KEY);
+    expect(session.scrollPlace(KEY)).toEqual({ offset: 640, rows: 14 });
+    expect(session.scrollPlace(SHOP_KEY)).toEqual({ offset: 220, rows: 5 });
+
+    // Scrolling back to the newest end clears the saved offset.
+    session.scrolledTo(KEY, { offset: 0, rows: 0 });
+    expect(session.scrollPlace(KEY)).toBeUndefined();
+    session.stop();
+  });
 });
 
 describe("a bot someone deletes while its chat is open", () => {

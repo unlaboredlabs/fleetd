@@ -44,7 +44,7 @@ export const usePaneWidth = (): number => {
 /** The Settings screens the chats list's first run opens: Billing and the providers' pages. */
 export type SettingsAt = "Billing" | "ConnectModel";
 
-/** The list beside the chat: what the list opens goes into the chat's pane, the open chat's row marked. */
+/** The list beside the chat (side-by-side on wide windows, or swipe-aside drawer on narrow phones). */
 export interface Beside {
   /** Shows the chat `key` in the chat's pane, in place of whatever was there; `messageId` a search hit in it. */
   readonly open: (key: Key, messageId?: string) => void;
@@ -54,8 +54,8 @@ export interface Beside {
   readonly newChat: () => void;
   /** A report the list's search found, over the chat's pane. */
   readonly report: (key: Key, name: string) => void;
-  /** The chat open in the other pane, whose row the list marks. */
-  readonly openKey: Key | undefined;
+  /** True when the list and chat stand side by side (iPad, unfolded Duo); false in swipe-aside drawer mode. */
+  readonly wide: boolean;
   /** A link's filter for the list (Open Approvals: Needs You), as Chats' route params carry it where it's one screen. */
   readonly asked: ChatsParams["Chats"];
 }
@@ -64,6 +64,10 @@ export const BesideContext = createContext<Beside | null>(null);
 
 /** The list beside the chat, or null where they're one screen at a time. */
 export const useBeside = (): Beside | null => useContext(BesideContext);
+
+/** Separate context for the open chat's key so switching chats only updates the list, never re-rendering Chat screens. */
+export const BesideOpenKeyContext = createContext<Key | undefined>(undefined);
+export const useBesideOpenKey = (): Key | undefined => useContext(BesideOpenKeyContext);
 
 /** Which pane a screen draws in where there are two: the list's on the window's left, the chat's on its right. */
 export const PaneSide = createContext<"list" | "chat" | undefined>(undefined);

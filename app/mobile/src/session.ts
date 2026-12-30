@@ -180,6 +180,8 @@ export class Session {
   #open: Key | null = null;
   /** Where the open chat is scrolled to, kept with it when the app goes behind (cache.ts OpenChat). */
   #openAt: OpenAt = NEWEST;
+  /** Per-chat scroll places kept in memory across chat switches in this session so returning to a chat restores its place. */
+  readonly #scrollPlaces = new Map<Key, OpenAt>();
   /** The chat open when the app was last closed, until it opens again: where it was scrolled to. */
   #reopen: { readonly key: Key; readonly at: OpenAt } | undefined;
   #registered = false;
@@ -417,7 +419,7 @@ export class Session {
   openChat(key: Key | null): void {
     const changed = key !== this.#open;
     if (changed) {
-      this.#openAt = key !== null && key === this.#reopen?.key ? this.#reopen.at : NEWEST;
+      this.#openAt = key !== null && key === this.#reopen?.key ? this.#reopen.at : (key !== null ? this.#scrollPlaces.get(key) : undefined) ?? NEWEST;
       this.#cacheDirty = true;
     }
     this.#reopen = undefined;
@@ -457,7 +459,7 @@ export class Session {
     return this.#reopen;
   }
 
-  /** Where the open chat is scrolled to now (Chat.tsx), for the cache: it opens there again after the app is closed. */
+  /** Where the open chat is scrolled to now (Chat.tsx), for the cache and in-session switching. */
   scrolledTo(key: Key, at: Partial<OpenAt>): void {
     if (key !== this.#open) return;
     const prev = this.#openAt;
@@ -469,7 +471,14 @@ export class Session {
       return;
     }
     this.#openAt = { ...prev, ...at };
+    this.#scrollPlaces.set(key, this.#openAt);
     this.#cacheDirty = true;
+  }
+
+  /** Where `key` was last scrolled to during this session, if scrolled up from the newest end. */
+  scrollPlace(key: Key): { readonly offset: number; readonly rows: number } | undefined {
+    const at = this.#scrollPlaces.get(key);
+    return at !== undefined && at.offset > 0 ? { offset: at.offset, rows: at.rows } : undefined;
   }
 
   async loadOlder(key: Key): Promise<void> {

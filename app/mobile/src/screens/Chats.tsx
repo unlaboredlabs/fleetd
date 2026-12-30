@@ -34,7 +34,7 @@ import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { allHits, exactKindsFirst, findShown, type FoundItem } from "../found";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
-import { splitOf, type Strip } from "../split";
+import type { Strip } from "../split";
 import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import { refOf, type Key } from "../store";
@@ -46,7 +46,7 @@ import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
 import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
-import { useBeside, useFontScale, useStrip, useWindowWidth, type SettingsAt } from "../ui/pane";
+import { useBeside, useBesideOpenKey, useFontScale, usePaneWidth, useStrip, type SettingsAt } from "../ui/pane";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
@@ -126,6 +126,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const own = useNavigation<NavigationProp<RootParams>>();
   // Beside the chat, the list is a navigation tree of its own: its chats, Settings and + go to the root stack beside it.
   const beside = useBeside();
+  const openKey = useBesideOpenKey();
   const root = useMemo(
     () => ({
       settings: beside?.settings ?? (() => own.navigate("Settings")),
@@ -136,8 +137,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     }),
     [beside, own],
   );
-  // Beside the chat on iOS the list draws its own bars (BesideBars.tsx), and iOS's bar over it stays empty and hidden.
-  const ownBars = Platform.OS === "ios" && beside !== null;
+  // Beside the chat (wide split or swipe-aside drawer) the list draws its own bars (BesideBars.tsx), keeping its controls
+  // cleanly inside its pane on normal iPhones, folded/unfolded Duo, iPad, and Android alike.
+  const ownBars = beside !== null;
   const [typed, setTyped] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const query = queryOf(typed);
@@ -221,9 +223,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   }, [newBuild.newest, newBuild.store]);
   // In the title where it fits between the bar's buttons; else (the folded Duo, which has no title, the unfolded Duo's
   // narrow list pane, a small phone, a large text size) in a capsule over the list's foot.
-  const winWidth = useWindowWidth();
+  const listWidth = usePaneWidth();
   const winFontScale = useFontScale();
-  const listWidth = beside === null ? winWidth : (splitOf(winWidth)?.list ?? winWidth);
   const inTitle = strip === undefined && titleFits(listWidth, winFontScale);
   const buildTitle = inTitle && titleWord === undefined ? build : undefined;
   // The capsule stays until tapped, so the list's foot makes room for it: its height and the gaps above and
@@ -559,12 +560,12 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         ) : line.t === "found" ? (
           <FoundRow item={line.item} bot={state.projects?.[line.item.key]?.title ?? ""} onReport={root.report} />
         ) : (
-          <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
+          <SwipingChat row={line.row} open={openKey === line.row.key} acts={rowActs} />
         );
       if (!animateList || !arrived.has(line.key)) return inner;
       return <Animated.View entering={rowIn(reduce)}>{inner}</Animated.View>;
     },
-    [t.secondary, paired.hub, state.projects, beside?.openKey, animateList, arrived, reduce, root],
+    [t.secondary, paired.hub, state.projects, openKey, animateList, arrived, reduce, root],
   );
   const list = (
     <Animated.FlatList
@@ -622,7 +623,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
               {refused}
             </Text>
           )}
-          {Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
+          {!ownBars && Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
           {searching && lines.length > 0 && (findFailed || found?.indexing === true) ? (
             <Text style={[type.footnote, styles.slow, { color: t.secondary }]} accessibilityLiveRegion="polite">
               {findFailed ? "Couldn’t search older messages, reports and files. Try again in a moment." : "Older messages, reports and files are still being made searchable."}

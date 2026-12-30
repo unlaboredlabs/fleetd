@@ -4,6 +4,7 @@
 // stand, as in Messages: holding one opens its menu, whose Select Text has them.
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
+import { DrawerBlock } from "./drawerGesture";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from "react";
 import { Linking, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, type TextLayoutEvent, type TextStyle } from "react-native";
 import { fenceView, parseInline, parseMarkdown, UNSHOWN, type Block, type Inline } from "../markdown";
@@ -385,22 +386,25 @@ export function Grid({
   const clear = clearOf(ground);
   return (
     <View key="laid" ref={table} style={{ marginHorizontal: -bleed }} onLayout={(e) => refit(e.nativeEvent.layout.width)}>
-      <ScrollView
-        horizontal
-        directionalLockEnabled
-        scrollsToTop={false}
-        showsHorizontalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={(e) => {
-          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-          const next = { left: contentOffset.x > 1, right: contentOffset.x + layoutMeasurement.width < contentSize.width - 1 };
-          if (next.left !== edges.left || next.right !== edges.right) setEdges(next);
-        }}
-        style={styles.sideways}
-        contentContainerStyle={{ paddingHorizontal: bleed }}
-      >
-        {content}
-      </ScrollView>
+      <DrawerBlock active={edges.left}>
+        <ScrollView
+          horizontal
+          directionalLockEnabled
+          bounces={edges.left}
+          scrollsToTop={false}
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            const next = { left: contentOffset.x > 1, right: contentOffset.x + layoutMeasurement.width < contentSize.width - 1 };
+            if (next.left !== edges.left || next.right !== edges.right) setEdges(next);
+          }}
+          style={styles.sideways}
+          contentContainerStyle={{ paddingHorizontal: bleed }}
+        >
+          {content}
+        </ScrollView>
+      </DrawerBlock>
       {edges.left ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[ground, clear]} style={[styles.fade, styles.fadeLeft]} /> : null}
       {edges.right ? <LinearGradient pointerEvents="none" start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} colors={[clear, ground]} style={[styles.fade, styles.fadeRight]} /> : null}
     </View>

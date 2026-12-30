@@ -43,7 +43,7 @@ import { ASK_OWNER, NOT_IN_WORKSPACE, notInWords, WORKSPACE_DELETED } from "../d
 import { isPhoneLink, parsePhoneLink } from "../desktop/src/shared/phoneLink";
 import { accountPreview, askedOn, deleteAccount } from "./src/accountDelete";
 import { noCloud, pairAgainTitle, pairLinkStep, refusedWords, signInAgain } from "./src/hub/pairLink";
-import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
+import { HubMetaContext, HubStoreContext, SessionContext, useHubSelect, useSession, type ChatsParams, type HubMeta, type HubStore, type PairParams, type RootParams, type SettingsParams } from "./src/hubContext";
 import { pushDeps, setOpenHub, useTappedRoute } from "./src/notifications";
 import { notificationPlace, type NotificationPlace } from "./src/notifyWhen";
 import { lazyMount } from "./src/ui/lazy";
@@ -65,9 +65,10 @@ import { searchColors } from "./src/ui/searchColors";
 import { navigationTheme, type, useTheme, type Palette } from "./src/theme";
 import { appShown } from "./src/ui/beingLife";
 import { haptics } from "./src/ui/haptics";
-import { BesideContext, PaneSide, PaneWidth, useBeside, useStrip, type Beside } from "./src/ui/pane";
+import { BesideContext, BesideOpenKeyContext, useBeside, useStrip, type Beside } from "./src/ui/pane";
 import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered, coveredStripRoom } from "./src/ui/Covered";
+import { DrawerLayout, type DrawerHandle } from "./src/ui/Drawer";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
 import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
@@ -447,7 +448,10 @@ const LazySignInAgain = lazyMount(() => {
   };
 });
 
-/** Defers loading NotifyAsk until the person has visited a chat and returned to Chats. */
+/** Notifies DeferredNotifyAsk when the drawer opens over a chat (leaving the chat to browse the list). */
+let onDrawerOpenNotify: (() => void) | null = null;
+
+/** Defers loading NotifyAsk until the person has visited a chat and returned to Chats (or opened the chats list). */
 function DeferredNotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> }) {
   const [opened] = useState(Date.now);
   const [ready, setReady] = useState(false);
@@ -460,13 +464,25 @@ function DeferredNotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> })
       place.current = notificationPlace(place.current, screen);
       if (place.current === "left") setReady(true);
     };
+    const onDrawerOpen = () => {
+      place.current = notificationPlace(place.current, "Home");
+      if (place.current === "left") setReady(true);
+    };
+    onDrawerOpenNotify = onDrawerOpen;
     read();
-    return nav.addListener("state", read);
+    const off = nav.addListener("state", read);
+    return () => {
+      if (onDrawerOpenNotify === onDrawerOpen) onDrawerOpenNotify = null;
+      off();
+    };
   }, [nav, ready]);
   return ready ? <LazyNotifyAsk nav={nav} since={opened} initialPlace="left" /> : null;
 }
 
 let taps = 0;
+
+/** Active drawer handle from Root so notifications, shortcuts and Open Approvals can open or close it cleanly. */
+let activeDrawer: DrawerHandle | null = null;
 
 /**
  * Opens where a tapped notification goes, an approval's chat at its card, a screen's live view over its chat (push.ts
@@ -475,7 +491,10 @@ let taps = 0;
 const go = (route: Route, state: Pick<State, "requests" | "requestsRead" | "projects">, hub: string): boolean => {
   // A new sign-in's: this hub's Devices, to sign it out there; another hub's (shown before a switch) just opens the app.
   if (route.t === "devices") {
-    if (sameHub(route.hub, hub)) nav.reset(devicesStack(nav.getRootState()?.routes ?? []) as Parameters<typeof nav.reset>[0]);
+    if (sameHub(route.hub, hub)) {
+      nav.reset(devicesStack(nav.getRootState()?.routes ?? []) as Parameters<typeof nav.reset>[0]);
+      activeDrawer?.close(true);
+    }
     return true;
   }
   const at = chatAt(route, state.requests, state.requestsRead);
@@ -483,6 +502,7 @@ const go = (route: Route, state: Pick<State, "requests" | "requestsRead" | "proj
   if (at === null || tapGoesNowhere(state.projects, at)) return true;
   // A screen that won't let go (an edited skill's "Discard changes?") keeps the stack as it is.
   nav.reset(tappedStack(nav.getRootState()?.routes ?? [], at, ++taps) as Parameters<typeof nav.reset>[0]);
+  activeDrawer?.close(true);
   return true;
 };
 
@@ -491,12 +511,16 @@ let askBeside: ((asked: { filter: "needsYou"; at: number }) => void) | null = nu
 
 /**
  * Open Approvals' link: Chats on Needs You. Beside the chat's pane, the list there, whatever the pane shows staying
- * as it is; elsewhere, the root stack's Home.
+ * as it is; on a narrow phone, slides the drawer open to the list.
  */
 const openApprovals = (): void => {
   const asked = { filter: "needsYou" as const, at: ++taps };
-  if (askBeside !== null) askBeside(asked);
-  else nav.navigate("Home", { screen: "Chats", params: asked });
+  if (askBeside !== null) {
+    askBeside(asked);
+    activeDrawer?.open(false);
+  } else {
+    nav.navigate("Home", { screen: "Chats", params: asked });
+  }
 };
 
 /** Asks before a destructive step, as iOS does: an action sheet, or Android's alert. */
@@ -737,7 +761,7 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   const screens = useMemo(
     () => (
       <NavigationContainer ref={nav} theme={theme} {...(reopened === undefined ? {} : { initialState: reopened })}>
-        <Root />
+        <Root initialHasChat={reopened !== undefined} />
       </NavigationContainer>
     ),
     [theme, reopened],
@@ -816,68 +840,141 @@ const reopenedState = (reopen: Session["reopen"]): InitialState | undefined =>
 
 const RootStack = createNativeStackNavigator<RootParams>();
 
-function Root() {
+function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
   const t = useTheme();
+  const session = useSession();
   const split = splitOf(useWindowDimensions().width);
   const wide = split !== undefined;
-  const openKey = useOpenChatKey(wide);
+  const openKey = useOpenChatKey(true);
   const [asked, setAsked] = useState<Beside["asked"]>(undefined);
+  const drawerRef = useRef<DrawerHandle | null>(null);
+  // If Settings or New Bot was opened from an open drawer over a chat, returning back to that chat reopens the list.
+  const reopenOnReturn = useRef(false);
+  const [stackTop, setStackTop] = useState<{ readonly noChat: boolean; readonly canDrag: boolean }>(() => ({
+    noChat: !initialHasChat,
+    canDrag: initialHasChat,
+  }));
+
   useEffect(() => {
-    if (!wide) return;
+    const sync = () => {
+      if (!nav.isReady()) return;
+      const routes = nav.getRootState()?.routes ?? [];
+      const top = routes[routes.length - 1];
+      const isHome = top === undefined || top.name === "Home";
+      const isDirectChat = top !== undefined && top.name === "Chat" && onHome(routes, routes.length - 1);
+      setStackTop((prev) => (prev.noChat === isHome && prev.canDrag === isDirectChat ? prev : { noChat: isHome, canDrag: isDirectChat }));
+      if (isDirectChat && reopenOnReturn.current) {
+        reopenOnReturn.current = false;
+        drawerRef.current?.open(true);
+      } else if (isHome) {
+        reopenOnReturn.current = false;
+      }
+    };
+    sync();
+    return nav.addListener("state", sync);
+  }, []);
+
+  useEffect(() => {
     askBeside = setAsked;
     return () => {
       askBeside = null;
-      // Taken by the list it was for: one beside the chat again later starts on All.
       setAsked(undefined);
     };
-  }, [wide]);
-  const beside = useMemo((): Beside | null => (wide ? { open: openBeside, settings: () => nav.navigate("Settings"), settingsAt: (screen) => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), newChat: () => nav.navigate("NewProject"), report: (key, name) => nav.navigate("ChatInfo", { screen: "Artifact", params: { key, name } }), openKey, asked } : null), [wide, openKey, asked]);
+  }, []);
+
+  // Expose active drawer handle for notification / shortcut handlers.
+  const handleRef = useMemo(
+    () => ({
+      get current() {
+        return drawerRef.current;
+      },
+      set current(h: DrawerHandle | null) {
+        drawerRef.current = h;
+        activeDrawer = h;
+      },
+    }),
+    [],
+  );
+
+  const openFromList = useCallback(
+    (key: Key, messageId?: string) => {
+      reopenOnReturn.current = false;
+      openBeside(key, messageId, session);
+      drawerRef.current?.close(false);
+    },
+    [session],
+  );
+
+  const pushFromList = useCallback(
+    (push: () => void, restoreOnBack: boolean) => {
+      if (!wide && drawerRef.current?.isOpen() === true) {
+        reopenOnReturn.current = restoreOnBack && !stackTop.noChat;
+        drawerRef.current.close(true);
+      }
+      push();
+    },
+    [wide, stackTop.noChat],
+  );
+
+  const beside = useMemo(
+    (): Beside => ({
+      open: openFromList,
+      settings: () => pushFromList(() => nav.navigate("Settings"), true),
+      settingsAt: (screen) => pushFromList(() => nav.navigate("Settings", { screen, initial: screen === "ConnectModel" }), true),
+      newChat: () => pushFromList(() => nav.navigate("NewProject"), true),
+      report: (key, name) => pushFromList(() => nav.navigate("ChatInfo", { screen: "Artifact", params: { key, name } }), false),
+      wide,
+      asked,
+    }),
+    [openFromList, pushFromList, wide, asked],
+  );
+
+  const onDrawerOpenChange = useCallback((open: boolean) => {
+    if (open) onDrawerOpenNotify?.();
+  }, []);
+
+  const chatsList = useMemo(() => <ChatsBeside />, []);
+
   return (
     <BesideContext.Provider value={beside}>
-      <View style={styles.panes}>
-        {split === undefined ? null : (
-          <View style={[styles.list, { width: split.list, borderRightColor: t.separator }]}>
-            <PaneWidth.Provider value={split.list}>
-              <PaneSide.Provider value="list">
-                <ChatsBeside />
-              </PaneSide.Provider>
-            </PaneWidth.Provider>
-          </View>
-        )}
-        <View style={styles.fill}>
-          <PaneWidth.Provider value={split?.chat}>
-            <PaneSide.Provider value={split === undefined ? undefined : "chat"}>
-            {/* A screen under another (the chats list under a chat) doesn't draw again while it's covered (ui/Covered.tsx):
-                on a busy workspace the state changes several times a second. */}
-            {/* Each screen keeps out of the iPhone Duo's side strip (ui/StripRoom.tsx), but those holding a stack of their
-                own, whose screens keep out themselves, and the chat, which puts its buttons in the strip. */}
-            <RootStack.Navigator screenLayout={stripRoom} screenListeners={{ transitionEnd: firstScreen }} screenOptions={{ headerTintColor: t.label, contentStyle: { backgroundColor: t.bg }, freezeOnBlur: true }}>
-              <RootStack.Screen name="Home" component={Home} layout={coveredRoom} options={{ headerShown: false, title: "Chats" }} />
-              <RootStack.Screen name="Settings" component={SettingsScreens} layout={coveredRoom} options={{ headerShown: false }} />
-              {/* One screen per chat, and per live screen: opening another pushes it, never swaps the open one's in place.
-                  Beside the list, one picked there takes the open one's place at once, as Messages' on an iPad, and one
-                  straight on Home has nothing behind it to swipe back to. */}
-              <RootStack.Screen
-                name="Chat"
-                getComponent={() => (require("./src/screens/Chat") as typeof import("./src/screens/Chat")).Chat}
-                layout={coveredRoom}
-                getId={({ params }) => params.key}
-                options={({ route, navigation }) => ({
-                  ...chatScreenOptions(t),
-                  ...infoOptions(t, () => nav.navigate("ChatInfo", { screen: "Info", params: { key: route.params.key } })),
-                  ...(wide ? { animation: "none" as const, ...(besideList(navigation.getState().routes, route.key) ? { gestureEnabled: false, headerBackVisible: false } : {}) } : {}),
-                })}
-              />
-              <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
-              <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
-              <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
-              <RootStack.Screen name="BotDetails" getComponent={() => (require("./src/screens/BotCard") as typeof import("./src/screens/BotCard")).BotDetails} layout={sheetRoom} options={{ ...sheet(t, "Details"), presentation: "formSheet", sheetAllowedDetents: [0.55, 1], sheetGrabberVisible: true, headerLargeTitleEnabled: false }} />
-              {manageScreens(RootStack, t)}
-            </RootStack.Navigator>
-            </PaneSide.Provider>
-          </PaneWidth.Provider>
-        </View>
-      </View>
+      <BesideOpenKeyContext.Provider value={openKey}>
+        <DrawerLayout
+          split={split}
+          canDrag={stackTop.canDrag}
+          noChat={stackTop.noChat}
+          list={chatsList}
+          onOpenChange={onDrawerOpenChange}
+          handleRef={handleRef}
+        >
+          {/* A screen under another (the chats list under a chat) doesn't draw again while it's covered (ui/Covered.tsx):
+              on a busy workspace the state changes several times a second. */}
+          {/* Each screen keeps out of the iPhone Duo's side strip (ui/StripRoom.tsx), but those holding a stack of their
+              own, whose screens keep out themselves, and the chat, which puts its buttons in the strip. */}
+          <RootStack.Navigator screenLayout={stripRoom} screenListeners={{ transitionEnd: firstScreen }} screenOptions={{ headerTintColor: t.label, contentStyle: { backgroundColor: t.bg }, freezeOnBlur: true }}>
+            <RootStack.Screen name="Home" component={Home} layout={coveredRoom} options={{ headerShown: false, title: "Chats" }} />
+            <RootStack.Screen name="Settings" component={SettingsScreens} layout={coveredRoom} options={{ headerShown: false }} />
+            {/* One screen per chat, and per live screen: opening another pushes it, never swaps the open one's in place.
+                Beside the list (wide or swipe-aside drawer), one picked there takes the open one's place at once without
+                a push transition, and one straight on Home has no native back swipe to Home. */}
+            <RootStack.Screen
+              name="Chat"
+              getComponent={() => (require("./src/screens/Chat") as typeof import("./src/screens/Chat")).Chat}
+              layout={coveredRoom}
+              getId={({ params }) => params.key}
+              options={({ route, navigation }) => ({
+                ...chatScreenOptions(t),
+                ...infoOptions(t, () => nav.navigate("ChatInfo", { screen: "Info", params: { key: route.params.key } })),
+                ...(besideList(navigation.getState().routes, route.key) ? { animation: "none" as const, gestureEnabled: false, headerBackVisible: false } : {}),
+              })}
+            />
+            <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
+            <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
+            <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />
+            <RootStack.Screen name="BotDetails" getComponent={() => (require("./src/screens/BotCard") as typeof import("./src/screens/BotCard")).BotDetails} layout={sheetRoom} options={{ ...sheet(t, "Details"), presentation: "formSheet", sheetAllowedDetents: [0.55, 1], sheetGrabberVisible: true, headerLargeTitleEnabled: false }} />
+            {manageScreens(RootStack, t)}
+          </RootStack.Navigator>
+        </DrawerLayout>
+      </BesideOpenKeyContext.Provider>
     </BesideContext.Provider>
   );
 }
@@ -891,14 +988,22 @@ const besideList = (routes: readonly { name: string; key: string }[], key: strin
 
 /**
  * A chat picked in the list beside the chat's pane: the one open already takes the new params (a search hit in it),
- * any other takes the pane's whole stack, over Home, in place of whatever was there.
+ * any other takes the pane's whole stack, over Home, in place of whatever was there, restoring its scroll place.
  */
-const openBeside = (key: Key, messageId?: string): void => {
+const openBeside = (key: Key, messageId: string | undefined, session: Session): void => {
   if (!nav.isReady()) return;
-  const params = messageId === undefined ? { key } : { key, messageId };
   const routes = nav.getRootState()?.routes ?? [];
   const top = routes[routes.length - 1];
-  if (top?.name === "Chat" && openChatKey(routes) === key) return void nav.navigate("Chat", params);
+  if (top?.name === "Chat" && openChatKey(routes) === key) {
+    if (messageId !== undefined) nav.navigate("Chat", { key, messageId });
+    return;
+  }
+  const at = messageId === undefined ? session.scrollPlace(key) : undefined;
+  const params = {
+    key,
+    ...(messageId === undefined ? {} : { messageId }),
+    ...(at === undefined ? {} : { at }),
+  };
   const home = routes[0];
   nav.reset({ index: 1, routes: [home ?? { name: "Home" }, { name: "Chat", params }] } as Parameters<typeof nav.reset>[0]);
 };
@@ -965,7 +1070,7 @@ function ChatsHome({ beside = false }: { beside?: boolean }) {
           +, filters button and search field, which only a view around the navigator hears. */}
       <View style={styles.fill} onTouchStart={swiped.touched}>
         <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: t.bg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.bg } }) }}>
-          <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside && Platform.OS === "ios" ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: { ...searchBar, ...searchColors(t) }, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
+          <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: { ...searchBar, ...searchColors(t) }, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
         </ChatsStack.Navigator>
       </View>
     </SwipeGroup>
@@ -1017,8 +1122,6 @@ function SettingsScreens() {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   center: { alignItems: "center", justifyContent: "center" },
-  panes: { flex: 1, flexDirection: "row" },
-  list: { borderRightWidth: StyleSheet.hairlineWidth },
 });
 
 /** Mounted only when EXPO_PUBLIC_FLEETD_PERF=1: records native UI-thread and JS-thread frame intervals into open-perf.json. */

@@ -23,7 +23,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentRef } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, PixelRatio, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, KeyboardEvents, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { dockShift } from "../ui/dockShift";
 import { KeyboardDock } from "../ui/KeyboardDock";
@@ -43,7 +43,10 @@ import { chatStatus } from "../chatStatus";
 import { chatStarters, isPutAway } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
-import { dispatchPrefs, getPrefs } from "../prefsStore";
+import { dispatchPrefs, getPrefs, usePrefs } from "../prefsStore";
+import { listButtonLabel, otherBotDot, type OtherBotDot } from "../drawer";
+import { useDrawerActions } from "../ui/drawerGesture";
+import { ListBarImage } from "../ui/ListBarImage";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { askOf, chatScreens, inChat } from "../screen";
@@ -175,10 +178,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Opened again after the app was closed: drawn where it was scrolled to from its first frame (cache.ts OpenChat).
   const [reopened] = useState(route.params.at);
   const insets = useSafeAreaInsets();
-  // Beside the list (src/split.ts), a chat straight on Home has nothing to go back to: the list picks another.
+  // Beside the list (side-by-side on wide windows, or swipe-aside drawer on narrow phones), a chat straight on Home has
+  // nothing to go back to: in wide mode the list stays visible; in narrow drawer mode a button opens the list.
   const beside = useBeside();
-  const wide = beside !== null;
+  const wide = beside?.wide === true;
   const besideList = beside !== null && onHome(navigation.getState().routes, navigation.getState().routes.findIndex((r) => r.key === route.key));
+  const drawer = useDrawerActions();
+  const showListButton = besideList && !wide && drawer !== null;
 
   // Narrow selector: Chat ONLY re-renders when THIS chat's own data or hub connection changes, never on other bots/orders/requests.
   // Returns ONLY primitives or stable store references (never freshly allocated objects) so useSyncExternalStore snapshots are idempotent.
@@ -573,18 +579,34 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return () => sub.remove();
   }, []);
   const [placed, setPlaced] = useState(reopened !== undefined);
+  const drawerOpenRef = useRef(drawer?.isOpen() === true);
   const reading = placed && focused && active;
   const lastSeq = chatState?.lastSeq;
   useEffect(() => {
-    if (reading && atNewest && lastSeq !== undefined && chat.loaded) dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
+    if (reading && !drawerOpenRef.current && atNewest && lastSeq !== undefined && chat.loaded) dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
   }, [reading, atNewest, lastSeq, chat.loaded, chatKey]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
-  const seen = useRef({ reading, chatKey, windowed: win !== undefined });
-  seen.current = { reading, chatKey, windowed: win !== undefined };
+  const seen = useRef({ reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded });
+  seen.current = { reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded };
   const readSeen = useCallback(() => {
+    if (drawerOpenRef.current) return;
     const seq = seenSeq(onScreen.current);
     if (seen.current.reading && seq !== undefined) dispatchPrefs({ t: "read", key: seen.current.chatKey, seq });
   }, []);
+  // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads when it closes — without
+  // re-rendering Chat or its FlatList on drawer open/drag/close.
+  useEffect(() => {
+    drawerOpenRef.current = drawer?.isOpen() === true;
+    if (drawer === null) return;
+    return drawer.subscribeOpen((open) => {
+      drawerOpenRef.current = open;
+      if (!open) {
+        readSeen();
+        const s = seen.current;
+        if (s.reading && s.atNewest && s.lastSeq !== undefined && s.loaded) dispatchPrefs({ t: "read", key: s.chatKey, seq: s.lastSeq });
+      }
+    });
+  }, [drawer, readSeen]);
   // FlatList takes these once.
   const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
@@ -1136,7 +1158,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             fallback={<LinearGradient pointerEvents="none" colors={topFade.colors} locations={topFade.locations} style={[styles.topFade, { height: topFade.height }]} />}
           >
             {inStrip ? null : (
-              <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
+              <ChatBar top={barTop} onBack={goBack} listButton={showListButton ? <ListBarButton chatKey={chatKey} onPress={drawer.open} /> : undefined} onInfo={openInfo}>
                 <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
@@ -1211,6 +1233,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           </EdgeEffect>
         </KeyboardDock>
       </View>
+      {Platform.OS === "ios" && inStrip && showListButton ? <StripListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} /> : null}
+      {Platform.OS === "android" && showListButton ? <AndroidListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} /> : null}
       {focused ? <StatusBarTap onTap={olderByAScreen} /> : null}
       <SelectText text={selecting} onClose={() => setSelecting(null)} />
       <PinnedSheet
@@ -1298,18 +1322,104 @@ function Starters({ starters, onPick, style }: { starters: readonly string[]; on
 }
 
 /**
- * iOS's bar over the thread (chatOptions): glass back and Info buttons either side of the title, as the stack's own.
- * No `onBack` beside the list (src/split.ts), where the chat has nothing behind it: its room stays, the title centred.
- * Not in the Duo's side-strip poses, where iOS's own bar holds them (stripBar).
+ * iOS's bar over the thread (chatOptions): glass list (or back) and Info buttons either side of the title, as the
+ * stack's own. No left button beside the list on wide windows (src/split.ts): its room stays, the title centred.
+ * Not in the Duo's side-strip poses, where iOS's own bar holds them (stripBar + StripListSync).
  */
-function ChatBar({ top, onBack, onInfo, children }: { top: number; onBack: (() => void) | undefined; onInfo: () => void; children: ReactNode }) {
+function ChatBar({ top, onBack, listButton, onInfo, children }: { top: number; onBack: (() => void) | undefined; listButton?: ReactNode; onInfo: () => void; children: ReactNode }) {
   return (
     <View style={[styles.bar, { top }]} pointerEvents="box-none">
-      {onBack === undefined ? <View style={styles.barButton} /> : <BarButton label="Back" symbol="chevron.left" onPress={onBack} />}
+      {listButton !== undefined ? listButton : onBack === undefined ? <View style={styles.barButton} /> : <BarButton label="Back" symbol="chevron.left" onPress={onBack} />}
       {children}
       <BarButton label="Info" symbol="info.circle" onPress={onInfo} />
     </View>
   );
+}
+
+/** Narrow subscriber for the chat bar's unread/waiting dot so other bots' activity never re-renders the chat thread. */
+const useOtherBotDot = (chatKey: Key): OtherBotDot => {
+  const prefs = usePrefs();
+  return useHubSelect((state) => otherBotDot(state, prefs, chatKey));
+};
+
+/** Glass button on normal iPhones that opens the swipe-aside bot list, with a dot when another bot is unread or waiting. */
+function ListBarButton({ chatKey, onPress }: { chatKey: Key; onPress: () => void }) {
+  const t = useTheme();
+  const dot = useOtherBotDot(chatKey);
+  return (
+    <View style={styles.barButtonWrap}>
+      <Glass interactive style={styles.barButton}>
+        <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} style={styles.barHit} onPress={onPress}>
+          <Icon name="chatsMenu" size={20} color={t.label} weight="medium" />
+        </Pressable>
+      </Glass>
+      {dot === undefined ? null : (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.listDot,
+            { backgroundColor: dot === "warning" ? t.warning : t.accentFill, borderColor: t.thread },
+          ]}
+        />
+      )}
+    </View>
+  );
+}
+
+/**
+ * Keeps the folded iPhone Duo's right-hand control strip populated with the Chats list button (above Info), using a
+ * crisp SF Symbol when quiet and a synchronously decoded data: PNG when another bot's unread/waiting dot shows.
+ */
+function StripListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"]; onPress: () => void }) {
+  const t = useTheme();
+  const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
+  const imgKey = dotColor === undefined ? undefined : `${t.label}|${dotColor}`;
+  const [drawn, setDrawn] = useState<{ readonly key: string; readonly uri: string } | undefined>(undefined);
+  const uri = imgKey !== undefined && drawn?.key === imgKey ? drawn.uri : undefined;
+  const onImage = useCallback(
+    (next: string) => {
+      if (imgKey !== undefined) setDrawn({ key: imgKey, uri: next });
+    },
+    [imgKey],
+  );
+
+  useLayoutEffect(() => {
+    const label = listButtonLabel(dot);
+    navigation.setOptions({
+      headerBackVisible: false,
+      unstable_headerLeftItems: () => [
+        {
+          type: "button",
+          label: "Chats",
+          icon: uri !== undefined ? { type: "image", source: { uri, scale: PixelRatio.get() }, tinted: false } : { type: "sfSymbol", name: "line.3.horizontal" },
+          accessibilityLabel: label,
+          onPress,
+        },
+      ],
+    });
+  }, [navigation, dot, uri, onPress]);
+
+  if (dotColor === undefined || uri !== undefined) return null;
+  return <ListBarImage ink={t.label} dotColor={dotColor} onImage={onImage} />;
+}
+
+/** Android header button to open the swipe-aside bot list, with the same unread/waiting dot. */
+function AndroidListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"]; onPress: () => void }) {
+  const t = useTheme();
+  const dot = useOtherBotDot(chatKey);
+  useEffect(() => {
+    navigation.setOptions({
+      headerBackVisible: false,
+      headerLeft: () => (
+        <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} hitSlop={8} onPress={onPress} style={styles.androidListBtn}>
+          <Icon name="chatsMenu" size={22} color={t.label} />
+          {dot === undefined ? null : <View pointerEvents="none" style={[styles.androidListDot, { backgroundColor: dot === "warning" ? t.warning : t.accentFill }]} />}
+        </Pressable>
+      ),
+    });
+  }, [navigation, dot, onPress, t.label, t.warning, t.accentFill]);
+  return null;
 }
 
 /**
@@ -2588,8 +2698,12 @@ const styles = StyleSheet.create({
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },
   error: { position: "absolute", left: 0, right: 0, paddingHorizontal: space.lg, paddingVertical: space.xs, textAlign: "center" },
   bar: { position: "absolute", left: 12, right: 12, height: BAR_BUTTON, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22 - BAR_BUTTON / 2 },
+  barButtonWrap: { width: BAR_BUTTON, height: BAR_BUTTON },
   barButton: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
   barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
+  listDot: { position: "absolute", top: 1, right: 1, width: 11, height: 11, borderRadius: 11 / 2, borderWidth: 1.5 },
+  androidListBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center", marginRight: space.xs },
+  androidListDot: { position: "absolute", top: 7, right: 6, width: 8, height: 8, borderRadius: 8 / 2 },
   titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
   titleShrink: { flexShrink: 1 },
   titleGlass: { borderRadius: shape.float, borderCurve: "continuous" },
