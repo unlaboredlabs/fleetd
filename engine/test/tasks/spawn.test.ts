@@ -100,6 +100,70 @@ const spawned = (answer: { task: Task; next?: string } | ToolError) => {
   return answer;
 };
 
+test("own placement survives the queue, a restart, offline spill and a pause before launch", async () => {
+  const t = await a("own-machine");
+  const call = { title: "Check the camera", kind: "read", placement: "own" } as const;
+  const task = spawned(await t.spawn(one, call)).task;
+  expect(task).toMatchObject({ state: "queued", placement: "own", queuedReason: expect.stringContaining("devbox is offline") });
+  expect(spawned(await t.spawn(two, call)).task).toEqual(task);
+  let live = false;
+  let paused = true;
+  const launched: string[] = [];
+  const restarted = await instance(db, "restarted", { clock, machines: {
+    connected: async () => live,
+    spillsOffline: async () => true,
+    paused: async () => paused ? { guard: true, brake: false, text: "Low disk space" } : undefined,
+    hostable: async () => true,
+    onProvided: async () => () => ({ granted: false, reason: "Waiting for fleetd's computers." }),
+    launch: async (_team, _task, _handoff, _steer, _holder, on) => {
+      launched.push(on);
+      return { threadId: "camera" };
+    },
+  } });
+  try {
+    clock.at += 60 * 60_000;
+    const start = () => starts(restarted.service).start(t.id, task.taskId);
+    expect(await start()).toEqual(task);
+    live = true;
+    expect(await start()).toMatchObject({ placement: "own", state: "queued", queuedReason: "Low disk space" });
+    paused = false;
+    await db.admin`insert into slot_settings (team_id, key, value) values (${t.id}, 'cap', 0)`;
+    expect(await start()).toMatchObject({ state: "queued", queuedReason: expect.stringContaining("fleet cap") });
+    expect(launched).toEqual([]);
+    await db.admin`delete from slot_settings where team_id = ${t.id}`;
+    expect(await start()).toMatchObject({ placement: "own", state: "running", threadRef: { machineId: "devbox" } });
+    expect(launched).toEqual(["devbox"]);
+    const normal = spawned(await t.spawn(restarted, { title: call.title, kind: call.kind })).task;
+    expect(normal.queuedReason).toBe("Waiting for fleetd's computers.");
+    expect(normal).not.toHaveProperty("placement");
+  } finally {
+    await restarted.stop();
+  }
+});
+
+test("own placement waits when the bot has no machine", async () => {
+  const t = await a("no-machine");
+  const order = await project(db, t.id, "hosted", "remote");
+  const lead = { ...t.lead, projectRef: order.projectRef };
+  const result = await t.spawn(one, { workstreamId: order.workstreamId, title: "Read device", kind: "read", placement: "own", size: "8/16", fresh: true }, lead);
+  expect(spawned(result).task).toMatchObject({ state: "queued", placement: "own", queuedReason: expect.stringContaining("no machine of its own") });
+  expect(spawned(result).next).toContain("ignored on your own machines");
+  expect(spawned(result).next).not.toContain("empty folder");
+  expect(await db.admin`select 1 from slot_claims where team_id = ${t.id}`).toHaveLength(0);
+});
+
+test("an older instance cannot take an own-machine request out of the queue during rollout", async () => {
+  const t = await a("own-rollout");
+  const older = crypto.randomUUID();
+  await db.admin`insert into instances (instance_id, name, address, version, abilities) select ${older}, 'older', address, version, '{}' from instances limit 1`;
+  try {
+    expect(refused(await t.spawn(one, { title: "Check the camera", kind: "read", placement: "own" }))).toMatchObject({ message: expect.stringContaining("updating") });
+    expect(await t.tasks()).toEqual([]);
+  } finally {
+    await db.admin`delete from instances where instance_id = ${older}`;
+  }
+});
+
 test("a launch that loses its reply after queuing a task and a retry on another instance report the same task", async () => {
   const t = await a("lost-start");
   const call = { title: "Read the cart", kind: "read" } as const;
@@ -153,6 +217,9 @@ test("a retry during rollout finds the older instance's unkeyed task but not a d
   expect(spawned(await t.spawn(two, call)).task.taskId).toBe(first.task.taskId);
   expect(await t.tasks()).toHaveLength(1);
   expect(spawned(await t.spawn(two, { ...call, reasoning: "low" })).task.taskId).toBe("T2");
+  const own = spawned(await t.spawn(two, { ...call, placement: "own" })).task;
+  expect(own.taskId).not.toBe(first.task.taskId);
+  expect(own.placement).toBe("own");
   const writer = { ...call, kind: "write" as const, title: "Change cart", paths: ["cart.ts"] };
   const written = await spawn(one.service, t.id, t.projectRef, writer, t.lead);
   expect(spawned(await t.spawn(two, writer)).task.taskId).toBe(written.task.taskId);

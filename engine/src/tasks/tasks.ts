@@ -64,7 +64,7 @@ import type { MonitorWait } from "fleetd/hub/tasks/render";
 import { shortName } from "fleetd/shared/ai_models";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
-import { computerSize, isProvider, RUNNER_ID } from "fleetd/shared/sandbox";
+import { computerSize, isProvider, machineOffline, ownMachineWait, RUNNER_ID } from "fleetd/shared/sandbox";
 import { RESUME_REFUSED } from "fleetd/shared/sessions";
 import { jsPrefix } from "fleetd/shared/text";
 import { acquireLease, addJob, allows, allowsEverywhere, append, type Caller, type Db, next, numberOf, releaseLease, requireRole, type Tx } from "../area.ts";
@@ -692,6 +692,7 @@ export function tasks(
       const fresh = recovering && thread !== undefined && task.recovery?.mode === "fresh";
       const needsHandoff = fresh && !task.screens;
       if ((recovering || thread) && !(thread && resume && follower && (!needsHandoff || machines.handoff))) return { task, go: false, machine: "" };
+      const own = task.placement === "own";
       const machine = thread?.machineId ?? (await machines.runsOn?.(tx, task)) ?? task.projectRef.machineId;
       // Another instance's start of it is with its machine.
       if (!(await acquireLease(tx, lease, holder, START_SECONDS))) return { task, go: false, machine };
@@ -709,7 +710,7 @@ export function tasks(
       // Checked before the slot. An offline machine takes nothing, and a paused login no new turn: the machine's
       // coming back and `usage.resumed` each have the queue tried.
       const cannot = async (): Promise<[kind: string, reason: string] | undefined> => {
-        const nowhere = machine === RUNNER_ID && !thread ? await machines.nowhere?.(tx, task) : undefined;
+        const nowhere = own ? ownMachineWait(task, machine) : machine === RUNNER_ID && !thread ? await machines.nowhere?.(tx, task) : undefined;
         if (nowhere !== undefined) {
           // Queued where the lead was, it may have been given a slot since where the lead is now, which it can't use.
           const [claim] = await tx`select 1 from slot_claims where holder = ${taskId}`;
@@ -720,7 +721,7 @@ export function tasks(
           if (freed) await retryDue(tx);
           return ["offline", nowhere];
         }
-        if (!(await machines.connected(tx, machine)) && !(await machines.spillsOffline?.(tx, machine))) return ["offline", `machine ${machine} is offline`];
+        if (!(await machines.connected(tx, machine)) && (own || !(await machines.spillsOffline?.(tx, machine)))) return ["offline", machineOffline(task, machine)];
         const paused = await machines.usagePaused?.(tx, task, machine);
         return paused === undefined ? undefined : ["usage", paused];
       };
@@ -783,11 +784,11 @@ export function tasks(
       // A fresh restart's handoff is read off its node with no transaction held: it waits queued until that is in.
       const handoff = needsHandoff ? await machines.handoff?.(tx, task) : undefined;
       if (needsHandoff && !handoff) return await leaves(task);
-      const hostable = !rebuild && (await machines.hostable?.(tx, task, machine)) === true;
+      const hostable = !own && !rebuild && (await machines.hostable?.(tx, task, machine)) === true;
       if (paused && !hostable && !prior) return await waits("guard", paused.text);
       // A thread that lives on fleetd's computers for a bot on the team's own computer goes on there only, and a new
       // agent starts there only while its bot's folder is there.
-      const only = await machines.onProvided?.(tx, task, thread);
+      const only = own ? undefined : await machines.onProvided?.(tx, task, thread);
       const requested = task.placement === "hosted" && !thread;
       const guard = only ? { holder: taskId, text: "its work is on fleetd's computers" } : requested ? { holder: taskId, text: "the lead requested fleetd's computers" } : paused && { holder: taskId, text: paused.text };
       const priority = task.kind === "review" ? "review" : "work";
@@ -808,7 +809,7 @@ export function tasks(
         const runMachine = only && (fresh || !thread) && board.machineCap(task.projectRef.machineId) > 0 ? RUNNER_ID
           : task.projectRef.machineId === RUNNER_ID && machine !== RUNNER_ID ? machine : undefined; // its bot's computer was removed (`worksIn`)
         const linked = spill && continuing && continuing.thread.machineId !== RUNNER_ID;
-        const computer = spill ? { size: computerSize(size), ...(only ? { provider: HOSTED } : {}) } : undefined;
+        const computer = own ? { provider: LOCAL } : spill ? { size: computerSize(size), ...(only ? { provider: HOSTED } : {}) } : undefined;
         const acquire = () => {
           board.recheckOffer(taskId);
           return board.acquire(taskId, task.projectRef, priority, hostable && !linked, runMachine, continuing?.thread.threadId, computer);
@@ -904,7 +905,7 @@ export function tasks(
           const [told] = await tx<{ steer: string | null }[]>`select resumed ->> 'steer' as steer from tasks where n = ${n} and resumed ->> 'attempt' = ${String(task.attempt)}`;
           if (told?.steer != null) await steers.rehold(tx, told.steer);
         }
-        if (started instanceof Offline) return { task: await queue(tx, clock, task, "offline", `machine ${reserved.machine} is offline`), freed };
+        if (started instanceof Offline) return { task: await queue(tx, clock, task, "offline", machineOffline(task, reserved.machine)), freed };
         if (started instanceof Waits) return { task: await queue(tx, clock, task, "slot", started.message), freed };
         if (reserved.resumes && follower) {
           // Its thread can't go on (claude's conversation is gone, or its config dir changed): a new one takes over,

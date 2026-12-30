@@ -19,6 +19,7 @@ import { sendRunId } from "../../src/tasks/executor/sessions.ts";
 import * as store from "../../src/tasks/executor/store.ts";
 import { follower, stopsSettled } from "../../src/tasks/follow.ts";
 import { linked, starts } from "../../src/tasks/launch.ts";
+import { spawn } from "../../src/tasks/spawn.ts";
 import { resumeRun } from "../../src/tasks/resume.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
 import { message, tasks } from "../../src/tasks/tasks.ts";
@@ -366,6 +367,30 @@ async function handedOff(t: Awaited<ReturnType<typeof a>>): Promise<void> {
 }
 
 const REFUSES = "the session can't resume: claude's conversation is gone";
+
+test("own placement follows a writer into a fresh thread after a failed resume", async () => {
+  const team = await a("own-restart");
+  const node = agent({ refuses: REFUSES });
+  const machine = await online(team, 0, node.answer);
+  try {
+    await live(team, two);
+    await spawn(two.service, team.id, team.projectRef, {
+      workstreamId: team.workstreamId, title: "Check device", prompt: "Check device", kind: "write", placement: "own",
+    });
+    const first = launches(machine)[0]!;
+    await team.said(1);
+    await work(two);
+    node.say(machine, ended(first.sessionId, first.runId, "failed", "exited"));
+    await team.said(2);
+    await work(two);
+    await handedOff(team);
+    await starts(two.service).start(team.id, "T1");
+    expect(launches(machine)).toHaveLength(2);
+    expect(await team.task()).toMatchObject({ state: "running", placement: "own", threadRef: { machineId: "devbox" } });
+  } finally {
+    machine.node.close();
+  }
+});
 
 for (const mode of ["accepted", "resume", "restart", "withdrawal"]) test(`a shared order's steers through ${mode} after the members' key setting changes`, async () => {
   const team = await a(`mixed-${mode}`);
