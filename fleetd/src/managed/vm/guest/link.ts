@@ -7,11 +7,12 @@
 // its own channels, and the machine gives it for a pair's (from the socket the connection came in on).
 import { Duplex } from "node:stream";
 import { CHUNK, Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
-import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret } from "../../../shared/managed/machine.ts";
+import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret, type Space } from "../../../shared/managed/machine.ts";
 
 /** What does the questions, and has the pairs' ends. */
 export type Asked = {
   pairs(): PairName[];
+  space?(): Space;
   make(make: Make): Promise<void>;
   end(pair: PairName): Promise<void>;
   secrets(pair: PairName, values: Secret[]): void;
@@ -216,8 +217,8 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
         control: (q) => {
           taken = mine;
           void answer(q).then(
-            (ok) => mine.control({ id: q.id, ok }),
-            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
+            (ok) => mine.control({ id: q.id, ok, ...asked.space?.() }),
+            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...asked.space?.(), ...(error.why ? { why: error.why } : {}) }),
           );
         },
         open: (channel, target) => {

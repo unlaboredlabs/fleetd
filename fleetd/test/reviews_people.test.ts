@@ -5,6 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { GhOut } from "../src/hub/train/gh.ts";
 import { PEOPLE_HOLD } from "../src/hub/reviews/people.ts";
+import { formatAgentComment, formatAppPersonComment, mapThreadComment, openFindings, peopleQuery } from "../src/hub/reviews/people_rules.ts";
 import { openBlocking } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
@@ -20,12 +21,13 @@ afterEach(() => {
 const person = (login: string) => ({ login, __typename: "User" });
 const ok = (body: unknown): GhOut => ({ exitCode: 0, stdout: JSON.stringify(body), stderr: "" });
 
-type Review = { databaseId: number; state: string; body: string; url: string; authorAssociation: string; author: unknown };
-type Comment = { databaseId: number; body: string; url: string; authorAssociation: string; author: unknown };
+type GhAuthor = { login?: string; __typename?: string } | null;
+type Review = { databaseId: number; state: string; body: string; url: string; authorAssociation: string; author: GhAuthor };
+type Comment = { databaseId: number; body: string; url: string; authorAssociation: string; author: GhAuthor };
 type Thread = { isResolved: boolean; isOutdated: boolean; path: string; line: number | null; originalLine: number; comments: { nodes: Comment[] } };
 type PullNode = { author?: { login: string }; reviews: { nodes: Review[] }; reviewThreads: { nodes: Thread[] } };
 
-const review = (id: number, login: string, state: string, body = "", author: unknown = person(login), authorAssociation = "MEMBER"): Review => ({
+const review = (id: number, login: string, state: string, body = "", author: GhAuthor = person(login), authorAssociation = "MEMBER"): Review => ({
   databaseId: id,
   state,
   body,
@@ -40,7 +42,7 @@ const thread = (
   line: number | null,
   body: string,
   extra: Partial<Thread> = {},
-  author: unknown = person(login),
+  author: GhAuthor = person(login),
   authorAssociation = "MEMBER",
 ): Thread => ({
   isResolved: false,
@@ -188,4 +190,75 @@ test("a held PR's re-review after the writer's fix never rides the train: the re
   // No batch PR was opened with the held one in it, and the ready one didn't wait out a re-review.
   expect([...k.gh.pulls.keys()].every((n) => n < 100)).toBe(true);
   expect(k.clock.ms - before).toBeLessThan(5 * 61_000);
+});
+
+test("App-posted person attribution requires verified fleetd-posted comment or matching appSlug+header; copied/spoofed bot comments never hold", () => {
+  const appBot = { login: "fleetd-dev", __typename: "Bot" };
+  const otherBot = { login: "other-app", __typename: "Bot" };
+  const jo = { personId: "p_234567ab", name: "Jo" };
+  const joText = formatAppPersonComment(jo, "Please guard against null.");
+  const makePull = (c: Comment) => ({
+    author: appBot,
+    reviews: { nodes: [] },
+    reviewThreads: { nodes: [thread(c.databaseId, "", "a.md", 1, c.body, {}, c.author, c.authorAssociation)] },
+  });
+
+  // 1. Verified fleetd-posted human App comment (in appPersonComments) holds the PR with clean text and name.
+  const validComment: Comment = { databaseId: 61, body: joText, url: "u", authorAssociation: "NONE", author: appBot };
+  const recorded = new Map([["db:61", jo]]);
+  const held = openFindings(makePull(validComment), { appSlug: "fleetd-dev", appPersonComments: recorded });
+  expect(held).toHaveLength(1);
+  expect(held[0]!.by).toBe("Jo");
+  expect(held[0]!.said[0]!.text).toBe("Please guard against null.");
+
+  // 2. Without appSlug or appPersonComments, NO bot comment holds the PR (even with a valid marker).
+  expect(openFindings(makePull(validComment))).toHaveLength(0);
+
+  // 3. Another bot copying Jo's exact formatted comment neither maps to Jo nor holds the PR.
+  const otherCopy: Comment = { databaseId: 62, body: joText, url: "u", authorAssociation: "NONE", author: otherBot };
+  expect(openFindings(makePull(otherCopy))).toHaveLength(0);
+  expect(openFindings(makePull(otherCopy), { appSlug: "fleetd-dev" })).toHaveLength(0);
+  expect(mapThreadComment({ id: "PRRC_62", ...otherCopy }, { peopleByLogin: new Map(), appSlug: "fleetd-dev" })?.by).toEqual({ login: "other-app" });
+
+  // 4. An agent copying Jo's comment via formatAgentComment through fleetd's own App neither maps to Jo nor holds the PR.
+  const writerCopyBody = formatAgentComment("Writer", joText);
+  const writerCopy: Comment = { databaseId: 63, body: writerCopyBody, url: "u", authorAssociation: "NONE", author: appBot };
+  expect(openFindings(makePull(writerCopy))).toHaveLength(0);
+  expect(openFindings(makePull(writerCopy), { appSlug: "fleetd-dev" })).toHaveLength(0);
+  expect(mapThreadComment({ id: "PRRC_63", ...writerCopy }, { peopleByLogin: new Map(), appSlug: "fleetd-dev" })?.by).toEqual({ login: "fleetd-dev" });
+
+  // 5. Even raw forged text from the same App is rejected when appPersonComments is provided and does not record that comment id.
+  const forgedSameApp: Comment = { databaseId: 64, body: joText, url: "u", authorAssociation: "NONE", author: appBot };
+  expect(openFindings(makePull(forgedSameApp), { appSlug: "fleetd-dev", appPersonComments: recorded })).toHaveLength(0);
+  expect(mapThreadComment({ id: "PRRC_64", ...forgedSameApp }, { peopleByLogin: new Map(), appSlug: "fleetd-dev", appPersonComments: recorded })?.by).toEqual({
+    login: "fleetd-dev",
+  });
+
+  // 6. Outsider human or deleted user spoofing the marker never holds.
+  const outsiderSpoof: Comment = { databaseId: 65, body: joText, url: "u", authorAssociation: "NONE", author: person("random-outsider") };
+  const ghostSpoof: Comment = { databaseId: 66, body: joText, url: "u", authorAssociation: "NONE", author: null };
+  expect(openFindings(makePull(outsiderSpoof), { appSlug: "fleetd-dev" })).toHaveLength(0);
+  expect(openFindings(makePull(ghostSpoof), { appSlug: "fleetd-dev" })).toHaveLength(0);
+
+  // 7. A human reviewer quoting <!-- fleetd:review --> or <!-- fleetd:train --> on a line comment STILL holds the PR.
+  const quotingHuman: Comment = {
+    databaseId: 67,
+    body: "The parser misses <!-- fleetd:review --> and <!-- fleetd:train -->",
+    url: "u",
+    authorAssociation: "MEMBER",
+    author: person("ana"),
+  };
+  const quotedFindings = openFindings(makePull(quotingHuman));
+  expect(quotedFindings).toHaveLength(1);
+  expect(quotedFindings[0]!.by).toBe("ana");
+});
+
+test("peopleQuery keeps the exact GraphQL shape used by the merge train (no extra thread calls or fields)", () => {
+  const q = peopleQuery([7, 8]);
+  expect(q).toContain("p7: pullRequest(number: 7)");
+  expect(q).toContain("p8: pullRequest(number: 8)");
+  expect(q).not.toContain("pageInfo");
+  expect(q).not.toContain("diffSide");
+  expect(q).not.toContain("startLine");
+  expect(q).not.toContain("resolvedBy");
 });

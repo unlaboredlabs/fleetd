@@ -2974,6 +2974,16 @@ export type ChangeStateData = {
   workstreamId?: WorkstreamId;
 };
 
+/** `change.thread`: a comment, reply, resolve or reopen on a change's threads. */
+export type ChangeThreadEventData = {
+  action: "commented" | "replied" | "resolved" | "reopened";
+  by?: ChangeWho;
+  commentId?: string;
+  prNumber: number;
+  repo: GitRepo;
+  threadId: string;
+};
+
 export type ChangesListInput = {
   limit?: number;
   projectRef?: ProjectRef;
@@ -5659,6 +5669,7 @@ export type KnownHubEventType =
   | "plan.changed"
   | "plan.verified"
   | "change.state"
+  | "change.thread"
   | "ci.main"
   | "source.stale"
   | "source.fresh"
@@ -8822,6 +8833,134 @@ export type PrChip = {
   workstreamId: WorkstreamId;
 };
 
+/** How a repo's changes land: through pull requests on its host, or by fleetd without them. */
+export type KnownLanding = "pull_requests" | "fleetd";
+/** KnownLanding, or a value from a newer hub. */
+export type Landing = KnownLanding | (string & {});
+
+/** What a person may do to a change. */
+export type KnownChangeAct = "comment" | "hold" | "release" | "merge" | "urgent" | "withdraw" | "undo" | "open_on_host";
+/** KnownChangeAct, or a value from a newer hub. */
+export type ChangeAct = KnownChangeAct | (string & {});
+
+/** How the changes of one of a bot's repos land. */
+export type RepoLanding = {
+  repo: GitRepo;
+  how: Landing;
+  /** The caller may change it: an owner or admin of the workspace. */
+  canSet: boolean;
+  /** Who chose it last; absent: nobody has. */
+  set?: { at: Timestamp; by: PersonRef };
+  /** Why "fleetd" can't be chosen now; absent: it can. */
+  cant?: RepoLandingCant;
+  /** What to show under the choice, a line each. */
+  notes?: string[];
+  /** Titles of the other bots with this repo: it changes for them too. */
+  sharedWith?: string[];
+};
+
+/** Why a repo's changes can't land without pull requests now. */
+export type RepoLandingCant = {
+  /** `rule_needs_pr`, `other_rule`, `no_push`, `checks_dont_start`, `rules_unread` or `host`; others may come. */
+  why: string;
+  /** It in plain words, with the fix. */
+  line: string;
+  /** The page to fix it on. */
+  url?: string;
+};
+
+/** Who did something to a change: one of these. */
+export type ChangeWho = {
+  person?: PersonRef;
+  agent?: PrAuthor;
+  /** An account on the git host nobody here is known by. */
+  login?: string;
+};
+
+/** A hold on a change: it doesn't merge until a person lets it go. */
+export type ChangeHold = {
+  at: Timestamp;
+  /** Absent when only its label on the host says it. */
+  by?: ChangeWho;
+  why?: string;
+};
+
+/** A conversation about a change, on a line of its diff or on the whole of it. */
+export type ChangeThread = {
+  id: string;
+  /** Absent: on the whole change. */
+  path?: string;
+  line?: number;
+  /** The first of several lines; `line` is the last. */
+  startLine?: number;
+  /** The side of the diff `line` counts on; absent: new. */
+  side?: "old" | "new";
+  /** Its line is gone from the diff. */
+  outdated?: boolean;
+  /** Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved. */
+  resolved?: { at?: Timestamp; by: ChangeWho };
+  /** Oldest first. */
+  comments: ChangeComment[];
+};
+
+/** One comment of a thread. */
+export type ChangeComment = {
+  id: string;
+  at: Timestamp;
+  by: ChangeWho;
+  /** Secrets are replaced by `[secret]`. */
+  text: string;
+};
+
+/** What is kept of a change for good, and what its export holds. */
+export type ChangeRecord = {
+  writtenBy: ChangeWho;
+  /** The person whose order it is. */
+  orderedBy?: PersonRef;
+  baseBranch: string;
+  /** Every review it had, oldest first. */
+  reviewers: ChangeReviewer[];
+  /** The checks of the commit that landed, or of its newest one. */
+  checks: ChangeCheck[];
+  /** Who let it land: a person, or the rule by which fleetd did. */
+  allowedBy?: { at: Timestamp; person?: PersonRef; rule?: string };
+  /** Its commit on the base; `undoneBy` is the number of the change that took it out again. */
+  landed?: { at: Timestamp; sha: CommitSha; undoneBy?: number };
+  /** Oldest first. */
+  history: ChangeStep[];
+};
+
+/** One review a change had. */
+export type ChangeReviewer = {
+  who: ChangeWho;
+  model?: string;
+  verdict: ReviewVerdictKind;
+  at: Timestamp;
+  /** The commit that was read. */
+  headSha: CommitSha;
+};
+
+/** One check of a change, by the commit it ran on. */
+export type ChangeCheck = {
+  name: string;
+  /** As the host says it ("success", "failure", "skipped"…), or "not_started". Only "success" is green. */
+  result: string;
+  sha: CommitSha;
+  at?: Timestamp;
+  url?: string;
+};
+
+/** One thing that happened to a change. */
+export type ChangeStep = {
+  at: Timestamp;
+  /** Absent: fleetd itself. */
+  who?: ChangeWho;
+  /** Its kind, for an icon; others may come. */
+  what: string;
+  /** It in plain words. */
+  text: string;
+};
+
 export type PrDiffInput = {
   limit?: number;
   number: number;
@@ -8881,9 +9020,17 @@ export type PrFilesOutput = {
 export type PrGetInput = {
   number: number;
   repo: GitRepo;
+  /** Include the change's threads and comments (reads GitHub for a PR when true). */
+  threads?: boolean;
 };
 
 export type PrGetOutput = {
+  /** What the caller may do to it now. Absent from older hubs. */
+  can?: ChangeAct[];
+  /** Absent from older hubs. */
+  record?: ChangeRecord;
+  /** What people and agents said on it, oldest first. Absent from older hubs. */
+  threads?: ChangeThread[];
   additions?: number;
   baseBranch?: string;
   /** The PR's description, at most 8000 characters. Secrets are replaced by `[secret]`. */
@@ -9005,6 +9152,44 @@ export type PrCouncil = {
   /** Short verdict for a chat card or PR list row. */
   short: string;
   verdict: PrCouncilVerdict;
+};
+
+export type PrCommentInput = {
+  /** Idempotency key: a retried call with the same id returns the posted comment without posting twice. */
+  clientRequestId?: string;
+  /** Last (or only) line of the comment on `path`. */
+  line?: number;
+  number: number;
+  /** Repo-relative file path for a line or range comment; omit for a general comment or a reply. */
+  path?: string;
+  /** Thread id to reply to; omit for a new comment. */
+  replyTo?: string;
+  repo: GitRepo;
+  /** Side of the diff `line` counts on; absent: new. */
+  side?: "old" | "new";
+  /** First line of a multi-line comment on `path`; `line` is the last. */
+  startLine?: number;
+  text: string;
+};
+
+export type PrCommentOutput = {
+  comment: ChangeComment;
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
+};
+
+export type PrThreadResolveInput = {
+  number: number;
+  repo: GitRepo;
+  resolved: boolean;
+  thread: string;
+};
+
+export type PrThreadResolveOutput = {
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
 };
 
 /** A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes. */
@@ -9163,6 +9348,10 @@ export type PrReviewEntry = {
 
 /** One PR as the list shows it. */
 export type PrRow = {
+  /** Absent: nothing holds it. */
+  hold?: ChangeHold;
+  /** The pull request a change of fleetd's own was opened as on its host. */
+  hostPr?: { number: number; url: GitPrUrl };
   author: PrAuthor;
   /** Its head branch. */
   branch?: string;
@@ -10059,6 +10248,8 @@ export type ProjectSetOutput = {
 };
 
 export type ProjectSettings = {
+  /** How the changes of each of its repos land. Absent from older hubs. */
+  landing?: RepoLanding[];
   ownMachinesOnly?: boolean;
   /** Its agents' variables, by name. A secret's value is never here. */
   env: ProjectEnvVar[];
@@ -10129,6 +10320,11 @@ export type ProjectSettingsGetOutput = {
 };
 
 export type ProjectSettingsSetInput = {
+  /**
+   * How this repo's changes land from now on, for every bot with it; those under way end as they began. The key of an
+   * owner or admin only.
+   */
+  landing?: { how: Landing; repo: GitRepo };
   /** Its bot's color, from the palette; grey is the default. */
   avatarColor?: BotColor;
   /** Its bot's body, from the shapes; pebble is the default. */
@@ -15043,10 +15239,12 @@ export interface ToolMap {
   personal_computer_list: { input: PersonalComputerListInput; output: PersonalComputerListOutput };
   personal_computer_stop: { input: PersonalComputerStopInput; output: PersonalComputerStopOutput };
   phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
+  pr_comment: { input: PrCommentInput; output: PrCommentOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
   pr_get: { input: PrGetInput; output: PrGetOutput };
   pr_list: { input: PrListInput; output: PrListOutput };
+  pr_thread_resolve: { input: PrThreadResolveInput; output: PrThreadResolveOutput };
   profile_create: { input: ProfileCreateInput; output: ProfileCreateOutput };
   profile_delete: { input: ProfileDeleteInput; output: ProfileDeleteOutput };
   profile_update: { input: ProfileUpdateInput; output: ProfileUpdateOutput };
@@ -15181,6 +15379,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "change.thread": ChangeThreadEventData;
   "chat.activity": ChatActivityEventData;
   "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;

@@ -23,6 +23,7 @@ import { RemoveFile } from "../files/RemoveFile";
 import { useFileVersions } from "../files/versions";
 import { saySaved } from "../files/saved";
 import { FormatIcon } from "./FormatIcon";
+import { pageImageMenu } from "./pageFile";
 import { HtmlFrame } from "./HtmlFrame";
 import { fileDetail, rowDetail, versionLabel } from "./model";
 import { when } from "../live/when";
@@ -278,7 +279,16 @@ function Report({ project, name, got, now }: { project: ProjectKey; name: string
         <HtmlFrame html={got.content} title={artifact.title} source={{ projectRef: refOf(project), name, version: artifact.version }} />
       ) : (
         <div className={s.scroll}>
-          <div ref={doc} className={s.doc}>
+          <div
+            ref={doc}
+            className={s.doc}
+            onContextMenuCapture={(e) => {
+              const img = e.target;
+              if (!window.fleetd.files.pageImage || !(img instanceof HTMLImageElement) || !img.naturalWidth || !img.currentSrc.startsWith("data:")) return;
+              e.preventDefault();
+              void pageImageMenu(artifact.title, img.currentSrc);
+            }}
+          >
             <Markdown source={got.content} blocks={false} reports />
           </div>
         </div>

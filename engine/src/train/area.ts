@@ -4,6 +4,7 @@
 // merges it; the watch (./watch.ts) follows the base after a merge. `trainArea` takes what the train
 // reaches in other areas and GitHub (./host.ts, and the watch's ./watched.ts), so tests give stand-ins; `area` is the
 // service's own.
+import ownChanges from "../../migrations/202612301245_train_own_changes.sql" with { type: "text" };
 import { type Area, outside as outsideTool } from "../area.ts";
 import { ADMIT_JOB, changesList, ENQUEUE_JOB, enqueueJob, FUNDING_ADMIT_JOB, prMerge, prPriority, type TrainDeps } from "./changes.ts";
 import { reviewAmend } from "./amend.ts";
@@ -17,14 +18,17 @@ import { REGEN_JOB, regenJob, wake as wakeRegens } from "./regen.ts";
 import { START_REVIEW_LEAD, startReviewLead } from "./review_lead.ts";
 import { toolChoose } from "./council.ts";
 import { admitJob, CANCEL_JOB, cancelJob, councilGate, FUNDING_PASS_JOB, KEY_PASS_JOB, lookAt, NUDGE_JOB, nudgeJob, PASS_JOB, passJob, REQUIRED_SPAWN_JOB, RESTORED_SPAWN_JOB, SPAWN_JOB, spawnJob } from "./reviews.ts";
+import { defaultThreads, prComment, prThreadResolve } from "./threads.ts";
 import { AFTER, WATCH_JOB, watchJob } from "./watch.ts";
 import * as screens from "./screens.ts";
 import type { AfterDeps } from "./watched.ts";
 import { each, everyBot } from "../seeing.ts";
 
 export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
+  const threads = deps.threads ?? defaultThreads();
   return {
     name: "train",
+    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }],
     abilities: [
       REVIEW_LIMIT_NOTICE, REVIEW_PLANS, REVIEW_MANDATES, REVIEW_FUNDING, REVIEW_PARTIAL, REVIEW_DELIVERY, REVIEW_AUTO_WAIT, REVIEW_KEY_DISPATCH,
       ...(amendmentContract ? [REVIEW_AMEND_REVISION] : []),
@@ -36,6 +40,8 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
       ...(amendmentContract ? { review_amend: { outside: reviewAmend.bind(null, deps) } } : {}),
       pr_priority: prPriority,
       pr_merge: prMerge,
+      pr_comment: outsideTool((call, input) => prComment(threads, call, input)),
+      pr_thread_resolve: outsideTool((call, input) => prThreadResolve(threads, call, input)),
       changes_list: ({ tx, caller }, input) => changesList(tx, deps.host, caller, input),
       review_choose: outsideTool((call, input) => toolChoose(call.service, call.team, councilGate(deps, call.service, call.team), call.caller, input as unknown as Record<string, unknown>)),
     },

@@ -8,7 +8,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 
 import { basename, dirname, join, resolve } from "node:path";
 import { storageAt } from "../storage.ts";
 import { inTurn } from "../util.ts";
-import { hostOf, parsePrUrl, parseRepo } from "../../shared/git_host.ts";
+import { changeLabel, hostOf, isOwn, parsePrUrl, parseRepo, repoKeyOf } from "../../shared/git_host.ts";
 import { withGithubTokens } from "../repos/github.ts";
 import { shareCheckout } from "./clone.ts";
 import { checkOutputs } from "./outputs.ts";
@@ -602,18 +602,19 @@ async function prRemote(root: string, repo: string): Promise<string | undefined>
 }
 
 /**
- * The head of a PR on GitCafe or Origin, which publish no ref for a PR: the branch of the PR's repo whose tip is
+ * The head of a PR on GitCafe or Origin, which publish no ref for a PR, or of a change with no PR: the branch of the PR's repo whose tip is
  * `head`, the commit the workspace has as the PR's head, fetched as `prHead` fetches. A head that is no branch's tip
  * (it moved on, or sits in another repo) is not guessed at.
  */
 async function prHeadBranch(root: string, pr: { repo: string; number: number }, head: string | undefined, token?: string): Promise<string> {
   const name = hostOf(pr.repo).name;
-  if (head === undefined || !/^[0-9a-f]{40,64}$/.test(head)) throw new GitError(`${name} publishes no ref for PR ${pr.number}, and the workspace named no head commit for it`);
-  const r = await prRemote(root, pr.repo);
+  const label = isOwn(pr.number) ? changeLabel(pr.number) : `PR ${pr.number}`;
+  if (head === undefined || !/^[0-9a-f]{40,64}$/.test(head)) throw new GitError(`${name} publishes no ref for ${label}, and the workspace named no head commit for it`);
+  const r = await prRemote(root, hostOf(pr.repo).id === "github" ? repoKeyOf(pr.repo) : pr.repo);
   if (!r) throw new GitError(`no remote is ${pr.repo}`);
   const listed = await gitRemote(root, ["ls-remote", "--heads", r], LS_REMOTE_TIMEOUT_MS, token);
   const branch = listed.split("\n").map((l) => l.split("\t").map((x) => x.trim())).find(([sha, ref]) => sha === head && ref?.startsWith("refs/heads/"))?.[1];
-  if (!branch) throw new GitError(`no branch of ${r} is at PR ${pr.number}'s head ${head.slice(0, 12)}`);
+  if (!branch) throw new GitError(`no branch of ${r} is at ${label}'s head ${head.slice(0, 12)}`);
   if (!(await refSha(root, head))) await gitRemote(root, ["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", r, branch], FETCH_TIMEOUT_MS, token);
   const sha = await refSha(root, head);
   if (!sha) throw new GitError(`${branch} fetched without its commit ${head}`);
@@ -622,11 +623,11 @@ async function prHeadBranch(root: string, pr: { repo: string; number: number }, 
 
 /** The head commit of the PR at `url`, fetched from the remote the PR belongs to, from whichever of GitHub's, GitLab's
  * or Bitbucket's PR refs it publishes, into the object store alone: no ref, no FETCH_HEAD, nothing of the human's
- * moves. Throws GitError when no remote is the PR's repo. On GitCafe and Origin, which publish none, the branch at
+ * moves. Throws GitError when no remote is the PR's repo. Where there is none (GitCafe, Origin, a change with no PR), the branch at
  * `named`, the head the workspace has for the PR (`prHeadBranch`). */
 export async function prHead(root: string, url: string, token?: string, named?: string): Promise<string> {
   const hosted = parsePrUrl(url);
-  if (hosted && hostOf(hosted.repo).id !== "github") return prHeadBranch(root, hosted, named, token);
+  if (hosted && (isOwn(hosted.number) || hostOf(hosted.repo).id !== "github")) return prHeadBranch(root, hosted, named, token);
   const n = prNumber(url);
   if (n === undefined) throw new GitError(`no PR number in ${url}`);
   const repo = prRepo(url);

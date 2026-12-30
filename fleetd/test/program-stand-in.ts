@@ -30,10 +30,10 @@ const internal = (op: string, body: object) => fetch(`http://localhost/v1interna
 let planned = true;
 
 let active: string | undefined;
-async function model(text: string) {
+async function model(text: string, name?: string) {
   const response = await fetch("http://localhost/model?a=1", {
     unix: door, method: "POST", headers: { "x-api-key": process.env.ANTHROPIC_API_KEY! },
-    body: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+    body: JSON.stringify({ ...(name ? { model: name } : {}), messages: [{ role: "user", content: text }] }),
   });
   await response.body?.cancel();
   if (response.status === 409) note("retry " + response.headers.get("x-should-retry"));
@@ -47,13 +47,15 @@ for await (const raw of console) {
     note("input " + uuid);
     active = uuid;
     receive(text);
-    emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+    const lateStart = text.includes("late start");
+    if (!lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
     if (text.includes("hold edit")) {
       emit({ type: "assistant", message: { id: "reply", content: [{ type: "tool_use", id: "write", name: "Write", input: { file_path: "/work/a", content: "x" } }] } });
       emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "write", content: "ok" }] } });
     }
     if (text.includes("try model") || text.includes("Read them again")) {
-      const status = await model(message.content);
+      const status = await model(message.content, lateStart ? "model-1" : undefined);
+      if (lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
       if (status !== 200) {
         emit({ type: "result", subtype: "success", terminal_reason: "api_error", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
         active = undefined;
