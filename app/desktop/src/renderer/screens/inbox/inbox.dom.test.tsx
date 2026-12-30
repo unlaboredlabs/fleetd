@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An answer given in the inbox reaches the hub once, whatever the link does and even after Undo or a restart of the app;
 // the next question opens by itself only while nobody types; and the switch in Settings is there only where it is served.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatMessage, InboxItem } from "../../../shared/contracts";
 import { project, snapshot } from "../../src/data/fixtures.test-util";
 import { emptyChat, openWindow, pageItem, type ChatItem } from "../../src/data/chat";
@@ -10,6 +10,7 @@ import { createDataLayer, type DataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { draftsOf } from "../chat/drafts";
 import { UiProvider } from "../../ui";
+import * as notifications from "../../ui/primitives/Toast";
 import { click, domRoot, fakeHub } from "../dom.test-util";
 import { General } from "../settings/General";
 import { Inbox } from "./inbox";
@@ -303,6 +304,25 @@ it("keeps keyboard Undo for the last dismissal after returning to chat", async (
   box.value = "";
   expect(undo()).toBe(false);
   expect(sent().at(-1)?.[0]).toBe("inbox_undo");
+});
+
+it.each([false, true])("only reports a late Undo as sent if the hub had accepted the request (accepted: %s)", async (accepted) => {
+  const notice = vi.spyOn(notifications, "toast").mockReturnValue(() => undefined);
+  onTestFinished(() => notice.mockRestore());
+  const { inbox, sent } = await inboxOn((tool) => {
+    if (tool === "inbox_undo") return { ok: false, error: { code: "invalid", reason: "sent", message: "Too late" } };
+    return accepted ? later() : { ok: false, error: { code: "offline", message: "" } };
+  });
+  inbox.answer("one", { text: "Monday" });
+  await vi.advanceTimersByTimeAsync(1);
+  inbox.undo("one");
+  await vi.advanceTimersByTimeAsync(600);
+  expect(sent()[1]).toEqual(["inbox_undo", sent()[0]?.[1]]);
+  if (accepted) expect(notice).toHaveBeenCalledWith(expect.objectContaining({ title: "Already sent" }));
+  else {
+    expect(inbox.entry("one")?.state).toBe("waiting");
+    expect(notice).not.toHaveBeenCalled();
+  }
 });
 
 it("undoes the offline answer another tab restored before retrying with the replacement", async () => {

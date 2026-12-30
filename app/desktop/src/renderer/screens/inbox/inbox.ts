@@ -47,13 +47,15 @@ interface Want extends Said {
   readonly crid: string;
 }
 
+type Attempt = Want & { readonly confirmed?: true };
+
 /** What this person did to an item here. */
 interface Op {
   readonly item: InboxItem;
   /** The answer they want given; undefined: undone. */
   want: Want | undefined;
   /** The answer the hub has, or may have when the link went before it said. */
-  at: Want | undefined;
+  at: Attempt | undefined;
   /** The hub took `want`. */
   acked: boolean;
   /** It went to the bot: no way back. */
@@ -68,7 +70,7 @@ interface Op {
 interface Kept {
   readonly item: InboxItem;
   readonly want: Want | undefined;
-  readonly at: Want | undefined;
+  readonly at: Attempt | undefined;
 }
 
 export interface Snapshot {
@@ -409,7 +411,7 @@ export class Inbox {
     if (op === undefined) {
       // Given on another device or before this window opened.
       const said = entry.said ?? {};
-      this.ops.set(id, { item: entry.item, want: undefined, at: { ...said, crid: entry.undoId }, acked: false, sent: false, until: undefined, mark: undefined, pushing: false });
+      this.ops.set(id, { item: entry.item, want: undefined, at: { ...said, crid: entry.undoId, confirmed: true }, acked: false, sent: false, until: undefined, mark: undefined, pushing: false });
       this.back(id, said);
     } else {
       this.back(id, op.want);
@@ -468,7 +470,14 @@ export class Inbox {
         // A missing first request also reports "sent". Let inbox_answer decide whether a replacement can still go.
         if (!out.ok && !(out.error.reason === "sent" && latest.want !== undefined)) {
           this.ops.delete(id);
-          toast({ title: out.error.reason === "sent" ? "Already sent" : "Couldn’t undo", description: out.error.message, key: `inbox-${id}` });
+          // Only report delivery if the hub acknowledged this request here or we saw it from another tab.
+          const confirmed =
+            at.confirmed === true ||
+            this.items?.some((i) => i.id === id && i.held?.clientRequestId === at.crid) ||
+            this.replyTo(askKey(latest.item.messageId ?? "", latest.item.part))?.clientRequestId === at.crid;
+          if (out.error.reason !== "sent" || confirmed) {
+            toast({ title: out.error.reason === "sent" ? "Already sent" : "Couldn’t undo", description: out.error.message, key: `inbox-${id}` });
+          }
           this.refresh();
           break;
         }
@@ -504,10 +513,8 @@ export class Inbox {
         await this.live();
         continue;
       }
-      if (now.want !== sending) {
-        now.at = out.ok ? sending : undefined;
-        continue;
-      }
+      now.at = out.ok ? { ...sending, confirmed: true } : undefined;
+      if (now.want !== sending) continue;
       if (out.ok) {
         Object.assign(now, { acked: true, sent: out.output.held === undefined, until: out.output.held === undefined ? undefined : this.local(out.output.held.until) });
         break;
