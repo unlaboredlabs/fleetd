@@ -745,7 +745,7 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
           separate = bound?.origin.kind !== "chat" || !carried || carried !== await payer(tx, r, bound.origin);
         }
         const mixed = first && !separate && (change.carried.length > 0 || prepared.input !== undefined);
-        const input = !mixed && bound ? bound.origin : { kind: "unknown" as const };
+        const input: Origin = !mixed && bound ? bound.origin : { kind: "unknown", ...(bound?.origin.kind === "chat" ? { sent: bound.origin.messageIds } : {}) };
         await bindSend(tx, r, next, request, input, mixed ? change.carried : input.kind === "unknown" ? input.asked : undefined);
         await resultMoved(tx, r, previousRun, sendRunId(next, request));
         if (!request.startsWith(chatRequestId(""))) continue;
