@@ -22,7 +22,9 @@ export type Origin =
   | { kind: "scheduled"; personId: string | null }
   | { kind: "order"; workstreamId: string }
   | { kind: "background"; payerOrder?: string; continuations?: string[]; changes?: string[]; funding?: (string | null)[]; hello?: true }
-  | { kind: "unknown"; asked?: readonly string[]; later?: ChatMessage[][]; continuations?: string[] };
+  // `sent`: the message a model switch sent what it carried with (./start.ts): the lead may answer it by name
+  // (./reply.ts), and the run speaks for its sender no more than for anyone.
+  | { kind: "unknown"; asked?: readonly string[]; sent?: readonly string[]; later?: ChatMessage[][]; continuations?: string[] };
 const unknown: Origin = { kind: "unknown" };
 
 /** A start can carry several unanswered messages. Every one must agree, including those without a person. */

@@ -9,9 +9,10 @@
 // - To whom (`eligible`): the person's messages that entered the running turn and no lead message answers yet. Entered:
 //   bound to one of the turn's runs by the sender (`lead_run_inputs`, ./requester.ts: what actually went into a turn,
 //   never the chat's badge); a turn of a recovery (`unknown`: a fresh session's backlog, an ask about an unanswered
-//   message) takes every unanswered message its model was handed. A message still queued for the model never counts,
-//   by name or by default. Unanswered: the hub's rule (./unanswered.ts `answers`): a lead message of words, no
-//   card, answers what came before it, unmarked, or only the ids it names (`addressed`). Never a message to another bot.
+//   message) takes every unanswered message its model was handed, those its own text asks about (`asked`) and the
+//   one it was sent with (`sent`). Any other message still queued for the model never counts, by name or by default.
+//   Unanswered: the hub's rule (./unanswered.ts `answers`): a lead message of words, no card, answers what came before
+//   it, unmarked, or only the ids it names (`addressed`). Never a message to another bot.
 // - What it answers: the ids its bubbles open with (`[m12] …`), each of them eligible; unmarked, the one eligible
 //   message when there is exactly one, marked so as it posts. Several eligible and none named is refused: the lead
 //   names which it answers, so a reply to A never counts as answering B, nor a message that came in after it. Nor
@@ -82,11 +83,14 @@ const notWaiting = (message: string) => new ToolError("invalid", message, "Answe
 
 /**
  * The person's messages in `r`'s chat no lead message answers yet, oldest first (ids `m<n>`): not held for a start,
- * not to another bot, not history; with whether the model was handed each (`queued` is not).
+ * not to another bot, not history; with whether the model was handed each (`queued` is not), and whether it is the
+ * turn's (`bound`): one of `ids`. Those come before the newest others, however many wait.
  */
-async function unanswered(tx: Tx, r: ProjectRef): Promise<{ id: string; handed: boolean }[]> {
-  const rows = await tx<{ id: string; handed: boolean }[]>`
-    select h.data ->> 'messageId' as id, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed from chat_messages h
+async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: string; handed: boolean; bound: boolean }[]> {
+  const rows = await tx<{ id: string; seq: number; handed: boolean; bound: boolean }[]>`
+    select h.data ->> 'messageId' as id, h.seq::float8 as seq, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed,
+      h.data ->> 'messageId' = any(${tx.array(ids, "text")}) as bound
+    from chat_messages h
     where h.machine_id = ${r.machineId} and h.project_id = ${r.projectId}
       and h.data ->> 'author' = 'human' and h.data -> 'history' is null and h.held = 0
       and not (h.data -> 'mentionFrom' is null and coalesce(jsonb_typeof(h.data -> 'mentions') = 'array' and jsonb_array_length(h.data -> 'mentions') > 0, false))
@@ -95,8 +99,8 @@ async function unanswered(tx: Tx, r: ProjectRef): Promise<{ id: string; handed: 
           and l.data ->> 'author' = 'lead' and l.data -> 'history' is null
           and l.data -> 'item' is null and btrim(coalesce(l.data ->> 'text', '')) <> ''
           and (not (l.data ? 'addressed') or l.data -> 'addressed' ? (h.data ->> 'messageId')))
-    order by h.seq desc limit ${UNANSWERED_MAX}`;
-  return rows.reverse();
+    order by bound desc, h.seq desc limit ${ids.length + UNANSWERED_MAX}`;
+  return rows.sort((x, y) => x.seq - y.seq);
 }
 
 /**
@@ -110,9 +114,12 @@ export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: st
   const inputRuns = [...turn.ids, ...turn.prior];
   const inputs = await tx<{ run_id: string; origin: Origin }[]>`select run_id, input::jsonb as origin from lead_run_inputs where machine_id = ${r.machineId} and project_id = ${r.projectId}
     and thread_machine = ${turn.machine} and thread_id = ${threadId} and run_id = any(${tx.array(inputRuns, "text")})`;
-  const bound = new Set(inputs.flatMap(({ origin }) => (origin.kind === "chat" ? origin.messageIds : [])));
+  // `asked`: what the run's own text asks it to answer (a restarted lead's first turn), handed with it whatever became
+  // of the send of each: one whose first turn was never recorded still shows queued. `sent`: the message a switch
+  // sent them with, the turn's too.
+  const bound = inputs.flatMap(({ origin }) => (origin.kind === "chat" ? origin.messageIds : origin.kind === "unknown" ? [...origin.asked ?? [], ...origin.sent ?? []] : []));
   const recovery = inputs.some(({ run_id, origin }) => origin.kind === "unknown" && turn.ids.includes(run_id));
-  const ids = (await unanswered(tx, r)).filter((m) => bound.has(m.id) || (recovery && m.handed)).map((m) => m.id);
+  const ids = (await unanswered(tx, r, bound)).filter((m) => m.bound || (recovery && m.handed)).map((m) => m.id);
   return { turn: turn.run, runs: turn.ids, ids };
 }
 
