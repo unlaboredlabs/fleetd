@@ -414,7 +414,8 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   expect(hash(toolList("worker"))).toBe("f9f0d3d57d18af74f5147b31ad615d73a82879b825e782da2819273fb429337f");
   expect(hash(toolList("lead"))).toBe("8aeb1f96a17bcfcc439cfac89d12286e7ce6538209ef8353ebf1ec2963bf97e3");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
-  expect(hash(briefs)).toBe("3d9952cb8b5ef7d61b3f1685cb5f80ca737fc6ffd938d9b667f128e49c329ac3");
+  expect(briefs[0]!.system).toContain(`git rebase origin/${branch}`);
+  expect(hash(briefs)).toBe("8f56d1c026c0ee8f38419258f8572ae9bfb1de7b705a41108c32dbba066cb7ae");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, gitTools(repos))))
     .toBe("09496dcf7ddba1fa7708fe4f09b01b10fcfcdd7e62faef3cca52d91d5b3c8a8b");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
