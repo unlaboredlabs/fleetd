@@ -40,7 +40,7 @@ import { taskMemory } from "../artifacts/memory.ts";
 import { deliverAtLaunch } from "../github/index.ts";
 import { prompts } from "../leads/prompts.ts";
 import { howLands } from "../train/how_lands.ts";
-import { agentRepo } from "fleetd/shared/git_agent";
+import { agentRepo, gitTools } from "fleetd/shared/git_agent";
 import { requireOrderAccount } from "../leads/requester.ts";
 import { nowhereYet } from "../leads/place.ts";
 import { worksIn } from "../leads/runs_on.ts";
@@ -245,10 +245,11 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
     if (account && "message" in account) throw new StartError(!(await machineLink(tx, m))?.linked, `${account.message} ${account.fix}`);
     const pr = task.pr !== undefined ? parsePrUrl(task.pr) : undefined;
     // Queueing, spill and restart must not silently change a gate review's model, effort or checkout.
-    const assigned = write && agentRepo(await repos.of(tx, r), task);
+    const list = write ? await repos.of(tx, r) : [];
+    const assigned = agentRepo(list, task);
     const review = reviewChoices ? await assignment(tx, task, m, reviewChoices) : undefined;
     return {
-      direct: assigned && await howLands(tx, assigned) === "fleetd",
+      git: assigned && await howLands(tx, assigned) === "fleetd" ? "fleetd" as const : gitTools(list, task),
       personal: order?.startedBy ? order : undefined,
       checkout,
       folder: m === RUNNER_ID && await folderReader(tx, task),
@@ -381,7 +382,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
     : renderTaskPrompt(set, {
         task,
         projectTitle: got.title,
-        ...(got.direct && { git: "fleetd" }),
+        ...(got.git && { git: got.git }),
         ...(brief ? { brief, doneWhen: doneWhenText(brief.doneWhen, 2000) } : {}),
         decisions: got.decisions,
         ...(branch !== undefined ? { branch } : {}),

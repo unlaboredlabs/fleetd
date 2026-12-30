@@ -5,7 +5,7 @@ import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { type ChangeInput, draftMutation, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
 import { agentRepo } from "fleetd/shared/git_agent";
 import { ToolError } from "fleetd/shared/errors";
-import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
+import { changeLabel, hostOf, isOwn, prUrl } from "fleetd/shared/git_host";
 import type { Caller, Service, Tx } from "../area.ts";
 import { forRepo } from "../github/index.ts";
 import { changed } from "../github/told.ts";
@@ -76,10 +76,13 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
   const threads = deps.threads ?? defaultThreads();
   if (action === "view" || action === "log") {
     const pull = await github.pull(...args, number);
-    const { runs, statuses } = await github.checks(...args, pull.head.sha, pull.base.ref);
+    const linked = isOwn(number) && await db.transaction(team, tx => own.get(tx, repo, number));
+    // CI on a writer’s branch is not CI on the commit the train made.
+    const sha = linked ? linked.landedSha ?? linked.landing?.sha : pull.head.sha;
+    const { runs, statuses } = sha ? await github.checks(...args, sha, pull.base.ref) : { runs: [], statuses: [] };
     if (action === "log") {
       const job = failedJob(runs, input.job);
-      const log = await github.jobLog(...args, job.id, job.job_id);
+      const log = !job.job_id && hostOf(repo).id === "gitcafe" ? undefined : await github.jobLog(...args, job.id, job.job_id);
       const tail = typeof log === "string" && tailOf(log);
       return { url: job.html_url || url, ...(tail ? { tail } : { message: "No log is available for this check." }) };
     }
@@ -89,7 +92,6 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
     const change = await db.transaction(team, tx => records.latestFor(tx, repo, number));
     if (!onGithub(repo)) return { ...result, reviews: (await (await hostClient(...args)).people(repo, [number])).get(number) };
     const discussion = await listThreads(threads, ...args, number);
-    const linked = isOwn(number) && await db.transaction(team, tx => own.get(tx, repo, number));
     if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
     return { ...result, reviews: change?.reviews, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
   }

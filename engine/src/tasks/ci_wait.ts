@@ -76,6 +76,7 @@ import { onGithub } from "../hosts/index.ts";
 import { otherReads } from "../hosts/reads.ts";
 import { failure } from "../log.ts";
 import { repos } from "../projects/store.ts";
+import type { TrainGithub } from "../train/host.ts";
 import { directCi } from "../train/own_checks.ts";
 import { canonical as changeNumber, get as storedChange } from "../train/own.ts";
 import { mainCi } from "../train/main_ci.ts";
@@ -188,7 +189,7 @@ export const monitorDue: JobHandler = async ({ tx, clock }, job) => {
 export type Open = (service: Service, team: string, repo: string) => Promise<{ github: Github; auth: Auth } | undefined>;
 
 /** How this instance reaches GitHub for the waits: the team's App, or a test's stand-in GitHub. */
-export const ciGithub = perInstance((): { open: Open } => ({ open: (service, team, repo) => forRepo(service, team, repo) }));
+export const ciGithub = perInstance((): { open: Open; train?: TrainGithub } => ({ open: (service, team, repo) => forRepo(service, team, repo) }));
 
 /** A refusal for GitHub's rate limit (the client's words for it): no failure of the wait, which reads again later. */
 const rateLimited = (error: unknown) => rateLimitedUntil(error) !== undefined;
@@ -264,8 +265,8 @@ async function readNow(service: Service, team: string, target: Target, limit: Pa
     if (!change.landing) return { kind: "running" };
     limit.check(service.clock.now());
     const sha = change.landing.sha;
-    const { TRAIN } = await import("../train/deps.ts");
-    const ci = await directCi(TRAIN.github, service, team, repo, change.base, sha, undefined);
+    const host = ciGithub(service).train ?? (await import("../train/deps.ts")).TRAIN.github;
+    const ci = await directCi(host, service, team, repo, change.base, sha, undefined);
     const latest = await current();
     if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha || ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };
     return { kind: "finished", label: sha.slice(0, 7), failing: ci.read.kind === "red" ? ci.read.runs.map(r => r.name) : [], total: ci.reported.length };
