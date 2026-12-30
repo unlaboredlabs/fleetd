@@ -218,10 +218,13 @@ export async function canStop(tx: Tx, repo: string, number: number, obsolete: st
   return (await pending(tx, repo, number)).length === 0;
 }
 
-/** It landed as `sha`. A second word of it changes nothing. */
-export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<void> {
-  await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null`;
+/** Only the first observer of a landing can have a draft to close. */
+export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<boolean> {
+  const [row] = await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs}
+    where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null
+    returning host_pr is not null and not host_closed as close_draft`;
   await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind like 'advance:%'`;
+  return row?.close_draft === true;
 }
 
 export async function withdraw(tx: Tx, repo: string, number: number, nowMs: number): Promise<void> {
