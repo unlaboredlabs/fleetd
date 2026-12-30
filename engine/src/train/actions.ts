@@ -18,7 +18,7 @@ import { sayHeld } from "./note.ts";
 import * as records from "./records.ts";
 import type { AfterDeps } from "./watched.ts";
 import { draftLink } from "./draft.ts";
-import { canonical } from "./own.ts";
+import { canonical, openThread } from "./own.ts";
 import { previousUndo, undo } from "./undo.ts";
 
 type Outside = Omit<Call, "tx">;
@@ -38,7 +38,7 @@ export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: P
   } else if (pr.state !== "closed" && change?.state !== "merging") {
     if (isGitHubRepo(repo)) can.push(pr.hold ? "release" : "hold", "withdraw");
     if (change && !records.TERMINAL_STATES.includes(change.state)) {
-      if (pr.queue?.canMerge && !pr.hold) can.push("merge");
+      if (pr.queue?.canMerge && !pr.hold && !await openThread(tx, repo, number)) can.push("merge");
       const train = await records.train(tx, repo);
       if (!train || mayMerge(caller, train.projectRef)) can.push("urgent");
     }
