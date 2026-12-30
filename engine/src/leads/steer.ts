@@ -16,7 +16,7 @@
 //   task the message continues starts once the steer's transaction commits. Only a matching receipt of a lead or human steer
 //   answers an open question. Peer messages have their own wake rules (src/tasks/message_wake.ts).
 import { computerRuns } from "../plugs.ts";
-import { isReviewer } from "../train/plan.ts";
+import { currentReviewer, isReviewer } from "../train/plan.ts";
 import type { HumanRequest, IntakeRef, ProjectRef, Steer, SteerBy, SteerMode, SteerSendInput, SteerSendOutput, SteerStage, SteerTarget, SteerWithdrawInput, SteerWithdrawOutput, Task, ThreadRef } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { launchIds } from "fleetd/hub/executor/launch_call";
@@ -287,6 +287,9 @@ export async function send(run: SendRun, by: By, req: SteerRequest): Promise<Ste
   if (!text) throw invalid("The steer has no text.");
   const [existing] = await tx<{ data: Steer }[]>`select data from steers where request = ${crid}`;
   if (existing) return existing.data;
+  if (to.task?.kind === "review" && to.task.state === "done" && !(await currentReviewer(tx, to.task.taskId, now))) {
+    throw invalid("This reviewer has finished and can't take more questions.", "Use review_read for its evidence or start a new read agent to investigate.");
+  }
   const draft: Omit<Steer, "id"> = {
     target: req.target,
     workstreamId: to.workstreamId,
