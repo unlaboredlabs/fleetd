@@ -508,8 +508,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     scrolled.current = { y: e.nativeEvent.contentOffset.y, length: e.nativeEvent.contentSize.height, at: Date.now() };
     // How far from the newest end, wherever the keyboard puts it.
     const y = e.nativeEvent.contentOffset.y - newestEnd();
-    // In a window far back, the cache keeps the newest end: opened again, the chat lands as it always does.
-    session.scrolledTo(chatKey, { offset: win !== undefined || y < AWAY / 3 ? 0 : Math.round(y) });
+    // In a window far back, the cache keeps the newest end while the session still tracks the window's anchor message.
+    const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
+    session.scrolledTo(chatKey, { offset: y < AWAY / 3 ? 0 : Math.round(y), newestSeq: chatNewestSeq, windowed: win !== undefined });
     // On its way to the newest end after a send: its own glide down is no reason to hold the rows still again, which
     // would stop it short as your message went in, under the composer.
     if (following.current) {
@@ -592,37 +593,54 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const reading = placed && focused && active;
   const lastSeq = chatState?.lastSeq;
   useEffect(() => {
-    if (reading && !drawerOpenRef.current && atNewest && lastSeq !== undefined && chat.loaded) dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
-  }, [reading, atNewest, lastSeq, chat.loaded, chatKey]);
+    if (reading && !drawerOpenRef.current && session.openKey === chatKey && atNewest && lastSeq !== undefined && chat.loaded) {
+      dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
+    }
+  }, [reading, atNewest, lastSeq, chat.loaded, chatKey, session]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
-  const seen = useRef({ reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded });
-  seen.current = { reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded };
+  const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
+  const seen = useRef({ reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq });
+  seen.current = { reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq };
   const readSeen = useCallback(() => {
-    if (drawerOpenRef.current) return;
+    if (drawerOpenRef.current || session.openKey !== seen.current.chatKey) return;
     const seq = seenSeq(onScreen.current);
     if (seen.current.reading && seq !== undefined) dispatchPrefs({ t: "read", key: seen.current.chatKey, seq });
-  }, []);
-  // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads when it closes — without
+  }, [session]);
+  // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads only when returning to this chat
+  // (never when closing because the user switched bots, opened Settings/New Bot, or followed a notification) — without
   // re-rendering Chat or its FlatList on drawer open/drag/close.
   useEffect(() => {
     drawerOpenRef.current = drawer?.isOpen() === true;
     if (drawer === null) return;
-    return drawer.subscribeOpen((open) => {
+    return drawer.subscribeOpen((open, leaving) => {
       drawerOpenRef.current = open;
-      if (!open) {
+      if (!open && !leaving && session.openKey === seen.current.chatKey) {
         readSeen();
         const s = seen.current;
         if (s.reading && s.atNewest && s.lastSeq !== undefined && s.loaded) dispatchPrefs({ t: "read", key: s.chatKey, seq: s.lastSeq });
       }
     });
-  }, [drawer, readSeen]);
+  }, [drawer, readSeen, session]);
   // FlatList takes these once.
   const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
-    // What shows, for the cache: the thread opens on it again after the app is closed.
+    // What shows, for the cache and in-session switching: the thread opens on it again after closing or switching bots.
     const rows = viewableItems.reduce((n, v) => Math.max(n, (v.index ?? 0) + 1), 0);
-    const seqs = onScreen.current.flatMap((r) => (r.t === "item" && r.item.message !== undefined ? [r.item.message.seq] : []));
-    if (rows > 0 && !seen.current.windowed) session.scrolledTo(seen.current.chatKey, { rows, oldestSeq: seqs.length === 0 ? undefined : Math.min(...seqs) });
+    let oldest: { seq: number; messageId: string } | undefined;
+    for (const r of onScreen.current) {
+      if (r.t === "item" && r.item.message !== undefined && (oldest === undefined || r.item.message.seq < oldest.seq)) {
+        oldest = r.item.message;
+      }
+    }
+    if (rows > 0) {
+      session.scrolledTo(seen.current.chatKey, {
+        rows,
+        oldestSeq: oldest?.seq,
+        anchorId: oldest?.messageId,
+        newestSeq: seen.current.newestSeq,
+        windowed: seen.current.windowed,
+      });
+    }
     readSeen();
   }).current;
   const viewability = useRef({ itemVisiblePercentThreshold: 60, minimumViewTime: 300 }).current;
@@ -655,12 +673,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // chat is open): land on it, lit, reading older pages first while the approval's card is further back than them. A
   // chat's notification tapped while it's open: its newest. The thread stays hidden for the moment it moves, so the
   // newest end doesn't show first.
-  const { messageId, requestId, tap } = route.params;
+  const { messageId, restoreId, requestId, tap } = route.params;
+  const targetId = messageId ?? restoreId;
+  const highlightTarget = messageId !== undefined || requestId !== undefined;
   // The message it lands on, measured as it's drawn, for aimOf.
-  const hitId = useMemo(() => messageId ?? (requestId === undefined ? undefined : cardOf(items, requestId)), [messageId, requestId, items]);
+  const hitId = useMemo(() => targetId ?? (requestId === undefined ? undefined : cardOf(items, requestId)), [targetId, requestId, items]);
   const hit = useRef<{ id: string; length: number } | null>(null);
   // Opened again where it was left: it has landed already.
-  const landed = useRef<string | null>(reopened === undefined ? null : `${messageId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`);
+  const landed = useRef<string | null>(reopened === undefined ? null : `${targetId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`);
   const [moving, setMoving] = useState(false);
   // The unread bar, drawn in the thread's first rows, and where the thread opens to show it.
   const unreadBar = useRef<HostInstance | null>(null);
@@ -673,12 +693,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return at < 0 ? INITIAL_ROWS : Math.max(INITIAL_ROWS, at + INITIAL_ROWS);
   });
   useLayoutEffect(() => {
-    const wanted = `${messageId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`;
+    const wanted = `${targetId ?? ""} ${requestId ?? ""} ${String(tap ?? 0)}`;
     if (landed.current === wanted) return;
     // Opened with unread messages its last-known ones hold, back to one already read: their bar is measured as it is
     // first drawn, and the thread opens there in that same frame, before the chat's page comes, rather than at the
     // newest end and then moving. A kept run that is all unread doesn't hold where they start: its page is waited for.
-    if (landed.current === null && messageId === undefined && requestId === undefined && unreadFrom !== undefined && unreadBar.current !== null && newestFirst.findIndex((r) => r.t === "unread") >= 6 && barHeld(items, unreadFrom)) {
+    if (landed.current === null && targetId === undefined && requestId === undefined && unreadFrom !== undefined && unreadBar.current !== null && newestFirst.findIndex((r) => r.t === "unread") >= 6 && barHeld(items, unreadFrom)) {
       const place = placeOf(unreadBar.current);
       if (place !== undefined) {
         landed.current = wanted;
@@ -690,13 +710,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
     if (!chat.loaded) return;
     // The page around it is on its way: landed on once it comes.
-    if (messageId !== undefined && opening?.at === messageId && farOpening(opening)) return;
+    if (targetId !== undefined && opening?.at === targetId && farOpening(opening)) return;
     if (newestFirst.length === 0) {
       landed.current = wanted;
       setPlaced(true);
       return;
     }
-    const found = landingOf(items, { messageId, requestId }, { hasOlder: chat.hasOlder, failed: chat.error !== undefined || olderError !== undefined });
+    const found = landingOf(items, { messageId: targetId, requestId }, { hasOlder: chat.hasOlder, failed: chat.error !== undefined || olderError !== undefined });
     if (found === "older") {
       if (!chat.loadingOlder) void session.loadOlder(chatKey);
       return;
@@ -710,8 +730,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (step === "wait") return;
     if (step === "failed") {
       closeWindow();
-      haptics.warning();
-      Alert.alert("The message didn't open", farFailure(opening));
+      if (highlightTarget) {
+        haptics.warning();
+        Alert.alert("The message didn't open", farFailure(opening));
+      }
     }
     // Landed on in a window just read: drawn there at once, as the thread around it is new.
     const fresh = found !== undefined && win?.at === found;
@@ -738,10 +760,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       };
       const find = (r: ThreadRow) => (target !== undefined ? r.t === "item" && r.item.message?.messageId === target : r.t === "unread");
       if (!scrollToRow(find, target !== undefined ? 0.5 : 1, !first && !fresh && !reduce, there)) there();
-      if (target !== undefined) setLit(target);
-      else if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
+      if (target !== undefined) {
+        if (highlightTarget) setLit(target);
+      } else if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
     }, 50);
-  }, [messageId, requestId, tap, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce]);
+  }, [messageId, restoreId, requestId, tap, targetId, highlightTarget, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce]);
   // Never hidden for long, wherever it got to.
   useEffect(() => {
     if (!moving) return;

@@ -142,7 +142,7 @@ export type RootParams = {
    * chat's own, with no message or approval, at its newest). `at`: opened again after the app was closed, scrolled
    * where it was (cache.ts OpenChat): `offset` points up from its newest end, its newest `rows` drawn from the first.
    */
-  Chat: { key: Key; messageId?: string; requestId?: string; tap?: number; at?: { offset: number; rows: number } };
+  Chat: { key: Key; messageId?: string; restoreId?: string; requestId?: string; tap?: number; at?: { offset: number; rows: number } };
   /** A project's or agent's live screen, full screen over its chat (screens/Screen.tsx). */
   Screen: { key: Key; sessionId: string };
   /** A chat's open screens, a sheet from its strip over the composer (screens/ScreenList.tsx). */

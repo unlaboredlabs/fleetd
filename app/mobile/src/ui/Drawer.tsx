@@ -95,7 +95,7 @@ function FrozenList({ visible, children }: { visible: boolean; children: ReactEl
 
 export interface DrawerHandle {
   readonly open: (instant?: boolean) => void;
-  readonly close: (instant?: boolean) => void;
+  readonly close: (instant?: boolean, leaving?: boolean) => void;
   readonly isOpen: () => boolean;
 }
 
@@ -135,7 +135,8 @@ export function DrawerLayout({
   const [fullWidth, setFullWidth] = useState(() => !wide && noChat);
   const openRef = useRef(open);
   openRef.current = open;
-  const openListeners = useRef(new Set<(next: boolean) => void>());
+  const animatingClose = useRef(false);
+  const openListeners = useRef(new Set<(next: boolean, leaving: boolean) => void>());
   const activeRef = useRef(!wide && listVisible);
   const activeListeners = useRef(new Set<(next: boolean) => void>());
   useEffect(() => {
@@ -165,8 +166,13 @@ export function DrawerLayout({
   useEffect(() => {
     openX.value = desiredOpenX;
     if (wide) {
+      animatingClose.current = false;
       cancelAnimation(translateX);
       translateX.value = 0;
+      if (openRef.current) {
+        openRef.current = false;
+        onOpenChange?.(false);
+      }
       setOpen(false);
       setFullWidth(false);
       setListVisible(true);
@@ -174,13 +180,14 @@ export function DrawerLayout({
     }
     if (openRef.current) {
       translateX.value = desiredOpenX;
-    } else if (!noChatRef.current) {
+    } else if (!noChatRef.current && !animatingClose.current) {
       // Coming back from wide mode with a chat open: the sheet sits closed at translateX = 0.
       setListVisible(false);
     }
-  }, [wide, desiredOpenX, openX, translateX]);
+  }, [wide, desiredOpenX, openX, translateX, onOpenChange]);
 
   const finishClose = useCallback(() => {
+    animatingClose.current = false;
     if (!openRef.current && !noChatRef.current) {
       setListVisible(false);
       setFullWidth(false);
@@ -188,15 +195,16 @@ export function DrawerLayout({
   }, []);
 
   const commitOpen = useCallback(
-    (next: boolean, haptic: boolean) => {
+    (next: boolean, haptic: boolean, leaving = false) => {
       const changed = next !== openRef.current;
       openRef.current = next;
       setOpen(next);
       if (next) setListVisible(true);
       if (changed) {
+        if (!next) Keyboard.dismiss();
         if (haptic) haptics.tap();
         onOpenChange?.(next);
-        for (const listener of openListeners.current) listener(next);
+        for (const listener of openListeners.current) listener(next, leaving);
         if (Platform.OS === "ios" && !noChatRef.current) {
           void AccessibilityInfo.isScreenReaderEnabled().then((on) => {
             if (on) AccessibilityInfo.announceForAccessibility(next ? "Chats list open" : "Chats list closed");
@@ -207,21 +215,29 @@ export function DrawerLayout({
     [onOpenChange],
   );
 
+  const dismissKeyboard = useCallback(() => {
+    Keyboard.dismiss();
+  }, []);
+
   const onDragStart = useCallback(() => {
+    animatingClose.current = false;
     Keyboard.dismiss();
     setListVisible(true);
   }, []);
 
   const animateTo = useCallback(
-    (next: boolean, velocity = 0, instant = false, haptic = true) => {
+    (next: boolean, velocity = 0, instant = false, haptic = true, leaving = false) => {
       if (wide) return;
       const to = next ? (noChatRef.current ? windowWidth : targetListWidth) : 0;
       if (next) {
+        animatingClose.current = false;
         Keyboard.dismiss();
         setListVisible(true);
         if (noChatRef.current) setFullWidth(true);
+      } else {
+        animatingClose.current = !instant;
       }
-      commitOpen(next, haptic);
+      commitOpen(next, haptic, leaving);
       if (instant) {
         cancelAnimation(translateX);
         translateX.value = to;
@@ -242,8 +258,8 @@ export function DrawerLayout({
   );
 
   const openDrawer = useCallback((instant = false) => animateTo(true, 0, instant, !instant), [animateTo]);
-  const closeDrawer = useCallback((instant = false) => animateTo(false, 0, instant, !instant), [animateTo]);
-  const subscribeOpen = useCallback((listener: (next: boolean) => void) => {
+  const closeDrawer = useCallback((instant = false, leaving = false) => animateTo(false, 0, instant, !instant, leaving), [animateTo]);
+  const subscribeOpen = useCallback((listener: (next: boolean, leaving: boolean) => void) => {
     openListeners.current.add(listener);
     return () => {
       openListeners.current.delete(listener);
@@ -274,16 +290,22 @@ export function DrawerLayout({
       return;
     }
     if (noChat && (!prevNoChat.current || prevWide.current)) {
+      animatingClose.current = false;
       setFullWidth(true);
       setListVisible(true);
       openRef.current = true;
       setOpen(true);
       openX.value = windowWidth;
       translateX.value = windowWidth;
+    } else if (!noChat && prevNoChat.current && !animatingClose.current) {
+      // Left full-width Home (e.g. a notification or link called close(true) before noChat flipped false).
+      setFullWidth(false);
+      openX.value = targetListWidth;
+      if (!openRef.current) setListVisible(false);
     }
     prevWide.current = false;
     prevNoChat.current = noChat;
-  }, [wide, noChat, windowWidth, openX, translateX]);
+  }, [wide, noChat, windowWidth, targetListWidth, openX, translateX]);
 
   // Android hardware Back button closes the open drawer first before exiting the app.
   useEffect(() => {
@@ -369,6 +391,7 @@ export function DrawerLayout({
         "worklet";
         closeDragging.value = true;
         startX.value = translateX.value;
+        runOnJS(dismissKeyboard)();
       })
       .onUpdate((e) => {
         "worklet";
@@ -388,7 +411,7 @@ export function DrawerLayout({
         }
       });
     return Gesture.Race(closePan, closeTap);
-  }, [closeDragging, startX, translateX, openX, settleOnUi]);
+  }, [closeDragging, startX, translateX, openX, settleOnUi, dismissKeyboard]);
 
   const sheetShadowStyle = useAnimatedStyle(() => {
     if (wide) {

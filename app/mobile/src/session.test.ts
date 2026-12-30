@@ -754,22 +754,62 @@ describe("Session", () => {
     expect(s3).toBe(s2);
   });
 
-  it("remembers each chat's scroll place across switches within the session", () => {
-    const { session } = setup();
+  it("remembers each chat's scroll place across switches and falls back to anchorId when trimmed or shifted", async () => {
+    const { hub, session } = setup();
+    const makeMsgs = (prefix: string, from: number, to: number, projectRef = REF) =>
+      Array.from({ length: to - from + 1 }, (_, i) =>
+        message(from + i, `msg ${from + i}`, { messageId: `${prefix}-${from + i}`, projectRef }),
+      );
+
+    // Load 200 messages in KEY (two pages: 101..200 then older 1..100).
     session.openChat(KEY);
-    session.scrolledTo(KEY, { offset: 640, rows: 14 });
-    expect(session.scrollPlace(KEY)).toEqual({ offset: 640, rows: 14 });
+    hub.answer("chat_history", { ...page(makeMsgs("a", 101, 200)), moreBefore: true });
+    await flush();
+    expect(session.state.chats[KEY]?.messages.length).toBe(100);
+
+    const older = session.loadOlder(KEY);
+    hub.answer("chat_history", { ...page(makeMsgs("a", 1, 100)), moreBefore: false });
+    await older;
+    await flush();
+    expect(session.state.chats[KEY]?.messages.length).toBe(200);
+
+    // 1. Scrolled to seq 150 (within newest 120): intact & unshifted across switch -> instant { at }.
+    session.scrolledTo(KEY, { offset: 640, rows: 14, oldestSeq: 150, anchorId: "a-150", newestSeq: 200 });
+    expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 14 } });
 
     session.openChat(SHOP_KEY);
+    hub.answer("chat_history", page(makeMsgs("s", 1, 20, { machineId: "m1", projectId: "shop" })));
+    await flush();
     expect(session.scrollPlace(SHOP_KEY)).toBeUndefined();
-    session.scrolledTo(SHOP_KEY, { offset: 220, rows: 5 });
+    // Switching away trimmed KEY to 120 messages (81..200), which still includes seq 150 and newestSeq 200.
+    expect(session.state.chats[KEY]?.messages[0]?.seq).toBe(81);
+    expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 14 } });
 
-    // Switching back preserves both chats' scroll places.
+    // 2. New message arrives in KEY while away (seq 201): pixel offset from bottom shifted -> falls back to restoreId.
+    hub.link.frame({
+      t: "event",
+      seq: 20,
+      at: AT,
+      type: "chat.message",
+      data: { projectRef: REF, message: message(201, "new", { messageId: "a-201" }) },
+    });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-150" });
+
+    // 3. Scrolled far back to seq 40 in a 200+ message chat, switch away (trimmed to newest 120): falls back to restoreId "a-40".
     session.openChat(KEY);
-    expect(session.scrollPlace(KEY)).toEqual({ offset: 640, rows: 14 });
-    expect(session.scrollPlace(SHOP_KEY)).toEqual({ offset: 220, rows: 5 });
+    hub.answer("chat_history", { ...page(makeMsgs("a", 102, 201)), moreBefore: true });
+    await flush();
+    const older2 = session.loadOlder(KEY);
+    hub.answer("chat_history", { ...page(makeMsgs("a", 1, 101)), moreBefore: false });
+    await older2;
+    await flush();
+    session.scrolledTo(KEY, { offset: 3200, rows: 160, oldestSeq: 40, anchorId: "a-40", newestSeq: 201 });
+    session.openChat(SHOP_KEY);
+    expect(session.state.chats[KEY]?.messages[0]?.seq).toBeGreaterThan(40);
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-40" });
 
-    // Scrolling back to the newest end clears the saved offset.
+    // 4. Scrolling back to the newest end clears the saved place.
+    session.openChat(KEY);
     session.scrolledTo(KEY, { offset: 0, rows: 0 });
     expect(session.scrollPlace(KEY)).toBeUndefined();
     session.stop();

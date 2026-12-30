@@ -449,8 +449,21 @@ const LazySignInAgain = lazyMount(() => {
   };
 });
 
-/** Notifies DeferredNotifyAsk when the drawer opens over a chat (leaving the chat to browse the list). */
-let onDrawerOpenNotify: (() => void) | null = null;
+/** Tracks whether the swipe-aside drawer is open so DeferredNotifyAsk and NotifyAsk treat the open list as Home. */
+let drawerOpenState = false;
+const drawerOpenListeners = new Set<(open: boolean) => void>();
+const isDrawerOpenNotify = (): boolean => drawerOpenState;
+const subscribeDrawerOpenNotify = (listener: (open: boolean) => void): (() => void) => {
+  drawerOpenListeners.add(listener);
+  return () => {
+    drawerOpenListeners.delete(listener);
+  };
+};
+const setDrawerOpenNotify = (open: boolean): void => {
+  if (drawerOpenState === open) return;
+  drawerOpenState = open;
+  for (const listener of drawerOpenListeners) listener(open);
+};
 
 /** Defers loading NotifyAsk until the person has visited a chat and returned to Chats (or opened the chats list). */
 function DeferredNotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> }) {
@@ -461,29 +474,27 @@ function DeferredNotifyAsk({ nav }: { nav: NavigationContainerRef<RootParams> })
     if (ready) return;
     const read = () => {
       if (!nav.isReady()) return;
-      const screen = nav.getRootState()?.routes.at(-1)?.name;
+      const screen = drawerOpenState ? "Home" : nav.getRootState()?.routes.at(-1)?.name;
       place.current = notificationPlace(place.current, screen);
       if (place.current === "left") setReady(true);
     };
-    const onDrawerOpen = () => {
-      place.current = notificationPlace(place.current, "Home");
-      if (place.current === "left") setReady(true);
-    };
-    onDrawerOpenNotify = onDrawerOpen;
     read();
-    const off = nav.addListener("state", read);
+    const offNav = nav.addListener("state", read);
+    const offDrawer = subscribeDrawerOpenNotify(read);
     return () => {
-      if (onDrawerOpenNotify === onDrawerOpen) onDrawerOpenNotify = null;
-      off();
+      offNav();
+      offDrawer();
     };
   }, [nav, ready]);
-  return ready ? <LazyNotifyAsk nav={nav} since={opened} initialPlace="left" /> : null;
+  return ready ? <LazyNotifyAsk nav={nav} since={opened} initialPlace="left" isDrawerOpen={isDrawerOpenNotify} subscribeDrawerOpen={subscribeDrawerOpenNotify} /> : null;
 }
 
 let taps = 0;
 
 /** Active drawer handle from Root so notifications, shortcuts and Open Approvals can open or close it cleanly. */
 let activeDrawer: DrawerHandle | null = null;
+/** Clears Root's reopenOnReturn flag before a notification or link resets the stack, so its destination isn't covered by the list. */
+let clearReopenOnReturn: (() => void) | null = null;
 
 /**
  * Opens where a tapped notification goes, an approval's chat at its card, a screen's live view over its chat (push.ts
@@ -493,8 +504,9 @@ const go = (route: Route, state: Pick<State, "requests" | "requestsRead" | "proj
   // A new sign-in's: this hub's Devices, to sign it out there; another hub's (shown before a switch) just opens the app.
   if (route.t === "devices") {
     if (sameHub(route.hub, hub)) {
+      clearReopenOnReturn?.();
       nav.reset(devicesStack(nav.getRootState()?.routes ?? []) as Parameters<typeof nav.reset>[0]);
-      activeDrawer?.close(true);
+      activeDrawer?.close(true, true);
     }
     return true;
   }
@@ -502,8 +514,9 @@ const go = (route: Route, state: Pick<State, "requests" | "requestsRead" | "proj
   if (at === undefined) return false;
   if (at === null || tapGoesNowhere(state.projects, at)) return true;
   // A screen that won't let go (an edited skill's "Discard changes?") keeps the stack as it is.
+  clearReopenOnReturn?.();
   nav.reset(tappedStack(nav.getRootState()?.routes ?? [], at, ++taps) as Parameters<typeof nav.reset>[0]);
-  activeDrawer?.close(true);
+  activeDrawer?.close(true, true);
   return true;
 };
 
@@ -877,8 +890,14 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
 
   useEffect(() => {
     askBeside = setAsked;
+    const clear = () => {
+      reopenOnReturn.current = false;
+    };
+    clearReopenOnReturn = clear;
     return () => {
       askBeside = null;
+      if (clearReopenOnReturn === clear) clearReopenOnReturn = null;
+      setDrawerOpenNotify(false);
       setAsked(undefined);
     };
   }, []);
@@ -900,8 +919,8 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
   const openFromList = useCallback(
     (key: Key, messageId?: string) => {
       reopenOnReturn.current = false;
-      openBeside(key, messageId, session);
-      drawerRef.current?.close(false);
+      const switched = openBeside(key, messageId, session);
+      drawerRef.current?.close(false, switched);
     },
     [session],
   );
@@ -910,7 +929,7 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
     (push: () => void, restoreOnBack: boolean) => {
       if (!wide && drawerRef.current?.isOpen() === true) {
         reopenOnReturn.current = restoreOnBack && !stackTop.noChat;
-        drawerRef.current.close(true);
+        drawerRef.current.close(true, true);
       }
       push();
     },
@@ -931,7 +950,7 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
   );
 
   const onDrawerOpenChange = useCallback((open: boolean) => {
-    if (open) onDrawerOpenNotify?.();
+    setDrawerOpenNotify(open);
   }, []);
 
   const chatsList = useMemo(() => <ChatsBeside />, []);
@@ -990,24 +1009,26 @@ const besideList = (routes: readonly { name: string; key: string }[], key: strin
 /**
  * A chat picked in the list beside the chat's pane: the one open already takes the new params (a search hit in it),
  * any other takes the pane's whole stack, over Home, in place of whatever was there, restoring its scroll place.
+ * Returns true when switching to another chat (so the closing drawer doesn't mark the previous chat read).
  */
-const openBeside = (key: Key, messageId: string | undefined, session: Session): void => {
-  if (!nav.isReady()) return;
+const openBeside = (key: Key, messageId: string | undefined, session: Session): boolean => {
+  if (!nav.isReady()) return false;
   const routes = nav.getRootState()?.routes ?? [];
   const top = routes[routes.length - 1];
   if (top?.name === "Chat" && openChatKey(routes) === key) {
-    if (messageId !== undefined) nav.navigate("Chat", { key, messageId });
-    return;
+    if (messageId !== undefined) nav.navigate("Chat", { key, messageId, tap: ++taps });
+    return false;
   }
-  const at = messageId === undefined ? session.scrollPlace(key) : undefined;
+  const place = messageId === undefined ? session.scrollPlace(key) : undefined;
   const params = {
     key,
-    ...(messageId === undefined ? {} : { messageId }),
-    ...(at === undefined ? {} : { at }),
+    ...(messageId === undefined ? {} : { messageId, tap: ++taps }),
+    ...(place === undefined ? {} : "at" in place ? { at: place.at } : { restoreId: place.restoreId }),
   };
   session.openChat(key);
   const home = routes[0];
   nav.reset({ index: 1, routes: [home ?? { name: "Home" }, { name: "Chat", params }] } as Parameters<typeof nav.reset>[0]);
+  return true;
 };
 
 /** The chat open in the root stack while the list is beside it, so the list marks its row. */

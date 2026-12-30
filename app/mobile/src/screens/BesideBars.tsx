@@ -65,6 +65,7 @@ export function BesideBottom({
   filtered,
   filterLabel,
   onPick,
+  search,
   onSearch,
   onFocus,
 }: {
@@ -73,6 +74,7 @@ export function BesideBottom({
   filtered: boolean;
   filterLabel: string;
   onPick: (f: Filter) => void;
+  search: string;
   onSearch: (text: string) => void;
   onFocus: () => void;
 }) {
@@ -95,6 +97,7 @@ export function BesideBottom({
             <TextInput
               placeholder="Search"
               placeholderTextColor={t.secondary}
+              value={search}
               onChangeText={onSearch}
               onFocus={onFocus}
               returnKeyType="search"

@@ -150,10 +150,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const state = useHubSelect((store) => chatsState(store, query !== "" || shownQuery !== ""), shallowEqual) ?? chatsState(session.state, query !== "" || shownQuery !== "");
   const { found, asking, failed: findFailed } = useFound(session, query, findShown(state.hub));
   const noBots = state.projects !== undefined && Object.keys(state.projects).length === 0;
-  // A link's filter (Open Approvals: Needs You), each time it's opened.
+  // A link's filter (Open Approvals: Needs You), each time it's opened. Clear any active search query so the filter shows instead of stale results.
   const asked = beside === null ? route.params : beside.asked;
   useEffect(() => {
-    if (!noBots && asked?.filter !== undefined) setFilter(asked.filter);
+    if (!noBots && asked?.filter !== undefined) {
+      setTyped("");
+      setFilter(asked.filter);
+    }
   }, [asked?.filter, asked?.at, noBots]);
   const refreshing = useRefreshing(state.projects, state.hub.phase);
   // The list's stack holds the open row (App.tsx ChatsHome), so a touch on its bars closes it too. Leaving the list
@@ -670,6 +673,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             filtered={filter !== "all"}
             filterLabel={filterLabel(filter)}
             onPick={pick}
+            search={typed}
             onSearch={setTyped}
             onFocus={() => {
               swiped.close();

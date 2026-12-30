@@ -82,6 +82,22 @@ export interface CacheStore {
 /** An open chat at its newest end. */
 const NEWEST: OpenAt = { offset: 0, rows: 0, oldestSeq: undefined };
 
+/** In-session scroll record kept across bot switches: adds the visible anchor message and newest seq for safe restore. */
+interface SavedScroll extends OpenAt {
+  readonly anchorId?: string | undefined;
+  readonly newestSeq?: number | undefined;
+}
+
+export interface ScrollUpdate extends Partial<OpenAt> {
+  readonly anchorId?: string | undefined;
+  readonly newestSeq?: number | undefined;
+  readonly windowed?: boolean;
+}
+
+export type ScrollPlace =
+  | { readonly at: { readonly offset: number; readonly rows: number } }
+  | { readonly restoreId: string };
+
 /**
  * How long after a change what the cache keeps is written: a message on its way soon, as iOS may end the app at any
  * time; the rest (the chats as last seen, the approvals), which the next snapshot reads again, in one write a while
@@ -181,7 +197,7 @@ export class Session {
   /** Where the open chat is scrolled to, kept with it when the app goes behind (cache.ts OpenChat). */
   #openAt: OpenAt = NEWEST;
   /** Per-chat scroll places kept in memory across chat switches in this session so returning to a chat restores its place. */
-  readonly #scrollPlaces = new Map<Key, OpenAt>();
+  readonly #scrollPlaces = new Map<Key, SavedScroll>();
   /** The chat open when the app was last closed, until it opens again: where it was scrolled to. */
   #reopen: { readonly key: Key; readonly at: OpenAt } | undefined;
   #registered = false;
@@ -419,7 +435,13 @@ export class Session {
   openChat(key: Key | null): void {
     const changed = key !== this.#open;
     if (changed) {
-      this.#openAt = key !== null && key === this.#reopen?.key ? this.#reopen.at : (key !== null ? this.#scrollPlaces.get(key) : undefined) ?? NEWEST;
+      const saved = key !== null ? this.#scrollPlaces.get(key) : undefined;
+      this.#openAt =
+        key !== null && key === this.#reopen?.key
+          ? this.#reopen.at
+          : saved !== undefined
+            ? { offset: saved.offset, rows: saved.rows, oldestSeq: saved.oldestSeq }
+            : NEWEST;
       this.#cacheDirty = true;
     }
     this.#reopen = undefined;
@@ -460,25 +482,71 @@ export class Session {
   }
 
   /** Where the open chat is scrolled to now (Chat.tsx), for the cache and in-session switching. */
-  scrolledTo(key: Key, at: Partial<OpenAt>): void {
+  scrolledTo(key: Key, at: ScrollUpdate): void {
     if (key !== this.#open) return;
-    const prev = this.#openAt;
-    if (
-      (at.offset === undefined || at.offset === prev.offset) &&
-      (at.rows === undefined || at.rows === prev.rows) &&
-      (at.oldestSeq === undefined || at.oldestSeq === prev.oldestSeq)
-    ) {
+    const prevSaved = this.#scrollPlaces.get(key) ?? { ...this.#openAt };
+    if (at.windowed === true) {
+      // FarWindow keeps its own anchor across switches; disk cache stays at offset 0.
+      if (this.#openAt.offset !== 0) {
+        this.#openAt = { ...this.#openAt, offset: 0 };
+        this.#cacheDirty = true;
+      }
+      if (at.anchorId !== undefined && at.anchorId !== prevSaved.anchorId) {
+        this.#scrollPlaces.set(key, { ...prevSaved, anchorId: at.anchorId });
+      }
       return;
     }
-    this.#openAt = { ...prev, ...at };
-    this.#scrollPlaces.set(key, this.#openAt);
-    this.#cacheDirty = true;
+    const prev = this.#openAt;
+    const openChanged =
+      (at.offset !== undefined && at.offset !== prev.offset) ||
+      (at.rows !== undefined && at.rows !== prev.rows) ||
+      (at.oldestSeq !== undefined && at.oldestSeq !== prev.oldestSeq);
+    if (openChanged) {
+      this.#openAt = {
+        offset: at.offset ?? prev.offset,
+        rows: at.rows ?? prev.rows,
+        oldestSeq: at.oldestSeq !== undefined ? at.oldestSeq : prev.oldestSeq,
+      };
+      this.#cacheDirty = true;
+    }
+    const nextSaved: SavedScroll = {
+      ...this.#openAt,
+      anchorId: at.anchorId !== undefined ? at.anchorId : prevSaved.anchorId,
+      newestSeq: at.newestSeq !== undefined ? at.newestSeq : prevSaved.newestSeq,
+    };
+    if (nextSaved.offset <= 0) {
+      this.#scrollPlaces.delete(key);
+    } else if (
+      openChanged ||
+      nextSaved.anchorId !== prevSaved.anchorId ||
+      nextSaved.newestSeq !== prevSaved.newestSeq
+    ) {
+      this.#scrollPlaces.set(key, nextSaved);
+    }
   }
 
-  /** Where `key` was last scrolled to during this session, if scrolled up from the newest end. */
-  scrollPlace(key: Key): { readonly offset: number; readonly rows: number } | undefined {
-    const at = this.#scrollPlaces.get(key);
-    return at !== undefined && at.offset > 0 ? { offset: at.offset, rows: at.rows } : undefined;
+  /**
+   * Where `key` was last scrolled to during this session: returns an instant `{ at }` only while the held messages
+   * still contain `oldestSeq` and no newer messages shifted the offset from the bottom; otherwise falls back to the
+   * saved `{ restoreId }` anchor so trimmed or updated long chats reopen on the message you were reading.
+   */
+  scrollPlace(key: Key): ScrollPlace | undefined {
+    const saved = this.#scrollPlaces.get(key);
+    if (saved === undefined) return undefined;
+    if (this.#state.windows[key] !== undefined) {
+      return saved.anchorId !== undefined ? { restoreId: saved.anchorId } : undefined;
+    }
+    if (saved.offset <= 0) return undefined;
+    const msgs = this.#state.chats[key]?.messages;
+    const intact =
+      msgs !== undefined &&
+      msgs.length > 0 &&
+      saved.oldestSeq !== undefined &&
+      msgs[0]!.seq <= saved.oldestSeq &&
+      saved.newestSeq !== undefined &&
+      msgs[msgs.length - 1]!.seq === saved.newestSeq;
+    if (intact) return { at: { offset: saved.offset, rows: saved.rows } };
+    return saved.anchorId !== undefined ? { restoreId: saved.anchorId } : undefined;
   }
 
   async loadOlder(key: Key): Promise<void> {

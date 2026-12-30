@@ -9,7 +9,7 @@ export interface DrawerActions {
   /** True while the drawer sheet is away from rest (dragging, open, or animating shut). */
   readonly isActive: () => boolean;
   /** Subscribes to logical open-state changes without causing React re-renders of the chat thread. */
-  readonly subscribeOpen: (listener: (open: boolean) => void) => () => void;
+  readonly subscribeOpen: (listener: (open: boolean, leaving: boolean) => void) => () => void;
   /** Subscribes to active-motion state changes without causing React re-renders of the chat thread. */
   readonly subscribeActive: (listener: (active: boolean) => void) => () => void;
   /** Guard wrapper rendered by DrawerLayout to claim horizontal drags inside inner controls. */
