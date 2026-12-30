@@ -22,7 +22,7 @@
 // A path that both made the same isn't refused, but the place still has a change there that the sender hadn't seen, and
 // refuses the next one made without it. A folder that went there and was made again counts as removed. Nothing is taken
 // in a file that stays.
-import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
+import { BadMessage, LIMITS, list, maybe, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
  * all its lots, or, if it `left` something, until the computer says that is gone. The record holds these facts and
@@ -76,6 +76,8 @@ export type Lot = {
   /** From 0. Piece 0 begins the lot anew. */
   piece: number;
   last: boolean;
+  /** True only for a fresh disk's first replay, before any agent has run on it. */
+  initial?: boolean;
   entries: Entry[];
 };
 
@@ -174,7 +176,7 @@ export function lot(m: Record<string, unknown>, data: Uint8Array): Lot {
   const entries = list(m.entries, "entries", entry);
   if (entries.reduce((sum, e) => sum + e.size, 0) !== data.length) throw new BadMessage("a lot whose sizes aren't its data's");
   const no = whole(m.no, "no", 1);
-  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), entries };
+  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), ...maybe(m, "initial", yes), entries };
 }
 
 export function got(m: Record<string, unknown>): Got {

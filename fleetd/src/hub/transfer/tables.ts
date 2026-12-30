@@ -223,6 +223,7 @@ export const REBUILT: Record<string, string> = {
 
 /** The tables that stay behind, each with why. */
 export const LEFT_OUT: Record<string, string> = {
+  chat_inbox_answers: "answers given in an inbox, held some seconds for Undo: a question whose answer had not gone out still waits in the new workspace",
   host_apps: "the workspace's own app on GitCafe and on Origin, and its key: the cloud has its own app on each, so an admin connects the host again there",
   google_connection: "the workspace's Google sign-ins and its own Composio key: the cloud has its own, so a person signs in to each Google account again there",
   mail_watches: "New mail's looks and its watches at the old workspace's service: the new one watches its own Google accounts",

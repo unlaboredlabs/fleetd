@@ -126,4 +126,3 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
     </div>
   );
 }
-

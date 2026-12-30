@@ -598,6 +598,8 @@ export class FakeKeeper {
   readonly refusals: Refused[] = [];
   /** Gates that are through: every change made there before is in the record. */
   readonly gated = new Set<number>();
+  /** Whether each completed gate reported an incomplete scan (`undefined` from an older place). */
+  readonly gatedIncomplete = new Map<number, boolean | undefined>();
   #link: LinkEnd | undefined;
   #ready = false;
   #aside = new Aside();
@@ -686,8 +688,8 @@ export class FakeKeeper {
     // Before the disk's first lot there is nothing to build on: that one has everything.
     if (record.lot) this.#lot(made, record.lot);
   }
-  gate(sleep = false): number {
-    this.#send({ t: "gate", n: ++this.#gates, ...(sleep ? { sleep } : {}) });
+  gate(sleep = false, check = false): number {
+    this.#send({ t: "gate", n: ++this.#gates, ...(sleep ? { sleep } : {}), ...(check ? { check } : {}) });
     return this.#gates;
   }
 
@@ -825,7 +827,10 @@ export class FakeKeeper {
         o.end = m;
         this.#send({ t: "saved", op: m.op });
       } else if (m.t === "home") for (const op of m.ops) record.ops.get(op)!.home = true;
-      else this.gated.add(m.n);
+      else {
+        this.gated.add(m.n);
+        this.gatedIncomplete.set(m.n, m.incomplete);
+      }
       this.#waiting.delete(key);
     }
   }

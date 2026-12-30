@@ -30,13 +30,14 @@ import { isoMs } from "fleetd/hub/store/time";
 import { CAP_BROWSER, CAP_SCREEN_CONTROL, RECORDING_FILES, type RecordingFileName, type ScreenControlResult } from "fleetd/shared/screens_wire";
 import { CAP_BROWSER_RTC } from "fleetd/shared/node_link";
 import { randomUUID } from "node:crypto";
-import { allows, allowsEverywhere, type Call, type Caller, failure, isHuman, numberOf, projectExists, requireRole, type Service, type Tx, unknownProject } from "../area.ts";
+import { afterCommit, allows, allowsEverywhere, type Call, type Caller, failure, isHuman, numberOf, projectExists, requireRole, type Service, type Tx, unknownProject } from "../area.ts";
 import { can, live, stepOf } from "./live.ts";
 import { objects } from "../artifacts/objects.ts";
 import { OURS } from "../machines/ours.ts";
 import { waitsOf } from "./screens.ts";
 import { seams } from "./seams.ts";
 import { announce, CONTROL_WAIT, getOn, heldUntilOn, list, liveSessions, markAskedAgain, outlivesMs, MAX_GB, pieceAt, readPiece, retentionOn, runsOn, runsOnMany, save, setRetention } from "./store.ts";
+import { retell } from "../chat/messages.ts";
 import { leadGet } from "../leads/lead_wakes.ts";
 import { starts } from "../tasks/launch.ts";
 import { send } from "../tasks/queue/index.ts";
@@ -200,6 +201,22 @@ async function tellAgent(tx: Tx, service: Service, session: BrowserSession, line
     await send({ tx, clock: service.clock }, { machineId: session.projectRef.machineId, threadId }, line, `${key}:${session.sessionId}:${randomUUID()}`, undefined, { mode: "boundary" });
   }
   return false;
+}
+
+/** The hub's `declinedLine`. */
+export const declinedLine = (id: string) =>
+  `The person dismissed your request to take over screen ${id}: they won't do it now. Go on without it if you can, or say what is left undone.`;
+
+/** A person dismisses the request to take screen `id` over (the hub's `dismissTakeover`): it stays its agent's, asks no more, and the agent is told. */
+export async function dismissTakeover({ tx, team, caller, service }: Call, id: string, askedAt: string): Promise<void> {
+  const session = await personsScreen(tx, caller, id, "dismisses a request to take over", true);
+  if (session.state !== "live" || session.control !== "agent" || session.takeoverReason === undefined) return;
+  if ((session.asked?.at ?? session.startedAt) !== askedAt) return;
+  const { takeoverReason: _, ...rest } = session;
+  await save(tx, service, rest);
+  await retell(tx, service.clock, session.projectRef);
+  const { taskId } = session;
+  if ((await tellAgent(tx, service, session, declinedLine(id), "declined")) && taskId !== undefined) afterCommit(tx, () => startTask(service, team, taskId, `screen ${id} not taken over`));
 }
 
 /** An ended task goes on with what its agent was told: started now, or by the queue's next try if this start doesn't. */

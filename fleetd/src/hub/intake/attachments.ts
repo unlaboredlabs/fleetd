@@ -448,7 +448,9 @@ export async function store(
   // Unused uploads go here rather than on a timer: every upload checks.
   const stale = c
     .query<{ sha256: string }, [number]>(
-      "DELETE FROM attachments WHERE workstream_id IS NULL AND project IS NULL AND created_ms < ? RETURNING sha256",
+      `DELETE FROM attachments WHERE workstream_id IS NULL AND project IS NULL AND created_ms < ?
+       AND NOT EXISTS (SELECT 1 FROM chat_inbox_answers a, json_each(a.data, '$.attachments') f
+         WHERE a.state IN ('held', 'sending') AND json_extract(f.value, '$.attachmentId') = 'F' || attachments.n) RETURNING sha256`,
     )
     .all(now - UNUSED_TTL_MS);
   const used = c.query<{ one: number }, [string]>("SELECT 1 AS one FROM attachments WHERE sha256 = ? LIMIT 1");
@@ -760,11 +762,14 @@ function row(hub: Hub, id: AttachmentId): Row | undefined {
   );
 }
 
-/** Checks every attachment exists and was uploaded with the caller's key, before anything is placed. */
-export function check(hub: Hub, caller: Caller, ids: readonly AttachmentId[]): void {
+/** Checks the uploader's key. An inbox draft can be resumed on another of the same person's devices. */
+export function check(hub: Hub, caller: Caller, ids: readonly AttachmentId[], inbox = false): void {
+  const ownDraft = (id: AttachmentId) => inbox && isHuman(caller) && caller.person &&
+    hub.db.conn.query(`SELECT 1 FROM attachments f JOIN agent_keys k ON k.key_id = f.by
+      WHERE f.n = ? AND f.project IS NULL AND f.workstream_id IS NULL AND k.person_id = ? AND k.kind = 'human'`).get(numberOf(id), caller.person.personId);
   for (const id of ids) {
     const r = row(hub, id);
-    if (!r || r.by !== caller.keyId) {
+    if (!r || (r.by !== caller.keyId && !ownDraft(id))) {
       throw new ToolError("not_found", `No attachment ${id}.`, "Upload it with attachment_put first; uploads expire after 24 h unused.");
     }
   }

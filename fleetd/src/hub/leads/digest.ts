@@ -2,6 +2,7 @@
 // first message and every wake (the event lines follow it, `events`). It is the lead's real memory, so it stays small
 // (DIGEST_MAX_CHARS) and says plainly what was left out. A fixed format, not a prompt.
 import type { ChatMessage, Decision, HumanRequest, ProjectRef, Workstream, WorkstreamState } from "../../shared/contracts.ts";
+import { questionTail } from "../../../../app/desktop/src/shared/chatQuestions.ts";
 import { askedWords } from "../chat/rules.ts";
 import { type AgentsLine, agentsFree, agentsLineText } from "./events.ts";
 import { oneLine } from "./text.ts";
@@ -49,6 +50,8 @@ export type DigestInput = {
   facts: Map<string, WorkstreamFacts>;
   /** The bot checks changes on screens before merge: its lead writes user steps into briefs (leads/steps.ts). */
   proofByUse?: boolean;
+  /** Someone on the workspace has the inbox on (hub/inbox). */
+  inbox?: boolean;
   /** Personal computers enabled in this workspace (when at least one is enabled). */
   personalComputer?: string;
 };
@@ -59,6 +62,17 @@ export const PROOF_LINE =
   "Checks on screens: on. Give each order that changes what users see 3-6 user `steps` in `brief`, in the person's words; hide 2 at most. " +
   "They're tried on a throwaway copy of the app with sample bots (inventory, storefront, payments, docs), canned replies and no sign-ins: " +
   "name no bot, sign-in or data of the person's own.";
+
+/** The head's line while someone has the inbox on: without it a lead isn't told how to mark a question. */
+export const INBOX_LINE =
+  "Inbox: on. The person answers your questions from a list, away from the chat, so each says in its own bubble what it is about. " +
+  "Open one about a single order `[reply:ask W12]`, or `[reply:ask W12 failed]` when something went wrong there (in an `ask` block: `order`, `failed`); " +
+  "about none or several, leave the order out. One settled by other words stays in their list until you open a bubble with `[closes m12]`.";
+
+/** The lead's open questions, every one: past ten, or when the digest is full, in fewer words each instead of fewer lines. */
+const QUESTIONS_IN_FULL = 10;
+const questionLines = (open: { messageId: string; words: string }[], short: boolean): string[] =>
+  open.map(({ messageId, words }) => `- ${messageId} ${short ? oneLine(questionTail(words) ?? words, 60) : oneLine(words, 120)}`);
 
 /** The pause, when it ends, and who can lift it. */
 export function usageLine(_machine: string, paused: string): string {
@@ -170,7 +184,12 @@ export function renderLeadDigest(input: DigestInput): string {
   if (input.idle !== undefined) head += `\n${input.idle}`;
   if (input.usage !== undefined) head += `\n${usageLine(input.projectRef.machineId, input.usage)}`;
   if (input.proofByUse === true) head += `\n${PROOF_LINE}`;
+  if (input.inbox === true) head += `\n${INBOX_LINE}`;
   if (input.personalComputer !== undefined) head += `\n${input.personalComputer}`;
+  const questions = (input.questions ?? []).flatMap((m) => {
+    const asks = askedWords(m);
+    return (input.inbox ? asks : asks.slice(0, 1)).map((words) => ({ messageId: m.messageId, words }));
+  });
   const sections: Section[] = [
     section("Work", input.workstreams.map((w) => workstreamLines(w, input.facts.get(w.workstreamId))), 20, "older ones not shown", "\n"),
     section("Agents", input.tasks ?? [], 20, "`agents`", "\n"),
@@ -182,8 +201,8 @@ export function renderLeadDigest(input: DigestInput): string {
     section("Checklist", input.checklist ?? [], 20, "the rest of the list", "\n"),
     section(
       "Your questions still open in chat. One that needs no answer now: say so in a bubble opening with `[closes <its id>]`",
-      (input.questions ?? []).map((m) => `- ${m.messageId} ${oneLine(askedWords(m), 120)}`),
-      10,
+      questionLines(questions, !!input.inbox && questions.length > QUESTIONS_IN_FULL),
+      input.inbox ? questions.length : QUESTIONS_IN_FULL,
       "newer ones not shown",
       "\n",
     ),
@@ -213,11 +232,19 @@ export function renderLeadDigest(input: DigestInput): string {
     [WORKSTREAMS, 5],
   ];
   let text = render();
+  const asked = sections[QUESTIONS] as Section;
+  if (input.inbox && chars(text) > DIGEST_MAX_CHARS) {
+    asked.items = questionLines(questions, true);
+    text = render();
+  }
+  // The questions past the tenth come on top: many open ones never push the work out.
+  const max = DIGEST_MAX_CHARS + chars(asked.items.slice(QUESTIONS_IN_FULL).join("\n"));
   for (const pass of [1, 0]) {
     for (const [i, floor] of dropOrder) {
+      if (i === QUESTIONS && input.inbox) continue;
       const s = sections[i] as Section;
       const keep = i === CHECKLIST && s.items[1]?.startsWith("- Reconcile ") ? 2 : 0;
-      while (chars(text) > DIGEST_MAX_CHARS && s.items.length > Math.max(keep, floor * pass)) {
+      while (chars(text) > max && s.items.length > Math.max(keep, floor * pass)) {
         s.items.pop();
         s.omitted += 1;
         text = render();

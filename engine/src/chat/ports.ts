@@ -215,7 +215,7 @@ export const NO_VAULT: Vault = {
 
 export type Attachments = {
   /** Every upload exists and is the caller's own, for a message (`now`, its time) one from before they signed in again too; throws the hub's refusal otherwise. */
-  check(tx: Tx, caller: Caller, ids: readonly AttachmentId[], now?: number): Promise<void>;
+  check(tx: Tx, caller: Caller, ids: readonly AttachmentId[], now?: number, inbox?: boolean): Promise<void>;
   refs(tx: Tx, ids: readonly AttachmentId[]): Promise<AttachmentRef[]>;
   /** They are the project's from now on. */
   claim(tx: Tx, ids: readonly AttachmentId[], r: ProjectRef): Promise<void>;

@@ -29,14 +29,14 @@ const ME = "current_setting('fleetd.export_person')";
 const theirItem = (item: string) => `not exists (select 1 from vault_items v where v.item_id = ${item} and v.scope = 'person' and v.person_id is distinct from ${ME})`;
 
 /** Tables that are one person's own, by `person_id`: sign-ins, and their own settings (pins, sections, sidebar, Claude). */
-const PERSONAL = new Set(["github_accounts", "onepassword_tokens", "vault_imports", "chat_pins", "chat_reads", "chat_sections", "sidebar_orders", "claude_choices", "model_choices", "memory_tidies"]);
+const PERSONAL = new Set(["github_accounts", "onepassword_tokens", "vault_imports", "chat_pins", "chat_reads", "chat_sections", "chat_inbox_answers", "sidebar_orders", "claude_choices", "model_choices", "memory_tidies"]);
 
 /** The SQL conditions a row `x` of `table`, with the hub's `columns`, meets to be in an owner's export. */
 export function ownRows(table: string, columns: readonly string[]): string[] {
   const has = (c: string) => columns.includes(c);
   const out: string[] = [];
   // The vault's events name the item they are about.
-  if (table === "events") out.push(theirItem("x.data -> 'data' ->> 'itemId'"), `(x.type <> 'chat.reads' or x.data #>> '{data,personId}' = ${ME})`);
+  if (table === "events") out.push(theirItem("x.data -> 'data' ->> 'itemId'"), `(x.type not in ('chat.reads', 'inbox.changed') or x.data #>> '{data,personId}' = ${ME})`);
   if (table === "chat_message_pins") out.push(`exists (select 1 from chat_messages m where m.n = x.message_n
     and (not (m.data ? 'remembered' or m.data ? 'memoryRefreshed') or m.data #>> '{remembered,scope}' = 'project'))`);
   if (PERSONAL.has(table)) out.push(`x.person_id = ${ME}`);

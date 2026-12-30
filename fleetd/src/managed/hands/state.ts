@@ -103,11 +103,13 @@ export function busy(file: string): boolean {
 
 export class State {
   readonly db: Database;
+  readonly #readMeta;
   #meta: Meta;
+  #dirty = false;
   /** The disk is on another machine than before, or seen another way: each file has another number and time of its last
    * change there, though nothing was done to it. Until all of it was looked at once. */
   get moved(): boolean {
-    return this.#meta.roots !== this.roots;
+    return this.meta.roots !== this.roots;
   }
   walked(): void {
     if (this.moved) this.set({ roots: this.roots });
@@ -122,7 +124,8 @@ export class State {
     this.db.run(SCHEMA);
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
-    this.#meta = this.db.query("SELECT * FROM meta").get() as Meta;
+    this.#readMeta = this.db.query<Meta, []>("SELECT * FROM meta");
+    this.#meta = this.#readMeta.get()!;
     const cold = this.#meta.kernel !== kernel();
     const unsafe = cold && (!this.#meta.closed || this.open().some((op) => !op.ended));
     const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : unsafe ? "its machine went down while it was in use" : undefined;
@@ -138,12 +141,17 @@ export class State {
   }
 
   get meta(): Readonly<Meta> {
+    if (this.#dirty) {
+      this.#meta = this.#readMeta.get()!;
+      if (!this.db.inTransaction) this.#dirty = false;
+    }
     return this.#meta;
   }
   set(some: Partial<Meta>): void {
     const names = Object.keys(some) as (keyof Meta)[];
     this.db.query(`UPDATE meta SET ${names.map((n) => `${n} = ?`).join(", ")}`).run(...names.map((n) => some[n]!));
-    this.#meta = { ...this.#meta, ...some };
+    if (this.db.inTransaction) this.#dirty = true;
+    else this.#meta = { ...this.meta, ...some };
   }
 
   op(name: string): Op | undefined {
@@ -196,14 +204,17 @@ export class State {
     this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
   }
   wake(holder: number): void {
-    const rested = this.#meta.closed;
-    if (!rested && holder === this.#meta.holder) return;
+    const { closed: rested, holder: current } = this.meta;
+    if (!rested && holder === current) return;
     this.set({ holder, closed: 0 });
     if (rested) this.db.run("PRAGMA synchronous = OFF");
   }
   /** `closed` as for `rest`. */
   close(closed = false): void {
-    if (closed) this.rest();
-    this.db.close();
+    try {
+      if (closed) this.rest();
+    } finally {
+      this.db.close();
+    }
   }
 }

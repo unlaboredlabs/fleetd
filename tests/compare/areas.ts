@@ -90,6 +90,8 @@ const SEEDS: ReadonlyArray<readonly [tool: string, input: (mark: string, n: numb
   ["chat_pins_set", () => ({ pins: [] })],
   ["chat_reads_set", () => ({ reads: [{ projectRef: { machineId: "none", projectId: "none" }, seq: 0 }] })],
   ["chat_sections_set", () => ({ sections: [] })],
+  // The caller's own switch, left off.
+  ["inbox_set", () => ({ on: false })],
   ["sidebar_order_set", () => ({ order: [] })],
   // The hub-wide text of a prompt: saving needs the text.
   ["prompt_set", (mark, n) => ({ id: "lead.voice", scope: "global", text: `${mark} voice ${n}` })],
@@ -283,6 +285,8 @@ const REFUSALS: Readonly<Record<string, readonly [codes: ReadonlyArray<string>, 
   sandbox_test: [["invalid"], "a run's hub has no provider key connected to test"],
   project_avatar_get: [["not_found"], "a run reads a bot's picture before project_avatar_set gives it one"],
   attachment_remove: [["not_found"], "a run sends no file in a bot's chat, which is what this takes out"],
+  inbox_answer: [["invalid"], "nothing waits in a run's bots, whose leads never start to ask"],
+  inbox_undo: [["invalid"], "a run gives no answer that could be taken back"],
   machine_claude_login: [["failed"], "no node joins, so no machine logs claude in"],
   machine_antigravity_login: [["failed"], "no node joins, so no machine signs Antigravity in"],
   model_signin: [["machine_offline"], "no node joins, so no machine signs a person in to a provider"],

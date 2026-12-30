@@ -93,7 +93,7 @@ const PAGE = 100;
  * The client messages served here beyond the base set (`ready`'s `features`; the apps gate on them and treat what
  * isn't listed as an older hub's). An area that serves one of the hub's APP_FEATURES adds its name here.
  */
-export const FEATURES: readonly string[] = ["presence", "deflate", "browser_sessions", "screen_open", "browser_navigate", "screen_thumbs", "frame_acks", "vault", "vault_team", "artifacts", "agent_messages", "chat_find_pins", "chat_mentions", "chat_activity", "h264_frames", "browser_rtc", "settings_quick", "secret_skip", "ai_chips", "ai_setups", "ai_connections", "tool_options", "personal_computer", "names", "workspace_find", "file_versions", "questions_dismiss", "chat_unread"];
+export const FEATURES: readonly string[] = ["presence", "deflate", "browser_sessions", "screen_open", "browser_navigate", "screen_thumbs", "frame_acks", "vault", "vault_team", "artifacts", "agent_messages", "chat_find_pins", "chat_mentions", "chat_activity", "h264_frames", "browser_rtc", "settings_quick", "secret_skip", "ai_chips", "ai_setups", "ai_connections", "tool_options", "personal_computer", "names", "workspace_find", "file_versions", "questions_dismiss", "chat_unread", "inbox"];
 /** What a client asks for in `features` to get frames compressed (the hub's APP_DEFLATE). */
 const DEFLATE = "deflate";
 /** The most a compressed frame from an app may inflate to (the hub's MAX_INFLATED). */
@@ -275,9 +275,9 @@ function read(text: string, served: (t: string) => boolean): { message?: Record<
   return ok ? { message: m, ...(id === undefined ? {} : { id }) } : id === undefined ? {} : { id };
 }
 
-/** Another person's sidebar order, pins, read marks, sections and personal computers are theirs alone (the hub's app_ws/visible.ts). */
+/** Another person's sidebar order, pins, read marks, sections, inbox and personal computers are theirs alone (the hub's app_ws/visible.ts). */
 export function someoneElses(caller: Caller, event: HubEvent): boolean {
-  if (event.type !== "sidebar.order" && event.type !== "chat.pins" && event.type !== "chat.reads" && event.type !== "chat.sections" && event.type !== "personal_computer.changed") return false;
+  if (event.type !== "sidebar.order" && event.type !== "chat.pins" && event.type !== "chat.reads" && event.type !== "chat.sections" && event.type !== "inbox.changed" && event.type !== "personal_computer.changed") return false;
   const whose = (event.data as { personId?: unknown } | undefined)?.personId;
   const me = caller.kind === "human" ? caller.person?.personId : undefined;
   return typeof whose !== "string" || !/^p_[a-z2-7]{8}$/.test(whose) || me === undefined || whose !== me;
