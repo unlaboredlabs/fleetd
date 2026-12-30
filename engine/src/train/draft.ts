@@ -7,6 +7,8 @@ import { outsideJob, type Call, type Service, type Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import type { Action } from "./actions.ts";
 import type { Pull, TrainGithub } from "./host.ts";
+import { take } from "./lease.ts";
+import { actionKey } from "./locks.ts";
 import { remember } from "./history.ts";
 import { emit } from "./note.ts";
 import * as own from "./own.ts";
@@ -57,6 +59,11 @@ export async function draftLink(host: TrainGithub, { service, team }: Omit<Call,
   if (!row) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
   const change = await recoverDraft(host, service, team, row);
   if (change.hostPr) return { url: prUrl(repo, change.hostPr) };
+  return createDraft(host, service, team, change);
+}
+
+async function createDraft(host: TrainGithub, service: Service, team: string, change: own.OwnChange) {
+  const { repo, number } = change;
   const id = change.hostMarker ?? randomUUID();
   await service.db.transaction(team, async (tx) => {
     const [opened] = await tx`update own_changes set host_marker = ${id} where repo = ${repo} and number = ${number}
@@ -69,7 +76,12 @@ export async function draftLink(host: TrainGithub, { service, team }: Omit<Call,
     made = await host.openPull(service, team, repo, change.branch, change.base, change.title, body, true);
   } catch (error) {
     // A definite refusal didn't create a draft. An uncertain request is reconciled on the next look.
-    if (!change.hostMarker && error instanceof GithubError && error.status && error.status < 500) {
+    if (error instanceof GithubError && error.status && error.status < 500) {
+      // The first request could have succeeded just before GitHub refused a duplicate.
+      if (change.hostMarker) {
+        const recovered = await recoverDraft(host, service, team, change);
+        if (recovered.hostPr) return { url: prUrl(repo, recovered.hostPr) };
+      }
       await service.db.transaction(team, async (tx) => {
         await tx`update own_changes set host_marker = null where repo = ${repo} and number = ${number} and host_marker = ${id} and host_pr is null`;
       });
@@ -84,7 +96,22 @@ export async function draftLink(host: TrainGithub, { service, team }: Omit<Call,
 export async function syncDraft(host: TrainGithub, service: Service, team: string, row: own.OwnChange) {
   const change = await recoverDraft(host, service, team, row);
   const { repo, number, hostPr } = change;
-  if (!hostPr) return change;
+  if (!hostPr) {
+    // The service may have died after storing the marker but before sending the
+    // request. Finish that write on the next train read, outside the page's lease.
+    if (!change.hostMarker || change.closedMs !== undefined) return change;
+    const lease = await service.db.transaction(team, (tx) => take(tx, service, team, actionKey(repo, number)));
+    if (!lease) return change;
+    lease.start();
+    try {
+      const current = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
+      if (!current?.hostMarker || current.hostPr || current.closedMs !== undefined) return current ?? change;
+      await createDraft(host, service, team, current);
+      return (await service.db.transaction(team, (tx) => own.get(tx, repo, number)))!;
+    } finally {
+      await lease.release();
+    }
+  }
   const pull = await host.pull(service, team, repo, hostPr);
   const closed = pull.state === "closed";
   const hold = !!pull.labels?.some((l) => l.name.toLowerCase() === "hold");
@@ -95,7 +122,11 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
       await tx`update own_changes set host_closed = ${closed}, host_hold = ${hold} where repo = ${repo} and number = ${number}`;
       if (pull.merged) {
         if (!pull.merge_commit_sha) throw new Error(`Waiting for the merge commit of ${repo}#${hostPr}`);
-        await own.landed(tx, repo, number, pull.merge_commit_sha, service.clock.now());
+        if (pull.merged_by) {
+          const { login, type } = pull.merged_by;
+          await tx`update own_changes set host_merged_by = ${{ login, type }}::jsonb where repo = ${repo} and number = ${number}`;
+        }
+        await own.landed(tx, repo, number, pull.merge_commit_sha, pull.merged_at ? Date.parse(pull.merged_at) : service.clock.now());
       } else if (closed && !was.host_closed) {
         await own.label(tx, repo, number, "hold", true);
         const why = `#${hostPr} was closed on GitHub`;

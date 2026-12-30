@@ -79,8 +79,8 @@ export const ownThreads: ChangeThreadsBackend = {
     const thread = find(await list(tx, repo, n), id);
     if (!!thread.resolved === resolved) return thread;
     const now = service.clock.now();
-    if (resolved && thread.comments[0]?.by.person && thread.comments.length < 2) {
-      throw new ToolError("invalid", "Wait for a reply before resolving this thread.");
+    if (resolved && thread.comments[0]?.by.person && !thread.comments.some((c) => c.by.agent)) {
+      throw new ToolError("invalid", "Wait for the writer’s reply before resolving this thread.");
     }
     if (resolved) thread.resolved = { at: new Date(now).toISOString(), by: who(caller) };
     else delete thread.resolved;

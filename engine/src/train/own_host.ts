@@ -96,7 +96,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   const look = async (service: Service, team: string, repo: string, n: number): Promise<{ change: OwnChange; tip?: string; base?: string }> => {
     let change = await get(service, team, repo, n);
     if (change.hostMarker && !change.landedSha) change = await syncDraft(host, service, team, change);
-    if (change.landedSha !== undefined || change.hostClosed && change.labels.includes(HOLD_LABEL) || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
+    if (change.landedSha !== undefined || change.hostClosed && change.labels.includes(HOLD_LABEL) && !change.tried.length || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
     const base = await shaOf(service, team, repo, change.base);
     // Whether an earlier try landed is not known without its base.
     if (base === undefined && change.tried.length > 0) throw new GithubError(`${repo} has no branch ${change.base}`, 404);
@@ -142,6 +142,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       mergeable_state: base === undefined ? "unknown" : made?.base === base ? "clean" : "behind",
       labels: (change.hostHold ? [...change.labels, HOLD_LABEL] : change.labels).map((name) => ({ name })),
       merge_commit_sha: change.landedSha ?? null,
+      ...(change.hostMergedBy && { merged_by: change.hostMergedBy }),
       created_at: iso(change.createdMs),
       closed_at: change.closedMs === undefined ? null : iso(change.closedMs),
       merged_at: change.landedSha !== undefined && change.closedMs !== undefined ? iso(change.closedMs) : null,
@@ -293,10 +294,11 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       if (theirs.length === numbers.length) return await host.people(service, team, repo, numbers);
       const links = await rows(service, team, (tx) => own.drafts(tx, repo));
       const ids = numbers.map((n) => links.get(n) ?? n).filter((n) => !isOwn(n));
-      const read = (ids.length > 0 ? await host.people(service, team, repo, ids) : {}) as { repository?: Record<string, unknown> };
-      if (read instanceof Map) return new Map(numbers.map((n) => [n, read.get(links.get(n) ?? n) ?? []]));
-      const none = { reviews: { nodes: [] }, reviewThreads: { nodes: [] } };
-      return { ...read, repository: { ...read.repository, ...Object.fromEntries(numbers.filter(isOwn).map((n) => [`p${n}`, read.repository?.[`p${links.get(n)}`] ?? none])) } };
+      const read = ids.length ? await host.people(service, team, repo, ids) : new Map();
+      const findings = read instanceof Map ? read : readPeople(read, ids, {
+        appPersonCommentsByPr: await loadAppPersonCommentsForPrs(service, team, repo, ids),
+      });
+      return new Map(numbers.map((n) => [n, findings.get(links.get(n) ?? n) ?? []]));
     },
     reviewDecision: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.reviewDecision(service, team, repo, n)),
     addedFiles: async (service, team, repo, n) => {
