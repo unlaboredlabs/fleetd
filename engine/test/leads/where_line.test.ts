@@ -24,6 +24,11 @@ test("the lead keeps the workspace line until the host answers for this bot", as
       return "own_only";
     });
     expect(await line()).toBe(`where agents run now: ${machines}; agents go to Your machines only`);
+
+    await db.admin`insert into project_settings (team_id, machine_id, project_id, own_machines_only) values (${id}, 'devbox', 'shop', true)`;
+    expect(await line()).toBe(`where agents run now: ${machines}; agents run only on Dev`);
+    await db.admin`insert into machine_roles (team_id, machine_id, agents, sessions) values (${id}, 'devbox', 0, 1)`;
+    expect(await line()).toBe("where agents run now: the workspace's machines: Dev (online, no agents); agents wait for Dev");
   } finally {
     providedOn.fill(async () => false);
     heldNow.fill(async () => undefined);

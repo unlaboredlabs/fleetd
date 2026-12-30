@@ -6,6 +6,7 @@
 import type { Machine, ProjectRef } from "fleetd/contracts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { ownMachinesOnly } from "../machines/own.ts";
 import { ownRunners } from "../machines/own_runners.ts";
 import { computersAllowed, computerStarts, providedOn } from "../plugs.ts";
 import { type AgentLine, type AgentsOn, heldNow, pickOf } from "../plugs/tasks.ts";
@@ -38,10 +39,11 @@ function waitWords(waiting: { id: string; line: string }[]): string | undefined 
 
 /** The line: `where agents run now: …`. */
 export async function whereLine(tx: Tx, nowMs: number, r: ProjectRef): Promise<string> {
-  const [provided, rows, own, waiting] = await together(
+  const [provided, rows, own, pinned, waiting] = await together(
     providedOn(tx),
     tx<{ data: Machine }[]>`select data from machines where machine_id <> ${RUNNER_ID} order by machine_id`,
     ownRunners(tx),
+    ownMachinesOnly(tx, r),
     tx<{ id: string; line: string }[]>`
       select 'T' || t.n as id, s.line from tasks t join ${computerStarts(tx)} s on s.session_id = t.thread_id
       where t.machine_id = ${r.machineId} and t.project_id = ${r.projectId} and t.state = 'running'
@@ -50,9 +52,9 @@ export async function whereLine(tx: Tx, nowMs: number, r: ProjectRef): Promise<s
   );
   const parts: string[] = [];
   const line: AgentLine = { bot: r };
-  const pick = provided && own.length > 0 ? await pickOf(tx, line) : undefined;
+  const pick = provided && !pinned && own.length > 0 ? await pickOf(tx, line) : undefined;
   const home = rows.find(({ data }) => data.machineId === r.machineId)?.data;
-  if (provided && line.placement !== "own_only" && line.placement !== "bot_only") {
+  if (provided && !pinned && line.placement !== "own_only") {
     const held = await heldNow(tx, nowMs);
     if (held) parts.push(`fleetd's computers start no agent now (${held.reason})`);
     else {
@@ -65,8 +67,10 @@ export async function whereLine(tx: Tx, nowMs: number, r: ProjectRef): Promise<s
   const machines = rows.map((row) => machineWords(row.data, own.includes(row.data.machineId)));
   const more = machines.length > NAMED ? ` and ${machines.length - NAMED} more` : "";
   parts.push(`the workspace's machines: ${machines.length === 0 ? "none" : machines.slice(0, NAMED).join(", ") + more}`);
-  if (line.placement === "bot_only") parts.push(home ? `agents run only on ${home.name}` : "this bot's machine was removed");
-  else if (line.placement === "hosted_default") parts.push(`placement "own" runs on ${home?.name ?? r.machineId}`);
+  if (provided && pinned) {
+    if (!home) parts.push("this bot's machine was removed");
+    else parts.push(own.includes(r.machineId) ? `agents run only on ${home.name}` : `agents wait for ${home.name}`);
+  } else if (line.placement === "hosted_default") parts.push(`placement "own" runs on ${home?.name ?? r.machineId}`);
   else if (pick) parts.push(`agents go to ${PICK_WORDS[pick]}`);
   const waits = waitWords(waiting);
   if (waits !== undefined) parts.push(waits);
