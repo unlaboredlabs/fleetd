@@ -266,7 +266,7 @@ export class Place {
     if (this.#closed) return;
     this.#closed = true;
     clearInterval(this.#ticker);
-    if (this.#asked) disconnect(this.#asked.link, "helper stopped");
+    this.#asked?.link.close();
     await this.#turn;
     await Promise.all([...this.#runs.values()].map((run) => run.kill()));
     await Promise.all(this.#ends);
