@@ -41,6 +41,46 @@
   border-radius: 50%;
   border: 1px solid var(--faint);
 }
+/* Reviewer rows when recorded sign-off commit/time is present: one list, no separate sign-off section. */
+.reviewerList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-card);
+}
+.reviewerItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  min-height: var(--row);
+  padding: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+.reviewerItem + .reviewerItem {
+  border-top: 1px solid var(--hairline);
+}
+.reviewerWho {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.reviewerItem[data-verdict="approved"] .laneMark {
+  color: var(--success);
+}
+.reviewerItem[data-verdict="blocked"] .laneMark {
+  color: var(--danger);
+}
+.reviewerMeta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-left: auto;
+  flex: none;
+}
 .ask {
   display: flex;
   flex-direction: column;
@@ -124,16 +164,14 @@
   gap: 2px;
   min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
 }
-/* One line under the claim, a dot between each part; in a narrow pane the parts wrap whole, never mid-word. Every
-   part has its dot before it, and the line's left edge clips the one that starts each row, so no row opens with one. */
+/* One line under the claim; wraps cleanly at narrow widths without negative-margin overflow. */
 .meta {
-  margin-left: -13px;
-  clip-path: inset(-2px -2px -2px 13px);
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  column-gap: 0;
+  column-gap: var(--space-2);
   row-gap: 2px;
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
@@ -141,18 +179,9 @@
   min-width: 0;
 }
 .metaPart {
-  white-space: nowrap;
   min-width: 0;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.metaPart::before {
-  content: "·";
-  display: inline-block;
-  width: 13px;
-  text-align: center;
-  color: var(--faint);
+  overflow-wrap: anywhere;
 }
 .path {
   font-family: var(--font-mono);
