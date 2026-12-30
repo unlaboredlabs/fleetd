@@ -3,6 +3,8 @@
 -- while Undo can still take each back. Everything is added, nothing changed: an instance of the release before works on.
 
 -- step: columns
+-- Keep the first opt-in across toggles. inbox_ms is null while switched off.
+ALTER TABLE people ADD COLUMN IF NOT EXISTS inbox_since_ms bigint;
 ALTER TABLE people ADD COLUMN IF NOT EXISTS inbox_ms bigint;
 -- 1: this message may ask something. 0: it asks nothing, or was answered. 2: it was open when somebody switched the
 -- inbox on. A message from before, or from an instance of the release before, says 1 and is looked at when it is read.
@@ -31,8 +33,9 @@ CREATE TABLE IF NOT EXISTS chat_inbox_answers (
   state text NOT NULL,
   until_ms bigint NOT NULL,
   data jsonb NOT NULL,
-  PRIMARY KEY (team_id, machine_id, project_id, item)
+  PRIMARY KEY (team_id, machine_id, project_id, item, person_id, request)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS chat_inbox_active ON chat_inbox_answers (team_id, machine_id, project_id, item) WHERE state <> 'undone';
 ALTER TABLE chat_inbox_answers ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team ON chat_inbox_answers;
 CREATE POLICY team ON chat_inbox_answers

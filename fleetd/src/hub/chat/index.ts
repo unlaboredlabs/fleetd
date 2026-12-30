@@ -983,6 +983,8 @@ export class Chat {
       this.put(message);
       out = message;
     }
+    // A stream that began before opt-in first asks its question when it finishes.
+    if (mayAsk(out) && this.inboxes().some((p) => p.sinceMs > Date.parse(out.createdAt))) this.stay(out.messageId);
     this.takenBack(out, final);
     this.announce(out);
     this.mirrorMentionReply(out);
@@ -1775,10 +1777,7 @@ export class Chat {
 
   /** `person` switches the inbox on: what is open for them now stays, with everything asked from now on. */
   openInbox(person: PersonId, bots: ProjectRef[]): void {
-    const first = this.inboxes().length === 0;
     for (const r of bots) {
-      // What stayed for someone who has since switched it off.
-      if (first) this.db.conn.query("UPDATE chat_messages SET may_ask = 1 WHERE machine_id = ? AND project_id = ? AND may_ask > 0 AND may_ask = 2").run(r.machineId, r.projectId);
       for (const { messageId, for: who } of openQuestions(this.asked(r))) {
         if (who === undefined || who.personId === person || !this.onHub(who.personId)) {
           this.stay(messageId);
@@ -1812,7 +1811,7 @@ export class Chat {
   dismissAsk(message: ChatMessage, part: number, inbox = false): boolean {
     const own = message.parts?.[part];
     // An offered Connect card shows its button however much was written since.
-    const open = own && offersConnect(own) ? message : this.waitingAll(message.projectRef).find((m) => m.messageId === message.messageId);
+    const open = inbox || (own && offersConnect(own)) ? message : this.waitingAll(message.projectRef).find((m) => m.messageId === message.messageId);
     return this.dismissed(message.projectRef, open ? this.dismiss(open, part, inbox) : []);
   }
 
@@ -1853,9 +1852,11 @@ export class Chat {
 
   /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look. */
   mergeOver(r: ProjectRef, number: number, prUrl: string): void {
-    for (const { messageId } of this.waitingAll(r)) {
+    const stay = new Set(this.staying(r).map((m) => m.messageId));
+    const ids = new Set([...waitingQuestions(this.asked(r)).map((m) => m.messageId), ...stay]);
+    for (const messageId of ids) {
       const changed = this.update(messageId, (m) => {
-        const parts = mergeAskOver(m, number, prUrl);
+        const parts = mergeAskOver(m, number, prUrl, stay.has(messageId));
         if (parts === undefined) return false;
         m.parts = parts;
         if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";

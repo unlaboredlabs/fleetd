@@ -8,7 +8,7 @@ import type { Tx } from "../../src/area.ts";
 import { putOn, getOn } from "../../src/browser/store.ts";
 import { recordActivity } from "../../src/chat/activity.ts";
 import { INBOX_JOB } from "../../src/chat/inbox.ts";
-import { add, chatStates, page, questions, waitingPage } from "../../src/chat/messages.ts";
+import { add, chatStates, finish, mergeOver, page, questions, waitingPage } from "../../src/chat/messages.ts";
 import { ports } from "../../src/chat/ports.ts";
 import { create, get } from "../../src/chat/requests.ts";
 import { connect } from "../../src/db.ts";
@@ -17,19 +17,27 @@ import { sha256, verifyIn } from "../../src/keys/index.ts";
 import { digestToSend } from "../../src/leads/lead_wakes.ts";
 import { SOURCE_ROWS } from "../../src/leads/ports.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
+import { s3StandIn } from "../artifacts/s3.ts";
 import { limit, person } from "../app/sockets.ts";
-import { jobsUntil, project, startPair, stopCluster, team, type TestDb } from "../harness.ts";
+import { envPatch, jobsUntil, key, project, startPair, stopCluster, team, type TestDb } from "../harness.ts";
 import { clock, NOW } from "../link/fixtures.ts";
 import { recorder } from "../recorder.ts";
 
+const s3 = s3StandIn();
+let restore = () => {};
 let db: TestDb;
 let one: Instance;
 let two: Instance;
 beforeAll(async () => {
+  restore = envPatch(s3.env());
   clock.at = NOW;
   ({ db, one, two } = await startPair({ clock }));
 });
-afterAll(() => stopCluster(db, one, two));
+afterAll(async () => {
+  await stopCluster(db, one, two);
+  restore();
+  s3.stop();
+});
 
 const ANN: PersonRef = { personId: "p_aaaaaaaa" as PersonId, name: "p_aaaaaaaa" };
 const BEN: PersonRef = { personId: "p_bbbbbbbb" as PersonId, name: "p_bbbbbbbb" };
@@ -53,16 +61,17 @@ async function shop(name: string) {
   await say("lead", "[reply:info] On it.");
   const items = async (who = ANN, on = one) => (await call<{ items: InboxItem[] }>(who, "inbox_list", { projectRef: r }, on)).items;
   return {
-    t, r, workstreamId, within, call, refused, items,
+    t, r, workstreamId, within, call, refused, items, keys,
     lead: (text: string, more: object = {}) => say("lead", text, more),
     human: (text: string, more: object = {}) => say("human", text, more),
     on: (who = ANN) => call(who, "inbox_set", { on: true }),
     texts: async (who = ANN) => (await items(who)).map((i) => i.text),
     answer: (who: PersonRef, id: string, clientRequestId: string, more: object = { text: "Yes" }, on = one) =>
       call<InboxAnswerOutput>(who, "inbox_answer", { projectRef: r, id, clientRequestId, ...more }, on),
-    undo: (who: PersonRef, id: string, on = one) => call(who, "inbox_undo", { projectRef: r, id }, on),
+    undo: (who: PersonRef, id: string, clientRequestId: string, on = one) => call(who, "inbox_undo", { projectRef: r, id, clientRequestId }, on),
     /** The seven seconds are over: both instances look for what is due, at once. */
     async later() {
+      clock.at += 7000;
       await db.admin`update jobs set due_at = now() where team_id = ${t} and kind = ${INBOX_JOB}`;
       await jobsUntil(db, [one, two], [INBOX_JOB]);
     },
@@ -107,7 +116,7 @@ test("an answer reaches the bot once: undone, asked again, from two devices on t
   const id = `${messageId}.0`;
   expect(await s.answer(ANN, id, "r1", { text: "Yes, go" })).toMatchObject({ held: { text: "Yes, go", by: ANN } });
   expect((await s.items(ANN, two))[0]).toMatchObject({ id, held: { text: "Yes, go" } });
-  expect(await s.undo(ANN, id, two)).toEqual({ text: "Yes, go" });
+  expect(await s.undo(ANN, id, "r1", two)).toEqual({ text: "Yes, go" });
   expect(await s.refused(s.answer(ANN, id, "r1"))).toBe("answered");
   await s.later();
   expect(await s.answers()).toEqual([]);
@@ -116,21 +125,21 @@ test("an answer reaches the bot once: undone, asked again, from two devices on t
   expect(both.sort()).toEqual(["allowed", "answered"]);
   const [who, request] = (await s.items())[0]?.held?.by?.personId === ANN.personId ? [ANN, "r2"] as const : [BEN, "r3"] as const;
   expect(await s.answer(who, id, request, { text: "No" }, two)).toMatchObject({ held: { text: "No" } });
-  expect(await s.refused(s.undo(who === ANN ? BEN : ANN, id))).toBe("sent");
+  expect(await s.refused(s.undo(who === ANN ? BEN : ANN, id, request))).toBe("sent");
   await s.later();
   // Its job run again finds nothing held.
-  await db.admin`insert into jobs (team_id, kind, due_at, data) values (${s.t}, ${INBOX_JOB}, now(), ${{ projectRef: s.r, item: id, request }}::jsonb)`;
+  await db.admin`insert into jobs (team_id, kind, due_at, data) values (${s.t}, ${INBOX_JOB}, now(), ${{ projectRef: s.r, item: id, request, person: who.personId }}::jsonb)`;
   await s.later();
   expect(await s.answers()).toMatchObject([{ text: "No", replyTo: { messageId, part: 0 }, person: { personId: who.personId }, inbox: true }]);
   expect(await s.answer(who, id, request, { text: "No" })).toEqual({});
-  expect(await s.refused(s.undo(who, id))).toBe("sent");
+  expect(await s.refused(s.undo(who, id, request))).toBe("sent");
   expect(await s.items()).toEqual([]);
   expect(JSON.stringify(await db.admin`select data from chat_inbox_answers where team_id = ${s.t}`)).not.toContain("No");
   // Ben loses the bot while his answer is held: nothing goes out, and to him the bot is one that doesn't exist.
   const next = await s.lead("[reply:ask] And now?", { for: BEN });
   await s.answer(BEN, `${next.messageId}.0`, "r4");
   await s.within((tx) => limit(tx, s.r, [ANN.personId]));
-  for (const work of [() => s.items(BEN), () => s.answer(BEN, `${next.messageId}.0`, "r5"), () => s.undo(BEN, `${next.messageId}.0`)]) expect(await s.refused(work())).toBe("not_found");
+  for (const work of [() => s.items(BEN), () => s.answer(BEN, `${next.messageId}.0`, "r5"), () => s.undo(BEN, `${next.messageId}.0`, "r4")]) expect(await s.refused(work())).toBe("not_found");
   await s.later();
   expect(await s.answers()).toHaveLength(1);
   expect(await db.admin`select 1 from chat_inbox_answers where team_id = ${s.t} and state = 'held'`).toHaveLength(0);
@@ -209,4 +218,122 @@ test("with it off nothing tells of an inbox, a bot opens with the same statement
     await counted.close();
     between.stop();
   }
+});
+
+test("the job is due at the promised deadline, even when forced to run early", async () => {
+  const s = await shop("deadline");
+  await s.on();
+  const id = (await s.lead("[reply:ask] Ship?")).messageId + ".0";
+  const { held } = await s.answer(ANN, id, "A");
+  const due = async () => Number((await db.admin`select (extract(epoch from due_at)*1000)::bigint as due from jobs where team_id = ${s.t} and kind = ${INBOX_JOB}`)[0]?.due);
+  const until = Date.parse(held!.until);
+  expect(await due()).toBe(until);
+  await db.admin`update jobs set due_at = now() where team_id = ${s.t} and kind = ${INBOX_JOB}`;
+  await jobsUntil(db, [one, two], [INBOX_JOB]);
+  expect(await due()).toBe(until);
+  expect(await s.undo(ANN, id, "A", two)).toEqual({ text: "Yes" });
+  expect(await s.answers()).toEqual([]);
+});
+
+test("old retries and a chat reply on a second instance cannot replace a held answer", async () => {
+  const s = await shop("retry");
+  await s.on();
+  const { messageId } = await s.lead("[reply:ask] Ship?");
+  const id = messageId + ".0";
+  await s.answer(ANN, id, "A");
+  await s.undo(ANN, id, "A", two);
+  await s.answer(ANN, id, "B", { text: "No" });
+  expect(await s.undo(ANN, id, "A", two)).toEqual({ text: "Yes" });
+  await s.undo(ANN, id, "B");
+  expect(await s.refused(s.answer(ANN, id, "A"))).toBe("answered");
+  await s.answer(ANN, id, "C");
+  const reply = () => s.refused(s.call(ANN, "chat_send", { projectRef: s.r, replyTo: { messageId, part: 0 }, text: "No", clientRequestId: "D" }, two));
+  expect(await reply()).toBe("answered");
+  await s.later();
+  expect(await reply()).toBe("answered");
+  expect(await s.answers()).toMatchObject([{ text: "Yes" }]);
+});
+
+test("a teammate cannot see files before send and another device can resubmit them", async () => {
+  const s = await shop("private");
+  await s.on();
+  await s.on(BEN);
+  const id = (await s.lead("[reply:ask] Ship?")).messageId + ".0";
+  await s.within((tx) => tx`update chat_messages set data = data - 'for' where data ->> 'messageId' = ${id.split(".")[0]!}`);
+  const { attachmentId } = await s.call<{ attachmentId: string }>(ANN, "attachment_put", { name: "a.txt", mime: "text/plain", dataB64: btoa("draft") });
+  const read = () => s.call(BEN, "attachment_get", { projectRef: s.r, attachmentId }, two);
+  const draft = { text: "Draft", attachments: [attachmentId] };
+  await s.answer(ANN, id, "A", draft);
+  expect(Object.keys((await s.items(BEN))[0]!.held!).sort()).toEqual(["by", "until"]);
+  s.keys.set(ANN.personId, await key(db, s.t, "phone", { role: "operate", human: true, person: ANN.personId }));
+  await s.undo(ANN, id, "A", two);
+  expect(await s.refused(read())).toBe("not_found");
+  expect(await s.refused(s.answer(BEN, id, "B", draft))).toBe("not_found");
+  await s.answer(ANN, id, "C", draft, two);
+  await s.later();
+  expect(await read()).toMatchObject({ dataB64: btoa("draft") });
+});
+
+test("a merge with no link to the question leaves it open", async () => {
+  const s = await shop("merge");
+  await s.on();
+  await s.lead("[reply:ask] Merge customer accounts?");
+  await s.human("Another task");
+  await s.within((tx) => mergeOver(tx, clock, s.r, 99, "https://github.com/acme/shop/pull/99"));
+  expect(await s.texts()).toEqual(["Merge customer accounts?"]);
+});
+
+test("the bot sees each open part and only open parts", async () => {
+  const s = await shop("parts");
+  await s.on();
+  const { messageId } = await s.lead("[reply:ask] Ship?\n\n[reply:ask] Delete?");
+  const lines = async () => (await s.within((tx) => digestToSend(tx, clock, SOURCE_ROWS, s.r, undefined, true))).text.split("\n").filter((line) => line.startsWith(`- ${messageId} `));
+  expect(await lines()).toEqual([`- ${messageId} Ship?`, `- ${messageId} Delete?`]);
+  await s.human("No", { replyTo: { messageId, part: 0 } });
+  expect(await lines()).toEqual([`- ${messageId} Delete?`]);
+});
+
+test("off and on keeps unanswered questions but chat follows its usual rules", async () => {
+  const s = await shop("twice");
+  await s.on();
+  await s.lead("[reply:ask] Ship?");
+  await s.human("Another task");
+  await s.call(ANN, "inbox_set", { on: false });
+  expect(await s.items()).toEqual([]);
+  expect((await s.within((tx) => questions(tx, s.r))).open).toEqual([]);
+  clock.at += 1000;
+  await s.on();
+  expect(await s.texts()).toEqual(["Ship?"]);
+});
+
+test("a dismissal outlives the switch, but only for its own takeover request", async () => {
+  const s = await shop("switch");
+  await s.on();
+  const m = await s.lead("[reply:ask] Ship?");
+  await s.human("Another task");
+  const ask = (reason: string) => s.within((tx) => putOn(tx, { sessionId: "00000000-0000-4000-8000-000000000001", projectRef: s.r, machineId: "m1", threadId: "t1", purpose: "sign in", state: "live", control: "agent", startedAt: new Date(NOW).toISOString(), takeoverReason: reason, asked: { at: new Date(clock.at).toISOString(), reason } } as never, NOW));
+  await ask("Sign in");
+  for (const { id } of await s.items()) await s.answer(ANN, id, id, { dismiss: true });
+  await s.call(ANN, "inbox_set", { on: false });
+  clock.at += 1000;
+  await ask("Solve captcha");
+  await s.later();
+  const [stored] = await db.admin<{ data: ChatMessage }[]>`select data from chat_messages where team_id = ${s.t} and data ->> 'messageId' = ${m.messageId}`;
+  expect(stored?.data.parts?.[0]?.dismissed).toBe(true);
+  await s.on();
+  expect(await s.texts()).toEqual(["Solve captcha"]);
+});
+
+test("an unfinished question at opt-in and an import for the owner in a member's turn", async () => {
+  const s = await shop("importcase");
+  const stream = await s.lead("Looking", { streaming: true });
+  clock.at += 1000;
+  await s.on();
+  await s.on(BEN);
+  await s.within((tx) => finish(tx, clock, stream, "[reply:ask] Ship?", ports(one.service).attachments));
+  const card = { proposalId: "VP123", state: "open", scope: "hub", why: "Set up the shop", items: [] };
+  const m = await s.lead("Import?", { for: BEN, vaultImport: card });
+  await s.within((tx) => tx`insert into vault_imports (proposal_id, machine_id, project_id, person_id, state, data, created_ms) values (${card.proposalId},'m1','shop',${ANN.personId},'open',${{ ...card, messageId: m.messageId }}::jsonb,${clock.now()})`);
+  expect(await s.texts()).toEqual(["Ship?", "Set up the shop"]);
+  expect(await s.texts(BEN)).not.toContain("Set up the shop");
 });

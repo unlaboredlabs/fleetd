@@ -17,7 +17,7 @@ const LINE_MAX = 160;
 export type AnswerState = "held" | "sending" | "sent" | "undone";
 /** What an answer says, kept until it went out. */
 export type Answer = { text?: string; attachments?: AttachmentRef[]; dismiss?: true; by?: PersonRef; tz?: string; client?: ChatClient };
-export type Kept = { state: AnswerState; untilMs: number; answer: Answer };
+export type Kept = { request: string; person: string; state: AnswerState; untilMs: number; answer: Answer };
 
 /** One line of words, cut between characters. */
 function line(words: string): string | undefined {
@@ -49,6 +49,12 @@ export function questionItems(open: ChatMessage): InboxItem[] {
   });
 }
 
+/** Only questions (including Connect) have a message and part. A dismissal targets that part even after opt-out. */
+export function questionTarget(id: string) {
+  const match = /^(m[0-9]+)\.([0-9]+)$/.exec(id);
+  return match && { messageId: match[1]!, part: Number(match[2]) };
+}
+
 /** An open request, import or held memory line of the chat, drawn by its own card. `request`: what its own record says it is for. */
 export function cardItem(m: ChatMessage, request?: string, job?: ChatJob): InboxItem | undefined {
   const command = m.item?.kind === "command_approval" ? (m.item.gated ?? m.item.taskGated) : undefined;
@@ -58,33 +64,29 @@ export function cardItem(m: ChatMessage, request?: string, job?: ChatJob): Inbox
 
 /** A live screen whose agent asks a person to take it over. */
 export function screenItem(s: BrowserSession, job?: ChatJob): InboxItem {
-  return { id: s.sessionId, at: s.asked?.at ?? s.startedAt, kind: "screen", text: s.takeoverReason ?? s.purpose, sessionId: s.sessionId, ...(job ? { job } : {}) };
+  const at = s.asked?.at ?? s.startedAt;
+  return { id: `${s.sessionId}:${at}`, at, kind: "screen", text: s.takeoverReason ?? s.purpose, sessionId: s.sessionId, ...(job ? { job } : {}) };
 }
 
 /** The bot stopped until a person acts, or a turn of its failed. Its time is in its id, so the next one is another. */
 export const failureItem = (n: ChatWaitNotice): InboxItem => ({ id: `failure:${n.at}`, at: n.at, kind: "failure", failed: true, text: n.label });
 
-/**
- * `items` with what the answers kept for them say, oldest first: one held shows it, one on its way is gone. One that went
- * out hides only a failure, which is nowhere marked as dismissed; anything else says itself whether it still waits.
- */
-export function listed(items: InboxItem[], kept: ReadonlyMap<string, Kept>): InboxItem[] {
+/** Show a pending answer on all devices, its private draft and Undo only on the writer's. */
+export function listed(items: InboxItem[], kept: ReadonlyMap<string, Kept>, person: string): InboxItem[] {
   return items
     .flatMap((item) => {
       const k = kept.get(item.id);
-      if (k?.state === "sending" || (k?.state === "sent" && item.kind === "failure")) return [];
-      return k?.state === "held" ? [{ ...item, held: heldOf(k) }] : [item];
+      if (!k) return [item];
+      return k.state === "held" ? [{ ...item, held: heldOf(k, person) }] : [];
     })
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
-export function heldOf({ untilMs, answer: { text, attachments, dismiss, by } }: Kept): InboxHeld {
+export function heldOf(k: Kept, person: string): InboxHeld {
   return {
-    ...(text === undefined ? {} : { text }),
-    ...(attachments?.length ? { attachments } : {}),
-    ...(dismiss ? { dismiss } : {}),
-    ...(by ? { by } : {}),
-    until: isoMs(untilMs),
+    ...(k.person === person ? { clientRequestId: k.request, ...backOf(k.answer) } : {}),
+    ...(k.answer.by ? { by: k.answer.by } : {}),
+    until: isoMs(k.untilMs),
   };
 }
 

@@ -85,7 +85,6 @@ import {
   waitEndedMany,
   waitEndedOf,
 } from "./activity.ts";
-import { hiddenHere, seeingAll } from "../hidden.ts";
 import { privateMemory } from "./memory_events.ts";
 import { keepWords, newChat } from "./find.ts";
 import type { Attachments } from "./ports.ts";
@@ -605,6 +604,9 @@ export async function finish(tx: Tx, clock: Clock, message: ChatMessage, text: s
       m.updatedAt = isoMs(clock.now());
       return true;
     })) ?? message;
+  // A stream that began before opt-in first asks its question when it finishes.
+  if (mayAsk(out)) await tx`update chat_messages set may_ask = 2 where n = ${nOf(out.messageId) ?? 0} and may_ask = 1
+    and exists (select 1 from people where inbox_ms > chat_messages.created_ms and removed_ms is null)`;
   await takenBack(tx, clock, out, final);
   await announce(tx, clock, out);
   await mirrorMentionReply(tx, clock, out);
@@ -967,9 +969,7 @@ const stay = (tx: Tx, ids: readonly string[]) =>
 
 /** `person` switches the inbox on: what is open for them now stays, with everything asked from now on (the hub's `openInbox`). */
 export async function openInbox(tx: Tx, person: string): Promise<void> {
-  const { people, on } = await inboxes(tx);
-  // What stayed for someone who has since switched it off, in every bot.
-  if (on.length === 0) await seeingAll(tx, await hiddenHere(tx), () => tx`update chat_messages set may_ask = 1 where may_ask > 0 and may_ask = 2`);
+  const { people } = await inboxes(tx);
   const bots = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from projects`;
   const chats = await together(...bots.map((b) => asked(tx, { machineId: b.machine_id, projectId: b.project_id })));
   const open = chats.flatMap((messages) => openQuestions(messages)).filter(({ for: who }) => who === undefined || who.personId === person || !people.has(who.personId));
@@ -984,7 +984,7 @@ export async function dismissAsk(tx: Tx, clock: Clock, message: ChatMessage, par
   const now = await byId(tx, message.messageId);
   const own = now?.parts?.[part];
   // An offered Connect card shows its button however much was written since.
-  const open = own && offersConnect(own) ? now : (await waitingAll(tx, message.projectRef)).find((m) => m.messageId === message.messageId);
+  const open = inbox || (own && offersConnect(own)) ? now : (await waitingAll(tx, message.projectRef)).find((m) => m.messageId === message.messageId);
   return open ? await dismiss(tx, clock, open, part, inbox) : [];
 }
 
@@ -1096,7 +1096,11 @@ async function takenBack(tx: Tx, clock: Clock, said: ChatMessage, text: string):
 export async function mergeOver(tx: Tx, clock: Clock, r: ProjectRef, number: number, prUrl: string): Promise<boolean> {
   await eventsFirst(tx);
   await lock(tx, r);
-  return await closeQuestions(tx, clock, await waitingAll(tx, r), (m) => mergeAskOver(m, number, prUrl));
+  const [messages, who] = await together(asked(tx, r), inboxes(tx));
+  const stay = await staying(tx, r, who);
+  const retained = new Set(stay.map((m) => m.messageId));
+  const all = new Map([...waitingQuestions(messages), ...stay].map((m) => [m.messageId, m]));
+  return closeQuestions(tx, clock, [...all.values()], (m) => mergeAskOver(m, number, prUrl, retained.has(m.messageId)));
 }
 
 // Keep these in step with isWaitingChatItem and the chat_waiting_cards partial index.

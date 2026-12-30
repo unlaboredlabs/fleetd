@@ -39,6 +39,6 @@ export function register(tools: Registry): void {
   tools.add("inbox_undo", (hub, caller, input) => {
     const id = inBot(hub, caller, input.projectRef);
     requireRole(caller, "operate", input.projectRef.machineId);
-    return inbox(hub).undo(input.projectRef, id, input.id);
+    return inbox(hub).undo(input.projectRef, id, input.id, input.clientRequestId);
   });
 }
