@@ -201,7 +201,8 @@ function finish(shell: Answer, { result, limit, over, refused }: Ended) {
     case "signal": return shell.exit(128 + (constants.signals[result.signal as NodeJS.Signals] ?? 1));
     case "not run":
       say(`Command not run: ${result.why} ${(refused ?? []).join(", ")}`);
-      break;
+      // Claude Code treats exit 1 from grep as a successful search with no matches.
+      return shell.exit(125);
     case "unknown": say("Command outcome unknown, not run again. Check what changed first.");
   }
   shell.exit(1);

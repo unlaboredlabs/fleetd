@@ -26,8 +26,30 @@ export function pathsNamed(command: string, programs: ReadonlySet<string>, cwd: 
   return [...named];
 }
 
+// An agent's home exists in both places, but its contents aren't kept in step. Only disregard a cd there for a
+// single read with one explicit saved output. Check that read as usual, including its options, inventory and links.
+function readFromHome(command: string): string | undefined {
+  const match = /^[ \t]*cd[ \t]+(~|[\w/.-]+?)\/?[ \t]*&&[ \t]*(\w.*)$/.exec(command);
+  if (!match || (match[1] !== "~" && match[1] !== HOME)) return;
+  const read = match[2]!;
+  const words = read.split(/[ \t]+/);
+  if (!words.at(-1)) words.pop();
+  const file = words.pop()!.replace(/^(['"])(\/.*)\1$/, "$2").replace(/^~\//, HOME + "/");
+  if (/(?:^|\/)\.\.?(?:\/|$)/.test(file)) return;
+  if (!/^\/home\/fleetd\/\.claude\/projects\/(?:[\w.-]+\/){1,2}tool-results\/[\w.-]+$/.test(file) &&
+      !/^\/tmp\/claude-\d+\/[\w.-]+\/[\w.-]+\/tasks\/[\w.-]+$/.test(file)) return;
+
+  // No other operand, expansion, redirect or command. A search pattern may be quoted.
+  const args = words.join(" ");
+  if (/^(?:cat(?: -[AbenstETv]+)*|ls(?: -[alhtrS]+)*|wc(?: -[clmwL]+)*)(?: --)?$/.test(args)) return read;
+  if (/^(?:head|tail)(?: (?:-[nc] ?[+-]?\d+|-\d+|-[qv]))*(?: --)?$/.test(args)) return read;
+  const search = /^(?:(?:grep|egrep|fgrep|rg)(?: -[cnEFhilowvqs]+)*(?: --)?|sed(?: -[nE])?|jq(?: -r)?) /.exec(args);
+  if (search && /^(?:[\w./]+|'(?!-)[^']*'|"(?!-)[^"$`\\]*")$/.test(args.slice(search[0].length))) return read;
+}
+
 function allInStep(command: string, programs: ReadonlySet<string>, hooked: ReadonlySet<string>, cwd: string, names: Box["names"] = () => {}): boolean {
   const folders = kept(cwd);
+  if (!folders.includes(HOME) && programs.has("cd")) command = readFromHome(command) ?? command;
   const box = { programs, hooked, cwd, kept: folders, sets: setIn(command), values: new Map([["PWD", new Set([cwd])], ["_top", new Set(folders.slice(2))]]), names };
   // Once to learn every value that it gives a variable, as what is read first can use one that stands further on.
   return inStep(cwd, box) && allFit(command, { ...box, names: () => {} }) && allFit(command, box);

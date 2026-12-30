@@ -716,11 +716,31 @@ test("a message given again stops nothing and is read once", async () => {
   f.service.end!();
 }, 15000);
 
+for (const kind of ["claude", "codex", "grok", "antigravity", "opencode"] as const) {
+  test(`${kind}: a refused grep is an error even where exit 1 means no matches`, async () => {
+    const f = await fixture(kind);
+    f.service.refused.push("/work/one");
+    const result = await f.command(["bash", "-c", "cd ~ && grep -c 7 /work/one"]);
+    expect(result.output).toContain("Command not run: edit conflict /work/one");
+    expect(result.code).toBe(125);
+    expect(f.service.place.ran).toHaveLength(0);
+  });
+}
+
+test("a lost command still reports an unknown outcome with exit 1", async () => {
+  const f = await fixture("claude");
+  const command = f.command();
+  await until(() => !!f.service.end);
+  f.service.place.running(f.service.place.ran[0]!).exit({ how: "unknown" });
+  f.service.end!();
+  expect(await command).toEqual({ code: 1, output: "Command outcome unknown, not run again. Check what changed first.\n" });
+});
+
 test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
   const f = await fixture("claude");
   f.service.refused.push("/work/one");
   const result = await f.command();
-  expect(result.code).toBe(1);
+  expect(result.code).toBe(125);
   expect(result.output).toContain("/work/one");
   expect(f.service.place.ran).toHaveLength(0);
   f.service.refused.push("/work/two");
@@ -942,8 +962,9 @@ test("a link that leads out of the folders kept in step, and a repository with a
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "links-")));
   const tools = realpathSync(mkdtempSync(join(homedir(), "tools-")));
   const work = "/home/fleetd/work/a1", programs = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  const saved = "/home/fleetd/.claude/projects/-work/one/tool-results";
   // The command box, whose working folder is `dir` here: its paths go in and come out under their names there.
-  const command = { command: (argv: string[]) => ["/bin/bash", "-c", `cd "${dir}"; a=("\${@//"${work}"/"${dir}"}"); PATH=/usr/bin:/bin "\${a[@]}" | sed "s|^${dir}|${work}|"; exit "\${PIPESTATUS[0]}"`, "box", ...argv] };
+  const command = { command: (argv: string[]) => ["/bin/bash", "-c", `cd "${dir}"; a=("\${@//"${work}"/"${dir}"}"); PATH=/usr/bin:/bin "\${a[@]}" | sed "s|^${dir}|${work}|"; exit "\${PIPESTATUS[0]}"`, "box", ...argv.map(arg => arg.replaceAll(saved, work))] };
   const place = async (text: string) => {
     const hooked = await differs({ command }, work, text);
     return commandPlace(text, programs, new Set(hooked ?? ["commit"]), false, work);
@@ -965,12 +986,12 @@ test("a link that leads out of the folders kept in step, and a repository with a
     symlinkSync(join(tools, "bin"), join(dir, "docs", "bin"));
     git("init", "-q");
     for (const text of [
-      "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
+      `cd ~ && grep -c 7 ${saved}/current.txt`, "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
       "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", `cat "$PWD/current.txt"`, 'cat "$(pwd)/current.txt"', 'cd "$(git rev-parse --show-toplevel)" && cat current.txt', 'cd docs; root=$(git rev-parse --show-toplevel); cat "$root/current.txt"',
       "d=docs/deep; cat $d/on/file.txt", 'd=docs/deep; echo "$(cat ${d}/on/file.txt)"', "for d in docs docs/deep; do cat $d/on/file.txt; done", `d=${work}/docs; cd $d && cat deep/on/file.txt`, "x=$PWD; cd docs; cat $x/current.txt", 'cd docs && echo "$(cat deep/on/file.txt)"', 'echo x > "$PWD/tools/new.txt"', "ls | while read d; do cat $d/file.txt; done", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
       "cat node_modules/@team/tool/file.txt", "f=node_modules/@team/tool; cat $f/file.txt", "sort --output=node_modules/@team/tool/x a.txt", "cat <node_modules/@team/tool/file.txt", "cat docs/bin/../file.txt", "cd docs && cat ./bin/../file.txt",
     ]) expect(await place(text), text).toBe("computer");
-    const same = ["cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat node_modules/@team/own/package.json", "cat docs/deep/../b.txt", "git show HEAD:docs/b.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
+    const same = [`cd ~ && grep -c 7 ${saved}/inside.txt`, "cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat node_modules/@team/own/package.json", "cat docs/deep/../b.txt", "git show HEAD:docs/b.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
     for (const text of same) expect(await place(text), text).toBe("box");
 
     // The names git knows need no program, others do, wherever in the repository they are.
