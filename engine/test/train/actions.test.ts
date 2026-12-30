@@ -7,6 +7,7 @@ import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
 import { GithubRateLimited, NO_GITHUB, type Pull } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
+import { ownGit } from "../../src/train/own_git.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import { AFTER } from "../../src/train/watch.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
@@ -312,6 +313,49 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
     await live.stop();
   }
 });
+
+ownTest("two observers of a direct landing queue one draft close, even when it retries", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const landed = sha("c", 1);
+  pr(a, 37, { draft: true });
+  const both = Promise.withResolvers<void>();
+  let reads = 0;
+  let retry = false;
+  const github = withOwn({
+    ...deps.github,
+    branchSha: async (_s, _t, _r, ref) => {
+      if (ref === "main") return landed;
+      throw new GithubError("Missing", 404);
+    },
+    contains: async () => {
+      if (++reads === 2) both.resolve();
+      await both.promise;
+      return true;
+    },
+    close: async (...args) => {
+      if (!retry) throw new GithubError("interrupted", 502);
+      await deps.github.close(...args);
+    },
+  }, ownGit(async () => "main"));
+  const areas = AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area);
+  const pair = await Promise.all(["first", "second"].map((name) => instance(db, name, { clock, areas })));
+  try {
+    const number = await one.service.db.transaction(a, async (tx) => {
+      const { change } = await own.handIn(tx, { repo, branch: "work", base: "main", title: "Cart", body: "", draft: false }, clock.now());
+      await tx`update own_changes set host_marker = gen_random_uuid(), host_pr = 37, tried = array[${landed}] where number = ${change.number}`;
+      return change.number;
+    });
+    await Promise.all(pair.map(({ service }) => github.pull(service, a, repo, number)));
+    await drain(pair);
+    const jobs = await db.admin`update jobs set due_at = now(), leased_until = null where team_id = ${a} and kind = 'train.close_draft' returning attempts`;
+    retry = true;
+    await drain(pair);
+    expect(jobs).toHaveLength(1);
+    expect(hubOf(a).closings).toEqual([`#37: Landed as ${landed}`]);
+    expect(hubOf(a).pulls.get(37)?.state).toBe("closed");
+  } finally {
+    await Promise.all(pair.map((i) => i.stop()));
+  }
+}));
 
 ownTest("a lost draft response recovers the same PR, and its number, reviews and close belong to the change", async ({ a }) => viewing(bySystem("train test"), async () => {
   const branch = "work";
