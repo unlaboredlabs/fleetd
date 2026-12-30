@@ -869,7 +869,7 @@ export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
 
 /** Viewability thresholds for scroll-place tracking: readable rows first, viewport-coverage fallback for tall rows. */
 export const SCROLL_READABLE_VIEWABILITY = { itemVisiblePercentThreshold: 60, minimumViewTime: 0 } as const;
-export const SCROLL_FALLBACK_VIEWABILITY = { viewAreaCoveragePercentThreshold: 35, minimumViewTime: 0 } as const;
+export const SCROLL_FALLBACK_VIEWABILITY = { viewAreaCoveragePercentThreshold: 25, minimumViewTime: 0 } as const;
 
 export interface VisibleScrollRow {
   readonly index: number | null;
@@ -881,6 +881,8 @@ export interface VisibleScroll {
   readonly oldestSeq: number | undefined;
   readonly anchorId: string | undefined;
 }
+
+const threadRowKey = (r: ThreadRow): string | undefined => (r.t === "item" ? (r.item.message?.messageId ?? r.id) : r.id);
 
 const visibleMessageOf = (
   items: readonly VisibleScrollRow[],
@@ -899,15 +901,49 @@ const visibleMessageOf = (
 };
 
 /**
+ * Keeps only rows still present in the viewport-coverage `fallback` set. React Native's VirtualizedList resets each
+ * ViewabilityHelper's cached indices when `data` changes while keeping `_viewableItems`, so a 60%-threshold helper
+ * skips its callback (`[] === []`) if no row qualifies afterwards and leaves cached rows stale. The 25% viewport
+ * fallback stays non-empty on any non-empty thread and always updates as rows scroll offscreen.
+ */
+export const liveVisibleRows = (rows: readonly ThreadRow[], fallback: readonly VisibleScrollRow[]): readonly ThreadRow[] => {
+  if (fallback.length === 0) return rows;
+  const onScreen = new Set<string>();
+  for (const v of fallback) {
+    const k = threadRowKey(v.item);
+    if (k !== undefined) onScreen.add(k);
+  }
+  return rows.filter((r) => {
+    const k = threadRowKey(r);
+    return k !== undefined && onScreen.has(k);
+  });
+};
+
+/**
  * Which message represents the reader's current place on screen: prefers a readable row (>= 60% visible) so a sliver
  * of a tall reply under the top bar never hijacks scroll restore, and falls back to viewport coverage when a tall
- * reply fills the screen and no message meets the 60% item threshold.
+ * reply fills the screen and no message meets the 60% item threshold. Intersects `readable` with `fallback` so a
+ * stale readable cache after a mid-scroll `data` update cannot override the current tall reply.
  */
 export const pickVisibleScroll = (
   readable: readonly VisibleScrollRow[],
   fallback: readonly VisibleScrollRow[],
 ): VisibleScroll | null => {
-  const main = visibleMessageOf(readable, "oldest");
+  const liveReadable =
+    fallback.length === 0
+      ? readable
+      : (() => {
+          const onScreen = new Set<string>();
+          for (const v of fallback) {
+            const k = threadRowKey(v.item);
+            if (k !== undefined) onScreen.add(k);
+          }
+          return readable.filter((v) => {
+            const k = threadRowKey(v.item);
+            return k !== undefined && onScreen.has(k);
+          });
+        })();
+  const main = visibleMessageOf(liveReadable, "oldest");
   const tall = visibleMessageOf(fallback, "newest");
   const rows = Math.max(main?.rows ?? 0, tall?.rows ?? 0);
   if (rows <= 0) return null;

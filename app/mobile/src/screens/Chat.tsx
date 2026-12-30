@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, pickVisibleScroll, quoteOf, replyOf, returnOffset, sameRow, SCROLL_FALLBACK_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow, type VisibleScrollRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, liveVisibleRows, olderOffset, outgoing, partBubbles, pickVisibleScroll, quoteOf, replyOf, returnOffset, sameRow, SCROLL_FALLBACK_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow, type VisibleScrollRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -598,12 +598,14 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
   }, [reading, atNewest, lastSeq, chat.loaded, chatKey, session]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
+  const readableScroll = useRef<readonly VisibleScrollRow[]>([]);
+  const fallbackScroll = useRef<readonly VisibleScrollRow[]>([]);
   const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
   const seen = useRef({ reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq });
   seen.current = { reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq };
-  const readSeen = useCallback(() => {
+  const readSeen = useCallback((fresh?: readonly ThreadRow[]) => {
     if (drawerOpenRef.current || session.openKey !== seen.current.chatKey) return;
-    const seq = seenSeq(onScreen.current);
+    const seq = seenSeq(fresh ?? liveVisibleRows(onScreen.current, fallbackScroll.current));
     if (seen.current.reading && seq !== undefined) dispatchPrefs({ t: "read", key: seen.current.chatKey, seq });
   }, [session]);
   // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads only when returning to this chat
@@ -623,9 +625,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [drawer, readSeen, session]);
   // FlatList takes these once. Read receipts stay on 60% / 300ms; scroll tracking prefers readable rows (60% / 0ms) so
   // an edge sliver of a tall reply under the top bar never hijacks restore, and falls back to viewport coverage
-  // (35% / 0ms) only when a tall reply fills the screen and no message meets the 60% item threshold.
-  const readableScroll = useRef<readonly VisibleScrollRow[]>([]);
-  const fallbackScroll = useRef<readonly VisibleScrollRow[]>([]);
+  // (25% / 0ms) when a tall reply fills the screen and no message meets the 60% item threshold.
   const recordVisibleScroll = useCallback(() => {
     const v = pickVisibleScroll(readableScroll.current, fallbackScroll.current);
     if (v === null || !seen.current.placed) return;
@@ -641,8 +641,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     {
       viewabilityConfig: { itemVisiblePercentThreshold: 60, minimumViewTime: 300 },
       onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
-        readSeen();
+        const rows = viewableItems.map((v) => v.item as ThreadRow);
+        onScreen.current = rows;
+        readSeen(rows);
       },
     },
     {
