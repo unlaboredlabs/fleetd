@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -72,6 +72,8 @@ const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
+/** User-space margin kept before index writes stop, above WAL checkpoint size so indexing never touches root's 1% reserve. */
+const INDEX_KEEP = 2 << 20;
 
 /** What one link asked for, and has had. */
 type Asked = {
@@ -102,6 +104,8 @@ export class Place {
   readonly #ends = new Set<Promise<void>>();
   /** What came for operations that are over: it does nothing, but the keeper wants to hear that it came. */
   readonly #late = new Map<string, { input: number; closed: boolean; seq: number }>();
+  /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
+  readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
   #turn: Promise<unknown> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
@@ -138,7 +142,10 @@ export class Place {
     mkdirSync(bin, { recursive: true });
     if (owner) chownSync(bin, owner.uid, owner.gid);
     this.#tree = new Tree(files, bin, owner);
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()));
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), () => {
+      const { bavail, bsize } = statfsSync(state);
+      return bavail * (bsize || 4096) >= INDEX_KEEP;
+    });
     this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
   }
 
@@ -172,6 +179,7 @@ export class Place {
     await this.#turn;
     await Promise.all([...this.#runs.values()].map((run) => run.kill()));
     await Promise.all(this.#ends);
+    this.#flushEnds();
     await this.#files.alone(async () => {});
     for (const run of this.#runs.values()) run.over();
     this.#state.close(await this.#sync());
@@ -201,8 +209,7 @@ export class Place {
     if (!may()) return;
     await this.#files.alone(async () => {
       await this.#look(new Set());
-      await this.#files.steps(this.#files.remember());
-      await this.#look(new Set());
+      if (await this.#files.steps(this.#files.remember(), true)) await this.#look(new Set());
     });
     if (!may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
@@ -250,7 +257,7 @@ export class Place {
         await work();
       } catch (e) {
         // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
-        if (e instanceof OtherProtocol) this.#say(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
+        if (e instanceof OtherProtocol) this.#fire(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
         link.close();
       }
     });
@@ -259,9 +266,17 @@ export class Place {
   #say(link: Link, message: Keeperward, data?: Uint8Array): void | Promise<void> {
     return link.send(encode(message, data));
   }
+  #fire(link: Link, message: Keeperward): void {
+    try {
+      const done = this.#say(link, message);
+      if (done instanceof Promise) done.catch(() => link.close());
+    } catch {
+      link.close();
+    }
+  }
   /** To the keeper, if it is there. */
   #tell(message: Keeperward): void {
-    if (this.#asked) void this.#say(this.#asked.link, message);
+    if (this.#asked) this.#fire(this.#asked.link, message);
   }
 
   async #take(link: Link, { message: m, data }: Framed<Placeward>): Promise<void> {
@@ -310,11 +325,12 @@ export class Place {
   #hello(link: Link, m: Extract<Placeward, { t: "hello" }>): void {
     const { meta } = this.#state;
     if (m.holder < meta.holder) {
-      void this.#say(link, { t: "refused", why: "holder" });
+      this.#fire(link, { t: "refused", why: "holder" });
       return link.close();
     }
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
+    this.#flushEnds();
     this.#cutoff = false;
     this.#files.also(m.also ?? []);
     const old = this.#asked;
@@ -326,7 +342,7 @@ export class Place {
     this.#in.drop();
     const mine = m.disk === meta.disk;
     const also = ALSO.filter((path) => this.#tree.roots.includes(path));
-    void this.#say(link, {
+    this.#fire(link, {
       t: "ready",
       protocol: PROTOCOL,
       disk: meta.disk,
@@ -418,7 +434,9 @@ export class Place {
       return this.#notRun(command.op, (e as Error).message);
     }
     this.#runs.set(command.op, run);
-    const over = this.#ended(command.op, run).finally(() => this.#ends.delete(over));
+    const over = this.#ended(command.op, run)
+      .catch((e) => console.error("command end failed", e))
+      .finally(() => this.#ends.delete(over));
     this.#ends.add(over);
     this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
   }
@@ -437,24 +455,97 @@ export class Place {
     const ended = await run.ended;
     // What still runs before the look may change more after it.
     const left = await run.left();
+    let recorded = false;
     const over = () =>
       this.#files.alone(async () => {
         const held = await this.#look(new Set(left ? [name] : []));
         this.#sayFiles(name);
-        this.#state.ended(this.#end(name, ended, left ? "running" : held ? "size" : undefined));
+        recorded = this.#recordEnd(name, this.#end(name, ended, left ? "running" : held ? "size" : undefined), left);
       });
-    // It has no end without all of its files. What stands in the way, a full disk say, may go.
-    while (!(await over().then(() => true, () => this.#closed))) await Bun.sleep(1_000);
-    if (!left) this.#over(name, run);
+    // A later scan can bring these changes back, as for files too big to send. Don't keep the agent
+    // waiting for space that only it can free. The helper can still write in the disk's root reserve.
+    for (;;) {
+      try {
+        await over();
+        break;
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOSPC" && code !== "SQLITE_FULL" && !/database or disk is full/.test(String(error))) {
+          if (this.#closed) return;
+          await Bun.sleep(1_000);
+          continue;
+        }
+        this.#notices.lost = true;
+        const text = Buffer.from("\nfleetd: The disk is full. Some changes may still be here. Free space and check your files before trying again.\n");
+        const fd = run.command.merge || run.command.tty ? 1 : 2;
+        const output: Two = [...run.passed];
+        if (output[0] + output[1] + text.length <= LIMITS.outputBytes) {
+          try {
+            appendFileSync(this.#output(name, fd), text);
+            output[fd - 1]! += text.length;
+            run.passed[fd - 1]! += text.length;
+          } catch {
+            // The output may be full while SQLite still has space for the end.
+          }
+        }
+        recorded = this.#recordEnd(name, { t: "end", op: name, result: ended.result, ...(ended.limit ? { limit: ended.limit } : {}), output, left: left ? "running" : "size", lot: this.#state.meta.own }, left);
+        break;
+      }
+    }
+    if (recorded && !left) this.#over(name, run);
     this.#asked?.wake();
   }
 
+  #recordEnd(name: string, end: End, left: boolean): boolean {
+    for (let tried = 0; tried < 2; tried++) {
+      try {
+        this.#state.ended(end);
+        return true;
+      } catch {
+        if (!tried) this.#freeSavedOutput();
+      }
+    }
+    this.#pendingEnds.set(name, { end, left });
+    this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
+    return false;
+  }
+
+  #freeSavedOutput(): void {
+    for (const folder of [self(this.#whole), this.#out]) {
+      try {
+        for (const one of readdirSync(`${folder}/.`)) {
+          if (this.#state.op(one.replace(/\.[12]$/, ""))?.saved) rmSync(join(folder, one), { force: true });
+        }
+      } catch {}
+    }
+  }
+
+  #flushEnds(): void {
+    for (const [name, pending] of this.#pendingEnds) {
+      try {
+        this.#state.ended({ ...pending.end, lot: this.#state.meta.own });
+      } catch {
+        continue;
+      }
+      this.#pendingEnds.delete(name);
+      const run = this.#runs.get(name);
+      if (run && !pending.left) this.#over(name, run);
+      this.#asked?.wake();
+    }
+    this.#maybeIdle();
+  }
+
   #end(name: string, { result, limit }: { result: Result; limit?: End["limit"] }, left?: End["left"]): End {
+    const run = this.#runs.get(name);
     const output: Two = [...this.#passed(this.#state.op(name)!)];
-    const over = ([1, 2] as const).flatMap((fd) => {
-      const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
-      return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
-    });
+    // Never hard-link an oversized output into read-only /output when the disk is full: saved must free it.
+    const keep = !run?.diskFull && statfsSync(this.#out).bavail > 0;
+    const over = keep
+      ? ([1, 2] as const).flatMap((fd) => {
+          const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
+          return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
+        })
+      : [];
     const stays = this.#files.stays();
     return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
   }
@@ -464,12 +555,13 @@ export class Place {
   #sayFiles(name: string): void {
     const unread = this.#files.unread();
     const stayed = this.#files.stayed();
+    const run = this.#runs.get(name);
     const lines = [
+      ...(run?.diskFull ? ["fleetd: The disk is full; output was cut. Free space before trying again."] : []),
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
       ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
     ];
     if (!lines.length) return;
-    const run = this.#runs.get(name);
     const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
     const i = sizes[1] === undefined ? 0 : 1;
     const file = this.#output(name, i ? 2 : 1);
@@ -478,10 +570,15 @@ export class Place {
     const text = Buffer.from(`${size && readAt(file, size - 1, 1)[0] !== 10 ? line : ""}${lines.map((one) => one + line).join("")}`);
     const passed = this.#passed(this.#state.op(name)!);
     // Beyond what is passed on it is in the whole output.
-    if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
-    else if (run) run.passed[i] += text.length;
-    appendFileSync(file, text);
-    this.#files.said();
+    const fits = passed[0] + passed[1] + text.length <= LIMITS.outputBytes;
+    try {
+      if (!fits) this.#state.passed(name, passed);
+      appendFileSync(file, text);
+      if (fits && run) run.passed[i] += text.length;
+      this.#files.said();
+    } catch {
+      // Leave recording the end to proceed even if the notice cannot be appended.
+    }
   }
 
   /** Puts the whole of an output where commands can read it, and takes the oldest of those away. */
@@ -499,7 +596,11 @@ export class Place {
   #over(name: string, run: Run): void {
     run.over();
     this.#runs.delete(name);
-    if (this.#runs.size) return;
+    this.#maybeIdle();
+  }
+
+  #maybeIdle(): void {
+    if (this.#runs.size || this.#pendingEnds.size || !this.#ticker) return;
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#streamed = 0;
@@ -508,10 +609,11 @@ export class Place {
 
   #saved(op: Op): void {
     if (!op.end) return;
+    for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
     this.#state.saved(op.op);
     this.#late.delete(op.op);
     this.#asked?.ops.delete(op.op);
-    for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
+    this.#flushEnds();
   }
 
   // ---- Files
@@ -520,7 +622,7 @@ export class Place {
    * hear when it is gone. `running`: what is still at work here. True if something is held back. */
   async #look(running: ReadonlySet<string>): Promise<boolean> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
-    await this.#files.look(true);
+    if (!(await this.#files.look(true))) return true;
     this.#files.fit(this.options.part);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
     if (held || !waiting.length) return held;
@@ -539,11 +641,12 @@ export class Place {
     if (this.#ticking || this.#closed || this.#cutoff) return;
     this.#ticking = true;
     try {
+      this.#flushEnds();
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
         for (const [op, run] of gone) this.#over(op, run);
-      } else await this.#files.alone(() => this.#files.look(false));
+      } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
       this.#asked?.wake();
     } catch {
       // The next one looks again.
@@ -561,7 +664,7 @@ export class Place {
       this.#state.took(m.no, refused);
       return refused;
     });
-    void this.#tree.empty();
+    void this.#tree.empty().catch(() => {});
     this.#answer(m, refused);
     // What it refused goes back as it is here.
     this.#asked?.wake();
@@ -657,9 +760,9 @@ export class Place {
       const op = this.#state.op(name);
       if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
       have.ended = true;
-      void this.#say(asked.link, op.end);
+      this.#fire(asked.link, op.end);
     }
-    while (asked.after[0] && asked.after[0].lot <= asked.own) void this.#say(asked.link, asked.after.shift()!.message);
+    while (asked.after[0] && asked.after[0].lot <= asked.own) this.#fire(asked.link, asked.after.shift()!.message);
   }
 }
 

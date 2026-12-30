@@ -218,11 +218,17 @@ export async function joined(stream: Duplex): Promise<void> {
     same(await Promise.race([s.ask({ ask: "end", ...w }), Bun.sleep(20_000).then(() => "no answer in 20 s")]), true, "the end of an agent whose program never got its driver");
     same(await s.ask({ ask: "pairs" }), [a], "the pairs after it");
 
+    // A program install took the last room. No pair was made, and the cloud can place it elsewhere.
+    const before = s.diskMb();
+    const refused = await s.ask({ ask: "make", ...w, make: 2, program: "large", disk: "full" }).then(() => "made", (e) => e.why);
+    same([refused, s.diskMb(), await s.ask({ ask: "pairs" }), s.diskMb()], ["room", 0, [a], 0], "the full machine");
+    must(Number(before) > 0, "the machine didn't report disk space before the install");
+
     session.write(`${JSON.stringify({ command: { Shutdown: { grace: { secs: 0, nanos: 0 } } } })}\n`);
     same([await s.ask({ ask: "end", ...a }), await s.ask({ ask: "end", ...a }), await s.ask({ ask: "pairs" })], [true, true, []], "the end, twice, and the pairs after");
   } finally {
     // Also after a failure, so the machine's own wall can tell what was left and doesn't wait for an end.
-    for (const agent of [a, w]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
+    for (const agent of [a, { ...w, make: 2 }]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
     s.cut();
   }
 }

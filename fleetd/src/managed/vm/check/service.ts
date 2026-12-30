@@ -16,12 +16,14 @@ export function service(stream: Duplex, door: (target: Target, channel: Duplex) 
   const asked = new Map<number, PromiseWithResolvers<unknown>>();
   const closed = Promise.withResolvers<string>();
   let id = 0;
+  let diskMb: unknown;
   let next = NODE_CHANNELS;
   const mux = new Mux(stream, {
     control: (answer) => {
+      diskMb = answer.diskMb;
       const waiting = asked.get(answer.id as number);
       asked.delete(answer.id as number);
-      if (typeof answer.error === "string") waiting?.reject(new Error(answer.error));
+      if (typeof answer.error === "string") waiting?.reject(Object.assign(new Error(answer.error), { why: answer.why }));
       else waiting?.resolve(answer.ok);
     },
     open: (_channel, target) => {
@@ -35,6 +37,7 @@ export function service(stream: Duplex, door: (target: Target, channel: Duplex) 
     },
   });
   return {
+    diskMb: () => diskMb,
     /** Why the stream ended, once it has. */
     closed: closed.promise,
     cut: () => mux.close("cut"),

@@ -162,12 +162,69 @@ function inside(paths: Iterable<string>, path: string): string[] {
 /** The folders a path is in. */
 const folders = (path: string): string[] => path.split("/").slice(2).map((_, i) => path.split("/").slice(0, i + 2).join("/"));
 
-function apply(files: Map<string, Uint8Array>, changes: Changes): void {
+/** A file map indexed by parent folder so removing a path or subtree doesn't scan every key. */
+class FileMap extends Map<string, Uint8Array> {
+  readonly #children = new Map<string, Set<string>>();
+
+  #link(path: string): void {
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const dir = path.slice(0, i);
+      const linked = super.has(dir) || this.#children.has(dir);
+      let kids = this.#children.get(dir);
+      if (!kids) this.#children.set(dir, (kids = new Set()));
+      kids.add(path);
+      if (linked) return;
+      path = dir;
+    }
+  }
+
+  #unlink(path: string): void {
+    if (super.has(path) || this.#children.has(path)) return;
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const dir = path.slice(0, i);
+      const kids = this.#children.get(dir);
+      if (!kids) return;
+      kids.delete(path);
+      if (kids.size) return;
+      this.#children.delete(dir);
+      if (super.has(dir)) return;
+      path = dir;
+    }
+  }
+
+  override set(path: string, data: Uint8Array): this {
+    const linked = super.has(path) || this.#children.has(path);
+    super.set(path, data);
+    if (!linked) this.#link(path);
+    return this;
+  }
+
+  override delete(path: string): boolean {
+    if (!super.delete(path)) return false;
+    this.#unlink(path);
+    return true;
+  }
+
+  override clear(): void {
+    super.clear();
+    this.#children.clear();
+  }
+
+  /** Deletes `path` and every file under it. */
+  remove(path: string): void {
+    this.delete(path);
+    const kids = this.#children.get(path);
+    if (!kids) return;
+    for (const child of [...kids]) this.remove(child);
+  }
+}
+
+function apply(files: FileMap, changes: Changes): void {
   for (const [path, data] of changes) if (data === "same" && !files.has(path)) throw new BadMessage(`${path} isn't here`);
   for (const [path, data] of changes) {
     if (data === "same") continue;
     if (data === "dir") files.delete(path);
-    else for (const file of inside(files.keys(), path)) files.delete(file);
+    else files.remove(path);
     if (data instanceof Uint8Array) files.set(path, data);
   }
 }
@@ -183,7 +240,7 @@ export class FakeDisk {
   /** The newest lot of the keeper's it holds, and of its own. */
   us = 0;
   own = 0;
-  readonly files = new Map<string, Uint8Array>();
+  readonly files = new FileMap();
   readonly ops = new Map<string, Op>();
   readonly left = new Set<string>();
   readonly refused = new Map<number, string[]>();
@@ -523,7 +580,7 @@ export class FakeRecord {
   /** The newest lot of ours the place answered, and of its own that is in here. */
   us = 0;
   own = 0;
-  readonly files = new Map<string, Uint8Array>();
+  readonly files = new FileMap();
   readonly ops = new Map<string, RecordedOp>();
   readonly lots = new Map<number, Kept>();
   /** Paths of ours that weren't taken, by lot. */

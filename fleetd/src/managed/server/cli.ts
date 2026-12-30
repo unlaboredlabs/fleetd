@@ -85,13 +85,15 @@ export async function cli(argv: string[], parts: Parts): Promise<number> {
         parts.powerOff();
       };
       const vms = parts.vms(join(parts.root, "run/fleetd-vms"), user);
+      const storage = disks(join(data, "disks"), user);
+      log(`workspace disks: ${storage.sizeGb} GiB each`);
       const server = new Server({
         vms,
         clock: clock(),
         kept: join(home, "kept"),
-        room: room(data),
+        room: room(),
         files: parts.files(join(data, "files"), (why) => server.missing(why)),
-        disks: disks(join(data, "disks"), user),
+        disks: storage,
         // A server begins with a time of its own, counted from its start; the line that joined it gives another, or none.
         stay: keptStay(link) === undefined ? FIRST_STAY_MS : keptStay(link)!,
         nets: parts.nets(user),

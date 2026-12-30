@@ -61,7 +61,12 @@ export class Incoming {
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
     have.next++;
     let at = 0;
-    for (const entry of lot.entries) this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+    try {
+      for (const entry of lot.entries) this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+    } catch (e) {
+      this.drop();
+      throw e;
+    }
     return lot.last;
   }
 

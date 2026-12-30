@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, statfsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -25,20 +25,24 @@ export async function checkedFile(home: string, file: string, sum: string) {
 }
 
 export async function verifiedHelper(home: string) {
-  const target = await mkdtemp(join(dirname(home), "grok-"));
+  let target: string | undefined;
   try {
+    target = await mkdtemp(join(dirname(home), "grok-"));
     const sums = await checkedFile(home, "SHA256SUMS", manifest);
     for (const line of sums.toString().trim().split("\n")) {
       const [sum, file] = line.split("  ./");
       if (!file || !sum || !/^(node\/bin\/node$|grok-host-server\.node$|host-dist\/)/.test(file)) continue;
       const data = await checkedFile(home, file, sum);
+      const { bavail, bsize } = statfsSync(target);
+      if (bavail * bsize < data.byteLength + 4 * bsize) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       await mkdir(dirname(join(target, file)), { recursive: true });
       await writeFile(join(target, file), data, { mode: file === "node/bin/node" ? 0o755 : 0o644 });
     }
     await chmod(target, 0o755);
     return target;
-  } catch {
-    await rm(target, { force: true, recursive: true });
+  } catch (error) {
+    if (target) await rm(target, { force: true, recursive: true });
+    if ((error as NodeJS.ErrnoException)?.code === "ENOSPC") throw new Error("Grok Build’s helper could not be unpacked because the disk is full.");
     throw new Error("Grok Build’s helper files did not match the checked version.");
   }
 }

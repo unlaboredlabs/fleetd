@@ -88,7 +88,11 @@ export type Question = { id: number } & (
 );
 /** `why`: the bot hasn't the repository or the host refused the sign-in ("access"), the host hasn't the commit, the
  * host didn't answer, the machine's disk is full of what others use ("room"), or it can't fit there at all ("big"). */
-export type Answer = { id: number; ok: unknown } | { id: number; error: string; why?: "access" | "commit" | "host" | "room" | "big" };
+export type Answer = { id: number } & Space & ({ ok: unknown } | { error: string; why?: "access" | "commit" | "host" | "room" | "big" });
+
+/** Free MiB on the machine including reclaimable copies, zero if another agent won't fit. Absent on older
+ * machines. `disk` gives the raw machine and agent sizes, filesystem use and allocated blocks in MiB. */
+export type Space = { diskMb?: number; disk?: { sizeMb: number; agentMb: number; usedMb: number; freeMb: number; reposMb: number; agentsMb: number } };
 
 /** The first line on a `session` channel: start this program unless one runs, or only join the one that does. */
 export type Begin = { start: Program } | { join: true };
