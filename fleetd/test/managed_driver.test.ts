@@ -942,13 +942,19 @@ test("a link that leads out of the folders kept in step, and a repository with a
     symlinkSync("../../tools", join(dir, "docs", "deep", "on"));
     symlinkSync("docs/b.txt", join(dir, "inside.txt"));
     symlinkSync("/dev/null", join(dir, "none"));
+    // A folder of a team's packages, one linked in, and a link whose `..` isn't the folder it lies in.
+    mkdirSync(join(dir, "node_modules", "@team", "own"), { recursive: true });
+    symlinkSync(tools, join(dir, "node_modules", "@team", "tool"));
+    mkdirSync(join(tools, "bin"));
+    symlinkSync(join(tools, "bin"), join(dir, "docs", "bin"));
     git("init", "-q");
     for (const text of [
       "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
       "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", `cat "$PWD/current.txt"`, 'cat "$(pwd)/current.txt"', 'cd "$(git rev-parse --show-toplevel)" && cat current.txt', 'cd docs; root=$(git rev-parse --show-toplevel); cat "$root/current.txt"',
       "d=docs/deep; cat $d/on/file.txt", 'd=docs/deep; echo "$(cat ${d}/on/file.txt)"', "for d in docs docs/deep; do cat $d/on/file.txt; done", `d=${work}/docs; cd $d && cat deep/on/file.txt`, "x=$PWD; cd docs; cat $x/current.txt", 'cd docs && echo "$(cat deep/on/file.txt)"', 'echo x > "$PWD/tools/new.txt"', "ls | while read d; do cat $d/file.txt; done", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
+      "cat node_modules/@team/tool/file.txt", "f=node_modules/@team/tool; cat $f/file.txt", "sort --output=node_modules/@team/tool/x a.txt", "cat <node_modules/@team/tool/file.txt", "cat docs/bin/../file.txt", "cd docs && cat ./bin/../file.txt",
     ]) expect(await place(text), text).toBe("computer");
-    const same = ["cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
+    const same = ["cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat node_modules/@team/own/package.json", "cat docs/deep/../b.txt", "git show HEAD:docs/b.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
     for (const text of same) expect(await place(text), text).toBe("box");
 
     // The names git knows need no program, others do, wherever in the repository they are.
@@ -963,6 +969,13 @@ test("a link that leads out of the folders kept in step, and a repository with a
       writeFileSync(join(dir, path), before);
     }
     expect(await place("git status")).toBe("box");
+    // Git goes by one that was just written, before it is added.
+    mkdirSync(join(dir, "assets"));
+    writeFileSync(join(dir, "assets", ".gitattributes"), "*.dat filter=lfs diff=lfs merge=lfs -text\n");
+    expect(await place("git add -A")).toBe("computer");
+    rmSync(join(dir, "assets"), { recursive: true });
+    expect(await place("echo '*.dat filter=lfs' > .gitattributes && git add -A")).toBe("computer");
+    expect(await place("git add -A")).toBe("box");
 
     // What only the shell knows, as a word of its own. It can look like a pattern, so no link leads out here.
     for (const name of ["current.txt", "tools", "docs/deep/on"]) rmSync(join(dir, name));
@@ -1459,7 +1472,7 @@ for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, f
   }, 15000);
 
 async function monitorFixture() {
-  const { host, service, events } = await fixture("codex");
+  const { host, service, events, client } = await fixture("codex");
   const wakes: string[] = [];
   const node = createServer(socket => {
     socket.once("data", data => {
@@ -1474,7 +1487,7 @@ async function monitorFixture() {
   const arm = (command: string, timeout_ms = 9999999) => {
     expect(host.monitor(JSON.stringify({ command, description: command, timeout_ms }))).toMatchObject({ ok: true });
   };
-  return { host, service, events, arm, wakes };
+  return { host, service, events, client, arm, wakes };
 }
 
 test("managed Monitors keep TMPDIR and queue one masked wake for a line or a silent end", async () => {
@@ -1514,6 +1527,30 @@ test("a managed timeout waits for the recorded end even when starting takes long
   await until(() => wakes.length > 0);
   expect(wakes).toEqual(['Monitor "build" timed out after 10ms (arm a new monitor if you still need to wait).']);
 });
+
+test("a Monitor's command says what differs in the command box, as any other, and one stopped before that is known never begins", async () => {
+  const { host, service, client, wakes } = await monitorFixture();
+  const requests: WatchRequest[] = [];
+  service.watch = (m, finish) => { requests.push(m); finish(""); };
+  const arm = (command: string) => expect(host.monitor(JSON.stringify({ command, description: "wait", cwd: "/home/fleetd/work/a1" }))).toMatchObject({ ok: true });
+  const asked: string[] = [];
+  let answer = "echo /opt/tool/ready";
+  host.options.box.command.command = (argv) => { asked.push(argv.join(" ")); return ["/bin/sh", "-c", answer]; };
+  const wait = "until test -f ready; do sleep 1; done; cat ready";
+  arm(wait);
+  await until(() => wakes.length === 1);
+  answer = "echo /home/fleetd/work/a1/ready";
+  arm(wait);
+  await until(() => wakes.length === 2);
+  expect(requests.map(m => m.hooked)).toEqual([["links"], []]);
+  answer = "sleep 0.3; echo /opt/tool/ready";
+  arm(wait);
+  await until(() => asked.length === 3);
+  client.send("Interrupt");
+  await Bun.sleep(600);
+  expect(requests).toHaveLength(2);
+  expect(wakes).toHaveLength(2);
+}, 15000);
 
 test("literal timers run in the command box during a build and print only their words", async () => {
   const cases: [string, string | null][] = [

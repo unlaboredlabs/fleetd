@@ -187,9 +187,10 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
       return words[i + 1] === "in" && rest(i);
     }
     if (!programs.has(name) || shells.has(name) || asks.has(name)) return false;
-    const arg = words[i];
-    if (words.includes("--version", i) || (arg === "-V" && !words[i + 1] && name !== "sort")) return false;
-    if (!runs.has(name) && words.slice(i).some((word, k) => !isText(name, words, i + k, word) && elsewhere(texts[i + k]!, here, box))) return false;
+    // As its program gets it: git runs the hooks of a `'commit'` too.
+    const arg = texts[i];
+    if (texts.includes("--version", i) || (arg === "-V" && !words[i + 1] && name !== "sort")) return false;
+    if (!runs.has(name) && words.slice(i).some((word, k) => !isText(name, texts, i + k, words) && elsewhere(texts[i + k]!, here, box))) return false;
     if (texts.slice(i).some((text, k) => (text.startsWith("-") || (name === "tar" && !k)) && strays[name]?.test(text))) return false;
     switch (name) {
       case "command":
@@ -240,9 +241,9 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
           if (words[i] === "-c" && !/^color\./i.test(words[i + 1] ?? "")) return false;
           i += words[i] === "--no-pager" ? 1 : 2;
         }
-        return !arg || (!hooked.has("git") && !hooked.has(words[i]!) && sameGit(texts.slice(i)));
+        return !arg || (!hooked.has("git") && !hooked.has(texts[i]!) && sameGit(texts.slice(i)));
       case "gh":
-        return !!arg && remote.has(arg) && !local.has(words[i + 1] ?? "");
+        return !!arg && remote.has(arg) && !local.has(texts[i + 1] ?? "");
       case "bun":
       case "node":
       case "python":
@@ -250,7 +251,13 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
         const python = name.startsWith("python");
         if (inline !== undefined && (!arg || arg === "-")) return plainScript(inline, python, here, box);
         if (!words[i + 1] || !(python ? arg === "-c" : /^(-e|-p|--eval|--print)$/.test(arg ?? ""))) return false;
-        return !/^[^']*\$/.test(words[i + 1]!) && plainScript(words[i + 1]!.replace(/^(['"])([^]*)\1$/, "$2"), python, here, box);
+        // One that the shell fills in can't be told.
+        let filledIn = false;
+        const script = words[i + 1]!.replace(/'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])|\$/g, (_, single?: string, double?: string, one?: string) => {
+          filledIn ||= single === undefined && one === undefined && /^(?:[^\\$]|\\[^])*\$/.test(double ?? "$");
+          return single ?? double?.replace(/\\(?:\n|([$`"\\]))/g, "$1") ?? one ?? "";
+        });
+        return !filledIn && plainScript(script, python, here, box);
       }
       default:
         return true;
@@ -312,8 +319,30 @@ const options = of(
     "unshallow until untracked-files update verbose verify walk-reflogs word-diff word-diff-regex worktree write-tree",
 );
 
+/** Whether it writes files as another commit, a stash or a patch has them. That can bring in the first attributes of a
+ * repository, and what these name to write its files by is the computer's (Git LFS): the box would leave a file's pointer. */
+function brings(action: string, args: string[]): boolean {
+  const end = args.indexOf("--");
+  const from = (end < 0 ? args : args.slice(0, end)).filter((arg) => (arg === "-" || !arg.startsWith("-")) && arg !== "." && arg !== "HEAD");
+  switch (action) {
+    case "stash":
+      return /^(?:pop|apply|branch)$/.test(args[0] ?? "");
+    case "worktree":
+      return args[0] === "add";
+    case "reset":
+      return from.length > 0 && args.some((arg) => /^--(?:hard|merge|keep)$/.test(arg));
+    case "restore":
+      return args.some((arg) => /^(?:-[a-zA-Z]*s|--source)/.test(arg));
+    case "checkout":
+    case "switch":
+      // A new branch where it is changes no file.
+      return from.length > (args.some((arg) => /^-[bBcC]$/.test(arg)) ? 1 : 0);
+  }
+  return /^(?:am|apply|cherry-pick|merge|pull|read-tree|revert|sparse-checkout)$/.test(action);
+}
+
 function sameGit([action, ...args]: string[]): boolean {
-  if (!actions.has(action!) || (action === "config" && (args[0] !== "--local" || args.includes("-e")))) return false;
+  if (!actions.has(action!) || brings(action!, args) || (action === "config" && (args[0] !== "--local" || args.includes("-e")))) return false;
   const looks = /^(?:log|diff|show)$/.test(action!);
   return !args.some((arg, k) => {
     if (quotes.test(args[k - 1] ?? "") && !(looks && /%G/.test(arg))) return false;
@@ -334,13 +363,14 @@ const speaks = of("echo printf tr basename dirname expr seq date sleep : true fa
 const searches = of("grep egrep fgrep rgrep zgrep rg sed awk mawk jq");
 const quotes = /^(?:-[a-zA-Z]*m|--message|-S|-G|--grep|--author|--format|--pretty)$/;
 
-/** Whether this word is text to its program, whatever it looks like. */
-function isText(name: string, words: string[], k: number, word: string): boolean {
-  const before = words[k - 1]!;
+/** Whether this word is text to its program, whatever it looks like. `raw`: the words as the shell gets them. */
+function isText(name: string, words: string[], k: number, raw: string[]): boolean {
+  const before = words[k - 1]!, word = raw[k]!;
   // The shell looks for the files that a pattern stands for.
-  if (speaks.has(name)) return !/^[^'"]*[*?[]/.test(word) && !/^(?:\d*|&)[<>]+$/.test(before);
+  if (speaks.has(name)) return !/^[^'"]*[*?[]/.test(word) && !/^(?:\d*|&)[<>]+$/.test(raw[k - 1]!);
   if (searches.has(name)) {
-    const first = words.findIndex((w, at) => at > words.indexOf(name) && !w.startsWith("-"));
+    // Behind a `--` it can begin with a dash.
+    const first = words.findIndex((w, at) => at > words.indexOf(name) && (!w.startsWith("-") || words[at - 1] === "--"));
     return before === "-e" || (k === first && !words.some((w) => /^(?:-\w*[ef]|--(?:regexp|file)\b.*|--files)$/.test(w)));
   }
   switch (name) {
@@ -420,7 +450,9 @@ function elsewhere(text: string, at: string, box: Box): boolean {
   // A name right behind its option's letter.
   if (/^-[A-Za-z][^/]/.test(text) && !told(text.slice(2), at, box)) return true;
   if (/\{.*,/.test(text) && !told(text.replace(/\{[^{}]*\}/g, "*"), at, box)) return true;
-  return text.replace(/^-[A-Za-z](?=[/.])/, "").split(/[=:,<>@{]/).some((path) => outside(path, at, box));
+  // Whole, and in parts: each of these characters can also be one of a name's own (`node_modules/@scope/name`).
+  const bare = text.replace(/^-[A-Za-z](?=[/.])/, "");
+  return [bare, ...bare.split(/[=:,<>{]/), ...bare.split(/[=:,<>@{]/)].some((path) => outside(path, at, box));
 }
 
 function outside(path: string, at: string, box: Box): boolean {
@@ -437,7 +469,8 @@ function told(path: string, at: string, box: Box): boolean {
   const folders = filled(at, box)?.map((one) => one.replace(/^.*\/(?=\/)/, ""));
   const paths = filled(path, box);
   if (!folders || !paths) return false;
-  for (const folder of folders) for (const one of paths) box.names(posix.resolve(folder, one).replace(/\$(?:\{[^}]*\})?/g, "*"));
+  // A `..` stays, as behind a link it leads elsewhere than its text says.
+  for (const folder of folders) for (const one of paths) box.names((one.startsWith("/") ? one : `${folder}/${one}`).replace(/\$(?:\{[^}]*\})?/g, "*"));
   return true;
 }
 /** The text with each value of its variables, `$` for one that can't be told. Undefined if those are too many. */
