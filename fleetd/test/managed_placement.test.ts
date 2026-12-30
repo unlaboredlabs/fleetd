@@ -32,7 +32,7 @@ test("one missing name, script file or uncertainty sends the whole command to th
 });
 
 test("only the relevant git hook matters, even with git options or earlier commands", () => {
-  for (const action of ["commit", "push", "merge"]) {
+  for (const action of ["commit", "push"]) {
     const command = `git status && git -C repo --no-pager ${action} | tail`;
     const hooks = new Set([action]);
     expect(commandPlace(command, programs, hooks, false)).toBe("computer");
@@ -195,11 +195,14 @@ test("git runs in the box only with what is known to be the same there", () => {
     // Options that start a program, and any that isn't known.
     "git grep -O x", "git grep --open-files-in-pager=less x", "git diff --ext-diff", "git fetch --upload-pack=./up", "git push --receive-pack ./up", "git ls-remote --exec=x origin", "git archive --remote=x HEAD", "git log --some-new-option",
     "git -c core.pager=x log", "git -c alias.x='!make' x", "git -C ../other status", "git -C /usr/src/x log", "git -C ~/tools status", "GIT_DIR=/x git status", "GIT_CONFIG_GLOBAL=x git status", "GIT_SSH_COMMAND=x git fetch", "git maintenance run", "git filter-branch x",
+    // What brings in files of another commit, a stash or a patch, and with them maybe the first that Git LFS writes.
+    "git checkout assets", "git checkout -", "git checkout assets -- big.dat", "git checkout -b x origin/assets", "git switch assets", "git switch -c x assets", "git merge assets", "git pull", "git pull origin assets", "git reset --hard assets", "git reset -q --hard HEAD~1", "git cherry-pick assets", "git revert HEAD",
+    "git restore --source assets -- .", "git restore --source=assets .", "git restore -s assets .", "git stash pop", "git stash apply", "git worktree add docs/x", "git am x.patch", "git apply x.patch", "a=assets; git checkout $a", "git 'checkout' assets",
   ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
   for (const command of [
     "git status", "git status -sb --porcelain", "git diff --stat main...HEAD -- src", "git diff -U3 --cached", "git log --oneline -5", "git log -S needle --format='%h %s' --since=yesterday", "git log -Sneedle", "git show HEAD:a.txt", "git show --name-only HEAD", "git add -A", "git add -u docs", "git commit -qam 'Say it'", "git commit -m '-S and %G' -m --odd",
-    "git commit -F - <<'E'\nx\nE", "git -C docs log -1", "git --no-pager log -3", "git -c color.ui=never diff", "git config --local --get core.hooksPath", "git config --local x.y z", "git fetch -q origin main", "git push -u origin HEAD", "git push --force-with-lease", "git checkout -b x", "git switch -c x", "git stash push -u -m x", "git stash pop", "git worktree add docs/x", "git merge-base HEAD origin/main",
-    "git rev-parse --show-toplevel", "git rev-parse --verify HEAD", "git branch -v", "git rev-parse --abbrev-ref HEAD", "git ls-files -co --exclude-standard", "git tag -l 'v*'", "git blame -L 1,5 a.txt", "git grep -nE 'a|b' -- src", "git cherry-pick -x HEAD~1", "git reset --hard", "git remote -v", "GIT_PAGER=cat git log",
+    "git commit -F - <<'E'\nx\nE", "git -C docs log -1", "git --no-pager log -3", "git -c color.ui=never diff", "git config --local --get core.hooksPath", "git config --local x.y z", "git fetch -q origin main", "git push -u origin HEAD", "git push --force-with-lease", "git checkout -b x", "git switch -c x", "git stash push -u -m x", "git merge-base HEAD origin/main",
+    "git rev-parse --show-toplevel", "git rev-parse --verify HEAD", "git branch -v", "git rev-parse --abbrev-ref HEAD", "git ls-files -co --exclude-standard", "git tag -l 'v*'", "git blame -L 1,5 a.txt", "git grep -nE 'a|b' -- src", "git reset --hard", "git reset --hard HEAD -q", "git reset HEAD~1", "git checkout -- a.txt", "git checkout .", "git restore a.txt", "git stash list", "git remote -v", "GIT_PAGER=cat git log",
   ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
   for (const command of ["git status", "git log -1", "git -C docs diff", "cd docs && git add ."]) expect(commandPlace(command, box, new Set(["git"]), false, WORK), command).toBe("computer");
   expect(commandPlace("ls", box, new Set(["git"]), false, WORK)).toBe("box");
@@ -223,15 +226,17 @@ test("an option that leaves the folders kept in step, or asks for the home's set
 
 test("another spelling of a word changes nothing, and a script with something the shell fills in can't be told", () => {
   const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
-  for (const command of ["gh pr create --title a '--body-file' ~/pr.md", "node -p p'rocess.versions.node'", `python3 -c "print(open('$HOME/x').read())"`, `python3 -c 'print(open("'"$HOME"'/.npmrc").read())'`, `x=a; node -p "'$x'"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
-  for (const command of [`python3 -c 'print("'"'"'")'`, `python3 -c "print('\\$5')"`, `node -p '"$HOME"'`, `node -e "console.log('a')"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+  for (const command of ["gh pr create --title a '--body-file' ~/pr.md", "node -p p'rocess.versions.node'", `python3 -c "print(open('$HOME/x').read())"`, `python3 -c 'print(open("'"$HOME"'/.npmrc").read())'`, `x=a; node -p "'$x'"`,
+    String.raw`python3 -c "print(open(\"/etc/os-release\").read())"`, String.raw`bun -e "console.log(await Bun.file(\"/etc/hostname\").text())"`,
+    "grep -rn -- '--frozen-lockfile' /opt/tool", "grep -rn -- --frozen-lockfile /opt/tool", "rg -- '-n' /etc", "jq -- '-r' /etc/x.json"]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+  for (const command of [`python3 -c 'print("'"'"'")'`, `python3 -c "print('\\$5')"`, `node -p '"$HOME"'`, `node -e "console.log('a')"`, String.raw`python3 -c "print(open(\"a.txt\").read(), '\\n')"`, "grep -rn -- '-/api' src"]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
 });
 
 test("a command says each path it names, and goes to the computer where a link on one leads elsewhere", () => {
   const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
   const named = (command: string) => [...new Set(pathsNamed(command, box, WORK).map((path) => posix.resolve(path)))];
   expect(named("cd docs && cat ../a.txt b* {c,d}.md > e; echo /etc/f; node -p 'require(\"./g.json\")'").filter((path) => !/[{}>]|\/d\.md$|\/c$|\/-/.test(path)).sort()).toEqual(["a.txt", "docs", "docs/*.md", "docs/b*", "docs/e", "docs/g.json"].map((path) => `${WORK}/${path}`));
-  for (const command of ["cat a.txt", "cd docs && cat ../a.txt", `ls ${WORK}/a.txt`, "x=a.txt; cat $x", "echo 1 > a.txt", "sort -oa.txt b", "git add a.txt"]) expect(named(command), command).toContain(`${WORK}/a.txt`);
+  for (const command of ["cat a.txt", "cd docs && cat ../a.txt", `ls ${WORK}/a.txt`, "x=a.txt; cat $x", "echo 1 > a.txt", "sort -oa.txt b", "git add a.txt", "grep -n -- '--frozen-lockfile' a.txt", String.raw`python3 -c "print(open(\"a.txt\").read())"`]) expect(named(command), command).toContain(`${WORK}/a.txt`);
   for (const command of ["cat b.txt", "echo a.txt", "git commit -m a.txt"]) expect(named(command), command).not.toContain(`${WORK}/a.txt`);
   expect(commandPlace("cat a.txt", box, new Set(["links"]), false, WORK)).toBe("computer");
 });

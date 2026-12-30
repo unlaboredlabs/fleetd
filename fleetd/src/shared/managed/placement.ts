@@ -255,7 +255,7 @@ function fits(words: string[], box: Box, at: string[], piped: boolean, inline?: 
         let filledIn = false;
         const script = words[i + 1]!.replace(/'([^']*)'|"((?:[^"\\]|\\[^])*)"|\\([^])|\$/g, (_, single?: string, double?: string, one?: string) => {
           filledIn ||= single === undefined && one === undefined && /^(?:[^\\$]|\\[^])*\$/.test(double ?? "$");
-          return single ?? double ?? one ?? "";
+          return single ?? double?.replace(/\\(?:\n|([$`"\\]))/g, "$1") ?? one ?? "";
         });
         return !filledIn && plainScript(script, python, here, box);
       }
@@ -319,8 +319,30 @@ const options = of(
     "unshallow until untracked-files update verbose verify walk-reflogs word-diff word-diff-regex worktree write-tree",
 );
 
+/** Whether it writes files as another commit, a stash or a patch has them. That can bring in the first attributes of a
+ * repository, and what these name to write its files by is the computer's (Git LFS): the box would leave a file's pointer. */
+function brings(action: string, args: string[]): boolean {
+  const end = args.indexOf("--");
+  const from = (end < 0 ? args : args.slice(0, end)).filter((arg) => (arg === "-" || !arg.startsWith("-")) && arg !== "." && arg !== "HEAD");
+  switch (action) {
+    case "stash":
+      return /^(?:pop|apply|branch)$/.test(args[0] ?? "");
+    case "worktree":
+      return args[0] === "add";
+    case "reset":
+      return from.length > 0 && args.some((arg) => /^--(?:hard|merge|keep)$/.test(arg));
+    case "restore":
+      return args.some((arg) => /^(?:-[a-zA-Z]*s|--source)/.test(arg));
+    case "checkout":
+    case "switch":
+      // A new branch where it is changes no file.
+      return from.length > (args.some((arg) => /^-[bBcC]$/.test(arg)) ? 1 : 0);
+  }
+  return /^(?:am|apply|cherry-pick|merge|pull|read-tree|revert|sparse-checkout)$/.test(action);
+}
+
 function sameGit([action, ...args]: string[]): boolean {
-  if (!actions.has(action!) || (action === "config" && (args[0] !== "--local" || args.includes("-e")))) return false;
+  if (!actions.has(action!) || brings(action!, args) || (action === "config" && (args[0] !== "--local" || args.includes("-e")))) return false;
   const looks = /^(?:log|diff|show)$/.test(action!);
   return !args.some((arg, k) => {
     if (quotes.test(args[k - 1] ?? "") && !(looks && /%G/.test(arg))) return false;
@@ -347,7 +369,8 @@ function isText(name: string, words: string[], k: number, raw: string[]): boolea
   // The shell looks for the files that a pattern stands for.
   if (speaks.has(name)) return !/^[^'"]*[*?[]/.test(word) && !/^(?:\d*|&)[<>]+$/.test(raw[k - 1]!);
   if (searches.has(name)) {
-    const first = words.findIndex((w, at) => at > words.indexOf(name) && !w.startsWith("-"));
+    // Behind a `--` it can begin with a dash.
+    const first = words.findIndex((w, at) => at > words.indexOf(name) && (!w.startsWith("-") || words[at - 1] === "--"));
     return before === "-e" || (k === first && !words.some((w) => /^(?:-\w*[ef]|--(?:regexp|file)\b.*|--files)$/.test(w)));
   }
   switch (name) {
