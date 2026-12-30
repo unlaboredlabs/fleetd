@@ -716,11 +716,31 @@ test("a message given again stops nothing and is read once", async () => {
   f.service.end!();
 }, 15000);
 
+for (const kind of ["claude", "codex", "grok"] as const) {
+  test(`${kind}: a refused grep is an error even where exit 1 means no matches`, async () => {
+    const f = await fixture(kind);
+    f.service.refused.push("/work/one");
+    const result = await f.command(["bash", "-c", "cd ~ && grep -c 7 /work/one"]);
+    expect(result.output).toContain("Command not run: edit conflict /work/one");
+    expect(result.code).toBe(125);
+    expect(f.service.place.ran).toHaveLength(0);
+  });
+}
+
+test("a lost command still reports an unknown outcome with exit 1", async () => {
+  const f = await fixture("claude");
+  const command = f.command();
+  await until(() => !!f.service.end);
+  f.service.place.running(f.service.place.ran[0]!).exit({ how: "unknown" });
+  f.service.end!();
+  expect(await command).toEqual({ code: 1, output: "Command outcome unknown, not run again. Check what changed first.\n" });
+});
+
 test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
   const f = await fixture("claude");
   f.service.refused.push("/work/one");
   const result = await f.command();
-  expect(result.code).toBe(1);
+  expect(result.code).toBe(125);
   expect(result.output).toContain("/work/one");
   expect(f.service.place.ran).toHaveLength(0);
   f.service.refused.push("/work/two");
