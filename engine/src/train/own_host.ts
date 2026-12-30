@@ -116,18 +116,15 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   };
 
   const iso = (ms: number) => new Date(ms).toISOString();
-  const pullOf = async (service: Service, team: string, repo: string, n: number, stack = false): Promise<Pull> => {
+  const pullOf = async (service: Service, team: string, repo: string, n: number): Promise<Pull> => {
     const { change, tip, base } = await look(service, team, repo, n);
     const made = change.landing !== undefined && (tip === undefined || change.landing.tip === tip) ? change.landing : undefined;
-    // A child is cut from the writer branch, never from the train's single-parent landing commit.
-    const writer = change.landedSha && change.landedSha !== made?.sha ? change.landedSha : change.tip;
-    const head = stack ? writer : made?.sha ?? tip ?? change.landing?.sha ?? change.tip;
     return {
       number: n,
       state: change.closedMs === undefined ? "open" : "closed",
       merged: change.landedSha !== undefined,
       draft: change.draft,
-      head: { ref: change.branch, sha: head ?? "", repo: { full_name: repo } },
+      head: { ref: change.branch, sha: made?.sha ?? tip ?? change.landing?.sha ?? change.tip ?? "", repo: { full_name: repo } },
       base: {
         ref: change.base,
         repo: { default_branch: (await kept(service, team, repo, "default_branch", DEFAULT_BRANCH_MS, async () => ({ name: await git.defaultBranch(service, team, repo) }), () => true)).name },
@@ -249,9 +246,9 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     return await git.files(service, team, repo, pull.base.ref, pull.head.sha);
   };
   const openOwn = (service: Service, team: string, repo: string) => rows(service, team, (tx) => own.open(tx, repo));
-  const all = async (service: Service, team: string, repo: string, changes: OwnChange[], stack = false) => {
+  const all = async (service: Service, team: string, repo: string, changes: OwnChange[]) => {
     const pulls: Pull[] = [];
-    for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number, stack));
+    for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number));
     return pulls;
   };
 
@@ -310,7 +307,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       return { pulls: recent.slice(0, 100), more: listed.more || ours.length >= 100 || recent.length > 100 };
     },
     pullsFrom: async (service, team, repo, branch) => [
-      ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)), true)),
+      ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)))),
       ...(await host.pullsFrom(service, team, repo, branch)),
     ],
     retarget: async (service, team, repo, n, base) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { base }))) : await host.retarget(service, team, repo, n, base)),

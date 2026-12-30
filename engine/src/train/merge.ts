@@ -356,7 +356,7 @@ export async function settleMerged(at: At, change: Change, pull: Pull, was: land
 }
 
 /** `settleMerged` for a Change the step read merged in its state: false while it stays as it is. */
-async function foundMerged(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, pull: Pull): Promise<boolean> {
+export async function foundMerged(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, pull: Pull): Promise<boolean> {
   const was = await landing.proven(deps.github, service, team, change);
   return await write(async (at) => {
     await gateFirst(at.tx, change);

@@ -12,7 +12,7 @@ import type { Instance } from "../../src/instance.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { BASE_IN_MS } from "../../src/train/base_in.ts";
 import { enqueue, type TrainDeps } from "../../src/train/changes.ts";
-import { GithubUnavailable, MERGE_MODE, type Pull, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
+import { GithubRateLimited, GithubSignedOut, GithubUnavailable, MERGE_MODE, type Pull, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
 import { mergeReady } from "../../src/train/records.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, database, instance, type TestDb, stopCluster } from "../harness.ts";
@@ -36,6 +36,7 @@ type Hub = {
   behind: boolean;
   empty?: "pending" | "identical";
   files: Record<string, string>;
+  onPull?: () => void;
   /** Called as an update is asked for, before GitHub looks at the head it is asked for. */
   onUpdate?: (pull: Pull) => void;
   afterUpdate?: () => void;
@@ -55,6 +56,7 @@ const answers: TrainGithub = {
   retarget: async (_s, t, _repo, n, base) => { now(hubOf(t), n).base.ref = base; },
   pull: async (_s, t, _repo, n) => {
     const h = hubOf(t);
+    h.onPull?.();
     const pull = structuredClone(now(h, n));
     return h.behind && pull.mergeable_state === "clean" && (h.has.get(pull.head.sha) ?? 0) < h.main ? { ...pull, mergeable_state: "behind" } : pull;
   },
@@ -70,8 +72,10 @@ const answers: TrainGithub = {
     if (hubOf(t).files["ci.yml"] && name === "fleetd:next") hubOf(t).log.push(`label #${n}`);
   },
   contains: async (_s, t, _repo, base, head) => (hubOf(t).has.get(head) ?? 0) >= Number(base.slice(1)),
-  branchSha: async (_s, t, _repo, branch) => branch === "fleetd/base" ? sha("a", 1) : sha("e", hubOf(t).main),
-  range: async (_s, _t, _repo, from, head) => from === sha("a", 1) ? { base: from, commits: [head] } : undefined,
+  branchSha: async (_s, t, _repo, branch) => {
+    if (branch === "fleetd/base") throw new GithubError("branch deleted", 404);
+    return sha("e", hubOf(t).main);
+  },
   commit: async (_s, t, _repo, at) => ({ tree: hubOf(t).empty === "identical" ? sha("f", 1) : at, parents: [] }),
   rebase: async (_s, t, _repo, pull) => {
     const h = hubOf(t);
@@ -173,8 +177,9 @@ const verdict = (t: string, taskId: string, blocking = 0, more: object = {}) =>
     ...more,
   });
 const checked = (t: string, head: string, conclusion: "success" | "failure" = "success") => hubOf(t).runs.set(head, [{ id: 1, name: "check", status: "completed", conclusion }]);
+const queue = (t: string, n: number) => enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: prUrl("acme/web", n), taskId: at[t]!.author });
 const joins = async (t: string, n: number): Promise<string> => {
-  const c = await enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: prUrl("acme/web", n), taskId: at[t]!.author });
+  const c = await queue(t, n);
   await settle(t);
   return c.changeId;
 };
@@ -184,7 +189,7 @@ ownTest("a person merges only after landing preparation retries, and a real conf
   await setting(a, { merges: "people" });
   const h = hubOf(a);
   const n = ownNumber(1);
-  // The PR below it landed before admission. Preparing on main is busy the first time.
+  // The PR below it landed and its branch was deleted before admission. Preparing on main is busy the first time.
   pr(a, 1, { more: { state: "closed", merged: true, head: { ref: "fleetd/base", sha: sha("a", 1), repo: { full_name: "acme/web" } } } });
   pr(a, n, { more: { base: { ref: "fleetd/base", repo: { default_branch: "main" } } } });
   h.onUpdate = () => {
@@ -231,6 +236,38 @@ ownTest("an empty PR diff waits for proof, then leaves just that head off the tr
   expect(next).not.toBe(id);
   expect(await change(a, next)).toMatchObject({ state: "reviewing", headSha: sha("d", 1) });
 });
+
+ownTest("a PR merged before admission counts as merged even when the diff is empty", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 1);
+  const { changeId } = await queue(a, 1);
+  h.empty = "identical";
+  Object.assign(now(h, 1), { state: "closed", merged: true, merge_commit_sha: sha("e", 1) });
+  const first = messages.length;
+  await settle(a);
+  expect(await change(a, changeId)).toMatchObject({ state: "merged", mergedSha: sha("e", 1), byHand: true });
+  expect(messages).toHaveLength(first);
+  expect(await reviewers(a, changeId)).toHaveLength(0);
+});
+
+for (const where of ["onPull", "onUpdate"] as const) {
+  ownTest(`GitHub outages while ${where === "onPull" ? "reading" : "preparing"} a direct change do not count as failed attempts`, async ({ a }) => {
+    const n = ownNumber(1);
+    pr(a, n);
+    const h = hubOf(a);
+    const { changeId } = await queue(a, n);
+    const first = messages.length;
+    const errors = [new GithubSignedOut("signed out"), new GithubUnavailable("offline")];
+    h[where] = () => { throw errors.shift() ?? new GithubRateLimited(clock.now() + MINUTE); };
+    await settle(a);
+    expect((await change(a, changeId)).state).toBe("queued");
+    delete h[where];
+    await settle(a);
+    expect((await change(a, changeId)).state).toBe("reviewing");
+    expect(await reviewers(a, changeId)).toHaveLength(1);
+    expect(messages).toHaveLength(first);
+  });
+}
 
 ownTest("a repeated direct preparation refusal stops and tells the writer once", async ({ a }) => {
   const n = ownNumber(1);

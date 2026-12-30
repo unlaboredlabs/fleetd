@@ -36,10 +36,10 @@ import { getCouncil, listRounds } from "./council_store.ts";
 import { amendmentOf, heldReview, mandated, openFindings, runHeld, runOf, saveRun } from "./plan.ts";
 import { answered, LIMIT_WAIT } from "./review_lead.ts";
 import { wake } from "./wake.ts";
-import { HEALED_DROP, healedDrop, scheduleStep, settleMerged } from "./merge.ts";
+import { foundMerged, HEALED_DROP, healedDrop, scheduleStep, settleMerged } from "./merge.ts";
 import { proven } from "./landing.ts";
 import { reviewPatchId } from "./patch_id.ts";
-import { AlreadyOnBase, type Pull } from "./host.ts";
+import { AlreadyOnBase, GithubUnavailable, type Pull } from "./host.ts";
 import * as own from "./own.ts";
 import { ensurePeople, openOf, peopleHold, schedulePeople } from "./people.ts";
 import { summaryText } from "./post.ts";
@@ -544,8 +544,13 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
     try {
       const pull = await deps.github.pull(service, team, change.repo, change.prNumber);
       headSha = pull.head.sha.toLowerCase();
+      if (pull.merged) {
+        const settled = await foundMerged(deps, service, team, (work) => db.transaction(team, (tx) => work({ tx, team, service, deps })), change, pull);
+        if (!settled) await db.transaction(team, (tx) => scheduleAdmit(tx, change, ADMIT_RETRY_SECONDS));
+        return;
+      }
       // Closed or turned back into a draft since it was queued: no patch or reviewer needed.
-      if (!pull.merged && (pull.state === "closed" || (pull.draft && pull.state === "open"))) {
+      if (pull.state === "closed" || (pull.draft && pull.state === "open")) {
         await db.transaction(team, (tx) => followQueued(tx, clock, change, pull));
         return;
       }
@@ -587,11 +592,12 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
           if (done) return done;
           reason = "The change moved or its landing is still unconfirmed.";
         }
-        if (isOwn(now.prNumber) && failures + 1 >= 3) {
+        const attempts = error instanceof GithubUnavailable ? failures : failures + 1;
+        if (isOwn(now.prNumber) && attempts >= 3) {
           return await rebaseBack(tx, service, now, headSha, [`could not be prepared after three attempts: ${reason}`, ""]);
         }
         await note({ tx, team, service, deps }, now, `reviews: ${reason}`);
-        await addJob(tx, ADMIT_JOB, { changeId, failures: failures + 1 }, ADMIT_RETRY_SECONDS);
+        await addJob(tx, ADMIT_JOB, { changeId, failures: attempts }, ADMIT_RETRY_SECONDS);
       });
       if (back) await tellBack(deps, service, team, back);
       return;

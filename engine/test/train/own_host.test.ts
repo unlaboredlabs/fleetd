@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Service } from "../../src/area.ts";
 import { Github, GithubError } from "../../src/github/index.ts";
 import { GithubUnavailable, NO_GITHUB, REVIEW_TASKS } from "../../src/train/host.ts";
-import { landedBase } from "../../src/train/restack.ts";
+import { restack } from "../../src/train/restack.ts";
 import { conflicted, earlyMigration } from "../../src/train/regen.ts";
 import { takeBaseIn } from "../../src/train/base_in.ts";
 import { handIn } from "../../src/train/hand_in.ts";
@@ -96,26 +96,26 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     expect((await read()).head.sha).toBe(sha);
     // When no provider reported, the CI history check needs to find the landing head among recent changes.
     expect((await github.recentPulls(service, teamId, repo)).pulls).toMatchObject([{ number: prNumber, head: { ref: "fleetd/land/1", sha } }]);
-    // The same branch was used twice. Recovery can date the first landing after the withdrawal.
-    const other = "d".repeat(40);
-    const closed = { ...before, state: "closed", closed_at: "2030-01-01T00:00:00Z", head: { ...before.head, sha: other } };
+    // Recovery can date a landing after a later withdrawal. Rebasing the withdrawn PR can also
+    // leave only an old common ancestor with the child. Neither makes a reused branch safe.
     const previous = { ...before, state: "closed", merged: true, closed_at: "2030-01-02T00:00:00Z" };
+    const other = { ...before, number: 2, state: "closed", closed_at: "2030-01-01T00:00:00Z", head: { ...before.head, sha: "d".repeat(40) } };
     deps.host.branchPrefix = async () => "agent-";
-    const child = { ...before, base: { ...before.base, ref: branch } };
-    for (const [merged, withdrawn] of [[prNumber, 2], [2, prNumber]] as const) {
-      github.pullsFrom = async () => [{ ...previous, number: merged }, { ...closed, number: withdrawn }];
-      const stack = () => landedBase(deps, service, teamId, change, child);
-      // The child's fork with the withdrawn revision is newer than its fork with the landed one.
-      github.range = async (_s, _t, _r, from) => ({ base: from, commits: [] });
-      expect(await stack()).toMatchObject({ kind: "closed", closed: withdrawn });
-      // A child cut from the landed revision or an ancestor can move. Missing evidence holds it.
-      for (const fork of [tip, base]) {
-        github.range = async () => ({ base: fork, commits: [] });
-        expect(await stack()).toMatchObject({ kind: "landed", landed: merged, onto: "main" });
-      }
-      github.range = async () => undefined;
-      expect(await stack()).toMatchObject({ kind: "closed" });
+    const child = { ...before, number: 3, base: { ...before.base, ref: branch } };
+    const moves: string[] = [];
+    github.retarget = async (_s, _t, _r, _n, onto) => { moves.push(onto); };
+    const stack = () => restack(deps, service, teamId, { ...change, prNumber: child.number }, child);
+    github.range = async () => ({ base, commits: [] });
+    for (const second of [other, { ...other, state: "open" }, { ...other, merged: true }]) {
+      github.pullsFrom = async () => [second, previous];
+      expect(await stack()).toMatchObject({ kind: "held", note: expect.stringContaining("used for more than one change") });
     }
+    expect(moves).toEqual([]);
+    refs.delete(branch);
+    github.pullsFrom = async () => [previous];
+    expect(await stack()).toMatchObject({ kind: "moved", onto: "main" });
+    expect(moves).toEqual(["main"]);
+    refs.set(branch, tip);
     // The writer is the only one who may regenerate their branch or rename a migration.
     github.file = async () => ({ text: JSON.stringify({ generated: ["gen"], run: ["bun run gen"], migrations: "db" }) });
     github.addedFiles = async () => ["db/001_old.sql"];
