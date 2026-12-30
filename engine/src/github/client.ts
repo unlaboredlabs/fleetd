@@ -45,7 +45,7 @@ export class GithubError extends Error {
   constructor(
     message: string,
     readonly status?: number,
-    /** GitHub's `error` code on its OAuth endpoint (`bad_refresh_token`). */
+    /** GitHub's OAuth error code, or `graphql_refused` for an explicit GraphQL error in a successful HTTP response. */
     readonly code?: string,
     /** A refusal for GitHub's rate limit: when it lifts (ms since the epoch), to ask again then. */
     readonly retryAtMs?: number,
@@ -456,7 +456,7 @@ export class Github {
     const empty = data === undefined || data === null || (mutation && typeof data === "object" && Object.values(data).some((field) => field === null || field === undefined));
     if (typeof first === "string" && empty) {
       const nowMs = this.options.clock.now();
-      if (body?.errors?.[0]?.type !== "RATE_LIMITED") throw new GithubError(`GitHub refused: ${first}`, 200);
+      if (body?.errors?.[0]?.type !== "RATE_LIMITED") throw new GithubError(`GitHub refused: ${first}`, 200, "graphql_refused");
       const reset = Number(answer.headers.get("x-ratelimit-reset"));
       const wait = reset > 0 ? Math.max(reset * 1000 - nowMs, 0) : 60_000;
       (this.options.tally ?? TALLY).spent(this.options.team ?? NO_TEAM, nowMs + wait, nowMs);

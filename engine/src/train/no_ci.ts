@@ -1,5 +1,7 @@
 // Whether any CI runs on a PR, for a head nothing reported on: a missing check may only not have started yet, so the
 // train reads what would start one (the hub's service.ts `hasCi`, the same rule).
+import { isOwn } from "fleetd/shared/git_host";
+import { landBranch } from "./own_host.ts";
 import type { Change } from "fleetd/contracts";
 import { CI_HISTORY, type History, lastSeen, mayLack, otherCi, reports, type Seen, seenText } from "fleetd/hub/train/other_ci";
 import { type Copies, prHasWorkflow, runsOnPr } from "fleetd/hub/train/pr_workflows";
@@ -60,6 +62,7 @@ function historyOf(github: TrainGithub, service: Service, team: string, repo: st
     return known.get(what) as T;
   };
   const head = pull.head.sha.toLowerCase();
+  if (isOwn(pull.number)) pull = { ...pull, head: { ...pull.head, ref: landBranch(pull.number) } };
   return {
     repo,
     heads: [head, ...earlier.map((h) => h.toLowerCase())],
@@ -93,8 +96,17 @@ export async function lastCheck(github: TrainGithub, service: Service, team: str
 
 /** Whether a workflow file of the PR's base or head runs on it; what GitHub doesn't tell for sure counts as one that does. */
 async function runsWorkflow(github: TrainGithub, service: Service, team: string, repo: string, pull: Pull, head: string, disabled: string[]): Promise<boolean> {
-  const copies = await copiesOf(github, service, team, repo, pull, head, disabled);
   const base = pull.base.ref;
+  if (isOwn(pull.number)) {
+    const branch = landBranch(pull.number);
+    const files = await activeFiles(github, service, team, repo, head, disabled);
+    const runs = (pushed?: string[]) => runsOnPr(files, { base, head: branch, ...(pushed ? { pushed } : {}) }, (event) => event === "push");
+    const result = runs();
+    if (result !== "pushed") return result !== false;
+    const push = await github.headPush(service, team, repo, branch, head);
+    return !push || runs(await github.pushedFiles(service, team, repo, base, head, push.before)) !== false;
+  }
+  const copies = await copiesOf(github, service, team, repo, pull, head, disabled);
   const push = async () => (inRepo(pull, repo) ? await github.headPush(service, team, repo, pull.head.ref, head) : undefined);
   return await prHasWorkflow(copies, { base, head: pull.head.ref }, {
     paths: async () => (await github.pullFiles(service, team, repo, pull.number))?.flatMap((f) => (f.previousPath ? [f.path, f.previousPath] : [f.path])),

@@ -28,7 +28,7 @@
 // A bot whose PRs merge, then verify (its How it merges, ./lanes.ts) forms no batch: each ready PR goes alone into a free
 // place, up to `ciAtOnce` in CI at once, and each merges on its own green CI (`lanes`); a merge GitHub refuses as behind
 // its base goes back in line, never a failed try. A red base after it is ./verify.ts's.
-import { hostOf, parsePrUrl, repoKeyOf } from "fleetd/shared/git_host";
+import { hostOf, isOwn, parsePrUrl, repoKeyOf } from "fleetd/shared/git_host";
 import type { Change, ChangeReview } from "fleetd/contracts";
 import { noteFirst } from "../plugs.ts";
 import { isoMs } from "fleetd/hub/store/time";
@@ -82,7 +82,7 @@ import { fail, touch } from "../status/fresh.ts";
 import { MERGED } from "../tasks/worktrees.ts";
 import { WriteError } from "../tasks/queue/index.ts";
 import { ADMIT_JOB, backToDraft, followQueued, type TrainDeps, update } from "./changes.ts";
-import { type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
+import { AlreadyOnBase, type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
 import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
@@ -127,6 +127,8 @@ const HELD_SECONDS = 60;
 const STEP_WAIT = "train_step";
 /** The label a person puts on a PR to keep it from merging. */
 const HOLD_LABEL = "hold";
+/** Why a change without a pull request is in no batch: a batch is one. */
+const OWN_ALONE = "a change without a pull request lands on its own";
 /** The `train_waits` kind that keeps when a Change's head entered CI. */
 const CI_WAIT = "ci";
 /** The `train_waits` kind that keeps when a head's other checks all finished without those its repo's file added. */
@@ -354,7 +356,7 @@ export async function settleMerged(at: At, change: Change, pull: Pull, was: land
 }
 
 /** `settleMerged` for a Change the step read merged in its state: false while it stays as it is. */
-async function foundMerged(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, pull: Pull): Promise<boolean> {
+export async function foundMerged(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, pull: Pull): Promise<boolean> {
   const was = await landing.proven(deps.github, service, team, change);
   return await write(async (at) => {
     await gateFirst(at.tx, change);
@@ -1307,6 +1309,10 @@ async function keepCurrent(deps: TrainDeps, service: Service, team: string, writ
     console.info(`train: ${change.changeId}, which a person merges, brought up to date with ${base}`);
     return true;
   } catch (error) {
+    if (error instanceof AlreadyOnBase) {
+      await checkEmpty(write, clock, change);
+      return true;
+    }
     warnHourly(service, `${change.changeId} not brought up to date`, `train: ${change.changeId}, which a person merges, not brought up to date with ${base}: ${(error as Error).message}`);
     return false;
   }
@@ -1430,7 +1436,9 @@ async function gather(deps: TrainDeps, service: Service, team: string, write: Wr
       continue;
     }
     // Regenerated first (./regen.ts), or still being regenerated: it keeps its place, and its new head comes as a push.
-    if (await earlyMigration(deps, service, team, change, pull)) {
+    const migration = await earlyMigration(deps, service, team, change, pull);
+    if (migration) {
+      if (typeof migration === "string") await write((at) => needsRebase(at, change, migration, out));
       held = true;
       continue;
     }
@@ -1465,7 +1473,9 @@ async function choose(deps: TrainDeps, service: Service, team: string, write: Wr
         ? `PRs into ${base} merge one at a time, as it requires a person's approval of each`
         : head.rules.method !== "squash"
           ? `PRs into ${base} merge one at a time, as the repo allows no squash merge`
-          : undefined;
+          : isOwn(head.change.prNumber)
+            ? OWN_ALONE
+            : undefined;
   if (single !== undefined) {
     for (const g of goers.slice(1)) left.set(g.change.changeId, `${head.change.changeId} goes first: ${single}`);
   } else if (goers.length >= 2) {
@@ -1473,6 +1483,7 @@ async function choose(deps: TrainDeps, service: Service, team: string, write: Wr
       let why: string | undefined;
       if (members.length === BATCH_MAX) why = `the batch is full (${BATCH_MAX} PRs)`;
       else if (g.pull.base.ref !== base) why = `it merges into ${g.pull.base.ref}, and this batch into ${base}`;
+      else if (isOwn(g.change.prNumber)) why = OWN_ALONE;
       else {
         const own = await ownCi(deps, service, team, write, g.change, base);
         why = own.why;
@@ -1541,6 +1552,18 @@ async function admittedSince(deps: TrainDeps, service: Service, team: string, wr
   return (await labelFirst(deps, service, team, change, pull.base.ref)) ? undefined : since;
 }
 
+/** The base caught up during review. Confirm the empty change and tell its author through admission. */
+async function checkEmpty(write: Write, clock: Clock, change: Change): Promise<void> {
+  await mover(write, clock, change)(
+    (c) => ({ ...c, state: "queued" }),
+    async ({ tx }) => {
+      await forgetPatches(tx, change.changeId);
+      await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${BASE_IN}`;
+      await addJob(tx, ADMIT_JOB, { changeId: change.changeId });
+    },
+  );
+}
+
 /** The Change goes alone: its branch brought up to date with its base, unless it goes `asItIs`, it is the head in CI. */
 async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[], asItIs?: number): Promise<Did> {
   const { clock } = service;
@@ -1554,6 +1577,10 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
       ? { kind: pull.mergeable_state === "unknown" ? "unknown" : "current" }
       : supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
   } catch (error) {
+    if (error instanceof AlreadyOnBase) {
+      await checkEmpty(write, clock, change);
+      return "moved";
+    }
     if (error instanceof LeaseLost || error instanceof GithubUnavailable) throw error;
     // GitHub refused the update: asked again next step, as an answer it didn't give, up to the limit.
     rebased = { kind: "unknown" };
@@ -1576,7 +1603,14 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
     return "moved";
   }
   if (rebased.kind === "rebased") {
-    const patchId = await readPatch(service, team, deps, change, rebased.sha, pull.base.ref);
+    let patchId: string;
+    try {
+      patchId = await readPatch(service, team, deps, change, rebased.sha, pull.base.ref);
+    } catch (error) {
+      if (!(error instanceof AlreadyOnBase)) throw error;
+      await checkEmpty(write, clock, change);
+      return "moved";
+    }
     // Reviews are bound to the patch id: a rebase that changed it is reviewed again, alongside its CI (the hub's).
     const changed = patchId !== change.patchId;
     const went = await moveTo(
@@ -1664,19 +1698,23 @@ async function lanes(deps: TrainDeps, service: Service, team: string, write: Wri
     return inFlight.length > 0 ? "wait" : held ? "held" : "idle";
   }
   const cap = ciAtOnce(await settingsOf(deps.github, service, team, repo, goers[0]!.pull.base.ref));
-  const free = Math.max(0, cap - inFlight.length);
+  // A change with no PR needs the exact base it checked, even on a train set to merge then verify.
+  // Drain earlier places before it starts and leave later places free until it lands.
+  const firstOwn = goers.findIndex((g) => isOwn(g.change.prNumber));
+  const alone = kept.some(isOwn) || firstOwn === 0;
+  const free = alone ? (inFlight.length ? 0 : 1) : Math.min(Math.max(0, cap - inFlight.length), firstOwn < 0 ? goers.length : firstOwn);
   let taken = goers.slice(0, free);
-  if (taken.length === 0) {
+  if (taken.length === 0 && !alone) {
     // A red base's fix goes past the limit, while no other fix is in CI.
     const [fix, fixing] = await write(async ({ tx }) => {
       for (const c of inFlight) if (await fixesRed(tx, deps.host, c)) return [undefined, true] as const;
-      for (const g of goers) if (await fixesRed(tx, deps.host, g.change)) return [g, false] as const;
+      for (const g of goers) if (!isOwn(g.change.prNumber) && await fixesRed(tx, deps.host, g.change)) return [g, false] as const;
       return [undefined, false] as const;
     });
     if (fix && !fixing) taken = [fix];
   }
   await write(async (at) => {
-    for (const g of goers) if (!taken.includes(g)) await laneNote(at, g.change, lanesFull(cap));
+    for (const g of goers) if (!taken.includes(g)) await laneNote(at, g.change, alone ? FULL + OWN_ALONE : lanesFull(cap));
   });
   // `fleetd:next` on each PR in a place, before GitHub rebases one it takes, so that push's CI run sees the label.
   await relabel(deps, service, team, write, repo, taken.map((g): [number, boolean] => [g.change.prNumber, hasLabel(g.pull)]), kept);
@@ -2530,7 +2568,7 @@ async function releaseHeld(deps: TrainDeps, service: Service, team: string, writ
  * `follower` and `stacker`), its own PR into the base, in CI meanwhile. Not where each PR merges as itself.
  */
 async function buildFollower(deps: TrainDeps, service: Service, team: string, write: Write, repo: string, base: string, lead: Lead, candidates: Candidate[], out: ToAuthor[]): Promise<void> {
-  if (noBatches(repo) !== undefined) return;
+  if (noBatches(repo) !== undefined || lead.members.some((m) => isOwn(m.prNumber))) return;
   const { clock } = service;
   const rules = await rulesOf(deps, service, team, repo, base);
   if (rules.approval || rules.method !== "squash" || candidates.length === 0) return;
@@ -2545,7 +2583,7 @@ async function buildFollower(deps: TrainDeps, service: Service, team: string, wr
     // One whose re-review still runs goes alone, unless it is urgent: it leads the batch as in the hub's `follower`,
     // and still lands only once that re-review is clean (`land`'s `batchReviews`).
     if (g.change.state !== "ready" && !g.change.urgent) continue;
-    if (g.pull.base.ref !== base) continue;
+    if (g.pull.base.ref !== base || isOwn(g.change.prNumber)) continue;
     const own = await ownCi(deps, service, team, write, g.change, base);
     if (own.why === undefined) picked.push(g);
     else if (own.red.length > 0) await write((at) => tellOwnRed(at, g.change, own.red, "the merge train leaves it out of every batch", out));

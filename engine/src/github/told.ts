@@ -12,7 +12,9 @@
 // - `kept`: an answer no webhook speaks of, for as long as its caller says.
 // - `lastRead` and `keep`: a repo's PRs as the apps' list last read them (./prs.ts), for an instance that has read none.
 //
+// A change without a pull request is fleetd's own row, so no webhook speaks of it: it is read each time.
 // A repo no webhook has ever spoken of (another git host's, or an App that sends none) is read each time.
+import { isOwn } from "fleetd/shared/git_host";
 import type { Service, Tx } from "../area.ts";
 
 /** How long a silent webhook is taken for "nothing changed": a delivery GitHub lost is caught up with after it. */
@@ -102,6 +104,7 @@ function trimmed(pull: Seen): object {
  * working out, isn't kept.
  */
 export async function pullAt<P extends object | null>(github: { pull(service: Service, team: string, repo: string, n: number): Promise<P> }, service: Service, team: string, rawRepo: string, n: number, { head, fresh = false }: { head?: string; fresh?: boolean } = {}): Promise<P> {
+  if (isOwn(n)) return github.pull(service, team, rawRepo, n);
   const repo = rawRepo.toLowerCase();
   const subject = `pull:${n}`;
   const now = service.clock.now();
