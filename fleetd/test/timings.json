@@ -469,6 +469,7 @@
   "test/train_host.test.ts": 1788,
   "test/train_label.test.ts": 3200,
   "test/train_landed.test.ts": 2089,
+  "test/train_landing.test.ts": 13019,
   "test/train_limit.test.ts": 2960,
   "test/train_moved_hub.test.ts": 1780,
   "test/train_no_checks.test.ts": 93779,
