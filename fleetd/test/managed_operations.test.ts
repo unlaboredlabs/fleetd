@@ -55,6 +55,28 @@ test("a reconnect joins one operation, resumes each pipe and repeats only unconf
   expect(second.sent.at(-1)).toEqual({ t: "saved", op });
 });
 
+test("Stop marks a pending follow without waiting for taken after reconnect", async () => {
+  const ops = new Operations();
+  const first = connect(ops);
+  first.send({ t: "ready", holder: 1, length: 0 });
+  ops.begin(shell, () => {});
+  const start = first.sent.at(-1)!;
+  if (start.t !== "begin") throw new Error("no command");
+  const { op } = start;
+  first.send({ t: "taken", op, input: 0, closed: false, seq: 0 });
+  first.send({ t: "output", op, fd: 1, at: 0 }, "done");
+  first.close();
+  const next = connect(ops);
+  next.send({ t: "ready", holder: 1, length: 0 });
+  const stopping = ops.stop(false);
+  expect(next.sent.slice(1)).toEqual([
+    { t: "follow", op, from: [4, 0] },
+    { t: "follow", op, from: [4, 0], interrupted: true },
+  ]);
+  next.send({ t: "end", op, output: [4, 0], result: { how: "exit", code: 0 } });
+  await stopping;
+});
+
 test("losing the answer to a conversation replacement repeats it from the same byte", async () => {
   const ops = new Operations();
   const first = connect(ops, (m) => m.t === "talked" ? "cut" : undefined);
