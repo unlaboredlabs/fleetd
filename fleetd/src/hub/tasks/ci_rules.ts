@@ -198,6 +198,7 @@ const inspect = (url: string) => waitHost(url).id === "github" ? "`gh`" : "`pull
 
 /** The task's line once GitHub failed READ_TRIES times in a row for `url`. */
 export const unreadLine = (url: string, why: string) =>
+  display(url) !== url ? `CI for ${display(url)} could not be read (${why}). Use change with action view or call wait_ci again.` :
   `CI you waited on (wait_ci) could not be read: ${waitHost(url).name} failed ${READ_TRIES} times in a row for ${url} (${why}). Look at it with ${inspect(url)}, or call wait_ci again.`;
 
 /** The task's line for a merge wait's PR (`own`: the task's) that failed on the train, merged, or won't merge; undefined while pending. */

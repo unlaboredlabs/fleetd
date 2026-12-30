@@ -5,6 +5,7 @@ import { agentRepo } from "../../shared/git_agent.ts";
 import { changeLabel, changeRef, prUrl, repoOfKey } from "../../shared/git_host.ts";
 import { redact } from "../../shared/redact.ts";
 import type { CheckRun } from "../train/checks.ts";
+import { heldFor } from "../train/notes.ts";
 import { passed } from "./ci_rules.ts";
 
 export type ChangeInput = {
@@ -50,9 +51,11 @@ export function targetForChange(task: Task, repos: ProjectRepo[], input: ChangeI
 export function handedIn(change: Change, draft?: boolean) {
   const { prUrl: url, prNumber: number, state } = change;
   const next = state === "merged" ? "Merged. Nothing more to do."
-    : state === "needs_rebase" || state === "ci_failed" ? "Fix the conflict or failed checks and push again."
+    : state === "needs_rebase" ? "Resolve the conflict and push again."
+    : state === "ci_failed" ? "Fix the failed checks and push again."
     : state === "refused" || state === "abandoned" ? "Off the train. Check the reason with your lead."
     : draft ? "Draft. Use edit with draft false when ready for review."
+    : heldFor(change) ? "On hold. End your turn and wait for the train to resume."
     : "The train handles review, checks and merge. End your turn. It will send back anything to fix.";
   return { url, number, state, next: `${changeLabel(number)} · ${next}` };
 }
