@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, pickVisibleScroll, quoteOf, replyOf, returnOffset, sameRow, SCROLL_FALLBACK_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow, type VisibleScrollRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -621,16 +621,18 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       }
     });
   }, [drawer, readSeen, session]);
-  // FlatList takes these once. Read receipts stay on the 60% / 300ms threshold; scroll tracking uses viewport coverage
-  // (>=1%, 0ms) so tall replies (>1.67x viewport height) and quick scrolls still record their anchor message.
-  const visibleScroll = useRef<{ rows: number; oldest: { seq: number; messageId: string } | undefined } | null>(null);
+  // FlatList takes these once. Read receipts stay on 60% / 300ms; scroll tracking prefers readable rows (60% / 0ms) so
+  // an edge sliver of a tall reply under the top bar never hijacks restore, and falls back to viewport coverage
+  // (35% / 0ms) only when a tall reply fills the screen and no message meets the 60% item threshold.
+  const readableScroll = useRef<readonly VisibleScrollRow[]>([]);
+  const fallbackScroll = useRef<readonly VisibleScrollRow[]>([]);
   const recordVisibleScroll = useCallback(() => {
-    const v = visibleScroll.current;
-    if (v === null || v.rows <= 0 || !seen.current.placed) return;
+    const v = pickVisibleScroll(readableScroll.current, fallbackScroll.current);
+    if (v === null || !seen.current.placed) return;
     session.scrolledTo(seen.current.chatKey, {
       rows: v.rows,
-      oldestSeq: v.oldest?.seq,
-      anchorId: v.oldest?.messageId,
+      oldestSeq: v.oldestSeq,
+      anchorId: v.anchorId,
       newestSeq: seen.current.newestSeq,
       windowed: seen.current.windowed,
     });
@@ -644,17 +646,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       },
     },
     {
-      viewabilityConfig: { viewAreaCoveragePercentThreshold: 1, minimumViewTime: 0 },
+      viewabilityConfig: SCROLL_READABLE_VIEWABILITY,
       onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        const rows = viewableItems.reduce((n, v) => Math.max(n, (v.index ?? 0) + 1), 0);
-        let oldest: { seq: number; messageId: string } | undefined;
-        for (const v of viewableItems) {
-          const r = v.item as ThreadRow;
-          if (r.t === "item" && r.item.message !== undefined && (oldest === undefined || r.item.message.seq < oldest.seq)) {
-            oldest = r.item.message;
-          }
-        }
-        visibleScroll.current = rows > 0 ? { rows, oldest } : null;
+        readableScroll.current = viewableItems as readonly VisibleScrollRow[];
+        recordVisibleScroll();
+      },
+    },
+    {
+      viewabilityConfig: SCROLL_FALLBACK_VIEWABILITY,
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+        fallbackScroll.current = viewableItems as readonly VisibleScrollRow[];
         recordVisibleScroll();
       },
     },

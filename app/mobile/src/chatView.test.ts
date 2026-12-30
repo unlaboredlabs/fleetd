@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { aimOf, chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, pickVisibleScroll, previewOf, returnOffset, SCROLL_FALLBACK_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, selectThread, threadRows, typedOffset, unmarked, withScreens, type ThreadRow, type VisibleScrollRow } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -152,4 +152,57 @@ it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at th
   const items = [{ message: { messageId: "m1" } }, { message: { messageId: "m2", item: { kind, requestId: "Q2" } } }, { message: { messageId: "m3" } }] as unknown as ChatItem[];
   expect(cardOf(items, "Q2")).toBe("m2");
   expect(cardOf(items, "Q3")).toBeUndefined();
+});
+
+it("prefers a readable reply over an edge sliver of a tall reply, while keeping the tall-row fallback", () => {
+  const row = (index: number, seq: number): VisibleScrollRow => ({
+    index,
+    item: { t: "item", id: `m${String(seq)}`, side: "in", first: true, item: { message: { seq, messageId: `m${String(seq)}` } } } as unknown as ThreadRow,
+  });
+  const viewable = (
+    metrics: readonly (readonly [number, number])[],
+    rows: readonly VisibleScrollRow[],
+    scrollOffset: number,
+    viewportHeight: number,
+    config: { readonly itemVisiblePercentThreshold?: number; readonly viewAreaCoveragePercentThreshold?: number },
+  ): VisibleScrollRow[] => {
+    const areaMode = config.viewAreaCoveragePercentThreshold !== undefined;
+    const threshold = areaMode ? config.viewAreaCoveragePercentThreshold! : config.itemVisiblePercentThreshold!;
+    return rows.filter((_, i) => {
+      const [offset, length] = metrics[i]!;
+      const top = Math.floor(offset - scrollOffset);
+      const bottom = Math.floor(top + length);
+      if (top >= viewportHeight || bottom <= 0) return false;
+      if (top >= 0 && bottom <= viewportHeight && bottom > top) return true;
+      const visible = Math.min(bottom, viewportHeight) - Math.max(top, 0);
+      const percent = 100 * (areaMode ? visible / viewportHeight : visible / length);
+      return percent >= threshold;
+    });
+  };
+  const at = (metrics: readonly (readonly [number, number])[], rows: readonly VisibleScrollRow[], scrollOffset: number, viewportHeight = 800) =>
+    pickVisibleScroll(
+      viewable(metrics, rows, scrollOffset, viewportHeight, SCROLL_READABLE_VIEWABILITY),
+      viewable(metrics, rows, scrollOffset, viewportHeight, SCROLL_FALLBACK_VIEWABILITY),
+    );
+
+  // 20 pt sliver of a 2,000 pt reply under the top bar while a 600 pt reply sits in view:
+  // picks the readable 600 pt reply (m2), not the 2,000 pt sliver (m1) that would jump 2,080 pt up on restore.
+  const rows = [row(0, 3), row(1, 2), row(2, 1)];
+  const metrics = [[80, 700], [780, 600], [1380, 2000]] as const;
+  const picked = at(metrics, rows, 600);
+  expect(picked).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
+  const a = aimOf(0.5, 600, 800, 100, 80);
+  expect(Math.abs(780 - a.viewPosition * (800 - 600) - a.viewOffset - 600)).toBeLessThan(150);
+
+  // Tall reply filling the viewport (> 1.67x viewport height, so 60% item threshold is empty):
+  // falls back to viewport coverage and still anchors on the tall reply.
+  expect(at(metrics, rows, 1800)).toEqual({ rows: 3, oldestSeq: 1, anchorId: "m1" });
+
+  // Non-message row (date separator) in the readable set still falls back to the tall reply behind it.
+  const sep: VisibleScrollRow = { index: 1, item: { t: "time", id: "t1", at: "2026-12-30T10:00:00Z" } };
+  expect(pickVisibleScroll([sep], [row(0, 2), sep])).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
+
+  // Two tall replies splitting the viewport equally: picks the lower one whose top edge is on screen.
+  const twoTall = [row(0, 2), row(1, 1)];
+  expect(at([[0, 2000], [2000, 2000]], twoTall, 1600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
 });

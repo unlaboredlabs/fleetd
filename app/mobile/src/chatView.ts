@@ -867,6 +867,54 @@ export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   return seq;
 };
 
+/** Viewability thresholds for scroll-place tracking: readable rows first, viewport-coverage fallback for tall rows. */
+export const SCROLL_READABLE_VIEWABILITY = { itemVisiblePercentThreshold: 60, minimumViewTime: 0 } as const;
+export const SCROLL_FALLBACK_VIEWABILITY = { viewAreaCoveragePercentThreshold: 35, minimumViewTime: 0 } as const;
+
+export interface VisibleScrollRow {
+  readonly index: number | null;
+  readonly item: ThreadRow;
+}
+
+export interface VisibleScroll {
+  readonly rows: number;
+  readonly oldestSeq: number | undefined;
+  readonly anchorId: string | undefined;
+}
+
+const visibleMessageOf = (
+  items: readonly VisibleScrollRow[],
+  pick: "oldest" | "newest",
+): { readonly rows: number; readonly message: { readonly seq: number; readonly messageId: string } | undefined } | null => {
+  let rows = 0;
+  let message: { readonly seq: number; readonly messageId: string } | undefined;
+  for (const v of items) {
+    rows = Math.max(rows, (v.index ?? 0) + 1);
+    const m = v.item.t === "item" ? v.item.item.message : undefined;
+    if (m !== undefined && (message === undefined || (pick === "oldest" ? m.seq < message.seq : m.seq > message.seq))) {
+      message = m;
+    }
+  }
+  return rows > 0 ? { rows, message } : null;
+};
+
+/**
+ * Which message represents the reader's current place on screen: prefers a readable row (>= 60% visible) so a sliver
+ * of a tall reply under the top bar never hijacks scroll restore, and falls back to viewport coverage when a tall
+ * reply fills the screen and no message meets the 60% item threshold.
+ */
+export const pickVisibleScroll = (
+  readable: readonly VisibleScrollRow[],
+  fallback: readonly VisibleScrollRow[],
+): VisibleScroll | null => {
+  const main = visibleMessageOf(readable, "oldest");
+  const tall = visibleMessageOf(fallback, "newest");
+  const rows = Math.max(main?.rows ?? 0, tall?.rows ?? 0);
+  if (rows <= 0) return null;
+  const chosen = main?.message ?? tall?.message;
+  return { rows, oldestSeq: chosen?.seq, anchorId: chosen?.messageId };
+};
+
 /**
  * Where the reply streaming in sits among the rows, newest first, while it's the newest: the thread follows it until
  * its first line reaches the bar, then holds it there.
