@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { aimOf, chatStarters, bubbles, cardOf, isPutAway, liveVisibleRows, openAskParts, openWordParts, pickVisibleScroll, previewOf, returnOffset, SCROLL_FALLBACK_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, selectThread, threadRows, typedOffset, unmarked, withScreens, type ThreadRow, type VisibleScrollRow } from "./chatView";
+import { aimOf, chatStarters, bubbles, cardOf, isPutAway, liveVisibleRows, openAskParts, openWordParts, pickVisibleScroll, previewOf, returnOffset, SCROLL_FALLBACK_VIEWABILITY, SCROLL_PRESENT_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, selectThread, threadRows, typedOffset, unmarked, withScreens, type ThreadRow, type VisibleScrollRow } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
+import { fakeHub } from "./hub/fake";
 import { parseReportBlock } from "./report";
+import { Session } from "./session";
 
 it("hides opening marks from an older hub even before a card marker finishes streaming", () => {
   const start = "  [m12], [reply:card] Can you approve?\n\n";
@@ -154,7 +156,7 @@ it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at th
   expect(cardOf(items, "Q3")).toBeUndefined();
 });
 
-it("prefers a readable reply over an edge sliver and drops stale readable rows after mid-scroll data resets", () => {
+it("matches plain geometry across scroll directions, data resets, and short/tall/zero-height layouts with real ViewabilityHelper and Session", async () => {
   // Load React Native's real ViewabilityHelper so resetViewableIndices() and callback skipping match the app.
   const req = createRequire(import.meta.url);
   const babel = req("@babel/core") as { transformSync: (code: string, opts: object) => { code: string } };
@@ -181,80 +183,214 @@ it("prefers a readable reply over an edge sliver and drops stale readable rows a
   };
   const ViewabilityHelper = (helperMod.exports.default ?? helperMod.exports) as new (config: object) => Helper;
 
-  const row = (index: number, seq: number): VisibleScrollRow => ({
-    index,
-    item: { t: "item", id: `m${String(seq)}`, side: "in", first: true, item: { message: { seq, messageId: `m${String(seq)}` } } } as unknown as ThreadRow,
+  const VIEWPORT = 800;
+  const REF = { machineId: "m1", projectId: "inbox" };
+  const KEY = "m1/inbox";
+  const SHOP_KEY = "m1/shop";
+  const AT = "2026-10-28T10:00:00Z";
+  const makeMsg = (seq: number): ChatMessage => ({
+    messageId: `msg${String(seq)}`,
+    projectRef: REF,
+    seq,
+    author: "lead",
+    text: "reply",
+    state: "final",
+    createdAt: AT,
   });
-  const makeHarness = (metrics: readonly (readonly [number, number])[], rows: readonly VisibleScrollRow[], viewport = 800) => {
+  const makeSession = async (count: number) => {
+    const hub = fakeHub();
+    const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, now: () => Date.parse(AT), newId: () => "c1" });
+    session.start();
+    hub.ready();
+    hub.link.frame({
+      t: "snapshot",
+      cursor: 1,
+      attention: [],
+      machines: [],
+      projects: [
+        { machineId: "m1", projectId: "inbox", title: "Ada", workspaceRoot: "/home/devbox/inbox", lastActivityAt: AT, threads: { running: 0, waiting: 0, failed: 0, idle: 0 } },
+        { machineId: "m1", projectId: "shop", title: "storefront", workspaceRoot: "/home/devbox/shop", lastActivityAt: AT, threads: { running: 0, waiting: 0, failed: 0, idle: 0 } },
+      ],
+      chats: [{ projectRef: REF, lastSeq: count, leadWorking: false, needsYou: false }],
+    });
+    session.openChat(KEY);
+    const msgs = Array.from({ length: count }, (_, i) => makeMsg(i + 1));
+    hub.answer("chat_history", { messages: msgs, moreBefore: false, moreAfter: false, state: { projectRef: REF, lastSeq: count, leadWorking: false, needsYou: false } });
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    return { hub, session };
+  };
+
+  // Plain geometry oracle: oldest row >= 60% visible (or entirely visible), else newest covering >= 25% of viewport.
+  const geometryAt = (metrics: readonly (readonly [number, number])[], scrollOffset: number) => {
+    const readable: number[] = [];
+    const fallback: number[] = [];
+    const onScreen: number[] = [];
+    for (let i = 0; i < metrics.length; i++) {
+      const [offset, length] = metrics[i]!;
+      const top = Math.floor(offset - scrollOffset);
+      const bottom = Math.floor(top + length);
+      if (top < VIEWPORT && bottom > 0) {
+        const visible = Math.max(0, Math.min(bottom, VIEWPORT) - Math.max(top, 0));
+        const entire = top >= 0 && bottom <= VIEWPORT && bottom > top;
+        onScreen.push(i);
+        if (entire || (length > 0 && (100 * visible) / length >= 60)) readable.push(i);
+        if (entire || (100 * visible) / VIEWPORT >= 25) fallback.push(i);
+      }
+    }
+    const chosenIndex = readable.length > 0 ? Math.max(...readable) : fallback.length > 0 ? Math.min(...fallback) : undefined;
+    return { readable, fallback, onScreen, chosenIndex };
+  };
+
+  const makeHarness = (lengths: readonly number[], session?: Session) => {
+    let off = 80;
+    const metrics: (readonly [number, number])[] = lengths.map((length) => {
+      const cur = [off, length] as const;
+      off += length;
+      return cur;
+    });
+    const rows: VisibleScrollRow[] = lengths.map((_, i) => {
+      const seq = lengths.length - i;
+      return {
+        index: i,
+        item: { t: "item", id: `msg${String(seq)}`, side: "in", first: true, item: { message: { seq, messageId: `msg${String(seq)}` } } } as unknown as ThreadRow,
+      };
+    });
     const readableHelper = new ViewabilityHelper(SCROLL_READABLE_VIEWABILITY);
     const fallbackHelper = new ViewabilityHelper(SCROLL_FALLBACK_VIEWABILITY);
+    const presentHelper = new ViewabilityHelper(SCROLL_PRESENT_VIEWABILITY);
     let readable: VisibleScrollRow[] = [];
     let fallback: VisibleScrollRow[] = [];
-    let last = pickVisibleScroll(readable, fallback);
+    let present: VisibleScrollRow[] | undefined = undefined;
+    let last = pickVisibleScroll(readable, fallback, present);
     const props = { getItemCount: () => rows.length };
     const lm = { getCellMetrics: (i: number) => ({ offset: metrics[i]![0], length: metrics[i]![1] }) };
     const token = (i: number) => ({ ...rows[i]!, key: `k${String(i)}`, isViewable: true });
+    const record = () => {
+      last = pickVisibleScroll(readable, fallback, present);
+      if (session !== undefined && last !== null) session.scrolledTo(KEY, { ...last, newestSeq: lengths.length });
+    };
     return {
+      metrics,
+      rows,
+      maxY: Math.max(0, off - VIEWPORT),
       reset: () => {
+        presentHelper.resetViewableIndices();
         readableHelper.resetViewableIndices();
         fallbackHelper.resetViewableIndices();
       },
       scrollTo: (offset: number) => {
-        readableHelper.onUpdate(props, offset, viewport, lm, token, ({ viewableItems }) => {
-          readable = viewableItems;
-          last = pickVisibleScroll(readable, fallback);
+        if (session !== undefined) session.scrolledTo(KEY, { offset, newestSeq: lengths.length });
+        presentHelper.onUpdate(props, offset, VIEWPORT, lm, token, ({ viewableItems }) => {
+          present = viewableItems;
+          record();
         });
-        fallbackHelper.onUpdate(props, offset, viewport, lm, token, ({ viewableItems }) => {
+        readableHelper.onUpdate(props, offset, VIEWPORT, lm, token, ({ viewableItems }) => {
+          readable = viewableItems;
+          record();
+        });
+        fallbackHelper.onUpdate(props, offset, VIEWPORT, lm, token, ({ viewableItems }) => {
           fallback = viewableItems;
-          last = pickVisibleScroll(readable, fallback);
+          record();
         });
         return last;
       },
-      readable: () => readable,
-      fallback: () => fallback,
+      present: () => present,
     };
   };
 
-  // 20 pt sliver of a 2,000 pt reply under the top bar while a 600 pt reply sits in view:
-  // picks the readable 600 pt reply (m2), not the 2,000 pt sliver (m1) that would jump 2,080 pt up on restore.
-  const rows = [row(0, 3), row(1, 2), row(2, 1)];
-  const metrics = [[80, 700], [780, 600], [1380, 2000]] as const;
-  const h = makeHarness(metrics, rows);
-  expect(h.scrollTo(600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
-  const a = aimOf(0.5, 600, 800, 100, 80);
-  expect(Math.abs(780 - a.viewPosition * (800 - 600) - a.viewOffset - 600)).toBeLessThan(150);
-
-  // Mid-scroll data update (e.g. streaming reply) resets ViewabilityHelper's indices right as the last readable row
-  // leaves the 60% threshold: both with and without the reset, continuing into the tall reply anchors on m1, never
-  // stale offscreen m2, and scrolling back down to m2 restores m2 cleanly.
-  for (const resetMidScroll of [false, true]) {
-    const run = makeHarness(metrics, rows);
-    let picked = run.scrollTo(1020);
-    expect(picked).toEqual({ rows: 3, oldestSeq: 2, anchorId: "m2" });
-    for (let y = 1040; y <= 2460; y += 20) {
-      if (resetMidScroll && y === 1040) run.reset();
-      picked = run.scrollTo(y);
+  // Table sweep: every layout scrolled end-to-end in 20 px steps, both directions, with and without a mid-scroll data reset.
+  const cases: readonly (readonly [string, readonly number[]])[] = [
+    ["[short, tall]", [600, 2000]],
+    ["[tall, short]", [2000, 600]],
+    ["[tall, tall]", [2000, 2000]],
+    ["[short, short, tall]", [700, 600, 2000]],
+    ["[short, zero-height, tall]", [600, 0, 2000]],
+  ];
+  for (const [name, lengths] of cases) {
+    for (const dir of ["up", "down"] as const) {
+      for (const withReset of [false, true]) {
+        const { hub, session } = await makeSession(lengths.length);
+        const h = makeHarness(lengths, session);
+        const ys: number[] = [];
+        for (let y = 0; y <= h.maxY; y += 20) ys.push(y);
+        if (dir === "down") ys.reverse();
+        const resetStep = withReset ? Math.floor(ys.length / 2) : -1;
+        for (let step = 0; step < ys.length; step++) {
+          const y = ys[step]!;
+          if (step === resetStep) h.reset();
+          const picked = h.scrollTo(y);
+          const geo = geometryAt(h.metrics, y);
+          const wantId = geo.chosenIndex === undefined ? undefined : `msg${String(lengths.length - geo.chosenIndex)}`;
+          expect(picked?.anchorId, `${name} ${dir} reset=${String(withReset)} y=${String(y)}`).toBe(wantId);
+          // Unread flush keeps exactly the cached rows that are truly on screen.
+          const allRows = h.rows.map((r) => r.item);
+          const wantOnScreen = geo.onScreen.map((i) => h.rows[i]!.item);
+          expect(liveVisibleRows(allRows, h.present()), `${name} flush ${dir} y=${String(y)}`).toEqual(wantOnScreen);
+        }
+        // Final scrolled position (> 0) restores the expected message in Session after a new reply arrives while away.
+        const endY = ys[ys.length - 1]!;
+        if (endY > 0) {
+          const endGeo = geometryAt(h.metrics, endY);
+          const wantEndId = `msg${String(lengths.length - endGeo.chosenIndex!)}`;
+          session.openChat(SHOP_KEY);
+          session.leaveChat(KEY);
+          session.closeWindow(KEY);
+          hub.link.frame({ t: "event", seq: 20, at: AT, type: "chat.message", data: { projectRef: REF, message: makeMsg(lengths.length + 1) } });
+          expect(session.scrollPlace(KEY), `${name} ${dir} reset=${String(withReset)} session restore`).toEqual({ restoreId: wantEndId });
+        }
+        session.stop();
+      }
     }
-    expect(picked).toEqual({ rows: 3, oldestSeq: 1, anchorId: "m1" });
-    // Cached read-receipt rows also drop stale offscreen m2 once fallback moves to m1.
-    expect(liveVisibleRows([rows[1]!.item], run.fallback())).toEqual([]);
-    // Scrolling back down to m2 self-heals even though readable's _viewableItems kept m2 across the reset.
-    expect(run.scrollTo(600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
-    expect(liveVisibleRows([rows[1]!.item], run.fallback())).toEqual([rows[1]!.item]);
   }
 
-  // Data reset while a readable row stays readable does not lose it when a tall neighbour enters fallback.
-  const stay = makeHarness([[0, 2000], [2000, 600]], [row(0, 2), row(1, 1)]);
-  expect(stay.scrollTo(1900)).toEqual({ rows: 2, oldestSeq: 1, anchorId: "m1" });
-  stay.reset();
-  // Scroll down slightly so tall m2 enters 25% fallback while m1 remains >= 60% readable (readable callback skipped).
-  expect(stay.scrollTo(1750)).toEqual({ rows: 2, oldestSeq: 1, anchorId: "m1" });
+  // Named regression: edge sliver of tall reply under top bar while 600 pt reply sits in view.
+  const sliver = makeHarness([700, 600, 2000]);
+  expect(sliver.scrollTo(600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "msg2" });
+  const a = aimOf(0.5, 600, VIEWPORT, 100, 80);
+  expect(Math.abs(780 - a.viewPosition * (VIEWPORT - 600) - a.viewOffset - 600)).toBeLessThan(150);
+
+  // Named regression (M13): streaming data reset right as the last readable row drops under 60% mid-scroll;
+  // continuing into the tall reply restores msg1 (never offscreen msg2), and scrolling back down self-heals to msg2.
+  for (const resetAt1040 of [false, true]) {
+    const { hub, session } = await makeSession(3);
+    const run = makeHarness([700, 600, 2000], session);
+    for (let y = 1020; y <= 2460; y += 20) {
+      if (resetAt1040 && y === 1040) run.reset();
+      run.scrollTo(y);
+    }
+    expect(liveVisibleRows([run.rows[1]!.item], run.present())).toEqual([]);
+    session.openChat(SHOP_KEY);
+    session.leaveChat(KEY);
+    session.closeWindow(KEY);
+    hub.link.frame({ t: "event", seq: 20, at: AT, type: "chat.message", data: { projectRef: REF, message: makeMsg(4) } });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg1" });
+    expect(run.scrollTo(600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "msg2" });
+    expect(liveVisibleRows([run.rows[1]!.item], run.present())).toEqual([run.rows[1]!.item]);
+    session.stop();
+  }
+
+  // Named regression (M14): genuinely readable short reply (180/240 = 75% visible, 22.5% < 25% of viewport)
+  // beside a 3,000 pt reply stays anchored on msg2 (never jumps 2,480 pt to msg1) and stays in the unread flush.
+  {
+    const { hub, session } = await makeSession(3);
+    const run = makeHarness([700, 240, 3000], session);
+    for (let y = 780; y <= 840; y += 20) run.scrollTo(y);
+    expect(liveVisibleRows([run.rows[1]!.item], run.present())).toEqual([run.rows[1]!.item]);
+    session.openChat(SHOP_KEY);
+    session.leaveChat(KEY);
+    session.closeWindow(KEY);
+    hub.link.frame({ t: "event", seq: 20, at: AT, type: "chat.message", data: { projectRef: REF, message: makeMsg(4) } });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg2" });
+    const a14 = aimOf(0.5, 240, VIEWPORT, 100, 80);
+    expect(Math.abs(780 - a14.viewPosition * (VIEWPORT - 240) - a14.viewOffset - 840)).toBeLessThan(350);
+    session.stop();
+  }
 
   // Non-message row (date separator) in the readable set still falls back to the tall reply behind it.
   const sep: VisibleScrollRow = { index: 1, item: { t: "time", id: "t1", at: "2026-12-30T10:00:00Z" } };
-  expect(pickVisibleScroll([sep], [row(0, 2), sep])).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
-
-  // Two tall replies splitting the viewport equally: picks the lower one whose top edge is on screen.
-  const twoTall = makeHarness([[0, 2000], [2000, 2000]], [row(0, 2), row(1, 1)]);
-  expect(twoTall.scrollTo(1600)).toEqual({ rows: 2, oldestSeq: 2, anchorId: "m2" });
+  const tallRow: VisibleScrollRow = {
+    index: 0,
+    item: { t: "item", id: "msg2", side: "in", first: true, item: { message: { seq: 2, messageId: "msg2" } } } as unknown as ThreadRow,
+  };
+  expect(pickVisibleScroll([sep], [tallRow, sep], [tallRow, sep])).toEqual({ rows: 2, oldestSeq: 2, anchorId: "msg2" });
 });
