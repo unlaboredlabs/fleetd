@@ -7,6 +7,7 @@
 import { Fragment, type ReactNode } from "react";
 import { useDataIf } from "../../src/data/react";
 import { StateGlyph, Text, Tooltip, cx, type GlyphState } from "../../ui";
+import { changeLabel } from "../../../shared/gitHost";
 import { phaseOf } from "../../../shared/glyph";
 import { ranName, wholeId } from "../../../shared/modelLabel";
 import { useHref } from "../shell/navigation";
@@ -55,7 +56,7 @@ export function Lanes({ id, project, strip, onOpened }: { id: string; project: P
                 if (typeof part === "string") return <Fragment key={i}>{part}</Fragment>;
                 return (
                   <a key={i} className={s.pr} href={href(panelRoute(project, { tab: "prs", pr: { repo: null, number: part } }))} onClick={onOpened}>
-                    #{part}
+                    {changeLabel(part)}
                   </a>
                 );
               })}

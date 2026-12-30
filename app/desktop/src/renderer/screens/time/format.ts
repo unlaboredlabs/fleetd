@@ -1,6 +1,6 @@
 // Words and figures for the time inspector: durations read like the CLI's, and every figure that is a bound, a
 // split or an approximation says so (spec §2f) with the same mark everywhere.
-import { webHostOf } from "../../../shared/gitHost.ts";
+import { changeLabel, webHostOf } from "../../../shared/gitHost.ts";
 import { KIND_CATEGORY, type AgentRole, type Coverage, type Gap, type Span, type SpanKind } from "./types.ts";
 import { ROLE_WORD } from "../../ui/primitives/roles.ts";
 import { queuedWords } from "../live/waits.ts";
@@ -290,7 +290,7 @@ export const titleIsMachineText = (span: Span): boolean =>
 /** The other lanes by what they are to the user. */
 const LANE_WORD: Readonly<Record<string, string>> = { train: "merge queue", requests: "requests", fleet: "all bots", order: "this work" };
 
-/** "about page", "lead", "PR #212", "requests". */
+/** "about page", "lead", "#212", "C12", "requests". */
 export const laneName = (names: Names, span: Span): string => {
   const thread = span.threadId;
   if (thread !== undefined) {
@@ -302,7 +302,7 @@ export const laneName = (names: Names, span: Span): string => {
   const change = span.lane.startsWith("change:") ? span.lane.slice("change:".length) : undefined;
   if (change !== undefined) {
     const pr = names.changes.get(change);
-    return pr === undefined ? "PR" : `PR #${pr}`;
+    return pr === undefined ? "Change" : changeLabel(pr);
   }
   const kind = span.lane.split(":")[0] ?? span.lane;
   return LANE_WORD[kind] ?? kind;

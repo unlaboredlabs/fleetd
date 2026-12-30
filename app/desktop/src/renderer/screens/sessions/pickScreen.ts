@@ -9,6 +9,7 @@
 // switch per kind (D574) to turn on. Pure, so it is unit-tested. The phone app runs it
 // too, on Hermes, which has no Array toSorted: each list here sorts its own fresh copy instead.
 import type { BrowserSession, MachineRolesEntry, PrRow, SimModel } from "../../../shared/contracts";
+import { changeLabel } from "../../../shared/gitHost";
 import { FLEETD_COMPUTERS, RUNNER_ID } from "../../../shared/providers";
 
 export type ScreenKind = "browser" | "ios" | "android" | "linux_desktop" | "mac";
@@ -266,7 +267,7 @@ export const NO_PR = "none";
 export const prChoices = (rows: readonly PrRow[]): PrChoice[] =>
   rows
     .filter((r) => r.state === "open" || r.state === "draft")
-    .map((r) => ({ value: `${r.repo}#${String(r.number)}`, label: `#${String(r.number)} ${r.title}`, repo: r.repo, number: r.number }));
+    .map((r) => ({ value: `${r.repo}#${String(r.number)}`, label: `${changeLabel(r.number)} ${r.title}`, repo: r.repo, number: r.number }));
 
 /** Where an open the picker follows is, in words: a PR's build going in, or (no `pr`) an iPhone starting on the Mac. */
 export const openingLine = (stage: string | undefined, pr: number | undefined, machine: string): string => {
@@ -284,13 +285,13 @@ export const openingLine = (stage: string | undefined, pr: number | undefined, m
   }
   switch (stage) {
     case "installing":
-      return `Installing #${String(pr)}’s build on ${machine}…`;
+      return `Installing ${changeLabel(pr)}’s build on ${machine}…`;
     case "failed":
       return "It didn’t open.";
     case undefined:
       return "Handing it to you…";
     default:
-      return `Reading #${String(pr)}’s build and starting the screen on ${machine}…`;
+      return `Reading ${changeLabel(pr)}’s build and starting the screen on ${machine}…`;
   }
 };
 

@@ -51,6 +51,8 @@ const CONNECTIONS: ReadonlyArray<SettingsOption> = [
   },
   { key: "connections.google", label: "Google", tab: "general", opens: "connections", keywords: ["google", "gmail", "mail", "email", "calendar", "drive", "docs", "sheets", "workspace", "connect"] },
   { key: "connections.paper", label: "Paper", tab: "general", opens: "connections", keywords: ["paper", "design", "connect"] },
+  { key: "connections.context", label: "Context.dev", tab: "general", opens: "connections", keywords: ["context", "web", "search", "scrape", "companies", "connect"] },
+  { key: "connections.treg", label: "treg", tab: "general", opens: "connections", keywords: ["treg", "tools", "paid", "connect"] },
   { key: "connections.notion", label: "Notion", tab: "general", opens: "connections", keywords: ["notion", "docs", "wiki", "connect"] },
   {
     key: "connections.tailscale",

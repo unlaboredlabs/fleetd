@@ -385,7 +385,9 @@
             "github",
             "google",
             "notion",
-            "paper"
+            "paper",
+            "context",
+            "treg"
           ],
           "type": "string"
         },
