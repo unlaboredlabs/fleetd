@@ -79,8 +79,19 @@ const webHosts = (host: HostFacts): [string, ...string[]] =>
 export const webHostOf = (url: string): HostFacts | undefined =>
   Object.values(HOSTS).find((host) => webHosts(host).some((web) => url.startsWith(`https://${web}/`)));
 
+/**
+ * A change that lands without a pull request has a number of fleetd's own, kept above every host's in the same field:
+ * C12 is 1000000012, counted per repo. The number alone says which it is.
+ */
+const OWN = 1_000_000_000;
+export const ownNumber = (n: number) => OWN + n;
+export const isOwn = (number: number) => number > OWN;
+/** How people read a change's number: `#12` for a pull request, `C12` for one of fleetd's own. */
+export const changeLabel = (number: number) => isOwn(number) ? `C${number - OWN}` : `#${number}`;
+
 const webUrl = (repo: string) => `https://${webHosts(hostOf(repo))[0]}/${pathOf(repo)}`;
-export const prUrl = (repo: string, n: number | string) => `${webUrl(repo)}/pull/${n}`;
+/** A change's address: its pull request's page, or the app's own for one that has none. */
+export const prUrl = (repo: string, n: number | string) => `${isOwn(Number(n)) ? `fleetd://${repoKeyOf(repo)}` : webUrl(repo)}/pull/${n}`;
 export const githubPrExample = prUrl("<owner>/<name>", "<n>");
 export const commitUrl = (repo: string, sha: string) => `${webUrl(repo)}/commit/${sha}`;
 export const cloneUrl = (repo: string) => `https://${repoKeyOf(repo)}`;
@@ -132,11 +143,12 @@ export function githubRemoteRepo(url: string): string | undefined {
 }
 
 export function parsePrUrl(url: string): { repo: string; number: number } | undefined {
-  const m = /^(https:\/\/.+)\/pull\/([1-9][0-9]*)$/.exec(url);
+  const m = /^(https:\/\/|fleetd:\/\/)(.+)\/pull\/([1-9][0-9]*)$/.exec(url);
   if (!m) return undefined;
-  const repo = webRepo(m[1]!);
-  const number = Number(m[2]);
-  return repo && Number.isSafeInteger(number) ? { repo, number } : undefined;
+  const number = Number(m[3]);
+  const own = m[1] === "fleetd://";
+  const repo = own ? repoOfKey(m[2]!) : webRepo(m[1]! + m[2]!);
+  return repo && Number.isSafeInteger(number) && (!own || isOwn(number)) ? { repo, number } : undefined;
 }
 
 /** A PR's one address, whichever of its host's pages `url` names; any other text as it is. */
@@ -217,5 +229,27 @@ export function githubPrLink(url: string): { repo: string; number: number } | un
 /** A display label. Never authorizes a URL. */
 export function prLabel(url: string): string {
   const number = /\/pull\/([0-9]+)$/.exec(url)?.[1];
-  return number === undefined ? `PR ${url}` : `PR #${number}`;
+  if (number === undefined) return `PR ${url}`;
+  return isOwn(Number(number)) ? changeLabel(Number(number)) : `PR #${number}`;
+}
+
+/**
+ * The change a person or an agent names: its address, or `C12` or `#12`, after its repo (`acme/shop C12`,
+ * `acme/shop#12`) unless `repos` has only one.
+ */
+export function changeRef(text: string, repos: readonly string[]): { repo: string; number: number } | undefined {
+  const value = text.trim();
+  const match = (repo: string) => repos.find((r) => r.toLowerCase() === repo.toLowerCase());
+  const named = parsePrUrl(value) ?? prLink(value);
+  if (named) {
+    const repo = match(named.repo);
+    return repo ? { repo, number: named.number } : undefined;
+  }
+  const m = /([#Cc])([1-9][0-9]{0,8})$/.exec(value);
+  if (!m) return undefined;
+  const prefix = value.slice(0, m.index);
+  if (prefix && m[1] !== "#" && !/\s$/.test(prefix)) return undefined;
+  const wanted = prefix ? parseRepo(prefix) : repos.length === 1 ? repos[0] : undefined;
+  const repo = wanted && match(wanted);
+  return repo ? { repo, number: m[1] === "#" ? Number(m[2]) : ownNumber(Number(m[2])) } : undefined;
 }

@@ -2663,8 +2663,8 @@
       "type": "string"
     },
     "GitPrUrl": {
-      "description": "A pull request on a supported git host",
-      "pattern": "^https://(?:github\\.com|git\\.cafe|cursor\\.com/(?:codebase|origin))/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
+      "description": "A pull request on a supported git host, or the app's own address (fleetd://) of a change that has none",
+      "pattern": "^(?:https://(?:github\\.com|git\\.cafe|cursor\\.com/(?:codebase|origin))|fleetd://(?:github\\.com|git\\.cafe|origin\\.cursor\\.com)(?=.*/pull/(?!1000000000$)[1-9][0-9]{9,}$))/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
       "type": "string"
     },
     "GitRepo": {

@@ -19139,6 +19139,24 @@
     },
     "PrGetOutput": {
       "properties": {
+        "can": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeAct"
+          },
+          "description": "What the caller may do to it now. Absent from older hubs."
+        },
+        "record": {
+          "$ref": "#/$defs/ChangeRecord",
+          "description": "Absent from older hubs."
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeThread"
+          },
+          "description": "What people and agents said on it, oldest first. Absent from older hubs."
+        },
         "additions": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -19729,9 +19747,446 @@
       ],
       "type": "object"
     },
+    "Landing": {
+      "description": "How a repo's changes land: through pull requests on its host, or by fleetd without them.",
+      "enum": [
+        "pull_requests",
+        "fleetd"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ChangeAct": {
+      "description": "What a person may do to a change.",
+      "enum": [
+        "comment",
+        "hold",
+        "release",
+        "merge",
+        "urgent",
+        "withdraw",
+        "undo",
+        "open_on_host"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "RepoLanding": {
+      "description": "How the changes of one of a bot's repos land.",
+      "properties": {
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "how": {
+          "$ref": "#/$defs/Landing"
+        },
+        "canSet": {
+          "type": "boolean",
+          "description": "The caller may change it: an owner or admin of the workspace."
+        },
+        "set": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "by": {
+              "$ref": "defs.json#/$defs/PersonRef"
+            }
+          },
+          "required": [
+            "at",
+            "by"
+          ],
+          "description": "Who chose it last; absent: nobody has."
+        },
+        "cant": {
+          "$ref": "#/$defs/RepoLandingCant",
+          "description": "Why \"fleetd\" can't be chosen now; absent: it can."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What to show under the choice, a line each."
+        },
+        "sharedWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Titles of the other bots with this repo: it changes for them too."
+        }
+      },
+      "required": [
+        "repo",
+        "how",
+        "canSet"
+      ],
+      "type": "object"
+    },
+    "RepoLandingCant": {
+      "description": "Why a repo's changes can't land without pull requests now.",
+      "properties": {
+        "why": {
+          "type": "string",
+          "description": "`rule_needs_pr`, `other_rule`, `no_push`, `checks_dont_start`, `rules_unread` or `host`; others may come."
+        },
+        "line": {
+          "type": "string",
+          "description": "It in plain words, with the fix."
+        },
+        "url": {
+          "type": "string",
+          "description": "The page to fix it on."
+        }
+      },
+      "required": [
+        "why",
+        "line"
+      ],
+      "type": "object"
+    },
+    "ChangeWho": {
+      "description": "Who did something to a change: one of these.",
+      "properties": {
+        "person": {
+          "$ref": "defs.json#/$defs/PersonRef"
+        },
+        "agent": {
+          "$ref": "#/$defs/PrAuthor"
+        },
+        "login": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "An account on the git host nobody here is known by."
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "ChangeHold": {
+      "description": "A hold on a change: it doesn't merge until a person lets it go.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "by": {
+          "$ref": "#/$defs/ChangeWho",
+          "description": "Absent when only its label on the host says it."
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChangeThread": {
+      "description": "A conversation about a change, on a line of its diff or on the whole of it.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Absent: on the whole change."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The first of several lines; `line` is the last."
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "old",
+            "new"
+          ],
+          "description": "The side of the diff `line` counts on; absent: new."
+        },
+        "outdated": {
+          "type": "boolean",
+          "description": "Its line is gone from the diff."
+        },
+        "resolved": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "by": {
+              "$ref": "#/$defs/ChangeWho"
+            }
+          },
+          "required": [
+            "at",
+            "by"
+          ],
+          "description": "Absent while it is open; an open one of a person holds the change."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeComment"
+          },
+          "description": "Oldest first."
+        }
+      },
+      "required": [
+        "id",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "ChangeComment": {
+      "description": "One comment of a thread.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "by": {
+          "$ref": "#/$defs/ChangeWho"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000,
+          "description": "Secrets are replaced by `[secret]`."
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "by",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ChangeRecord": {
+      "description": "What is kept of a change for good, and what its export holds.",
+      "properties": {
+        "writtenBy": {
+          "$ref": "#/$defs/ChangeWho"
+        },
+        "orderedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "The person whose order it is."
+        },
+        "baseBranch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeReviewer"
+          },
+          "description": "Every review it had, oldest first."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeCheck"
+          },
+          "description": "The checks of the commit that landed, or of its newest one."
+        },
+        "allowedBy": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "person": {
+              "$ref": "defs.json#/$defs/PersonRef"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "description": "Who let it land: a person, or the rule by which fleetd did."
+        },
+        "landed": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "sha": {
+              "$ref": "defs.json#/$defs/CommitSha"
+            },
+            "undoneBy": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "at",
+            "sha"
+          ],
+          "description": "Its commit on the base; `undoneBy` is the number of the change that took it out again."
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeStep"
+          },
+          "description": "Oldest first."
+        }
+      },
+      "required": [
+        "writtenBy",
+        "baseBranch",
+        "reviewers",
+        "checks",
+        "history"
+      ],
+      "type": "object"
+    },
+    "ChangeReviewer": {
+      "description": "One review a change had.",
+      "properties": {
+        "who": {
+          "$ref": "#/$defs/ChangeWho"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "verdict": {
+          "$ref": "#/$defs/ReviewVerdictKind"
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha",
+          "description": "The commit that was read."
+        }
+      },
+      "required": [
+        "who",
+        "verdict",
+        "at",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "ChangeCheck": {
+      "description": "One check of a change, by the commit it ran on.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "result": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "As the host says it (\"success\", \"failure\", \"skipped\"…), or \"not_started\". Only \"success\" is green."
+        },
+        "sha": {
+          "$ref": "defs.json#/$defs/CommitSha"
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "name",
+        "result",
+        "sha"
+      ],
+      "type": "object"
+    },
+    "ChangeStep": {
+      "description": "One thing that happened to a change.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "who": {
+          "$ref": "#/$defs/ChangeWho",
+          "description": "Absent: fleetd itself."
+        },
+        "what": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Its kind, for an icon; others may come."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "It in plain words."
+        }
+      },
+      "required": [
+        "at",
+        "what",
+        "text"
+      ],
+      "type": "object"
+    },
     "PrRow": {
       "description": "One PR as the list shows it.",
       "properties": {
+        "hold": {
+          "$ref": "#/$defs/ChangeHold",
+          "description": "Absent: nothing holds it."
+        },
+        "hostPr": {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "url": {
+              "$ref": "defs.json#/$defs/GitPrUrl"
+            }
+          },
+          "required": [
+            "number",
+            "url"
+          ],
+          "description": "The pull request a change of fleetd's own was opened as on its host."
+        },
         "author": {
           "$ref": "#/$defs/PrAuthor"
         },
@@ -21387,6 +21842,13 @@
     },
     "ProjectSettings": {
       "properties": {
+        "landing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoLanding"
+          },
+          "description": "How the changes of each of its repos land. Absent from older hubs."
+        },
         "ownMachinesOnly": {
           "description": "Whether this bot's agents wait for its own machine instead of using another computer. Absent when unavailable.",
           "type": "boolean"
@@ -21529,6 +21991,22 @@
     },
     "ProjectSettingsSetInput": {
       "properties": {
+        "landing": {
+          "type": "object",
+          "properties": {
+            "how": {
+              "$ref": "#/$defs/Landing"
+            },
+            "repo": {
+              "$ref": "defs.json#/$defs/GitRepo"
+            }
+          },
+          "required": [
+            "how",
+            "repo"
+          ],
+          "description": "How this repo's changes land from now on, for every bot with it; those under way end as they began. The key of an owner or admin only."
+        },
         "avatarColor": {
           "$ref": "defs.json#/$defs/BotColor",
           "description": "Its bot's color, from the palette; grey is the default."
