@@ -1,7 +1,5 @@
 // The durable part of pr_get. A change keeps its number over a withdrawal and a new hand-in.
-// A landing keeps the checks the train actually saw, including on a batch's head.
 import type { Change, ChangeCheck, ChangeRecord, ChangeStep, ChangeWho, PersonRef, PrRow, Task } from "fleetd/contracts";
-import { isOwn } from "fleetd/shared/git_host";
 import { agentOf, roleOf } from "fleetd/hub/prs/join";
 import type { Tx } from "../area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -43,38 +41,25 @@ export function evidence(ci: Judged, sha: string): ChangeCheck[] {
   ];
 }
 
-// Checks are visible while someone decides whether to merge. Passing them
-// does not authorize a landing. The last policy check can still send it back.
-type Checked = { base: string; checks: ChangeCheck[]; otherHeads?: string[] };
-export async function checked(tx: Tx, c: Change, base: string, checks: ChangeCheck[], otherHeads?: string[]): Promise<void> {
+// Keep only checks on this change's own head. For a batch, save the other
+// members' heads for Undo, even if a member is pushed to during the squash.
+type Head = { checks: ChangeCheck[] } | { batchPr: number; otherHeads: string[] };
+type Saved = Head & { base: string };
+export async function saveHead(tx: Tx, c: Change, base: string, head: Head): Promise<void> {
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
-    values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, checks, otherHeads })})
+    values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, ...head })})
     on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state, since_ms = excluded.since_ms
     where train_waits.head <> excluded.head or train_waits.state <> excluded.state`;
 }
 
-/** A PR found merged after an interruption can be ours only if the final
- * policy check passed and we went on to request the merge at this head. */
-export async function attempting(tx: Tx, c: Change): Promise<void> {
-  await tx`update train_waits set state = (state::jsonb || '{"attempted":true}'::jsonb)::text
-    where change_id = ${c.changeId} and kind = 'change_checks' and head = ${c.headSha}`;
-}
-
-export async function attempted(tx: Tx, c: Change): Promise<boolean> {
-  return (await tx`select 1 from train_waits where change_id = ${c.changeId} and kind = 'change_checks'
-    and head = ${c.headSha} and state::jsonb ->> 'attempted' = 'true'`).length > 0;
-}
-
-export async function landed(tx: Tx, c: Change, sha: string, pull?: Pull): Promise<void> {
-  const [last] = await tx<{ head: string; saved: Checked }[]>`delete from train_waits
+export async function landed(tx: Tx, c: Change, sha: string, batchPr?: number): Promise<void> {
+  const [last] = await tx<{ head: string; saved: Saved }[]>`delete from train_waits
     where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
-  const head = pull?.head.sha.toLowerCase() ?? c.headSha;
-  const saved = last?.head === head ? last.saved : undefined;
-  const login = pull?.merged_by?.login;
-  const text = `Merged as ${sha.slice(0, 7)}` + (login || isOwn(c.prNumber) ? "" : " · merger unknown");
+  const saved = last?.head === c.headSha ? last.saved : undefined;
   await remember(tx, c.repo, c.prNumber, {
-    what: "landed", at: pull?.merged_at ?? c.updatedAt, sha, text,
-    ...(saved && { base: saved.base, checks: saved.checks, otherHeads: saved.otherHeads }), ...(login && { who: { login } }),
+    what: "landed", at: c.updatedAt, sha, text: `Merged as ${sha.slice(0, 7)}`,
+    ...(saved && "checks" in saved && { base: saved.base, checks: saved.checks }),
+    ...(saved && "batchPr" in saved && saved.batchPr === batchPr && { otherHeads: saved.otherHeads }),
   });
 }
 
@@ -87,7 +72,7 @@ export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, he
   const rows = await entries(tx, pr.repo, pr.number);
   const wrote = rows.findLast((e) => e.what === "written");
   const landed = rows.findLast((e) => e.what === "landed");
-  const [current] = !change || landed ? [] : await tx<{ saved: Checked }[]>`select state::jsonb as saved from train_waits
+  const [current] = !change || landed ? [] : await tx<{ checks: ChangeCheck[] }[]>`select state::jsonb -> 'checks' as checks from train_waits
     where change_id = ${change.changeId} and kind = 'change_checks' and head = ${head}`;
   const stop = rows.findLast((e) => e.what === "held" || e.what === "released");
   if (held ?? (stop ? stop.what === "held" : pr.queue?.heldFor === "hold")) {
@@ -98,7 +83,7 @@ export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, he
     writtenBy: wrote?.who?.agent || wrote?.who?.login ? wrote.who : author,
     ...(wrote?.orderedBy && { orderedBy: wrote.orderedBy }),
     baseBranch: base || landed?.base || wrote?.base || "",
-    checks: landed?.checks ?? current?.saved.checks ?? [], reviewers: [],
+    checks: landed?.checks ?? current?.checks ?? [], reviewers: [],
     history: rows.map(({ at, what, text, who }) => ({ at, what, text, ...(who && { who }) })),
   };
   if (landed?.sha) {

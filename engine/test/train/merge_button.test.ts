@@ -2,8 +2,6 @@ import { expect } from "bun:test";
 import type { ChatMessage, PrGetOutput, PrQueue } from "fleetd/contracts";
 import { approvalNote, HELD, PEOPLE } from "fleetd/hub/train/notes";
 import { add, chatStates, state as chatStateOf } from "../../src/chat/messages.ts";
-import { GithubError } from "../../src/github/index.ts";
-import { GithubRateLimited } from "../../src/train/host.ts";
 import { key, mcpClient } from "../harness.ts";
 import { setup, peopleMerge, theirs, at, calls, change, clock, db, deploysOnly, hubOf, one, ownTest, pr, reviewed, run, setRules, settle, sha, two } from "./merge_kit.ts";
 
@@ -111,36 +109,6 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
   // Nothing left to press.
   expect(await dana.press(70)).toMatchObject({ refused: { code: "not_found" } });
 });
-
-for (const outside of [true, false]) {
-  ownTest(outside ? "another App merges after GitHub rate limits the train" : "GitHub merges but cuts short the 200 response", async ({ a, time }) => {
-    const h = hubOf(a);
-    const id = await theirs(a, 70);
-    const dana = await presser(a, "operate", "p_dana");
-    expect(await dana.press(70)).toMatchObject({ asked: true });
-    const login = outside ? "other[bot]" : "fleetd[bot]";
-    const land = () => h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_by: { type: "Bot", login }, merge_commit_sha: sha("c", 70) });
-    h.onMerge = () => {
-      if (outside) throw new GithubRateLimited(time.ms + 80_000);
-      land();
-      throw new GithubError("GitHub merged it but didn't say the merge commit", 200);
-    };
-    await settle(a);
-    if (outside) land();
-    time.ms += 120_000;
-    await settle(a);
-    const { record } = await dana.detail(70);
-    expect(record?.history.at(-1)).toMatchObject({ what: "landed", who: { login } });
-    expect(record?.checks).toEqual([{ name: "check", result: "success", sha: sha("a", 70) }]);
-    expect((await change(a, id)).byHand).toBeUndefined();
-    expect(record?.allowedBy).toBeUndefined();
-    const [event] = await db.admin`select data -> 'data' as data from events where team_id = ${a} and type = 'pr.merged'`;
-    expect(event.data.mergedBy).toBe(login);
-    expect(event.data.askedBy).toBeUndefined();
-    const [audit] = await db.admin`select actor_name from audit_log where team_id = ${a} and kind = 'pr.merged'`;
-    expect(audit.actor_name).toBe(login);
-  });
-}
 
 ownTest("a press is for the change as it stood: new work is reviewed, said again and needs its own press", async ({ a }) => {
   const h = hubOf(a);

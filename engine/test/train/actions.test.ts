@@ -97,7 +97,7 @@ ownTest("a landing already claimed refuses the stop, and a pending stop prevents
     expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toHaveProperty("refused");
     const result = await ada.call<PrGetOutput>("pr_get", input);
     expect(result.record?.landed?.sha).toBe((await change(a, id)).mergedSha);
-    expect(result.record?.history.at(-1)?.text).toContain("merger unknown");
+    expect(result.record?.history.at(-1)?.text).toBe(`Merged as ${result.record?.landed?.sha.slice(0, 7)}`);
     expect(result.record?.checks).toContainEqual({ name: "check", result: "success", sha: sha("a", 27) });
     expect(result.can).toContain("undo");
   } finally {
@@ -211,7 +211,26 @@ ownTest("a person sees a direct change's failing then passing checks before allo
   expect(ready.can).toContain("merge");
   expect(ready.checks).toMatchObject([{ name: "check", state: "passing" }]);
   expect(ready.record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
-  expect(ready.record?.allowedBy).toBeUndefined();
+});
+
+ownTest("a PR merged separately never inherits the rejected batch's checks", async ({ a, time }) => {
+  squashes(a);
+  const h = hubOf(a);
+  await readyTogether(a, [21, 22]);
+  await settle(a);
+  const batch = batchPr(h);
+  const head = h.pulls.get(batch)!.head.sha;
+  h.runs.set(head, [run("check", "success"), run("batch-only", "success")]);
+  h.onMerge = (n) => {
+    if (n === batch) h.pulls.set(21, { ...h.pulls.get(21)!, state: "closed", merged: true, merge_commit_sha: sha("c", 21) });
+  };
+  h.refuse.set(batch, "Base branch was modified");
+  await settle(a);
+  time.ms += 120_000;
+  await settle(a);
+  const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 21 });
+  expect(record?.landed?.sha).toBe(sha("c", 21));
+  expect(record?.checks.some((c) => c.sha === head)).toBe(false);
 });
 
 ownTest("undo of a closed batch member survives a refused enqueue but never removes another member's files", async ({ a }) => {
@@ -241,7 +260,9 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
   try {
     const ada = await client(a, "operate", true, [live.httpPort]);
     const input = { repo, number: 21 };
-    expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("undo");
+    const detail = await ada.call<PrGetOutput>("pr_get", input);
+    expect(detail.can).toContain("undo");
+    expect(detail.record?.checks.some((c) => c.sha === h.pulls.get(batch)!.head.sha)).toBe(false);
     expect(await ada.call("pr_undo", input)).toMatchObject({ refused: { code: "invalid" } });
     expect(commits).toBe(0);
     shared = false;
