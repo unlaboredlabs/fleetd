@@ -694,12 +694,12 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
           // conversation by design (data-floats, for the QA checks).
           <div ref={island} className={s.island} data-floats="" data-glide="stretch">
             <div className={s.band} data-band="">
-              {active ? (
+              {active && inbox === undefined ? (
                 <Boundary part="the status bar">
                   {simple ? <SimpleIsland project={project} /> : <Island project={project} warning={warning} />}
                 </Boundary>
               ) : null}
-              {active && screensLive > 0 ? (
+              {active && inbox === undefined && screensLive > 0 ? (
                 <Boundary part="the live screens">
                   <Suspense fallback={null}>
                     <ScreensPill project={project} />

@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Tooltip } from "../../ui";
 import type { Entry, Inbox } from "./inbox";
+import { focusBox } from "./keys";
 import type { InboxView } from "./on";
 import { useSnapshot } from "./use";
 import { dateOf, lineOf, saidWords } from "./words";
@@ -51,15 +52,16 @@ function Rows({ inbox, id, open }: { inbox: Inbox; id: string; open: boolean }) 
   if (open !== state.open || (open && rows !== state.rows)) setState({ rows, open, drawn: open ? drawnOf(state.open ? state.drawn : undefined, rows) : state.drawn });
   const leaving = state.drawn.some((d) => d.phase === "out");
   useEffect(() => {
-    if (!leaving) return;
+    if (!leaving || over) return;
     const t = setTimeout(() => setState((now) => ({ ...now, drawn: now.drawn.filter((d) => d.phase !== "out") })), OUT_MS);
     return () => clearTimeout(t);
-  }, [leaving, state.drawn]);
+  }, [leaving, over, state.drawn]);
   const left = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(left.current), []);
   return (
     <div
       className={s.list}
+      data-over={over || undefined}
       role="region"
       aria-label="Questions"
       data-open={open || undefined}
@@ -94,10 +96,10 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
     if (el === null) return;
     const was = height.current;
     if (over) {
-      if (was !== undefined) el.style.minHeight = `${String(was)}px`;
+      if (el.style.height === "") el.style.height = `${String(el.offsetHeight)}px`;
       return;
     }
-    el.style.minHeight = "";
+    el.style.height = "";
     const now = el.offsetHeight;
     height.current = now;
     if (was === undefined || Math.abs(was - now) < 1 || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -105,8 +107,13 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
     return () => run.cancel();
   }, [words, over]);
   useEffect(() => {
-    if (current) row.current?.scrollIntoView({ block: "nearest" });
-  }, [current]);
+    const el = row.current;
+    if (!current || over || el === null) return;
+    const reveal = () => el.scrollIntoView({ block: "nearest" });
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
+  }, [current, over]);
   const side = waits ? (
     <>
       {date === undefined ? null : <span className={s.date}>{date}</span>}
@@ -116,8 +123,8 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
         </button>
       </Tooltip>
     </>
-  ) : state === "held" && entry.said?.by === undefined ? (
-    <button type="button" className={s.undo} tabIndex={current ? 0 : -1} onClick={() => inbox.undo(entry.id)}>
+  ) : state === "held" && entry.undoId !== undefined ? (
+    <button type="button" className={s.undo} tabIndex={current ? 0 : -1} onClick={() => (inbox.undo(entry.id), focusBox())}>
       Undo
     </button>
   ) : null;
@@ -126,7 +133,7 @@ function Row({ inbox, entry, phase, current, over }: { inbox: Inbox; entry: Entr
     <div className={s.slot} data-phase={phase === "there" ? undefined : phase} inert={phase === "out"}>
       <div className={s.clip}>
         <div ref={row} className={s.row} data-state={state} data-on={current || undefined} data-row="">
-          <button type="button" className={s.opens} tabIndex={current ? 0 : -1} aria-current={current || undefined} aria-label={job === undefined ? words : `${job}: ${words}`} onClick={() => inbox.show(entry.id, true)} />
+          <button type="button" className={s.opens} tabIndex={current ? 0 : -1} aria-current={current || undefined} aria-label={job === undefined ? words : `${job}: ${words}`} onClick={() => (inbox.show(entry.id, true), focusBox())} />
           {job === undefined ? (
             <div className={s.top}>
               {dot}

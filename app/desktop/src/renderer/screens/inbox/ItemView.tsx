@@ -75,7 +75,7 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   const state: CardState =
     entry.state === "waiting"
       ? { takes: actions.closed !== true }
-      : { takes: false, held: entry.state === "held" && entry.said?.by === undefined, said: entry.said ?? (reply === undefined ? { text: "" } : { text: reply.text, files: reply.attachments }) };
+      : { takes: false, held: entry.state === "held" && entry.undoId !== undefined, said: entry.said ?? (reply === undefined ? { text: "" } : { text: reply.text, files: reply.attachments }) };
 
   // It opens at its end, on the question, and stays there as more is said about it, unless the reader went up.
   const box = useRef<HTMLDivElement>(null);
@@ -105,7 +105,7 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
                 {screen === undefined ? null : <ScreenCard project={project} sessionId={screen} />}
               </div>
             ) : null}
-            <div className={cx(v.message, s.last)}>
+            <div className={v.message}>
               {own ? (
                 <Aside inbox={inbox} id={entry.id} state={state} />
               ) : (

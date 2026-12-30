@@ -1,8 +1,10 @@
 // A question as a card: its words, its answers, and once answered what was said in their place, with Undo while there
 // is a way back.
+import type { AttachmentRef } from "../../../shared/contracts";
 import type { ReactNode } from "react";
 import { Button } from "../../ui";
 import type { ProjectRef } from "../chat/slots";
+import { FileCard } from "../chat/blocks/FileCard";
 import { Message } from "../chat/text";
 import type { Inbox, Said } from "./inbox";
 import { focusBox } from "./keys";
@@ -20,9 +22,9 @@ export interface CardState {
   readonly takes: boolean;
 }
 
-const actOn = (inbox: Inbox, id: string | undefined, inChat: boolean) => (how: (id: string) => void) => () => {
+const actOn = (inbox: Inbox, id: string | undefined, inChat: boolean) => (how: (id: string) => void) => (e: { detail: number }) => {
   // Meant for the question that stood here a moment ago.
-  if (id === undefined || (!inChat && !inbox.armed)) return;
+  if (id === undefined || (!inChat && e.detail !== 0 && !inbox.armed)) return;
   how(id);
   if (!inChat) focusBox();
 };
@@ -67,6 +69,7 @@ export function Card(props: {
 }) {
   const { inbox, id, state } = props;
   const act = actOn(inbox, id, props.inChat === true);
+  const files = state.said?.files;
   return (
     <div className={s.card} data-item-card={props.inChat === true ? undefined : ""} data-in-chat={props.inChat || undefined} data-said={state.said !== undefined || undefined}>
       {props.job}
@@ -76,6 +79,7 @@ export function Card(props: {
           <Message text={props.question} project={props.project} blocks />
         </div>
       </div>
+      {Array.isArray(files) ? files.map((file: AttachmentRef) => <FileCard key={file.attachmentId} project={props.project} file={file} />) : null}
       {state.said !== undefined ? (
         <div className={s.answer} role="status">
           <span className={s.said} data-quiet={state.said.dismiss === true || undefined}>

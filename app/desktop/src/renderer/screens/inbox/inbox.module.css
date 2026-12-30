@@ -135,6 +135,9 @@
 .slot[data-phase="out"] {
   animation: row-out 180ms cubic-bezier(0.2, 0, 0, 1) 120ms both;
 }
+.list[data-over] .slot {
+  animation-play-state: paused;
+}
 @keyframes row-in {
   from {
     grid-template-rows: 0fr;
@@ -470,9 +473,6 @@
   from {
     transform: translateY(3px);
   }
-}
-.last {
-  padding-bottom: var(--space-1);
 }
 /* Under what brings its own buttons (an approval, a screen): Dismiss, or that it was. */
 .aside {

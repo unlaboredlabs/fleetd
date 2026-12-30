@@ -50,7 +50,7 @@ function AskedIn({ item, bubble, only, answered, line, project }: AskedProps & {
 
   const state = ((): CardState | undefined => {
     if (entry?.state === "waiting") return { takes: !closed };
-    if (entry?.state === "held") return { takes: false, held: !closed && entry.said?.by === undefined, said: entry.said };
+    if (entry?.state === "held") return { takes: false, held: !closed && entry.undoId !== undefined, said: entry.said };
     if (reply !== undefined) {
       const by = reply.message?.person;
       const said: Said = { text: reply.text, files: reply.attachments, by: by === undefined || by.personId === me ? undefined : by };

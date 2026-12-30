@@ -10,7 +10,7 @@ export const headOf = (inbox: Inbox, job: string | undefined): InboxView["head"]
     onPress: () => inbox.close(),
     pressed: false,
     label: `${job ?? inbox.layer.store.getState().projects[inbox.key]?.title ?? "Question"}: back to the chat`,
-    tip: "Back to the chat",
+    tip: job === undefined ? "Back to the chat" : `${job} — Back to the chat`,
     opens: "inbox",
     back: true,
   },

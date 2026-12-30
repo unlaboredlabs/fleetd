@@ -1,20 +1,17 @@
 // The inbox, an experiment a person switches on in Settings, General: a button with a number beside the bot's name, and
 // what waits for them in place of the bots, answered one after the other. This much is always loaded: whether it is on,
 // what of it is open, and the way to its code (InboxPanel.tsx). Switched off nothing of that is asked for or loaded.
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, type ComponentProps } from "react";
 import { createStore, useStore } from "zustand";
 import type { AttachmentRef } from "../../../shared/contracts";
 import type { ChatItem } from "../../src/data/chat";
 import type { DataLayer } from "../../src/data/queries";
 import { useData, useDataLayer, useReadOf, useToolQuery } from "../../src/data/react";
 import { preloadable, type FrameTitle } from "../../ui";
-import { ahead, keptPerHub } from "../shell/ahead";
+import { ahead } from "../shell/ahead";
 import type { Inbox } from "./inbox";
 
 const NONE = {} as const;
-const KEPT = "fleetd.inbox";
-
-const kept = keptPerHub(KEPT, (raw): boolean | undefined => (raw === true ? true : undefined));
 
 const saved = ahead({
   send: async (layer, on: boolean) => {
@@ -29,18 +26,13 @@ const saved = ahead({
 /** Whether this hub has an inbox at all: an older one hides the switch. Unknown until it said what it can do. */
 export const useInboxServed = (): boolean => useData((s) => s.features.includes("inbox"));
 
-/** Whether this person has it on: their change still on its way, else the hub's word, else the last one it gave here. */
+/** Whether this person has it on: their change still on its way, else the hub's word. */
 export const useInboxOn = (): boolean => {
   const layer = useDataLayer();
-  const info = useToolQuery("hub_info", NONE).data;
+  const served = useInboxServed();
+  const info = useToolQuery("hub_info", NONE, { enabled: served }).data;
   const want = saved.useAhead(layer, useReadOf("hub_info", NONE));
-  const lacks = useData((s) => s.features.length > 0 && !s.features.includes("inbox"));
-  const [before] = useState(() => kept.read(layer.hub) === true);
-  const said = info === undefined ? undefined : info.inbox === true;
-  const on = !lacks && (want ?? said ?? before);
-  useEffect(() => {
-    if (said !== undefined) kept.keep(layer.hub, said);
-  }, [layer, said]);
+  const on = served && (want ?? info?.inbox === true);
   useEffect(() => {
     if (on) InboxTray.preload().catch(() => undefined);
   }, [on]);

@@ -83,6 +83,35 @@ it("gives an answer the hub never confirmed again after a restart, under the sam
   expect(after.sent()).toEqual([before.sent()[0]]);
 });
 
+it("undoes only the answer on screen, also after the list refreshed and a second window answered", async () => {
+  const { inbox, sent, layer } = await inboxOn((tool) => (tool === "inbox_answer" ? later() : { ok: true, output: {} }));
+  inbox.answer("one", { text: "First" });
+  await vi.advanceTimersByTimeAsync(1);
+  const first = sent()[0]?.[1] as string;
+  const held = (text: string, clientRequestId?: string) => ({
+    ...ask("one", 2),
+    held: { text, until: new Date(Date.now() + 7000).toISOString(), ...(clientRequestId === undefined ? {} : { clientRequestId }) },
+  });
+  inbox.feed([held("First", first)], 1);
+  expect(inbox.undoLast()).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sent().at(-1)).toEqual(["inbox_undo", first]);
+  expect(inbox.now().count).toBe(1);
+  inbox.answer("one", { text: "Second" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sent().at(-1)?.[1]).not.toBe(first);
+  inbox.feed([held("Other window", "other")], 2);
+  expect(inbox.undoLast()).toBe(false);
+  inbox.undo("one");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sent().at(-1)).toEqual(["inbox_undo", "other"]);
+  expect(draftsOf(layer).get(inbox.draftKey("one")).text).toBe("Other window");
+  inbox.feed([held("")], 3);
+  expect(inbox.entry("one")?.undoId).toBeUndefined();
+  inbox.undo("one");
+  expect(sent()).toHaveLength(4);
+});
+
 it("opens the next one by itself, unless the person goes on typing", async () => {
   const { inbox } = await inboxOn(() => later());
   inbox.toggle();
@@ -96,6 +125,38 @@ it("opens the next one by itself, unless the person goes on typing", async () =>
   inbox.stay();
   await vi.advanceTimersByTimeAsync(3000);
   expect(inboxView.getState().view?.id).toBe("one");
+});
+
+it("keeps a second window’s pending answer through a send and a reload", async () => {
+  const first = await inboxOn(() => cut);
+  const second = await inboxOn(() => later());
+  first.inbox.answer("one", { text: "First" });
+  second.inbox.dismiss("two");
+  await vi.advanceTimersByTimeAsync(1);
+  const again = await inboxOn(() => later());
+  await vi.advanceTimersByTimeAsync(1);
+  expect(again.sent()).toEqual([first.sent()[0]]);
+});
+
+it("follows a remote answer, cancels on Undo, and keeps new arrivals out from under the pointer", async () => {
+  const { inbox } = await inboxOn(() => later());
+  const one = ask("one", 2);
+  const two = ask("two", 1);
+  const three = ask("three", 3);
+  inbox.toggle();
+  inbox.hover(true);
+  inbox.feed([one, two, three], 1);
+  expect(inbox.now().rows.map((r) => r.id)).toEqual(["one", "two"]);
+  inbox.hover(false);
+  expect(inbox.now().rows.map((r) => r.id)).toEqual(["three", "one", "two"]);
+  const held = { ...one, held: { text: "Yes", until: new Date(Date.now() + 7000).toISOString() } };
+  inbox.feed([held, two, three], 2);
+  inbox.feed([one, two, three], 3);
+  await vi.advanceTimersByTimeAsync(800);
+  expect(inboxView.getState().view?.id).toBe("one");
+  inbox.feed([held, two, three], 4);
+  await vi.advanceTimersByTimeAsync(800);
+  expect(inboxView.getState().view?.id).toBe("two");
 });
 
 it("shows a question with what led to it and what was said about it since", () => {

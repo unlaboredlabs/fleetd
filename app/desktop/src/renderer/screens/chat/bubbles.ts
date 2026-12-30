@@ -108,7 +108,7 @@ const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 /** Whether a lead's bubble may be a question the inbox knows, so its card is asked for (inbox/InboxPanel.tsx). */
 export const mayAsk = (item: ChatItem, b: Bubble): boolean => {
   if (b.kind === "block") return b.block.kind === "ask" && connectAsk(b.block) === undefined;
-  return item.message?.parts?.[Number(b.key)]?.reply === "ask" || b.text.includes("?");
+  return item.message?.parts?.[Number(b.key)]?.reply === "ask" || /[?？]/u.test(b.text);
 };
 
 /** Blocks that take the column's width rather than a bubble's. */

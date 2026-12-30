@@ -15,6 +15,7 @@ export const focusBox = (): void => boxNow()?.focus({ preventScroll: true });
 export function useKeys(inbox: Inbox, open: boolean): void {
   useEffect(() => {
     if (!open) return;
+    focusBox();
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || covered()) return;
       const on = e.target instanceof Element ? e.target : null;
@@ -50,6 +51,7 @@ export function useKeys(inbox: Inbox, open: boolean): void {
         to?.focus();
         return;
       }
+      if (e.key === "Enter" && e.repeat && answers) return take();
       if (e.key === "Enter" && inBox && empty && !e.shiftKey) {
         const first = (document.querySelector("[data-own]") ?? document.querySelector("[data-item-card] [data-answers]"))?.querySelector<HTMLElement>("button:not(:disabled)") ?? null;
         if (first === null) return;
