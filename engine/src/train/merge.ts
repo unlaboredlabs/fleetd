@@ -331,16 +331,9 @@ async function reviewInCi(at: At, change: Change): Promise<void> {
   else if (v.kind === "blocked") await toReview(at, change);
 }
 
-/**
- * A person merged it on GitHub (the hub's `mergedOnGitHub`): it counts as merged, as the train's own merge does, and
- * its `pr.merged` says who merged it, so the metrics count it as made by fleetd and merged by them. The caller holds
- * the Change's gate and has read it in this state.
- */
+/** Record the merger reported by GitHub. A ref write for a direct change is fleetd's own. */
 export async function mergedOnGitHub(at: At, change: Change, pull: Pull): Promise<void> {
-  const hand: Record<string, unknown> = { byHand: true, base: pull.base.ref, head: pull.head.ref };
-  if (pull.merged_at) hand.mergedAt = pull.merged_at;
-  if (pull.merged_by) Object.assign(hand, { mergedBy: pull.merged_by.login, mergedByKind: pull.merged_by.type === "Bot" ? "bot" : "human" });
-  await finishMerged(at, change, pull.merge_commit_sha ?? change.headSha, undefined, hand);
+  await finishMerged(at, change, pull.merge_commit_sha ?? change.headSha, undefined, isOwn(change.prNumber) ? undefined : pull);
 }
 
 /**
@@ -367,16 +360,18 @@ export async function foundMerged(deps: TrainDeps, service: Service, team: strin
 }
 
 /**
- * The Change merged as `sha` (the hub's `finishMerged`), alone or in the batch PR `batchPr`; `hand`, what
- * `mergedOnGitHub` adds to its event; `untested`, that the merge landed a tree no CI ran on (`landedUntested`).
+ * The Change merged as `sha` (the hub's `finishMerged`), alone or in the batch PR `batchPr`; `pull`, where
+ * the host reported a merge; `untested`, that the merge landed a tree no CI ran on (`landedUntested`).
  */
-async function finishMerged(at: At, change: Change, sha: string, batchPr?: number, hand?: Record<string, unknown>, untested = false): Promise<void> {
+async function finishMerged(at: At, change: Change, sha: string, batchPr?: number, pull?: Pull, untested = false): Promise<void> {
+  // After a lost reply we know who GitHub names, but not whether our request did it.
+  const byHand = pull && !await attempted(at.tx, change);
   const merged = await update(at.tx, at.service.clock, change.changeId, undefined, (c) => {
     const { lastError: _, ...rest } = c;
-    return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(hand !== undefined ? { byHand: true } : {}) };
+    return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(byHand ? { byHand: true } : {}) };
   });
   if (!merged) return;
-  await recordLanding(at.tx, merged, sha, hand);
+  await recordLanding(at.tx, merged, sha, pull);
   await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING}, ${BASE_IN})`;
   const noCi = await at.tx<{ state: string }[]>`delete from train_waits where change_id = ${merged.changeId} and kind = ${NO_CI_WAIT} returning state`;
   await reruns.forget(at.tx, merged.changeId);
@@ -384,7 +379,12 @@ async function finishMerged(at: At, change: Change, sha: string, batchPr?: numbe
   if (merged.taskId !== undefined) data.taskId = merged.taskId;
   data.mergedAt = isoMs(at.service.clock.now());
   if (batchPr !== undefined) data.batchPr = batchPr;
-  if (hand) Object.assign(data, hand);
+  if (pull) {
+    Object.assign(data, { base: pull.base.ref, head: pull.head.ref, mergedBy: pull.merged_by?.login ?? null });
+    if (byHand) data.byHand = true;
+    if (pull.merged_at) data.mergedAt = pull.merged_at;
+    if (pull.merged_by) data.mergedByKind = pull.merged_by.type === "Bot" ? "bot" : "human";
+  }
   // Merged for the person who pressed Merge: History and the audit log name them.
   else if (askedToMerge(merged)) data.askedBy = merged.mergeAsked!.by;
   const note = batchPr !== undefined ? ` in batch #${batchPr}` : "";
@@ -395,7 +395,7 @@ async function finishMerged(at: At, change: Change, sha: string, batchPr?: numbe
   // Its writer's worktree goes, unless the writer goes on in it (src/tasks/worktrees.ts).
   if (merged.taskId !== undefined) await addJob(at.tx, MERGED, { taskId: merged.taskId });
   await wake(at.tx, at.service.clock, merged.projectRef, prMerged(merged.changeId, merged.prUrl, ` as ${SHORT(sha)}`, merged.taskId), merged);
-  if (noCi.length > 0 && batchPr === undefined && !hand) await wake(at.tx, at.service.clock, merged.projectRef, prNote(merged.changeId, merged.prUrl, noCiMerged(merged.prUrl, merged.repo, goneOf(noCi))), merged);
+  if (noCi.length > 0 && batchPr === undefined && !byHand) await wake(at.tx, at.service.clock, merged.projectRef, prNote(merged.changeId, merged.prUrl, noCiMerged(merged.prUrl, merged.repo, goneOf(noCi))), merged);
   // The PRs held for this one may go now, in whichever repo they are (the hub's kick of `afterRepos`).
   const waiting = await at.tx<{ repo: string }[]>`
     select distinct repo from changes where state not in ('merged', 'refused', 'abandoned') and data -> 'after' ? ${merged.prUrl}`;
@@ -892,11 +892,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   if (other && !(await write(({ tx }) => landing.stillOpen(tx, head, readAt)))) return "wait";
   if (pull.merged) {
     await write(async (at) => {
-      if (!await still(at.tx, head, "merging")) return;
-      if ((pull.merged_by && pull.merged_by.type !== "Bot") || !await attempted(at.tx, head)) {
-        return mergedOnGitHub(at, head, pull);
-      }
-      await finishMerged(at, head, pull.merge_commit_sha ?? head.headSha);
+      if (await still(at.tx, head, "merging")) await mergedOnGitHub(at, head, pull);
     });
     return "moved";
   }

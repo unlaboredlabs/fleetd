@@ -97,7 +97,7 @@ ownTest("a landing already claimed refuses the stop, and a pending stop prevents
     expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toHaveProperty("refused");
     const result = await ada.call<PrGetOutput>("pr_get", input);
     expect(result.record?.landed?.sha).toBe((await change(a, id)).mergedSha);
-    expect(result.record?.allowedBy?.rule).toBe("Merge train");
+    expect(result.record?.history.at(-1)?.text).toContain("merger unknown");
     expect(result.record?.checks).toContainEqual({ name: "check", result: "success", sha: sha("a", 27) });
     expect(result.can).toContain("undo");
   } finally {

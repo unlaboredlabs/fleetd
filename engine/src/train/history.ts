@@ -1,7 +1,7 @@
 // The durable part of pr_get. A change keeps its number over a withdrawal and a new hand-in.
 // A landing keeps the checks the train actually saw, including on a batch's head.
 import type { Change, ChangeCheck, ChangeRecord, ChangeStep, ChangeWho, PersonRef, PrRow, Task } from "fleetd/contracts";
-import { askedToMerge } from "fleetd/hub/train/notes";
+import { isOwn } from "fleetd/shared/git_host";
 import { agentOf, roleOf } from "fleetd/hub/prs/join";
 import type { Tx } from "../area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -14,7 +14,6 @@ type Entry = ChangeStep & {
   otherHeads?: string[];
   checks?: ChangeCheck[];
   sha?: string;
-  rule?: string;
   undo?: number;
   why?: string;
 };
@@ -66,25 +65,16 @@ export async function attempted(tx: Tx, c: Change): Promise<boolean> {
     and head = ${c.headSha} and state::jsonb ->> 'attempted' = 'true'`).length > 0;
 }
 
-async function allowed(tx: Tx, c: Change, { base, checks }: Checked): Promise<void> {
-  const press = askedToMerge(c) ? c.mergeAsked : undefined;
-  const rule = c.mergeRule ?? "Merge train";
-  await remember(tx, c.repo, c.prNumber, {
-    what: "allowed", at: press?.at ?? c.updatedAt, base, checks, sha: c.headSha,
-    ...(press ? { who: { person: press.by } } : { rule }), text: press ? "Requested merge" : rule,
-  });
-}
-
-export async function landed(tx: Tx, c: Change, sha: string, hand?: Record<string, unknown>): Promise<void> {
+export async function landed(tx: Tx, c: Change, sha: string, pull?: Pull): Promise<void> {
   const [last] = await tx<{ head: string; saved: Checked }[]>`delete from train_waits
     where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
-  const saved = !hand && last?.head === c.headSha ? last.saved : undefined;
-  if (saved) await allowed(tx, c, saved);
-  const who = typeof hand?.mergedBy === "string" ? { login: hand.mergedBy } : undefined;
+  const head = pull?.head.sha.toLowerCase() ?? c.headSha;
+  const saved = last?.head === head ? last.saved : undefined;
+  const login = pull?.merged_by?.login;
+  const text = `Merged as ${sha.slice(0, 7)}` + (login || isOwn(c.prNumber) ? "" : " · merger unknown");
   await remember(tx, c.repo, c.prNumber, {
-    what: "landed", at: typeof hand?.mergedAt === "string" ? hand.mergedAt : c.updatedAt,
-    ...(saved?.otherHeads && { otherHeads: saved.otherHeads }),
-    sha, text: `Merged as ${sha.slice(0, 7)}`, ...(who && { who }),
+    what: "landed", at: pull?.merged_at ?? c.updatedAt, sha, text,
+    ...(saved && { base: saved.base, checks: saved.checks, otherHeads: saved.otherHeads }), ...(login && { who: { login } }),
   });
 }
 
@@ -96,7 +86,6 @@ export async function entries(tx: Tx, repo: string, number: number): Promise<Ent
 export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, held: boolean | undefined, change?: Change): Promise<ChangeRecord> {
   const rows = await entries(tx, pr.repo, pr.number);
   const wrote = rows.findLast((e) => e.what === "written");
-  const allow = rows.findLast((e) => e.what === "allowed" && e.sha === head);
   const landed = rows.findLast((e) => e.what === "landed");
   const [current] = !change || landed ? [] : await tx<{ saved: Checked }[]>`select state::jsonb as saved from train_waits
     where change_id = ${change.changeId} and kind = 'change_checks' and head = ${head}`;
@@ -108,11 +97,10 @@ export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, he
   const record: ChangeRecord = {
     writtenBy: wrote?.who?.agent || wrote?.who?.login ? wrote.who : author,
     ...(wrote?.orderedBy && { orderedBy: wrote.orderedBy }),
-    baseBranch: base || allow?.base || wrote?.base || "",
-    checks: allow?.checks ?? current?.saved.checks ?? [], reviewers: [],
+    baseBranch: base || landed?.base || wrote?.base || "",
+    checks: landed?.checks ?? current?.saved.checks ?? [], reviewers: [],
     history: rows.map(({ at, what, text, who }) => ({ at, what, text, ...(who && { who }) })),
   };
-  if (allow) record.allowedBy = { at: allow.at, ...(allow.who?.person && { person: allow.who.person }), ...(allow.rule && { rule: allow.rule }) };
   if (landed?.sha) {
     record.landed = { at: landed.at, sha: landed.sha };
     const undo = rows.findLast((e) => e.undo)?.undo;

@@ -106,7 +106,7 @@ async function lineOf(tx: Tx, e: NewEvent): Promise<AuditLine | undefined> {
     case "pr.merged_outside": {
       const pr = typeof data.prNumber === "number" ? `#${data.prNumber}` : "a PR";
       const repo = str(data.repo);
-      const outside = e.type === "pr.merged_outside" || data.byHand === true;
+      const outside = e.type === "pr.merged_outside" || data.byHand === true || "mergedBy" in data;
       const askedBy = outside ? undefined : (data.askedBy as PersonRef | undefined);
       return {
         kind: "pr.merged",
