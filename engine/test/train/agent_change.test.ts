@@ -6,6 +6,7 @@ import type { ChangeThread } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { mergeLine, targetFor, waitingMerge } from "fleetd/hub/tasks/ci_rules";
 import { ownNumber, prUrl } from "fleetd/shared/git_host";
+import { GithubError } from "../../src/github/index.ts";
 import { ciGithub, PassLimit, read, upstream, waitCi } from "../../src/tasks/ci_wait.ts";
 import { executors } from "../../src/tasks/executor/index.ts";
 import { tasks } from "../../src/tasks/tasks.ts";
@@ -99,11 +100,39 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     await github.rebase(service, team, repo, await github.pull(service, team, repo, number), false);
     const landing = (await github.pull(service, team, repo, number)).head.sha;
     expect(landing).not.toBe(tip);
+    // A previous landing attempt is evidence only for the base the train tried to advance.
+    const main = await git.tip("main");
+    for (const action of ["edit", "ready"]) {
+      const part = `${branch}-${action}`;
+      const stack = `stack-${action}`;
+      await git.push(part, tip);
+      const submitted = await call({ ...ready, branch: part });
+      const n = submitted.number as number;
+      await github.rebase(service, team, repo, await github.pull(service, team, repo, n), false);
+      const attempt = (await github.pull(service, team, repo, n)).head.sha;
+      await git.push(stack, await git.commit(attempt, { b: "stacked" }, "stack"));
+      const fix = await git.commit(tip, { a: "fixed" }, "fix");
+      git.beforeAdvance = async () => {
+        await git.push(part, fix);
+        throw new GithubError("Writer pushed", 409);
+      };
+      await expect(github.merge(service, team, repo, n, attempt, "squash")).rejects.toThrow("Head branch was modified");
+      git.beforeAdvance = undefined;
+      const stored = () => service.db.transaction(team, tx => own.get(tx, repo, n));
+      expect((await stored())?.tried).toContain(attempt);
+      await call(action === "edit" ? { action, change: submitted.url, base: stack } : { ...ready, branch: part, base: stack });
+      expect(await call({ action: "view", change: submitted.url })).toMatchObject({ state: "open", base: { ref: stack }, head: { sha: fix } });
+      expect((await stored())?.landedSha).toBeUndefined();
+      expect(await git.tip("main")).toBe(main);
+    }
     git.requires = ["test"];
     github.checks = async (_, _team, _repo, sha) => {
       expect(sha).toBe(landing);
       return { runs: [{ id: 8, name: "test", conclusion: "failure", status: "completed" }], statuses: [] };
     };
+    expect(await read(service, team, target, limit)).toMatchObject({ kind: "finished", failing: ["test"] });
+    // An advance of main leaves these results visible until the train prepares another landing.
+    await git.push("main", await git.commit(main, { b: "another change" }, "advance main"));
     expect(await read(service, team, target, limit)).toMatchObject({ kind: "finished", failing: ["test"] });
     github.jobLog = async () => "failed";
     await expect(call({ action: "log", change, job: "7:test" })).rejects.toThrow("incomplete");

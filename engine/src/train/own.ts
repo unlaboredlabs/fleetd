@@ -68,7 +68,7 @@ const read = (r: Row): OwnChange => ({
 
 /**
  * Only a landing frees a branch for a new number. Handed in again, a withdrawn change reopens with its holds
- * and previous attempts intact. Its landing branch was deleted, so the train has to prepare it again.
+ * and previous attempts on the same base intact. Its landing branch was deleted, so the train has to prepare it again.
  */
 export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | "base" | "title" | "body" | "taskId" | "draft">, nowMs: number): Promise<{ change: OwnChange; made: boolean }> {
   const repo = given.repo.toLowerCase();
@@ -141,10 +141,22 @@ const found = (row: Row | undefined, repo: string, number: number): OwnChange =>
 
 /** Changes what is given of an open one, and nothing of one that ended. */
 export async function edit(tx: Tx, repo: string, number: number, to: Partial<Pick<OwnChange, "title" | "body" | "base" | "draft">>): Promise<OwnChange> {
+  // The known tip and attempted landings only prove a merge on the original base.
+  // Serialize with trying() so we never discard an advance that GitHub could still accept.
+  let retarget = false;
+  if (to.base !== undefined) {
+    const [current] = await tx`select base from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
+    retarget = current?.base !== to.base;
+    if (retarget && (await pending(tx, repo, number)).length) {
+      throw new ToolError("invalid", "This change may already have landed. Wait for confirmation before changing its base.");
+    }
+  }
   const [row] = await tx<Row[]>`
     update own_changes set
-      landing_sha = case when coalesce(${to.base ?? null}, base) = base then landing_sha end,
-      landing_base = case when coalesce(${to.base ?? null}, base) = base then landing_base end,
+      tip = case when ${retarget} then null else tip end,
+      tried = case when ${retarget} then '{}' else tried end,
+      landing_sha = case when ${retarget} then null else landing_sha end,
+      landing_base = case when ${retarget} then null else landing_base end,
       title = coalesce(${to.title ?? null}, title), body = coalesce(${to.body ?? null}, body), base = coalesce(${to.base ?? null}, base), draft = coalesce(${to.draft ?? null}, draft)
     where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null returning ${columns(tx)}`;
   return found(row, repo, number);

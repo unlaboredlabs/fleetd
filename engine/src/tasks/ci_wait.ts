@@ -269,9 +269,8 @@ async function readNow(service: Service, team: string, target: Target, limit: Pa
     const host = ciGithub(service).train ?? (await import("../train/deps.ts")).TRAIN.github;
     const ci = await directCi(host, service, team, repo, change.base, sha, undefined);
     if (ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };
-    // A push can beat the train's next refresh of own_changes. Confirm both parents after reading CI.
-    if (await host.branchSha(service, team, repo, change.branch) !== change.landing.tip ||
-        await host.branchSha(service, team, repo, change.base) !== change.landing.base) return { kind: "running" };
+    // A writer push can beat the train's refresh. Moving the base leaves these checks current until a new landing is prepared.
+    if (await host.branchSha(service, team, repo, change.branch) !== change.landing.tip) return { kind: "running" };
     const latest = await current();
     if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha) return { kind: "running" };
     return { kind: "finished", label: sha.slice(0, 7), failing: ci.read.kind === "red" ? ci.read.runs.map(r => r.name) : [], total: ci.reported.length };
