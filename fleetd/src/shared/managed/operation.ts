@@ -74,8 +74,8 @@ export type Signal = { t: "signal"; op: string; seq: number; name: string };
 export type Resize = { t: "resize"; op: string; seq: number; cols: number; rows: number };
 /** Its end and all output are in the record, so the place may let them go. The name stays. */
 export type Saved = { t: "saved"; op: string };
-/** Which changes are there now? */
-export type Gate = { t: "gate"; n: number };
+/** Which changes are there now? Only the keeper preparing a computer for sleep may leave detached writers behind on disconnect. */
+export type Gate = { t: "gate"; n: number; sleep?: boolean };
 
 export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved | Gate | Lot | Got;
 
@@ -226,7 +226,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
     case "saved":
       return { t: "saved", op: id(m.op, "op") };
     case "gate":
-      return { t: "gate", n: whole(m.n, "n", 1) };
+      return { t: "gate", n: whole(m.n, "n", 1), ...maybe(m, "sleep", yes) };
     case "lot":
       return lot(m, data);
     case "got":
