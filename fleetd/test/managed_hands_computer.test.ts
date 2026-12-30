@@ -47,7 +47,7 @@ function setup() {
     for (const name of ["run", ""]) Bun.spawnSync(["rmdir", join(own, name)]);
   });
   const call = async (disk = "d1", ...more: string[]) => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work, ...more], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work, ...more], { env: { PATH: `${dir}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string; error?: string } };
   };
@@ -279,6 +279,53 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(readFileSync(join(at.work, "made"), "utf8")).toBe("last\n");
     keeper.join(onSocket(await at.dial((await at.call("d1", "--existing")).line)));
     await waitFor(() => record.text(join(at.work, "made")) === "last\n", 10_000, "the change");
+  }, 60_000);
+
+  for (const when of ["mid-sync", "sync failed", "record failed", "marked", "cancelled", "resumed"] as const) test(`a helper restart with a background writer, ${when}`, async () => {
+    const at = setup();
+    const marker = join(at.dir, "kept/commands-rested");
+    const syncing = join(at.dir, "syncing");
+    const go = join(at.dir, "go");
+    writeFileSync(join(at.dir, "sync"), `#!/bin/sh
+touch "${syncing}"
+while [ ! -e "${go}" ]; do sleep 0.02; done
+${when === "sync failed" ? "exit 1" : 'exec /bin/sync "$@"'}
+`, { mode: 0o755 });
+    const { line } = await at.call();
+    const socket = await at.dial(line);
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(socket));
+    keeper.begin("1.1", ["/bin/sh", "-c", "/bin/sleep 120 >/dev/null 2>&1 &"], { cwd: at.work });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.left).toBe("running");
+    const gate = keeper.gate(true);
+    await waitFor(() => keeper.gated.has(gate), 10_000, "the cutoff");
+    socket.destroy();
+    await waitFor(() => existsSync(syncing), 10_000, "the sync");
+    const resume = async () => {
+      keeper.join(onSocket(await at.dial(line)));
+      keeper.begin("1.2", ["/bin/sh", "-c", `test ! -e ${marker} && echo once >> ${at.dir}/ran && /bin/sleep 120`], { cwd: at.work });
+      await waitFor(() => existsSync(join(at.dir, "ran")), 10_000, "the next command after withdrawal");
+    };
+    if (when === "cancelled") await resume();
+    if (when === "record failed") mkdirSync(`${marker}.new`);
+    if (when !== "mid-sync") {
+      writeFileSync(go, "");
+      if (when === "marked" || when === "resumed") await waitFor(() => existsSync(marker), 10_000, "the marker");
+      else await waitFor(() => at.pids().length === 1, 10_000, "sync to exit");
+    }
+    if (when === "resumed") await resume();
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    const db = new Database(at.state());
+    const closed = db.query("SELECT closed FROM meta").get();
+    db.run("UPDATE meta SET kernel = 'another'");
+    db.close();
+    expect(existsSync(marker)).toBe(when === "marked");
+    expect(closed).toEqual({ closed: when === "marked" ? 2 : 0 });
+    expect((await at.call("d1", "--existing")).code).toBe(when === "marked" ? 0 : 3);
+    if (when === "cancelled" || when === "resumed") expect(readFileSync(join(at.dir, "ran"), "utf8")).toBe("once\n");
   }, 60_000);
 
   test("takes no connection without its key", async () => {
