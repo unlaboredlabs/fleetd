@@ -82,8 +82,8 @@ export class Files {
     readonly hashOf: (path: string) => Generator<void, string | undefined>,
     /** The numbers of the files that commands may have written to through a memory map since this was asked last. */
     readonly mapped: () => number[],
-    /** Whether user space still has margin for index writes before reaching the root reserve. */
-    readonly room?: () => boolean,
+    /** Whether disk space has margin for index writes (`essential`: saving edits may use root's reserve). */
+    readonly room?: (essential: boolean) => boolean,
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
@@ -107,24 +107,25 @@ export class Files {
     return next;
   }
 
-  #hasRoom(): boolean {
-    return !this.room || this.room();
+  #hasRoom(essential = false): boolean {
+    return !this.room || this.room(essential);
   }
 
   /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room. */
-  async steps(work: Iterable<void>, bounded = false): Promise<boolean> {
+  async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false): Promise<boolean> {
     const all = this.#settled(work);
+    const essential = bounded === "essential";
     let room = true;
     const part = this.state.db.transaction((until: number): boolean => {
       for (let n = 0; !all.next().done; n++) {
-        if ((n & 63) === 63 && bounded && !this.#hasRoom()) return !(room = false);
+        if ((n & 63) === 63 && bounded && !this.#hasRoom(essential)) return !(room = false);
         if (performance.now() >= until) return false;
       }
       return true;
     });
     try {
       for (;;) {
-        if (bounded && !this.#hasRoom()) {
+        if (bounded && !this.#hasRoom(essential)) {
           this.notices.lost = true;
           return false;
         }
@@ -198,6 +199,7 @@ export class Files {
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room. */
   async look(all: boolean): Promise<boolean> {
+    const mode = all ? "essential" : "optional";
     // A second round only if the first found a reason to: that is rare, and what changes meanwhile needn't be in it.
     for (let round = 0; round < 2; round++) {
       const at = Date.now();
@@ -206,18 +208,18 @@ export class Files {
       if (this.notices.lost && all) {
         this.notices.lost = false;
         this.notices.paths.clear();
-        if (!(await this.steps(this.#walks(all, () => this.lot()), true))) return false;
+        if (!(await this.steps(this.#walks(all, () => this.lot()), mode))) return false;
         this.state.walked();
       }
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
       }
-      if (this.notices.paths.size && !(await this.steps(this.#noticed(all), true))) return false;
+      if (this.notices.paths.size && !(await this.steps(this.#noticed(all), mode))) return false;
       if (all) this.#mapped.clear();
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (this.#hasRoom()) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      if (this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
       if (!all || !this.notices.lost) return true;
     }
     return true;

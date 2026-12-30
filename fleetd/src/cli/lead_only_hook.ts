@@ -5,7 +5,12 @@ import { HOOK_COMMAND, hookAnswer, parsed } from "../node/lead_only.ts";
 
 /** Prints the hook's answer, if any. */
 export async function runHook(argv: string[]): Promise<number> {
-  const held = parsed({ role: argv[0], servers: argv.slice(1) });
+  const names = argv.slice(1);
+  const held = parsed({
+    role: argv[0],
+    servers: names.map((s) => s.replace(/^treg:/, "")),
+    treg: names.filter((s) => s.startsWith("treg:")).map((s) => s.slice(5)),
+  });
   try {
     if (!held) throw new Error(`usage: fleetd ${HOOK_COMMAND} <writer|reviewer> <server>...`);
     const answer = hookAnswer(await Bun.stdin.text(), held);

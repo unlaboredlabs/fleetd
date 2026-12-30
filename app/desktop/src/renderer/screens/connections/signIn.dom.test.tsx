@@ -72,7 +72,7 @@ const dom = domRoot({
   },
 });
 
-const render = async (view: "signin" | "connections" | "settings" = "signin", connect?: "notion") => {
+const render = async (view: "signin" | "connections" | "settings" = "signin", connect?: "notion" | "context" | "treg") => {
   server = view === "signin" ? docs : undefined;
   const hub: HubApi = {
     call: (tool, input) => {
@@ -247,9 +247,9 @@ it.each(["settings", "connections"] as const)("follows a completed sign-in after
   expect([...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Sign in")).toBe(false);
 });
 
-it("adds the service a bot asked for and opens its sign-in at once, and leaving it closes the window", async () => {
+it.each(["notion", "context", "treg"] as const)("adds %s when a bot asks for it, opens its sign-in at once, and closes the window on leaving", async (service) => {
   asked = { redirectUri: ADDRESS, authorizeUrl: AUTHORIZE };
-  await render("connections", "notion");
+  await render("connections", service);
   for (let i = 0; i < 3; i++) await settle();
   expect(starts).toHaveLength(1);
   expect(opened).toEqual([AUTHORIZE]);

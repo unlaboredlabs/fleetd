@@ -61,6 +61,29 @@ test("a PR whose migration is named as one its base took, with other content, go
   expect(k.host.sends.filter(([id, text]) => id === "T8" && text.includes(refusal))).toHaveLength(1);
 });
 
+test("a failed config read at admission preserves the fork point for the migration check", async () => {
+  const k = doubledMigration();
+  const host = k.train.github;
+  const file = host.file.bind(host);
+  let failed = false;
+  host.file = async (repo, path, ref) => {
+    if (!failed && path === ".fleetd/regenerate.json") {
+      failed = true;
+      throw new Error("temporarily unavailable");
+    }
+    return file(repo, path, ref);
+  };
+  await k.enqueue(8);
+  expect(failed).toBe(true);
+  await k.settle();
+  await k.train.regenerationsDone();
+  await k.settle();
+  expect(k.gh.log).not.toContain("rebase #8");
+  expect(k.gh.log).not.toContain("merge #8");
+  expect(k.change(8).state).toBe("needs_rebase");
+  expect(k.change(8).lastError).toContain("named as 0008_level.sql");
+});
+
 test("an unrelated regeneration failure on an early migration without a conflict still lets the PR go on", async () => {
   const k = doubledMigration();
   k.host.nodeRun = async (_checkout, _cwd, argv) => {

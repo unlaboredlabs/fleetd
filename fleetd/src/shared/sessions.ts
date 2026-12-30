@@ -140,9 +140,9 @@ export type McpSessionServer = {
 /**
  * A lead's connection, as its calls are judged (hub/integrations/policy.ts `verdict`): its name, whether it is one of
  * fleetd's own (`provider`), and the reads its person marked (`integration`); one with neither is a custom
- * connection.
+ * connection. A treg account is marked by its address at launch, without passing the address to the hook.
  */
-export type AskingServer = Pick<McpServer, "name" | "provider" | "integration">;
+export type AskingServer = Pick<McpServer, "name" | "provider" | "integration"> & { treg?: true };
 
 /** mcp_servers.rs `McpSessionConfig`. `asking`: the names of `servers` that are custom connections, given only for a
  * bot whose "Ask me before it acts" is Every send or When unsure: what its writers and reviewers leave to its lead

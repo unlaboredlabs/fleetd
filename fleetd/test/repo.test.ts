@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { batchSkipped, gatedName, jobChecks, labelGated } from "../src/hub/train/next.ts";
+import { needsPrLabels } from "../src/hub/train/pr_workflows.ts";
 import { parse, PATH } from "../src/hub/train/repo_checks.ts";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -75,10 +76,11 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
 
 test("no workflow gates on the label or leaves a check to each PR's own head, and every fast check is a job's", () => {
   const files = readdirSync(WORKFLOWS)
-    .filter((f) => f.endsWith(".yml"))
+    .filter((f) => /\.ya?ml$/.test(f))
     .sort()
     .map((f): [string, string] => [`.github/workflows/${f}`, readFileSync(join(WORKFLOWS, f), "utf8")]);
   expect(labelGated(files)).toEqual([]);
+  expect(needsPrLabels(files, [{ path: "fleetd/src/main.ts" }], { base: "main", head: "fleetd/change" })).toBe(false);
   expect(batchSkipped(files)).toEqual([]);
   const jobs = jobChecks(files);
   for (const name of settings.fastChecks) expect(jobs.some((j) => gatedName(j, name)) ? name : `${name}: ${jobs.join(", ")}`).toBe(name);

@@ -1681,7 +1681,7 @@ export type AskBlock = {
    * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
    * the card says so and the lead is woken; no answer is sent.
    */
-  connect?: "github" | "google" | "notion" | "paper";
+  connect?: "github" | "google" | "notion" | "paper" | "context" | "treg";
   options?: string[];
   question: string;
   /** With `connect: "github"`, the repository the bot waits for: the card is done once GitHub reaches it. */
@@ -3929,6 +3929,7 @@ export type ChecksState = KnownChecksState | (string & {});
 
 export type ChecksSummary = {
   failed: number;
+  notRun?: number;
   passed: number;
   pending: number;
   state: ChecksState;

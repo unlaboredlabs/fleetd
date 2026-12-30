@@ -229,11 +229,12 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
     rebase: (service, team, repo, pull, merge = false) =>
       call(service, team, repo, async (g, auth): Promise<BranchUpdate> => {
         if (pull.mergeable_state === "dirty") return { kind: "conflict" };
-        if (pull.mergeable_state === undefined || pull.mergeable_state === "unknown") return { kind: "unknown" };
+        // GitHub still working out whether it conflicts (a PR just opened, say) says so as it refuses the update.
         // Behind its base whatever the base's protection says (GitHub's `behind` is only for bases that require it):
         // the commits the base gained since the branch's merge base, as `gh pr update-branch` decides.
         const compared = (await g.rest("GET", `/repos/${repo}/compare/${encodeURIComponent(pull.head.sha)}...${encodeURIComponent(pull.base.ref)}`, { auth, reads: true })) as { ahead_by?: number } | null;
-        if ((compared?.ahead_by ?? 0) === 0) return { kind: "current" };
+        if (compared?.ahead_by === undefined) return { kind: "unknown" };
+        if (compared.ahead_by === 0) return { kind: "current" };
         // A branch GitHub can't rebase (merge commits in it) gets its base merged in, as the train squashes it anyway.
         const update = async (method: "MERGE" | "REBASE"): Promise<BranchUpdate> => {
           const out = (await g.graphql(UPDATE, { id: pull.node_id, head: pull.head.sha, method }, auth)) as { updatePullRequestBranch?: { pullRequest?: { headRefOid?: string } } } | null;
