@@ -19,6 +19,7 @@ export type LandingFacts = {
   landRules: BranchRule[];
   classic?: ClassicRule;
   archived: boolean;
+  canPush?: boolean;
   /** The base's workflow files that are switched on, each path with its text. */
   files: [string, string][];
   /** The checks the base requires. */
@@ -66,8 +67,9 @@ function ruleUrl(repo: string, rule: BranchRule): string {
 }
 
 /** Why the host's rules keep `repo` on pull requests; undefined when they don't. */
-function ruledOut(repo: string, { base, rules, landRules, classic, archived }: LandingFacts): RepoLandingCant | undefined {
+function ruledOut(repo: string, { base, rules, landRules, classic, archived, canPush }: LandingFacts): RepoLandingCant | undefined {
   if (archived) return { why: "no_push", line: `${repo} is archived on GitHub, so nothing can land in it.` };
+  if (canPush === false) return { why: "no_push", line: `fleetd's app may not push to ${repo}. An admin of the repo can give it write access on GitHub.` };
   const classicUrl = `https://github.com/${repo}/settings/branches`;
   const needsPr = rules.find((r) => r.type === "pull_request");
   if (needsPr || classic?.needsPr) {

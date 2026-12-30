@@ -75,7 +75,7 @@ const botSettings: Plan = async (_tx, input) => {
   if (typeof input.merges === "string") parts.push(`who merges to ${MERGERS[input.merges] ?? input.merges}`);
   if (typeof input.mergeMode === "string") parts.push(`how it merges to ${MERGE_MODES[input.mergeMode] ?? input.mergeMode}`);
   const landing = input.landing as { repo: string; how: string } | undefined;
-  if (landing) parts.push(`how ${landing.repo}'s changes land to ${LANDINGS[landing.how] ?? landing.how}`);
+  if (landing) parts.push(`${landing.repo}'s changes to land ${LANDINGS[landing.how] ?? landing.how}`);
   if (typeof input.review === "string") parts.push(`review to ${input.review}`);
   if (typeof input.leadProfile === "string") parts.push(`the lead's profile to ${input.leadProfile}`);
   if (Array.isArray(input.profiles)) parts.push("its profiles");

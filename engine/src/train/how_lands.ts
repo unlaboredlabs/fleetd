@@ -116,7 +116,6 @@ export const landingNext = (repo: string, how: Landing) =>
 export async function setLanding(service: Service, team: string, caller: Caller, asked: { repo: string; how: Landing }, repos: ProjectRepo[], botsWith: (tx: Tx, repo: string) => Promise<ProjectRef[]>): Promise<string> {
   const { how } = asked;
   const repo = asked.repo.toLowerCase();
-  if (!choice(service).offered) throw new ToolError("invalid", "How changes land can't be chosen yet.");
   if (how !== "pull_requests" && how !== "fleetd") throw new ToolError("invalid", `${how} isn't a way changes land.`, "Give pull_requests or fleetd.");
   const person = isHuman(caller) ? caller.person : undefined;
   if (!person) throw new ToolError("forbidden", "Only a person picks how a repo's changes land.", "Ask an owner or admin to set How changes land in the bot's settings.");

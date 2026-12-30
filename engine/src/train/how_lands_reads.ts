@@ -6,7 +6,8 @@ import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { Service } from "../area.ts";
 import { appForRepo, GithubError } from "../github/index.ts";
 import { caller, noPlan, type Open, trainGithub } from "./github.ts";
-import type { TrainGithub } from "./host.ts";
+import { type TrainGithub, UNREAD_WORKFLOW } from "./host.ts";
+import { requiredNames } from "./own_checks.ts";
 
 export type LandingReads = { facts(service: Service, team: string, repo: string): Promise<LandingFacts> };
 
@@ -27,7 +28,7 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
   return {
     async facts(service, team, repo) {
       const read = await call(service, team, repo, async (g, auth) => {
-        const about = (await g.rest("GET", `/repos/${repo}`, { auth, reads: true })) as { default_branch?: unknown; archived?: unknown } | null;
+        const about = (await g.rest("GET", `/repos/${repo}`, { auth, reads: true })) as { default_branch?: unknown; archived?: unknown; permissions?: { push?: boolean } } | null;
         const base = about?.default_branch;
         if (typeof base !== "string") throw new Error(`GitHub's answer for ${repo} had no default branch`);
         const rulesOf = async (branch: string) => {
@@ -62,7 +63,7 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
         const kept: ClassicRule | undefined = p || refUpdateRule
           ? { needsPr: p?.requiresApprovingReviews === true, signed: p?.requiresCommitSignatures === true, deployed: p?.requiresDeployments === true, locked: p?.lockBranch === true, canPush: refUpdateRule?.viewerCanPush === true }
           : undefined;
-        return { base, archived: about?.archived === true, rules: rules.filter(applies), landRules: landRules.filter(applies), ...(kept ? { classic: kept } : {}) };
+        return { base, archived: about?.archived === true, canPush: about?.permissions?.push, rules: rules.filter(applies), landRules: landRules.filter(applies), ...(kept ? { classic: kept } : {}) };
       });
       const [files, { disabled }, required] = await Promise.all([
         host.workflowFiles(service, team, repo, read.base),
@@ -70,7 +71,9 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
         host.required(service, team, repo, read.base, true),
       ]);
       if (!required.complete || !disabled) throw new Error(`GitHub did not return all the checks of ${repo}`);
-      return { ...read, files: files.filter(([path]) => !disabled.includes(path)), required: required.names };
+      const active = files.filter(([path]) => !disabled.includes(path));
+      if (active.some(([, text]) => text === UNREAD_WORKFLOW)) throw new Error(`GitHub did not return every workflow of ${repo}`);
+      return { ...read, files: active, required: requiredNames(required) };
     },
   };
 }

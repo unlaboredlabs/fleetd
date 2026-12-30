@@ -288,7 +288,7 @@ async function settingsOf(c: Ctx, caller: Caller, r: ProjectRef, repo: ProjectRe
       mergeShared(tx, r, sharing),
       readUpToDateIn(tx, r, proj.merge_mode),
       choice(c.service).offered
-        ? together(keptLandings(tx, projectRepos), sharing, isHuman(caller) && caller.person ? mayAdminBot(tx, caller, m) : Promise.resolve(false))
+        ? together(keptLandings(tx, projectRepos), sharing, isHuman(caller) && caller.person && allows(caller, "operate", m) ? mayAdminBot(tx, caller, m) : Promise.resolve(false))
         : Promise.resolve(undefined),
     );
     return {
@@ -719,6 +719,7 @@ export async function settingsSet(c: Ctx, caller: Caller, input: ProjectSettings
   const m = input.machineId;
   requireRole(caller, "operate", m);
   const r = { machineId: m, projectId: input.projectId };
+  if (input.landing && !choice(c.service).offered) throw new ToolError("invalid", "How changes land can't be chosen yet.");
   const [project, repo] = await target(c, r, input.repo);
   const { simpleMode, ownMachinesOnly } = input;
   if (ownMachinesOnly !== undefined) {

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { landingNotes, lookAt, otherHost } from "fleetd/hub/train/how_lands";
 import type { Service } from "../../src/area.ts";
 import { Conditional, Github, Tally } from "../../src/github/client.ts";
+import { UNREAD_WORKFLOW } from "../../src/train/host.ts";
 import { landingReads } from "../../src/train/how_lands_reads.ts";
 
 const service = {} as Service;
@@ -15,7 +16,7 @@ const PR_ONLY = "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  t
 
 type Classic = Record<string, boolean>;
 /** What the stand-in says of the repo; a number for a read is the status it is refused with. */
-let said: { archived: boolean; main: unknown[] | number; land: unknown[] | number; bypass: Record<number, string | number>; classic: Classic | null; canPush: boolean; noRef?: boolean; refusal?: string };
+let said: { archived: boolean; push?: boolean; main: unknown[] | number; land: unknown[] | number; bypass: Record<number, string | number>; classic: Classic | null; canPush: boolean; noRef?: boolean; refusal?: string };
 let host: { files: [string, string][]; required: string[]; incomplete?: boolean; disabled?: string[] };
 const asked: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
@@ -33,7 +34,7 @@ beforeAll(() => {
       const path = decodeURIComponent(new URL(request.url).pathname);
       asked.push(`${request.method} ${path}`);
       if (path === "/graphql") return answer({ data: { repository: { ref: said.noRef ? null : { branchProtectionRule: said.classic, refUpdateRule: { viewerCanPush: said.canPush } } } } });
-      if (path === `/repos/${REPO}`) return answer({ default_branch: "main", archived: said.archived });
+      if (path === `/repos/${REPO}`) return answer({ default_branch: "main", archived: said.archived, permissions: { push: said.push } });
       if (path === `/repos/${REPO}/rules/branches/main`) return answer(said.main);
       if (path === `/repos/${REPO}/rules/branches/fleetd/land/1`) return answer(said.land);
       const set = said.bypass[Number(path.split("/").at(-1))];
@@ -108,6 +109,9 @@ test("classic protection counts as the rules do", async () => {
 test("a refused push counts even without classic protection", async () => {
   said.canPush = false;
   expect(await why()).toBe("no_push");
+  said.canPush = true;
+  said.push = false;
+  expect(await why()).toBe("no_push");
 });
 
 test("a missing base, incomplete requirements or unread workflows cannot clear a repo", async () => {
@@ -119,6 +123,11 @@ test("a missing base, incomplete requirements or unread workflows cannot clear a
   host.incomplete = false;
   host.disabled = undefined;
   await expect(look()).rejects.toThrow();
+  host.disabled = [];
+  host.files = [[".github/workflows/ci.yml", UNREAD_WORKFLOW]];
+  await expect(look()).rejects.toThrow();
+  host.disabled = [".github/workflows/ci.yml"];
+  expect((await look()).checks).toBe(false);
 });
 
 test("a branch the app may not push, a rule fleetd doesn't know and an archived repo keep it on pull requests", async () => {
@@ -150,6 +159,8 @@ test("checks that start only on pull requests keep it on them, unless they are s
   // Switched off it checks nothing, and then nothing does.
   [host.files, host.disabled] = [[[".github/workflows/ci.yml", PR_ONLY]], [".github/workflows/ci.yml"]];
   expect(landingNotes(await look(), false)).toEqual(["fleetd found no checks in this repo, so review alone decides."]);
+  host.required = ["fleetd/train"];
+  expect((await look()).checks).toBe(false);
 });
 
 test("a read that fails is thrown, never taken for no rule; a plan without rules has none", async () => {

@@ -114,7 +114,7 @@ test("an admin's choice holds for the one repo and every live bot with it, each 
   expect([await kept("acme/shop"), await kept("acme/site"), await kept("acme/docs")]).toEqual(["fleetd", "pull_requests", "pull_requests"]);
   expect((await told()).sort()).toEqual(["app: acme/shop's changes land without pull requests now", "web: acme/shop's changes land without pull requests now"]);
   const [line] = await db.admin`select actor_name, outcome, summary from audit_log where team_id = ${a}`;
-  expect(line).toMatchObject({ actor_name: "Ada", outcome: "ok", summary: expect.stringContaining("how Acme/Shop's changes land to in fleetd, without pull requests") });
+  expect(line).toMatchObject({ actor_name: "Ada", outcome: "ok", summary: expect.stringContaining("Acme/Shop's changes to land in fleetd, without pull requests") });
   // The same again changes and tells nothing; back is always allowed, though GitHub can't be read.
   await set(ada, "app", "acme/shop", "fleetd");
   expect(await told()).toHaveLength(2);
@@ -127,6 +127,8 @@ test("nobody but an owner or admin in person sets it", async () => {
   expect((await set(mia, "web", "acme/shop", "fleetd")).refused).toMatchObject({ code: "forbidden", message: "Only the workspace's owners and admins can change who merges a bot's PRs." });
   expect((await shown(mia, "web"))!.map((r) => r.canSet)).toEqual([false, false]);
   expect((await set(script, "web", "acme/shop", "fleetd")).refused?.code).toBe("forbidden");
+  const readOnly = await mcpClient([one.httpPort], "a", await key(db, a, "read-only", { role: "read", human: true, person: "p_ada" }));
+  expect((await shown(readOnly, "web"))![0]!.canSet).toBe(false);
   expect(await kept("acme/shop")).toBe("pull_requests");
 });
 
