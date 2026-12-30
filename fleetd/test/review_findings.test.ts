@@ -2,7 +2,8 @@
 // it, and how the writer, the PR comment and review_read read it back (hub/reviews/finding_text.ts).
 import { expect, test } from "bun:test";
 import { decodeFrame } from "../src/hub/lead_calls/decode.ts";
-import { encode, readVerdict, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
+import { evaluateRound } from "../src/hub/reviews/plan.ts";
+import { encode, readVerdict, type MustFixAnswer, type ReviewFinding } from "../src/hub/reviews/verdict_input.ts";
 
 const blocking: ReviewFinding = {
   severity: "blocking",
@@ -13,6 +14,21 @@ const blocking: ReviewFinding = {
   repro: { command: "bun test test/cart.test.ts", output: "expected 0, received NaN", test: 'test("empty", () => expect(total([])).toBe(0));' },
 };
 const minor: ReviewFinding = { severity: "nonBlocking", path: "src/cart.ts", line: 7, endLine: 9, claim: "The name `x` says little." };
+
+test("each reviewer must answer each open finding exactly once, even with extra answers", () => {
+  const fixed: MustFixAnswer = { id: "M1", status: "fixed" };
+  const extra: MustFixAnswer = { id: "M2", status: "fixed" };
+  const review = (resolved: MustFixAnswer[]) => evaluateRound([
+    { taskId: "first", lane: "reviewer", findings: [], resolved: [fixed] },
+    { taskId: "second", lane: "reviewer", findings: [], resolved },
+  ], [{ id: "M1", bucket: "must", claim: blocking.claim, by: "first", why: "reviewer" }]);
+
+  expect(review([fixed, extra, { id: "M3", status: "note" }])).toMatchObject({ incomplete: [], merged: [] });
+  expect(review([extra]).incomplete).toEqual(["second"]);
+  expect(review([fixed, fixed]).incomplete).toEqual(["second"]);
+  expect(review([{ id: "M1", status: "open" }, fixed]).incomplete).toEqual(["second"]);
+  expect(review([fixed, { id: "M2", status: "open" }]).incomplete).toEqual(["second"]);
+});
 
 test("a verdict with findings takes its counts from the list; counts that disagree with it are refused", () => {
   const v = readVerdict({ blocking: 1, nonBlocking: 1, summary: "Ran test/cart.test.ts: 1 failed.", findings: [blocking, minor] });
