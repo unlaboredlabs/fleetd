@@ -16,7 +16,7 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type ScrollEvent } from "react-native";
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
@@ -421,9 +421,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     const [read, ...rest] = rowActions(row, pin);
     return [read, ...dismissItem(row), ...rest, sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
   };
+  const { events, glideSpeed } = useMemo(trackGlide, []);
   // What a row does, as the list is now: one object for good, so a row draws again only when its own chat changed.
-  const rowActs = useRef<RowActs>({ open: () => undefined, pin, menu: () => [] });
-  rowActs.current = { open: (key, messageId) => open(key, messageId), pin, menu: holdActions };
+  const rowActs = useRef<RowActs>({ glideSpeed, open: () => undefined, pin, menu: () => [] });
+  rowActs.current = { glideSpeed, open: (key, messageId) => open(key, messageId), pin, menu: holdActions };
   // A change to the sections the hub refused is taken back: a quiet line over the list says why, for a while.
   const [refused, setRefused] = useState<string>();
   useEffect(
@@ -600,6 +601,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
       onScrollBeginDrag={swiped.close}
+      {...events}
       {...(animateList ? { itemLayoutAnimation: rowMove } : {})}
       refreshControl={
         <RefreshControl
@@ -640,7 +642,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
               {findFailed ? "Couldn’t search older messages, reports and files. Try again in a moment." : "Older messages, reports and files are still being made searchable."}
             </Text>
           ) : null}
-          {split.grid.length === 0 ? null : <PinnedGrid rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
+          {split.grid.length === 0 ? null : <PinnedGrid glideSpeed={glideSpeed} rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
         </>
       }
       // Every chat pinned: the grid is the list, with nothing under it.
@@ -988,8 +990,31 @@ const rowActions = (row: ChatRow, pin: (row: ChatRow) => void): readonly [MenuIt
 /** The swiped row's symbols: the menu's, filled, as Messages' circles draw them. */
 const FILLED: Partial<Record<IconName, IconName>> = { read: "readFill", unread: "unreadFill", pin: "pinned", unpin: "unpinFill", mute: "muteFill", unmute: "unmuteFill" };
 
+// iOS reports velocity at release only. Measure the glide itself in points per second, without
+// rendering on scroll. The last sample also covers a touch that arrives just after momentum-end
+// (when bouncing, ScrollView can send those two events in reverse order).
+function trackGlide() {
+  let y = 0;
+  let time = 0;
+  let speed = 0;
+  let until = 0;
+  const events = Platform.OS === "ios" ? {
+    scrollEventThrottle: 16,
+    onScroll: (e: ScrollEvent) => {
+      const next = e.nativeEvent.contentOffset.y;
+      if (e.timeStamp > time && next !== y) speed = 1000 * (next - y) / (e.timeStamp - time);
+      y = next;
+      time = e.timeStamp;
+    },
+    onMomentumScrollBegin: () => { until = Infinity; },
+    onMomentumScrollEnd: () => { until = performance.now() + 32; },
+  } : {};
+  return { events, glideSpeed: () => performance.now() < until ? speed : undefined };
+}
+
 /** What a row does: open its chat, pin it, and what its hold menu offers. */
 interface RowActs {
+  readonly glideSpeed: () => number | undefined;
   readonly open: (key: Key, messageId?: string) => void;
   readonly pin: (row: ChatRow) => void;
   readonly menu: (row: ChatRow) => readonly MenuItem[];
@@ -1023,6 +1048,7 @@ const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row
           radius={ROW_RADIUS}
           color={ground}
           onPress={tap(onPress)}
+          glideSpeed={latest.current.glideSpeed}
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityState={{ selected: open }}

@@ -203,7 +203,7 @@ export function reportedOn(service: Service, team: string, repo: string): Known 
 }
 
 /** The train's GitHub through `open`: the team's App (`forRepo`) by default. */
-export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId): Full<TrainGithub> {
+export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId, appSlug = DEPS.app?.slug): Full<TrainGithub> {
   const call = caller(open);
   const pushes: TrainGithub["pushes"] = (service, team, repo, branch) =>
     call(service, team, repo, async (g, auth) => {
@@ -241,7 +241,20 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
     await service.db.transaction(team, (tx) => changed(tx, repo, n, service.clock.now()));
   };
   return {
-    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => (await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true })) as Pull),
+    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => {
+      const pull = await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true }) as Pull;
+      // GitHub reports the bot account's id in merged_by, not the App installation or App id.
+      if (pull?.merged && appSlug && pull.merged_by?.type === "Bot" && pull.merged_by.login.toLowerCase() === `${appSlug}[bot]`) {
+        // A temporary lookup failure must retry the read before the train consumes the attempt.
+        const bot = await g.rest("GET", `/users/${encodeURIComponent(pull.merged_by.login)}`, { auth, reads: true }).catch((error) => {
+          if (absent(error, 404) || absent(error, 403)) return {};
+          throw error;
+        }) as { id?: number } | null;
+        if (!bot) throw new GithubUnavailable("GitHub didn't return the App's bot account");
+        if (bot.id && Number.isSafeInteger(bot.id) && bot.id > 0) pull.trainBotId = bot.id;
+      }
+      return pull;
+    }),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
     checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {

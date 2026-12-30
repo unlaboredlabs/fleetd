@@ -3,18 +3,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Change } from "fleetd/contracts";
+import type { Change, ProjectSettingsGetOutput, KnownLanding } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { prUrl } from "fleetd/shared/git_host";
 import type { Instance } from "../../src/instance.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue, type TrainDeps } from "../../src/train/changes.ts";
 import { MERGE_MODE, REVIEW_TASKS, WHO_MERGES } from "../../src/train/host.ts";
-import { handIn } from "../../src/train/hand_in.ts";
+import { choice } from "../../src/train/how_lands.ts";
+import { handIn, ready } from "../../src/train/hand_in.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import { runOf } from "../../src/train/plan.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
-import { AREAS, instance, type TestDb } from "../harness.ts";
+import { AREAS, instance, mcpClient, personKey, type TestDb } from "../harness.ts";
 import { GitStandin } from "./git_standin.ts";
 import { allowLanding, seedTrainTeam, simulated } from "./standin.ts";
 
@@ -38,6 +39,8 @@ export class World {
   /** Runs before and after each call to the git host, where a test makes the server die. */
   onCall?: (at: string, server: string) => void | Promise<unknown>;
   readonly host: GitStandin;
+  private readonly teamName = `landing${crypto.randomUUID().slice(0, 6)}`;
+  private client?: Awaited<ReturnType<typeof mcpClient>>;
   teamId!: string;
   private projectRef!: { machineId: string; projectId: string };
   private author!: string;
@@ -52,7 +55,7 @@ export class World {
     const w = new World(db, checkMs);
     await w.host.init({ "README.md": "start\n", "shared.txt": "one\ntwo\nthree\n" });
     await w.start("one");
-    const seeded = await seedTrainTeam(db, w.server.instance, { now: w.now }, `landing${crypto.randomUUID().slice(0, 6)}`, { merges: "fleetd", mergeMode });
+    const seeded = await seedTrainTeam(db, w.server.instance, { now: w.now }, w.teamName, { merges: "fleetd", mergeMode });
     w.teamId = seeded.teamId;
     w.projectRef = seeded.projectRef;
     w.author = seeded.author;
@@ -71,6 +74,34 @@ export class World {
     await host.init({ "README.md": "another repo\n" });
     this.repos.set(repo, host);
     return host;
+  }
+
+  /** A person using the real settings calls. Only the repo facts come from the stand-in. */
+  async admin() {
+    if (this.client) return this.client;
+    const { service, httpPort } = this;
+    const offered = choice(service);
+    offered.offered = true;
+    offered.reads = { facts: async (_s, _t, repo) => {
+      const host = this.repos.get(repo)!;
+      return { base: "main", rules: [], landRules: [], archived: false, files: host.workflows, required: host.requires };
+    } };
+    await service.db.transaction(this.teamId, async (tx) => {
+      for (const repo of this.repos.keys()) {
+        const name = repo.split("/")[1]!;
+        await tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
+          values ('m1', 'p1', ${name}, 'm1', ${repo === REPO ? "p1" : name}, ${"github.com/" + repo}, 'main')`;
+      }
+    });
+    this.client = await mcpClient([httpPort], this.teamName, await personKey(this.db, this.teamId, "Ada", "p_ada"));
+    return this.client;
+  }
+
+  async landing(how?: KnownLanding) {
+    const client = await this.admin();
+    const result = await client.call<ProjectSettingsGetOutput>(how ? "project_settings_set" : "project_settings_get",
+      how ? { ...this.projectRef, landing: { repo: REPO, how } } : this.projectRef);
+    return Object.fromEntries(result.settings.landing!.map((entry) => [entry.repo, entry.how]));
   }
 
   private async start(name: string): Promise<void> {
@@ -148,6 +179,11 @@ export class World {
     await this.host.push(branch, sha);
     return sha;
   }
+  /** A writer hands in a branch and the service chooses how it lands. */
+  async ready(branch: string, title: string, repo = REPO): Promise<string> {
+    const input = { repo, branch, title, base: "main", body: "", taskId: this.author };
+    return (await this.ask(({ instance, deps }) => ready(deps, instance.service, this.teamId, this.projectRef, input))).changeId;
+  }
   /** A direct submission through the service. */
   async direct(branch: string, title: string, { base = "main" } = {}): Promise<string> {
     const input = { repo: REPO, branch, title, base, body: "", taskId: this.author };
@@ -158,6 +194,12 @@ export class World {
     const { service } = this.server.instance;
     const n = await host.github.openPull(service, this.teamId, host.repo, branch, base, title, "");
     return this.enqueuePr(n, host, outside);
+  }
+  async mergeOutside(n: number) {
+    const p = this.host.pulls.get(n)!;
+    p.draft = false;
+    this.host.checks.get(p.head)!.doneMs = this.now();
+    return this.host.github.merge(this.server.instance.service, this.teamId, REPO, n, p.head, "squash");
   }
   async enqueuePr(n: number, host = this.host, outside = false): Promise<string> {
     const input = { prUrl: prUrl(host.repo, n), ...(outside ? { workstreamId: this.workstreamId } : { taskId: this.author }) };

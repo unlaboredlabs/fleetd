@@ -1,0 +1,61 @@
+import { act, createElement } from "react";
+import { create, type ReactTestRenderer } from "react-test-renderer";
+import { expect, it, vi } from "vitest";
+
+vi.mock("react-native", () => ({ Platform: { OS: "ios" }, Pressable: "Pressable", View: "View" }));
+vi.mock("expo", () => ({ requireNativeView: () => "NativeMenu" }));
+vi.mock("./Icon", () => ({}));
+vi.mock("./Menu", () => ({}));
+const { HoldMenu } = await import("./HoldMenu");
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it("opens the bot touched in a slow glide once even when ScrollView takes the press, but only stops a fling", () => {
+  const open = vi.fn();
+  let speed: number | undefined = 120;
+  const highlight = { opacity: 0.6 };
+  const style = ({ pressed }: { pressed: boolean }) => pressed ? highlight : null;
+  const props = { style, items: [], radius: 0, onPress: open, glideSpeed: () => speed, children: "bot" };
+  let app: ReactTestRenderer;
+  act(() => { app = create(createElement(HoldMenu, props)); });
+  const button = () => app.root.find((node) => (node.type as unknown) === "Pressable").props;
+  const touch = (timestamp: number, x = 30) => ({ nativeEvent: { pageX: x, pageY: 40, timestamp, touches: [{}] } });
+  const down = () => act(() => { button().onTouchStart?.(touch(0)); });
+  const up = (ms = 80) => act(() => { button().onTouchEnd?.(touch(ms)); });
+
+  down();
+  expect(button().style).toEqual(highlight);
+  const other = vi.fn();
+  act(() => { app.update(createElement(HoldMenu, { ...props, onPress: other })); });
+  up();
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(other).not.toHaveBeenCalled();
+  expect(button().style).toBe(style);
+  act(() => { app.update(createElement(HoldMenu, props)); });
+
+  speed = -900;
+  down();
+  speed = 0;
+  act(() => { button().onPress(touch(70)); });
+  up();
+  expect(open).toHaveBeenCalledTimes(1);
+  speed = -100;
+  down();
+  act(() => { button().onTouchMove?.(touch(30, 50)); });
+  up();
+  down();
+  up(500);
+  down();
+  act(() => { button().onTouchCancel?.(); });
+  up();
+  expect(open).toHaveBeenCalledTimes(1);
+  down();
+  act(() => { button().onPress(touch(70)); });
+  up();
+  expect(open).toHaveBeenCalledTimes(2);
+  speed = undefined;
+  down();
+  act(() => { button().onPress(touch(70)); });
+  up();
+  expect(open).toHaveBeenCalledTimes(3);
+  act(() => { app.unmount(); });
+});

@@ -82,12 +82,12 @@ import { fail, touch } from "../status/fresh.ts";
 import { MERGED } from "../tasks/worktrees.ts";
 import { WriteError } from "../tasks/queue/index.ts";
 import { ADMIT_JOB, backToDraft, followQueued, type TrainDeps, update } from "./changes.ts";
-import { AlreadyOnBase, type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
+import { AlreadyOnBase, type BaseRules, type BranchUpdate, GithubRateLimited, GithubSignedOut, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
 import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
 import { batchMade, LEAD_RAN_OUT_WAIT, stopRuns } from "./batch_runs.ts";
-import { saveHead, evidence, landed as recordLanding } from "./history.ts";
+import { saveHead, evidence, landingEvidence, remember, startMerge } from "./history.ts";
 import { lock, stopping } from "./locks.ts";
 import { DraftReview, reviewed, savePeople, schedulePeople } from "./people.ts";
 import { sayHeld } from "./note.ts";
@@ -334,15 +334,18 @@ async function reviewInCi(at: At, change: Change): Promise<void> {
 }
 
 /**
- * A person merged it on GitHub (the hub's `mergedOnGitHub`): it counts as merged, as the train's own merge does, and
- * its `pr.merged` says who merged it, so the metrics count it as made by fleetd and merged by them. The caller holds
- * the Change's gate and has read it in this state.
+ * A PR read back as merged. Only a matching receipt ties it to a train request.
+ * Otherwise its record and metrics name the merger reported by the host.
  */
 export async function mergedOnGitHub(at: At, change: Change, pull: Pull): Promise<void> {
+  await finishMerged(at, change, pull.merge_commit_sha ?? change.headSha, pull, undefined, pull);
+}
+
+function outsideMerge(pull: Pull) {
   const hand: Record<string, unknown> = { byHand: true, base: pull.base.ref, head: pull.head.ref };
   if (pull.merged_at) hand.mergedAt = pull.merged_at;
   if (pull.merged_by) Object.assign(hand, { mergedBy: pull.merged_by.login, mergedByKind: pull.merged_by.type === "Bot" ? "bot" : "human" });
-  await finishMerged(at, change, pull.merge_commit_sha ?? change.headSha, pull, undefined, hand);
+  return hand;
 }
 
 /**
@@ -368,17 +371,36 @@ export async function foundMerged(deps: TrainDeps, service: Service, team: strin
   });
 }
 
+// A cut-short HTTP 200 confirms the pinned request. Only an unanswered request
+// can later be confirmed from the App's identity and GitHub's merge time.
+async function mergeError(reply: (result: string) => Promise<void>, error: unknown) {
+  if (error instanceof GithubUnavailable && !(error instanceof GithubRateLimited || error instanceof GithubSignedOut)) return;
+  await reply(error instanceof GithubError && error.status === 200 && !error.code ? "accepted" : "refused");
+}
+
+async function recordLanding(at: At, change: Change, sha: string, head: string, mergedAt?: string | null, batchPr?: number, observed?: Pull) {
+  const saved = await landingEvidence(at.tx, change, sha.toLowerCase(), head, batchPr, observed);
+  const hand = observed && !saved?.allowedBy ? outsideMerge(observed) : undefined;
+  const login = hand && observed?.merged_by?.login;
+  const text = hand ? `Merged on ${hostOf(change.repo).name} as ${sha.slice(0, 7)}${login ? "" : " · merger unknown"}` : `Merged as ${sha.slice(0, 7)}`;
+  await remember(at.tx, change.repo, change.prNumber, {
+    what: "landed", at: mergedAt ?? isoMs(at.service.clock.now()), sha, text, ...saved,
+    ...(batchPr !== undefined && { head }), ...(login && { who: { login } }),
+  });
+  return { saved, hand };
+}
+
 /**
- * The Change merged as `sha` (the hub's `finishMerged`), alone or in the batch PR `batchPr`; `hand`, what
- * `mergedOnGitHub` adds to its event; `untested`, that the merge landed a tree no CI ran on (`landedUntested`).
+ * The Change merged as `sha` (the hub's `finishMerged`), alone or in the batch PR `batchPr`. `observed` is the PR
+ * found merged on the host; `untested`, that the merge landed a tree no CI ran on (`landedUntested`).
  */
-async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull, "head" | "merged_at">, batchPr?: number, hand?: Record<string, unknown>, untested = false): Promise<void> {
+async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull, "head" | "merged_at">, batchPr?: number, observed?: Pull, untested = false): Promise<void> {
+  const { saved, hand } = await recordLanding(at, change, sha, pull.head.sha, pull.merged_at, batchPr, observed);
   const merged = await update(at.tx, at.service.clock, change.changeId, undefined, (c) => {
     const { lastError: _, ...rest } = c;
     return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(hand !== undefined ? { byHand: true } : {}) };
   });
   if (!merged) return;
-  await recordLanding(at.tx, merged, sha, pull, batchPr);
   await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING}, ${BASE_IN})`;
   const noCi = await at.tx<{ state: string }[]>`delete from train_waits where change_id = ${merged.changeId} and kind = ${NO_CI_WAIT} returning state`;
   await reruns.forget(at.tx, merged.changeId);
@@ -388,7 +410,7 @@ async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull
   if (batchPr !== undefined) data.batchPr = batchPr;
   if (hand) Object.assign(data, hand);
   // Merged for the person who pressed Merge: History and the audit log name them.
-  else if (askedToMerge(merged)) data.askedBy = merged.mergeAsked!.by;
+  else if (saved?.allowedBy?.person) data.askedBy = saved.allowedBy.person;
   const note = batchPr !== undefined ? ` in batch #${batchPr}` : "";
   await emit(at, merged, "pr.merged", `${merged.changeId} merged: ${merged.repo}#${merged.prNumber} as ${SHORT(sha)}${note}`, data);
   await noteFirst(at.tx, at.service, "merged_change", { atMs: at.service.clock.now() });
@@ -906,7 +928,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   if (other && !(await write(({ tx }) => landing.stillOpen(tx, head, readAt)))) return "wait";
   if (pull.merged) {
     await write(async (at) => {
-      if (await still(at.tx, head, "merging")) await finishMerged(at, head, pull.merge_commit_sha ?? head.headSha, pull);
+      if (await still(at.tx, head, "merging")) await mergedOnGitHub(at, head, pull);
     });
     return "moved";
   }
@@ -998,6 +1020,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
       return "moved";
     }
   }
+  const reply = await startMerge(readOf(write), [head], isoMs(service.clock.now()));
   let sha: string;
   try {
     sha = on
@@ -1015,6 +1038,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
       });
       return "moved";
     }
+    if (!on && !isOwn(head.prNumber)) await mergeError(reply, error);
     if (error instanceof GithubUnavailable) throw error;
     const refusal = error instanceof MergeRefused ? error : undefined;
     const message = refusal?.said ?? saidOf(error as Error);
@@ -1049,7 +1073,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     const checks = waiting && !after.merged ? await ciOf(deps, service, team, head, base).catch(() => undefined) : undefined;
     await write(async (at) => {
       if (!(await still(at.tx, head, "merging"))) return;
-      if (after.merged) return await finishMerged(at, head, after.merge_commit_sha ?? head.headSha, after);
+      if (after.merged) return await mergedOnGitHub(at, head, after);
       // GitHub still waits on a required check or workflow for this head: the train waits too, and merges again, until CI's time
       // is up (the hub's `awaitsChecks` retry, its wait doubling). That is no refusal.
       if (waiting && await checksWait(at, head, why, expected, checks)) return;
@@ -1071,6 +1095,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     });
     return "moved";
   }
+  await reply(sha.toLowerCase());
   // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.
   const untested = checked !== NOT_CHECKED && (await landedUntested((c) => deps.github.commit(service, team, head.repo, c), head.repo, sha, checked, head.headSha));
   await write(async (at) => {
@@ -2026,7 +2051,7 @@ async function runnerNote(at: At, head: Change, own: CheckRun[]): Promise<void> 
 /** `left`: a Change its row names that is no longer in CI or merging, so the batch isn't what CI tests any more. */
 type Batch = { pr: number; sha: string; key: string; sinceMs: number; members: Change[]; left: string[] };
 /** `untested`: the batch landed a tree no CI ran on (`landedUntested`), read only right after the train's own merge. */
-type Landed = { pr: number; mergedSha: string; mergedAt?: string | null; numbers: number[]; untested?: boolean };
+type Landed = { pr: number; mergedSha: string; observed?: Pull; untested?: boolean; ci?: Judged };
 
 const batchKey = (pr: number, sha: string) => `${pr}@${sha}`;
 /** The batch's scratch branch and the one built on it, under the train's checkout's branch prefix. */
@@ -2214,7 +2239,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
   const { clock } = service;
   const lead = batch.members[0]!;
   const bp = await pullAt(deps.github, service, team, lead.repo, batch.pr, { head: batch.sha });
-  if (bp.merged) return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (bp.merge_commit_sha ?? batch.sha).toLowerCase(), mergedAt: bp.merged_at, numbers: batch.members.map((m) => m.prNumber) });
+  if (bp.merged) return await finishBatchInCi(deps, service, team, write, batch, bp);
   const base = bp.base.ref;
   const ahead: Lead = { name: `batch #${batch.pr}`, sha: batch.sha, sinceMs: batch.sinceMs, members: batch.members };
   const ranOut = await write(async ({ tx }) => {
@@ -2222,6 +2247,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
     return row?.state;
   });
   let failed: string | undefined;
+  let ci: Judged | undefined;
   if (ranOut !== undefined) {
     // Its CI already ran out and its runs were stopped for the follower: never read or re-run it again.
     const behind = await beforeLanding(deps, service, team, write, lead.repo, ahead, chain.follower, out, { why: ranOut, needs: [] });
@@ -2233,7 +2259,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
       await dropBranch(deps, service, team, write, lead.repo);
       return "moved";
     }
-    const ci = await ciOf(deps, service, team, { ...lead, headSha: batch.sha }, base);
+    ci = await ciOf(deps, service, team, { ...lead, headSha: batch.sha }, base);
     const rerun = await rerunsOf(deps, service, team, write, lead, batch.sha, base, ci, false);
     const read = rerun.read;
     if (rerun.restarted) {
@@ -2275,7 +2301,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
   }
   const landing = await beforeLanding(deps, service, team, write, lead.repo, ahead, chain.follower, out);
   if (landing !== "go") return landing === "wait" ? "wait" : "moved";
-  return await land(deps, service, team, write, batch, out);
+  return await land(deps, service, team, write, batch, ci!);
 }
 
 /** An open PR that is a draft on GitHub: never batched or merged (changes.ts `backToDraft`). */
@@ -2287,7 +2313,7 @@ const draftedWhile = (n: number, what: string) => `#${n} was turned back into a 
  * The batch, its CI green, to merged (the hub's `land`): each member as CI tested it, `fleetd/train` posted on the
  * batch's head, and its PR squash-merged pinned to it, with each member's trailer. A refusal sends each alone.
  */
-async function land(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, out: ToAuthor[]): Promise<Did> {
+async function land(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, ci: Judged): Promise<Did> {
   const repo = batch.members[0]!.repo;
   // Read now, as every PR a merge is decided on: what was kept of it while its CI ran (../github/told.ts) decides none.
   const bp = await pullNow(deps.github, service, team, repo, batch.pr);
@@ -2370,7 +2396,7 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     if (moved.length === batch.members.length) {
       // A member pushed during the squash will go back to review. Its old
       // head still landed, so keep every head for a later member undo.
-      for (const c of moved) await saveHead(at.tx, c, base, { batchPr: batch.pr, otherHeads: moved.filter((m) => m !== c).map((m) => m.headSha) });
+      await saveBatch(at.tx, batch, base, ci, moved);
       return true;
     }
     await release(at, batch.members, MEMBER_LEFT);
@@ -2390,14 +2416,16 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     await dropBranch(deps, service, team, write, repo);
     return "moved";
   }
+  const reply = await startMerge(readOf(write), batch.members, isoMs(service.clock.now()));
   let mergedSha: string;
   try {
     mergedSha = await deps.github.merge(service, team, repo, batch.pr, batch.sha, "squash", { title: `${(bp.title ?? "").trim()} (#${batch.pr})`, body });
   } catch (error) {
     // GitHub not answering is tried again: the next step finds the batch merging, and finishes it if it merged.
+    await mergeError(reply, error);
     if (error instanceof GithubUnavailable) throw error;
     const after = await pullNow(deps.github, service, team, repo, batch.pr);
-    if (after.merged) return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (after.merge_commit_sha ?? batch.sha).toLowerCase(), mergedAt: after.merged_at, numbers: batch.members.map((m) => m.prNumber) });
+    if (after.merged) return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (after.merge_commit_sha ?? batch.sha).toLowerCase(), observed: after });
     await rulesAgain(service, team, repo, base);
     const status = error instanceof GithubError ? error.status : undefined;
     const refusal = `GitHub refused batch #${batch.pr}${status === undefined ? "" : ` (HTTP ${status})`}: ${oneLine(saidOf(error as Error))}; each of its PRs goes alone`;
@@ -2405,9 +2433,10 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     await dropBranch(deps, service, team, write, repo);
     return "moved";
   }
+  await reply(mergedSha.toLowerCase());
   // A person's merge to the base after the check above lands the batch on it all the same: a tree no CI ran on.
   const untested = checked !== NOT_CHECKED && (await landedUntested((c) => deps.github.commit(service, team, repo, c), repo, mergedSha, checked, batch.sha));
-  return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: mergedSha.toLowerCase(), numbers: batch.members.map((m) => m.prNumber), untested });
+  return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: mergedSha.toLowerCase(), untested });
 }
 
 /**
@@ -2450,6 +2479,18 @@ async function batchReviews(deps: TrainDeps, service: Service, team: string, wri
   });
 }
 
+// An outside merge during CI bypasses land(), for a follower as well as a lead.
+async function finishBatchInCi(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, bp: Pull) {
+  const ci = bp.head.sha.toLowerCase() === batch.sha
+    ? await ciOf(deps, service, team, { ...batch.members[0]!, headSha: batch.sha }, bp.base.ref) : undefined;
+  return finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (bp.merge_commit_sha ?? batch.sha).toLowerCase(), observed: bp, ci });
+}
+
+async function saveBatch(tx: Tx, batch: Batch, base: string, ci: Judged, members = batch.members) {
+  const batchChecks = evidence(ci, batch.sha);
+  for (const c of members) await saveHead(tx, c, base, { batchPr: batch.pr, batchSha: batch.sha, batchChecks, otherHeads: members.filter((m) => m !== c).map((m) => m.headSha) });
+}
+
 /**
  * The batch merged as `landed` (the hub's `finishBatchMember`): each member at the head CI tested is merged with the
  * batch's squash, and its own PR closed and marked merged, also one a person closed meanwhile; one pushed to meanwhile
@@ -2457,6 +2498,7 @@ async function batchReviews(deps: TrainDeps, service: Service, team: string, wri
  */
 async function finishBatch(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, landed: Landed): Promise<Did> {
   const repo = batch.members[0]!.repo;
+  const bp = landed.observed;
   const pulls = new Map<string, Pull>();
   for (const m of batch.members) {
     try {
@@ -2468,16 +2510,18 @@ async function finishBatch(deps: TrainDeps, service: Service, team: string, writ
   }
   await write(async (at) => {
     await at.tx`delete from train_waits where change_id = ${stepKey(repo)} and kind = ${LEAD_RAN_OUT_WAIT}`;
+    if (landed.ci && bp) await saveBatch(at.tx, batch, bp.base.ref, landed.ci);
     for (const m of batch.members) {
       const p = pulls.get(m.changeId);
       if (!p) continue;
       if (p.head.sha.toLowerCase() !== m.headSha) {
+        await recordLanding(at, m, landed.mergedSha, m.headSha, bp?.merged_at, landed.pr, bp);
         const why = `pushed to while batch #${landed.pr} merged: the batch landed its head ${SHORT(m.headSha)}, not the new one, which goes through the train`;
         await at.tx`delete from train_waits where change_id = ${m.changeId} and kind = ${BATCH_WAIT}`;
         await update(at.tx, at.service.clock, m.changeId, ["ready", "rebasing", "ci", "merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(why) }));
         continue;
       }
-      await finishMerged(at, m, landed.mergedSha, { head: p.head, merged_at: landed.mergedAt }, landed.pr, undefined, landed.untested);
+      await finishMerged(at, m, landed.mergedSha, { head: p.head, merged_at: landed.observed?.merged_at }, landed.pr, landed.observed, landed.untested);
       await at.tx`update train_waits set state = 'closing' where change_id = ${m.changeId} and kind = ${BATCH_WAIT}`;
     }
   });
@@ -2529,7 +2573,7 @@ async function closeMembers(deps: TrainDeps, service: Service, team: string, wri
 /** A batch found merging after a step that didn't finish: finished if its PR merged, else back in CI to land again. */
 async function batchMerging(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch): Promise<Did> {
   const bp = await pullNow(deps.github, service, team, batch.members[0]!.repo, batch.pr);
-  if (bp.merged) return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (bp.merge_commit_sha ?? batch.sha).toLowerCase(), mergedAt: bp.merged_at, numbers: batch.members.map((m) => m.prNumber) });
+  if (bp.merged) return await finishBatch(deps, service, team, write, batch, { pr: batch.pr, mergedSha: (bp.merge_commit_sha ?? batch.sha).toLowerCase(), observed: bp });
   await write(async (at) => {
     for (const m of batch.members) await shift(at, m, ["merging"], (x) => ({ ...x, state: "ci" }));
   });
@@ -2748,7 +2792,7 @@ async function beforeLanding(deps: TrainDeps, service: Service, team: string, wr
   const fp = await pullAt(deps.github, service, team, repo, follower.pr, { head: follower.sha });
   const all: Batch = { ...follower, members: [...lead.members, ...follower.members] };
   if (fp.merged) {
-    await finishBatch(deps, service, team, write, all, { pr: follower.pr, mergedSha: (fp.merge_commit_sha ?? follower.sha).toLowerCase(), mergedAt: fp.merged_at, numbers: all.members.map((m) => m.prNumber) });
+    await finishBatchInCi(deps, service, team, write, all, fp);
     return "landed";
   }
   const base = fp.base.ref;
@@ -2821,7 +2865,7 @@ async function beforeLanding(deps: TrainDeps, service: Service, team: string, wr
     }
     await tx`delete from train_waits where change_id = ${stepKey(repo)} and kind in (${FOLLOWER_WAIT}, ${LEAD_PASSED_WAIT}, ${LEAD_RAN_OUT_WAIT})`;
   });
-  await land(deps, service, team, write, all, out);
+  await land(deps, service, team, write, all, ci);
   await dropBranch(deps, service, team, write, repo);
   return "landed";
 }
