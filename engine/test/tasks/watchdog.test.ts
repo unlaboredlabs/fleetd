@@ -22,6 +22,8 @@ import { isoMs } from "fleetd/hub/store/time";
 import { instance, jobsUntil, project, type TestDb, stopTeamsCluster, startPair, beatAll } from "../harness.ts";
 import { standIn } from "../stand_in.ts";
 import { AT, type Answer, type Machine, online, running, snapshot } from "./machine.ts";
+import { CLOSE } from "fleetd/shared/node_link";
+import { links } from "../../src/link/links.ts";
 import { fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 
 /** This file's own clock: the fixtures' is shared with the files run after this one. */
@@ -308,8 +310,9 @@ const MIN = 60_000;
 /**
  * A machine whose one agent runs on through its links: `deploy` moves its link to the other instance, `away` ms later.
  * It says again what it last said there, and answers a follow, as fleetd's node does. `skew`: how far its clock is ahead.
+ * `hosted`: it answers a follow with the session itself, as fleetd's own computers do.
  */
-async function through(name: string, items: ThreadItem[] = [], skew = 0) {
+async function through(name: string, items: ThreadItem[] = [], { skew = 0, hosted = false } = {}) {
   const t = await a(name);
   let last: SessionSummary | undefined;
   const taken: SessionCall[] = [];
@@ -327,7 +330,9 @@ async function through(name: string, items: ThreadItem[] = [], skew = 0) {
       return { kind: "done" };
     }
     if (call.op === "follow" && last) {
-      m.node.send({ t: "thread_event", sessionId: last.sessionId, at: isoMs(clock.at + skew), event: { type: "snapshot", summary: last, messages: [], items, runs: last.latestRun ? [last.latestRun] : [], truncated: false } });
+      const snap = { summary: last, messages: [], items, runs: last.latestRun ? [last.latestRun] : [], truncated: false };
+      if (hosted) return { kind: "snapshot", ...snap };
+      m.node.send({ t: "thread_event", sessionId: last.sessionId, at: isoMs(clock.at + skew), event: { type: "snapshot", ...snap } });
       return { kind: "done" };
     }
     const said = base(call, m);
@@ -341,12 +346,20 @@ async function through(name: string, items: ThreadItem[] = [], skew = 0) {
   const ref = { machineId: "devbox", threadId: sessionId };
   const views = () => executors([one, two][on]!.service).views;
   await Promise.all([followed(t, sessionId), looping(t)]);
-  const deploy = async (away = 0) => {
+  /** `slowMs`: how long the instance that goes waits for its database. */
+  const deploy = async (away = 0, slowMs = 0) => {
     // The machine is heard until its link goes.
     m.tell("another", { type: "delta", messageId: "m", append: "." });
     await Bun.sleep(20);
-    m.node.close();
-    await until(async () => (await t.link("devbox"))?.connection_id === null, "its link gone");
+    const from = [one, two][on]!.service;
+    const { transaction } = from.db;
+    from.db.transaction = (async (...args: Parameters<typeof transaction>) => {
+      if (slowMs && args[0] === t.id) await Bun.sleep(slowMs);
+      return transaction.apply(from.db, args);
+    }) as typeof transaction;
+    const gone = new Promise((seen) => m.node.ws.addEventListener("close", seen, { once: true }));
+    const closed = links(from).local(t.id, "devbox")!.close(CLOSE.RESTART, "workspace restarting");
+    await gone;
     clock.at += away;
     on = 1 - on;
     m = await online(t, on, node, { key: m.node.key });
@@ -354,6 +367,8 @@ async function through(name: string, items: ThreadItem[] = [], skew = 0) {
       await views().follow(t.id, ref).catch(() => {});
       return views().progress(t.id, ref);
     }, "the follow on the next instance");
+    await closed;
+    from.db.transaction = transaction;
   };
   const quietFor = async (ms: number) => {
     clock.at += ms;
@@ -403,6 +418,30 @@ test("what a turn did between two links counts, by its records", async () => {
   s.close();
 });
 
+test.each([["its computer's", false], ["fleetd's own computer's", true]])("a command that ended between two links, by %s records, leaves its turn ten minutes from then", async (_whose, hosted) => {
+  const command = { id: "i1", runId: "", status: "running", title: "Bash", startedAt: AT, updatedAt: AT, kind: { type: "command", command: "bun test", timeoutMs: 30 * MIN } } as unknown as ThreadItem;
+  const s = await through(`command-ends-${hosted}`, [command], { hosted });
+  command.runId = s.runId;
+  await s.quietFor(MIN);
+  await s.deploy();
+  expect(await s.quietFor(15 * MIN)).toEqual([]);
+  const at = isoMs(clock.at + 1000);
+  Object.assign(command, { status: "completed", updatedAt: at, completedAt: at });
+  await s.deploy(2000);
+  expect(await s.quietFor(1000)).toEqual([]);
+  expect(await s.quietFor(10 * MIN - 3000)).toEqual([]);
+  expect(await s.quietFor(1000)).toHaveLength(1);
+  s.close();
+});
+
+test("a turn's quiet is handed on also when the instance that goes waits for its database", async () => {
+  const s = await through("slow-end");
+  expect(await s.quietFor(8 * MIN)).toEqual([]);
+  await s.deploy(0, 600);
+  expect(await s.quietFor(2 * MIN)).toHaveLength(1);
+  s.close();
+});
+
 test("a turn quiet through deploys less than two minutes apart is stopped too", async () => {
   const s = await through("often");
   let minutes = 0;
@@ -416,7 +455,7 @@ test("a turn quiet through deploys less than two minutes apart is stopped too", 
 });
 
 test.each([["behind", -10 * MIN], ["ahead", 10 * MIN]])("a machine whose clock is %s has its turns' quiet counted alike", async (way, skew) => {
-  const s = await through(`skew-${way}`, [], skew);
+  const s = await through(`skew-${way}`, [], { skew });
   await s.quietFor(MIN);
   s.recorded();
   await s.says();

@@ -154,7 +154,10 @@ export class Views {
   /** One thread frame of a followed session. */
   applyFrame(team: string, machineId: string, frame: ThreadEventFrame): void {
     const w = this.watches.get(keyOf(team, { machineId, threadId: frame.sessionId }));
-    if (!w) return;
+    if (w) this.apply(w, frame);
+  }
+
+  private apply(w: Watch, frame: ThreadEventFrame): void {
     if (frame.event.type === "snapshot") {
       // What it did between the links is only in the node's records: how old the newest is, by the node's own clock.
       const last = Math.max(...[frame.event.summary, ...frame.event.items].map((said) => parseMs(said.updatedAt) ?? 0));
@@ -202,12 +205,11 @@ export class Views {
       const out = await this.call(team, r, { op: "follow", sessionId: r.threadId });
       if (out.kind === "snapshot") {
         const { kind: _kind, ...snapshot } = out;
-        applyThreadEvent(w.view, { type: "snapshot", ...snapshot });
         const frame: ThreadEventFrame = { sessionId: r.threadId, at: new Date(this.now()).toISOString(), event: { type: "snapshot", ...snapshot } };
+        this.apply(w, frame);
         this.ex.tell(() => this.ex.sinks.thread?.(team, r.machineId, frame));
         // A push made while nobody followed it: the link was down, or another instance held it.
         this.ex.pushes(team, r, snapshot.items);
-        w.settle({ state: "open" });
       }
       for (;;) {
         const { idleMs } = this.timings;

@@ -177,15 +177,14 @@ function write(ws: AreaSocket, frame: HubFrame | Record<string, unknown>): boole
   return true;
 }
 
-/** What waits to go out goes first, then the close, then what the link's end writes. */
+/** What waits to go out goes first, then what the link's end writes, then the close: the node dials again at once, and
+ * its next link counts on from what this one wrote (./rows.ts `welcome`). */
 function close(ws: AreaSocket, service: Service, code: number, reason: string): Promise<void> {
   const state = stateOf(ws);
   if (state.phase === "closed") return state.ended ?? Promise.resolve();
   if (code !== CLOSE.RESTART) console.info(`node link: refused code=${code} reason=${reason}`);
-  return state.outbox.then(
-    () => ws.close(code, closeReason(reason)),
-    () => ws.close(code, closeReason(reason)),
-  ).then(() => ended(ws, service));
+  const last = () => ended(ws, service);
+  return state.outbox.then(last, last).then(() => ws.close(code, closeReason(reason)));
 }
 
 /** The socket is gone, or going: once, whoever notices first. */
