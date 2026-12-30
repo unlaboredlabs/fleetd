@@ -82,10 +82,12 @@ export interface CacheStore {
 /** An open chat at its newest end. */
 const NEWEST: OpenAt = { offset: 0, rows: 0, oldestSeq: undefined };
 
-/** In-session scroll record kept across bot switches: adds the visible anchor message and newest seq for safe restore. */
+/** In-session scroll record kept across bot switches: adds the visible anchor message and bounds for safe restore. */
 interface SavedScroll extends OpenAt {
   readonly anchorId?: string | undefined;
+  readonly firstSeq?: number | undefined;
   readonly newestSeq?: number | undefined;
+  readonly windowed?: boolean | undefined;
 }
 
 export interface ScrollUpdate extends Partial<OpenAt> {
@@ -439,7 +441,7 @@ export class Session {
       this.#openAt =
         key !== null && key === this.#reopen?.key
           ? this.#reopen.at
-          : saved !== undefined
+          : saved !== undefined && saved.windowed !== true
             ? { offset: saved.offset, rows: saved.rows, oldestSeq: saved.oldestSeq }
             : NEWEST;
       this.#cacheDirty = true;
@@ -491,8 +493,9 @@ export class Session {
         this.#openAt = { ...this.#openAt, offset: 0 };
         this.#cacheDirty = true;
       }
-      if (at.anchorId !== undefined && at.anchorId !== prevSaved.anchorId) {
-        this.#scrollPlaces.set(key, { ...prevSaved, anchorId: at.anchorId });
+      const anchorId = at.anchorId ?? prevSaved.anchorId ?? this.#state.windows[key]?.at;
+      if (anchorId !== undefined && (anchorId !== prevSaved.anchorId || prevSaved.windowed !== true)) {
+        this.#scrollPlaces.set(key, { ...prevSaved, anchorId, windowed: true });
       }
       return;
     }
@@ -509,16 +512,25 @@ export class Session {
       };
       this.#cacheDirty = true;
     }
+    // Don't let an initial onViewable pass (without a scroll offset) wipe out a pending FarWindow restore anchor.
+    if (prevSaved.windowed === true && at.offset === undefined) return;
+    const msgs = this.#state.chats[key]?.messages;
+    const curFirstSeq = msgs !== undefined && msgs.length > 0 ? msgs[0]!.seq : undefined;
+    const curNewestSeq = at.newestSeq ?? (msgs !== undefined && msgs.length > 0 ? msgs[msgs.length - 1]!.seq : undefined);
     const nextSaved: SavedScroll = {
       ...this.#openAt,
-      anchorId: at.anchorId !== undefined ? at.anchorId : prevSaved.anchorId,
-      newestSeq: at.newestSeq !== undefined ? at.newestSeq : prevSaved.newestSeq,
+      anchorId: at.anchorId !== undefined ? at.anchorId : prevSaved.windowed ? undefined : prevSaved.anchorId,
+      firstSeq: curFirstSeq ?? (prevSaved.windowed ? undefined : prevSaved.firstSeq),
+      newestSeq: curNewestSeq ?? (prevSaved.windowed ? undefined : prevSaved.newestSeq),
+      windowed: undefined,
     };
     if (nextSaved.offset <= 0) {
-      this.#scrollPlaces.delete(key);
+      if (at.offset !== undefined) this.#scrollPlaces.delete(key);
     } else if (
       openChanged ||
+      prevSaved.windowed === true ||
       nextSaved.anchorId !== prevSaved.anchorId ||
+      nextSaved.firstSeq !== prevSaved.firstSeq ||
       nextSaved.newestSeq !== prevSaved.newestSeq
     ) {
       this.#scrollPlaces.set(key, nextSaved);
@@ -526,26 +538,27 @@ export class Session {
   }
 
   /**
-   * Where `key` was last scrolled to during this session: returns an instant `{ at }` only while the held messages
-   * still contain `oldestSeq` and no newer messages shifted the offset from the bottom; otherwise falls back to the
-   * saved `{ restoreId }` anchor so trimmed or updated long chats reopen on the message you were reading.
+   * Where `key` was last scrolled to during this session: returns an instant `{ at }` when the held messages still
+   * contain the visible range (or were not trimmed at all) and no newer messages shifted the offset from the bottom;
+   * otherwise falls back to `{ restoreId }` so trimmed, updated, or FarWindow chats reopen where you were reading.
    */
   scrollPlace(key: Key): ScrollPlace | undefined {
     const saved = this.#scrollPlaces.get(key);
     if (saved === undefined) return undefined;
-    if (this.#state.windows[key] !== undefined) {
-      return saved.anchorId !== undefined ? { restoreId: saved.anchorId } : undefined;
+    if (saved.windowed === true || this.#state.windows[key] !== undefined) {
+      const anchorId = saved.anchorId ?? this.#state.windows[key]?.at;
+      return anchorId !== undefined ? { restoreId: anchorId } : undefined;
     }
     if (saved.offset <= 0) return undefined;
     const msgs = this.#state.chats[key]?.messages;
-    const intact =
-      msgs !== undefined &&
-      msgs.length > 0 &&
-      saved.oldestSeq !== undefined &&
-      msgs[0]!.seq <= saved.oldestSeq &&
-      saved.newestSeq !== undefined &&
-      msgs[msgs.length - 1]!.seq === saved.newestSeq;
-    if (intact) return { at: { offset: saved.offset, rows: saved.rows } };
+    const hasMsgs = msgs !== undefined && msgs.length > 0;
+    const newestUnchanged = hasMsgs && saved.newestSeq !== undefined && msgs[msgs.length - 1]!.seq === saved.newestSeq;
+    const startIntact =
+      hasMsgs &&
+      (saved.oldestSeq !== undefined
+        ? msgs[0]!.seq <= saved.oldestSeq
+        : saved.firstSeq !== undefined && msgs[0]!.seq <= saved.firstSeq);
+    if (newestUnchanged && startIntact) return { at: { offset: saved.offset, rows: saved.rows } };
     return saved.anchorId !== undefined ? { restoreId: saved.anchorId } : undefined;
   }
 
@@ -564,6 +577,10 @@ export class Session {
    * of its own (chatView.ts FarWindow), rather than every page down to it.
    */
   async openAround(key: Key, messageId: string): Promise<void> {
+    if (key === this.#open) {
+      const prev = this.#scrollPlaces.get(key) ?? NEWEST;
+      this.#scrollPlaces.set(key, { ...prev, anchorId: messageId, windowed: true });
+    }
     this.#dispatch({ t: "window_open", key, anchor: messageId });
     const r = await this.#client.call("chat_history", { projectRef: refOf(key), around: messageId, limit: CHAT_PAGE });
     if (r.ok) this.#dispatch({ t: "window_page", key, anchor: messageId, page: r.output, end: "around" });
@@ -583,6 +600,11 @@ export class Session {
 
   /** Back to the chat's newest: the window goes. */
   closeWindow(key: Key): void {
+    // Only clear a saved FarWindow scroll place when explicitly closing while still viewing this chat (e.g. Back to newest);
+    // unmount cleanup on bot switch calls closeWindow after openChat(other)/leaveChat(key) and must preserve the anchor.
+    if (key === this.#open && this.#scrollPlaces.get(key)?.windowed === true) {
+      this.#scrollPlaces.delete(key);
+    }
     this.#dispatch({ t: "window_close", key });
   }
 

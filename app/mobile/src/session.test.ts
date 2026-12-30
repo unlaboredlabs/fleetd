@@ -814,6 +814,46 @@ describe("Session", () => {
     expect(session.scrollPlace(KEY)).toBeUndefined();
     session.stop();
   });
+
+  it("keeps FarWindow scroll anchor across bot-switch closeWindow and preserves offset inside a tall reply without viewability rows", async () => {
+    const { hub, session } = setup();
+    const msgs = (start: number, count: number) => Array.from({ length: count }, (_, i) => message(start + i, "a"));
+
+    // 1. FarWindow opened from search/pin: Chat unmount calls leaveChat + closeWindow after switching to another bot.
+    session.openChat(KEY);
+    hub.answer("chat_history", { ...page(msgs(151, 50)), moreBefore: true });
+    await flush();
+    const around = session.openAround(KEY, "msg40");
+    hub.answer("chat_history", { ...page(msgs(15, 50)), moreBefore: true, moreAfter: true });
+    await around;
+    session.scrolledTo(KEY, { offset: 1500, windowed: true, newestSeq: 200 });
+    session.scrolledTo(KEY, { rows: 30, oldestSeq: 35, anchorId: "msg35", windowed: true, newestSeq: 200 });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg35" });
+
+    session.openChat(SHOP_KEY);
+    session.leaveChat(KEY);
+    session.closeWindow(KEY);
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg35" });
+
+    // Explicitly closing the window while viewing KEY (e.g. Back to newest) clears the saved FarWindow place.
+    session.openChat(KEY);
+    session.closeWindow(KEY);
+    expect(session.scrollPlace(KEY)).toBeUndefined();
+
+    // 2. Tall reply where no row reaches 60% viewability: oldestSeq/anchorId stay undefined, but intact messages keep { at }.
+    const { hub: hub2, session: s2 } = setup();
+    s2.openChat(KEY);
+    hub2.answer("chat_history", page([message(1, "hi"), message(2, "A long reply.\n".repeat(100))]));
+    await flush();
+    s2.scrolledTo(KEY, { offset: 500, newestSeq: 2, windowed: false });
+    s2.openChat(SHOP_KEY);
+    s2.leaveChat(KEY);
+    s2.closeWindow(KEY);
+    expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 0 } });
+
+    session.stop();
+    s2.stop();
+  });
 });
 
 describe("a bot someone deletes while its chat is open", () => {
