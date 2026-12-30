@@ -140,7 +140,7 @@ export class LeadRelay {
     if (frame.resent && !(callId && this.hubCan(LEAD_CALL_ONCE)))
       return unanswered(callerId, "the connection was cut before the answer came, and this workspace can't take the call again safely");
     if (frame.call.op === "task_spawn" && frame.call.placement != null && !this.hubCan(HUB_CAP_TASK_PLACEMENT)) {
-      return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor hosted placement. Update the hub first." });
+      return errorFrame(callerId, { code: "invalid", message: `This hub is too old to honor ${frame.call.placement} placement. Update the hub first.` });
     }
     if (frame.call.op === "task_spawn" && (frame.call.size != null || frame.call.fresh === true) && !this.hubCan(HUB_CAP_TASK_SIZE)) {
       return errorFrame(callerId, { code: "invalid", message: "This hub is too old to honor computer size or fresh computer requests. Update the hub first." });
@@ -216,7 +216,8 @@ export function keptOut(only: readonly string[] | undefined, op: string): McpToo
 function ownMachines(snapshot: Snapshot): Snapshot {
   const tools = snapshot.tools.filter((t) => !t.name.startsWith("job_")).map((t) => {
     if (t.name !== "spawn_agent") return t;
-    const { placement, size, fresh, ...properties } = t.inputSchema.properties as Record<string, unknown>;
+    const { size, fresh, ...properties } = t.inputSchema.properties as Record<string, unknown>;
+    properties.placement = { type: "string", enum: ["own"] };
     return { ...t, description: t.description.replace(" hosted: fleetd only.", ""), inputSchema: { ...t.inputSchema, properties } };
   });
   return { ...snapshot, tools };

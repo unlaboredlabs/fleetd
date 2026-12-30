@@ -30,7 +30,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { modelAccountKey as keyOf } from "fleetd/hub/claude_accounts/setup";
 import { repoOfKey } from "fleetd/shared/git_host";
 import { isConnectionModel } from "fleetd/shared/connections";
-import { isProvider, RUNNER_ID } from "fleetd/shared/sandbox";
+import { isProvider, ownMachineWait, RUNNER_ID } from "fleetd/shared/sandbox";
 import { CAP_ACCOUNT_SLOTS, CAP_DETACHED, CAP_EXACT_MODEL, CAP_REPO_ACCESS, CAP_USAGE_TAGS, CAP_WORKTREE_SETUP } from "fleetd/shared/node_link";
 import { accessOf, type RepoAccess } from "fleetd/shared/repo_access";
 import type { McpSessionConfig, SessionWorkspace } from "fleetd/shared/sessions";
@@ -210,6 +210,8 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
   const got = await timed("reads", () => db.transaction(team, async (tx) => {
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout.
     const { checkout, path, repo, home } = await checkoutOf(tx, task);
+    const nowhere = ownMachineWait(task, checkout.machineId);
+    if (nowhere) throw new Waits(nowhere);
     if (r.machineId === RUNNER_ID && checkout.machineId !== on) throw leadMoved();
     if (await outsideHome(tx, r, checkout.machineId)) throw new Waits(homeOnly(r));
     if (task.placement === "hosted" && checkout.machineId !== RUNNER_ID) throw new Waits("Waiting for a slot on fleetd's computers.");

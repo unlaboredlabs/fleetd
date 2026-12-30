@@ -198,6 +198,7 @@ async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string):
 }
 
 export async function needsHosted(tx: Tx, nowMs: number, task: Task, machines: Machines): Promise<boolean | undefined> {
+  if (task.placement === "own") return false;
   const machine = (await machines.runsOn?.(tx, task)) ?? task.projectRef.machineId;
   if (machine === RUNNER_ID) return true;
   if (task.projectRef.machineId === RUNNER_ID) return false; // where its bot's lead runs (`worksIn`)

@@ -13,13 +13,14 @@ import { NotImplemented, ToolError } from "../src/shared/errors.ts";
 import { hubHome } from "./helpers.ts";
 
 const home = hubHome();
-test("a workspace on its own machines offers no hosted jobs or agent placement", () => {
+test("a workspace on its own machines offers only own placement and no hosted jobs", () => {
   for (const own of [false, true, false]) {
     const snapshot = agentTools(undefined, undefined, undefined, false, own).snapshot as Snapshot;
     expect(snapshot.tools.some((t) => t.name === "job_run")).toBe(!own);
     const spawn = snapshot.tools.find((t) => t.name === "spawn_agent")!;
     expect(JSON.stringify(spawn).includes("hosted")).toBe(!own);
-    expect("placement" in (spawn.inputSchema.properties as object)).toBe(!own);
+    expect(spawn.inputSchema.properties).toMatchObject({ placement: { enum: own ? ["own"] : ["hosted", "own"] } });
+    expect(spawn.description).toContain("files, sign-ins, programs or devices");
   }
 });
 const { hub } = build(home.dir, { host: "127.0.0.1", port: 0 });

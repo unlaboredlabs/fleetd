@@ -809,7 +809,7 @@ export async function startsOver(tx: Tx, clock: Clock, task: Task, thread: Threa
  * (`replaced`), its branch as pushed, placed by the board, which runs none on that computer while it is offline
  * (src/machines/own_runners.ts `cantRunAgents`). Its thread there is asked to stop, and is the move's to stop once the
  * computer is back. Takes the follower's turn, then each task's row, as every change of a task does. The threads it
- * moved off; run again, none.
+ * moved off; run again, none. An agent pinned to the bot's own computer keeps its thread until that computer returns.
  */
 export async function movedOff(
   tx: Tx,
@@ -821,6 +821,7 @@ export async function movedOff(
   await turn(tx, clock);
   const rows = await tx<{ n: string }[]>`select n from tasks
     where machine_id = ${r.machineId} and project_id = ${r.projectId} and state in ('running', 'queued') and data -> 'threadRef' ->> 'machineId' = ${fromMachine}
+      and data ->> 'placement' is distinct from 'own'
     order by n`;
   const moved: ThreadRef[] = [];
   for (const row of rows) {

@@ -5,6 +5,29 @@ import { GIB, P, tasksKit, until } from "./tasks-kit.ts";
 
 describe("task machine moves", () => {
 
+  test("own placement waits for the bot's machine after its lead has moved", async () => {
+    const k = tasksKit();
+    try {
+      k.ports.connected.delete(P.machineId);
+      k.ports.connected.add("lab-b");
+      store(k.hub).checkoutUpsert(P, "lab-b", "p1-b", "/home/runner/shop", "", Date.now());
+      k.hub.db.conn
+        .query("INSERT INTO leads (machine_id, project_id, thread_id, thread_machine, started_at, last_wake_at, session_generation) VALUES (?, ?, ?, ?, ?, ?, 1)")
+        .run(P.machineId, P.projectId, "lead-b", "lab-b", "2026-10-17T10:00:00Z", "2026-10-17T10:00:00Z");
+
+      const task = await k.spawn("Check device", "read", { placement: "own" });
+      expect(k.t.get(task.taskId)).toMatchObject({ state: "queued", placement: "own", queuedReason: expect.stringContaining("lab-a is offline") });
+      expect(k.ports.launches).toHaveLength(0);
+      k.ports.connected.add(P.machineId);
+      k.t.retrySoon();
+      await until(() => k.ports.launches.length === 1);
+      await k.t.startsRecorded();
+      expect(k.t.get(task.taskId)).toMatchObject({ placement: "own", threadRef: { machineId: P.machineId } });
+    } finally {
+      k.hub.shutdown.abort();
+    }
+  });
+
   test("continuing an ended task after a machine move queues handoff and launches on the new machine", async () => {
     const k = tasksKit();
     try {

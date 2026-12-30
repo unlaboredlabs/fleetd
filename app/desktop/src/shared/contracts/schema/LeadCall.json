@@ -4613,7 +4613,7 @@
           "minItems": 1,
           "type": "array"
         },
-        "placement": { "type": "string", "enum": ["hosted"] },
+        "placement": { "type": "string", "enum": ["hosted", "own"] },
         "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"] },
         "fresh": { "type": "boolean" },
         "pr": {

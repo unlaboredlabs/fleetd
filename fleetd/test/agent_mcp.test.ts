@@ -101,6 +101,14 @@ describe("agent-mcp", () => {
     expect(decodeLeadCall(call)).toMatchObject(input);
   });
 
+  test("spawn_agent passes the lead's placement through the tool and hub", () => {
+    const input = { workstreamId: "W1", title: "Test a device", prompt: "Check the camera" };
+    for (const placement of ["hosted", "own"]) {
+      expect(decodeLeadCall(callOf("lead", "spawn_agent", { ...input, placement }))).toMatchObject({ ...input, placement });
+    }
+    expect(() => callOf("lead", "spawn_agent", { ...input, placement: "any" })).toThrow();
+  });
+
   test("spawn_agent accepts just the three computer sizes without forcing placement", () => {
     const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
     expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("size");

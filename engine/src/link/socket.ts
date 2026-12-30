@@ -327,7 +327,7 @@ async function hello(ws: AreaSocket, service: Service, text: string): Promise<vo
   unprove(state, service);
   state.machineId = machineId;
   state.linkId = linkId;
-  const places = computersAt.filled() ? [HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE] : [HUB_CAP_OWN_ONLY];
+  const places = computersAt.filled() ? [HUB_CAP_TASK_PLACEMENT, HUB_CAP_TASK_SIZE] : [HUB_CAP_OWN_ONLY, HUB_CAP_TASK_PLACEMENT];
   write(ws, { t: "welcome", hubId, machineId, protocol: PROTOCOL_VERSION, capabilities: [HUB_CAP_SESSION_ROUTE, HUB_CAP_LINK_DEFLATE, LEAD_CALL_ONCE, HUB_CAP_LINK_BULK, HUB_CAP_BROWSER_GONE, ...places], ...(personalComputers ? { personalComputers: true } : {}) });
   // Compressed both ways from here on, for a node that asked.
   if (said.capabilities?.includes(CAP_LINK_DEFLATE)) {

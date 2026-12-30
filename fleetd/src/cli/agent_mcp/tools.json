@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start parallel work. title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only.",
+   "description": "Title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only. Use placement \"own\" for files, sign-ins, programs or devices on the bot's machine.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -53,7 +53,7 @@
       "minItems": 1,
       "type": "array"
      },
-     "placement": { "type": "string", "enum": ["hosted"] },
+     "placement": { "type": "string", "enum": ["hosted", "own"] },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
      "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
      "pr": {
@@ -3489,7 +3489,7 @@
    "/paths/*": {
     "expected": "a string"
    },
-   "/placement": { "variants": ["hosted"], "expected": "string or map" },
+   "/placement": { "variants": ["hosted", "own"], "expected": "string or map" },
    "/size": { "variants": ["2/4", "4/8", "8/16"], "expected": "string or map" },
    "/fresh": { "expected": "a boolean" },
    "/pr": {
