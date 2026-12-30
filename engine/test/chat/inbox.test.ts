@@ -252,6 +252,11 @@ test("old retries and a chat reply on a second instance cannot replace a held an
   await s.later();
   expect(await reply()).toBe("answered");
   expect(await s.answers()).toMatchObject([{ text: "Yes" }]);
+  const next = await s.lead("[reply:ask] Continue?");
+  await s.answer(ANN, next.messageId + ".0", "E");
+  await s.human("No", { replyTo: { messageId: next.messageId, part: 0 } });
+  await s.later();
+  expect(await s.answers()).toHaveLength(1);
 });
 
 test("a teammate cannot see files before send and another device can resubmit them", async () => {

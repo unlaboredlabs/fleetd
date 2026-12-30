@@ -179,6 +179,11 @@ export class Inbox {
 
   private async say(r: ProjectRef, caller: Caller, row: Row, answer: Answer): Promise<void> {
     const replyTo = questionTarget(row.item)!;
+    // A reply written by an older server during the hold already answered this part.
+    if (this.hub.db.conn.query(`SELECT 1 FROM chat_messages WHERE machine_id = ? AND project_id = ?
+        AND json_extract(data, '$.replyTo.messageId') = ? AND json_extract(data, '$.replyTo.part') = ?
+        AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`)
+      .get(r.machineId, r.projectId, replyTo.messageId, replyTo.part)) return;
     await send(
       this.hub,
       caller,
