@@ -19,7 +19,7 @@ export function outage(event: HubEvent): boolean {
 
 /** Consecutive outage failures, newest first. A tool request proves the model answered,
  * even when a person takes a long time to approve it. A run starting alone proves nothing. */
-export async function* outageFailures(tx: Tx, event: HubEvent) {
+async function* outageFailures(tx: Tx, event: HubEvent) {
   if (!event.machineId || !event.threadId) return;
   let through = event.seq;
   for (;;) {

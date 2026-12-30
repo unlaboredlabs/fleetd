@@ -14,6 +14,7 @@
 import type { Task, ThreadRef } from "fleetd/contracts";
 import { withPending } from "fleetd/hub/tasks/launch";
 import { oneLine, tailOf } from "fleetd/hub/tasks/render";
+import { RETRY_MESSAGE, type RunInfo } from "fleetd/shared/sessions";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, numberOf, outsideJob, type Service, type Tx } from "../area.ts";
 import { cmdCheck } from "../chat/cmd.ts";
@@ -55,6 +56,21 @@ export async function ready(tx: Tx, task: Task): Promise<Handoff | undefined> {
   return undefined;
 }
 
+type Input = { text: string; ordinal?: number; status?: RunInfo["status"] };
+
+async function linkedInputs(service: Service, team: string, thread: ThreadRef): Promise<Input[]> {
+  const { views } = executors(service);
+  const [messages, runs] = await Promise.all([
+    within(HANDOFF_STEP_MS, views.messages(team, thread)),
+    within(HANDOFF_STEP_MS, views.runs(team, thread)),
+  ]);
+  const byId = new Map(runs?.map(run => [run.id, run]));
+  return (messages ?? []).filter(message => message.role === "user").map(message => {
+    const run = byId.get(message.runId ?? message.id);
+    return { text: message.text, ordinal: run?.ordinal, status: run?.status };
+  });
+}
+
 /** `tasks.handoff`: reads the earlier thread's node for the task's handoff, writes it, and has the queue tried. */
 export const handoffJob = (ports: PrPorts) =>
   outsideJob(async ({ team, service }, job) => {
@@ -62,28 +78,26 @@ export const handoffJob = (ports: PrPorts) =>
     const n = numberOf("T", taskId) ?? 0;
     const { db } = service;
     const found = await db.transaction(team, async (tx) => {
-      const [row] = await tx<{ data: Task; change: { input?: string; moreInputs?: string[]; instructions?: string } | null }[]>`select data,
-        case when capacity_switch ->> 'thread' = thread_id then capacity_switch end as change from tasks where n = ${n}`;
+      const [row] = await tx<{ data: Task; switching: boolean }[]>`select data,
+        capacity_switch ->> 'thread' = thread_id as switching from tasks where n = ${n}`;
       if (!waits(row?.data, attempt)) return;
       const thread = row.data.threadRef;
-      const change = row.change;
-      const runs = change?.input ? [change.input, ...(change.moreInputs ?? [])] : [];
-      const hosted = runs.length && thread.machineId === RUNNER_ID
-        ? await tx<{ id: string; text: string }[]>`select run_id as id, text from ${computerRuns(tx)} r
-            where session_id = ${thread.threadId} and run_id = any(${tx.array(runs, "text")})`
+      const hosted = row.switching && thread.machineId === RUNNER_ID
+        ? await tx<Input[]>`select text, (info ->> 'ordinal')::int as ordinal, info ->> 'status' as status
+            from ${computerRuns(tx)} r where session_id = ${thread.threadId}`
         : undefined;
-      const retry = runs.length ? (await prompts(tx).forThread(thread.machineId, thread.threadId)).render("usage.continue", {}) : undefined;
-      return { task: row.data, runs, hosted, retry, instructions: change?.instructions, stored: await store.thread(tx, thread) };
+      return { task: row.data, switching: row.switching, hosted, stored: await store.thread(tx, thread) };
     });
     // It ended, or moved on to another attempt, meanwhile.
     if (!found) return;
     const { task, stored } = found;
     const thread = task.threadRef;
-    const messages = found.hosted ?? (found.runs.length ? await within(HANDOFF_STEP_MS, executors(service).views.messages(team, thread)
-      .then(rows => rows.filter(message => message.role === "user"))) : []);
-    const byId = new Map(messages?.map(message => [message.id, message.text]));
-    const input = [found.instructions, ...found.runs.map(id => byId.get(id))]
-      .flatMap(text => text?.split("\n\n") ?? []).filter(part => part !== found.retry).join("\n\n") || undefined;
+    // A turn may have absorbed several messages before failing. Keep every input since
+    // the last completed turn, even when the failed run names only the final correction.
+    const inputs = found.hosted ?? (found.switching ? await linkedInputs(service, team, thread) : []);
+    // When run metadata is incomplete, retain the order of the stored messages.
+    if (inputs.every(row => row.ordinal !== undefined)) inputs.sort((a, b) => a.ordinal! - b.ordinal!);
+    const unanswered = inputs.slice(inputs.findLastIndex(input => input.status === "completed") + 1);
     const read = await gathered(ports, service, team, task, thread);
     const last = await lastAction(service, team, thread);
     await db.transaction(team, async (tx) => {
@@ -91,14 +105,24 @@ export const handoffJob = (ports: PrPorts) =>
       const rec = task.recovery;
       const latest = stored?.thread.latestMessageTail.trim();
       const doing = last ?? (stored?.thread.headline.trim() || undefined);
-      const text = (await prompts(tx).forThread(thread.machineId, thread.threadId)).render("task.handoff", {
+      const set = await prompts(tx).forThread(thread.machineId, thread.threadId);
+      const retry = set.render("usage.continue", {});
+      const input = unanswered.flatMap(row => row.text.split("\n\n"))
+        .filter(part => part !== retry && part !== RETRY_MESSAGE).join("\n\n") || undefined;
+      const text = set.render("task.handoff", {
         why: rec?.lastCause === "context_full" ? "its context filled up again after `/compact`" : (rec?.lastCauseText ?? ""),
         tail: latest ? tailOf(latest, HANDOFF_TAIL) : "(none)",
         ...read,
       });
       // What its worktree was last rebuilt from, for its lead's line (./follow.ts `recovered`).
       const before: Told["before"] = stored?.tracked?.recreatedFrom;
-      const kept: Kept = { attempt, input, text: withPending(text, input), doing: doing === undefined ? "nothing it said" : oneLine(doing, 200), ...(before ? { before } : {}) };
+      // The first message combines the brief and any pre-launch corrections. Reuse it
+      // whole, with the current handoff last, so repeated switches don't add briefs.
+      const hasBrief = unanswered[0]?.ordinal === 1 && !!input;
+      const kept: Kept = {
+        attempt, hasBrief, text: hasBrief ? withPending(input, text) : withPending(text, input),
+        doing: doing === undefined ? "nothing it said" : oneLine(doing, 200), ...(before ? { before } : {}),
+      };
       await tx`update tasks set handoff = ${kept}::jsonb where n = ${n}`;
       await retryDue(tx);
     });

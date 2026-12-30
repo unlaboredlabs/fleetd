@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { settle } from "fleetd/box/session_state";
 import type { HubEvent, Task } from "fleetd/contracts";
 import { launchIds } from "fleetd/hub/executor/launch_call";
+import { applyMachineEvent, newShellState, transitionEvent } from "fleetd/hub/executor/shell_mapper";
 import { requestId } from "fleetd/hub/tasks/launch";
 import { switched } from "fleetd/hub/tasks/recovery";
 import { companyOf } from "fleetd/shared/ai_models";
 import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_EXACT_LEAD, CAP_LAUNCH_AHEAD, CAP_MODEL_ACCOUNTS, CAP_PROFILE_NAMES, CAP_TURN_ACCOUNT } from "fleetd/shared/node_link";
+import type { RunInfo, SessionSummary } from "fleetd/shared/sessions";
 import { append, type Run } from "../src/area.ts";
 import { ensureChat } from "../src/chat/flow.ts";
 import { add } from "../src/chat/messages.ts";
@@ -21,7 +24,7 @@ import { executors } from "../src/tasks/executor/index.ts";
 import { follower } from "../src/tasks/follow.ts";
 import { HANDOFF, handoffJob, ready } from "../src/tasks/handoff.ts";
 import { resumeRun, resumeTask } from "../src/tasks/resume.ts";
-import { locked, tasks, write } from "../src/tasks/tasks.ts";
+import { launchMessages, locked, message, tasks, write } from "../src/tasks/tasks.ts";
 import { continueId, continues } from "../src/tasks/usage/port.ts";
 import { read } from "../src/tasks/usage/state.ts";
 import { limitHit, TICK, tick } from "../src/tasks/usage/usage.ts";
@@ -197,33 +200,81 @@ test.each(["leads", "agents"] as const)("%s: waiting for tool approval ends the 
   });
 });
 
-test("a switch after five failed retries keeps the interrupted request and each queued instruction once in order", async () => {
-  const { run, service, id } = await setup("outage-input", "agents", neon);
+function steerFailure(runs: RunInfo[]) {
+  const summary: SessionSummary = { sessionId: thread.threadId, projectId: bot.projectId, title: "Ship it", model: neon, effort: "high",
+    runtimeMode: "full-access", status: "running", createdAt: at, updatedAt: at };
+  settle(summary, runs, at);
+  const state = newShellState();
+  const { transitions } = applyMachineEvent(state, 1, { type: "session_updated", ...summary },
+    { machineId: thread.machineId, now: at, stored: new Map(), baseline: false });
+  return transitionEvent(transitions[0]!, state.threads.get(thread.threadId)!, thread.machineId);
+}
+
+test.each(["follow-up", "launch", "pool_exhausted", "overloaded"] as const)("five retries keep unanswered instructions once in order: %s", async scenario => {
+  const { run, service, id } = await setup(`outage-${scenario.replace("_", "-")}`, "agents", neon);
   const events = follower(clock, service);
-  const sent = [{ id: "run", text: "Address the review" }, { id: "steer", text: "Check both roles" }];
+  const sent: { id: string; text: string }[] = [];
+  const runs: RunInfo[] = [];
+  const steer = scenario === "pool_exhausted" || scenario === "overloaded";
+  if (scenario !== "launch") {
+    sent.push({ id: "done", text: "Finished instruction" }, { id: "run", text: "Address the review" });
+    runs.push({ id: "done", ordinal: 1, status: "completed" }, { id: "run", ordinal: 2, status: "failed" });
+  }
+  if (steer) {
+    sent.push({ id: "steer", text: "Check both roles" });
+    runs[1] = { id: "run", ordinal: 2, startedAt: at, status: "interrupted", supersededBy: "steer" };
+    runs.push({ id: "steer", ordinal: 3, status: "failed", failure: { class: scenario, message: "HTTP 503" } });
+  }
   const launches: string[] = [];
   const queue = tasks(service.db, clock, {
     connected: async () => true, handoff: ready,
     resume: { run: resumeRun, send: (team, task) => resumeTask(service, team, task) },
-    launch: async (_team, _task, text) => { launches.push(text!); return { threadId: "replacement" }; },
+    launch: async (_team, task, text) => {
+      if (!task.threadRef) return run(async ({ tx }) => {
+        const [held] = await tx`select pending_message as pending, resumed from tasks where n = 1`;
+        const { told } = await launchMessages(tx, task, thread.machineId, held!);
+        const { runId } = launchIds(thread.machineId, requestId(task, ["1"]));
+        sent.push({ id: runId, text: `${task.prompt}\n\n${told.carried}` });
+        runs.push({ id: runId, ordinal: 1, status: "failed" });
+        return { threadId: thread.threadId, initial: told };
+      });
+      launches.push(text!);
+      return { threadId: "replacement" };
+    },
   }, { follower: events });
+  if (scenario === "launch") {
+    await run(async ({ tx }) => {
+      const { threadRef, ...task } = (await locked(tx, 1))!;
+      await write(tx, { ...task, state: "queued" });
+      await tx`update tasks set pending_message = null where n = 1`;
+      await message(tx, clock, bot, "T1", "Keep the tests", "steer");
+    });
+    expect(await queue.start(id, "T1")).toMatchObject({ state: "running", threadRef: thread });
+    expect(sent[0]!.text).toContain("Keep the tests");
+  }
   const calls = spyOn(executors(service), "callPatient").mockImplementation(async (_team, _machine, _op, call) => {
     if (call.op !== "send") throw new Error(call.op);
     sent.push({ id: call.runId, text: call.text });
+    runs.push({ id: call.runId, ordinal: runs.length + 1, status: "failed" });
     return { kind: "sent", runId: call.runId, queued: false };
   });
   try {
     for (let attempt = 1; attempt <= 6; attempt++) {
       await run(async context => {
         const { tx } = context;
-        const event = { ...thread, ...unavailable, at: new Date(clock.at).toISOString(), summary: "out",
-          data: { ...unavailable.data, model: neon, runId: attempt === 1 ? "run" : sent.at(-1)!.id,
-            ...(attempt === 1 ? { turnRunIds: ["run", "steer"] } : {}) } };
+        const event = attempt === 1 && steer ? steerFailure(runs) : {
+          ...thread, ...unavailable, at: new Date(clock.at).toISOString(), summary: "out",
+          data: { ...unavailable.data, model: neon, runId: sent.at(-1)!.id },
+        };
         await append(tx, clock, event);
         const [row] = await tx`select seq from events order by seq desc limit 1`;
         const logged = { ...event, seq: Number(row!.seq) };
-        await limitHit(context, thread.machineId, thread.threadId, logged);
+        if (event.type === "thread.usage_limited") await limitHit(context, thread.machineId, thread.threadId, logged);
         await events.apply(tx, logged);
+        if (event.type === "thread.failed") {
+          clock.at = Date.parse((await locked(tx, 1))!.recovery!.nextAt!);
+          return;
+        }
         if (attempt === 6) {
           expect(await locked(tx, 1)).toMatchObject({ attempt: 7, recovery: { mode: "fresh" } });
           return;
@@ -240,32 +291,68 @@ test("a switch after five failed retries keeps the interrupted request and each 
   } finally {
     calls.mockRestore();
   }
-  expect(sent).toHaveLength(7);
-  await handoff(id, 7, sent.reverse());
+  await handoff(id, 7, sent, runs);
   expect(await queue.start(id, "T1")).toMatchObject({ threadRef: { threadId: "replacement" } });
   expect(launches).toHaveLength(1);
-  expect(launches[0]!.match(/Address the review|Check both roles|Keep the tests|Also update the docs/g)).toEqual([
-    "Address the review", "Check both roles", "Keep the tests", "Also update the docs",
+  const instructions: string[] = launches[0]!.match(/Address the review|Check both roles|Keep the tests|Also update the docs/g) ?? [];
+  expect(instructions).toEqual([
+    ...(scenario === "launch" ? [] : ["Address the review"]), ...(steer ? ["Check both roles"] : []), "Keep the tests", "Also update the docs",
   ]);
+  expect(launches[0]).not.toContain("Finished instruction");
   expect(launches[0]).not.toContain("the usage limit has reset");
 });
 
-async function handoff(id: string, attempt: number, input?: string | { id: string; text: string }[]) {
+async function handoff(id: string, attempt: number, input?: string | { id: string; text: string }[], runs: RunInfo[] = []) {
   const service = app.service;
   const executor = executors(service);
   const calls = spyOn(executor, "call").mockRejectedValue(new Error("unavailable"));
   const actions = spyOn(executor.views, "actions").mockResolvedValue([]);
   const inputs = typeof input === "string" ? [{ id: "run", text: input }] : input ?? [];
+  const history = spyOn(executor.views, "runs").mockResolvedValue(runs);
   const messages = spyOn(executor.views, "messages").mockResolvedValue(inputs.map(item => ({ ...item, role: "user", createdAt: at })));
   try {
     const job = handoffJob({ actionTexts: async () => [], origin: async () => null, branchPr: async () => undefined, enqueue: async () => undefined });
     await job.outside({ service, team: id, clock }, { kind: HANDOFF, jobId: "1", attempts: 0, data: { task: "T1", attempt } });
   } finally {
+    history.mockRestore();
     messages.mockRestore();
     actions.mockRestore();
     calls.mockRestore();
   }
 }
+
+test("three switches before a completed turn keep one brief and all corrections", async () => {
+  const { run, service, id } = await setup("three-switches", "agents", neon);
+  const events = follower(clock, service);
+  let prompt = "Ship it\n\nAddress the review";
+  const queue = tasks(service.db, clock, {
+    connected: async () => true, handoff: ready, resume: { run: () => "unused", send: async () => {} },
+    launch: async (_team, task, text, _steer, _holder, _machine, hasBrief) => {
+      prompt = hasBrief ? text! : `${task.prompt}\n\n${text}`;
+      return { threadId: `replacement-${task.attempt}` };
+    },
+  }, { follower: events });
+  await run(async ({ tx }) => {
+    await tx`insert into claude_accounts (account, data) select 'gemini', data from claude_accounts where account = 'openai'`;
+  });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const runId = await run(async ({ tx }) => {
+      const task = (await locked(tx, 1))!;
+      const { runId } = launchIds(thread.machineId, requestId(task, [String(attempt)]));
+      const event = { ...limited, ...task.threadRef, data: { runId, usageClass: "usage_limit" } };
+      await append(tx, clock, event);
+      const [row] = await tx`select seq from events order by seq desc limit 1`;
+      await events.apply(tx, { ...event, seq: Number(row!.seq) });
+      await message(tx, clock, bot, "T1", `Correction ${attempt}`, "steer");
+      return runId;
+    });
+    await handoff(id, attempt + 1, [{ id: runId, text: prompt }], [{ id: runId, ordinal: 1, status: "failed" }]);
+    expect(await queue.start(id, "T1")).toMatchObject({ threadRef: { threadId: `replacement-${attempt + 1}` } });
+  }
+  expect(prompt.match(/Ship it|Address the review|Keep the tests|Correction [123]/g)).toEqual([
+    "Ship it", "Address the review", "Keep the tests", "Correction 1", "Correction 2", "Correction 3",
+  ]);
+});
 
 test.each([{ recovered: false }, { recovered: true }])("another failed launch keeps instructions and only retries a recovered login: recovered=$recovered", async ({ recovered }) => {
   const { run, service, id } = await setup(`retry-${recovered}`, "agents");
@@ -279,12 +366,14 @@ test.each([{ recovered: false }, { recovered: true }])("another failed launch ke
     await events.apply(tx, credit);
   });
   await handoff(id, 2, "Address the review");
+  let first = "";
   const queue = tasks(service.db, clock, {
     connected: async () => true, handoff: ready, resume: { run: () => "unused", send: async () => {} },
-    launch: async () => ({ threadId: "replacement" }),
+    launch: async (_team, task, text) => { first = `${task.prompt}\n\n${text}`; return { threadId: "replacement" }; },
   }, { follower: events });
   const task = (await queue.start(id, "T1"))!;
   expect(task.threadRef?.threadId).toBe("replacement");
+  const runId = launchIds(thread.machineId, requestId(task, ["2"])).runId;
   await run(async (context) => {
     const { tx } = context;
     await setPick(tx, clock, bot, "leads", { model: opus, reasoning: "high" });
@@ -299,7 +388,6 @@ test.each([{ recovered: false }, { recovered: true }])("another failed launch ke
         if (type === "thread.completed") await answered(tx, { ...event, seq: 0 });
       }
     }
-    const runId = launchIds(thread.machineId, requestId(task, ["2"])).runId;
     const failed = { ...credit, threadId: "replacement", data: { ...credit.data, runId } };
     await append(tx, clock, failed);
     await limitHit(context, thread.machineId, failed.threadId, failed);
@@ -309,7 +397,7 @@ test.each([{ recovered: false }, { recovered: true }])("another failed launch ke
     expect(next.attempt).toBe(3);
     expect(companyOf((await profiles.byName(tx, next.profile!))!.model)).toBe(recovered ? "claude" : "google");
   });
-  await handoff(id, 3);
+  await handoff(id, 3, [{ id: runId, text: first }], [{ id: runId, status: "failed", ordinal: 1 }]);
   await run(async ({ tx }) => {
     const text = (await ready(tx, (await locked(tx, 1))!))!.text;
     expect(text.match(/Address the review/g)).toHaveLength(1);

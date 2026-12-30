@@ -1,7 +1,5 @@
 import type { HubEvent, Task, ThreadRef, ThreadSummary } from "fleetd/contracts";
 import { modelAccountKey } from "fleetd/hub/claude_accounts/setup";
-import { launchIds } from "fleetd/hub/executor/launch_call";
-import { requestId } from "fleetd/hub/tasks/launch";
 import { switched } from "fleetd/hub/tasks/recovery";
 import { loginKey } from "fleetd/hub/usage/state";
 import type { Clock } from "fleetd/shared/clock";
@@ -16,7 +14,6 @@ import { heldAt } from "../plugs.ts";
 import { heldSaid, profileUnfit, stoppedFor } from "../plugs/tasks.ts";
 import { type CapacitySwitch, replacement } from "../projects/capacity.ts";
 import { cachedServed } from "../projects/models.ts";
-import { outageFailures } from "../projects/outage.ts";
 import { profiles } from "../projects/profiles.ts";
 import { stoppedOn } from "../vault/account_stop.ts";
 import { forTask, isRefusal } from "../vault/claude_accounts.ts";
@@ -33,7 +30,7 @@ export async function recoverCapacity(
   const on = thread.machineId;
   if (on === RUNNER_ID && (await heldSaid(tx) || await heldAt(tx, clock.now()) || await stoppedFor(tx, await whoseTask(tx, task)))) return false;
   const number = numberOf("T", task.taskId)!;
-  const [row] = await tx<{ team_id: string; capacity_switch: (CapacitySwitch & { instructions?: string }) | null }[]>`select team_id, capacity_switch from tasks where n = ${number} and model_chip is null`;
+  const [row] = await tx<{ team_id: string; capacity_switch: CapacitySwitch | null }[]>`select team_id, capacity_switch from tasks where n = ${number} and model_chip is null`;
   if (!row) return false;
   const chosen = await profiles.chosen(tx, clock, task.profile ?? "high");
   const current = { model: summary?.model ?? chosen.model, effort: summary?.effort ?? chosen.effort };
@@ -60,22 +57,7 @@ export async function recoverCapacity(
     return !usage.gate(login, clock.now()) && !usage.outOfCapacity(login, profile.model, clock.now());
   });
   if (!next) return false;
-  // The last run may just say "continue". Carry the interrupted turn and any messages
-  // its retries took off the queue, in order. A fresh launch already includes the brief.
-  const failed = [event];
-  for await (const row of outageFailures(tx, { ...event, seq: event.seq - 1 })) failed.push(row.data);
-  const firstAttempt = task.attempt - failed.length + 1;
-  const launch = launchIds(on, requestId(task, [String(firstAttempt)])).runId;
-  const runs = new Set<string>();
-  for (const failure of failed.reverse()) {
-    const data = failure.data as { runId?: string; turnRunIds?: string[] } | undefined;
-    for (const id of data?.turnRunIds ?? []) runs.add(id);
-    if (data?.runId) runs.add(data.runId);
-  }
-  const failedLaunch = runs.delete(launch);
-  const instructions = failedLaunch || !runs.size ? row.capacity_switch?.instructions : undefined;
-  const [input, ...moreInputs] = runs;
-  await tx`update tasks set capacity_switch = ${{ ...next, input, instructions, ...(moreInputs.length ? { moreInputs } : {}) }}::jsonb where n = ${number}`;
+  await tx`update tasks set capacity_switch = ${next}::jsonb where n = ${number}`;
   await change(tx, clock, (board) => [board.release(task.taskId), false]);
   const { parked: _parked, ...rest } = task;
   await queue(tx, clock, {
