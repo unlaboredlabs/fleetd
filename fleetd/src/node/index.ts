@@ -675,6 +675,8 @@ export async function startNode(
           if (sandboxes && frame.action === "sandbox_limits") return void ctx.send({ t: "node_action_result", ...sandboxes.setLimits(frame as unknown as NodeAction) });
           if (sandboxes) return void sandboxes.check(frame as unknown as NodeAction).then((r) => ctx.send({ t: "node_action_result", ...r }), logFailed("node_action"));
         }
+        const sendActionResult =
+          frame.action === "claude_login_code" || frame.action === "claude" ? sessions.behind(ctx.send) : ctx.send;
         void runNodeAction(frame as unknown as NodeAction, {
           sessionEnv: sessions.config.baseEnv,
           hold: () => sessions.hold(),
@@ -688,7 +690,7 @@ export async function startNode(
             reprobe: () => sessions.reprobe(),
           },
           antigravity: { binary: () => antigravity.ensure(), found: () => antigravity.found(), env: () => runnerEnv(sessions.config), logins: AGY_LOGINS },
-        }).then((r) => ctx.send({ t: "node_action_result", ...r }), logFailed("node_action"));
+        }).then((r) => sendActionResult({ t: "node_action_result", ...r }), logFailed("node_action"));
         return;
       case "session_call":
         // Not the link's: a call that started finishes even if the link drops, and only its reply is lost.
