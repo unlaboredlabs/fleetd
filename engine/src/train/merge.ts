@@ -87,7 +87,8 @@ import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
 import { batchMade, LEAD_RAN_OUT_WAIT, stopRuns } from "./batch_runs.ts";
-import { lock } from "./locks.ts";
+import { allowed, evidence, landed as recordLanding } from "./history.ts";
+import { lock, stopping } from "./locks.ts";
 import { reviewed } from "./people.ts";
 import { sayHeld } from "./note.ts";
 import { sayReady } from "./person_chat.ts";
@@ -375,6 +376,7 @@ async function finishMerged(at: At, change: Change, sha: string, batchPr?: numbe
     return { ...rest, state: "merged", mergedSha: sha.toLowerCase(), ...(hand !== undefined ? { byHand: true } : {}) };
   });
   if (!merged) return;
+  await recordLanding(at.tx, merged, sha, hand);
   await at.tx`delete from train_waits where change_id = ${merged.changeId} and kind in (${REFUSED_WAIT}, ${ALONE_WAIT}, ${MERGE_RETRY_WAIT}, ${LABEL_TOLD_WAIT}, ${RUNNERS_WAIT}, ${WAIT_MERGE}, ${WAIT_LANDING}, ${WAIT_RULES}, ${WAIT_HOLD}, ${WAIT_FIXING}, ${BASE_IN})`;
   const noCi = await at.tx<{ state: string }[]>`delete from train_waits where change_id = ${merged.changeId} and kind = ${NO_CI_WAIT} returning state`;
   await reruns.forget(at.tx, merged.changeId);
@@ -732,8 +734,10 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     // GitHub refused its merge until its checks report: merged again once the wait is over.
     const [retry] = await at.tx<{ since_ms: string }[]>`select since_ms from train_waits where change_id = ${head.changeId} and kind = ${MERGE_RETRY_WAIT}`;
     if (retry && service.clock.now() < Number(retry.since_ms)) return "wait";
+    if (await stopping(at.tx, now.repo, now.prNumber)) return "wait";
     const merging = await update(at.tx, service.clock, now.changeId, ["ci"], (c) => ({ ...c, state: "merging" }));
     if (!merging) return "moved";
+    await allowed(at.tx, merging, pull.base.ref, evidence(ci, head.headSha));
     // Its CI passed: what an earlier look with none to wait for left is no longer so.
     if (!noCi) restate = (await at.tx`delete from train_waits where change_id = ${head.changeId} and kind = ${NO_CI_WAIT} returning 1`).length > 0;
     // Green after a re-run: its author and the lead hear in one line that a check was flaky (the hub's `flakyNote`).
@@ -2018,13 +2022,20 @@ async function shift(at: At, change: Change, from: Change["state"][], next: (c: 
   return await update(at.tx, at.service.clock, change.changeId, from, next);
 }
 
+/** Keep the membership of a single change that leaves CI. The next step must see it
+ * left and discard the whole batch, which still contains its code. */
+export async function backInLine(at: At, c: Change, why: string) {
+  // One whose re-review still runs goes back to review, its pass under way again (the hub's `release`).
+  const back = await shift(at, c, ["rebasing", "ci", "merging"], (x) => ({ ...x, state: reviewed(x) ? "ready" : "reviewing", lastError: records.errorText(why) }));
+  if (back?.state === "reviewing") await schedulePass(at.tx, back, at.service.clock.now(), 0);
+  return back;
+}
+
 /** Back in line with `why` as their note (the hub's `release`); with `alone`, each goes through the train alone next. */
 async function release(at: At, changes: Change[], why: string, alone = false): Promise<void> {
   for (const c of changes) {
     await at.tx`delete from train_waits where change_id = ${c.changeId} and kind = ${BATCH_WAIT}`;
-    // One whose re-review still runs goes back to review, its pass under way again (the hub's `release`).
-    const back = await shift(at, c, ["rebasing", "ci", "merging"], (x) => ({ ...x, state: reviewed(x) ? "ready" : "reviewing", lastError: records.errorText(why) }));
-    if (back?.state === "reviewing") await schedulePass(at.tx, back, at.service.clock.now(), 0);
+    const back = await backInLine(at, c, why);
     if (back && alone) {
       await at.tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${c.changeId}, ${ALONE_WAIT}, ${c.repo}, ${c.headSha}, ${at.service.clock.now()}, 'waiting')
         on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms`;
@@ -2171,6 +2182,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
     const [row] = await tx<{ state: string }[]>`select state from train_waits where change_id = ${stepKey(lead.repo)} and kind = ${LEAD_RAN_OUT_WAIT} and head = ${batch.key}`;
     return row?.state;
   });
+  let checked: Judged | undefined;
   let failed: string | undefined;
   if (ranOut !== undefined) {
     // Its CI already ran out and its runs were stopped for the follower: never read or re-run it again.
@@ -2184,6 +2196,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
       return "moved";
     }
     const ci = await ciOf(deps, service, team, { ...lead, headSha: batch.sha }, base);
+    checked = ci;
     const rerun = await rerunsOf(deps, service, team, write, lead, batch.sha, base, ci, false);
     const read = rerun.read;
     if (rerun.restarted) {
@@ -2225,7 +2238,7 @@ async function batchCi(deps: TrainDeps, service: Service, team: string, write: W
   }
   const landing = await beforeLanding(deps, service, team, write, lead.repo, ahead, chain.follower, out);
   if (landing !== "go") return landing === "wait" ? "wait" : "moved";
-  return await land(deps, service, team, write, batch, out);
+  return await land(deps, service, team, write, batch, out, checked!);
 }
 
 /** An open PR that is a draft on GitHub: never batched or merged (changes.ts `backToDraft`). */
@@ -2237,7 +2250,7 @@ const draftedWhile = (n: number, what: string) => `#${n} was turned back into a 
  * The batch, its CI green, to merged (the hub's `land`): each member as CI tested it, `fleetd/train` posted on the
  * batch's head, and its PR squash-merged pinned to it, with each member's trailer. A refusal sends each alone.
  */
-async function land(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, out: ToAuthor[]): Promise<Did> {
+async function land(deps: TrainDeps, service: Service, team: string, write: Write, batch: Batch, out: ToAuthor[], ci: Judged): Promise<Did> {
   const repo = batch.members[0]!.repo;
   // Read now, as every PR a merge is decided on: what was kept of it while its CI ran (../github/told.ts) decides none.
   const bp = await pullNow(deps.github, service, team, repo, batch.pr);
@@ -2313,10 +2326,15 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     }
     const moved: Change[] = [];
     for (const m of batch.members) {
+      if (await stopping(at.tx, repo, m.prNumber)) break;
       const c = await shift(at, m, ["ci"], (x) => ({ ...x, state: "merging" }));
       if (c) moved.push(c);
     }
-    if (moved.length === batch.members.length) return true;
+    if (moved.length === batch.members.length) {
+      const checks = evidence(ci, batch.sha);
+      for (const c of moved) await allowed(at.tx, c, base, checks);
+      return true;
+    }
     await release(at, batch.members, MEMBER_LEFT);
     return false;
   });
@@ -2765,7 +2783,7 @@ async function beforeLanding(deps: TrainDeps, service: Service, team: string, wr
     }
     await tx`delete from train_waits where change_id = ${stepKey(repo)} and kind in (${FOLLOWER_WAIT}, ${LEAD_PASSED_WAIT}, ${LEAD_RAN_OUT_WAIT})`;
   });
-  await land(deps, service, team, write, all, out);
+  await land(deps, service, team, write, all, out, ci);
   await dropBranch(deps, service, team, write, repo);
   return "landed";
 }

@@ -29,6 +29,7 @@ import { addJob, allows, type Caller, eventsFirst, isHuman, outsideJob, requireR
 import { connected } from "../hosts/index.ts";
 import { GithubRateLimited, GithubSignedOut, GithubUnavailable, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
 import { closeLabelled } from "./label.ts";
+import { written } from "./history.ts";
 import { lock } from "./locks.ts";
 import { queued as issueQueued } from "../github/issue_rows.ts";
 import { orderSender, type OrderSenders } from "../leads/requester.ts";
@@ -56,6 +57,7 @@ export type TrainDeps = {
   readonly host: TrainHost;
   readonly github: TrainGithub;
   readonly reviewers: ReviewTasks;
+  readonly undoGit?: Pick<import("./own_git.ts").OwnGit, "make" | "drop">;
   readonly threads?: ChangeThreads;
 };
 
@@ -118,10 +120,10 @@ export async function update(tx: Tx, clock: Clock, changeId: string, from: Chang
 }
 
 /** Only a confirmed close without a merge lets a queued PR go. The state guard makes concurrent reads tell the lead once. */
-async function closedQueued(tx: Tx, clock: Clock, change: Change, closingOrder?: string): Promise<Change | undefined> {
+export async function closedQueued(tx: Tx, clock: Clock, change: Change, closingOrder?: string, from = records.QUEUED_STATES): Promise<Change | undefined> {
   await lock(tx, `gate:${change.changeId}`);
   const why = (await healedDrop(tx, change)) ?? CLOSED;
-  const done = await update(tx, clock, change.changeId, records.QUEUED_STATES, (c) => ({ ...c, state: "abandoned", lastError: why }), closingOrder);
+  const done = await update(tx, clock, change.changeId, from, (c) => ({ ...c, state: "abandoned", lastError: why }), closingOrder);
   if (done) {
     await clearReviewWaits(tx, done.changeId);
     await wake(tx, clock, done.projectRef, prLeft(done.changeId, done.prUrl, why), done);
@@ -375,6 +377,7 @@ async function decide(
   await expect(tx, github(repo), GITHUB_STALE_MS, clock.now());
   await expect(tx, train(repo), TRAIN_STALE_MS, clock.now());
   const change = await records.create(tx, row);
+  await written(tx, change, pull);
   await emit(tx, clock, projectRef, "change.queued", `${change.changeId} queued: ${repo}#${change.prNumber}`, { changeId: change.changeId, workstreamId: change.workstreamId, repo, prNumber: change.prNumber, ...reviewSide(change) });
   // A PR of a GitHub issue's order: its description gets the issue's `Fixes` line (src/github/issues.ts).
   await issueQueued(tx, change);

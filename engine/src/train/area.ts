@@ -4,6 +4,8 @@
 // merges it; the watch (./watch.ts) follows the base after a merge. `trainArea` takes what the train
 // reaches in other areas and GitHub (./host.ts, and the watch's ./watched.ts), so tests give stand-ins; `area` is the
 // service's own.
+import history from "../../migrations/202612301700_train_change_history.sql" with { type: "text" };
+import { stopChange, undoChange } from "./actions.ts";
 import ownChanges from "../../migrations/202612301245_train_own_changes.sql" with { type: "text" };
 import { type Area, outside as outsideTool } from "../area.ts";
 import { ADMIT_JOB, changesList, ENQUEUE_JOB, enqueueJob, FUNDING_ADMIT_JOB, prMerge, prPriority, type TrainDeps } from "./changes.ts";
@@ -28,7 +30,7 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
   const threads = deps.threads ?? defaultThreads();
   return {
     name: "train",
-    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }],
+    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }, { name: "202612301700_train_change_history", sql: history }],
     abilities: [
       REVIEW_LIMIT_NOTICE, REVIEW_PLANS, REVIEW_MANDATES, REVIEW_FUNDING, REVIEW_PARTIAL, REVIEW_DELIVERY, REVIEW_AUTO_WAIT, REVIEW_KEY_DISPATCH,
       ...(amendmentContract ? [REVIEW_AMEND_REVISION] : []),
@@ -40,6 +42,9 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
       ...(amendmentContract ? { review_amend: { outside: reviewAmend.bind(null, deps) } } : {}),
       pr_priority: prPriority,
       pr_merge: prMerge,
+      pr_hold: outsideTool((call, input) => stopChange(deps, call, input, input.hold ? "held" : "released")),
+      pr_withdraw: outsideTool((call, input) => stopChange(deps, call, input, "withdrawn")),
+      pr_undo: outsideTool((call, input) => undoChange(deps, after, call, input)),
       pr_comment: outsideTool((call, input) => prComment(threads, call, input)),
       pr_thread_resolve: outsideTool((call, input) => prThreadResolve(threads, call, input)),
       changes_list: ({ tx, caller }, input) => changesList(tx, deps.host, caller, input),

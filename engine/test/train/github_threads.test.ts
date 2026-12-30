@@ -530,6 +530,16 @@ beforeEach(async () => {
   await db.admin`delete from github_reads where team_id = ${a} and (subject like 'comment:%' or subject like 'threads_meta:%')`;
 });
 
+test("default PR detail still needs only the existing GitHub metadata call for actions and history", async () => {
+  const view = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM });
+  expect(view.can).toContain("hold");
+  expect(view.record?.checks).toMatchObject([{ name: "ci", result: "success", sha: HEAD }]);
+  expect(view.record?.history).toEqual([]);
+  expect(graphqlCalls).toHaveLength(1);
+  expect(graphqlCalls[0]?.query).toContain("pullRequest(number");
+  expect(restPosts).toHaveLength(0);
+});
+
 test("pr_get with threads: true maps general, line, range, outdated and resolved threads with paging, author mapping, redaction, clipping and anti-spoofing", async () => {
   pageSizeThreads = 1;
   pageSizeIssue = 1;
@@ -1057,6 +1067,8 @@ test("dispatch seam routes C-numbers (isOwn) to the fleetd-stored backend and PR
   });
   try {
     const client = (await githubPerson(db, [live.httpPort], a, "a", "p_234567ab", { name: "Ada", role: "owner", createdMs: NOW })).client;
+    await asTeam(a, (tx) => tx`insert into own_changes (repo, number, branch, base, title, created_ms)
+      values (${REPO}, ${ownNum}, 'work', 'main', 'Change without a pull request', ${NOW})`);
     const got = await client.call<PrGetOutput>("pr_get", { repo: REPO, number: ownNum, threads: true });
     expect(got.threads).toEqual([fakeOwnThread]);
 

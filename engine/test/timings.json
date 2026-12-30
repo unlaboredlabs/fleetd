@@ -238,6 +238,7 @@
   "test/tasks/work_locks.test.ts": 1588,
   "test/tasks/work_sources.test.ts": 2451,
   "test/tasks/worktrees.test.ts": 4929,
+  "test/train/actions.test.ts": 3000,
   "test/train/amend.test.ts": 5503,
   "test/train/base_in.test.ts": 20000,
   "test/train/cancel_run.test.ts": 1211,

@@ -11,7 +11,7 @@ export type OwnGit = {
   /** The repo's default branch. */
   defaultBranch(service: Service, team: string, repo: string): Promise<string>;
   /** Makes a commit of `tree` on `parent`, by whoever wrote the commit `by`: its sha. No branch has it yet. */
-  make(service: Service, team: string, repo: string, commit: { tree: string; parent: string; by: string; message: string }): Promise<string>;
+  make(service: Service, team: string, repo: string, commit: { tree: string; parent: string; by?: string; message: string }): Promise<string>;
   /** A temporary ref can only be created, replaced or deleted at its known old value. */
   point(service: Service, team: string, repo: string, branch: string, sha: string, before: string | undefined): Promise<void>;
   drop(service: Service, team: string, repo: string, branch: string, before: string): Promise<void>;
@@ -44,9 +44,9 @@ export function ownGit(defaultBranch: OwnGit["defaultBranch"], open: Open = (ser
     defaultBranch,
     make: (service, team, repo, { tree, parent, by, message }) =>
       call(service, team, repo, async (g, auth) => {
-        const wrote = (await g.rest("GET", `/repos/${repo}/git/commits/${encodeURIComponent(by)}`, { auth, reads: true })) as { author?: { name?: string; email?: string; date?: string } } | null;
-        if (!wrote?.author?.name || !wrote.author.email) throw new Error(`GitHub's answer for ${by} had no author`);
-        const made = (await g.rest("POST", `/repos/${repo}/git/commits`, { auth, body: { message, tree, parents: [parent], author: wrote.author } })) as { sha?: unknown } | null;
+        const wrote = !by ? undefined : (await g.rest("GET", `/repos/${repo}/git/commits/${encodeURIComponent(by)}`, { auth, reads: true })) as { author?: { name?: string; email?: string; date?: string } } | null;
+        if (by && (!wrote?.author?.name || !wrote.author.email)) throw new Error(`GitHub's answer for ${by} had no author`);
+        const made = (await g.rest("POST", `/repos/${repo}/git/commits`, { auth, body: { message, tree, parents: [parent], ...(wrote?.author && { author: wrote.author }) } })) as { sha?: unknown } | null;
         if (typeof made?.sha !== "string") throw new Error(`GitHub's answer to a commit on ${repo} had no sha`);
         return made.sha.toLowerCase();
       }),
