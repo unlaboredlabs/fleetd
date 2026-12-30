@@ -1008,7 +1008,7 @@ const besideList = (routes: readonly { name: string; key: string }[], key: strin
 
 /**
  * A chat picked in the list beside the chat's pane: the one open already takes the new params (a search hit in it),
- * any other takes the pane's whole stack, over Home, in place of whatever was there, restoring its scroll place.
+ * any other takes the pane's whole stack, over Home, in place of whatever was there.
  * Returns true when switching to another chat (so the closing drawer doesn't mark the previous chat read).
  */
 const openBeside = (key: Key, messageId: string | undefined, session: Session): boolean => {
@@ -1019,20 +1019,7 @@ const openBeside = (key: Key, messageId: string | undefined, session: Session): 
     if (messageId !== undefined) nav.navigate("Chat", { key, messageId, tap: ++taps });
     return false;
   }
-  const place = messageId === undefined ? session.scrollPlace(key) : undefined;
-  const params = {
-    key,
-    ...(messageId === undefined ? {} : { messageId, tap: ++taps }),
-    ...(place === undefined
-      ? {}
-      : "at" in place
-        ? { at: place.at }
-        : {
-            restoreId: place.restoreId,
-            ...(place.edge === undefined ? {} : { restoreEdge: place.edge }),
-            ...(place.fallbackOffset === undefined ? {} : { restoreOffset: place.fallbackOffset }),
-          }),
-  };
+  const params = messageId === undefined ? { key } : { key, messageId, tap: ++taps };
   session.openChat(key);
   const home = routes[0];
   nav.reset({ index: 1, routes: [home ?? { name: "Home" }, { name: "Chat", params }] } as Parameters<typeof nav.reset>[0]);
