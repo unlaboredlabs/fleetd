@@ -32,6 +32,7 @@ export const diffOf = (n: number) => `diff --git a/f${n}.ts b/f${n}.ts\nindex 1.
 /** GitHub as the stand-in holds it, per team: each PR, the PR each head belongs to, the checks on a head, what was done. */
 type Hub = {
   pulls: Map<number, Pull>;
+  readMerged?: TrainGithub["pull"];
   heads: Map<string, number>;
   diffOnMain?: string;
   runs: Map<string, CheckRun[]>;
@@ -131,6 +132,8 @@ const answers: TrainGithub = {
   pull: async (_s, t, _repo, n) => {
     hubOf(t).pullsRead.push(n);
     const pull = structuredClone(hubOf(t).pulls.get(n)!);
+    const read = hubOf(t).readMerged;
+    if (pull.merged && read) return read(_s, t, _repo, n);
     pull.base.repo ??= { default_branch: "main" };
     return pull;
   },

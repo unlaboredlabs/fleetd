@@ -2,10 +2,11 @@ import { expect } from "bun:test";
 import type { PrGetOutput } from "fleetd/contracts";
 import { deliberate } from "fleetd/hub/train/reverts";
 import { ownNumber, prUrl } from "fleetd/shared/git_host";
-import { GithubError } from "../../src/github/index.ts";
+import { Github, GithubError } from "../../src/github/index.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
-import { GithubRateLimited, NO_GITHUB, type Pull } from "../../src/train/host.ts";
+import { trainGithub } from "../../src/train/github.ts";
+import { GithubRateLimited, GithubUnavailable, NO_GITHUB, type Pull } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
 import { ownGit } from "../../src/train/own_git.ts";
 import { withOwn } from "../../src/train/own_host.ts";
@@ -99,6 +100,7 @@ ownTest("a landing already claimed refuses the stop, and a pending stop prevents
     expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toHaveProperty("refused");
     const result = await ada.call<PrGetOutput>("pr_get", input);
     expect(result.record?.landed?.sha).toBe((await change(a, id)).mergedSha);
+    expect(result.record?.allowedBy?.rule).toBe("Merge train");
     expect(result.record?.history.at(-1)?.text).toBe(`Merged as ${result.record?.landed?.sha.slice(0, 7)}`);
     expect(result.record?.checks).toContainEqual({ name: "check", result: "success", sha: sha("a", 27) });
     expect(result.can).toContain("undo");
@@ -236,15 +238,144 @@ for (const moved of [true, false]) {
       h.runs.set(sha("b", 70), [run("check", "failure")]);
     }
     const at = new Date(time.ms + 10_000).toISOString();
-    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_at: at, merge_commit_sha: sha("c", 70) });
+    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_by: { login: "outside" }, merged_at: at, merge_commit_sha: sha("c", 70) });
     time.ms += 3_600_000;
     await settle(a);
     const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 70 });
     expect(record?.checks.some((c) => c.sha === sha("a", 70))).toBe(!moved);
     expect(record?.landed).toEqual({ at, sha: sha("c", 70) });
-    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at });
+    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at, who: { login: "outside" } });
+    expect(record?.allowedBy).toBeUndefined();
   });
 }
+
+ownTest("a policy change in CI and a later outside merge never authorize the train", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 66);
+  await reviewed(a, 66);
+  await settle(a);
+  await peopleMerge(a);
+  h.runs.set(sha("a", 66), [run("check", "success")]);
+  await settle(a);
+  const ada = await client(a);
+  const get = () => ada.call<PrGetOutput>("pr_get", { repo, number: 66 });
+  const held = await get();
+  expect(held.pr.queue?.heldFor).toBe("person");
+  expect(held.record?.allowedBy).toBeUndefined();
+  h.pulls.set(66, { ...h.pulls.get(66)!, state: "closed", merged: true, merged_by: { login: "outside" }, merge_commit_sha: sha("c", 66) });
+  await settle(a);
+  const { record } = await get();
+  expect(record?.allowedBy).toBeUndefined();
+  expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
+});
+
+for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused", "lost from App", "lost during App lookup outage", "before attempt", "other bot", "refused from App"] as const) {
+  ownTest(`a person's merge request, GitHub reply ${reply}, is credited only for a confirmed landing on that head`, async ({ a, time }) => {
+    time.ms += 250;
+    const number = 72;
+    const h = hubOf(a);
+    await peopleMerge(a);
+    pr(a, number);
+    const head = sha("a", number);
+    h.runs.set(head, [run("check", "success")]);
+    const id = await reviewed(a, number);
+    await settle(a);
+    const ada = await client(a);
+    const input = { repo, number };
+    expect(await ada.call("pr_merge", input)).toMatchObject({ asked: true });
+    const outage = reply === "lost during App lookup outage";
+    const confirmed = reply === "normal" || reply === "cut short" || reply === "lost from App" || outage;
+    const bot = outage || ["lost from App", "before attempt", "other bot", "refused from App"].includes(reply);
+    const login = bot ? "fleetd[bot]" : reply === "refused" ? "another[bot]" : "sam";
+    h.onMerge = () => {
+      if (reply === "normal") return;
+      if (bot) {
+        const pull = h.pulls.get(number)!;
+        pull.merged_by = { login, type: "Bot", id: reply === "other bot" ? 43 : 42 };
+        if (!outage) pull.trainBotId = 42;
+        const merged = time.ms + (reply === "before attempt" ? -1000 : 100);
+        pull.merged_at = outage ? new Date(time.ms + 1000).toISOString() : new Date(merged).toISOString().replace(/\.\d{3}Z$/, "Z");
+        if (reply !== "refused from App") {
+          h.unanswered.add(number);
+          return;
+        }
+        Object.assign(pull, { state: "closed", merged: true, merge_commit_sha: sha("c", number) });
+        throw new GithubError("Refused", 405);
+      }
+      if (reply === "cut short after push") pushed(a, number);
+      h.pulls.set(number, { ...h.pulls.get(number)!, state: "closed", merged: true, merge_commit_sha: sha("c", number),
+        merged_by: { login, type: reply === "refused" ? "Bot" : "User" } });
+      if (reply === "lost") throw new GithubUnavailable("no response");
+      if (reply === "refused") throw new GithubError("Refused", 405);
+      throw new GithubError("GitHub merged it but didn't say the merge commit", 200);
+    };
+    if (outage) {
+      let available = false;
+      const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+        if (decodeURIComponent(new URL(request.url).pathname) === "/users/fleetd[bot]") {
+          return available ? Response.json({ id: 42 }) : Response.json({ message: "Unavailable" }, { status: 503 });
+        }
+        return Response.json(h.pulls.get(number));
+      } });
+      try {
+        const github = new Github({ api: server.url.origin, web: server.url.origin }, { clock, sleep: async () => {} });
+        h.readMerged = trainGithub(async () => ({ github, auth: { bearer: "test" } }), 12345, "fleetd").pull;
+        await settle(a);
+        time.ms += 120_000;
+        await settle(a);
+        expect((await change(a, id)).state).not.toBe("merged");
+        available = true;
+        time.ms += 120_000;
+        await settle(a);
+      } finally {
+        server.stop(true);
+      }
+    } else {
+      await settle(a);
+      time.ms += 120_000;
+      await settle(a);
+    }
+    expect(h.tried).toBe(1);
+    if (reply === "lost from App" || outage) expect(h.merges).toHaveLength(1);
+    const c = await change(a, id);
+    expect(c.state).toBe("merged");
+    expect(!!c.byHand).toBe(!confirmed);
+    const { record } = await ada.call<PrGetOutput>("pr_get", input);
+    expect(record?.landed?.sha).toBe(sha("c", number));
+    if (confirmed) {
+      expect(record?.allowedBy).toEqual({ person: c.mergeAsked!.by, at: c.mergeAsked!.at });
+      expect(record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
+    } else {
+      expect(record?.allowedBy).toBeUndefined();
+      expect(record?.history.at(-1)?.who).toEqual({ login });
+    }
+  });
+}
+
+for (const follower of [false, true]) ownTest(`a ${follower ? "follower" : "batch"} merged on GitHub between polls keeps its own checks on each member`, async ({ a }) => {
+  squashes(a);
+  const h = hubOf(a);
+  await readyTogether(a, [21, 22]);
+  await settle(a);
+  if (follower) {
+    const lead = h.pulls.get(batchPr(h))!;
+    await readyTogether(a, [23, 24]);
+    await settle(a);
+    expect(batchPr(h)).not.toBe(lead.number);
+    h.runs.set(lead.head.sha, [run("check", "success")]);
+  }
+  const batch = h.pulls.get(batchPr(h))!;
+  h.runs.set(batch.head.sha, [run("batch-only", "success")]);
+  Object.assign(batch, { state: "closed", merged: true, merged_by: { login: "outside" }, merge_commit_sha: sha("c", batch.number) });
+  await settle(a);
+  const ada = await client(a);
+  for (const number of follower ? [21, 22, 23, 24] : [21, 22]) {
+    const { record } = await ada.call<PrGetOutput>("pr_get", { repo, number });
+    expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
+    expect(record?.allowedBy).toBeUndefined();
+    expect(record?.checks).toContainEqual({ name: "batch-only", result: "success", sha: batch.head.sha });
+  }
+});
 
 ownTest("a PR merged separately never inherits the rejected batch's checks", async ({ a, time }) => {
   squashes(a);
@@ -278,6 +409,14 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
   h.runs.set(h.pulls.get(batch)!.head.sha, [run("check", "success")]);
   await settle(a);
   expect((await change(a, first!)).state).toBe("merged");
+  const [old] = await db.admin`select data from change_history where team_id = ${a} and repo = ${repo}
+    and number = 22 and data ->> 'what' = 'landed'`;
+  expect(old?.data).toMatchObject({ head: sha("a", 22), sha: (await change(a, first!)).mergedSha,
+    allowedBy: { rule: "Merge train" }, checks: [{ name: "check", result: "success", sha: h.pulls.get(batch)!.head.sha }] });
+  const next = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 22 });
+  expect(next.pr.state).toBe("open");
+  expect(next.record?.landed).toBeUndefined();
+  expect(next.record?.allowedBy).toBeUndefined();
   const { projectRef, workstreamId } = at[a]!;
   await expect(enqueue(deps, one.service, a, projectRef, { workstreamId, prUrl: prUrl(repo, 21) })).rejects.toThrow("closed");
   let shared = true;
@@ -295,7 +434,8 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
     const input = { repo, number: 21 };
     const detail = await ada.call<PrGetOutput>("pr_get", input);
     expect(detail.can).toContain("undo");
-    expect(detail.record?.checks.some((c) => c.sha === h.pulls.get(batch)!.head.sha)).toBe(false);
+    expect(detail.record?.allowedBy?.rule).toBe("Merge train");
+    expect(detail.record?.checks).toEqual([{ name: "check", result: "success", sha: h.pulls.get(batch)!.head.sha }]);
     expect(await ada.call("pr_undo", input)).toMatchObject({ refused: { code: "invalid" } });
     expect(commits).toBe(0);
     shared = false;
