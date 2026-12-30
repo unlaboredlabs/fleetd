@@ -18,6 +18,58 @@ const once = (t: string, fault: Fault): Faults => {
 };
 
 describe.skipIf(!useCgroup())("a place where commands run", () => {
+  test("a restored mount still has the incoming folder after removal: reconnect and restart discard only unfinished files", async () => {
+    const at = await setup();
+    at.join();
+    await at.gate();
+    const dir = join(at.options.state, "in");
+    // On the old mount removal succeeds but mkdir at the same path gets EEXIST.
+    const remove = fs.rmSync;
+    const mount = spyOn(fs, "rmSync").mockImplementation((path, options) => {
+      if (path !== dir) remove(path, options);
+    });
+    try {
+      writeFileSync(join(dir, "0"), "unfinished");
+      at.join();
+      at.keeper.edit({ [at.file("a")]: "whole" });
+      await waitFor(() => existsSync(at.file("a")), 2_000, "a file after reconnect");
+      expect(at.read("a")).toBe("whole");
+      await at.place.close();
+      writeFileSync(join(dir, "0"), "unfinished again");
+      await at.open();
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      mount.mockRestore();
+    }
+  });
+
+  test("a failed greeting logs the error and leaves a rested disk safe for another boot", async () => {
+    const at = await setup();
+    await at.place.close();
+    await at.open();
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(at.options.state, "state.sqlite"), { readonly: true });
+    const read = spyOn(State.prototype, "left").mockImplementation(() => {
+      throw Object.assign(new Error("private path"), { code: "EIO" });
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const [keeper, place] = link();
+      let closed = false;
+      keeper.listen({ bytes: () => {}, closed: () => { closed = true; } });
+      at.place.join(place);
+      keeper.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: at.record.disk, us: 0, own: 0 }));
+      await waitFor(() => closed, 2_000, "the failed greeting");
+      expect(db.query("SELECT closed FROM meta").get()).toEqual({ closed: 1 });
+      expect(log.mock.calls.flat().join(" ")).toContain("EIO");
+      expect(log.mock.calls.flat().join(" ")).not.toContain("private path");
+    } finally {
+      log.mockRestore();
+      read.mockRestore();
+      db.close();
+    }
+  });
+
   test("a full disk during the last scan reports the failure and leaves unsaved work for the next scan", async () => {
     const at = await setup();
     at.join();
