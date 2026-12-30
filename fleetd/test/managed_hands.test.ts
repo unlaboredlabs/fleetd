@@ -6,7 +6,7 @@ import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { FULL_OUTPUT } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
-import { type Fault, type Faults } from "./fake-managed.ts";
+import { type Fault, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, useCgroup, done, setup } from "./managed_hands_kit.ts";
 
@@ -118,6 +118,51 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       endedSpy.mockRestore();
       savedSpy.mockRestore();
       process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  test("Files.steps closes its generator when stopped early for disk room, leaking no file descriptors", async () => {
+    const at = await setup();
+    await at.place.close();
+    const openFds = (needle: string) =>
+      fs.readdirSync("/proc/self/fd").flatMap((fd) => {
+        try {
+          const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+          return target.includes(needle) ? [target] : [];
+        } catch {
+          return [];
+        }
+      });
+    const state = join(at.dir, "state-fdleak");
+    const big = at.file("big.bin");
+    writeFileSync(big, Buffer.alloc(128 << 20));
+    const orig = fs.statfsSync;
+    let flip = Infinity;
+    let n = 0;
+    const spy = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => {
+      const st = orig(p, opts) as fs.StatsFs;
+      return String(p).startsWith(state) && ++n >= flip ? { ...st, bavail: 0 } : st;
+    }) as typeof fs.statfsSync);
+    try {
+      const place = await Place.open({ ...at.options, state, base: 1, rested: join(at.dir, "rested") });
+      done.push(() => place.close());
+      at.record.us = 1;
+      const [a, b] = link();
+      place.join(a);
+      at.keeper.join(b);
+      await at.gate();
+      n = 0;
+      flip = 3;
+      a.close();
+      await waitFor(() => n >= flip, 5_000, "statfs check during rest");
+      await Bun.sleep(100);
+      expect(openFds("big.bin")).toEqual([]);
+      await place.close();
+      expect(openFds("big.bin")).toEqual([]);
+      rmSync(big);
+      expect(openFds("big.bin")).toEqual([]);
+    } finally {
+      spy.mockRestore();
     }
   });
 

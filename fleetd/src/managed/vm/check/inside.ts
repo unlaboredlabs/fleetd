@@ -828,7 +828,22 @@ await wall("a squeezed peer still reads and runs git status, and 150,000 files o
   try {
     manyPlace.keeper.begin("crowd", [
       "python3", "-c",
-      'import os, subprocess\nfor d in range(150):\n p = f"many/{d}"\n os.makedirs(p, exist_ok=True)\n for i in range(1000):\n  open(f"{p}/{i}", "w").close()\nsubprocess.run(["sh", "-c", \'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true\'], check=False)',
+      'import os, subprocess\n'
+      + 'def fill(name, leave):\n'
+      + ' st = os.statvfs(os.environ["HOME"])\n'
+      + ' n = max(0, st.f_bavail * st.f_frsize - leave)\n'
+      + ' if n: subprocess.run(["fallocate", "-l", str(n), f"{os.environ[\'HOME\']}/{name}"], check=True)\n'
+      + 'fill("pad1", 12 << 20)\n'
+      + 'for d in range(149):\n'
+      + ' p = f"many/{d}"\n'
+      + ' os.makedirs(p, exist_ok=True)\n'
+      + ' for i in range(1000):\n'
+      + '  open(f"{p}/{i}", "w").close()\n'
+      + 'fill("pad2", 1 << 20)\n'
+      + 'os.makedirs("many/149", exist_ok=True)\n'
+      + 'for i in range(1000):\n'
+      + ' open(f"many/149/{i}", "w").close()\n'
+      + 'subprocess.run(["sh", "-c", \'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true\'], check=False)',
     ], { cwd: many.work });
     await wait("150k files + full disk end", () => !!manyPlace.record.ops.get("crowd")?.end, 60_000);
     same(statfsSync(many.files.work).bavail, 0, "150k disk not full");

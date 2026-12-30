@@ -135,6 +135,8 @@ export class Files {
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
       throw e;
+    } finally {
+      all.return(undefined);
     }
     if (!room) this.notices.lost = true;
     return room;
