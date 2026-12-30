@@ -268,16 +268,17 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       await git.advance(service, team, repo, base, from, sha, { branch, tip: landing.tip }, beforeWrite);
     } catch (error) {
       // A refused mutation never reached the refs. A lost answer or server error can still be followed by a write.
-      if (error instanceof GithubRateLimited || (error instanceof GithubError &&
-          (error.code === "graphql_refused" || (error.status !== undefined && error.status >= 400 && error.status < 500)))) {
-        await rows(service, team, (tx) => own.refused(tx, repo, n, attempt));
-      }
+      const refused = error instanceof GithubRateLimited || (error instanceof GithubError &&
+        (error.code === "graphql_refused" || (error.status !== undefined && error.status >= 400 && error.status < 500)));
+      if (refused) await rows(service, team, (tx) => own.refused(tx, repo, n, attempt));
       if (!(error instanceof GithubError)) throw error;
       const at = (await host.branchSha(service, team, repo, base)).toLowerCase();
       if (!(await host.contains(service, team, repo, sha, at))) {
         if ((await shaOf(service, team, repo, branch)) !== landing.tip) throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
         throw at === from ? error : new GithubError(BASE_MOVED, 405);
       }
+      // A refused write cannot take credit for someone else moving the ref.
+      if (refused) throw error;
     }
     await landed(service, team, before, sha);
     return sha;

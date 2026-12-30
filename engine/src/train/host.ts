@@ -217,7 +217,9 @@ export type Pull = {
   closed_at?: string | null;
   /** When it merged, and who merged it: a person, or another tool, when it merged without the train. */
   merged_at?: string | null;
-  merged_by?: { login: string; type?: string } | null;
+  merged_by?: { login: string; type?: string; id?: number } | null;
+  /** Numeric user id of the configured App's bot, distinct from its App id. */
+  trainBotId?: number;
   /** GitHub's word for whether it merges into its base: false when it conflicts, null while it works it out. */
   mergeable?: boolean | null;
   /**

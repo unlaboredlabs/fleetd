@@ -4,6 +4,7 @@
 // team; a repo is stored lowercased, as the train has it.
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import { next, type Tx } from "../area.ts";
+import { openFor } from "./records.ts";
 
 export type OwnChange = {
   repo: string;
@@ -199,10 +200,18 @@ const landKey = (repo: string, number: number) => `land:${repo.toLowerCase()}:${
 export async function advancing(tx: Tx, change: OwnChange, attempt: string, now: number): Promise<void> {
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
     values (${landKey(change.repo, change.number)}, ${attempt}, ${change.repo}, ${change.landing!.base}, ${now}, ${change.base})`;
+  // tried also tracks refused commits so we can detect an owner putting one on main.
+  // Only an outstanding write for this attempt can prove a recovered train landing.
+  const current = await openFor(tx, change.repo, change.number);
+  if (current) await tx`update train_waits set state = jsonb_set(state::jsonb, '{attempt,advance}', to_jsonb(${attempt}::text))::text
+    where change_id = ${current.changeId} and kind = 'change_checks' and head = ${change.landing!.sha}`;
 }
 
 export async function refused(tx: Tx, repo: string, number: number, attempt: string): Promise<void> {
   await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind = ${attempt}`;
+  const current = await openFor(tx, repo, number);
+  if (current) await tx`update train_waits set state = (state::jsonb #- '{attempt,advance}')::text
+    where change_id = ${current.changeId} and kind = 'change_checks' and state::jsonb #>> '{attempt,advance}' = ${attempt}`;
 }
 
 export async function pending(tx: Tx, repo: string, number: number) {

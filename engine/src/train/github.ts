@@ -17,6 +17,7 @@ import { TRAIN_CONTEXT, TRAIN_MARK } from "fleetd/hub/train/text";
 import { perInstance, type Service } from "../area.ts";
 import { FetchRefused, guardedFetch } from "../artifacts/fetch.ts";
 import type { At } from "../github/login.ts";
+import { botUser } from "../github/bot_user.ts";
 import { DEPS } from "../github/deps.ts";
 import { BODY_MAX_BYTES } from "../github/client.ts";
 import { type Auth, forRepo, type Github, GithubError, NoLogin, rateLimitedUntil, unanswered, whole } from "../github/index.ts";
@@ -178,7 +179,7 @@ export function reportedOn(service: Service, team: string, repo: string): Known 
 }
 
 /** The train's GitHub through `open`: the team's App (`forRepo`) by default. */
-export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId): Full<TrainGithub> {
+export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId, appSlug = DEPS.app?.slug): Full<TrainGithub> {
   const call = caller(open);
   const pushes: TrainGithub["pushes"] = (service, team, repo, branch) =>
     call(service, team, repo, async (g, auth) => {
@@ -216,7 +217,15 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
     await service.db.transaction(team, (tx) => changed(tx, repo, n, service.clock.now()));
   };
   return {
-    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => (await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true })) as Pull),
+    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => {
+      const pull = await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true }) as Pull;
+      // GitHub reports the bot account's id in merged_by, not the App installation or App id.
+      if (pull?.merged && appSlug && pull.merged_by?.type === "Bot" && pull.merged_by.login.toLowerCase() === `${appSlug}[bot]`) {
+        const bot = await botUser(g.endpoints.api, `${appSlug}[bot]`).catch(() => undefined);
+        if (bot?.id) pull.trainBotId = bot.id;
+      }
+      return pull;
+    }),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
     checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {

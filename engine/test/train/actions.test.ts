@@ -267,7 +267,7 @@ ownTest("a policy change in CI and a later outside merge never authorize the tra
   expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
 });
 
-for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused"] as const) {
+for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused", "lost from App", "before attempt", "other bot", "refused from App"] as const) {
   ownTest(`a person's merge request, GitHub reply ${reply}, is credited only for a confirmed landing on that head`, async ({ a, time }) => {
     const number = 72;
     const h = hubOf(a);
@@ -280,10 +280,23 @@ for (const reply of ["normal", "cut short", "cut short after push", "lost", "ref
     const ada = await client(a);
     const input = { repo, number };
     expect(await ada.call("pr_merge", input)).toMatchObject({ asked: true });
-    const confirmed = reply === "normal" || reply === "cut short";
-    const login = reply === "refused" ? "another[bot]" : "sam";
+    const confirmed = reply === "normal" || reply === "cut short" || reply === "lost from App";
+    const bot = ["lost from App", "before attempt", "other bot", "refused from App"].includes(reply);
+    const login = bot ? "fleetd[bot]" : reply === "refused" ? "another[bot]" : "sam";
     h.onMerge = () => {
       if (reply === "normal") return;
+      if (bot) {
+        const pull = h.pulls.get(number)!;
+        pull.merged_by = { login, type: "Bot", id: reply === "other bot" ? 43 : 42 };
+        pull.trainBotId = 42;
+        pull.merged_at = new Date(time.ms + (reply === "before attempt" ? -1000 : 1000)).toISOString();
+        if (reply !== "refused from App") {
+          h.unanswered.add(number);
+          return;
+        }
+        Object.assign(pull, { state: "closed", merged: true, merge_commit_sha: sha("c", number) });
+        throw new GithubError("Refused", 405);
+      }
       if (reply === "cut short after push") pushed(a, number);
       h.pulls.set(number, { ...h.pulls.get(number)!, state: "closed", merged: true, merge_commit_sha: sha("c", number),
         merged_by: { login, type: reply === "refused" ? "Bot" : "User" } });
@@ -295,6 +308,7 @@ for (const reply of ["normal", "cut short", "cut short after push", "lost", "ref
     time.ms += 120_000;
     await settle(a);
     expect(h.tried).toBe(1);
+    if (reply === "lost from App") expect(h.merges).toHaveLength(1);
     const c = await change(a, id);
     expect(c.state).toBe("merged");
     expect(!!c.byHand).toBe(!confirmed);
@@ -309,6 +323,31 @@ for (const reply of ["normal", "cut short", "cut short after push", "lost", "ref
     }
   });
 }
+
+for (const follower of [false, true]) ownTest(`a ${follower ? "follower" : "batch"} merged on GitHub between polls keeps its own checks on each member`, async ({ a }) => {
+  squashes(a);
+  const h = hubOf(a);
+  await readyTogether(a, [21, 22]);
+  await settle(a);
+  if (follower) {
+    const lead = h.pulls.get(batchPr(h))!;
+    await readyTogether(a, [23, 24]);
+    await settle(a);
+    expect(batchPr(h)).not.toBe(lead.number);
+    h.runs.set(lead.head.sha, [run("check", "success")]);
+  }
+  const batch = h.pulls.get(batchPr(h))!;
+  h.runs.set(batch.head.sha, [run("batch-only", "success")]);
+  Object.assign(batch, { state: "closed", merged: true, merged_by: { login: "outside" }, merge_commit_sha: sha("c", batch.number) });
+  await settle(a);
+  const ada = await client(a);
+  for (const number of follower ? [21, 22, 23, 24] : [21, 22]) {
+    const { record } = await ada.call<PrGetOutput>("pr_get", { repo, number });
+    expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
+    expect(record?.allowedBy).toBeUndefined();
+    expect(record?.checks).toContainEqual({ name: "batch-only", result: "success", sha: batch.head.sha });
+  }
+});
 
 ownTest("a PR merged separately never inherits the rejected batch's checks", async ({ a, time }) => {
   squashes(a);
@@ -342,6 +381,14 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
   h.runs.set(h.pulls.get(batch)!.head.sha, [run("check", "success")]);
   await settle(a);
   expect((await change(a, first!)).state).toBe("merged");
+  const [old] = await db.admin`select data from change_history where team_id = ${a} and repo = ${repo}
+    and number = 22 and data ->> 'what' = 'landed'`;
+  expect(old?.data).toMatchObject({ head: sha("a", 22), sha: (await change(a, first!)).mergedSha,
+    allowedBy: { rule: "Merge train" }, checks: [{ name: "check", result: "success", sha: h.pulls.get(batch)!.head.sha }] });
+  const next = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 22 });
+  expect(next.pr.state).toBe("open");
+  expect(next.record?.landed).toBeUndefined();
+  expect(next.record?.allowedBy).toBeUndefined();
   const { projectRef, workstreamId } = at[a]!;
   await expect(enqueue(deps, one.service, a, projectRef, { workstreamId, prUrl: prUrl(repo, 21) })).rejects.toThrow("closed");
   let shared = true;
