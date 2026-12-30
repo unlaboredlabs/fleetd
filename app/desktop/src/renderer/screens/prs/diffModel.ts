@@ -11,6 +11,7 @@ export const DIFF_PAGE = 200;
 export type DiffMode = "unified" | "split";
 
 export interface DraftAnchor {
+  readonly headSha?: string | undefined;
   readonly path: string;
   readonly line: number;
   readonly side: "old" | "new";
@@ -30,6 +31,7 @@ export type DiffRow =
 
 /** One loaded page of a file's diff. Its identity keys the page's highlighting. */
 export interface Page {
+  readonly headSha?: string | undefined;
   readonly path: string;
   readonly offset: number;
   readonly lines: readonly DiffLine[];

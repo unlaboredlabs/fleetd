@@ -134,6 +134,35 @@ function trainCase(name: string, run: (w: World, start: string) => Promise<void>
   }, 60_000);
 }
 
+trainCase("a late request and the first of 51 draft threads send a direct landing back to review", async (w, start) => {
+  const branch = "agent-a";
+  const head = await w.write(branch, { a: "one\n" });
+  const id = await w.direct(branch, "Add a");
+  w.host.pulls.set(37, { number: 37, branch, head, base: "main", title: "Add a", body: "", closed: false, labels: new Set(), createdMs: w.now() });
+  await db.admin`update own_changes set host_marker = gen_random_uuid(), host_pr = 37 where team_id = ${w.teamId}`;
+  let late = false;
+  let resolved = false;
+  w.onCall = (at) => { if (at === "before advance") late = true; };
+  const person = { authorAssociation: "MEMBER", author: { login: "ada" } };
+  w.host.github.people = async (_s, _t, _r, _ids, before) => {
+    const more = { hasPreviousPage: true, startCursor: "earlier" };
+    const last = { hasPreviousPage: false };
+    return { repository: { p37: {
+      reviews: before?.reviews ? { pageInfo: last, nodes: [{ ...person, databaseId: 1, state: "CHANGES_REQUESTED", body: "test the edge" }] }
+        : { pageInfo: late && !resolved ? more : last, nodes: [] },
+      reviewThreads: before?.threads ? { pageInfo: last, nodes: [{ isResolved: false, comments: { nodes: [{ ...person, databaseId: 2, body: "handle zero" }] } }] }
+        : { pageInfo: late && !resolved ? more : last, nodes: Array(50).fill({ isResolved: true }) },
+    } } };
+  };
+  await w.until(async () => late && (await w.change(id)).state === "reviewing" && w.told.some((text) => text.includes("handle zero")));
+  expect(w.told.join(" ")).toContain("test the edge");
+  await w.pass(120_000);
+  expect(await w.host.tip("main")).toBe(start);
+  expect((await w.change(id)).state).toBe("reviewing");
+  resolved = true;
+  await w.until(async () => (await w.change(id)).state === "merged");
+});
+
 trainCase("even in verify_after a direct change needs green checks before main", async (w, start) => {
   // GitHub itself would allow this push. The train has to refuse it.
   w.host.requires = [];

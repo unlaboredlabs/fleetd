@@ -342,7 +342,7 @@ export type TrainGithub = {
    */
   comment(service: Service, team: string, repo: string, number: number, body: string, id: number | undefined, ref?: string): Promise<number | string>;
   /** People's reviews on the repo's PRs `numbers`: the data of the hub's query (`peopleQuery`). */
-  people(service: Service, team: string, repo: string, numbers: number[]): Promise<unknown>;
+  people(service: Service, team: string, repo: string, numbers: number[], before?: { reviews?: string; threads?: string }): Promise<unknown>;
   /** The checks the base requires: its branch protection's and its rulesets' required status checks. */
   required(service: Service, team: string, repo: string, base: string, fresh?: boolean): Promise<RequiredChecks>;
   /**
@@ -395,11 +395,12 @@ export type TrainGithub = {
   landed?(service: Service, team: string, repo: string, number: number, sha: string, checkedBase: CheckedBase): Promise<MergeOutcome | undefined>;
   /** Creates the branch `branch` at `sha`; deletes it (none there counts as deleted). The batch's scratch branch. */
   createBranch(service: Service, team: string, repo: string, branch: string, sha: string): Promise<void | Unsupported>;
-  deleteBranch(service: Service, team: string, repo: string, branch: string): Promise<void>;
+  /** For a direct change, only drop a temporary ref still at the supplied commit. */
+  deleteBranch(service: Service, team: string, repo: string, branch: string, before?: string): Promise<void>;
   /** Merges `sha` into `branch` on GitHub, a merge commit with `message`. */
   mergeInto(service: Service, team: string, repo: string, branch: string, sha: string, message: string): Promise<BranchMerge | Unsupported>;
   /** Opens a PR from `head` into `base`: its number. */
-  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string): Promise<number>;
+  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string, draft?: boolean): Promise<number>;
   /** Comments `comment` on the PR, and closes it. */
   close(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Re-runs Actions job `job` on its own; re-runs every job of finished workflow run `run`, as a new attempt. */

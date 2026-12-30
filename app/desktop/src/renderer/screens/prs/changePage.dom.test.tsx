@@ -22,7 +22,6 @@ import { DataProvider } from "../../src/data/react";
 import { preloadToasts, Toaster } from "../../ui/primitives/Toast";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { domRoot, settle } from "../dom.test-util";
-import { DiffPane } from "./DiffPane";
 import { PrDetail } from "./PrDetail";
 
 const REPO = "acme/cloud";
@@ -395,7 +394,7 @@ it("keeps older servers working when can, threads, record, hold, and hostPr are 
   expect(dom.host.querySelector('textarea[aria-label="Add a comment"]')).toBeNull();
 });
 
-it("renders inline threads on diff lines, collapses resolved threads, and posts a new inline comment", async () => {
+it.each([C12, 3726])("shows threads and anchors a new line comment on C12 opened through %i", async (number) => {
   const threads: ChangeThread[] = [
     {
       id: "th-open",
@@ -418,7 +417,7 @@ it("renders inline threads on diff lines, collapses resolved threads, and posts 
     },
   ];
   detail = {
-    pr: makeRow(C12),
+    pr: makeRow(C12, { hostPr: { number: 3726, url: PR_URL } }),
     body: "",
     checks: [],
     history: [],
@@ -428,7 +427,9 @@ it("renders inline threads on diff lines, collapses resolved threads, and posts 
     threads,
   };
 
-  await render(<DiffPane repo={REPO} number={C12} threads={threads} canComment now={NOW} />);
+  await render(
+    <PrDetail repo={REPO} number={number} row={undefined} nowMs={NOW} tab="changes" onTab={() => undefined} onBack={() => undefined} githubSaid={false} />,
+  );
   await vi.waitFor(() => expect(dom.host.textContent).toContain("allChecksPassed"));
 
   // Open thread is visible; resolved thread is collapsed by default.
@@ -454,6 +455,7 @@ it("renders inline threads on diff lines, collapses resolved threads, and posts 
     path: "src/train.ts",
     line: 10,
     side: "new",
+    headSha: HEAD_SHA,
     text: "Nice and readable.",
   });
 });
@@ -595,8 +597,7 @@ it("shows Allowed by when a person let it land or a rule was waived", async () =
   expect(dom.host.textContent).toContain("Sam · Waived migrations check");
 });
 
-it("hides Reply and Resolve on general GitHub PR comments while keeping them on PR review threads", async () => {
-  const PR_NUM = 3726;
+it.each([3726, C12])("hides Reply and Resolve only on general GitHub comments on %i", async (PR_NUM) => {
   const PR_URL = `https://github.com/${REPO}/pull/${String(PR_NUM)}`;
   detail = {
     pr: makeRow(PR_NUM, { url: PR_URL }),

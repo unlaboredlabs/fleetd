@@ -166,12 +166,14 @@ export function ours(body: string): boolean {
 }
 
 /** The query for PRs `numbers` of the repo in `$owner/$name`. */
-export function peopleQuery(numbers: number[]): string {
+export function peopleQuery(numbers: number[], paged = false): string {
+  const variables = paged ? ", $reviews: String, $threads: String" : "";
+  const page = (cursor: string) => paged ? `, before: $${cursor}) { pageInfo { hasPreviousPage startCursor }` : ") {";
   const prs = numbers.map((n) => `p${n}: pullRequest(number: ${Math.trunc(n)}) { ...F }`).join(" ");
   return (
-    `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${prs} } } ` +
-    "fragment F on PullRequest { author { login } reviews(last: 100) { nodes { databaseId state body url authorAssociation author { login __typename } } } " +
-    `reviewThreads(last: ${THREADS}) { nodes { isResolved isOutdated path line originalLine ` +
+    `query($owner: String!, $name: String!${variables}) { repository(owner: $owner, name: $name) { ${prs} } } ` +
+    `fragment F on PullRequest { author { login } reviews(last: 100${page("reviews")} nodes { databaseId state body url authorAssociation author { login __typename } } } ` +
+    `reviewThreads(last: ${THREADS}${page("threads")} nodes { isResolved isOutdated path line originalLine ` +
     `comments(first: ${COMMENTS}) { nodes { databaseId body url authorAssociation author { login __typename } } } } } }`
   );
 }
@@ -179,7 +181,8 @@ export function peopleQuery(numbers: number[]): string {
 export type ReviewNode = { databaseId?: unknown; state?: unknown; body?: unknown; url?: unknown; authorAssociation?: unknown; author?: Author };
 export type CommentNode = { id?: unknown; databaseId?: unknown; body?: unknown; url?: unknown; authorAssociation?: unknown; author?: Author };
 export type ThreadNode = { isResolved?: unknown; isOutdated?: unknown; path?: unknown; line?: unknown; originalLine?: unknown; comments?: { nodes?: CommentNode[] } };
-export type PullNode = { author?: Author; reviews?: { nodes?: ReviewNode[] }; reviewThreads?: { nodes?: ThreadNode[] } } | null;
+type PeoplePage<T> = { nodes?: T[]; pageInfo?: { hasPreviousPage: boolean; startCursor?: string } };
+export type PullNode = { author?: Author; reviews?: PeoplePage<ReviewNode>; reviewThreads?: PeoplePage<ThreadNode> } | null;
 
 export type OpenFindingsOptions = {
   /** Configured GitHub App slug, when known. Without `appPersonComments` or `appSlug`, bot comments are never attributed to a person. */

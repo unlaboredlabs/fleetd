@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import type { Change, PrListOutput } from "fleetd/contracts";
+import { ownNumber } from "fleetd/shared/git_host";
+import type { Change, PrFilesOutput, PrListOutput } from "fleetd/contracts";
 import { area as app } from "../../src/app/area.ts";
 import * as dbs from "../../src/db.ts";
 import type { Deps } from "../../src/github/app.ts";
@@ -484,5 +485,75 @@ test("one who goes down a list faster than GitHub gives its pages finds the next
     Object.assign(gh, { graphql, installs });
     ws.close();
     await live.stop();
+  }
+});
+
+test("the list shows a change once and either number pages the checked commit's files after landing", async () => {
+  const t = await team(db, "direct");
+  const { projectRef } = await project(db, t, "m1", "shop");
+  await bound(db.admin, t, { id: 11, account: "acme" });
+  const repo = "acme/web";
+  const number = ownNumber(1);
+  const base = "b".repeat(40);
+  const tip = "c".repeat(40);
+  await asTeam(t, async (tx) => {
+    await tx`insert into trains (repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'shop', 0)`;
+    await tx`insert into own_changes (repo, number, branch, base, title, created_ms, closed_ms, tip, landing_base, landing_sha, landed_sha, host_pr, host_closed)
+      values (${repo}, ${number}, 'work', 'main', 'Cart', ${now - 100}, ${now}, ${tip}, ${base}, ${HEAD}, ${HEAD}, 5, true)`;
+  });
+  const was = gh.extra;
+  const path = `/repos/${repo}/compare/${base}...${HEAD}`;
+  const files = Array.from({ length: 101 }, (_, i) => ({ filename: `${i}.ts`, status: "added", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+a\n+b" }));
+  gh.extra = (request, url) => url.pathname === path ? Response.json({ files }) : was?.(request, url);
+  try {
+    const reader = await mcpClient([one.httpPort], "direct", await key(db, t, "reader", { role: "read" }));
+    const list = await reader.call<PrListOutput>("pr_list", { projectRef });
+    expect(list.prs).toMatchObject([{ title: "Cart", state: "merged", number, hostPr: { number: 5, url: PR } }]);
+    expect(await reader.call("pr_get", { repo, number: 5 })).toMatchObject({
+      headSha: HEAD, changedFiles: 101, additions: 202, deletions: 0, pr: { number, title: "Cart", state: "merged" },
+    });
+    const first = await reader.call<PrFilesOutput>("pr_files", { repo, number });
+    expect(first).toMatchObject({ headSha: HEAD, total: 101, nextOffset: 100 });
+    expect(first.files).toHaveLength(100);
+    expect(await reader.call("pr_files", { repo, number: 5, offset: first.nextOffset })).toMatchObject({ files: [{ path: "100.ts" }] });
+    expect(await reader.call("pr_diff", { repo, number, path: "100.ts", limit: 1 })).toMatchObject({ headSha: HEAD, nextOffset: 1, total: 3 });
+    // An outside merge of a newer writer revision clears the prepared commit. The linked PR retains its files.
+    await asTeam(t, (tx) => tx`update own_changes set landing_sha = null, landing_base = null, tip = ${tip} where number = ${number}`);
+    expect(await reader.call("pr_get", { repo, number })).toMatchObject({ headSha: tip, changedFiles: 1, additions: 3, deletions: 1 });
+    expect(await reader.call("pr_files", { repo, number })).toMatchObject({ files: [{ path: "a.ts" }], total: 1 });
+    expect(await reader.call("pr_diff", { repo, number, path: "a.ts" })).toMatchObject({ total: 3 });
+    expect(gh.asked.filter((a) => a.path === path)).toHaveLength(1);
+    expect(gh.asked.some((a) => a.path.includes(`/pulls/${number}`))).toBe(false);
+  } finally {
+    gh.extra = was;
+  }
+});
+
+test("an entire host page of drafts still leads to the older outside PR", async () => {
+  const t = await team(db, "drafts");
+  const { projectRef } = await project(db, t, "m1", "shop");
+  const repo = "acme/shop";
+  await asTeam(t, async (tx) => {
+    await tx`insert into trains (repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'shop', 0)`;
+    await tx`insert into own_changes (repo, number, branch, base, title, created_ms, host_pr)
+      select ${repo}, ${ownNumber(0)}::bigint + n, n::text, 'main', 'Work', ${now}::bigint + n, n from generate_series(2, 51) n`;
+  });
+  const row = (number: number) => ({
+    number, title: "Work", state: "OPEN", isDraft: true, headRefName: "work", headRefOid: HEAD, statusCheckRollup: [],
+    createdAt: new Date(now + number).toISOString(), updatedAt: new Date(now + number).toISOString(),
+  });
+  const page = spyOn(PrReads.prototype, "page").mockImplementation(async (_repo, closed, after) => ({
+    value: closed ? { pulls: [] } : after ? { pulls: [row(1)] } : { pulls: Array.from({ length: 50 }, (_, i) => row(51 - i)), next: "more" },
+  }));
+  try {
+    const reader = await mcpClient([one.httpPort], "drafts", await key(db, t, "reader", { role: "read" }));
+    const first = await reader.call<PrListOutput>("pr_list", { projectRef });
+    expect(first.prs).toHaveLength(50);
+    expect(first.nextCursor).toBeDefined();
+    const last = await reader.call<PrListOutput>("pr_list", { projectRef, cursor: first.nextCursor });
+    expect(last.prs.map((p) => p.number)).toEqual([1]);
+    expect(last.nextCursor).toBeUndefined();
+  } finally {
+    page.mockRestore();
   }
 });
