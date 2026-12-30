@@ -317,6 +317,61 @@ test("only optional skips wait two minutes from the last report, or its first ob
   }
 });
 
+test("a required skipped scan takes priority over a cancelled or failed build", async () => {
+  const t = await team(db, "scan-skipped");
+  const scan = { id: 2, name: "CodeQL", app: { slug: "github-advanced-security" }, status: "completed", conclusion: "skipped", head_sha: HEAD };
+  for (const conclusion of ["success", "cancelled", "failure", null]) {
+    const build = { id: 1, name: "build", head_sha: HEAD, status: conclusion ? "completed" : "in_progress", conclusion };
+    answers = {
+      ...quiet(), ...checks(HEAD, [build, scan]),
+      [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses: [] },
+      [`${REPO}/branches/main/protection/required_status_checks`]: { contexts: ["build"] },
+      [`${REPO}/rules/branches/main`]: [{ type: "code_scanning", parameters: { code_scanning_tools: [{ tool: "CodeQL" }] } }],
+    };
+    const { read } = await directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1");
+    expect(read).toMatchObject({ kind: "red", runs: [{ name: "CodeQL (skipped)", conclusion: "skipped" }] });
+  }
+});
+
+test("only the configured App's own train status can wait until after CI", async () => {
+  const host = trainGithub(open, 12345);
+  const t = await team(db, "train-status");
+  const build = { id: 1, name: "build", head_sha: HEAD, status: "completed", conclusion: "success", app: { id: 15368 } };
+  const context = "fleetd/train";
+  const run = { ...build, id: 2, name: context };
+  const ready = async (appId: number, runs: CheckRun[], statuses: unknown[] = []) => {
+    answers = {
+      ...quiet(), ...checks(HEAD, runs),
+      [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses },
+      [`${REPO}/branches/main/protection/required_status_checks`]: { checks: [{ context: "build" }, { context, app_id: appId }] },
+    };
+    return passed(host, one.service, t, "acme/web", ownNumber(1), "main", HEAD);
+  };
+  expect(await ready(12345, [build])).toBe(true);
+  expect((await directCi(host, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read.kind).toBe("green");
+  expect(await ready(12345, [build], [{ context, state: "success" }])).toBe(true);
+  expect(await ready(12345, [build, { ...run, conclusion: "failure" }])).toBe(false);
+  expect(await ready(15368, [])).toBe(false);
+  expect((await directCi(host, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read.kind).toBe("pending");
+  expect(await ready(15368, [build], [{ context, state: "success" }])).toBe(false);
+  expect(await ready(15368, [build, run])).toBe(true);
+  expect(await ready(15368, [build, { ...run, app: { id: 12345 } }])).toBe(false);
+});
+
+test("a status without a verifiable App cannot stand in for a pinned check", async () => {
+  const t = await team(db, "pinned-status");
+  const context = "external-ci";
+  answers = {
+    ...quiet(),
+    [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses: [{ context, state: "success", creator: { login: "ci[bot]" } }] },
+    [`${REPO}/rules/branches/main`]: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context, integration_id: 12345 }] } }],
+  };
+  const read = async () => (await directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read;
+  expect(await read()).toMatchObject({ kind: "red", runs: [{ name: "external-ci (GitHub does not identify the App behind this status. Use a check run from App 12345.)" }] });
+  answers[`${REPO}/commits/${HEAD}/check-runs`] = { total_count: 1, check_runs: [{ id: 1, name: context, app: { id: 12345 }, status: "completed", conclusion: "success", head_sha: HEAD }] };
+  expect((await read()).kind).toBe("green");
+});
+
 test("the final direct check enforces the required App and the repo's current fast checks", async () => {
   const branch = `${REPO}/branches/main`;
   const classic = `${branch}/protection/required_status_checks`;
@@ -372,7 +427,7 @@ test("what a base's rules wait for on a green head: the organization's workflow 
   expect(await read(scan, [], [check("CodeQL", "success", "github-advanced-security")])).toEqual(["green", []]);
   const skipped = check("CodeQL", "skipped", "github-advanced-security");
   expect(await read(scan, [], [skipped])).toEqual(["green", []]);
-  expect(await read(scan, [], [skipped], true)).toEqual(["red", ["CodeQL (a required scan)"]]);
+  expect(await read(scan, [], [skipped], true)).toEqual(["red", []]);
   expect((await ruledRuns(github, one.service, workspace, "acme/web", "main", HEAD, [skipped], true)).read)
     .toMatchObject({ kind: "red", runs: [{ name: "CodeQL (skipped)" }] });
   // Rules GitHub doesn't give, or in a shape fleetd doesn't know, are waited for.

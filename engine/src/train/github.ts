@@ -17,6 +17,7 @@ import { TRAIN_CONTEXT, TRAIN_MARK } from "fleetd/hub/train/text";
 import { perInstance, type Service } from "../area.ts";
 import { FetchRefused, guardedFetch } from "../artifacts/fetch.ts";
 import type { At } from "../github/login.ts";
+import { DEPS } from "../github/deps.ts";
 import { BODY_MAX_BYTES } from "../github/client.ts";
 import { type Auth, forRepo, type Github, GithubError, NoLogin, rateLimitedUntil, unanswered, whole } from "../github/index.ts";
 import { changed, kept, KEPT_MS } from "../github/told.ts";
@@ -177,7 +178,7 @@ export function reportedOn(service: Service, team: string, repo: string): Known 
 }
 
 /** The train's GitHub through `open`: the team's App (`forRepo`) by default. */
-export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
+export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId): Full<TrainGithub> {
   const call = caller(open);
   const pushes: TrainGithub["pushes"] = (service, team, repo, branch) =>
     call(service, team, repo, async (g, auth) => {
@@ -300,7 +301,8 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         const namesOf = (checks: Check[]) => checks.flatMap(({ context, integration_id, app_id }) => {
           if (!context) return [];
           const appId = integration_id ?? app_id;
-          if (appId && appId > 0) sources.push({ name: context, appId });
+          // The train posts its own status only after CI passes. A different App can require a real job of that name.
+          if (appId && appId > 0 && !(context === TRAIN_CONTEXT && appId === trainAppId)) sources.push({ name: context, appId });
           return [context];
         });
         const classicOf = (p?: Classic | null) => Array.isArray(p?.contexts) || Array.isArray(p?.checks)

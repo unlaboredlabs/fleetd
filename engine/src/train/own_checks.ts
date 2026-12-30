@@ -69,17 +69,25 @@ export async function directCi(host: TrainGithub, service: Service, team: string
     if (gone.length) ci = decide(gone);
   }
   const strict = directChecks(sha, required, reports);
-  if (strict.kind === "red") return { ...ci, read: strict };
-  if (ci.read.kind === "red") return ci;
-  // A skipped scan can be a required failure even while other checks are pending.
-  if (ci.read.kind === "pending" && !reports.some((r) => r.conclusion === "skipped")) return ci;
+  // A required skip is final, even beside a cancelled or failed job that the train would retry.
   const ruled = await ruledRuns(host, service, team, repo, base, sha, reports, true);
+  if (ruled.read.kind === "red" && ruled.read.runs.some((r) => r.conclusion === "skipped")) return { ...ci, read: ruled.read };
+  if (strict.kind === "red") return { ...ci, read: strict };
+  // GitHub identifies the creator of a commit status, not its App. A login cannot prove an App pin.
+  for (const { name, appId } of required.sources ?? []) {
+    if (runs.some((r) => r.name === name && r.app?.id === appId)) continue;
+    if (statuses.some((s) => s.context === name && s.state !== "pending")) {
+      const why = `${name} (GitHub does not identify the App behind this status. Use a check run from App ${appId}.)`;
+      return { ...ci, read: { kind: "red", runs: [{ id: 0, status: "completed", conclusion: "failure", name: why }] } };
+    }
+  }
+  if (ci.read.kind === "red") return ci;
   if (ruled.read.kind === "red") return { ...ci, read: ruled.read };
   if (ruled.missing.length || ruled.read.kind === "pending") {
     return { ...ci, read: { kind: "pending" }, unreported: [...ci.unreported, ...ruled.missing] };
   }
   if (!reports.length) {
-    if (!fresh) return ci; // goneChecks decides whether CI applies.
+    if (!fresh && !required.sources?.some((s) => s.name === TRAIN_CONTEXT)) return ci; // goneChecks decides whether CI applies.
     if (fast?.set.length) return { ...ci, read: { kind: "pending" } };
   }
   if (ci.read.kind === "pending") return ci;

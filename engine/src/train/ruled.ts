@@ -38,8 +38,9 @@ export async function ruledRuns(github: TrainGithub, service: Service, team: str
   for (const tool of rules.scans) {
     const scan = runs.filter((r) => r.name === tool && r.app?.slug === "github-advanced-security");
     found.push(...scan);
-    skipped.push(...scan.filter((r) => r.conclusion === "skipped"));
-    if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
+    const skips = scan.filter((r) => r.conclusion === "skipped");
+    if (direct && skips.length) skipped.push(...skips);
+    else if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
   }
   // Each workflow's newest run for each event it started on.
   const wait = (its: HeadRun[], workflows: number, name: string) => {
