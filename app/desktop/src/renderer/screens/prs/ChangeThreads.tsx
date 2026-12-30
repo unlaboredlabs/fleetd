@@ -23,14 +23,17 @@ interface ThreadProps {
   readonly onJump?: (() => void) | undefined;
 }
 
+/** Whether a thread can be replied to and resolved (all threads on fleetd-own changes, and line review threads on GitHub PRs). */
+export const isResolvableThread = (number: number, thread: Pick<ChangeThread, "path">): boolean =>
+  isOwn(number) || thread.path !== undefined;
+
 /** One comment thread (either whole-change or inline under a diff line). */
 export function ThreadCard({ repo, number, thread, canComment, now, models, inline = false, onJump }: ThreadProps) {
   const live = useLive();
   const call = useChangeCall();
   const refetch = useRefetch();
   const resolved = thread.resolved !== undefined;
-  // On GitHub pull requests, general issue comments (no `path`) are not review threads and cannot be replied to or resolved.
-  const threadable = isOwn(number) || thread.path !== undefined;
+  const threadable = isResolvableThread(number, thread);
   const [expanded, setExpanded] = useState(!resolved);
   const [replying, setReplying] = useState(false);
   const [replyText, setReplyText] = useState("");

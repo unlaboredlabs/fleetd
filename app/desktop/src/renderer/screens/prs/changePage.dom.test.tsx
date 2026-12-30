@@ -237,6 +237,8 @@ it("renders a fleetd change (C12) with can-gated actions, record, strict checks,
   expect(text).toContain("migrations");
   expect(text).toContain("didn’t run");
   expect(text).toContain("Double-check empty check lists too.");
+  // On fleetd-only changes, whole-change threads (without path) count toward the Comments open total.
+  expect(dom.host.querySelector('section[aria-label="Comments"] h3')?.parentElement?.textContent).toContain("2 open");
   // No external link button on the header since pr.url is fleetd:// (not an https URL).
   expect(findButton("Open on GitHub")).toBeUndefined();
 
@@ -636,6 +638,9 @@ it("hides Reply and Resolve on general GitHub PR comments while keeping them on 
     />,
   );
 
+  // General GitHub PR comments are excluded from the open thread count: only the 1 open line thread counts.
+  expect(dom.host.querySelector('section[aria-label="Comments"] h3')?.parentElement?.textContent).toContain("1 open");
+
   const generalEl = dom.host.querySelector('[data-thread="IC_general_1"]');
   const reviewEl = dom.host.querySelector('[data-thread="PRRT_review_1"]');
   if (!generalEl || !reviewEl) throw new Error("Missing rendered threads");
@@ -681,4 +686,92 @@ it("hides Reply and Resolve on general GitHub PR comments while keeping them on 
     thread: "PRRT_review_1",
     resolved: true,
   });
+});
+
+it("omits Comments status when a GitHub PR has only general comments, and shows all resolved once line threads are resolved", async () => {
+  const PR_NUM = 89;
+  detail = {
+    pr: makeRow(PR_NUM, { url: `https://github.com/${REPO}/pull/${PR_NUM}` }),
+    body: "PR with general comments.",
+    checks: [],
+    history: [],
+    reviews: [],
+    links: {
+      pr: `https://github.com/${REPO}/pull/${PR_NUM}`,
+      checks: `https://github.com/${REPO}/pull/${PR_NUM}/checks`,
+      files: `https://github.com/${REPO}/pull/${PR_NUM}/files`,
+    },
+    threads: [
+      {
+        id: "IC_only_general",
+        comments: [
+          { id: "IC_only_general", by: { login: "dana" }, at: "2026-12-30T11:10:00.000Z", text: "Looks good." },
+        ],
+      },
+    ],
+  };
+
+  await render(
+    <PrDetail
+      repo={REPO}
+      number={PR_NUM}
+      row={undefined}
+      nowMs={NOW}
+      tab="overview"
+      onTab={() => undefined}
+      onBack={() => undefined}
+      githubSaid={false}
+    />,
+  );
+
+  // Only a general GitHub comment: omit open/resolved status from the Comments header.
+  expect(dom.host.querySelector('section[aria-label="Comments"] h3')?.parentElement?.textContent).toBe("Comments");
+
+  // With a general comment plus a resolved review thread, header shows "all resolved" (not "1 open").
+  const PR_RESOLVED = 90;
+  detail = {
+    pr: makeRow(PR_RESOLVED, { url: `https://github.com/${REPO}/pull/${PR_RESOLVED}` }),
+    body: "PR with a general comment and a resolved line thread.",
+    checks: [],
+    history: [],
+    reviews: [],
+    links: {
+      pr: `https://github.com/${REPO}/pull/${PR_RESOLVED}`,
+      checks: `https://github.com/${REPO}/pull/${PR_RESOLVED}/checks`,
+      files: `https://github.com/${REPO}/pull/${PR_RESOLVED}/files`,
+    },
+    threads: [
+      {
+        id: "IC_only_general",
+        comments: [
+          { id: "IC_only_general", by: { login: "dana" }, at: "2026-12-30T11:10:00.000Z", text: "Looks good." },
+        ],
+      },
+      {
+        id: "PRRT_resolved_1",
+        path: "src/train.ts",
+        line: 11,
+        side: "new",
+        resolved: { by: { login: "sam" }, at: "2026-12-30T11:25:00.000Z" },
+        comments: [
+          { id: "PRRC_r1", by: { login: "sam" }, at: "2026-12-30T11:20:00.000Z", text: "Resolved inline thread." },
+        ],
+      },
+    ],
+  };
+
+  await render(
+    <PrDetail
+      repo={REPO}
+      number={PR_RESOLVED}
+      row={undefined}
+      nowMs={NOW}
+      tab="overview"
+      onTab={() => undefined}
+      onBack={() => undefined}
+      githubSaid={false}
+    />,
+  );
+
+  expect(dom.host.querySelector('section[aria-label="Comments"] h3')?.parentElement?.textContent).toBe("Commentsall resolved");
 });

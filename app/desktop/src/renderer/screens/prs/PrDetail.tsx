@@ -19,7 +19,7 @@ import { readChangesAhead } from "./ahead";
 import { CheckIcon, ChecksMark, WithCode } from "./Bits";
 import { ChangeMenu, HoldButton, ReleaseButton } from "./ChangeActions";
 import { RecordChecks, RecordHistory, RecordReviewers } from "./ChangeRecordView";
-import { ChangeComments } from "./ChangeThreads";
+import { ChangeComments, isResolvableThread } from "./ChangeThreads";
 import { allowedByText, canAct, whoWords } from "./changeCalls";
 import { DiffPane } from "./DiffPane";
 import { Council } from "./Council";
@@ -550,9 +550,10 @@ function Rest({
   const council = councilOf(pr);
   const threads = data.threads ?? [];
   const canComment = canAct(data.can, "comment");
-  const openThreads = threads.filter((t) => t.resolved === undefined).length;
+  const resolvableThreads = threads.filter((t) => isResolvableThread(pr.number, t));
+  const openThreads = resolvableThreads.filter((t) => t.resolved === undefined).length;
   const commentsAside =
-    threads.length === 0 ? undefined : openThreads === 0 ? "all resolved" : openThreads === 1 ? "1 open" : `${String(openThreads)} open`;
+    resolvableThreads.length === 0 ? undefined : openThreads === 0 ? "all resolved" : openThreads === 1 ? "1 open" : `${String(openThreads)} open`;
   const record = data.record;
   const recordedReviewers = record?.reviewers ?? [];
   const hasRecordedHistory = (record?.history.length ?? 0) > 0;
