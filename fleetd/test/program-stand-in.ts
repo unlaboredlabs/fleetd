@@ -32,6 +32,7 @@ let planned = true;
 let active: string | undefined;
 const late: unknown[] = [];
 let joining = "";
+let queued: string | undefined;
 let activeText = "";
 const extraRequest = () => model([{ type: "tool_result", tool_use_id: "command", content: "stopped" }]);
 async function model(text: unknown, name?: string) {
@@ -49,7 +50,8 @@ for await (const raw of console) {
   if (type === "user") {
     const text = JSON.stringify(message.content);
     note("input " + uuid);
-    if (message.content === "Generate a short title") {
+    if (message.content === "Generate a short title" || message.content === "Review changes") {
+      if (message.content === "Review changes") queued = uuid;
       emit({ type: "command_lifecycle", command_uuid: uuid, state: "queued" });
       continue;
     }
@@ -64,7 +66,8 @@ for await (const raw of console) {
     active = uuid;
     activeText = text;
     receive(text);
-    const lateStart = text.includes("late start");
+    const short = message.content === "short" || message.content === "no";
+    const lateStart = short || text.includes("late start");
     const start = { type: "command_lifecycle", command_uuid: uuid, state: "started" };
     if (!lateStart) {
       if (late.length) late.push(start);
@@ -74,7 +77,7 @@ for await (const raw of console) {
       emit({ type: "assistant", message: { id: "reply", content: [{ type: "tool_use", id: "write", name: "Write", input: { file_path: "/work/a", content: "x" } }] } });
       emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "write", content: "ok" }] } });
     }
-    if (text.includes("try model") || text.includes("Read them again")) {
+    if (short || text.includes("try model") || text.includes("Read them again")) {
       const answer = model(message.content, lateStart ? "model-1" : undefined);
       // The next HTTP request overtakes stdout, but stdout itself stays in order.
       if (late.length) {
@@ -127,12 +130,28 @@ for await (const raw of console) {
     } else if (request.subtype === "interrupt" && active) {
       if (activeText.includes("extra request")) await extraRequest();
       const end = { type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active };
-      if (activeText.includes("title")) {
+      if (activeText.includes("reminder")) {
+        note("reminder " + await model([
+          { type: "tool_result", tool_use_id: "command", content: "stopped" },
+          { type: "text", text: "<system-reminder>\nDo not edit generated files.\n</system-reminder>" },
+        ]));
+        emit(end);
+      } else if (queued) {
+        receive("Review changes");
+        if (!activeText.includes("late end")) emit(end);
+        await Bun.sleep(50);
+        const answer = model("Review changes");
+        await Bun.sleep(50);
+        if (activeText.includes("late end")) emit(end);
+        emit({ type: "command_lifecycle", command_uuid: queued, state: "started" });
+        const status = await answer;
+        emit({ type: "result", subtype: "success", is_error: status !== 200, api_error_status: status, result: "done", user_message_uuid: queued });
+        queued = undefined;
+      } else if (activeText.includes("title")) {
         const before = model("Generate a short title");
         await Bun.sleep(50);
         emit(end);
         note("before end " + await before);
-        note("after end " + await model("Generate another title"));
       } else if (activeText.includes("late end")) late.push(end);
       else emit(end);
     }

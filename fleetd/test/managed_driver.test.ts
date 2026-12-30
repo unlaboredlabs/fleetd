@@ -803,39 +803,65 @@ test("claude: two Send now messages can both overtake the interrupted turns' std
   expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
 }, 15000);
 
-for (const how of ["Stop", "Send now"]) test(`claude: title requests before and after the old result cannot take the next question after ${how}`, async () => {
+for (const late of [false, true]) test(`claude: a queued boundary can ask before Send now, with the old result ${late ? "late" : "already read"}`, async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: late ? "hold late end" : "hold", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted));
+  client.send({ Send: { text: "Review changes", run_id: "queued", mode: "boundary" } });
+  await until(() => events.some(e => e.Queued?.run_id === "queued"));
+  client.send({ Send: { text: "late start try model next", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(["Review changes", "late start try model next"]);
+  expect(events.filter(e => e.RunEnded?.outcome.Completed).map(e => e.RunEnded.run_id)).toEqual(["queued", "next"]);
+}, 15000);
+
+for (const how of ["Stop", "Send now", "Send now with conflict"]) test(`claude: a title request cannot take a short message after ${how}`, async () => {
   const { client, service, events, seen } = await fixture("claude");
   service.reply = spent.claude;
   client.send({ Send: { text: "hold title", run_id: "old", mode: "plain" } });
   await until(() => events.some(e => e.RunStarted?.run_id === "old"));
   if (how === "Stop") {
-    // Even an exact match for a send awaiting withdrawal belongs to the old epoch.
+    // Even an exact match for a send awaiting withdrawal must be refused.
     client.send({ Send: { text: "Generate a short title", run_id: "queued", mode: "boundary" } });
     await until(() => events.some(e => e.Queued?.run_id === "queued"));
     client.send("Interrupt");
   }
-  service.refused.push("/work/a");
-  const text = "late start try model";
-  client.send({ Send: { text, run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
+  const conflict = how === "Send now with conflict";
+  if (conflict) service.refused.push("/work/a");
+  client.send({ Send: { text: "short", run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
   await until(() => events.some(e => e.RunEnded?.run_id === "next"));
   expect(seen()).toContain("before end 409");
-  expect(seen()).toContain("after end 409");
-  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text, expect.stringContaining("Read them again")]);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(conflict ? ["short", expect.stringContaining("Read them again")] : ["short"]);
 }, 15000);
 
-test("claude: Stop releases a matching request waiting for late stdout", async () => {
-  const { client, service, events, seen, request } = await fixture("claude");
+test("claude: a reminder beside a tool result cannot hold up Send now for no", async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold reminder", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted));
+  client.send({ Send: { text: "no", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(seen()).toContain("reminder 409");
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(["no"]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels the waiting question without a 409 error item`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
   client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
   await until(() => events.some(e => e.RunStarted?.run_id === "old"));
-  const text = "hold late start late end";
-  client.send({ Send: { text, run_id: "next", mode: "now" } });
+  const text = "late start try model slow stdout";
+  client.send({ Send: { text, run_id: "waiting", mode: "now" } });
   await until(() => seen().includes(text));
-  const answer = request({ messages: [{ role: "user", content: text }] });
-  await Bun.sleep(50);
-  client.send("Interrupt");
-  expect((await answer).status).toBe(409);
-  expect(service.requests).toEqual([]);
-});
+  await Bun.sleep(100);
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { text: "late start try model final", run_id: "final", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === (how === "Stop" ? "waiting" : "final")));
+  expect(events.find(e => e.RunEnded?.run_id === "waiting")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } });
+  expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(models(service)).toBe(how === "Stop" ? 0 : 1);
+}, 15000);
 
 test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {
   const f = await question("claude");

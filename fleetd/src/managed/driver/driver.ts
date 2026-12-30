@@ -64,15 +64,15 @@ export class ProgramHost {
   #active?: string;
   #runEpoch = 0;
   #turnChanged?: PromiseWithResolvers<void>;
-  #interruptedRequest?: string;
+  readonly #interruptedRequests = new Set<string>();
   readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
   /** Why Antigravity on a Google sign-in got no plan or no models. */
   #unready?: { code: number; message: string };
   /** The newest run and its start. */
   #ran?: { id: string; ms: number };
-  /** A queued send can start later. Only Send now or its first request fixes the run epoch before RunStarted. */
-  readonly #pending: { id: string; ms: number; text: string; sentEpoch: number; epoch?: number }[] = [];
+  /** Before RunStarted, Send now or the first model request can already identify the turn. */
+  readonly #pending: { id: string; ms: number; text?: string; epoch?: number }[] = [];
   /** Runs withdrawn before starting whose paired `RunEnded` should not settle a starting run. */
   readonly #withdrawn = new Set<string>();
   /** Resolves a model call that arrived before its run's `RunStarted`. */
@@ -107,7 +107,7 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker, id => this.#interruptedRequest === (this.#continuations.get(id) ?? id));
+    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker, id => this.#interruptedRequests.has(this.#continuations.get(id) ?? id));
     let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
@@ -211,6 +211,8 @@ export class ProgramHost {
     // A run given again must not stop what it runs, nor take the notice with it.
     if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
+      // Stop withdraws queued messages. Send now can still leave one ahead of it.
+      if (cmd === "Interrupt") for (const p of this.#pending) p.text = undefined;
       this.#retry = undefined;
       this.#cancelWaits();
       this.#monitors?.cancel();
@@ -223,8 +225,8 @@ export class ProgramHost {
       this.#notice = undefined;
     }
     if (typeof cmd === "object" && "Send" in cmd) {
-      const entry = { id: cmd.Send.run_id, ms: Date.now(), text: cmd.Send.text.trim(), sentEpoch: this.#ops.epoch };
-      if (cmd.Send.mode === "now") this.#pending.unshift({ ...entry, epoch: entry.sentEpoch });
+      const entry = { id: cmd.Send.run_id, ms: Date.now(), text: cmd.Send.text.trim() };
+      if (cmd.Send.mode === "now") this.#pending.unshift({ ...entry, epoch: this.#ops.epoch });
       else this.#pending.push(entry);
     }
     session.command(cmd);
@@ -287,7 +289,6 @@ export class ProgramHost {
       if ("RunStarted" in e) {
         this.#changed();
         this.#runEpoch = dropPending(e.RunStarted.run_id)?.epoch ?? epoch;
-        if (this.#runEpoch === this.#ops.epoch) this.#interruptedRequest = undefined;
         this.#active = owner(e.RunStarted.run_id);
         if (this.#retry && !this.#retry.id) {
           if (this.#retry.epoch === this.#ops.epoch) this.#retry.id = this.#active;
@@ -302,10 +303,10 @@ export class ProgramHost {
       if ("Joined" in e) {
         // Claude can deliver Send now in the existing turn instead of starting another.
         const joined = dropPending(e.Joined.run_id);
-        if (joined?.sentEpoch === epoch) {
+        if (joined?.epoch === epoch) {
           this.#changed();
           this.#runEpoch = epoch;
-          this.#interruptedRequest = undefined;
+          if (this.#active) this.#interruptedRequests.delete(this.#active);
         }
         if (this.#continuations.has(e.Joined.run_id)) return;
       }
@@ -326,7 +327,7 @@ export class ProgramHost {
         const withdrawn = this.#withdrawn.delete(id);
         e.RunEnded.run_id = owner(id);
         if (e.RunEnded.run_id === this.#active) this.#changed();
-        if (this.#interruptedRequest === e.RunEnded.run_id) this.#interruptedRequest = undefined;
+        this.#interruptedRequests.delete(e.RunEnded.run_id);
         if (!this.#active && !withdrawn) {
           if (this.#retry && !this.#retry.id) this.#retry = undefined;
           if (this.#waitingRun) {
@@ -435,22 +436,7 @@ export class ProgramHost {
     let ran: { id: string; ms: number } | Promise<{ id: string; ms: number } | undefined> | undefined;
     let fallback: { id: string; ms: number } | undefined;
     let model = "";
-    const check = async (body: any, hasBody: boolean): Promise<"conflict" | "saved" | void | { wait: Promise<void> }> => {
-      let pending = this.#pending[0];
-      // Only Claude can get the new input before reporting the old result. Until the
-      // new run starts or joins, a title or a tool result must not claim its checkpoint.
-      if (!stopped() && this.#runEpoch !== epoch && !relayed && Array.isArray(body?.messages)) {
-        const last = body.messages.at(-1);
-        // Claude can introduce the new text in a block beside a tool result or image.
-        const content = last?.role === "user" ? last.content : undefined;
-        const texts = Array.isArray(content) ? content.filter(b => b.type === "text").map(b => b.text) : [content];
-        pending = this.#pending.find(p => p.sentEpoch === epoch && p.text && texts.some(t => typeof t === "string" && t.includes(p.text)));
-        if (!pending) {
-          this.#interruptedRequest = this.#active;
-          return send.resolve(false);
-        }
-        if (this.#active) return { wait: (this.#turnChanged ??= Promise.withResolvers()).promise };
-      }
+    const check = async (body: any, hasBody: boolean): Promise<"conflict" | "saved" | void | { wait: Promise<void>; id: string }> => {
       model = String(body?.model ?? "");
       // Never repeat a request after work from its answer has started, even if the answer
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
@@ -465,14 +451,26 @@ export class ProgramHost {
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
       // After a kill the program can ask once more with the command result. Never let a
       // model answer start new work on the interrupted turn while its files are still copying.
-      const run = this.#active ?? pending?.id;
+      const run = this.#active ?? this.#pending[0]?.id;
       if (stopped() || (this.#active && this.#runEpoch !== epoch)) {
-        this.#interruptedRequest = run;
+        // Only Claude can receive the next input before reporting the old result.
+        // Match whole text blocks, never a title's words or the contents of a tool result.
+        if (!stopped() && !relayed && Array.isArray(body?.messages)) {
+          const last = body.messages.at(-1);
+          const content = last?.role === "user" ? last.content : undefined;
+          const texts = Array.isArray(content) ? content.filter(b => b.type === "text").map(b => b.text) : [content];
+          const intro = "The user sent a new message while you were working:\n";
+          const pending = this.#pending.find(p => p.text && texts.some(t => typeof t === "string" &&
+            (t.trim() === p.text || (t.startsWith(intro) && t.slice(intro.length).trim() === p.text))));
+          if (pending) return { wait: (this.#turnChanged ??= Promise.withResolvers()).promise, id: pending.id };
+        }
+        if (run) this.#interruptedRequests.add(run);
         return send.resolve(false);
       }
       if (this.#active) {
         ran = this.#ran;
       } else {
+        const pending = this.#pending[0];
         if (pending) pending.epoch ??= epoch;
         fallback = pending ?? this.#ran;
         ran = (this.#waitingRun ??= Promise.withResolvers()).promise;
@@ -486,7 +484,7 @@ export class ProgramHost {
       // waits: its relay takes each one it gets for read by the model, with a steering message in it.
       if (!relayed) go();
       const saved = await this.#checkpoint(body, false, epoch);
-      this.#interruptedRequest = stopped() ? run : undefined;
+      if (run && stopped()) this.#interruptedRequests.add(run);
       if (!saved) {
         send.resolve(false);
         return "conflict";
@@ -506,17 +504,14 @@ export class ProgramHost {
         // Leave the queue free for stdout. Several interrupted turns can still be
         // in the pipe, so recheck each transition under a single deadline.
         const timeout = Promise.withResolvers<"expired">();
-        const timer = setTimeout(() => timeout.resolve("expired"), 30_000);
-        try {
-          while (typeof how === "object") {
-            if (await Promise.race([how.wait, timeout.promise]) === "expired" || stopped()) {
-              send.resolve(false);
-              return "stopped" as const;
-            }
-            how = await this.#ordered(proceed);
+        using timer = setTimeout(() => timeout.resolve("expired"), 30_000);
+        while (typeof how === "object") {
+          if (await Promise.race([how.wait, timeout.promise]) === "expired" || stopped()) {
+            this.#interruptedRequests.add(how.id);
+            send.resolve(false);
+            return "stopped" as const;
           }
-        } finally {
-          clearTimeout(timer);
+          how = await this.#ordered(proceed);
         }
       }
       return how && !stopped() ? how : "stopped" as const;
