@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { computer, main } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
-import { BASE, HOME } from "../src/shared/managed/files.ts";
+import { BASE, HOME, TMP } from "../src/shared/managed/files.ts";
 import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 
@@ -28,7 +28,7 @@ sh('mount --make-rshared /; [ -z "$2" ] || { mkdir "$1/$2"; mount --rbind "/home
 
 let work = join(HOME, "src/work");
 let record = Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
-let keeper = new FakeKeeper(record);
+let keeper = new FakeKeeper(record, { also: [HOME, TMP] });
 const call = async () => {
   const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", record.disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const line = JSON.parse(await new Response(child.stdout).text()) as { port: number; key: string };
@@ -67,12 +67,12 @@ const sleeps = async (socket: { destroy(): void }, n: number) => {
   db.close();
   const inode = statSync(join(work, "a")).ino;
   if (n > 1) sh('umount -l "$1"', HOME);
-  sh('cp -a "$1/fleetd" "$1/disk"; rm -r "$1/fleetd"; cp -a "$1/disk" "$1/fleetd"; rm -r "$1/disk"; mount --bind "$1/fleetd" "$2"', real, HOME);
+  sh('cp -a "$1/fleetd" "$1/disk"; rm -r "$1/fleetd"; mv "$1/disk" "$1/fleetd"; mount --bind "$1/fleetd" "$2"', real, HOME);
   if (statSync(join(work, "a")).ino === inode) throw new Error("the files weren't written anew");
 };
 
 // The computer cloned the repository itself. The box packs refs and never had these loose files.
-sh('cd "$1"; mkdir -p .git/refs/heads .git/logs/refs/heads; touch .git/fleetd-work-ready; echo main > .git/refs/heads/main; echo log > .git/logs/refs/heads/main', work);
+sh('cd "$1"; mkdir -p .git/refs/heads .git/logs/refs/heads; mkdir -p sub/.git/refs/heads; echo nested > sub/.git/refs/heads/main; echo base > ../../.bashrc; touch .git/fleetd-work-ready; echo main > .git/refs/heads/main; echo log > .git/logs/refs/heads/main', work);
 let { socket } = await call();
 await run("echo changed > .git/index; echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
 keeper.edit({ [join(work, "a")]: "edited" });
@@ -80,12 +80,15 @@ same("a file of the keeper's", await run("cat a"), "edited");
 const { own } = record;
 
 await sleeps(socket, 1);
-// The restore changed times but no contents. The box can have its own newer index.
-sh('cd "$1"; touch -t 202501010000 .git/index .git/fleetd-work-ready .git/refs/heads/main .git/logs/refs/heads/main', work);
+// The restore changed times but no contents. The box edited a working file while the computer slept.
+keeper.edit({ [join(work, "a")]: "awake" });
+sh('cd "$1"; touch -t 202501010000 a made large sub/.git/refs/heads/main ../../.bashrc ../../kept ../../.fleetd-commands/disks/d1/tmp/kept .git/index .git/fleetd-work-ready .git/refs/heads/main .git/logs/refs/heads/main', work);
 ({ socket } = await call());
 await waitFor(() => !existsSync(beside("commands-rested")), 10_000, "it to be awake");
-same("what it finds again", await run("cat a made link /tmp/kept /var/tmp/kept ~/kept ../beside; ls"), "editedmade\neditedt\nv\nh\nout\na\nlarge\nlink\nmade\n");
+same("what it finds again", await run("cat a made link /tmp/kept /var/tmp/kept ~/kept ../beside; ls"), "awakemade\nawaket\nv\nh\nout\na\nlarge\nlink\nmade\nsub\n");
 same("what it takes for a change", record.own, own);
+same("the saved edit", record.text(join(work, "a")), "awake");
+same("the initial home", record.text(join(HOME, ".bashrc")), undefined);
 same("the computer's ref", await run("cat .git/refs/heads/main; echo new > .git/refs/heads/main"), "main\n");
 same("a changed ref reaches the keeper", record.text(join(work, ".git/refs/heads/main")), "new\n");
 
