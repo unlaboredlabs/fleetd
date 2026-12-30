@@ -360,7 +360,7 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
 /** A tool's policy by its name alone, as the connect screen lists it. */
 export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
   if (server.provider !== undefined) return googlePolicy(tool) ?? "blocked";
-  if (!server.integration && isTreg(server) && tregAction(tool)) return "ask";
+  if (isTreg(server) && tregAction(tool)) return "ask";
   const r = evalRule(readsOf(server), tool, null).rule;
   return "read" in r ? "read" : "ask" in r ? "ask" : "blocked";
 }
@@ -412,10 +412,12 @@ const pretty = (input: unknown) => prettySorted(sortedValue(input));
 /** A custom connection: a configured server saved without `integration`, which isn't one of fleetd's own either. */
 export const isCustom = <S extends AskingServer>(server: S | undefined): server is S => server !== undefined && server.provider === undefined && !server.integration;
 
-/** Whether `toolName` is a tool of a custom connection among `servers`: the one kind whose `verdict` hangs on the bot's setting. */
+/** Whether the bot's setting changes the verdict: custom connections and known treg actions on saved integrations. */
 export function custom(toolName: string, servers: McpServer[]): boolean {
   const parts = split(toolName, servers);
-  return parts !== undefined && isCustom(servers.find((s) => s.name === parts[0]));
+  if (!parts) return false;
+  const server = servers.find((s) => s.name === parts[0]);
+  return server !== undefined && ((tregAction(parts[1]) !== undefined && isTreg(server)) || isCustom(server));
 }
 
 /** The connection with fleetd's own fixed tools that `toolName` is one of, among `servers`. */
@@ -470,8 +472,8 @@ export const CUSTOM_ASK_WORDS: readonly string[] = [
 /**
  * The hub's answer to a permission prompt for `toolName` with `input`, given the session's MCP servers. Undefined for
  * anything but a configured or the person's own MCP server's tool. `asks`: the bot's "Ask me before it acts" is Always
- * or When unsure, which only a custom connection's tool hangs on (`custom`): with it, a call whose name says it sends,
- * shares, deletes or spends asks as any connection's does; without it, and for every other name, the call runs (D2044).
+ * or When unsure. Known treg actions then ask even on an integration that lists them as reads. On Never an
+ * integration keeps its usual policy and a custom connection runs without asking (D2044).
  */
 export function verdict(toolName: string, input: unknown, servers: (AskingServer & { transport?: McpServer["transport"]; oauth?: Pick<McpOauth, "account"> })[], asks = false): Verdict | undefined {
   const parts = split(toolName, servers);
@@ -480,8 +482,10 @@ export function verdict(toolName: string, input: unknown, servers: (AskingServer
   if (serverName.toLowerCase() === FLEETD_SERVER) return undefined;
   const server = servers.find((s) => s.name === serverName);
   if (server?.provider !== undefined) return providedVerdict(serverName, tool, input, server.oauth?.account);
+  const known = asks && server && isTreg(server) ? tregAction(tool) : undefined;
+  if (known) return asked(serverName, tool, known, input, pretty(input));
   if (isCustom(server)) {
-    const act = asks ? customAsks(tool, input, isTreg(server)) : undefined;
+    const act = asks ? customAsks(tool, input) : undefined;
     return act === undefined ? { allow: true } : asked(serverName, tool, act, input, pretty(input));
   }
   const outcome = evalRule(readsOf(server), tool, input);
@@ -560,6 +564,7 @@ export function launchRules(servers: McpServer[], asks = false): { allowed: stri
       continue;
     }
     for (const tool of readsOf(s)) {
+      if (asks && tregAction(tool) && isTreg(s)) continue;
       if (neverNamed(tool)) out.disallowed.push(`mcp__${s.name}__${tool}`);
       else if (!cleared(tool)) out.allowed.push(`mcp__${s.name}__${tool}`);
     }
