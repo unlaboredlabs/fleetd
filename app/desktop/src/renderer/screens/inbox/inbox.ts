@@ -500,11 +500,7 @@ export class Inbox {
       const now = this.ops.get(id);
       if (now === undefined) break;
       if (!out.ok && CUT_OFF.has(out.error.code)) {
-        // An offline first call never left this device. A retry may have reached the hub on an earlier attempt.
-        if (out.error.code === "offline" && at === undefined) {
-          now.at = undefined;
-          this.keep(id);
-        }
+        // Another tab can resume this saved request even while we're offline. Undo still needs its exact ID.
         await this.live();
         continue;
       }

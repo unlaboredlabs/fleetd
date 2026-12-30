@@ -2,9 +2,10 @@
 // An answer given in the inbox reaches the hub once, whatever the link does and even after Undo or a restart of the app;
 // the next question opens by itself only while nobody types; and the switch in Settings is there only where it is served.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { InboxItem } from "../../../shared/contracts";
+import type { ChatMessage, InboxItem } from "../../../shared/contracts";
 import { project, snapshot } from "../../src/data/fixtures.test-util";
-import type { ChatItem } from "../../src/data/chat";
+import { emptyChat, openWindow, pageItem, type ChatItem } from "../../src/data/chat";
+import { selectChat } from "../../src/data/selectors";
 import { createDataLayer, type DataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
 import { draftsOf } from "../chat/drafts";
@@ -12,7 +13,7 @@ import { UiProvider } from "../../ui";
 import { click, domRoot, fakeHub } from "../dom.test-util";
 import { General } from "../settings/General";
 import { Inbox } from "./inbox";
-import { about } from "./ItemView";
+import { about, ItemView } from "./ItemView";
 import { useKeys } from "./keys";
 import { inboxView, useResumeInbox, withoutReplies } from "./on";
 import { lineOf } from "./words";
@@ -302,4 +303,61 @@ it("keeps keyboard Undo for the last dismissal after returning to chat", async (
   box.value = "";
   expect(undo()).toBe(false);
   expect(sent().at(-1)?.[0]).toBe("inbox_undo");
+});
+
+it("undoes the offline answer another tab restored before retrying with the replacement", async () => {
+  const calls = [{ ok: false, error: { code: "offline", message: "" } }, { ok: true, output: {} }, later()];
+  const first = await inboxOn(() => calls.shift());
+  first.inbox.answer("one", { text: "Monday" });
+  await vi.advanceTimersByTimeAsync(1);
+  const other = await inboxOn(() => later());
+  await vi.advanceTimersByTimeAsync(1);
+  expect(other.sent()).toEqual(first.sent());
+  const clientRequestId = other.sent()[0]?.[1] as string;
+  first.inbox.feed([{ ...ask("one", 2), held: { ...later().output.held, text: "Monday", clientRequestId } }], 1);
+  first.inbox.undo("one");
+  first.inbox.answer("one", { text: "Tuesday" });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(first.sent()[1]).toEqual(["inbox_undo", clientRequestId]);
+  expect(first.sent()[2]).toEqual(["inbox_answer", expect.any(String)]);
+  expect(first.inbox.entry("one")?.said?.text).toBe("Tuesday");
+});
+
+const message = (seq: number, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  messageId: `m${String(seq)}`, projectRef: project, seq, author: "lead", state: "final", text, createdAt: new Date().toISOString(), ...extra,
+});
+
+it("leaves out updates explicitly addressed to nobody while a follow-up waits", () => {
+  const items = [
+    message(1, "Which?"),
+    message(2, "Cost?", { author: "human", clientRequestId: "key:follow-m1.0-abc" }),
+    message(3, "Other job finished", { addressed: [] }),
+    message(4, "Two pounds", { addressed: ["m2"] }),
+  ].map(pageItem);
+  expect(about(items, "m1", "Which?", new Set()).map((i) => i.id)).toEqual(["m1", "m2", "m4"]);
+});
+
+it("shows the live exchange in an inbox opened over a distant search hit", async () => {
+  const { inbox, layer } = await inboxOn(() => later());
+  inbox.toggle();
+  const view = inboxView.getState().view;
+  const question = message(1, "one?", { messageId: "one" });
+  const follow = message(210, "Cost?", { author: "human", clientRequestId: "key:follow-one.0-abc" });
+  const reply = message(211, "Two pounds", { addressed: ["m210"] });
+  layer.store.setState({
+    chats: { [KEY]: { ...emptyChat, loaded: true, messages: [follow, reply] } },
+    chatWindows: { [KEY]: openWindow("one", { messages: [question], moreBefore: false, moreAfter: true }) },
+  });
+  const chat = selectChat(KEY)(layer.store.getState());
+  if (view === undefined || chat === undefined) throw new Error("Missing open question");
+  expect(chat.items.map((i) => i.id)).toEqual(["one"]);
+  await dom.render(
+    <DataProvider layer={layer}>
+      <UiProvider>
+        <ItemView view={view} active input={{ ...chat, nowMs: Date.now() }} actions={{ project, send: vi.fn(), show: vi.fn(), reply: vi.fn() }} />
+      </UiProvider>
+    </DataProvider>,
+  );
+  expect(dom.host.textContent).toContain("Cost?");
+  expect(dom.host.textContent).toContain("Two pounds");
 });

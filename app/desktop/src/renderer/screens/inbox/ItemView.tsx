@@ -2,7 +2,8 @@
 // said about it since, and its card at the end, where the box answers it.
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { pageItem, type ChatItem } from "../../src/data/chat";
-import { useToolQuery } from "../../src/data/react";
+import { useData, useToolQuery } from "../../src/data/react";
+import { selectWindowTail } from "../../src/data/selectors";
 import { cx } from "../../ui";
 import { BubbleActionsContext, type BubbleActions } from "../chat/actions";
 import { quoteOf, replyOf } from "../chat/bubbles";
@@ -55,7 +56,7 @@ export const about = (items: readonly ChatItem[], messageId: string, text: strin
         const m = i.message;
         const ids = [...(m?.addressed ?? []), ...(m?.answers ? [m.answers.messageId] : []), ...(m?.parts?.flatMap((p) => p.answers?.messageId ?? []) ?? [])];
         if (ids.length > 0) following = ids.every((id) => mine.has(id));
-        else if (others.has(i.id)) following = false;
+        else if (m?.addressed !== undefined || others.has(i.id)) following = false;
       }
       if (following) out.push(i);
       if (i.author === "lead") following = false;
@@ -77,13 +78,14 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   const { item } = entry;
   const { project } = actions;
   const { messageId } = item;
+  const live = useData(selectWindowTail(inbox.key));
   const here = messageId !== undefined && input.items.some((i) => i.id === messageId);
   const page = useToolQuery("chat_history", useMemo(() => ({ projectRef: project, around: messageId ?? "", limit: 2 * BEFORE + 1 }), [project, messageId]), { enabled: messageId !== undefined && !here }).data;
   // As they were when it opened: answering another one meanwhile moves nothing here.
   const [others] = useState(() => new Set([...inbox.now().entries.values()].flatMap((e) => (e.state === "waiting" && e.id !== entry.id && e.item.messageId !== undefined && e.item.messageId !== messageId ? [e.item.messageId] : []))));
   const items = useMemo(
-    () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others, item.part, here ? [] : input.items)),
-    [here, input, page, messageId, item.text, item.part, others],
+    () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others, item.part, live ?? (here ? [] : input.items))),
+    [here, input, live, page, messageId, item.text, item.part, others],
   );
   const screen = useSessions(project).find((x) => x.id === item.sessionId)?.id;
   const only = askKey(messageId ?? "", item.part);
