@@ -86,8 +86,8 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
 
   const landed = async (service: Service, team: string, change: OwnChange, sha: string): Promise<OwnChange> => {
     await rows(service, team, async (tx) => {
-      await own.landed(tx, change.repo, change.number, sha, service.clock.now());
-      if (change.hostPr && !change.hostClosed) await addJob(tx, CLOSE_DRAFT, { repo: change.repo, number: change.number });
+      const close = await own.landed(tx, change.repo, change.number, sha, service.clock.now());
+      if (close) await addJob(tx, CLOSE_DRAFT, { repo: change.repo, number: change.number });
     });
     await dropLand(service, team, change.repo, change.number);
     return await get(service, team, change.repo, change.number);
