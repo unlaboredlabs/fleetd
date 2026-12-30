@@ -63,6 +63,7 @@ export class ProgramHost {
   #tools = 0;
   #active?: string;
   #runEpoch = 0;
+  #turnChanged?: PromiseWithResolvers<void>;
   #interruptedRequest?: string;
   readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
@@ -71,7 +72,7 @@ export class ProgramHost {
   /** The newest run and its start. */
   #ran?: { id: string; ms: number };
   /** Before RunStarted, Send now or the first model request can already identify the turn. */
-  readonly #pending: { id: string; ms: number; epoch?: number }[] = [];
+  readonly #pending: { id: string; ms: number; text: string; epoch?: number }[] = [];
   /** Runs withdrawn before starting whose paired `RunEnded` should not settle a starting run. */
   readonly #withdrawn = new Set<string>();
   /** Resolves a model call that arrived before its run's `RunStarted`. */
@@ -225,7 +226,7 @@ export class ProgramHost {
       this.#notice = undefined;
     }
     if (typeof cmd === "object" && "Send" in cmd) {
-      const entry = { id: cmd.Send.run_id, ms: Date.now() };
+      const entry = { id: cmd.Send.run_id, ms: Date.now(), text: cmd.Send.text };
       if (cmd.Send.mode === "now") this.#pending.unshift({ ...entry, epoch: this.#ops.epoch });
       else this.#pending.push(entry);
     }
@@ -275,7 +276,12 @@ export class ProgramHost {
         const i = this.#pending.findIndex(p => p.id === id);
         return i >= 0 ? this.#pending.splice(i, 1)[0] : undefined;
       };
+      const changed = () => {
+        this.#turnChanged?.resolve();
+        this.#turnChanged = undefined;
+      };
       if ("RunStarted" in e) {
+        changed();
         this.#runEpoch = dropPending(e.RunStarted.run_id)?.epoch ?? epoch;
         if (this.#runEpoch === this.#ops.epoch) this.#interruptedRequest = undefined;
         this.#active = owner(e.RunStarted.run_id);
@@ -293,6 +299,7 @@ export class ProgramHost {
         // Claude can deliver Send now in the existing turn instead of starting another.
         const joined = dropPending(e.Joined.run_id);
         if (joined?.epoch === epoch) {
+          changed();
           this.#runEpoch = epoch;
           this.#interruptedRequest = undefined;
         }
@@ -314,6 +321,7 @@ export class ProgramHost {
         dropPending(id);
         const withdrawn = this.#withdrawn.delete(id);
         e.RunEnded.run_id = owner(id);
+        if (e.RunEnded.run_id === this.#active) changed();
         if (this.#interruptedRequest === e.RunEnded.run_id) this.#interruptedRequest = undefined;
         if (!this.#active && !withdrawn) {
           if (this.#retry && !this.#retry.id) this.#retry = undefined;
@@ -423,10 +431,7 @@ export class ProgramHost {
     let ran: { id: string; ms: number } | Promise<{ id: string; ms: number } | undefined> | undefined;
     let fallback: { id: string; ms: number } | undefined;
     let model = "";
-    const saved = this.#ordered(async () => {
-      const bytes = new Uint8Array(await request.clone().arrayBuffer());
-      const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
-      const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
+    const check = async (body: any, hasBody: boolean): Promise<"conflict" | "saved" | void> => {
       model = String(body?.model ?? "");
       // Never repeat a request after work from its answer has started, even if the answer
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
@@ -456,7 +461,7 @@ export class ProgramHost {
       }
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
-      const mask = relayed || !json.length ? undefined : this.options.requestMasker();
+      const mask = relayed || !hasBody ? undefined : this.options.requestMasker();
       const masked = !mask || mask.empty ? body : mask.jsonValue(body);
       const go = () => send.resolve(!stopped() && (masked === body || JSON.stringify(masked)));
       // The model answers meanwhile. Nothing of that reaches the program before this is through. Only OpenCode's question
@@ -471,7 +476,33 @@ export class ProgramHost {
       this.#requests.set(key, actions);
       go();
       return "saved";
-    }).then(how => how && !stopped() ? how : "stopped");
+    };
+    const saved = this.#ordered(async () => {
+      const bytes = new Uint8Array(await request.clone().arrayBuffer());
+      const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+      const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
+      const proceed = () => check(body, !!json.length);
+      // Claude gets the next input before reporting the old result. Its HTTP request can
+      // beat both that result and RunStarted (or Joined). Other drivers send it afterwards.
+      if (!stopped() && this.#active && this.#runEpoch !== epoch && this.#pending.length && !relayed && Array.isArray(body?.messages)) {
+        // A tool result alone still belongs to the old turn, even if its HTTP call
+        // outlives that turn. Claude can also put the new text alongside the result.
+        const last = body.messages.at(-1)?.content;
+        if (!Array.isArray(last) || !last.some(b => b.type === "tool_result") ||
+          last.some(b => b.type === "text" && this.#pending.some(p => b.text === p.text))) {
+          return { wait: (this.#turnChanged ??= Promise.withResolvers()).promise, proceed };
+        }
+      }
+      return proceed();
+    }).then(async how => {
+      if (typeof how === "object") {
+        // Release the queue for stdout. If the old turn is itself waiting for this
+        // request, there will be no result until we refuse it.
+        await Promise.race([how.wait, Bun.sleep(1000)]);
+        how = await this.#ordered(how.proceed);
+      }
+      return how && !stopped() ? how : "stopped" as const;
+    });
     saved.catch(send.reject);
     return { send: send.promise, saved, unused: (usage, stop) => {
       if (this.#closing || stopped()) stop();

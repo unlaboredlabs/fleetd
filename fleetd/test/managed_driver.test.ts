@@ -760,6 +760,36 @@ for (const how of ["Stop", "Send now"]) test(`${how} marks only the interrupted 
   expect(service.gates.slice(-2)).toEqual([false, false]);
 }, 15000);
 
+for (const how of ["Stop", "Send now"]) for (const first of ["old", "new"]) test(`claude: after ${how} the ${first} turn asks first before the old result arrives`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: first === "old" ? "hold late end extra request" : "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (how === "Stop") client.send("Interrupt");
+  const text = first === "new" ? "late start try model before extra request" : "late start try model";
+  client.send({ Send: { text, run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
+  expect(seen().match(/retry false/g)).toHaveLength(1);
+  expect(events.flatMap(e => e.RunEnded ?? [])).toMatchObject([
+    { run_id: "old", outcome: how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } } },
+    { run_id: "next", outcome: { Completed: { text: "done" } } },
+  ]);
+}, 15000);
+
+test("claude: Send now counts a discarded answer for the new turn when both turns' stdout is late", async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  service.refused.push("/work/a");
+  client.send({ Send: { text: "late start try model", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  await until(() => counted(events).length > 0);
+  expect(counted(events)).toEqual([["next", took.claude]]);
+  expect(models(service)).toBe(2); // The question and the conflict warning.
+}, 15000);
+
 test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {
   const f = await question("claude");
   f.client.send("Interrupt");

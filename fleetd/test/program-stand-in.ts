@@ -30,7 +30,10 @@ const internal = (op: string, body: object) => fetch(`http://localhost/v1interna
 let planned = true;
 
 let active: string | undefined;
-async function model(text: string, name?: string) {
+let lateEnd: unknown;
+let activeText = "";
+const extraRequest = () => model([{ type: "tool_result", tool_use_id: "command", content: "stopped" }]);
+async function model(text: unknown, name?: string) {
   const response = await fetch("http://localhost/model?a=1", {
     unix: door, method: "POST", headers: { "x-api-key": process.env.ANTHROPIC_API_KEY! },
     body: JSON.stringify({ ...(name ? { model: name } : {}), messages: [{ role: "user", content: text }] }),
@@ -53,6 +56,7 @@ for await (const raw of console) {
       continue;
     }
     active = uuid;
+    activeText = text;
     receive(text);
     const lateStart = text.includes("late start");
     if (!lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
@@ -61,7 +65,16 @@ for await (const raw of console) {
       emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "write", content: "ok" }] } });
     }
     if (text.includes("try model") || text.includes("Read them again")) {
-      const status = await model(message.content, lateStart ? "model-1" : undefined);
+      const answer = model(message.content, lateStart ? "model-1" : undefined);
+      // The next HTTP request overtakes stdout, but stdout itself stays in order.
+      if (lateEnd) {
+        const extra = text.includes("extra request") && extraRequest();
+        await Bun.sleep(100);
+        emit(lateEnd);
+        lateEnd = undefined;
+        await extra;
+      }
+      const status = await answer;
       if (lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
       if (status !== 200) {
         emit({ type: "result", subtype: "success", terminal_reason: "api_error", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
@@ -88,7 +101,12 @@ for await (const raw of console) {
       const status = await model("joined");
       emit({ type: "result", subtype: "success", is_error: status !== 200, api_error_status: status === 200 ? undefined : status, result: "done", user_message_uuid: active });
       active = undefined;
-    } else if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
+    } else if (request.subtype === "interrupt" && active) {
+      if (activeText.includes("extra request")) await extraRequest();
+      const end = { type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active };
+      if (activeText.includes("late end")) lateEnd = end;
+      else emit(end);
+    }
   }
   else if (method === "initialize") emit({ jsonrpc: "2.0", id, result: {} });
   else if (method === "authenticate") emit({ jsonrpc: "2.0", id, result: {} });
