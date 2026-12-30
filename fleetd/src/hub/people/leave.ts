@@ -14,6 +14,7 @@ import { pairCodes } from "../pair/codes.ts";
 import { forgetPerson as forgetModels } from "../model_accounts/tools.ts";
 import { forgetPerson as forgetOnePassword } from "../onepassword/index.ts";
 import { forgetPersonPersonalComputers } from "../personal_computers/index.ts";
+import { inbox } from "../inbox/index.ts";
 import { announce, change, forgetPerson } from "./events.ts";
 import { ownerOn, people, refOf } from "./store.ts";
 
@@ -82,6 +83,7 @@ export async function leave(hub: Hub, person: PersonRef): Promise<void> {
     ["1Password token", () => forgetOnePassword(hub, person.personId)],
     ["GitHub connection", () => forgetGitHub(hub, person.personId)],
     ["personal computers", () => forgetPersonPersonalComputers(hub, person.personId)],
+    ["inbox", () => inbox(hub).forget(person.personId)],
     ["waiting cards and questions", () => handOn(hub, person)],
   ];
   for (const [what, step] of steps) {

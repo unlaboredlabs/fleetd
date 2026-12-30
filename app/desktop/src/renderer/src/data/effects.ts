@@ -231,6 +231,10 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   if (type === "chat.sections") out.push({ tool: "chat_sections_get" });
   // You read a chat on another device: its row and the icon's number follow.
   if (type === "chat.reads") out.push({ tool: "chat_reads_get" });
+  // Your inbox: its switch, on another device, or one bot's list. What waits there also follows the chat's own messages,
+  // what the bot waits on, and a browser that asks to be taken over; asked only while a window reads it.
+  if (type === "inbox.changed") out.push(pWhere === undefined ? { tool: "hub_info" } : forProject("inbox_list"));
+  if ((type === "chat.message" && dataField(event, "state") !== "streaming") || type === "chat.waiting" || type === "browser.session") out.push(forProject("inbox_list"));
   // A device paired: Your devices shows it, and Open on your phone notices it.
   if (type === "key.paired") out.push({ tool: "people_list" });
   // A session started, changed hands, ended or its recording landed: the Sessions view's list reads it again. A

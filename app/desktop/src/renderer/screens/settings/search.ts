@@ -79,6 +79,7 @@ export const OPTIONS: ReadonlyArray<SettingsOption> = [
   },
   { key: "notifications", label: "Notifications", tab: "general", keywords: ["notify me when", "alerts", "mute", "finished", "done", "test notification", "send a test", "try"] },
   { key: "general.updates", label: "Version", tab: "general", keywords: ["version", "update", "check for updates", "edge", "stable", "up to date"] },
+  { key: "general.inbox", label: "Inbox", tab: "general", keywords: ["experimental", "experiment", "beta", "questions", "waiting on you"] },
   { key: "general.about", label: "About", tab: "general", keywords: ["privacy policy", "terms of service", "legal", "support", "help", "contact"] },
   page("accounts", ["account", "accounts", "profile", "connect", "sign in", "connected", "workspace", "workspaces", "devices", "hub", "hubs", "pair"]),
   { key: "accounts.plans", label: "Your AI accounts", tab: "accounts", keywords: ["claude account", "google account", "antigravity account", "openai account", "plan", "subscription", "sign in"] },
@@ -227,6 +228,7 @@ export const optionsFor = (
   analytics = false,
   desktop = true,
   toolOptions = false,
+  inbox = false,
 ): ReadonlyArray<SettingsOption> =>
   OPTIONS.filter(
     (o) =>
@@ -234,6 +236,7 @@ export const optionsFor = (
       (move || o.opens !== "move") &&
       (setups || o.key !== "ai.setup") &&
       (toolOptions || o.key !== "ai.options") &&
+      (inbox || o.key !== "general.inbox") &&
       (analytics || (o.key !== "general.analytics" && o.key !== "general.replays")) &&
       (desktop || o.key !== "general.personal-computer") &&
       o.key !== (endpoints ? "ai.models" : "ai.providers") &&

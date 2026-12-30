@@ -43,6 +43,7 @@ export const NO_BOT: Readonly<Partial<Record<KnownHubEventType, string>>> = {
   "chat.pins": own,
   "chat.reads": own,
   "chat.sections": own,
+  "inbox.changed": own,
   "ai_models.changed": workspace,
   "ai_connections.changed": workspace,
   "tool_options.changed": workspace,

@@ -34,6 +34,8 @@ export interface BubbleActions {
   readonly lookAt?: ReadonlySet<string> | undefined;
   /** One of them has been seen (looked.ts). */
   readonly seen?: ((id: string) => void) | undefined;
+  /** The person has the inbox on: a question is a card with its answer in it. `only`, in a question's own view, where its card stands last. */
+  readonly inbox?: { readonly only?: string } | undefined;
   /** The chat's pins, the same for everyone in it: which messages are pinned, and Pin / Unpin. Absent on a hub without them. */
   readonly pins?: { readonly pinned: ReadonlySet<string>; readonly set: (messageId: string, pinned: boolean) => void } | undefined;
 }

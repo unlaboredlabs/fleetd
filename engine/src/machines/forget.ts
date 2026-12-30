@@ -16,7 +16,7 @@ export const MACHINE_TABLES = [
   "enroll_tokens", "machine_roles", "slot_machine_caps", "slot_shares", "slot_claims", "slot_moves", "shell_cursors", "projects", "project_settings",
   "project_env", "project_avatars", "project_icons", "project_setup_changes", "project_setup_clones", "project_profiles", "ai_picks",
   "work_projects", "metric_project_repos", "metric_origin_asks", "threads", "thread_accounts", "task_threads", "session_prompts",
-  "queued_writes", "wakes", "steers", "chat_projects", "chat_reads", "chat_messages", "chat_activity", "memory_changes", "checklists", "leads", "lead_mcp", "approval_checks", "automations",
+  "queued_writes", "wakes", "steers", "chat_projects", "chat_reads", "chat_inbox_answers", "chat_messages", "chat_activity", "memory_changes", "checklists", "leads", "lead_mcp", "approval_checks", "automations",
   "trains", "train_watches", "order_env", "research_owed", "github_order_tokens", "github_order_read_tokens", "host_order_tokens", "host_order_read_tokens", "mcp_servers", "mcp_oauth",
   "mcp_secret_forgets", "mcp_failed_tests", "memory_imports", "memory_refreshes", "memory_refresh_lines", "project_approvals",
   "project_auto_approved", "project_sites", "skill_versions", "skill_uses", "artifact_versions", "artifact_seen", "browser_sessions", "browser_signins",

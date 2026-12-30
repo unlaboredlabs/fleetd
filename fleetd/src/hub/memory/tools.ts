@@ -3,7 +3,7 @@
 // Writes are a person's (human keys): an agent changes memory only through its lead's `remember` and `forget`. Each
 // person's own memory is theirs alone, admins included, except to delete a removed person's. The caps are an admin's;
 // the shared user.md of before people is read and edited as Your memory only on a hub with no people yet.
-import type { ChatMessage, MemoryFile, MemoryRefreshed, PersonId, ProjectRef, RememberedItem, Role } from "../../shared/contracts.ts";
+import type { ChatMessage, MemoryFile, MemoryHoldAnswerInput, MemoryHoldAnswerOutput, MemoryRefreshed, PersonId, ProjectRef, RememberedItem, Role } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { allows } from "../auth/index.ts";
 import type { Hub } from "../api/hub.ts";
@@ -168,6 +168,53 @@ function taughtByEdit(hub: Hub, caller: Caller, memory: Memory, t: Target, edite
   }
 }
 
+/** An admin's Keep or Don't keep on a bot memory change held for their OK. */
+export function answerHeld(hub: Hub, caller: Caller, input: MemoryHoldAnswerInput): MemoryHoldAnswerOutput {
+  requireHuman(caller, "memory_hold_answer");
+  const r = input.projectRef;
+  knownProject(hub, caller, r, "operate");
+  if (!mayChangeBot(hub, caller, r.machineId)) {
+    throw new ToolError("forbidden", "Only the workspace's owners and admins keep a held memory line.", `Ask one of them, or to make you an admin in ${settingsPath("People")}.`);
+  }
+  const message = chat(hub).byId(input.messageId);
+  const item = message?.remembered;
+  if (!message || item?.scope !== "project" || message.projectRef.machineId !== r.machineId || message.projectRef.projectId !== r.projectId || item.hold === undefined) {
+    throw new ToolError("not_found", "That memory line isn't waiting in this bot.");
+  }
+  if (item.hold !== "waiting") return { ok: true, next: item.hold === "kept" ? "Already kept." : "Already answered: not kept." };
+  const name = (caller.person && personRef(hub.db, caller.person.personId)?.name) ?? caller.name;
+  const topic = item.topic === undefined ? {} : { topic: item.topic };
+  if (!input.keep) {
+    const dropped = `Not kept by ${name}: ${item.text}`;
+    chat(hub).setRemembered(message, { ...item, hold: "dropped" }, dropped);
+    // Dropped rules were never written to memory, so omit memoryId to avoid attaching a dead Undo button in Activity.
+    chat(hub).activity(r, { kind: "memory", label: dropped, sharedMemory: true });
+    state(hub, r);
+    // Memory is as it was, but its waiting list is shorter: an open Memory reads it again.
+    changed(hub, r, item.topic, caller.name);
+    return { ok: true };
+  }
+  // The admin's call, which no cap refuses: past one, the lead makes room at its next write.
+  const memory = Memory.of(hub);
+  if (item.forgotten === true) {
+    memory.forget(r, undefined, { scope: "project", ...topic, entry: item.text }, true);
+  } else {
+    // The entry it was to replace may have gone since: then it is added.
+    const still = item.replaced !== undefined && linesOf(memory.read(projectTarget(r, item.topic))).some((l) => l.trimEnd() === `- ${item.replaced}`);
+    memory.remember(r, undefined, { scope: "project", ...topic, text: item.text, ...(still ? { replaces: item.replaced } : {}) }, true);
+    // A rewording nobody asked for (the nightly refresh's) leaves the line its teacher's.
+    const teacher = item.by ?? (item.replaced === undefined ? undefined : whoTaught(hub.db, r, item.topic, item.replaced));
+    taught(hub.db, r, item.topic, item.text, teacher?.personId, nowMs(hub.clock));
+  }
+  changed(hub, r, item.topic, caller.name);
+  const said = item.forgotten === true ? `Forgot, kept by ${name}: ${item.text}` : `Remembered, kept by ${name}: ${item.text}`;
+  chat(hub).setRemembered(message, { ...item, hold: "kept" }, said);
+  chat(hub).activity(r, { kind: "memory", label: said, memoryId: message.messageId });
+  // No longer waiting on the admins.
+  state(hub, r);
+  return { ok: true };
+}
+
 export function register(tools: Registry): void {
   registerImportAndRefresh(tools);
   tools.add("memory_get", (hub, caller, input) => {
@@ -250,51 +297,7 @@ export function register(tools: Registry): void {
     return { file: Memory.of(hub).file(t) };
   });
 
-  tools.add("memory_hold_answer", (hub, caller, input) => {
-    requireHuman(caller, "memory_hold_answer");
-    const r = input.projectRef;
-    knownProject(hub, caller, r, "operate");
-    if (!mayChangeBot(hub, caller, r.machineId)) {
-      throw new ToolError("forbidden", "Only the workspace's owners and admins keep a held memory line.", `Ask one of them, or to make you an admin in ${settingsPath("People")}.`);
-    }
-    const message = chat(hub).byId(input.messageId);
-    const item = message?.remembered;
-    if (!message || item?.scope !== "project" || message.projectRef.machineId !== r.machineId || message.projectRef.projectId !== r.projectId || item.hold === undefined) {
-      throw new ToolError("not_found", "That memory line isn't waiting in this bot.");
-    }
-    if (item.hold !== "waiting") return { ok: true, next: item.hold === "kept" ? "Already kept." : "Already answered: not kept." };
-    const name = (caller.person && personRef(hub.db, caller.person.personId)?.name) ?? caller.name;
-    const topic = item.topic === undefined ? {} : { topic: item.topic };
-    if (!input.keep) {
-      const dropped = `Not kept by ${name}: ${item.text}`;
-      chat(hub).setRemembered(message, { ...item, hold: "dropped" }, dropped);
-      // Dropped rules were never written to memory, so omit memoryId to avoid attaching a dead Undo button in Activity.
-      chat(hub).activity(r, { kind: "memory", label: dropped, sharedMemory: true });
-      state(hub, r);
-      // Memory is as it was, but its waiting list is shorter: an open Memory reads it again.
-      changed(hub, r, item.topic, caller.name);
-      return { ok: true };
-    }
-    // The admin's call, which no cap refuses: past one, the lead makes room at its next write.
-    const memory = Memory.of(hub);
-    if (item.forgotten === true) {
-      memory.forget(r, undefined, { scope: "project", ...topic, entry: item.text }, true);
-    } else {
-      // The entry it was to replace may have gone since: then it is added.
-      const still = item.replaced !== undefined && linesOf(memory.read(projectTarget(r, item.topic))).some((l) => l.trimEnd() === `- ${item.replaced}`);
-      memory.remember(r, undefined, { scope: "project", ...topic, text: item.text, ...(still ? { replaces: item.replaced } : {}) }, true);
-      // A rewording nobody asked for (the nightly refresh's) leaves the line its teacher's.
-      const teacher = item.by ?? (item.replaced === undefined ? undefined : whoTaught(hub.db, r, item.topic, item.replaced));
-      taught(hub.db, r, item.topic, item.text, teacher?.personId, nowMs(hub.clock));
-    }
-    changed(hub, r, item.topic, caller.name);
-    const said = item.forgotten === true ? `Forgot, kept by ${name}: ${item.text}` : `Remembered, kept by ${name}: ${item.text}`;
-    chat(hub).setRemembered(message, { ...item, hold: "kept" }, said);
-    chat(hub).activity(r, { kind: "memory", label: said, memoryId: message.messageId });
-    // No longer waiting on the admins.
-    state(hub, r);
-    return { ok: true };
-  });
+  tools.add("memory_hold_answer", answerHeld);
 
   tools.add("memory_undo", (hub, caller, input) => {
     requireHuman(caller, "memory_undo");

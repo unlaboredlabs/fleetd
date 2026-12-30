@@ -34,6 +34,7 @@ import { mentionsPr } from "../train/held_rules.ts";
 import { OFFER_SOURCE } from "../watchers/checkin.ts";
 import { parts as split } from "./parts.ts";
 
+export { greeting };
 export const CHAT_TEXT_MAX = 100_000;
 export const CHAT_PAGE_MAX = 100;
 export const CHAT_OPEN_ITEMS_MAX = 20;
@@ -88,6 +89,8 @@ export type NewMessage = {
   for?: PersonRef;
   client?: ChatClient;
   replyTo?: ChatReplyTo;
+  /** A person's answer from their inbox (hub/inbox). */
+  inbox?: true;
   delivery?: ChatDelivery;
   /** A human message not yet in the lead's session. */
   held?: boolean;
@@ -145,6 +148,7 @@ export function serialize(m: ChatMessage): string {
     "for",
     "client",
     "replyTo",
+    "inbox",
     "item",
     "history",
     "parts",
@@ -176,7 +180,7 @@ export const parse = (data: string) => JSON.parse(data) as ChatMessage;
 
 /** The hosted waiting list can supply just the text. Recover any fences there so a block beside
  * a question doesn't hide it, and examples in code don't become questions. */
-function questionBubbles(text: string, parts?: ChatMessage["parts"]) {
+export function questionBubbles(text: string, parts?: ChatMessage["parts"]) {
   return !parts && (text.includes("```") || text.includes("~~~")) ? split(text) : parts;
 }
 
@@ -193,12 +197,12 @@ export const postedByHub = (source: string | null | undefined): boolean => sourc
 /**
  * A lead message's parts once PR `number` has merged: what it asked about merging it asks no more, as a person's answer
  * would have it. Undefined when it asked nothing of the kind. A question about merging that names no PR is about the one
- * that just did; one about another PR, or about anything else, still waits.
+ * that just did unless it stays in an inbox, where a reference to this PR is required.
  */
-export function mergeAskOver(m: ChatMessage, number: number, prUrl: string): ChatMessage["parts"] {
+export function mergeAskOver(m: ChatMessage, number: number, prUrl: string, requireLink = false): ChatMessage["parts"] {
   const parts = m.parts ?? [{ start: 0, end: m.text.length }];
   const named = mentionsPr(m.text, number, prUrl) || new RegExp(`\\bPR ?${number}\\b`, "i").test(m.text) || parts.some((p) => p.block?.kind === "pr" && p.block.number === number);
-  if (!named && /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text)) return undefined;
+  if (!named && (requireLink || /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text))) return undefined;
   const asks = new Set(questionParts(m.text, parts).map((q) => q.part));
   let over = false;
   const out = parts.map((p, i) => {
@@ -221,11 +225,13 @@ export function asksOver(m: Pick<ChatMessage, "text" | "parts">): ChatMessage["p
   return parts.map((p, i) => (!asks.has(i) ? p : p.block ? { ...p, dismissed: true } : { ...p, reply: "info" as const }));
 }
 
-/** The first thing lead message `m` still asks, in its own words: a card's question, else the bubble that asks. */
-export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string {
-  const parts = m.parts ?? [{ start: 0, end: m.text.length }];
-  const part = parts[questionParts(m.text, parts)[0]?.part ?? 0];
-  return part?.block?.kind === "ask" ? part.block.question : m.text.slice(part?.start, part?.end);
+/** Each question the lead message still asks, in its own words. */
+export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string[] {
+  const parts = questionBubbles(m.text, m.parts) ?? [{ start: 0, end: m.text.length }];
+  return questionParts(m.text, parts).map(({ part }) => {
+    const p = parts[part]!;
+    return p.block?.kind === "ask" ? p.block.question : m.text.slice(p.start, p.end);
+  });
 }
 
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";
@@ -279,8 +285,9 @@ export function waitingIn(messages: ChatMessage[], open: ChatMessage[]): ChatMes
 /**
  * What dismissing `open`, a message as `waitingQuestions` gives it, puts away: all it still asks, or only part `only`.
  * The words of each, none when nothing there waits, and the stored message's parts after, a card's dismissed at `seq`.
+ * `inbox`: put away there, where a question in words shows as dismissed too.
  */
-export function putAway(open: ChatMessage, only?: number): { words: string[]; over: (m: ChatMessage, seq?: number) => ChatPart[] } {
+export function putAway(open: ChatMessage, only?: number, inbox = false): { words: string[]; over: (m: ChatMessage, seq?: number) => ChatPart[] } {
   const shown = open.parts ?? [{ start: 0, end: open.text.length }];
   const asks = questionParts(open.text, shown).flatMap((q) => (only === undefined || q.part === only ? [q.part] : []));
   return {
@@ -291,18 +298,38 @@ export function putAway(open: ChatMessage, only?: number): { words: string[]; ov
     over: (m, seq) =>
       (m.parts ?? shown).map((part, i) => {
         if (!asks.includes(i)) return part;
-        return part.block ? { ...part, dismissed: true, ...(seq === undefined ? {} : { dismissedSeq: seq }) } : { ...part, reply: "info" as const };
+        return part.block ? { ...part, dismissed: true, ...(seq === undefined ? {} : { dismissedSeq: seq }) } : { ...part, reply: "info" as const, ...(inbox ? { dismissed: true } : {}) };
       }),
   };
 }
 
-export function waitingQuestions(messages: ChatMessage[]): ChatMessage[] {
-  return unanswered(messages, true);
+export function waitingQuestions(messages: ChatMessage[], hello = greeting(messages)): ChatMessage[] {
+  return unanswered(messages, true, hello);
 }
 
-function unanswered(messages: ChatMessage[], maskAnswered: boolean): ChatMessage[] {
+/** Whether a part offers a Connect button: words connect no service, so its card stays until it is connected, dismissed or taken back. */
+export const offersConnect = (part: ChatPart): boolean => part.block?.kind === "ask" && part.block.connect !== undefined && part.dismissed !== true;
+
+/**
+ * The questions of `messages` still open, oldest first: those that wait for an answer, and each Connect card still
+ * offered, whatever was said since. A part of the same message that was answered is left empty.
+ */
+export function openQuestions(messages: ChatMessage[], hello?: string): ChatMessage[] {
+  const waiting = new Map(waitingQuestions(messages, hello).map((m) => [m.messageId, m]));
+  return messages.flatMap((m) => {
+    const waits = waiting.get(m.messageId);
+    if (m.author !== "lead" || m.state !== "final" || !m.parts?.some(offersConnect)) return waits ?? [];
+    const rest = (part: ChatPart, i: number): ChatPart => (waits ? (waits.parts?.[i] ?? part) : { start: part.start, end: part.start, reply: "info" });
+    return { ...m, parts: m.parts.map((part, i) => (offersConnect(part) ? part : rest(part, i))) };
+  });
+}
+
+/** Whether lead message `m` may still wait for an answer, whoever replied to it: the rows an inbox's read looks at (`may_ask`). */
+export const mayAsk = (m: ChatMessage): boolean =>
+  m.author === "lead" && m.history === undefined && m.item === undefined && m.vaultImport === undefined && (m.state !== "final" || questionParts(m.text, questionBubbles(m.text, m.parts)).length > 0);
+
+function unanswered(messages: ChatMessage[], maskAnswered: boolean, hello = greeting(messages)): ChatMessage[] {
   const waiting: ChatMessage[] = [];
-  const hello = greeting(messages);
   messages.forEach((m, i) => {
     if (m.messageId === hello) return;
     if (m.author !== "lead" || m.history !== undefined || m.state !== "final" || m.item !== undefined || m.vaultImport !== undefined) return;

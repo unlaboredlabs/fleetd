@@ -46,11 +46,12 @@ import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { noteFirst } from "../plugs.ts";
 import { ToolError } from "fleetd/shared/errors";
+import { answered } from "fleetd/hub/inbox/rules";
 import { ExecutorError } from "fleetd/hub/executor/error";
 import { fromExecutor } from "fleetd/hub/link/node_errors";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { audit } from "../audit/record.ts";
-import { addJob, allows, type Call, type Caller, isHuman, outside, requireHuman, requireRole, together, type Tx, unknownProject } from "../area.ts";
+import { addJob, allows, type Call, type Caller, isHuman, outside, requireHuman, requireRole, type Service, together, type Tx, unknownProject } from "../area.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { tracked } from "../tasks/executor/store.ts";
 import { machine } from "../link/area.ts";
@@ -259,8 +260,9 @@ async function offerTapped(tx: Tx, r: ProjectRef, text: string): Promise<{ messa
 /**
  * `chat_send`: the message is stored at once, held, and handed to the lead. The same clientRequestId returns the
  * stored message, with `again` one sent before signing in again too, and hands it on again only if it isn't on its way.
+ * `fromInbox`: an answer from the person's inbox (./inbox.ts), given before their key ended if it has since.
  */
-export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (tx: Tx) => Promise<void>): Promise<ChatSendOutput> {
+export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (tx: Tx) => Promise<void>, fromInbox = false): Promise<ChatSendOutput> {
   const { tx, caller, clock, service } = call;
   const p = ports(service);
   const r = input.projectRef;
@@ -310,7 +312,7 @@ export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (t
     // what the person said yes to.
     const [signedOut, stored, tap, repliedExplicit, attRefs] = await together(
       // The person's key ended while this call was on its way: signed in again, they may have sent it again already.
-      writer.author === "human" ? tx`select 1 from agent_keys where key_id = ${caller.keyId} and revoked_ms is not null` : Promise.resolve([]),
+      writer.author === "human" && !fromInbox ? tx`select 1 from agent_keys where key_id = ${caller.keyId} and revoked_ms is not null` : Promise.resolve([]),
       // Looked up again now the chat is locked: the call it repeats may have been storing it meanwhile.
       input.again === true ? bySender(tx, r, caller, input.clientRequestId, true) : Promise.resolve(undefined),
       writer.author === "human" && input.replyTo === undefined ? offerTapped(tx, r, input.text) : Promise.resolve(undefined),
@@ -319,10 +321,15 @@ export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (t
     );
     if (signedOut.length > 0) throw new ToolError("forbidden", "This key is signed out of the workspace, so the message wasn't sent.", "Sign in again, then send it again.");
     // Also under the lock, so of two messages with the same file from before signing in again only one takes it.
-    if (ids.length > 0 && !stored) await p.attachments.check(tx, caller, ids, clock.now());
+    if (ids.length > 0 && !stored) await p.attachments.check(tx, caller, ids, clock.now(), fromInbox);
     const replied = input.replyTo ? repliedExplicit : tap?.message;
     const asked = input.replyTo ?? tap?.replyTo;
     const replyTo = asked && replied && same(replied.projectRef, r) && answerable(replied, writer.author, writer.person?.personId) ? asked : undefined;
+    if (!fromInbox && !stored && replyTo && writer.author === "human") {
+      const item = `${replyTo.messageId}.${replyTo.part}`;
+      const [taken] = await tx`select 1 from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and state <> 'undone'`;
+      if (taken) throw answered();
+    }
     const added = stored ? { message: stored, created: false } : await add(
       tx,
       clock,
@@ -338,6 +345,7 @@ export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (t
         ...(writer.person ? { person: writer.person } : {}),
         ...(writer.client ? { client: writer.client } : {}),
         ...(replyTo ? { replyTo } : {}),
+        ...(fromInbox ? { inbox: true as const } : {}),
         ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
         delivery: "queued",
         held: true,
@@ -619,15 +627,18 @@ export const projectStop = outside<"project_stop">(async (call, input: ProjectSt
   return { cancelled: stopped.cancelled, message, summary: text, next: "Tell the lead in the chat what to do next.", stopped: stopped.orders };
 });
 
+/** Questions `asked` were dismissed: the chat waits for less, and the lead is told. */
+export async function asksDismissed(tx: Tx, clock: Clock, service: Service, r: ProjectRef, asked: string[]): Promise<void> {
+  if (asked.length === 0) return;
+  await told(tx, clock, ports(service), r);
+  await addJob(tx, LEAD_WAKE_JOB, { projectRef: r, line: "event", text: dismissedAskWake(...asked) });
+}
+
 export async function chatAskDismiss({ tx, caller, clock, service }: Call, input: ChatAskDismissInput): Promise<{ ok: true }> {
   requireHuman(caller, "chat_ask_dismiss");
   const { projectRef, messageId, part, through } = input;
   requireRole(caller, "operate", projectRef.machineId);
-  const dismissed = async (asked: string[]) => {
-    if (asked.length === 0) return;
-    await told(tx, clock, ports(service), projectRef);
-    await addJob(tx, LEAD_WAKE_JOB, { projectRef, line: "event", text: dismissedAskWake(...asked) });
-  };
+  const dismissed = (asked: string[]) => asksDismissed(tx, clock, service, projectRef, asked);
   if (messageId === undefined || part === undefined) {
     if (through === undefined || messageId !== undefined || part !== undefined) {
       throw new ToolError("invalid", "Give messageId and part for one question, or through for every question up to it.");
