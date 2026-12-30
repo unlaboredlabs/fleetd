@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../src/managed/vm/programs.ts";
-import { commandPlace as placeOf } from "../src/shared/managed/placement.ts";
+import { commandPlace as placeOf, pathsNamed } from "../src/shared/managed/placement.ts";
 
 const programs = new Set("cd pwd echo cat head tail wc ls sed awk grep rg find sleep [ read git gh curl jq bun node python python3 bash command env timeout xargs".split(" "));
 const none = new Set<string>();
@@ -179,6 +179,49 @@ test("a Python line that reads a file by its full path stays in the box, one tha
     expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
   }
   for (const command of ["python3 -c 'from pathlib import Path; print(Path.home())'", "python3 -c 'from pathlib import Path; h = Path.home; print(h())'", `python3 -c "print(open('/home/fleetd/.npmrc').read())"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+});
+
+test("git runs in the box only with what is known to be the same there", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  for (const command of [
+    // The home's settings, keys and aliases, and programs that the box hasn't.
+    "git config --global --get user.name", "git config --get user.email", "git config user.email", "git config --global user.name x", "git config -l", "git config --system -l", "git config --local -e", "git lfs version", "git lfs track", "git lfs pull", "git st", "git flow init", "git credential fill", "git var GIT_AUTHOR_IDENT", "git help log", "git init x", "git clone https://github.com/o/r",
+    "git commit -S -m x", "git commit -qSm x", "git commit --gpg-sign -m x", "git tag -s v1", "git tag -u me v1", "git tag -v v1", "git tag --verify v1", "git tag -lv v1", "git log --show-signature", "git log --format='%h %G?'", "git log --format=%GK", "git verify-commit HEAD", "git push --signed",
+    // Options that start a program, and any that isn't known.
+    "git grep -O x", "git grep --open-files-in-pager=less x", "git diff --ext-diff", "git fetch --upload-pack=./up", "git push --receive-pack ./up", "git ls-remote --exec=x origin", "git archive --remote=x HEAD", "git log --some-new-option",
+    "git -c core.pager=x log", "git -c alias.x='!make' x", "git -C ../other status", "git -C /usr/src/x log", "git -C ~/tools status", "GIT_DIR=/x git status", "GIT_CONFIG_GLOBAL=x git status", "GIT_SSH_COMMAND=x git fetch", "git maintenance run", "git filter-branch x",
+  ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+  for (const command of [
+    "git status", "git status -sb --porcelain", "git diff --stat main...HEAD -- src", "git diff -U3 --cached", "git log --oneline -5", "git log -S needle --format='%h %s' --since=yesterday", "git log -Sneedle", "git show HEAD:a.txt", "git show --name-only HEAD", "git add -A", "git add -u docs", "git commit -qam 'Say it'", "git commit -m '-S and %G' -m --odd",
+    "git commit -F - <<'E'\nx\nE", "git -C docs log -1", "git --no-pager log -3", "git -c color.ui=never diff", "git config --local --get core.hooksPath", "git config --local x.y z", "git fetch -q origin main", "git push -u origin HEAD", "git push --force-with-lease", "git checkout -b x", "git switch -c x", "git stash push -u -m x", "git stash pop", "git worktree add docs/x", "git merge-base HEAD origin/main",
+    "git rev-parse --show-toplevel", "git rev-parse --verify HEAD", "git branch -v", "git rev-parse --abbrev-ref HEAD", "git ls-files -co --exclude-standard", "git tag -l 'v*'", "git blame -L 1,5 a.txt", "git grep -nE 'a|b' -- src", "git cherry-pick -x HEAD~1", "git reset --hard", "git remote -v", "GIT_PAGER=cat git log",
+  ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+  for (const command of ["git status", "git log -1", "git -C docs diff", "cd docs && git add ."]) expect(commandPlace(command, box, new Set(["git"]), false, WORK), command).toBe("computer");
+  expect(commandPlace("ls", box, new Set(["git"]), false, WORK)).toBe("box");
+});
+
+test("an option that leaves the folders kept in step, or asks for the home's settings, goes to the computer", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  for (const command of [
+    "rg --files /home/fleetd/tools", "rg --files /usr/share", "rg --files ../a2", "rg --ignore-file x y", "rg -f words src", "rg -L x", "rg --pre ./x y", "RIPGREP_CONFIG_PATH=.rg rg x", "grep -f /etc/words a", "grep -R x .", "grep -rR x .", "grep --dereference-recursive x .",
+    "ls -L", "ls -laL docs", "du -shL .", "du --files0-from=list", "wc --files0-from=list", "sort --files0-from=list", "sort --compress-program=./x a", "split --filter='./x' a", "cp -rL docs x", "diff -r a b", "diff -ur a b", "stat -f .", "sha256sum -c sums", "md5sum --check sums",
+    "tar czhf x.tgz docs", "tar -T list -cf x.tar", "tar -cf x.tar --files-from=list", "tar -I ./x -xf a", "tar xf a --to-command=./x", "zip -r x.zip docs", "curl -K c https://example.com", "curl -sSn https://example.com", "curl --netrc https://example.com", "curl --config c", "CURL_HOME=. curl https://example.com",
+    "jq 'import \"a\" as a; .' x", "jq -f x.jq a", "sed -f x a", "awk -f x a", "find -L . -name x", "XDG_CONFIG_HOME=. gh pr list", "NODE_OPTIONS='-r ./x' node -p 1", "PYTHONPATH=. python3 -c 'print(1)'",
+    "gh auth status", "gh auth token", "gh config list", "gh alias list", "gh extension list", "gh pr checkout 5", "gh pr merge 5", "gh repo clone o/r", "gh own-extension",
+    "declare -x", "declare", "declare -p HOME", "typeset", "[ -v CI ]", "test -v CI", "[[ -v CI ]]", "kill 1234", "lsattr a", "mkfifo x", "infocmp", "scalar list",
+  ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+  for (const command of [
+    "rg --files", "rg --files src", `rg --files ${WORK}/src`, "rg -n /api src", "grep -rn --files-with-matches /api src", "grep -rl x .", "grep -L x a", "wc -L a", "ls -la", "ls -lh docs", "du -sh docs", "cp -r docs x", "diff -u a b", "stat -c %s a", "stat --format=%s a", "sha256sum a", "sort -rn a", "split -l 5 a", "tar czf x.tgz docs", "tar -xzf x.tgz -C docs", "tar tf x.tgz",
+    "curl -sSfL https://example.com", "curl -s -o x -H 'Name: n' https://example.com", "gh pr list", "gh pr view 5 --json title", "gh api repos/o/r/pulls", "gh run view 5 --log-failed", "declare -i x=1", "declare x=1", "[ -f a ]", "[[ -n a ]]", "set -euo pipefail", "FOO=1 git log",
+  ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+});
+
+test("a command says each path it names, and goes to the computer where a link on one leads elsewhere", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  expect(pathsNamed("cd docs && cat ../a.txt b* {c,d}.md > e; echo /etc/f; node -p 'require(\"./g.json\")'", box, WORK).filter((path) => !/[{}]|\/d\.md$|\/c$|\/-/.test(path)).sort()).toEqual(["a.txt", "docs", "docs/*.md", "docs/b*", "docs/e", "docs/g.json"].map((path) => `${WORK}/${path}`));
+  for (const command of ["cat a.txt", "cd docs && cat ../a.txt", `ls ${WORK}/a.txt`, "x=a.txt; cat $x", "echo 1 > a.txt", "sort -oa.txt b", "git add a.txt"]) expect(pathsNamed(command, box, WORK), command).toContain(`${WORK}/a.txt`);
+  for (const command of ["cat b.txt", "echo a.txt", "git commit -m a.txt"]) expect(pathsNamed(command, box, WORK), command).not.toContain(`${WORK}/a.txt`);
+  expect(commandPlace("cat a.txt", box, new Set(["links"]), false, WORK)).toBe("computer");
 });
 
 test("a ~ after = or a redirect sign is the home", () => {

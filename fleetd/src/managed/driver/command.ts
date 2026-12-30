@@ -3,6 +3,8 @@ import type { Ended } from "../../shared/managed/driver.ts";
 import { constants } from "node:os";
 import { GATEWAY_ENV } from "../../node/runner/antigravity_spec.ts";
 import { BOX_ENV, FLEETD_IN_BOX, HOME_IN_BOX } from "../vm/pair.ts";
+import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../vm/programs.ts";
+import { kept, pathsNamed } from "../../shared/managed/placement.ts";
 import { GATE_DIR, gateFiles, HOT_HOOKS, TASK_TRAILER, TRAILER_DIR, trailerFiles } from "../../node/worktree/hook_scripts.ts";
 import type { Operations } from "./operations.ts";
 import type { Program } from "./program.ts";
@@ -85,15 +87,47 @@ export type Box = {
   };
 };
 
-export async function hooks(box: Pick<Box, "command">, cwd: string, command: string | undefined) {
-  if (!command?.includes("git")) return [];
+// Where each path leads, in lines: a pattern can stand for several. One that can't be told leads out.
+const checkLinks = `IFS=
+for path do realpath -m -- $path || echo /; done`;
+
+// What drives the files of each folder's repository: a filter's program, and the settings of its own for a diff or a
+// merge, are what setup put on the computer (Git LFS).
+const checkDrivers = `for dir do (
+  cd "$dir" && cd "$(git rev-parse --show-toplevel)" || exit
+  git ls-files -z -- ":(glob)**/.gitattributes" | xargs -0r cat --
+  cat .gitattributes "$(git rev-parse --git-path info/attributes)"
+) 2>/dev/null; done | grep -oE "(filter|diff|merge)=[^[:space:]]+" | sort -u`;
+const gits = /^(?:diff=(?:ada|bash|bibtex|cpp|csharp|css|dts|elixir|fortran|fountain|golang|html|java|kotlin|markdown|matlab|objc|pascal|perl|php|python|ruby|rust|scheme|tex)|merge=(?:text|binary|union))$/;
+
+/** What of this command answers differently in the box, from what is asked there: see `commandPlace`. Undefined when the
+ * repository's hooks can't be told. */
+export async function differs(box: Pick<Box, "command">, cwd: string, command: string | undefined): Promise<string[] | undefined> {
+  if (!command) return [];
+  const ask = async (script: string, args: string[] = []) => {
+    const child = Bun.spawn(box.command.command(["/bin/sh", "-c", script, "sh", ...args], { cwd }), { env: BOX_ENV, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const said = await new Response(child.stdout).text();
+    return { said, ok: await child.exited === 0 };
+  };
+  const git = command.includes("git");
+  const named = pathsNamed(command, programs, cwd);
+  // More than a program can be given counts as leading out.
+  const out = ["links"];
+  if (named.join().length > 100_000) return out;
   // A different repository, an overridden hooks path, or hooks this command may write itself, needs the computer.
-  if (/\bcd\b|\s-C|--git-dir|hooks|GIT_/i.test(command)) return;
-  const argv = box.command.command(["/bin/sh", "-c", checkHooks], { cwd });
-  const child = Bun.spawn(argv, { env: BOX_ENV, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-  const result = await new Response(child.stdout).text();
-  if (await child.exited === 0) return repoHooks(result);
+  const other = /\bcd\b|\s-C|--git-dir|hooks|GIT_/i.test(command);
+  const [links, drivers, hooks] = await Promise.all([
+    named.length ? ask(checkLinks, named) : undefined,
+    git ? ask(checkDrivers, [cwd, ...(other ? named : [])]) : undefined,
+    git && !other ? ask(checkHooks) : undefined,
+  ]);
+  const inside = kept(cwd);
+  if (links && !(links.ok && links.said.trim().split("\n").every((path) => /^\/dev\//.test(path) || inside.some((folder) => path === folder || path.startsWith(`${folder}/`))))) return out;
+  if (drivers?.said.trim().split("\n").some((one) => one && !gits.test(one))) return ["git"];
+  if (!git) return [];
+  return hooks?.ok ? repoHooks(hooks.said) : undefined;
 }
+const programs = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
 
 export function handler(box: Box, program: Program, ops: Operations, refused: (paths: string[]) => void): Handle {
   return (shell, answer) => {
@@ -104,7 +138,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
     const epoch = ops.epoch;
     let closed = false;
     const start = async () => {
-      const hooked = await hooks(box, cwd, origin.command);
+      const hooked = await differs(box, cwd, origin.command);
       if (closed || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
         if (!closed) answer.exit(130);
         return;
