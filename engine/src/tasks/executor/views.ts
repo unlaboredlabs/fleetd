@@ -100,7 +100,7 @@ export type Work = { rows: [string, TailRow][]; more: boolean; running: boolean 
 type Reads = {
   tail: { args: [n: number, kinds: string[] | undefined]; value: Tail };
   work: { args: [before: [string, string] | undefined, limit: number]; value: Work };
-  latestText: { args: [ends?: string, runId?: string]; value: string | undefined };
+  latestText: { args: []; value: string | undefined };
   messages: { args: []; value: ThreadMessage[] };
   runs: { args: []; value: RunInfo[] };
   reads: { args: [limit: number]; value: [string, string][] };
@@ -301,14 +301,7 @@ export class Views {
       );
       return { rows: this.refreshed(w, rows), more, running: summary.status === "running" };
     },
-    latestText: async (team, r, ends, runId) => {
-      const { view } = await this.view(team, r);
-      if (ends === undefined) return latestAssistantText(view);
-      // A Monitor may already have written another message. Match on the holder so only
-      // the requested reply crosses to the instance running the keep job.
-      const matches = [...view.messages.values()].filter(m => m.role === "assistant" && m.text.trim().endsWith(ends));
-      return (matches.findLast(m => m.runId === runId) ?? matches.at(-1))?.text;
-    },
+    latestText: async (team, r) => latestAssistantText((await this.view(team, r)).view),
     messages: async (team, r) => {
       await this.summaryOf(team, r);
       const w = await this.view(team, r);
@@ -431,8 +424,8 @@ export class Views {
   }
 
   /** The thread's latest assistant message whole, read from its followed view (the summary keeps only its ends). */
-  latestText(team: string, r: ThreadRef, ends?: string, runId?: string): Promise<string | undefined> {
-    return this.read(team, r, "latestText", ends, runId);
+  latestText(team: string, r: ThreadRef): Promise<string | undefined> {
+    return this.read(team, r, "latestText");
   }
 
   /** The session's messages as its view holds them, oldest first. */

@@ -60,7 +60,7 @@ import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
 import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
-import { ASSISTANT_TAIL, assistantTail } from "fleetd/box/session_state";
+import { ASSISTANT_TAIL } from "fleetd/box/session_state";
 import type { Clock } from "fleetd/shared/clock";
 import { CAP_BACKGROUND_UNTIL } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -75,7 +75,7 @@ import { BOX_AGAIN_LINE, BOX_FAILED_LINE, BOX_GAVE_UP, markBoxFailed } from "../
 import { takesBack } from "../machines/own_runners.ts";
 import { machine, machineLink } from "../link/rows.ts";
 import { failure } from "../log.ts";
-import { endTold, previousReports } from "./quiet_end.ts";
+import { endTold } from "./quiet_end.ts";
 import { closeEndedCommands } from "../chat/requests.ts";
 import { heldEnd, unfitStart, wakesItself, wholeReply } from "../plugs/tasks.ts";
 import * as breaker from "./breaker.ts";
@@ -324,14 +324,10 @@ async function onTaskEvent(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, 
     }
     if ((unsent.length || held?.pending || held?.notices.length) && task.recovery?.mode !== "compact") {
       if (event.type === "thread.completed") await runEnded(tx, task.taskId);
-      // A Monitor can fire between the node's completion and this follower. Record the same
-      // turn end as if the notice had arrived one transaction later, before starting its run.
+      // A Monitor can fire before we follow the completion. End that turn before continuing it.
       if (event.type === "thread.completed" && held?.notices.length && !task.helperOf) {
-        const cause = (event.data as Data)?.endCause;
-        task = await end(tx, clock, task, thread, "done", undefined, typeof cause === "string" ? cause : "completed", undefined, true);
-      } else {
-        await change(tx, clock, board => [board.release(task.taskId), false]);
-      }
+        task = await end(tx, clock, task, thread, "done", undefined, "completed", undefined);
+      } else await change(tx, clock, board => [board.release(task.taskId), false]);
       await goOn(tx, clock, task);
       return;
     }
@@ -552,14 +548,9 @@ export async function backgroundRunning(tx: Tx, nowMs: number, thread: ThreadRef
  * Ends the task with what its thread said last. `why` stands in for the thread's own error (the watchdog's stall,
  * which the thread row does not hold yet); `escalated`: why a dead run was not resumed, which its lead decides on.
  */
-async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: "done" | "failed", why: string | undefined, endCause: string | undefined, escalated: string | undefined, monitor = false): Promise<Task> {
+async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: "done" | "failed", why: string | undefined, endCause: string | undefined, escalated: string | undefined): Promise<Task> {
   const stored = await store.thread(tx, thread);
-  const prior = await previousReports(tx, task);
-  const last = prior.at(-1);
-  // A failure before the first word leaves the session's previous assistant message in place.
-  // Its waiting turn already owns that report, even if the machine read has since filled it.
-  const latest = stored?.thread.latestMessageTail ?? "";
-  const summaryText = status === "failed" && last?.waits && latest === assistantTail(last.text) ? "" : latest;
+  const summaryText = stored?.thread.latestMessageTail ?? "";
   // A session on fleetd's computers has each of its messages stored whole already (`wholeReply`): read it in this transaction so
   // result.tail, full_result and the lead's wake have the whole text immediately, independent of the computer staying up.
   const hostedWhole =
@@ -570,12 +561,17 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const needsWhole = hostedWhole === undefined && cutReply(summaryText);
   const error = why ?? (stored && status === "failed" && stored.thread.lastError ? `[${stored.thread.lastError.class}] ${stored.thread.lastError.message}` : "");
   const escalation = escalated !== undefined ? `Not resumed automatically: ${escalated}. Decide: continue it with instructions (message_agent), split the work, or cancel it.` : "";
-  const tail = [text.trim(), error, escalation].filter((s) => s !== "").join("\n\n");
+  // A waiting turn's report belongs with the result that replaces its wake. Drop short progress notes.
+  const [waiting] = task.result && task.result.tail.length >= 500 ? await tx<{ full_result: string | null }[]>`
+    select full_result from tasks where n = ${numberOf("T", task.taskId) ?? null} and quiet_end_at = ${task.result.at}` : [];
+  const report = waiting && (waiting.full_result ?? task.result?.tail);
+  const cut = report?.startsWith("…") ? "(Cut: only the end of the earlier report came through.)" : undefined;
+  const tail = [cut, report, text.trim(), error, escalation].filter(Boolean).join("\n\n");
   const writer = task.kind === "write";
-  // A keep job addresses a turn by result.at, even when two turns finish in one clock tick.
-  const at = new Date(Math.max(clock.now(), task.result ? Date.parse(task.result.at) + 1 : 0)).toISOString();
+  const at = new Date(clock.now()).toISOString();
   const said = resultText(tail, TAIL_MAX);
-  const full = needsWhole && text.trim().startsWith("…") ? undefined : fullResultText(tail);
+  // A joined result stays readable even when both turns fit in the tail.
+  const full = needsWhole && tail.startsWith("…") ? undefined : fullResultText(tail) ?? (report ? tail : undefined);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.
   const parts = await show(tx, task.projectRef, partsOf(said));
@@ -603,13 +599,13 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   // A final result or a failure wakes its lead; a turn it ended while it still waits is a quiet line (./quiet_end.ts).
   // A helper's goes to its writer instead (./helpers.ts).
   if (task.helperOf !== undefined) await answerLater(tx, next, needsWhole);
-  else await endTold(tx, clock, next, result, escalated !== undefined, task.result?.prUrl ?? task.pr, { full, prior, monitor });
+  else await endTold(tx, clock, next, result, escalated !== undefined, task.result?.prUrl ?? task.pr, full);
   // Last, as on the hub: whoever waits on it finds the slot and the wake already written.
   // A non-hosted node's summary keeps only the reply's last 2000 units, "…" first: the reply is read whole off its
   // session next (./kept.ts), and the result, its whole and its lead's line not gone yet made again from it (`fill`).
-  const whole: Whole | undefined = needsWhole ? { thread, runId: stored?.tracked?.runId ?? undefined, result, after: [error, escalation], escalated: escalated !== undefined, ends: endsOf(summaryText) } : undefined;
+  const whole: Whole | undefined = needsWhole ? { after: [error, escalation], escalated: escalated !== undefined, ends: endsOf(summaryText) } : undefined;
   await emit(tx, clock, next, status === "done" ? "task.completed" : "task.failed", `${task.taskId} ${status === "done" ? "completed" : "failed"}: ${task.title}`, escalated !== undefined ? { escalated } : {}, whole);
-  if (!monitor && task.kind === "review" && (status !== "done" || !(await reviewContinues(tx, clock, next)))) {
+  if (task.kind === "review" && (status !== "done" || !(await reviewContinues(tx, clock, next)))) {
     await addJob(tx, STOP, { thread, removes: task.taskId, keeps: task.taskId });
   }
   // A slot may have freed.

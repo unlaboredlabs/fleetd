@@ -24,7 +24,7 @@ import { type ComputerStart, startsOf, wholeReply } from "../../plugs/tasks.ts";
 import { repos } from "../../projects/store.ts";
 import { openCiWaits, waitsNote } from "../ci_wait.ts";
 import { cutReply, endsOf } from "../follow.ts";
-import { isCappedFullResult, isCutTail, type TurnReports, wholeResult } from "../quiet_end.ts";
+import { isCappedFullResult, isCutTail } from "../quiet_end.ts";
 import { executors } from "../executor/index.ts";
 import { within } from "../work/bind.ts";
 
@@ -234,7 +234,7 @@ export async function taskList(service: Service, team: string, caller: LeadCalle
     const taskId = call.taskId;
     const read = await service.db.transaction(team, async (tx) => {
       const n = numberOf("T", taskId);
-      const [row] = n === undefined ? [] : await tx<{ data: Task; full_result: string | null; turn_reports: TurnReports | null }[]>`select data, full_result, turn_reports from tasks where n = ${n}`;
+      const [row] = n === undefined ? [] : await tx<{ data: Task; full_result: string | null }[]>`select data, full_result from tasks where n = ${n}`;
       if (!row || !sameProject(row.data.projectRef, r)) {
         throw new ToolError("not_found", `There is no task ${taskId} in your bot.`, "Call `agents` without taskId.");
       }
@@ -245,11 +245,9 @@ export async function taskList(service: Service, team: string, caller: LeadCalle
         startingOf(tx, [row.data], service.clock.now()),
         storedFull === undefined ? hostedFullFallback(tx, row.data, row.full_result ?? undefined) : Promise.resolve(undefined),
       ]);
-      const missing = row.turn_reports?.prior.some(p => p.cut);
-      return { task: task as Task, fullResult: wholeResult(row.turn_reports, storedFull ?? fallback, row.data.result), next, starting, missing };
+      return { task: task as Task, fullResult: storedFull ?? fallback, next, starting };
     });
-    const earlier = read.missing ? "An earlier report was cut on the machine. Its fullResult is not stored." : undefined;
-    const parts = [read.next, earlier, fullResultNote(read.task, read.fullResult, caller), await changing(service, team, read.task)].filter((p): p is string => p !== undefined);
+    const parts = [read.next, fullResultNote(read.task, read.fullResult, caller), await changing(service, team, read.task)].filter((p): p is string => p !== undefined);
     return {
       tasks: withStarting([read.task], read.starting),
       // Its whole result, when the tail cuts it: only this per-task read carries it.

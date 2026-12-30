@@ -312,12 +312,11 @@ export async function emit(
 export const KEEP = "tasks.keep";
 /**
  * An end whose result was made from its node's summary of the reply, which keeps only its last 2000 units: the reply
- * is read whole off its session after (./kept.ts), and its result made again from it. `thread` and `result`: the turn to
- * fill, even if a Monitor has started the next one. `after`: what followed the
+ * is read whole off its session after (./kept.ts), and its result made again from it. `after`: what followed the
  * reply in the result (its error, why it was not resumed); `escalated`: its lead's line said it was not resumed;
  * `ends`: the summary's last units, which the reply read whole ends with, so no other message of the session is taken.
  */
-export type Whole = { thread?: ThreadRef; runId?: string; result?: TaskResult; after: string[]; escalated: boolean; ends: string };
+export type Whole = { after: string[]; escalated: boolean; ends: string };
 /**
  * `tasks.keep`'s data: the task, and the end it keeps (its `endedAt`); the stops handed to it, and once it is done.
  * `whole`: its reply is read whole first.

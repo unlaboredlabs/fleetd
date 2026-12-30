@@ -7,7 +7,7 @@
 // - The background read after a task's end. Here it is a job (`tasks.keep`, an outside job: it waits on the machine
 //   with no transaction held), added by the end's own transaction (./tasks.ts `emit` and `keep`), so an instance that
 //   dies while it reads leaves the job, which another runs. A task that ended again since (continued, then ended once
-//   more) has its own job for that end. This one can still fill its own report.
+//   more) has its own job for that end: this one writes nothing.
 // - Its order against the end's stop (the hub reads first and stops after). Here a stop of an ended agent that finds
 //   its read not done hands itself to that read (./tasks.ts `handOver`), which adds it at its end: the box on fleetd's
 //   computers isn't put to sleep under the read, and the stop waits no longer than the read's bounded steps.
@@ -18,11 +18,12 @@
 // - The read of a long last reply whole (the hub's `readWholeReplies` and `fill`), as its node's summary keeps only its
 //   last 2000 units. Here it is this job's first read, when its end's result was made from a cut summary (`whole`),
 //   committed before the rest: the result's tail cut in its middle, its whole for `agents` with its taskId, and its
-//   lead's line while it is held for the wake, made again from the reply. A wake that already took a waiting
-//   turn's tail gets its missing opening separately.
+//   lead's line while it is held for the wake, made again from the reply. A wake that went already said the tail
+//   with where the whole is.
 // - A writer's files and commits on its result before its end is said. Here they come seconds after, when the read
 //   is in (an end here is a transaction, which can't wait on a machine), with an event of the service's own,
 //   `task.kept`, so an app that read the task at its end reads it again.
+import { assistantTail } from "fleetd/box/session_state";
 import type { Task, TaskFile, TaskResult, ThreadRef, WorkStep } from "fleetd/contracts";
 import { cursorOf, fitPage, stepOf, WORK_PAGE_MAX_BYTES } from "fleetd/hub/agents/paging";
 import { parts as partsOf } from "fleetd/hub/chat/parts";
@@ -33,11 +34,10 @@ import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { numberOf, outsideJob, type Service, type Tx } from "../area.ts";
 import { show } from "../artifacts/attachments.ts";
 import { cmdCheck } from "../chat/cmd.ts";
-import { lockWakes } from "../leads/lead_wakes.ts";
 import { wholeReply } from "../plugs/tasks.ts";
 import { executors } from "./executor/index.ts";
 import { within } from "./resume.ts";
-import { retold, type TurnReports, wholeResult } from "./quiet_end.ts";
+import { isCappedFullResult, retold } from "./quiet_end.ts";
 import { emit, KEEP, type Keep, keptThen, locked, type Whole, write } from "./tasks.ts";
 
 export { KEEP };
@@ -74,8 +74,7 @@ export const keepJob = outsideJob(async ({ team, service, clock }, job) => {
   const task = row?.data;
   const ended = stillEnded(task, at) ? task : undefined;
   // First and in a transaction of its own, so its lead's line, held a few seconds for its wake, says it whole.
-  const thread = whole?.thread ?? ended?.threadRef;
-  if (task && whole && thread) await fill(service, team, clock, task, at, thread, whole);
+  if (ended && whole) await fill(service, team, clock, ended, whole);
   const steps = ended && (await stepsOf(service, team, ended.threadRef));
   const work = ended?.kind === "write" ? await gitOf(service, team, ended) : undefined;
   await service.db.transaction(team, async (tx) => {
@@ -98,47 +97,37 @@ export const keepJob = outsideJob(async ({ team, service, clock }, job) => {
  * The ended task's result made again from its reply read whole off its session (the hub's `fill`): its tail cut in its
  * middle, its whole for `agents` with its taskId, and its lead's line while that is still held. Nothing when the
  * machine can't say in WHOLE_READ_MS, the reply it has is another (one that doesn't end as the summary did), it is
- * no longer than what the end had, or the turn is no longer kept.
+ * no longer than what the end had, or the task ended again since.
  */
-async function fill(service: Service, team: string, clock: Clock, task: Task, at: string, thread: ThreadRef, whole: Whole): Promise<void> {
+async function fill(service: Service, team: string, clock: Clock, ended: Task & { threadRef: ThreadRef }, whole: Whole): Promise<void> {
   const reply =
-    thread.machineId === RUNNER_ID
-      ? await service.db.transaction(team, (tx) => wholeReply(tx, thread.threadId, whole.ends))
-      : await within(WHOLE_READ_MS, executors(service).views.latestText(team, thread, whole.ends, whole.runId));
+    ended.threadRef.machineId === RUNNER_ID
+      ? await service.db.transaction(team, (tx) => wholeReply(tx, ended.threadRef.threadId, whole.ends))
+      : await within(WHOLE_READ_MS, executors(service).views.latestText(team, ended.threadRef)).catch(() => undefined);
   if (reply === undefined || !reply.trim().endsWith(whole.ends)) return;
-  const text = [reply.trim(), ...whole.after].filter((s) => s !== "").join("\n\n");
-  const { taskId } = task;
-  const n = numberOf("T", taskId) ?? 0;
+  const closing = [reply.trim(), ...whole.after].filter(Boolean).join("\n\n");
+  const summary = [assistantTail(reply).trim(), ...whole.after].filter(Boolean).join("\n\n");
+  const n = numberOf("T", ended.taskId) ?? 0;
   await service.db.transaction(team, async (tx) => {
-    // A flush must not read the old line and then delete our replacement.
-    await lockWakes(tx, task.projectRef);
-    const [row] = await tx<{ data: Task; full_result: string | null; turn_reports: TurnReports | null }[]>`
-      select data, full_result, turn_reports from tasks where n = ${n} for update`;
-    const now = row?.data;
-    if (!row || !now?.result) return;
-    const prior = row.turn_reports?.prior.find(p => p.at === at);
-    const original = prior ? whole.result : now.result;
-    if (original?.at !== at || text.length <= (prior?.text ?? row.full_result ?? original.tail).length) return;
+    const now = await locked(tx, n);
+    if (!stillEnded(now, ended.endedAt ?? "") || !now.result) return;
+    // What the end made the result from: its whole when the tail was cut, else the tail itself.
+    const [was] = await tx<{ full: string | null }[]>`select full_result as full from tasks where n = ${n}`;
+    // Replace just the final summary. A retry already has the whole closing text.
+    const previous = was?.full ?? now.result.tail;
+    if (previous.endsWith(closing) || isCappedFullResult(previous)) return;
+    const text = previous.endsWith("\n\n" + summary) ? previous.slice(0, -summary.length) + closing : closing;
+    if (text.length <= previous.length) return;
     const tail = resultText(text, TAIL_MAX);
     const full = fullResultText(text);
-    const result = { ...original, tail };
-    if (prior) {
-      prior.text = full ?? text;
-      delete prior.cut;
-      await tx`update tasks set turn_reports = ${row.turn_reports}::jsonb where n = ${n}`;
-    } else {
-      const parts = await show(tx, now.projectRef, partsOf(tail));
-      delete result.parts;
-      if (parts?.some(p => p.block !== undefined)) result.parts = parts;
-      await write(tx, { ...now, result });
-      await tx`update tasks set full_result = ${full ?? null} where n = ${n}`;
-    }
-    const waits = prior ? prior.waits : row.turn_reports?.waits;
-    const combined = wholeResult(row.turn_reports, prior ? row.full_result ?? undefined : full, now.result);
-    const sent = original.tail.startsWith("…") ? original.tail.slice(1) : undefined;
-    const opening = sent !== undefined && text.endsWith(sent) ? text.slice(0, text.length - sent.length) : undefined;
-    await retold(tx, clock, now, result, whole.escalated, waits, combined, opening);
-    await emit(tx, clock, now, "task.kept", `${taskId} kept its whole result: ${now.title}`);
+    const parts = await show(tx, now.projectRef, partsOf(tail));
+    const { parts: _was, ...rest } = now.result;
+    const result: TaskResult = { ...rest, tail, ...(parts?.some((p) => p.block !== undefined) ? { parts } : {}) };
+    const next: Task = { ...now, result };
+    await write(tx, next);
+    await tx`update tasks set full_result = ${full ?? null} where n = ${n}`;
+    await retold(tx, clock, next, result, whole.escalated, full);
+    await emit(tx, clock, next, "task.kept", `${ended.taskId} kept its whole result: ${next.title}`);
   });
 }
 
