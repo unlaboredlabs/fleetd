@@ -134,10 +134,10 @@ export class State {
       throw new Lost(why);
     }
     const moved = cold || (this.#meta.roots !== "" && this.#meta.roots !== roots);
-    // From here on the disk is in use, and that is written before anything is changed.
+    // Reopening a rested disk does not put it in use. Only a successful greeting does.
     // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
-    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
-    this.db.run("PRAGMA synchronous = OFF");
+    this.set({ boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
+    if (!this.#meta.closed) this.db.run("PRAGMA synchronous = OFF");
   }
 
   get meta(): Readonly<Meta> {
