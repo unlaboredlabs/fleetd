@@ -18,7 +18,7 @@ export const CLOSE_DRAFT = "train.close_draft";
 async function event(tx: Tx, service: Service, repo: string, number: number, hostPr: number, closed: boolean) {
   const project = (await records.latestFor(tx, repo, number))?.projectRef ?? (await records.train(tx, repo))?.projectRef;
   if (project) await emit(tx, service.clock, project, "change.host_pr", `${changeLabel(number)} · ${closed ? "Closed" : "Opened"} #${hostPr}`, {
-    repo, number, hostPr: { number: hostPr, url: prUrl(repo, hostPr) }, closed,
+    repo, prNumber: number, hostPr: { number: hostPr, url: prUrl(repo, hostPr) }, closed,
   });
 }
 
@@ -31,9 +31,8 @@ async function link(tx: Tx, service: Service, change: own.OwnChange, hostPr: num
 
 /** Match a pending creation only on the writer's branch in this repository. A fork copying the body is unrelated. */
 export async function pendingDraft(tx: Tx, service: Service, repo: string, pull: Pull) {
-  if (isOwn(pull.number) || pull.head.repo?.full_name.toLowerCase() !== repo.toLowerCase()) return;
   const id = /<!-- fleetd-draft:([0-9a-f-]{36}) -->/.exec(pull.body ?? "")?.[1];
-  if (!id) return;
+  if (!id || isOwn(pull.number) || pull.head.repo?.full_name.toLowerCase() !== repo.toLowerCase()) return;
   const change = (await own.from(tx, repo, pull.head.ref)).find((c) => c.hostMarker === id && !c.hostPr && c.base === pull.base.ref);
   if (!change) return;
   await link(tx, service, change, pull.number);

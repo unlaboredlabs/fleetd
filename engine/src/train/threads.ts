@@ -21,6 +21,7 @@ import type { Deps } from "../github/app.ts";
 import { DEPS } from "../github/deps.ts";
 import * as told from "../github/told.ts";
 import { githubThreads, loadClaimedCommentIds } from "./github_threads.ts";
+import { canonical, get as localChange } from "./own.ts";
 import { ownThreads } from "./own_threads.ts";
 import { emit } from "./note.ts";
 import * as records from "./records.ts";
@@ -105,6 +106,21 @@ async function operateProject(tx: Tx, caller: Caller, repo: string, number: numb
   }
   requireRole(caller, "operate", project.machineId);
   return project;
+}
+
+/** New threads stay on the change. A reply or resolution stays where the thread began. */
+async function target(call: Outside, repo: string, input: number, thread?: string) {
+  return call.service.db.transaction(call.team, async (tx) => {
+    const change = await canonical(tx, repo, input);
+    const project = await operateProject(tx, call.caller, repo, change);
+    if (thread && isOwn(change)) {
+      const row = await localChange(tx, repo, change);
+      if (row?.hostPr && !(await tx`select 1 from change_threads where repo = ${row.repo} and number = ${change} and thread_id = ${thread}`).length) {
+        return { change, number: row.hostPr, project };
+      }
+    }
+    return { change, number: change, project };
+  });
 }
 
 /** Validates `pr_comment` input before touching GitHub or leases. */
@@ -294,8 +310,8 @@ export async function prComment(
   input: PrCommentInput,
   sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms),
 ): Promise<PrCommentOutput> {
-  const { repo, number, request, clientRequestId } = validateCommentInput(input);
-  const project = await call.service.db.transaction(call.team, (tx) => operateProject(tx, call.caller, repo, number));
+  const { repo, request, clientRequestId } = validateCommentInput(input);
+  const { project, number, change } = await target(call, repo, input.number, request.replyTo);
   const backend = threadsFor(threads, number);
   const action: ChangeThreadEventData["action"] = request.replyTo !== undefined ? "replied" : "commented";
   const next = commentNext(request.replyTo !== undefined);
@@ -307,7 +323,7 @@ export async function prComment(
       await told.keep(tx, repo.toLowerCase(), `comment:${number}:u:${unkeyedHash}`, call.clock.now(), { status: "done", result } satisfies IdemRecord);
       await emitThreadEvent(tx, call, project, {
         repo,
-        prNumber: number,
+        prNumber: change,
         threadId: result.thread.id,
         action,
         commentId: result.comment.id,
@@ -413,7 +429,7 @@ export async function prComment(
       await told.keep(tx, repoKey, subject, doneAt, { status: "done", result } satisfies IdemRecord);
       await emitThreadEvent(tx, call, project, {
         repo,
-        prNumber: number,
+        prNumber: change,
         threadId: result.thread.id,
         action,
         commentId: result.comment.id,
@@ -442,15 +458,15 @@ export async function prThreadResolve(
   if (!isHuman(call.caller) || !call.caller.person) {
     throw new ToolError("forbidden", "Only a person may resolve or reopen a thread.", "Sign in to the app to resolve or reopen a review thread.");
   }
-  const { repo, number, thread: threadId, resolved } = validateResolveInput(input);
-  const project = await call.service.db.transaction(call.team, (tx) => operateProject(tx, call.caller, repo, number));
+  const { repo, thread: threadId, resolved } = validateResolveInput(input);
+  const { project, number, change } = await target(call, repo, input.number, threadId);
   const backend = threadsFor(threads, number);
   const updated = await backend.resolve(call.service, call.team, repo, number, call.caller, threadId, resolved);
   const by: ChangeWho = resolved ? (updated.resolved?.by ?? { person: call.caller.person }) : { person: call.caller.person };
   await call.service.db.transaction(call.team, (tx) =>
     emitThreadEvent(tx, call, project, {
       repo,
-      prNumber: number,
+      prNumber: change,
       threadId: updated.id,
       action: resolved ? "resolved" : "reopened",
       by,

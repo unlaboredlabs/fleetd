@@ -9,6 +9,7 @@
 //
 // A server that dies in between: the commit the base is asked to move to is written down first (`own.trying`), and the
 // next look at the change finds whether the base has it. The writer's branch is only ever read.
+import { readPeople } from "fleetd/hub/reviews/people_rules";
 import { randomUUID } from "node:crypto";
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
@@ -17,6 +18,7 @@ import { GithubError } from "../github/index.ts";
 import { supported } from "../github/unsupported.ts";
 import { kept } from "../github/told.ts";
 import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, type Pull, type TrainGithub } from "./host.ts";
+import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
 import { CLOSE_DRAFT, syncDraft } from "./draft.ts";
 import { take } from "./lease.ts";
 import * as own from "./own.ts";
@@ -192,8 +194,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
 
   const merge = async (service: Service, team: string, repo: string, n: number, rawSha: string): Promise<string> => {
     const sha = rawSha.toLowerCase();
-    const before = await syncDraft(host, service, team, await get(service, team, repo, n));
-    if (before.landedSha || before.hostHold) throw new GithubError("The GitHub pull request is held or merged.", 409);
+    const before = await get(service, team, repo, n);
     if (!before.landing || before.landing.sha !== sha || (await shaOf(service, team, repo, before.branch)) !== before.landing.tip) {
       throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
     }
@@ -215,6 +216,16 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     });
     const beforeWrite = async () => {
       if (!(await passed(host, service, team, repo, n, base, sha))) throw new GithubError(`A status check on ${sha.slice(0, 12)} is expected.`, 405);
+      if (before.hostPr) {
+        const ids = [before.hostPr];
+        const read = await host.people(service, team, repo, ids);
+        const findings = read instanceof Map ? read : readPeople(read, ids, {
+          appPersonCommentsByPr: await loadAppPersonCommentsForPrs(service, team, repo, ids),
+        });
+        if (findings.get(before.hostPr)?.length) throw new GithubError("The GitHub draft has open reviews.", 409);
+        const draft = await syncDraft(host, service, team, before);
+        if (draft.landedSha || draft.hostHold) throw new GithubError("The GitHub pull request is held or merged.", 409);
+      }
       await record();
     };
     try {
@@ -261,6 +272,13 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     const pulls: Pull[] = [];
     for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number));
     return pulls;
+  };
+
+  // A draft's labels, branch and head must never make discovery see another change.
+  const unlinked = async <T extends number | { number: number }>(service: Service, team: string, repo: string, pulls: T[]) => {
+    if (!pulls.length) return pulls;
+    const linked = new Set((await rows(service, team, (tx) => own.drafts(tx, repo))).values());
+    return pulls.filter((p) => !linked.has(typeof p === "number" ? p : p.number));
   };
 
   return {
@@ -313,11 +331,11 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       await rows(service, team, (tx) => own.label(tx, repo, n, name, false));
     },
     labelledPulls: async (service, team, repo, name) => [
-      ...(await host.labelledPulls(service, team, repo, name)),
+      ...(await unlinked(service, team, repo, await host.labelledPulls(service, team, repo, name))),
       ...(await openOwn(service, team, repo)).filter((c) => c.labels.includes(name)).map((c) => c.number),
     ],
     openPulls: async (service, team, repo) => [
-      ...(await host.openPulls(service, team, repo)),
+      ...(await unlinked(service, team, repo, await host.openPulls(service, team, repo))),
       ...(await all(service, team, repo, await openOwn(service, team, repo))).filter((p) => p.state === "open"),
     ],
     recentPulls: async (service, team, repo) => {
@@ -328,13 +346,13 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
         const head = c.landing ? { ref: landBranch(c.number), sha: c.landing.sha } : { ref: c.branch, sha: c.tip ?? "" };
         return { number: c.number, draft: c.draft, created_at: iso(c.createdMs), updated_at: iso(c.closedMs ?? now), ...(c.closedMs !== undefined ? { closed_at: iso(c.closedMs) } : {}), head: { ...head, repo: { full_name: repo } } };
       });
-      const recent = [...pulls.filter((p) => p.head.sha !== ""), ...listed.pulls];
+      const recent = [...pulls.filter((p) => p.head.sha !== ""), ...await unlinked(service, team, repo, listed.pulls)];
       recent.sort((a, b) => Date.parse(b.updated_at ?? "") - Date.parse(a.updated_at ?? ""));
       return { pulls: recent.slice(0, 100), more: listed.more || ours.length >= 100 || recent.length > 100 };
     },
     pullsFrom: async (service, team, repo, branch) => [
       ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)))),
-      ...(await host.pullsFrom(service, team, repo, branch)),
+      ...(await unlinked(service, team, repo, await host.pullsFrom(service, team, repo, branch))),
     ],
     retarget: async (service, team, repo, n, base) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { base }))) : await host.retarget(service, team, repo, n, base)),
     editBody: async (service, team, repo, n, body) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { body }))) : await host.editBody(service, team, repo, n, body)),
