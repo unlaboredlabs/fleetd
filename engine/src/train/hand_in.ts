@@ -77,13 +77,23 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
         if (prior.state !== "open") await deps.github.reopen(service, team, repo, prior.number, "Handed in again by its writer.");
         return queue(prior.number);
       }
-      if (await db.transaction(team, tx => howLands(tx, repo)) !== "fleetd") {
-        return queue(await deps.github.openPull(service, team, repo, branch, base, given.title, given.body, draft));
-      }
     }
   }
-  const onto = await at(base);
-  if (await deps.github.contains(service, team, repo, tip, onto)) throw new ToolError("invalid", `${branch} adds nothing to ${base}.`, "Commit your work, push it, then hand it in.");
+  const checkBase = async () => {
+    const onto = await at(base);
+    if (await deps.github.contains(service, team, repo, tip, onto)) throw new ToolError("invalid", `${branch} adds nothing to ${base}.`, "Commit your work, push it, then hand it in.");
+  };
+  if (!direct && !ours && await db.transaction(team, tx => howLands(tx, repo)) !== "fleetd") {
+    const number = await deps.github.openPull(service, team, repo, branch, base, given.title, given.body, draft).catch(async (error: unknown) => {
+      // Diagnose only a refused PR. A failed comparison must not hide GitHub's original refusal.
+      if (error instanceof GithubError && (error.status === 404 || error.status === 422)) {
+        await checkBase().catch((cause: unknown) => { if (cause instanceof ToolError) throw cause; });
+      }
+      throw error;
+    });
+    return queue(number);
+  }
+  await checkBase();
   await checks?.beforeDirect(tip);
   const { change } = await db.transaction(team, async tx => {
     await checks?.authorize(tx);

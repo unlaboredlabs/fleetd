@@ -343,8 +343,8 @@ export type TrainGithub = {
    * `ref`: the id of a host whose comments aren't numbered, instead of `id`.
    */
   comment(service: Service, team: string, repo: string, number: number, body: string, id: number | undefined, ref?: string): Promise<number | string>;
-  /** People's reviews on the repo's PRs `numbers`: the data of the hub's query (`peopleQuery`). */
-  people(service: Service, team: string, repo: string, numbers: number[], before?: { reviews?: string; threads?: string }): Promise<unknown>;
+  /** People's reviews on the repo's PRs. A complete read asks the change adapter for findings across all pages. */
+  people(service: Service, team: string, repo: string, numbers: number[], options?: { reviews?: string; threads?: string; complete?: boolean }): Promise<unknown>;
   /** The checks the base requires: its branch protection's and its rulesets' required status checks. */
   required(service: Service, team: string, repo: string, base: string, fresh?: boolean): Promise<RequiredChecks>;
   /**
