@@ -69,7 +69,7 @@ const absent = (error: unknown, status: number) => error instanceof GithubError 
  * repository public to enable this feature"), so nothing is required, never unknown. Any other 403 (a permission the
  * App lacks) still is.
  */
-const noPlan = (error: unknown) => absent(error, 403) && /upgrade to github pro|make this repository public/i.test((error as Error).message);
+export const noPlan = (error: unknown) => absent(error, 403) && /upgrade to github pro|make this repository public/i.test((error as Error).message);
 const SHA = /^[0-9a-f]{40}$/i;
 /** Two commits compared: their merge base, and the commits since it when all are listed. */
 type Compare = { base?: string; commits?: string[] };

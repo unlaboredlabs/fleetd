@@ -20,7 +20,7 @@ export function reportsOf(runs: CheckRun[], statuses: CommitStatus[]): CheckRun[
   return [...runs, ...statusRuns(statuses, new Fast([], { fastChecks: [], afterMerge: [] }))];
 }
 
-const requiredNames = (required: RequiredChecks) =>
+export const requiredNames = (required: RequiredChecks) =>
   required.names.filter((name) => name !== TRAIN_CONTEXT || required.sources?.some((s) => s.name === name));
 
 /** Without named requirements, every job that started must pass and at least one must have run. */
