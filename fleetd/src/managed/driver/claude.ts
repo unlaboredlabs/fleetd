@@ -38,12 +38,12 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       // Else it sends the tools as they were when it began.
       resumed: (text) => withoutSavedRequest(text, true)?.text ?? text,
     }),
-    start(restored) {
+    start(restored, _doors, _mask, interruptedRequest) {
       const args = [...options.args];
       const at = args.findIndex(arg => arg === "--resume" || arg === "--session-id");
       if (at < 0 || args[at + 1] !== sessionId) throw new Error("missing Claude session id");
       args[at] = restored ? "--resume" : "--session-id";
-      const mapper = new StreamMapper(sessionId, classify, undefined, coldOf(env), undefined, !!restored);
+      const mapper = new StreamMapper(sessionId, classify, undefined, coldOf(env), undefined, !!restored, interruptedRequest);
       const driver = claudeDriver(mapper);
       // A steer can stay queued until a later stdout line. Attach the images when its user line goes out.
       const attach = <T extends { replies: unknown[] } | undefined>(out: T): T => {

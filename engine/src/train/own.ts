@@ -97,6 +97,11 @@ export async function get(tx: Tx, repo: string, number: number): Promise<OwnChan
   return row && read(row);
 }
 
+export async function pendingHostPr(tx: Tx, repo: string, marker: string): Promise<OwnChange | undefined> {
+  const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and host_marker::text = ${marker} and host_pr is null`;
+  return row && read(row);
+}
+
 /** A GitHub draft is another address for the same change. */
 export async function canonical(tx: Tx, repo: string, number: number): Promise<number> {
   if (isOwn(number)) return number;

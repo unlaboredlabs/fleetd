@@ -16,7 +16,7 @@ import { runOf } from "../../src/train/plan.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, instance, type TestDb } from "../harness.ts";
 import { GitStandin } from "./git_standin.ts";
-import { seedTrainTeam, simulated } from "./standin.ts";
+import { allowLanding, seedTrainTeam, simulated } from "./standin.ts";
 
 export const REPO = "acme/web";
 const START = Date.UTC(2031, 4, 6, 7, 8, 9);
@@ -63,6 +63,9 @@ export class World {
     return w;
   }
 
+  get service() { return this.server.instance.service; }
+  get httpPort() { return this.server.instance.httpPort; }
+
   async addRepo(repo: string): Promise<GitStandin> {
     const host = new GitStandin(join(this.root, repo), repo, this.now, this.host.checkMs);
     await host.init({ "README.md": "another repo\n" });
@@ -108,6 +111,7 @@ export class World {
     });
     const areas = AREAS.map((area) => area.name === "train" ? train : area);
     const made = await instance(this.db, `${name}-${crypto.randomUUID().slice(0, 8)}`, { clock: { now: this.now }, areas });
+    allowLanding(made);
     this.server = { instance: made, deps };
   }
 

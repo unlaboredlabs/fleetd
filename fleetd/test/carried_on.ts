@@ -5,7 +5,7 @@ import type { RunFailure } from "../src/shared/sessions.ts";
 /** What each turn that is carried on did last. */
 export const LAST = "bun test greeting";
 
-const note = (cause: string, used: number) => `fleetd: your run was cut off (${cause}). The last thing it did: ${LAST}. Your files are as you left them.
+const note = (cause: string, used: number) => `fleetd: your run was cut off (${cause}). The last thing it did: ${LAST}. Check that the files you need are still there, especially outside your working folder.
 Check \`git status\` and what you last ran, then continue where you stopped. For the step that was cut off (a push, a comment, a PR), check whether it finished before running it again.
 (Automatic recovery: ${used} of 3 recoveries used.)`;
 
@@ -19,6 +19,8 @@ export const limited = {
 type Recovered = { failure: RunFailure; minutes: number[]; texts: string[] };
 /** The failures the hub's own recovery carries on: the minutes before each next turn, within a tenth, and its input. */
 export const recovered = {
+  "managed step interrupted": { failure: { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: Could not save this step or reach the model.", apiStatus: 502 },
+    minutes: [1], texts: [note("fleetd couldn't save the step or reach the model", 0)] },
   "503 past the node's tries": { failure: { class: "overloaded", message: "unexpected status 503 Service Unavailable", apiStatus: 503, retries: 30 },
     minutes: [1, 2], texts: [note("OpenAI was overloaded", 0), note("OpenAI was overloaded", 0)] },
   "model at capacity": { failure: { class: "other", message: "Selected model is at capacity. Please try a different model." },

@@ -35,8 +35,9 @@ test("a person's open thread is a live finding and prevents the last step, acros
     const threads = threadsFor(defaultThreads(), n);
     const open = () => two.service.db.transaction(a, async (tx) => (await openOf(tx, prUrl(repo, n)))?.open);
     const attempt = () => two.service.db.transaction(a, (tx) => own.trying(tx, repo, n, made.sha, ["hold"]));
-    const { thread } = await threads.comment(one.service, a, repo.toUpperCase(), n, human, { text: "Why?", path: "a.ts", line: 4, startLine: 3, side: "old" });
+    const { thread } = await threads.comment(one.service, a, repo.toUpperCase(), n, human, { text: "Why?", headSha: made.sha, path: "a.ts", line: 4, startLine: 3, side: "old" });
     expect(thread).toMatchObject({ path: "a.ts", line: 4, startLine: 3, side: "old", comments: [{ text: "Why?", by: { person: human.person } }] });
+    expect((await threads.list(two.service, a, repo, n))[0]?.outdated).toBeUndefined();
     expect(await threads.list(two.service, b, repo, n)).toEqual([]);
     await expect(threads.comment(one.service, a, repo, other, agent, { text: "No", replyTo: thread.id })).rejects.toThrow("thread");
     await expect(threads.resolve(two.service, b, repo, n, human, thread.id, true)).rejects.toThrow("thread");
@@ -80,6 +81,17 @@ test("an interrupted keyed comment retries by id, even with identical text from 
     await service.db.transaction(id, (tx) => tx`update github_reads set data = '{"status":"pending","startedAt":0}'::jsonb where subject like 'comment:%'`);
     expect((await prComment(threads, call(human), input)).comment).toEqual(first.comment);
     expect(await threads.own!.list(service, id, repo, number)).toHaveLength(2);
+    const headSha = "a".repeat(40);
+    await service.db.transaction(id, (tx) => own.pushed(tx, repo, number, headSha));
+    const draft = { repo, number, text: "Why here?", path: "a.ts", line: 4, headSha, clientRequestId: "line" };
+    await service.db.transaction(id, (tx) => own.pushed(tx, repo, number, "e".repeat(40)));
+    const posted = await prComment(threads, call(human), draft);
+    expect(posted.thread.outdated).toBe(true);
+    expect((await threads.own!.list(service, id, repo, number)).find((t) => t.id === posted.thread.id)?.outdated).toBe(true);
+    const [anchor] = await service.db.transaction(id, (tx) => tx`select revision from change_threads where thread_id = ${posted.thread.id}`);
+    expect(anchor?.revision).toBe(headSha);
+    const unanchored = await prComment(threads, call(human), { repo, number, text: "Older client", path: "a.ts", line: 4 });
+    expect(unanchored.thread.outdated).toBe(true);
     const resolve = { repo, number, thread: first.thread.id, resolved: true };
     await expect(prThreadResolve(threads, call(agent), resolve)).rejects.toThrow("Only a person");
     const bo = { ...human, person: { name: "Bo", personId: "p_234567cd" } };

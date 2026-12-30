@@ -17,7 +17,7 @@ const who = (caller: Caller, taskId?: string): ChangeWho =>
 
 async function list(tx: Tx, repo: string, number: number): Promise<ChangeThread[]> {
   const rows = await tx<{ data: ChangeThread; moved: boolean }[]>`
-    select data, revision is distinct from coalesce(landing_sha, tip) as moved
+    select data, revision is null or revision is distinct from coalesce(landing_sha, tip) as moved
     from change_threads join own_changes using (team_id, repo, number)
     where repo = ${repo.toLowerCase()} and number = ${number} order by data #>> '{comments,0,at}', thread_id`;
   return rows.map(({ data, moved }) => moved && data.path ? { ...data, outdated: true } : data);
@@ -40,9 +40,10 @@ export async function ownFindings(tx: Tx, repo: string, number: number): Promise
 }
 
 async function lock(tx: Tx, repo: string, number: number) {
-  const row = await tx`select 1 from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
-  if (!row.length) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
+  const [row] = await tx`select coalesce(landing_sha, tip) as revision from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
+  if (!row) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
   if ((await pending(tx, repo, number)).length) throw new ToolError("failed", "This change may be landing. Refresh it and try again.");
+  return row.revision;
 }
 
 function find(threads: ChangeThread[], id: string): ChangeThread {
@@ -51,11 +52,10 @@ function find(threads: ChangeThread[], id: string): ChangeThread {
   return thread;
 }
 
-async function save(tx: Tx, repo: string, number: number, thread: ChangeThread, now: number) {
+async function save(tx: Tx, repo: string, number: number, thread: ChangeThread, now: number, headSha?: string) {
   // Only the first comment anchors the thread. A reply on a later revision never moves it.
   await tx`insert into change_threads (repo, number, thread_id, data, revision)
-    select repo, number, ${thread.id}, ${JSON.stringify(thread)}::text::jsonb, coalesce(landing_sha, tip)
-    from own_changes where repo = ${repo.toLowerCase()} and number = ${number}
+    values (${repo.toLowerCase()}, ${number}, ${thread.id}, ${JSON.stringify(thread)}::text::jsonb, ${headSha ?? null})
     on conflict (team_id, repo, number, thread_id) do update set data = excluded.data`;
   await schedulePeople(tx, repo, now);
 }
@@ -64,9 +64,9 @@ export const ownThreads: ChangeThreadsBackend = {
   list: (service, team, repo, n) => service.db.transaction(team, (tx) => list(tx, repo, n)),
   // Only the internal agent tool supplies a task ID. A workspace key alone never identifies the writer.
   comment: (service, team, repo, n, caller, input, taskId) => service.db.transaction(team, async (tx) => {
-    await lock(tx, repo, n);
+    const revision = await lock(tx, repo, n);
     const threads = await list(tx, repo, n);
-    const { text, replyTo, commentId, ...location } = input;
+    const { text, replyTo, commentId, headSha, ...location } = input;
     if (commentId) {
       for (const thread of threads) {
         const comment = thread.comments.find((c) => c.id === commentId);
@@ -77,7 +77,8 @@ export const ownThreads: ChangeThreadsBackend = {
     const comment: ChangeComment = { id: commentId ?? randomUUID(), at: new Date(now).toISOString(), by: who(caller, taskId), text: redact(text) };
     const thread: ChangeThread = replyTo ? find(threads, replyTo) : { id: randomUUID(), ...location, comments: [] };
     thread.comments.push(comment);
-    await save(tx, repo, n, thread, now);
+    await save(tx, repo, n, thread, now, headSha);
+    if (location.path && headSha !== revision) thread.outdated = true;
     return { thread, comment };
   }),
   resolve: (service, team, repo, n, caller, id, resolved) => service.db.transaction(team, async (tx) => {

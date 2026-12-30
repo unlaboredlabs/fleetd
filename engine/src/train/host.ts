@@ -395,7 +395,8 @@ export type TrainGithub = {
   landed?(service: Service, team: string, repo: string, number: number, sha: string, checkedBase: CheckedBase): Promise<MergeOutcome | undefined>;
   /** Creates the branch `branch` at `sha`; deletes it (none there counts as deleted). The batch's scratch branch. */
   createBranch(service: Service, team: string, repo: string, branch: string, sha: string): Promise<void | Unsupported>;
-  deleteBranch(service: Service, team: string, repo: string, branch: string): Promise<void>;
+  /** For a direct change, only drop a temporary ref still at the supplied commit. */
+  deleteBranch(service: Service, team: string, repo: string, branch: string, before?: string): Promise<void>;
   /** Merges `sha` into `branch` on GitHub, a merge commit with `message`. */
   mergeInto(service: Service, team: string, repo: string, branch: string, sha: string, message: string): Promise<BranchMerge | Unsupported>;
   /** Opens a PR from `head` into `base`: its number. */

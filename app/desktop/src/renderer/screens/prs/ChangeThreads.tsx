@@ -218,6 +218,7 @@ export function ThreadCard({ repo, number, thread, canComment, now, models, inli
 export function InlineComposer({
   repo,
   number,
+  headSha,
   path,
   line,
   side,
@@ -226,6 +227,7 @@ export function InlineComposer({
 }: {
   repo: string;
   number: number;
+  headSha: string | undefined;
   path: string;
   line: number;
   side: "old" | "new";
@@ -244,7 +246,7 @@ export function InlineComposer({
     if (trimmed === "" || busy) return;
     reqId.current ??= crypto.randomUUID();
     setBusy(true);
-    call("pr_comment", { repo, number, text: trimmed, path, line, side, clientRequestId: reqId.current }).then(
+    call("pr_comment", { repo, number, text: trimmed, path, line, side, ...(isOwn(number) && headSha && { headSha }), clientRequestId: reqId.current }).then(
       () => {
         reqId.current = undefined;
         setBusy(false);
