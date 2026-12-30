@@ -17,6 +17,7 @@ import { encode, PROTOCOL, Reader } from "../../../shared/managed/wire.ts";
 import { programs } from "../../driver/index.ts";
 import { Place } from "../../hands/place.ts";
 import { User } from "../../hands/user.ts";
+import { overlay, unmount } from "../../repo/overlay.ts";
 import { Repos } from "../../repo/repos.ts";
 import { ADMIT, capacity } from "../guest/disk.ts";
 import { serveCommands } from "../guest/door.ts";
@@ -1126,6 +1127,91 @@ await wall("small edits save on a nearly full disk, a completely full disk repor
   } finally {
     await livePlace.close();
     await livePair.end();
+  }
+
+  // 4. Repo-backed overlayfs pair: stat(state).dev has major 0, yet Place resolves upperdir's ext4 reserved_clusters.
+  const lowerDir = `${DATA}/ov-lower`;
+  mkdirSync(`${lowerDir}/work`, { recursive: true });
+  writeFileSync(`${lowerDir}/work/file.txt`, "initial\n");
+  chownSync(`${lowerDir}/work`, BOX_USER.uid, BOX_USER.gid);
+  chownSync(`${lowerDir}/work/file.txt`, BOX_USER.uid, BOX_USER.gid);
+  let ovDir = "";
+  let ovUp = "";
+  const ovPair = await all.make({
+    agent: "ovfull",
+    program: stand,
+    limits: { memoryMb: 128, processes: 48 },
+    diskGb: 1 / 8,
+    fill: async (files) => {
+      ovDir = files.dir;
+      ovUp = `${files.layer}/up`;
+      const ovWork = `${files.layer}/work`;
+      mkdirSync(ovUp, { recursive: true, mode: 0o755 });
+      mkdirSync(ovWork, { recursive: true, mode: 0o755 });
+      overlay(files.dir, [lowerDir], ovUp, ovWork);
+    },
+    emptied: async () => {
+      if (ovDir) unmount(ovDir, { inUse: true });
+    },
+  });
+  let ovPlace: Place | undefined;
+  const ovRecord = new FakeRecord("ovfull");
+  try {
+    ovPlace = await Place.open({
+      disk: "ovfull", state: ovPair.files.state, files: [{ path: ovPair.work, dir: ovPair.files.work }], owner: ovPair.owner,
+      cgroup: ovPair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: ovPair.files.output },
+      launch: ({ argv }, leaf) => ({ argv: ovPair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+    });
+    const ovDev = BigInt(statSync(ovPair.files.state).dev);
+    const ovMajor = Number(((ovDev & 0xfff00n) >> 8n) | ((ovDev & 0xfffff00000000000n) >> 32n));
+    same(ovMajor, 0, "overlayfs state directory has major 0");
+    const ovKeeper = new FakeKeeper(ovRecord);
+    let ovReady = false;
+    const [a, b] = link((head) => {
+      if (head.t === "ready") ovReady = true;
+      return undefined;
+    });
+    ovPlace.join(a);
+    ovKeeper.join(b);
+    await wait("ov keeper ready", () => ovReady);
+    const g0 = ovKeeper.gate(false, true);
+    await wait("ov seed gate", () => ovKeeper.gated.has(g0));
+    same(ovKeeper.gatedIncomplete.get(g0), false, "ov seed gate complete");
+
+    // Pad shared DATA down to SAVE so Disks.#share() raises reserved_clusters on the overlay's loop device (bavail === 0 while bfree stays >64 MiB).
+    const dataS = statfsSync(DATA);
+    const squeezePad = Math.max(0, dataS.bavail * dataS.bsize - (1 << 30));
+    same((await output(["fallocate", "-l", String(squeezePad), `${DATA}/ov-squeeze`])).code, 0, "ov squeeze padding");
+    await wait("ov bavail squeezed to 0", () => statfsSync(ovPair.files.state).bavail === 0);
+    // Spend most of the loop device's root reserve so (bfree - reserved_clusters) < SAVE_KEEP while bfree * bsize stays huge (>64 MiB).
+    const upDev = BigInt(statSync(ovUp).dev);
+    const upName = basename(readlinkSync(`/sys/dev/block/${Number(((upDev & 0xfff00n) >> 8n) | ((upDev & 0xfffff00000000000n) >> 32n))}:${Number((upDev & 0xffn) | ((upDev & 0xffffff00000n) >> 12n))}`));
+    const ovReserved = Number(readFileSync(`/sys/fs/ext4/${upName}/reserved_clusters`, "utf8")) || 0;
+    const ovStat = statfsSync(ovPair.files.state);
+    must(ovStat.bfree * ovStat.bsize > 64 << 20, "overlayfs bfree is still huge while reserved_clusters squeezes root");
+    const rootPad = Math.max(0, (ovStat.bfree - ovReserved) * ovStat.bsize - (256 << 10));
+    writeFileSync(`${ovPair.files.state}/root-fill`, Buffer.alloc(rootPad));
+    writeFileSync(`${ovPair.files.work}/file.txt`, "edited-under-squeeze\n");
+    chownSync(`${ovPair.files.work}/file.txt`, BOX_USER.uid, BOX_USER.gid);
+
+    const g1 = ovKeeper.gate(false, true);
+    await wait("ov squeezed gate", () => ovKeeper.gated.has(g1));
+    same(ovKeeper.gatedIncomplete.get(g1), true, "overlayfs respects upperdir reserved_clusters and reports incomplete: true");
+
+    // Release space and verify the edit saves cleanly.
+    rmSync(`${ovPair.files.state}/root-fill`, { force: true });
+    rmSync(`${DATA}/ov-squeeze`, { force: true });
+    await wait("ov space restored", () => statfsSync(ovPair.files.state).bavail * statfsSync(ovPair.files.state).bsize > 2 << 20);
+    const g2 = ovKeeper.gate(false, true);
+    await wait("ov recovered gate", () => ovKeeper.gated.has(g2));
+    same(ovKeeper.gatedIncomplete.get(g2), false, "ov recovered gate complete");
+    same(Buffer.from(ovRecord.files.get(`${ovPair.work}/file.txt`) ?? []).toString(), "edited-under-squeeze\n", "ov edit saved after space restored");
+  } finally {
+    rmSync(`${ovPair.files.state}/root-fill`, { force: true });
+    rmSync(`${DATA}/ov-squeeze`, { force: true });
+    await ovPlace?.close();
+    await ovPair.end();
+    rmSync(lowerDir, { recursive: true, force: true });
   }
 });
 

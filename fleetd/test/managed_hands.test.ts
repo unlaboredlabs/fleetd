@@ -852,6 +852,130 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     expect(oldGated).toEqual({ t: "gated", n: 9, own: 1 });
   });
 
+  test("small edits keep saving across WAL autocheckpoint and repeated edits on a nearly full disk", async () => {
+    // 1. Pre-existing uncheckpointed WAL pages + PASSIVE autocheckpoint at 1 MiB user free.
+    const at = await setup();
+    at.join();
+    await at.gate();
+    for (let i = 0; i < 600; i++) at.write(`f${i}.ts`, `export const x${i} = ${i};\n`);
+    await at.gate();
+    const orig = fs.statfsSync;
+    const stat1 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: 256, bfree: 5120 })) as typeof fs.statfsSync);
+    try {
+      for (let i = 1; i <= 12; i++) {
+        at.write("f0.ts", `export const v = ${i};\n`);
+        const n = at.keeper.gate(false, true);
+        await waitFor(() => at.keeper.gated.has(n), 5_000, `autocheckpoint edit ${i}`);
+        expect(at.keeper.gatedIncomplete.get(n)).toBe(false);
+      }
+      expect(at.has("f0.ts")).toBe("export const v = 12;\n");
+    } finally {
+      stat1.mockRestore();
+    }
+
+    // 2. Repeated small edits from a clean WAL past 26 edits / 512 KiB of WAL growth at 1.5 MiB user free.
+    const at2 = await setup({}, "d2");
+    at2.join();
+    await at2.gate();
+    const stat2 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: 384, bfree: 384 })) as typeof fs.statfsSync);
+    try {
+      for (let i = 1; i <= 35; i++) {
+        at2.write("tiny.txt", `v${i}\n`);
+        const n = at2.keeper.gate(false, true);
+        await waitFor(() => at2.keeper.gated.has(n), 5_000, `repeated edit ${i}`);
+        expect(at2.keeper.gatedIncomplete.get(n)).toBe(false);
+      }
+      expect(at2.has("tiny.txt")).toBe("v35\n");
+    } finally {
+      stat2.mockRestore();
+    }
+
+    // 3. Pending DB growth sitting in an already-allocated WAL stops before checkpointing into SAVE_KEEP.
+    const at3 = await setup({}, "d3");
+    at3.join();
+    await at3.gate();
+    for (let i = 0; i < 650; i++) at3.write(`seed${i}.ts`, `export const s = ${i};\n`);
+    await at3.gate();
+    // Cross frame 256 so PASSIVE checkpoint runs and WAL wraps to frame 0 while staying ~1 MiB on disk.
+    for (let i = 0; i < 15; i++) {
+      at3.write("seed0.ts", `export const wrap = ${i};\n`);
+      await at3.gate();
+    }
+    // With 800 KiB available, growing page_count by >288 KiB must stop before SAVE_KEEP (512 KiB) is breached.
+    const stat3 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: 200, bfree: 200 })) as typeof fs.statfsSync);
+    try {
+      for (let i = 0; i < 1500; i++) at3.write(`bulk${i}.ts`, `export const b = ${i};\n`);
+      const n = at3.keeper.gate(false, true);
+      await waitFor(() => at3.keeper.gated.has(n), 5_000, "pendingDb overshoot gate");
+      expect(at3.keeper.gatedIncomplete.get(n)).toBe(true);
+    } finally {
+      stat3.mockRestore();
+    }
+  });
+
+  test("rolled-back SQLite transactions keep State.meta in sync with SQLite on disk full", async () => {
+    // 1. Files.steps rolls back meta.own on SQLITE_FULL: no phantom empty lot is sent, and post-reopen edits are not lost.
+    const at = await setup();
+    at.join();
+    await at.gate();
+    at.write("seed.txt", "seed\n");
+    await at.gate();
+    const ownBefore = at.record.own;
+    expect(ownBefore).toBe(1);
+
+    // Two edits in one transaction: first calls Files.lot() -> State.set({ own: 2 }), second triggers SQLITE_FULL so SQLite rolls back meta.own to 1.
+    const origLstat = fs.lstatSync;
+    let failOnB = true;
+    const lstatSpy = spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+      if (failOnB && String(p).endsWith("/b.txt")) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      return origLstat(p, opts as never);
+    }) as typeof fs.lstatSync);
+    try {
+      at.write("a.txt", "aaa\n");
+      at.write("b.txt", "bbb\n");
+      const n = at.keeper.gate(false, true);
+      await waitFor(() => at.keeper.gated.has(n), 5_000, "rollback gate");
+      expect(at.keeper.gatedIncomplete.get(n)).toBe(true);
+      // No phantom lot 2 was sent; record.own stays at 1.
+      expect(at.record.own).toBe(ownBefore);
+    } finally {
+      failOnB = false;
+      lstatSpy.mockRestore();
+    }
+    // Reopen Place (simulating helper restart) and confirm new edits are saved rather than discarded as "again".
+    await at.place.close();
+    await at.open();
+    at.record.holder++;
+    at.keeper = new FakeKeeper(at.record);
+    at.join();
+    await at.gate();
+    at.write("important.txt", "MUST NOT BE LOST\n");
+    const n2 = at.keeper.gate(false, true);
+    await waitFor(() => at.keeper.gated.has(n2), 5_000, "post-reopen gate");
+    expect(at.keeper.gatedIncomplete.get(n2)).toBe(false);
+    expect(at.has("important.txt")).toBe("MUST NOT BE LOST\n");
+
+    // 2. State.took rolls back meta.us if COMMIT fails after State.set({ us }): meta.us stays at the committed value.
+    const dbFile = join(at.dir, "took-rollback.sqlite");
+    const state = new State(dbFile, "d-took", 0, "r");
+    try {
+      state.took(1, []);
+      expect(state.meta.us).toBe(1);
+      // Force COMMIT to fail AFTER State.set({ us: 2 }) succeeds inside State.took's transaction.
+      state.db.run("PRAGMA foreign_keys = ON");
+      state.db.run("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY)");
+      state.db.run("CREATE TEMP TABLE child(pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)");
+      state.db.run("CREATE TEMP TRIGGER fail_commit AFTER UPDATE OF us ON meta WHEN NEW.us = 2 BEGIN INSERT INTO child VALUES (999); END");
+      expect(() => state.took(2, ["x"])).toThrow();
+      expect(state.meta.us).toBe(1);
+      state.db.run("DROP TRIGGER fail_commit");
+      state.took(2, ["x"]);
+      expect(state.meta.us).toBe(2);
+    } finally {
+      state.close();
+    }
+  });
+
   test("says when there is room for more input, though nothing else comes", async () => {
     const at = await setup();
     at.join();

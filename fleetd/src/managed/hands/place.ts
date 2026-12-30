@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -85,16 +85,45 @@ const isDiskFull = (error: unknown): boolean => {
   return code === "ENOSPC" || code === "SQLITE_FULL" || /database or disk is full|No space left on device/.test(String(error));
 };
 
+const unescapeMount = (s: string): string => s.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
+
+function blockReservePath(dir: string): string | undefined {
+  const dev = BigInt(statSync(dir).dev);
+  const major = Number(((dev & 0xfff00n) >> 8n) | ((dev & 0xfffff00000000000n) >> 32n));
+  if (major === 0) return undefined;
+  const minor = Number((dev & 0xffn) | ((dev & 0xffffff00000n) >> 12n));
+  const name = basename(readlinkSync(`/sys/dev/block/${major}:${minor}`));
+  const file = `/sys/fs/ext4/${name}/reserved_clusters`;
+  return existsSync(file) ? file : undefined;
+}
+
 /** On ext4 as root, `bfree` includes `reserved_clusters` (which even root cannot allocate). */
 function ext4ReservePath(dir: string): string | undefined {
   if (process.geteuid?.() !== 0) return undefined;
   try {
-    const dev = BigInt(statSync(dir).dev);
-    const major = Number(((dev & 0xfff00n) >> 8n) | ((dev & 0xfffff00000000000n) >> 32n));
-    const minor = Number((dev & 0xffn) | ((dev & 0xffffff00000n) >> 12n));
-    const name = basename(readlinkSync(`/sys/dev/block/${major}:${minor}`));
-    const file = `/sys/fs/ext4/${name}/reserved_clusters`;
-    return existsSync(file) ? file : undefined;
+    const direct = blockReservePath(dir);
+    if (direct) return direct;
+    // On overlayfs (repo-backed agents), `stat(dir).dev` has major 0; follow `upperdir` to the backing block device.
+    const target = realpathSync(dir);
+    let upper: string | undefined;
+    let best = -1;
+    for (const line of readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+      const sep = line.indexOf(" - ");
+      if (sep < 0) continue;
+      const mountPoint = unescapeMount(line.slice(0, sep).split(" ")[4] ?? "");
+      if (!mountPoint) continue;
+      const matches = target === mountPoint || (mountPoint === "/" ? target.startsWith("/") : target.startsWith(`${mountPoint}/`));
+      if (!matches || mountPoint.length < best) continue;
+      const after = line.slice(sep + 3).split(" ");
+      best = mountPoint.length;
+      if (after[0] !== "overlay") {
+        upper = undefined;
+        continue;
+      }
+      const match = /(?:^|,)upperdir=([^,]+)/.exec(after[2] ?? "");
+      upper = match ? unescapeMount(match[1]!) : undefined;
+    }
+    return upper ? blockReservePath(upper) : undefined;
   } catch {
     return undefined;
   }
@@ -170,15 +199,16 @@ export class Place {
     if (owner) chownSync(bin, owner.uid, owner.gid);
     this.#tree = new Tree(files, bin, owner);
     const dbPath = join(state, "state.sqlite");
-    const dbBytes = () => (statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0) + (statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0);
+    const pageSize = this.#state.db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
+    const pageCount = this.#state.db.query<{ page_count: number }, []>("PRAGMA page_count");
     const reservePath = ext4ReservePath(state);
-    let lowSpaceDb: number | undefined;
+    let lowSpacePages: number | undefined;
     this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
       const { bavail, bfree, bsize } = statfsSync(state);
       const block = bsize || 4096;
       const userFree = bavail * block;
       if (userFree >= INDEX_KEEP) {
-        lowSpaceDb = undefined;
+        lowSpacePages = undefined;
         return true;
       }
       if (!essential) return false;
@@ -192,10 +222,12 @@ export class Place {
         }
         avail = Math.max(0, bfree - reserved) * block;
       }
-      if (avail < SAVE_KEEP) return false;
-      const used = dbBytes();
-      lowSpaceDb ??= used;
-      return used - lowSpaceDb < SAVE_INDEX_BUDGET;
+      const pages = pageCount.get()?.page_count ?? 0;
+      const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
+      const pendingDb = Math.max(0, pages * pageSize - diskDb);
+      if (avail - pendingDb < SAVE_KEEP) return false;
+      lowSpacePages ??= pages;
+      return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
     });
     this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
   }
