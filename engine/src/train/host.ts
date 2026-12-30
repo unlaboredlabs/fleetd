@@ -279,6 +279,13 @@ export type HeadRun = { id: number; event?: string; workflow_id?: number; path?:
 /** The text of a workflow file the train doesn't read: no YAML mapping, so nothing says it doesn't run on a PR. */
 export const UNREAD_WORKFLOW = "not read";
 
+/** The merged tree (or a PR's own tree after rebasing) is identical to its base. */
+export class AlreadyOnBase extends Error {
+  constructor(readonly base: string, readonly head: string, readonly tip?: string) {
+    super(`The changes are already on ${base}.`);
+  }
+}
+
 /** GitHub didn't answer, or answered 5xx, through every try: nothing is wrong with what was asked. */
 export class GithubUnavailable extends Error {}
 
