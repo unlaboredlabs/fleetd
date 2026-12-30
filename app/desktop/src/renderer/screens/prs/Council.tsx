@@ -4,16 +4,14 @@
 // councilWords.ts, which the phone shares. An error in here shows a line with Try again, never a blank PR.
 import { Check, CornerDownRight, ExternalLink, X } from "lucide-react";
 import { Component, useCallback, useState, type ReactNode } from "react";
-import type { ChangeReviewer, PrCouncil, PrCouncilAsk, PrCouncilFinding, ProjectRef, ReviewChoice } from "../../../shared/contracts";
+import type { PrCouncil, PrCouncilAsk, PrCouncilFinding, ProjectRef, ReviewChoice } from "../../../shared/contracts";
 import { reportError } from "../../src/Boundary";
 import { Button, Text, Tooltip, cx } from "../../ui";
 import { navigate } from "../shell/navigation";
 import { panelRoute } from "../shell/routes";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
-import { whoWords } from "./changeCalls";
 import { choiceWords, groupsOf, laneName, laneWords, placeOf, PROVEN_BY_TEST, type Group } from "./councilWords";
 import { openExternal } from "./PrDetail";
-import { VERDICT_WORD, when } from "./words";
 import c from "./council.module.css";
 
 interface CouncilProps {
@@ -22,98 +20,6 @@ interface CouncilProps {
   readonly number: number;
   /** The bot whose PR it is, for a follow-up's task to open in its panel. */
   readonly project?: ProjectRef | undefined;
-  /** Recorded sign-offs from `ChangeRecord.reviewers`, folded onto the reviewer rows with commit and time. */
-  readonly recorded?: readonly ChangeReviewer[] | undefined;
-  /** Hub clock for relative sign-off times. */
-  readonly now?: number | undefined;
-  /** Known agent/task model names for fallback naming. */
-  readonly models?: ReadonlyMap<string, string> | undefined;
-}
-
-const normModel = (value: string | undefined): string =>
-  (value ?? "")
-    .replace(/^[^/]+\//u, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "");
-
-interface ReviewerLine {
-  readonly key: string;
-  readonly name: string;
-  readonly verdict: "approved" | "blocked" | "waiting";
-  readonly tip: string;
-  readonly statusWord?: string | undefined;
-  readonly headSha?: string | undefined;
-  readonly at?: string | undefined;
-}
-
-function mergeReviewers(
-  council: PrCouncil,
-  recorded: readonly ChangeReviewer[] | undefined,
-  repo: string,
-  models: ReadonlyMap<string, string> | undefined,
-): { readonly rows: readonly ReviewerLine[]; readonly rich: boolean } {
-  const rec = recorded ?? [];
-  if (rec.length === 0) return { rows: [], rich: false };
-  const used = new Set<number>();
-
-  const findRecorded = (taskId: string | undefined, model: string): ChangeReviewer | undefined => {
-    if (taskId !== undefined) {
-      for (let i = rec.length - 1; i >= 0; i--) {
-        if (used.has(i)) continue;
-        if (rec[i]?.who.agent?.taskId === taskId) {
-          used.add(i);
-          return rec[i];
-        }
-      }
-    }
-    const want = normModel(model);
-    if (want !== "") {
-      for (let i = rec.length - 1; i >= 0; i--) {
-        if (used.has(i)) continue;
-        const entry = rec[i];
-        if (entry === undefined) continue;
-        const entryModel = normModel(entry.model);
-        const entryWho = normModel(whoWords(entry.who, repo, { model: entry.model, models }));
-        if (entryModel === want || entryWho === want) {
-          used.add(i);
-          return entry;
-        }
-      }
-    }
-    return undefined;
-  };
-
-  const rows: ReviewerLine[] = council.lanes.map((l, slot) => {
-    const matched = findRecorded(l.taskId, l.model);
-    const verdict = l.verdict === "approved" ? "approved" : l.verdict === "blocked" ? "blocked" : "waiting";
-    return {
-      key: l.taskId ?? `lane-${String(slot)}`,
-      name: laneName(l),
-      verdict,
-      tip: laneWords(l),
-      statusWord: matched === undefined && verdict !== "approved" ? laneWords(l) : undefined,
-      headSha: matched !== undefined && matched.headSha !== "" ? matched.headSha : undefined,
-      at: matched?.at,
-    };
-  });
-
-  rec.forEach((entry, i) => {
-    if (used.has(i)) return;
-    const verdict =
-      entry.verdict === "approved" ? "approved" : entry.verdict === "changes_requested" ? "blocked" : "waiting";
-    const verdictText = VERDICT_WORD[entry.verdict]?.text ?? entry.verdict.replaceAll("_", " ");
-    rows.push({
-      key: `rec-${entry.at}-${String(i)}`,
-      name: whoWords(entry.who, repo, { model: entry.model, models }),
-      verdict,
-      tip: verdictText,
-      statusWord: verdict === "approved" ? undefined : verdictText,
-      headSha: entry.headSha !== "" ? entry.headSha : undefined,
-      at: entry.at,
-    });
-  });
-
-  return { rows, rich: rows.length > 0 };
 }
 
 export function Council(props: CouncilProps) {
@@ -124,53 +30,14 @@ export function Council(props: CouncilProps) {
   );
 }
 
-function CouncilBody({ council, repo, number, project, recorded, now, models }: CouncilProps) {
+function CouncilBody({ council, repo, number, project }: CouncilProps) {
   const groups = groupsOf(council.findings);
-  const merged = mergeReviewers(council, recorded, repo, models);
   return (
     <div className={c.council} data-verdict={council.verdict}>
       <Text size="md" strong tone={council.verdict === "needs-you" ? "warning" : undefined}>
         {council.line}
       </Text>
-      {merged.rich ? (
-        <ul className={c.reviewerList} aria-label="Reviewers">
-          {merged.rows.map((r) => (
-            <li key={r.key} className={c.reviewerItem} data-verdict={r.verdict} aria-label={`${r.name}: ${r.tip}`}>
-              <span className={c.reviewerWho}>
-                {r.verdict === "approved" ? (
-                  <Check className={c.laneMark} aria-hidden />
-                ) : r.verdict === "blocked" ? (
-                  <X className={c.laneMark} aria-hidden />
-                ) : (
-                  <span className={c.laneWait} aria-hidden />
-                )}
-                <Text size="sm">{r.name}</Text>
-              </span>
-              {r.headSha !== undefined || r.at !== undefined || r.statusWord !== undefined ? (
-                <span className={c.reviewerMeta}>
-                  {r.statusWord !== undefined ? (
-                    <Text size="xs" tone={r.verdict === "blocked" ? "danger" : "quiet"}>
-                      {r.statusWord}
-                    </Text>
-                  ) : null}
-                  {r.headSha !== undefined ? (
-                    <span data-text="code">
-                      <Text size="xs" tone="faint" mono tabular>
-                        {r.headSha.slice(0, 7)}
-                      </Text>
-                    </span>
-                  ) : null}
-                  {r.at !== undefined && now !== undefined ? (
-                    <Text size="xs" tone="faint" tabular>
-                      {when(r.at, now)}
-                    </Text>
-                  ) : null}
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : council.lanes.length > 0 ? (
+      {council.lanes.length > 0 ? (
         <ul className={c.lanes} aria-label="Reviewers">
           {council.lanes.map((l, slot) => (
             <Tooltip key={l.taskId ?? slot} content={laneWords(l)}>

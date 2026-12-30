@@ -2,7 +2,7 @@
 // it was told, its final report, the files it changed (each opening its diff, from its PR), its commits, its screens'
 // recordings and its step log, read-only. Where an agent's chip, link or History row lands once it has finished, so
 // the record of what it did stays after it ends. Nothing to steer or stop.
-import { changeLabel, hostOf } from "../../../shared/gitHost";
+import { hostOf } from "../../../shared/gitHost";
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DiffLine, Task, TaskFile, TaskResult, WorkStep } from "../../../shared/contracts";
@@ -128,7 +128,7 @@ function Record({ project, task }: { project: ProjectKey; task: Task }) {
           {/* Its PR, not its branch: a branch's name carries the agent's id. */}
           {pr === undefined ? null : (
             <Button variant="secondary" size="sm" onClick={() => navigate(panelRoute(project, { tab: "prs", pr }))}>
-              {changeLabel(pr.number)}
+              {`PR #${String(pr.number)}`}
             </Button>
           )}
           {thread === undefined ? null : (

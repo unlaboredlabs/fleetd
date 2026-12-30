@@ -2,7 +2,7 @@
 // (metrics_get); this lays them out: route and source names in their fixed order, the tiles' values and deltas, the
 // days folded into columns, stacks with their surface gaps, the train's stages, and
 // the merge list's sort and copy.
-import { changeLabel, HOSTS, repoChangeRef, repoOfKey, repoText } from "../../../shared/gitHost.ts";
+import { HOSTS, repoOfKey, repoText } from "../../../shared/gitHost.ts";
 import type {
   HumanSource,
   KnownMergeRoute,
@@ -372,13 +372,11 @@ export const repoName = (repo: string): string => {
   return host === HOSTS.github.key || host === "" ? path : `${path} on ${host}`;
 };
 
-/** "acme/web#249", "acme/web C12", or "pushed to main" for a commit with no PR. */
+/** "acme/web#249", or "pushed to main" for a commit with no PR. */
 export const mergeName = (m: MetricsMerge, coverage: readonly RepoCoverage[]): string => {
   if (m.prNumber !== undefined) {
     const repo = repoOfKey(m.repo);
-    if (repo) return repoChangeRef(repo, m.prNumber);
-    const label = changeLabel(m.prNumber);
-    return label.startsWith("#") ? `${repoName(m.repo)}${label}` : `${repoName(m.repo)} ${label}`;
+    return repo ? repoText(repo, `#${m.prNumber}`) : `${repoName(m.repo)}#${m.prNumber}`;
   }
   const branch = coverage.find((c) => c.repo === m.repo)?.defaultBranch;
   return `${repoName(m.repo)}, pushed to ${branch ?? "the default branch"}`;
@@ -445,9 +443,9 @@ export const inDays = (merges: readonly MetricsMerge[], from: string, to: string
     return d >= from && d <= to;
   });
 
-/** "#249, #251, C12, #260, #261 +3 more", for a column's hover. */
+/** "#249, #251, #252, #260, #261 +3 more", for a column's hover. */
 export const prList = (merges: readonly MetricsMerge[]): string | undefined => {
-  const named = merges.map((m) => (m.prNumber === undefined ? "a push" : changeLabel(m.prNumber)));
+  const named = merges.map((m) => (m.prNumber === undefined ? "a push" : `#${m.prNumber}`));
   if (named.length === 0) return undefined;
   const head = named.slice(0, 5).join(", ");
   return named.length > 5 ? `${head} +${named.length - 5} more` : head;

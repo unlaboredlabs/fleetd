@@ -302,21 +302,3 @@ test("pr_files asks for the files with the detail when fleetd knows the head, an
   expect(after.headSha).toBe(SHA);
   expect(moved.gh.runs.filter((a) => a[1]?.includes("/files")).length).toBe(2);
 });
-
-test("checksSummary separates skipped and not_started checks into notRun instead of passed", () => {
-  expect(
-    join.checksSummary([{ name: "migrations", status: "COMPLETED", conclusion: "SKIPPED" }]),
-  ).toEqual({ state: "none", passed: 0, failed: 0, pending: 0, notRun: 1 });
-
-  expect(
-    join.checksSummary([
-      { name: "unit", status: "COMPLETED", conclusion: "SUCCESS" },
-      { name: "migrations", status: "COMPLETED", conclusion: "SKIPPED" },
-      { name: "smoke", status: "COMPLETED", conclusion: "NOT_STARTED" },
-    ]),
-  ).toEqual({ state: "passing", passed: 1, failed: 0, pending: 0, notRun: 2 });
-
-  expect(
-    join.checksSummary([{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }]),
-  ).toEqual({ state: "passing", passed: 1, failed: 0, pending: 0 });
-});

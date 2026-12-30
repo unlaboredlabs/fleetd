@@ -1,7 +1,7 @@
 // One order, where its chip lands (`agents/W12`, under the Agents tab): its title and where it stands, its agents at
 // work and those that finished, each opening its own view, and its PRs. Read from order_get, which events naming the
 // order read again, so it is live; a closed order shows as it ended.
-import { changeLabel, repoText } from "../../../shared/gitHost";
+import { repoText } from "../../../shared/gitHost";
 import type { AgentLane, OrderPhase } from "../../../shared/contracts";
 import { CallError } from "../../src/data/queries";
 import { useToolQuery } from "../../src/data/react";
@@ -108,7 +108,7 @@ export function OrderView({ project, workstreamId }: { project: ProjectKey; work
               {card.prs.map((pr) => (
                 <li key={`${pr.repo}#${String(pr.number)}`}>
                   <a className={s.orderRow} href={href(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
-                    <Text size="sm">{changeLabel(pr.number)}</Text>
+                    <Text size="sm">{`PR #${String(pr.number)}`}</Text>
                     <Text size="xs" tone="quiet">
                       {repoText(pr.repo)}
                     </Text>

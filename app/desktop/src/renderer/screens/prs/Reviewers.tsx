@@ -1,8 +1,8 @@
-import { changeLabel, repoChangeRef } from "../../../shared/gitHost";
+import { repoText } from "../../../shared/gitHost";
 import { Minus } from "lucide-react";
 import { modelLabel } from "../../../shared/modelLabel";
 import { useMemo, useState } from "react";
-import type { PrGetInput, ReviewAssignment, ReviewSlot } from "../../../shared/contracts";
+import type { ReviewAssignment, ReviewSlot } from "../../../shared/contracts";
 import { useData, useToolQuery } from "../../src/data/react";
 import { Button, Dialog, Text, Tooltip, toast } from "../../ui";
 import { errorText, useHubCall, useLive, useRefetch } from "../settings/hub";
@@ -17,7 +17,7 @@ function roster(slots: ReviewSlot[]) {
 }
 
 export function Reviewers({ repo, number, assignment }: { repo: string; number: number; assignment: ReviewAssignment }) {
-  const query = useToolQuery("pr_get", { repo, number, threads: true } as PrGetInput);
+  const query = useToolQuery("pr_get", { repo, number });
   const fresh = useData((state) => state.fresh);
   const live = useLive();
   const hubCall = useHubCall();
@@ -67,9 +67,9 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
     setPending(true);
     try {
       await hubCall("review_amend", { repo, number, headSha: before.headSha, revision: before.revision, reviewers: after, confirm: true });
-      toast({ title: `Reviewers changed for ${changeLabel(number)}`, description: "A fresh review is required." });
+      toast({ title: `Reviewers changed for #${number}`, description: "A fresh review is required." });
     } catch (error) {
-      toast({ title: `Couldn’t confirm the change for ${changeLabel(number)}`, description: errorText(error), tone: "danger" });
+      toast({ title: `Couldn’t confirm the change for #${number}`, description: errorText(error), tone: "danger" });
     } finally {
       refetch(["pr_get", "pr_list"]);
       setBefore(undefined);
@@ -106,7 +106,7 @@ export function Reviewers({ repo, number, assignment }: { repo: string; number: 
           onOpenChange={openChange}
           trigger={<Button>Change reviewers</Button>}
           title="Change reviewers"
-          description={`Only ${repoChangeRef(repo, number)}. A fresh review will be required. Existing findings stay open.`}
+          description={`Only ${repoText(repo, `#${number}`)}. A fresh review will be required. Existing findings stay open.`}
           footer={
             <>
               <Button variant="ghost" disabled={pending} onClick={() => openChange(false)}>Cancel</Button>

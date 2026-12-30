@@ -303,7 +303,6 @@
 .summaryActions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--space-2);
 }
 /* Its lines kept, but a space where a line wraps collapses rather than hanging past the box's edge as pre-wrap's does. */
@@ -389,10 +388,7 @@
   gap: var(--space-2);
   min-height: var(--row);
   min-width: 0;
-  padding: 0 var(--space-3);
-}
-.check:has(> button:last-child) {
-  padding-right: var(--space-1);
+  padding: 0 var(--space-1) 0 var(--space-3);
 }
 .check + .check {
   border-top: 1px solid var(--hairline);
@@ -528,7 +524,7 @@
 }
 .fileItem {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
@@ -554,8 +550,6 @@
 .fileStat {
   flex: none;
   display: flex;
-  align-items: center;
-  min-height: var(--leading-sm);
   gap: var(--space-2);
   font-size: var(--text-xs);
   line-height: var(--leading-xs);
@@ -690,261 +684,4 @@
     opacity: 0;
     transform: translateY(var(--row-rise));
   }
-}
-
-/* Host PR chip in the header meta line, and inline link buttons (e.g. Undone by C14). */
-.metaLink {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--quiet);
-  font: inherit;
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  cursor: pointer;
-}
-.metaLink:hover {
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.metaLinkIcon {
-  width: 12px;
-  height: 12px;
-  flex: none;
-}
-.inlineLink {
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--link);
-  font: inherit;
-  font-size: var(--text-sm);
-  line-height: var(--leading-sm);
-  cursor: pointer;
-}
-.inlineLink:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.landedLine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-2);
-}
-
-/* Recorded reviewers list row (shares .checks border & card chrome). */
-.recordRow {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  padding: var(--space-2) var(--space-3);
-}
-.recordRow + .recordRow {
-  border-top: 1px solid var(--hairline);
-}
-.recordHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.recordSub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--space-2);
-  row-gap: 2px;
-  min-width: 0;
-}
-.recordSha {
-  flex: none;
-}
-.stepBody {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--space-2);
-  row-gap: 2px;
-}
-
-/* Comments and inline diff threads: plain, dense, quiet — neutral hairline, no coloured left edge. */
-.threadsBlock {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.threadsList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.thread {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
-  background: var(--raised);
-  font-family: var(--font-sans);
-}
-.threadInline {
-  margin: var(--space-2) var(--space-3);
-  max-width: var(--measure);
-}
-.threadCollapsed {
-  flex-direction: row;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--row);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  background: var(--inset);
-}
-.threadResolvedIcon {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  color: var(--quiet);
-}
-.threadSummary {
-  flex: 1;
-  min-width: 0;
-}
-.threadMeta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--hairline);
-  background: var(--inset);
-  border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
-}
-.threadPlace {
-  min-width: 0;
-  max-width: 100%;
-}
-.threadMetaTools {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.threadComments {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.threadComment {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  min-width: 0;
-}
-.threadComment + .threadComment {
-  border-top: 1px solid var(--hairline);
-}
-.threadCommentHead {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-.threadCommentBody {
-  min-width: 0;
-}
-.threadFooter {
-  padding: var(--space-1) var(--space-2);
-  border-top: 1px solid var(--hairline);
-}
-.threadFootBar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.composer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-1);
-}
-.newComment {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.composerActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-.inlineComposer {
-  padding: var(--space-2);
-}
-.inlineComposerHead {
-  padding: 0 var(--space-1) var(--space-1);
-}
-
-/* Hover/focus comment trigger in the diff line gutter: zero noise at rest, 1-click when reviewing. */
-.numCell {
-  position: relative;
-}
-.commentAdd {
-  position: absolute;
-  left: 2px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--raised);
-  color: var(--text);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--dur-quick);
-}
-.commentAdd > svg {
-  width: 11px;
-  height: 11px;
-}
-.line:hover .commentAdd,
-.line:focus-within .commentAdd,
-.commentAdd:focus-visible {
-  opacity: 1;
-}
-.commentAdd:hover {
-  background: var(--selected);
-}
-.fileCommentCount {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--leading-sm);
-  gap: 2px;
-  color: var(--quiet);
-  font-size: var(--text-xs);
-  line-height: var(--leading-xs);
-  font-variant-numeric: tabular-nums;
-}
-.fileCommentCount > svg {
-  width: 11px;
-  height: 11px;
 }

@@ -2,7 +2,7 @@
 // at the merge line), and (`pr`) one in their place with its description, checks, reviews, where it is on its way to
 // main, the agent that wrote it, and its changes. Everything is read
 // through the data layer and refetched on the hub's events; nothing polls.
-import { changeLabel, hostNames, hostOf, projectHosts } from "../../../shared/gitHost";
+import { hostNames, hostOf, projectHosts } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { PrListOutput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useData, useNotLive, useToolQuery } from "../../src/data/react";
@@ -92,7 +92,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
         <>
           <PrTop project={project} onBack={back} />
           <div data-screen="prs.detail.missing" className={s.detailEmpty}>
-            <PanelEmpty title={`${pr === null ? "" : changeLabel(pr.number)} isn’t in this bot`} />
+            <PanelEmpty title={`#${pr?.number ?? ""} isn’t in this bot`} />
           </div>
         </>
       ) : rows === undefined && !fresh ? (
@@ -100,7 +100,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
         <>
           {pr === null ? null : <PrTop project={project} onBack={back} />}
           <div className={s.paneNote}>
-            <Text tone="quiet">{pr === null ? "Pull requests show once you’re connected." : `${changeLabel(pr.number)} shows once you’re connected.`}</Text>
+            <Text tone="quiet">{pr === null ? "Pull requests show once you’re connected." : `#${pr.number} shows once you’re connected.`}</Text>
           </div>
         </>
       ) : pr !== null ? (
@@ -108,7 +108,7 @@ export function PrsPane({ project, pr, tab, onTab, at = null }: PrsPaneProps) {
         <>
           <PrTop project={project} onBack={back} />
           <div className={s.paneNote} data-screen="prs.detail.loading" aria-busy={!list.isError}>
-            <Text tone="quiet">Loading {changeLabel(pr.number)}…</Text>
+            <Text tone="quiet">Loading #{pr.number}…</Text>
           </div>
         </>
       ) : rows !== undefined ? (

@@ -1,6 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MetricsMerge, PipelineDay, RepoCoverage } from "../../../shared/contracts";
-import { changeLabel } from "../../../shared/gitHost";
 import { Button, Text } from "../../ui";
 import { stampMs } from "../time/format";
 import { STAGES, STAGE_HINT, STAGE_LABEL, addPipeline, fmtMs, mergeName, plural, sortMerges, stages, type Column } from "./model";
@@ -98,7 +97,7 @@ export function Investigation({ columns, previous, picked, merges, coverage, tot
               <details key={`${m.repo}:${m.prNumber ?? m.sha ?? m.mergedAt}:${i}`} className={s.change} open={picked !== undefined && i === 0}>
                 <summary>
                   <span className={s.changeName}>{m.title ?? mergeName(m, coverage)}</span>
-                  {m.title && m.prNumber ? <Text size="xs" tone="quiet">{changeLabel(m.prNumber)}</Text> : null}
+                  {m.title && m.prNumber ? <Text size="xs" tone="quiet">#{m.prNumber}</Text> : null}
                   <span>{m.orderToMergedMs !== undefined ? fmtMs(m.orderToMergedMs) : "—"}</span>
                 </summary>
                 <Text size="xs" strong>{mergeName(m, coverage)}{m.title ? ` · ${m.title}` : ""}</Text>

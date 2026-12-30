@@ -37,7 +37,6 @@ import { AddMenu, GroupNote, NoProject, PageHead, SettingsList, SettingsListRow,
 import { PictureSetting } from "./Picture";
 import { BotLookSetting } from "./BotLook";
 import { MergeModeSetting } from "./MergeMode";
-import { HowChangesLandSection } from "./HowChangesLand";
 import { BotModels } from "./Models";
 import { AgentsAtOnce } from "./Agents";
 import { Part } from "./Frames";
@@ -187,7 +186,6 @@ function BotRules({ projectRef: ref, settings }: { projectRef: Ref; settings: Se
         <PaymentsSetting projectRef={ref} locked={locked} />
         <BotLimitSetting projectId={ref.projectId} administers={!locked} />
       </SettingsSection>
-      {withoutCode(summary) ? null : <HowChangesLandSection projectRef={ref} entries={settings?.landing} locked={locked} />}
       <SettingsSection title="It can use">
         <BotConnections projectRef={ref} />
         <SigninsSetting projectRef={ref} kept={settings?.signinsKept} />
