@@ -93,10 +93,27 @@ test("the train waits to label before updating if workflows read labels or their
     "TOJSON(github)",
   ]) expect(needs(`if: ${expression}`)).toBe(true);
   expect(needs("uses: owner/repo/.github/workflows/check.yml@main")).toBe(true);
+  expect(needs(`steps: [{run: 'jq ".pull_request.labels" "$GITHUB_EVENT_PATH"'}]`)).toBe(true);
   expect(needsPrLabels([["ci.yml", "not read"]], [])).toBe(true);
   expect(needsPrLabels([["ci.yml", "on: ["]], [])).toBe(true);
   expect(needsPrLabels([], undefined)).toBe(true);
   expect(needsPrLabels([], [{ path: ".github/workflows/new.yml" }])).toBe(true);
+});
+
+test("Origin's TypeScript checks run during review unless they can depend on labels", async () => {
+  const w = world();
+  w.k.train.github.workflowFiles = async () => [["origin.ci.ts", "export default {};\n"]];
+  behind(w, 1);
+  await w.k.enqueue(1);
+  expect(log(w)).toEqual(["rebase #1"]);
+  const reviewed = head(w, 1);
+  w.k.commitMain({ later: "2" });
+  w.done.set(reviewed, "success");
+  w.reviews.set(1, "clean");
+  await passes(w);
+  expect(w.k.change(1)).toMatchObject({ state: "merged", headSha: reviewed });
+  expect(needsPrLabels([["origin.ci.ts", "export default pr => pr.labels.includes(next)"]], [])).toBe(true);
+  expect(needsPrLabels([], [{ path: "origin.ci.ts" }])).toBe(true);
 });
 
 test("labeling issues and PRs with gh leaves the review and checks side by side", () => {
@@ -123,12 +140,28 @@ jobs:
 });
 
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
-  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
+  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
     test(`${mode}: the required job sees the label on synchronize (main moves ${when}, ${label})`, async () => {
       const w = world(mode);
       const { k } = w;
       k.gh.required = ["ci", "slow"];
-      const workflow = { ".github/workflows/ci.yml": `on: pull_request
+      const workflow = { ".github/workflows/ci.yml": label === "script" ? `on: pull_request
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    outputs:
+      next: \${{ steps.labels.outputs.result }}
+    steps:
+      - id: labels
+        uses: actions/github-script@v7
+        with:
+          script: return context.payload.pull_request.labels.some(l => l.name === "fleetd:next")
+  slow:
+    needs: ci
+    if: needs.ci.outputs.next == 'true'
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo ok'}]
+` : `on: pull_request
 jobs:
   ci:
     runs-on: ubuntu-latest

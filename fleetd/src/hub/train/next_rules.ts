@@ -202,8 +202,10 @@ export function on(doc: Yaml): unknown {
  * when any workflow can do that, including through an external reusable workflow, or the merged workflows are unknown.
  */
 export function needsPrLabels(workflows: [string, string][], changes: { path: string }[] | undefined): boolean {
-  if (!changes || changes.some((file) => file.path.startsWith(".github/workflows/"))) return true;
-  return workflows.some(([, text]) => {
+  if (!changes || changes.some(({ path }) => path === "origin.ci.ts" || path.startsWith(".github/workflows/"))) return true;
+  return workflows.some(([path, text]) => {
+    // Origin supplies TypeScript. Leave any reference to labels for the ordinary post-review update.
+    if (path === "origin.ci.ts") return /label/i.test(text);
     const doc = obj(parseYaml(text));
     const jobs = obj(doc?.jobs);
     if (!jobs) return true;
@@ -213,7 +215,9 @@ export function needsPrLabels(workflows: [string, string][], changes: { path: st
     }
     // Read decoded YAML scalars, including folded expressions. Normalize literal indexes and treat dynamic ones as unknown.
     const source = JSON.stringify(doc).replace(/\\[nrt]|\s/g, "").replace(/\['(\w+)'\]/g, ".$1");
-    return /toJSON\(\(*github(?:\)|\.event\b)/i.test(source)
+    // Scripts can pass the whole event to other code without naming a label in the workflow.
+    return /actions\/github-script@|context\??(?:\.payload|\[)|github[._]event_path/i.test(source)
+      || /toJSON\(\(*github(?:\)|\.event\b)/i.test(source)
       || /github(?:\[|\.event\b(?:\.[\w*-]+)*(?:\.labels?\b|\[))/i.test(source.replace(/[()]/g, ""));
   });
 }
