@@ -318,10 +318,13 @@ export const copyImage = async (io: FileIO, request: FileRequest): Promise<OpenO
       if (image.isEmpty()) return { ok: false, message: `This kind of image (${got.mime}) can't be copied. Save it instead.` };
       png = image.toPNG();
     }
-    await clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]);
+    await copyPng(png);
     return { ok: true };
   } catch (error) {
     return { ok: false, message: `The image couldn't be copied: ${String(error)}` };
   }
 };
 
+
+export const copyPng = (png: Uint8Array): Promise<void> =>
+  clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]);

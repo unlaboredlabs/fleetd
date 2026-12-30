@@ -15,6 +15,7 @@ import { FileCard } from "../chat/blocks/FileCard";
 import { domRoot } from "../dom.test-util";
 import { forgetViews } from "../panel/Sections";
 import { ArtifactsTabView } from "./ArtifactsPane";
+import { savePageFile } from "./pageFile";
 
 const FRAME = "fleetd-artifact://0123456789abcdef0123456789abcdef/";
 const framed: string[] = [];
@@ -73,7 +74,7 @@ const FILES: ChatFile[] = [
 let files: ChatFile[] = FILES;
 let list: ArtifactSummary[] = LIST;
 const CONTENT: Record<string, string> = {
-  "dependency-sweep@2": "# Sweep\n\nAll **current** now.\n\n<script>alert(1)</script>",
+  "dependency-sweep@2": "# Sweep\n\nAll **current** now.\n\n[![Plot](data:image/png;base64,AAAA)](https://example.org/)\n\n<script>alert(1)</script>",
   "dependency-sweep@1": "# Sweep\n\n- 12 crates behind",
   "build-times@1": "<!doctype html><svg id=c></svg><script>c.innerHTML='<rect width=40 height=10/>'</script>",
 };
@@ -89,6 +90,7 @@ const dom = domRoot({
     opened.length = 0;
     removed.length = 0;
     saved.length = 0;
+    made.length = 0;
     files = FILES;
     list = LIST;
     window.location.hash = "";
@@ -167,6 +169,15 @@ it("renders a Markdown report in the app's style, raw HTML dropped, with every v
   expect(dom.host.querySelector("script")).toBeNull();
   expect(dom.host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 2 (newest)");
   expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent === "Show the newest")).toBe(false);
+});
+
+it("leaves a linked Markdown picture's context menu to the browser without the desktop bridge", async () => {
+  await mount(view("dependency-sweep"));
+  const picture = dom.host.querySelector("a img");
+  expect(picture).not.toBeNull();
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  act(() => { picture?.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(false);
 });
 
 const press = async (label: string) => {
@@ -251,6 +262,12 @@ it("offers neither on a hub that keeps no versions", async () => {
   await mount(view(null));
   expect(button("Save itinerary.pdf")).toBeDefined();
   expect(button("Remove itinerary.pdf")).toBeUndefined();
+});
+
+it.each(["image/vnd.microsoft.icon", "image/x-icon", ""])("keeps an icon's filename with type '%s'", async (type) => {
+  const icon = new Blob([Uint8Array.of(0, 0, 1, 0, 1, 0)], { type });
+  await savePageFile("logo.ico", icon, "image");
+  expect(made[0]?.[0]).toBe("logo.ico");
 });
 
 it("saves the file an HTML report made, from its own frame with its key alone", async () => {

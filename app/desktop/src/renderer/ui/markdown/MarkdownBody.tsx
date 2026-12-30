@@ -1,7 +1,7 @@
 // The markdown parser (react-markdown, remark-gfm, micromark): about half the design system's code, so Markdown loads
 // it on first use rather than with the app.
 import { memo, Suspense, useEffect, useMemo, useState, type ElementType, type JSX, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ContextMenu, ContextMenuCopy, ContextMenuItem } from "../primitives/ContextMenu";
 import { toast } from "../primitives/Toast";
@@ -254,8 +254,10 @@ const COMPONENTS: Components = {
     if (ref !== undefined) return <RefMark of={ref} />;
     return href?.startsWith("#/") ? <AppLink href={href}>{children}</AppLink> : <ExternalLink href={href}>{children}</ExternalLink>;
   },
-  // No remote content: an image becomes its alt text as a link.
-  img: ({ src, alt }) => <ExternalLink href={typeof src === "string" ? src : undefined}>{alt || "image"}</ExternalLink>,
+  // Only reports keep embedded pictures. Remote pictures stay links to their source.
+  img: ({ src, alt, title }) => typeof src === "string" && /^data:image\//iu.test(src)
+    ? <img src={src} alt={alt ?? ""} title={title} onContextMenu={(e) => e.stopPropagation()} />
+    : <ExternalLink href={typeof src === "string" ? src : undefined}>{alt || "image"}</ExternalLink>,
   table: ({ children }) => (
     <div className={s.tableWrap}>
       <table>{children}</table>
@@ -357,6 +359,7 @@ export function parsedBlock(source: string, blocks: boolean, breaks = false, men
       children: source,
       remarkPlugins: plugins,
       components: componentsWithMentions(blocks, mentions, reports),
+      urlTransform: (url, key, node) => reports && node.tagName === "img" && key === "src" && /^data:image\//iu.test(url) ? url : defaultUrlTransform(url),
       skipHtml: true,
     });
   }
