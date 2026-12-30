@@ -375,6 +375,7 @@
     "./hub/train/held_rules": "./fleetd/src/hub/train/held_rules.ts",
     "./hub/train/host_rules": "./fleetd/src/hub/train/host_rules.ts",
     "./hub/train/host_types": "./fleetd/src/hub/train/host_types.ts",
+    "./hub/train/how_lands": "./fleetd/src/hub/train/how_lands.ts",
     "./hub/train/label": "./fleetd/src/hub/train/label.ts",
     "./hub/train/main_ci": "./fleetd/src/hub/train/main_ci.ts",
     "./hub/train/merge_rules": "./fleetd/src/hub/train/merge_rules.ts",
