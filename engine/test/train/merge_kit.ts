@@ -165,9 +165,12 @@ const answers: TrainGithub = {
   branchSha: async () => "b".repeat(40),
   recentCommits: async (_s, t) => hubOf(t).history,
   recentPulls: async (_s, t) => ({ pulls: [...hubOf(t).pulls.values()], more: false }),
-  // Only a stale PR's head: from the base it was cut from, not the base's tip.
+  // A stacked PR was cut from its parent. A stale PR was cut before its base moved.
   range: async (_s, t, _repo, _from, head) => {
     const n = hubOf(t).heads.get(head);
+    const base = n !== undefined ? hubOf(t).pulls.get(n)?.base.ref : undefined;
+    const parent = base && [...hubOf(t).pulls.values()].find((p) => p.head.ref === base);
+    if (parent) return { base: parent.head.sha, commits: [head] };
     return n !== undefined && hubOf(t).stale.has(n) ? { base: "1".repeat(40), commits: [head] } : undefined;
   },
   // A stale PR's head (a batch's too, by its PR) hasn't its base's tip in it.

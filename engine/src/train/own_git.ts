@@ -17,8 +17,8 @@ export type OwnGit = {
   drop(service: Service, team: string, repo: string, branch: string, before: string): Promise<void>;
   /** The files `sha` changes since it left `base`, each with its hunks; undefined when there may be more than GitHub lists. */
   files(service: Service, team: string, repo: string, base: string, sha: string): Promise<MergeFile[] | undefined>;
-  /** Moves `branch` forward from exactly `from` to `to`, never forced. Refused when it is at any other commit. */
-  advance(service: Service, team: string, repo: string, branch: string, from: string, to: string, writer: { branch: string; tip: string }): Promise<void>;
+  /** Moves `branch` forward from exactly `from` to `to`, never forced. Calls beforeWrite immediately before the mutation. */
+  advance(service: Service, team: string, repo: string, branch: string, from: string, to: string, writer: { branch: string; tip: string }, beforeWrite: () => Promise<void>): Promise<void>;
 };
 
 /** The most files GitHub lists of a comparison. */
@@ -32,10 +32,11 @@ const ref = (branch: string, beforeOid: string, afterOid: string, force = false)
 
 export function ownGit(defaultBranch: OwnGit["defaultBranch"], open: Open = (service, team, repo) => appForRepo(service, team, repo)): OwnGit {
   const call = caller(open);
-  const update = (service: Service, team: string, repo: string, updates: ReturnType<typeof ref>[]) =>
+  const update = (service: Service, team: string, repo: string, updates: ReturnType<typeof ref>[], beforeWrite?: () => Promise<void>) =>
     call(service, team, repo, async (g, auth) => {
       const id = ((await g.graphql(REPO_ID, { owner: ownerOf(repo), name: nameOf(repo) }, auth)) as { repository?: { id?: unknown } | null } | null)?.repository?.id;
       if (typeof id !== "string") throw new Error(`GitHub's answer for ${repo} had no id`);
+      if (beforeWrite) await beforeWrite();
       const result = await g.graphql(MOVE, { repo: id, updates }, auth) as { updateRefs?: object } | undefined;
       if (!result?.updateRefs) throw new GithubError(`GitHub did not confirm moving ${repo}'s refs`);
     });
@@ -59,7 +60,7 @@ export function ownGit(defaultBranch: OwnGit["defaultBranch"], open: Open = (ser
         return c.files.map((f): MergeFile => ({ path: f.filename, status: f.status ?? "modified", ...(f.previous_filename !== undefined ? { previousPath: f.previous_filename } : {}), ...(f.patch !== undefined ? { patch: f.patch } : {}) }));
       }),
     // GitHub checks every beforeOid in one atomic operation. Leave the writer’s ref at its expected tip.
-    advance: (service, team, repo, branch, from, to, writer) =>
-      update(service, team, repo, [ref(writer.branch, writer.tip, writer.tip), ref(branch, from, to)]),
+    advance: (service, team, repo, branch, from, to, writer, beforeWrite) =>
+      update(service, team, repo, [ref(writer.branch, writer.tip, writer.tip), ref(branch, from, to)], beforeWrite),
   };
 }

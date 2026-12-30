@@ -34,6 +34,7 @@ type Hub = {
   runs: Map<string, CheckRun[]>;
   log: string[];
   behind: boolean;
+  empty?: "pending" | "identical";
   files: Record<string, string>;
   /** Called as an update is asked for, before GitHub looks at the head it is asked for. */
   onUpdate?: (pull: Pull) => void;
@@ -58,6 +59,7 @@ const answers: TrainGithub = {
     return h.behind && pull.mergeable_state === "clean" && (h.has.get(pull.head.sha) ?? 0) < h.main ? { ...pull, mergeable_state: "behind" } : pull;
   },
   diff: async (_s, t, _repo, _base, head) => {
+    if (hubOf(t).empty) return "";
     const n = hubOf(t).heads.get(head) ?? 0;
     return `diff --git a/f${n}.ts b/f${n}.ts\nindex 1..2 100644\n--- a/f${n}.ts\n+++ b/f${n}.ts\n@@ -1 +1 @@\n-old\n+new ${n}\n`;
   },
@@ -68,7 +70,9 @@ const answers: TrainGithub = {
     if (hubOf(t).files["ci.yml"] && name === "fleetd:next") hubOf(t).log.push(`label #${n}`);
   },
   contains: async (_s, t, _repo, base, head) => (hubOf(t).has.get(head) ?? 0) >= Number(base.slice(1)),
-  branchSha: async (_s, t) => sha("e", hubOf(t).main),
+  branchSha: async (_s, t, _repo, branch) => branch === "fleetd/base" ? sha("a", 1) : sha("e", hubOf(t).main),
+  range: async (_s, _t, _repo, from, head) => from === sha("a", 1) ? { base: from, commits: [head] } : undefined,
+  commit: async (_s, t, _repo, at) => ({ tree: hubOf(t).empty === "identical" ? sha("f", 1) : at, parents: [] }),
   rebase: async (_s, t, _repo, pull) => {
     const h = hubOf(t);
     h.onUpdate?.(pull);
@@ -206,6 +210,39 @@ ownTest("a person merges only after landing preparation retries, and a real conf
   const blocked = await joins(a, next);
   expect(await change(a, blocked)).toMatchObject({ state: "needs_rebase", lastError: "conflicts with main" });
   expect(await reviewers(a, blocked)).toHaveLength(0);
+});
+
+ownTest("an empty PR diff waits for proof, then leaves just that head off the train", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 1);
+  h.empty = "pending";
+  const first = messages.length;
+  const id = await joins(a, 1);
+  expect((await change(a, id)).state).toBe("queued");
+  expect(messages).toHaveLength(first);
+  h.empty = "identical";
+  await settle(a);
+  expect(await change(a, id)).toMatchObject({ state: "abandoned", headSha: headOf(a, 1), lastError: expect.stringContaining("already on main") });
+  expect(now(h, 1).state).toBe("open");
+  expect(messages.slice(first).map((m) => m.text)).toEqual([expect.stringContaining("already on main")]);
+  delete h.empty;
+  push(a, 1, sha("d", 1), 2, h.main);
+  const next = await joins(a, 1);
+  expect(next).not.toBe(id);
+  expect(await change(a, next)).toMatchObject({ state: "reviewing", headSha: sha("d", 1) });
+});
+
+ownTest("a repeated direct preparation refusal stops and tells the writer once", async ({ a }) => {
+  const n = ownNumber(1);
+  pr(a, n);
+  const first = messages.length;
+  let count = 0;
+  hubOf(a).onUpdate = () => { count++; throw new GithubError("refused", 403); };
+  const id = await joins(a, n);
+  await settle(a);
+  expect(count).toBe(3);
+  expect(await change(a, id)).toMatchObject({ state: "needs_rebase", lastError: expect.stringContaining("refused") });
+  expect(messages.slice(first).map((m) => m.text)).toEqual([expect.stringContaining("refused")]);
 });
 
 ownTest("a PR behind main is brought up to date before its review, so its checks run beside it and it lands when both are done", async ({ a }) => {

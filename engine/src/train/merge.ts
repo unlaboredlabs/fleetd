@@ -82,7 +82,7 @@ import { fail, touch } from "../status/fresh.ts";
 import { MERGED } from "../tasks/worktrees.ts";
 import { WriteError } from "../tasks/queue/index.ts";
 import { ADMIT_JOB, backToDraft, followQueued, type TrainDeps, update } from "./changes.ts";
-import { type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
+import { AlreadyOnBase, type BaseRules, type BranchUpdate, GithubUnavailable, MergeRefused, type Pull, queueMessage, requiredOf } from "./host.ts";
 import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
@@ -1309,6 +1309,10 @@ async function keepCurrent(deps: TrainDeps, service: Service, team: string, writ
     console.info(`train: ${change.changeId}, which a person merges, brought up to date with ${base}`);
     return true;
   } catch (error) {
+    if (error instanceof AlreadyOnBase) {
+      await checkEmpty(write, clock, change);
+      return true;
+    }
     warnHourly(service, `${change.changeId} not brought up to date`, `train: ${change.changeId}, which a person merges, not brought up to date with ${base}: ${(error as Error).message}`);
     return false;
   }
@@ -1548,6 +1552,18 @@ async function admittedSince(deps: TrainDeps, service: Service, team: string, wr
   return (await labelFirst(deps, service, team, change, pull.base.ref)) ? undefined : since;
 }
 
+/** The base caught up during review. Confirm the empty change and tell its author through admission. */
+async function checkEmpty(write: Write, clock: Clock, change: Change): Promise<void> {
+  await mover(write, clock, change)(
+    (c) => ({ ...c, state: "queued" }),
+    async ({ tx }) => {
+      await forgetPatches(tx, change.changeId);
+      await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${BASE_IN}`;
+      await addJob(tx, ADMIT_JOB, { changeId: change.changeId });
+    },
+  );
+}
+
 /** The Change goes alone: its branch brought up to date with its base, unless it goes `asItIs`, it is the head in CI. */
 async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[], asItIs?: number): Promise<Did> {
   const { clock } = service;
@@ -1561,6 +1577,10 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
       ? { kind: pull.mergeable_state === "unknown" ? "unknown" : "current" }
       : supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
   } catch (error) {
+    if (error instanceof AlreadyOnBase) {
+      await checkEmpty(write, clock, change);
+      return "moved";
+    }
     if (error instanceof LeaseLost || error instanceof GithubUnavailable) throw error;
     // GitHub refused the update: asked again next step, as an answer it didn't give, up to the limit.
     rebased = { kind: "unknown" };
@@ -1583,7 +1603,14 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
     return "moved";
   }
   if (rebased.kind === "rebased") {
-    const patchId = await readPatch(service, team, deps, change, rebased.sha, pull.base.ref);
+    let patchId: string;
+    try {
+      patchId = await readPatch(service, team, deps, change, rebased.sha, pull.base.ref);
+    } catch (error) {
+      if (!(error instanceof AlreadyOnBase)) throw error;
+      await checkEmpty(write, clock, change);
+      return "moved";
+    }
     // Reviews are bound to the patch id: a rebase that changed it is reviewed again, alongside its CI (the hub's).
     const changed = patchId !== change.patchId;
     const went = await moveTo(

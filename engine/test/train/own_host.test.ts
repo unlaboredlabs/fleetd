@@ -96,20 +96,26 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     expect((await read()).head.sha).toBe(sha);
     // When no provider reported, the CI history check needs to find the landing head among recent changes.
     expect((await github.recentPulls(service, teamId, repo)).pulls).toMatchObject([{ number: prNumber, head: { ref: "fleetd/land/1", sha } }]);
-    const closed = { ...before, state: "closed" as const, created_at: "2030-01-01T00:00:00Z" };
-    const previous = { ...closed, merged: true, created_at: "2029-01-01T00:00:00Z" };
+    // The same branch was used twice. Recovery can date the first landing after the withdrawal.
+    const other = "d".repeat(40);
+    const closed = { ...before, state: "closed", closed_at: "2030-01-01T00:00:00Z", head: { ...before.head, sha: other } };
+    const previous = { ...before, state: "closed", merged: true, closed_at: "2030-01-02T00:00:00Z" };
     deps.host.branchPrefix = async () => "agent-";
-    github.pullsFrom = async () => [previous, { ...closed, number: 2 }];
     const child = { ...before, base: { ...before.base, ref: branch } };
-    expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: 2 });
-    github.pullsFrom = async () => [{ ...previous, number: 2 }, closed];
-    expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: prNumber });
-    // C1 reopened after the PR merged and was withdrawn again. Its creation date still predates the PR.
-    github.pullsFrom = async () => [
-      { ...closed, number: 2, merged: true, closed_at: "2030-01-02T00:00:00Z" },
-      { ...closed, created_at: previous.created_at, closed_at: "2030-01-03T00:00:00Z" },
-    ];
-    expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: prNumber });
+    for (const [merged, withdrawn] of [[prNumber, 2], [2, prNumber]] as const) {
+      github.pullsFrom = async () => [{ ...previous, number: merged }, { ...closed, number: withdrawn }];
+      const stack = () => landedBase(deps, service, teamId, change, child);
+      // The child's fork with the withdrawn revision is newer than its fork with the landed one.
+      github.range = async (_s, _t, _r, from) => ({ base: from, commits: [] });
+      expect(await stack()).toMatchObject({ kind: "closed", closed: withdrawn });
+      // A child cut from the landed revision or an ancestor can move. Missing evidence holds it.
+      for (const fork of [tip, base]) {
+        github.range = async () => ({ base: fork, commits: [] });
+        expect(await stack()).toMatchObject({ kind: "landed", landed: merged, onto: "main" });
+      }
+      github.range = async () => undefined;
+      expect(await stack()).toMatchObject({ kind: "closed" });
+    }
     // The writer is the only one who may regenerate their branch or rename a migration.
     github.file = async () => ({ text: JSON.stringify({ generated: ["gen"], run: ["bun run gen"], migrations: "db" }) });
     github.addedFiles = async () => ["db/001_old.sql"];
@@ -121,7 +127,8 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     await expect(github.merge(service, teamId, repo, prNumber, sha, "squash")).rejects.toThrow("Head branch was modified");
     expect((await service.db.transaction(teamId, (tx) => own.get(tx, repo, prNumber)))?.tried).toEqual([]);
     refs.set(branch, tip);
-    git.advance = async (_s, _t, _r, _base, _from, _to, writer) => {
+    git.advance = async (_s, _t, _r, _base, _from, _to, writer, beforeWrite) => {
+      await beforeWrite();
       expect(writer).toEqual({ branch, tip });
       await expect(github.addLabel(service, teamId, repo, prNumber, "hold")).rejects.toThrow("being updated");
       await expect(github.close(service, teamId, repo, prNumber, "stop")).rejects.toThrow("being updated");
@@ -138,14 +145,15 @@ test("only the writer's pushed branch can join, and a late push prevents landing
       await expect(github.addLabel(service, teamId, repo, prNumber, "hold")).rejects.toThrow("confirmation");
       await expect(github.close(service, teamId, repo, prNumber, "stop")).rejects.toThrow("confirmation");
     };
-    git.advance = async () => {
+    git.advance = async (...args) => {
+      await args[7]();
       await db.admin`delete from leases where team_id = ${teamId} and name = ${`land:${repo}:${prNumber}`}`;
       await stop();
       throw new GithubUnavailable("connection lost");
     };
     const merge = () => github.merge(service, teamId, repo, prNumber, sha, "squash");
     await expect(merge()).rejects.toThrow("connection lost");
-    git.advance = async () => { throw new GithubError("retry refused", 409); };
+    git.advance = async (...args) => { await args[7](); throw new GithubError("retry refused", 409); };
     await expect(merge()).rejects.toThrow("retry refused");
     await stop();
     expect(await read()).toMatchObject({ state: "open", labels: [] });
@@ -178,7 +186,7 @@ test("the base moves by an unforced update from its exact old commit, and a miss
     const github = new Github({ api: server.url.origin, web: server.url.origin }, { clock });
     const git = ownGit(async () => "main", async () => ({ github, auth: { bearer: "test" } }));
     const service = { clock } as Service;
-    await expect(git.advance(service, "team", repo, "main", base, sha, { branch: "writer", tip })).rejects.toThrow("did not confirm");
+    await expect(git.advance(service, "team", repo, "main", base, sha, { branch: "writer", tip }, async () => {})).rejects.toThrow("did not confirm");
     expect(calls[1]!.variables).toEqual({ repo: "repo", updates: [
       { name: "refs/heads/writer", beforeOid: tip, afterOid: tip, force: false },
       { name: "refs/heads/main", beforeOid: base, afterOid: sha, force: false },
@@ -195,3 +203,64 @@ test("the base moves by an unforced update from its exact old commit, and a miss
     server.stop(true);
   }
 });
+
+test("only a dispatched write without a definite answer blocks stopping the change", () => viewing(bySystem("train test"), async () => {
+  const one = await instance(db, "advance");
+  const { service } = one;
+  const { teamId } = await seedTrainTeam(db, one, service.clock, "advance");
+  let mode = "";
+  let n = 0;
+  const pending = () => service.db.transaction(teamId, (tx) => own.pending(tx, repo, n));
+  const seen: number[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const query = ((await request.json()) as { query: string }).query.startsWith("query");
+      seen.push((await pending()).length);
+      if (query && mode !== "lookup") return Response.json({ data: { repository: { id: "repo" } } });
+      if (mode === "graphql") return Response.json({ data: { updateRefs: null }, errors: [{ message: "refused" }] });
+      if (mode === "timeout") {
+        await Bun.sleep(500);
+        return Response.json({ data: { updateRefs: {} } });
+      }
+      if (mode === "lost") {
+        server.stop(true);
+        return new Response();
+      }
+      if (mode === "missing") return Response.json({ data: {} });
+      return Response.json({ message: "refused" }, { status: mode === "lookup" ? 403 : Number(mode) });
+    },
+  });
+  try {
+    for (mode of ["uninstalled", "lookup", "400", "401", "403", "404", "422", "graphql", "503", "missing", "timeout", "lost"]) {
+      const client = new Github({ api: server.url.origin, web: server.url.origin }, { clock: service.clock, timeoutMs: mode === "timeout" ? 200 : 5000 });
+      const git = ownGit(async () => "main", async () => mode === "uninstalled" ? undefined : { github: client, auth: { bearer: "test" } });
+      const host = withOwn({
+        ...NO_GITHUB, ...waiting,
+        branchSha: async (_s, _t, _r, ref) => {
+          if (ref.startsWith("fleetd/land/")) throw new GithubError("missing", 404);
+          return ref === "main" ? base : tip;
+        },
+        contains: async (_s, _t, _r, a, b) => a === b,
+      }, git);
+      n = await service.db.transaction(teamId, async (tx) => {
+        const { change } = await own.handIn(tx, { repo, base: "main", branch: mode, title: mode, body: "", draft: false }, 1);
+        await own.pushed(tx, repo, change.number, tip);
+        await own.landing(tx, repo, change.number, "main", { sha, base, tip });
+        return change.number;
+      });
+      seen.length = 0;
+      await expect(host.merge(service, teamId, repo, n, sha, "squash")).rejects.toThrow();
+      expect(seen).toEqual(mode === "uninstalled" ? [] : mode === "lookup" ? [0] : [0, 1]);
+      const uncertain = ["503", "missing", "timeout", "lost"].includes(mode);
+      expect(await pending()).toHaveLength(uncertain ? 1 : 0);
+      for (const stop of [() => host.addLabel(service, teamId, repo, n, "hold"), () => host.close(service, teamId, repo, n, "stop")]) {
+        if (uncertain) await expect(stop()).rejects.toThrow("confirmation");
+        else await stop();
+      }
+    }
+  } finally {
+    server.stop(true);
+    await one.stop();
+  }
+}));

@@ -16,7 +16,7 @@ import type { Service, Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import { supported } from "../github/unsupported.ts";
 import { kept } from "../github/told.ts";
-import type { BranchUpdate, Pull, TrainGithub } from "./host.ts";
+import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, type Pull, type TrainGithub } from "./host.ts";
 import { take } from "./lease.ts";
 import * as own from "./own.ts";
 import type { OwnChange } from "./own.ts";
@@ -116,15 +116,18 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   };
 
   const iso = (ms: number) => new Date(ms).toISOString();
-  const pullOf = async (service: Service, team: string, repo: string, n: number): Promise<Pull> => {
+  const pullOf = async (service: Service, team: string, repo: string, n: number, stack = false): Promise<Pull> => {
     const { change, tip, base } = await look(service, team, repo, n);
     const made = change.landing !== undefined && (tip === undefined || change.landing.tip === tip) ? change.landing : undefined;
+    // A child is cut from the writer branch, never from the train's single-parent landing commit.
+    const writer = change.landedSha && change.landedSha !== made?.sha ? change.landedSha : change.tip;
+    const head = stack ? writer : made?.sha ?? tip ?? change.landing?.sha ?? change.tip;
     return {
       number: n,
       state: change.closedMs === undefined ? "open" : "closed",
       merged: change.landedSha !== undefined,
       draft: change.draft,
-      head: { ref: change.branch, sha: made?.sha ?? tip ?? change.landing?.sha ?? change.tip ?? "", repo: { full_name: repo } },
+      head: { ref: change.branch, sha: head ?? "", repo: { full_name: repo } },
       base: {
         ref: change.base,
         repo: { default_branch: (await kept(service, team, repo, "default_branch", DEFAULT_BRANCH_MS, async () => ({ name: await git.defaultBranch(service, team, repo) }), () => true)).name },
@@ -170,7 +173,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     if (made?.base === base) return at === made.sha ? { kind: "current" } : { kind: "rebased", sha: made.sha };
     const tree = await treeOf(service, team, change, base, tip);
     if (tree === undefined) return { kind: "conflict" };
-    if (tree === (await host.commit(service, team, repo, base)).tree) throw new GithubError(`${changeLabel(change.number)} adds nothing to ${change.base}`, 422);
+    if (tree === (await host.commit(service, team, repo, base)).tree) {
+      if ((await shaOf(service, team, repo, change.branch)) !== tip || (await shaOf(service, team, repo, change.base)) !== base) return { kind: "unknown" };
+      throw new AlreadyOnBase(change.base, at, tip);
+    }
     const sha = await git.make(service, team, repo, { tree, parent: base, by: tip, message: commitMessage(change) });
     // The branch first: written down first, a commit no branch has would wait for a CI that never starts.
     const branch = landBranch(change.number);
@@ -189,32 +195,36 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     }
     if ((await git.defaultBranch(service, team, repo)) !== before.base || (await shaOf(service, team, repo, before.base)) !== before.landing.base) throw new GithubError(BASE_MOVED, 405);
     const attempt = `advance:${randomUUID()}`;
-    const change = await rows(service, team, async (tx) => {
+    const { base, branch, landing } = before;
+    const from = landing.base;
+    // The App and repository lookup can fail without a write. Recheck the hold and record the attempt
+    // together, once the next call is the mutation itself.
+    const beforeWrite = () => rows(service, team, async (tx) => {
       const current = await own.trying(tx, repo, n, sha, [HOLD_LABEL]);
-      if (current) await own.advancing(tx, current, attempt, service.clock.now());
-      return current;
+      if (!current) {
+        const now = await own.get(tx, repo, n);
+        if (!now || (now.closedMs === undefined && !now.draft && !now.labels.includes(HOLD_LABEL))) throw new GithubError(BASE_MOVED, 405);
+        throw new GithubError(`${changeLabel(n)} is ${now.closedMs !== undefined ? "closed" : now.draft ? "a draft" : "held"}`, 409);
+      }
+      if (current.base !== base || current.landing?.tip !== landing.tip) throw new GithubError(BASE_MOVED, 405);
+      await own.advancing(tx, current, attempt, service.clock.now());
     });
-    if (!change) {
-      const now = await get(service, team, repo, n);
-      if (now.closedMs === undefined && !now.draft && !now.labels.includes(HOLD_LABEL)) throw new GithubError(BASE_MOVED, 405);
-      throw new GithubError(`${changeLabel(n)} is ${now.closedMs !== undefined ? "closed" : now.draft ? "a draft" : "held"}`, 409);
-    }
-    const from = change.landing!.base;
-    const { base } = change;
     try {
-      await git.advance(service, team, repo, base, from, sha, { branch: change.branch, tip: change.landing!.tip });
+      await git.advance(service, team, repo, base, from, sha, { branch, tip: landing.tip }, beforeWrite);
     } catch (error) {
-      if (!(error instanceof GithubError)) throw error;
-      if (error.status === 409 || error.status === 422 || error.message.startsWith("GitHub refused:")) {
+      // A refused mutation never reached the refs. A lost answer or server error can still be followed by a write.
+      if (error instanceof GithubRateLimited || (error instanceof GithubError &&
+          (error.code === "graphql_refused" || (error.status !== undefined && error.status >= 400 && error.status < 500)))) {
         await rows(service, team, (tx) => own.refused(tx, repo, n, attempt));
       }
+      if (!(error instanceof GithubError)) throw error;
       const at = (await host.branchSha(service, team, repo, base)).toLowerCase();
       if (!(await host.contains(service, team, repo, sha, at))) {
-        if ((await shaOf(service, team, repo, change.branch)) !== change.landing!.tip) throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
+        if ((await shaOf(service, team, repo, branch)) !== landing.tip) throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
         throw at === from ? error : new GithubError(BASE_MOVED, 405);
       }
     }
-    await landed(service, team, change, sha);
+    await landed(service, team, before, sha);
     return sha;
   };
 
@@ -239,9 +249,9 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     return await git.files(service, team, repo, pull.base.ref, pull.head.sha);
   };
   const openOwn = (service: Service, team: string, repo: string) => rows(service, team, (tx) => own.open(tx, repo));
-  const all = async (service: Service, team: string, repo: string, changes: OwnChange[]) => {
+  const all = async (service: Service, team: string, repo: string, changes: OwnChange[], stack = false) => {
     const pulls: Pull[] = [];
-    for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number));
+    for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number, stack));
     return pulls;
   };
 
@@ -300,7 +310,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       return { pulls: recent.slice(0, 100), more: listed.more || ours.length >= 100 || recent.length > 100 };
     },
     pullsFrom: async (service, team, repo, branch) => [
-      ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)))),
+      ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)), true)),
       ...(await host.pullsFrom(service, team, repo, branch)),
     ],
     retarget: async (service, team, repo, n, base) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { base }))) : await host.retarget(service, team, repo, n, base)),
