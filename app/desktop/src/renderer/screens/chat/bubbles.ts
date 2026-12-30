@@ -105,7 +105,7 @@ export function unshownOnly(text: string): boolean {
 }
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
 
-/** Whether a lead's bubble may be a question the inbox knows, so its card is asked for (inbox/kit.tsx). */
+/** Whether a lead's bubble may be a question the inbox knows, so its card is asked for (inbox/InboxPanel.tsx). */
 export const mayAsk = (item: ChatItem, b: Bubble): boolean => {
   if (b.kind === "block") return b.block.kind === "ask" && connectAsk(b.block) === undefined;
   return item.message?.parts?.[Number(b.key)]?.reply === "ask" || b.text.includes("?");

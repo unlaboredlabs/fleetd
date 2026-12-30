@@ -365,7 +365,7 @@
   margin-bottom: -8px;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: none;
   color: var(--link);
   font: inherit;

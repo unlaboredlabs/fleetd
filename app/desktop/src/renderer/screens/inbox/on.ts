@@ -1,6 +1,6 @@
 // The inbox, an experiment a person switches on in Settings, General: a button with a number beside the bot's name, and
 // what waits for them in place of the bots, answered one after the other. This much is always loaded: whether it is on,
-// what of it is open, and the way to its code (kit.tsx). Switched off nothing of that is asked for or loaded.
+// what of it is open, and the way to its code (InboxPanel.tsx). Switched off nothing of that is asked for or loaded.
 import { useEffect, useState, type ComponentProps } from "react";
 import { createStore, useStore } from "zustand";
 import type { AttachmentRef } from "../../../shared/contracts";
@@ -92,7 +92,7 @@ export const withoutReplies = (items: readonly ChatItem[]): readonly ChatItem[] 
   return items.filter((i) => i.message?.inbox !== true || i.message.replyTo === undefined || !ids.has(i.message.replyTo.messageId));
 };
 
-const kit = () => import("./kit");
+const kit = () => import("./InboxPanel");
 /** One chunk: the first of them brings the others. */
 export const InboxTray = preloadable(() => kit().then((m) => m.Tray));
 export const InboxList = preloadable(() => kit().then((m) => m.List));
