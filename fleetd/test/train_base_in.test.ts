@@ -128,6 +128,17 @@ test("only workflows reachable from PR jobs need their labels, including nested 
   expect(check(call("pull_request", "leaf"), query)).toBe(true);
   expect(check(call("pull_request", "middle"), query)).toBe(true);
   expect(check(call("workflow_dispatch", "middle"), query)).toBe(false);
+  expect(check(call("pull_request", "middle"), `on:
+  workflow_call:
+    inputs:
+      endpoint:
+        type: string
+        default: repos/acme/storefront/issues?labels=fleetd%3Anext
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps: [{run: 'gh api "\${{ inputs.endpoint }}"'}]
+`)).toBe(true);
   expect(check(call("pull_request", "middle"))).toBe(true);
   expect(check(call("pull_request", "middle"), "on: [")).toBe(true);
   expect(check(call("pull_request", "middle"), "on: workflow_call\njobs:\n  check:\n    uses: owner/repo/.github/workflows/check.yml@main")).toBe(true);
@@ -165,17 +176,21 @@ jobs:
 
 const queries: Record<string, string> = {
   cli: `gh pr view 1 --repo acme/storefront --json labels --jq 'any(.labels[]; .name == "fleetd:next")'`,
+  env: `gh api "$ENDPOINT" --jq 'any(.[]; .name == "fleetd:next")'`,
   issues: `gh api "repos/acme/storefront/issues?labels=fleetd%3Anext" --jq 'any(.[]; .number == 1)'`,
   search: `gh search prs --repo acme/storefront --label fleetd:next --json number --jq 'any(.[]; .number == 1)'`,
 };
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
-  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["before", "cli"], ["before", "issues"], ["before", "search"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
+  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["before", "cli"], ["before", "issues"], ["before", "env"], ["before", "search"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
     test(`${mode}: the required job sees the label on synchronize (main moves ${when}, ${label})`, async () => {
       const w = world(mode);
       const { k } = w;
       k.gh.required = ["ci", "slow"];
       const query = queries[label];
+      const env = label === "env" ? `env:
+  ENDPOINT: repos/\${{ github.repository }}/issues/\${{ github.event.number }}/labels` : "";
       const workflow = { ".github/workflows/ci.yml": label === "script" || query ? `on: pull_request
+${env}
 jobs:
   ci:
     runs-on: ubuntu-latest

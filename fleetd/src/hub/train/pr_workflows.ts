@@ -185,15 +185,20 @@ export function needsPrLabels(workflows: [string, string][], changes: { path: st
     if (text === undefined) return true;
     const doc = obj(parseYaml(text));
     const jobs = obj(doc?.jobs);
-    if (!jobs || /label/i.test(JSON.stringify(jobs))) return true;
+    if (!jobs) return true;
     for (const job of Object.values(jobs)) {
       const uses = obj(job)?.uses;
       if (uses === undefined) continue;
       if (typeof uses !== "string" || !uses.startsWith("./.github/workflows/")) return true;
       paths.add(uses.slice(2));
     }
+    // Subscribing to "labeled" alone reads no labels. Keep everything else, including env and workflow_call defaults.
+    for (const event of Object.values(obj(on(doc)) ?? {})) {
+      const trigger = obj(event);
+      if (trigger && Array.isArray(trigger.types)) delete trigger.types;
+    }
     const body = JSON.stringify(doc);
-    if (/gh\s+pr\s+(?:view|list)\b/i.test(body)) return true;
+    if (/label|gh\s+pr\s+(?:view|list)\b/i.test(body)) return true;
     // Read decoded YAML scalars, including folded expressions. Normalize literal indexes and treat dynamic ones as unknown.
     const source = body.replace(/\\[nrt]|\s/g, "").replace(/\['(\w+)'\]/g, ".$1");
     // Scripts can pass the whole event to other code without naming a label in the workflow.
