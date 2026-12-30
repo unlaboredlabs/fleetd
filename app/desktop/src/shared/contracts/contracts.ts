@@ -9205,6 +9205,37 @@ export type PrMergeOutput = {
   truncated?: boolean;
 };
 
+export type PrHoldInput = {
+  number: number;
+  repo: GitRepo;
+  hold: boolean;
+  why?: string;
+};
+
+export type PrHoldOutput = {
+  ok: boolean;
+};
+
+export type PrWithdrawInput = {
+  number: number;
+  repo: GitRepo;
+  why?: string;
+};
+
+export type PrWithdrawOutput = {
+  ok: boolean;
+};
+
+export type PrUndoInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrUndoOutput = {
+  number: number;
+  repo: GitRepo;
+};
+
 export type PrPriorityInput = {
   number: number;
   repo: GitRepo;
@@ -15280,6 +15311,9 @@ export interface ToolMap {
   project_stop: { input: ProjectStopInput; output: ProjectStopOutput };
   prompt_get: { input: PromptGetInput; output: PromptGetOutput };
   pr_merge: { input: PrMergeInput; output: PrMergeOutput };
+  pr_hold: { input: PrHoldInput; output: PrHoldOutput };
+  pr_withdraw: { input: PrWithdrawInput; output: PrWithdrawOutput };
+  pr_undo: { input: PrUndoInput; output: PrUndoOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };

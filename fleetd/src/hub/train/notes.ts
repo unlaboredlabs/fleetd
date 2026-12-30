@@ -9,6 +9,8 @@ import { provesApproval } from "./host_rules.ts";
 export const PIPELINE_DEPTH = 2;
 export const REVIEW_WAIT_MS = 15 * 60_000;
 export const CHECKS_START_WAIT_MS = 15 * 60_000;
+/** With only optional skips reported on a direct landing, give other jobs time to register. */
+export const ALL_SKIPPED_WAIT_MS = 2 * 60_000;
 export const CI_RUNNING_TIMEOUT_MS = 45 * 60_000;
 export const CI_QUEUE_CEILING_MS = 2 * 60 * 60_000;
 export const BLOCKED_WAKE_MS = 30 * 60_000;

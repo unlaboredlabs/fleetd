@@ -5,6 +5,8 @@
 // head and branch are touched, and nothing here fails a step or holds it up: what GitHub refuses is logged and left.
 //
 // GitHub alone: no other host tests PRs together (fleetd/hub/train/host_rules `noBatches`), so none has a batch to stop.
+import { batchHeads } from "fleetd/hub/train/text";
+import { BATCH_BRANCH } from "./batch_text.ts";
 import type { Service, Tx } from "../area.ts";
 import { supported } from "../github/unsupported.ts";
 import { GithubUnavailable, type HeadRun, type Pull, type TrainGithub } from "./host.ts";
@@ -23,6 +25,16 @@ const TRY_MS = 10 * 60_000;
 type Write = <T>(work: (at: { readonly tx: Tx }) => Promise<T>) => Promise<T>;
 const rowKey = (repo: string, key: string) => `batch:${repo.toLowerCase()}:${key}`;
 const shaOf = (key: string) => key.split("@")[1] ?? "";
+
+/** The train keeps the number while a batch is running. The marker also
+ * identifies it just after creation and after the train has deleted its rows. */
+export async function activeBatch(tx: Tx, repo: string, number: number): Promise<boolean> {
+  return (await tx`select 1 from train_waits where repo = ${repo.toLowerCase()} and kind = ${RUNS_WAIT}
+    and head like ${`${number}@%`} limit 1`).length > 0;
+}
+
+export const markedBatch = (branch?: string, body?: string | null) =>
+  !!branch?.endsWith(BATCH_BRANCH) && batchHeads(body ?? "").length > 0;
 
 /** The train opened the batch PR `key` (`<pr>@<head>`). */
 export async function batchMade(tx: Tx, repo: string, key: string, nowMs: number): Promise<void> {

@@ -1,0 +1,297 @@
+import { expect } from "bun:test";
+import type { PrGetOutput } from "fleetd/contracts";
+import { deliberate } from "fleetd/hub/train/reverts";
+import { ownNumber, prUrl } from "fleetd/shared/git_host";
+import { GithubError } from "../../src/github/index.ts";
+import { trainArea } from "../../src/train/area.ts";
+import { enqueue } from "../../src/train/changes.ts";
+import { GithubRateLimited, NO_GITHUB } from "../../src/train/host.ts";
+import * as own from "../../src/train/own.ts";
+import { withOwn } from "../../src/train/own_host.ts";
+import { AFTER } from "../../src/train/watch.ts";
+import { bySystem, viewing } from "../../src/viewer.ts";
+import { AREAS, instance, key, mcpClient } from "../harness.ts";
+import { at, batchPr, readyTogether, squashes, change, clock, db, deps, hubOf, one, ownTest, peopleMerge, pr, pushed, reviewed, run, settle, setup, sha, two } from "./merge_kit.ts";
+import { waiting } from "./standin.ts";
+
+setup();
+const repo = "acme/web";
+const person = { personId: "p_dana", name: "Dana" };
+
+async function client(team: string, role: "read" | "operate" = "operate", human = true, ports = [one.httpPort, two.httpPort]) {
+  const [row] = await db.admin`select name from teams where team_id = ${team}`;
+  if (human) await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${team}, ${person.personId}, 'Dana', 'owner', 0) on conflict do nothing`;
+  const token = await key(db, team, `${role}-${human}-${ports[0]}`, human ? { role, human, person: person.personId } : { role });
+  return mcpClient(ports, row.name, token);
+}
+
+ownTest("a person's hold stops a checked PR, release clears it and withdrawal closes it", async ({ a, b }) => {
+  const number = 11;
+  const input = { repo, number };
+  pr(a, number, { head: { ref: "feature/retrain/batch", sha: sha("a", number), repo: { full_name: repo } } });
+  const id = await reviewed(a, number);
+  const ada = await client(a);
+  const reader = await client(a, "read");
+  const other = await client(b);
+  const bot = await client(b, "operate", false);
+  const h = hubOf(a);
+  const get = () => ada.call<PrGetOutput>("pr_get", input);
+  expect((await get()).can).toEqual(["comment", "hold", "withdraw", "urgent"]);
+  expect((await reader.call<PrGetOutput>("pr_get", input)).can).toEqual([]);
+  const before = h.pullsRead.length;
+  for (const name of ["pr_hold", "pr_withdraw", "pr_undo"]) {
+    for (const who of [reader, bot, other]) {
+      expect(await who.call(name, { ...input, ...(name === "pr_hold" && { hold: true }) })).toMatchObject({ refused: { code: who === other ? "not_found" : "forbidden" } });
+    }
+  }
+  expect(h.pullsRead).toHaveLength(before);
+  expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: true, why: "Wait for Monday" })).toEqual({ ok: true });
+  expect(h.pulls.get(number)?.labels).toContainEqual({ name: "hold" });
+  h.runs.set(sha("a", number), [run("check", "success")]);
+  await settle(a);
+  expect(h.merges).toEqual([]);
+  const held = await get();
+  expect(held.pr.hold).toMatchObject({ why: "Wait for Monday", by: { person } });
+  expect(held.can).toContain("release");
+  expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: false })).toEqual({ ok: true });
+  expect(h.pulls.get(number)?.labels).not.toContainEqual({ name: "hold" });
+  expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toEqual({ ok: true });
+  expect((await change(a, id)).state).toBe("abandoned");
+  expect(h.pulls.get(number)?.state).toBe("closed");
+  await settle(a);
+  expect(h.merges).toEqual([]);
+  const result = await get();
+  expect(result.record?.history.map((e) => e.what)).toEqual(["written", "held", "released", "withdrawn"]);
+  expect(result.record?.writtenBy.agent?.taskId).toBe(at[a]!.author);
+  expect(result.can).toEqual(["comment"]);
+});
+
+ownTest("a landing already claimed refuses the stop, and a pending stop prevents the claim", async ({ a }) => {
+  pr(a, 27);
+  const id = await reviewed(a, 27);
+  const h = hubOf(a);
+  const ada = await client(a);
+  const input = { repo, number: 27 };
+  const acquired = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const actions = trainArea({ ...deps, github: { ...deps.github, addLabel: async (...args) => {
+    acquired.resolve();
+    await finish.promise;
+    await deps.github.addLabel(...args);
+  } } });
+  const slow = await instance(db, "slow", { clock, areas: AREAS.map((area) => area.name === "train" ? actions : area) });
+  try {
+    const operator = await client(a, "operate", true, [slow.httpPort]);
+    const hold = operator.call<{ ok: boolean }>("pr_hold", { ...input, hold: true });
+    await acquired.promise;
+    h.runs.set(sha("a", 27), [run("check", "success")]);
+    await settle(a);
+    expect(h.merges).toEqual([]);
+    finish.resolve();
+    expect(await hold).toEqual({ ok: true });
+    await settle(a);
+    expect(h.merges).toEqual([]);
+    expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: false })).toEqual({ ok: true });
+    await settle(a);
+    expect((await change(a, id)).state).toBe("merged");
+    expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toHaveProperty("refused");
+    const result = await ada.call<PrGetOutput>("pr_get", input);
+    expect(result.record?.landed?.sha).toBe((await change(a, id)).mergedSha);
+    expect(result.record?.history.at(-1)?.text).toBe(`Merged as ${result.record?.landed?.sha.slice(0, 7)}`);
+    expect(result.record?.checks).toContainEqual({ name: "check", result: "success", sha: sha("a", 27) });
+    expect(result.can).toContain("undo");
+  } finally {
+    finish.resolve();
+    await slow.stop();
+  }
+});
+
+ownTest("withdraw keeps the branch, and undo opens an independently reviewed change on the original road", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const main = sha("b", 1);
+  const tip = sha("a", 1);
+  const inverse = sha("e", 1);
+  const refs = new Map([["main", main], ["work", tip]]);
+  const made: string[] = [];
+  const git = {
+    defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {},
+    make: async (_s: unknown, _t: string, _r: string, c: { tree: string; parent: string }) => {
+      expect(c).toMatchObject({ tree: main, parent: tip });
+      return inverse;
+    },
+  };
+  const github = withOwn({ ...NO_GITHUB, ...waiting, pull: deps.github.pull, close: deps.github.close,
+    branchSha: async (_s, _t, _r, branch) => {
+      const ref = refs.get(branch);
+      if (!ref) throw new GithubError("missing", 404);
+      return ref;
+    },
+    contains: async (_s, _t, _r, ancestor, head) => ancestor === head,
+    commit: async (_s, _t, _r, at) => ({ tree: at, parents: [main] }),
+    createBranch: async (_s, _t, _r, branch, at) => { refs.set(branch, at); made.push(branch); },
+  }, git);
+  const train = { ...deps, github, undoGit: git };
+  const after = { ...AFTER, verify: { workflowRun: async () => ({ path: "", head_sha: tip }), mergedPullsOf: async () => [], revertPull: async (_s: unknown, _team: string, _repo: string, _n: number, body: string) => {
+    expect(deliberate(body)).toBe(true);
+    pr(a, 33);
+    return { number: 33, url: prUrl(repo, 33) };
+  } } };
+  const live = await instance(db, "local", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea(train, after) : area) });
+  try {
+    const { projectRef, workstreamId } = at[a]!;
+    const { service } = live;
+    const { change: direct } = await service.db.transaction(a, (tx) => own.handIn(tx, { repo, branch: "work", base: "main", title: "Add cart", body: "Cart", draft: false }, clock.now()));
+    const input = { repo, number: direct.number };
+    await enqueue(train, service, a, projectRef, { workstreamId, prUrl: prUrl(repo, direct.number) });
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: true })).toEqual({ ok: true });
+    expect(await ada.call("pr_get", input)).toMatchObject({ pr: { title: "Add cart", hold: { by: { person } } }, body: "Cart" });
+    expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: false })).toEqual({ ok: true });
+    expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toEqual({ ok: true });
+    expect(refs.get("work")).toBe(tip);
+    expect((await service.db.transaction(a, (tx) => own.get(tx, repo, direct.number)))?.closedMs).toBe(clock.now());
+    await service.db.transaction(a, (tx) => own.landed(tx, repo, direct.number, tip, clock.now()));
+    refs.set("main", tip);
+    expect(await ada.call<{ repo: string; number: number }>("pr_undo", input)).toEqual({ repo, number: ownNumber(2) });
+    expect(made).toHaveLength(1);
+    const undo = await service.db.transaction(a, (tx) => own.get(tx, repo, ownNumber(2)));
+    expect(deliberate(undo!.body)).toBe(true);
+    expect(refs.get("main")).toBe(tip);
+    expect(refs.get(made[0]!)).toBe(inverse);
+    pr(a, 31, { merged: true, state: "closed" });
+    expect(await ada.call<{ repo: string; number: number }>("pr_undo", { repo, number: 31 })).toEqual({ repo, number: 33 });
+    for (const number of [ownNumber(2), 33]) {
+      const [row] = await db.admin`select state from changes where team_id = ${a} and pr_number = ${number}`;
+      expect(row.state).toBe("queued");
+    }
+    expect(await ada.call<{ repo: string; number: number }>("pr_undo", input)).toEqual({ repo, number: ownNumber(2) });
+    expect(await ada.call<{ ok: boolean }>("pr_withdraw", { repo, number: ownNumber(2) })).toEqual({ ok: true });
+    expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("undo");
+    expect(await ada.call<{ repo: string; number: number }>("pr_undo", input)).toEqual({ repo, number: ownNumber(3) });
+  } finally {
+    await live.stop();
+  }
+}));
+
+ownTest("withdrawing one member invalidates the whole batch even if its checks pass", async ({ a }) => {
+  squashes(a);
+  const h = hubOf(a);
+  const [x, y] = await readyTogether(a, [21, 22]);
+  await settle(a);
+  const batch = batchPr(h);
+  expect(h.batch).toEqual([21, 22]);
+  const ada = await client(a);
+  expect(await ada.call("pr_hold", { repo, number: batch, hold: true })).toMatchObject({ refused: { code: "invalid" } });
+  expect(await ada.call<{ ok: boolean }>("pr_withdraw", { repo, number: 22 })).toEqual({ ok: true });
+  h.runs.set(h.pulls.get(batch)!.head.sha, [run("check", "success")]);
+  await settle(a);
+  expect((await change(a, y!)).state).toBe("abandoned");
+  expect((await change(a, x!)).state).toBe("merged");
+  expect(h.merges).toEqual([`#21 at ${sha("a", 21)}`]);
+});
+
+ownTest("a person sees a direct change's failing then passing checks before allowing the merge", async ({ a }) => {
+  await peopleMerge(a);
+  const number = ownNumber(1);
+  const head = sha("a", number);
+  const h = hubOf(a);
+  pr(a, number);
+  await one.service.db.transaction(a, async (tx) => {
+    await own.handIn(tx, { repo, branch: "work", base: "main", title: "Add cart", body: "Cart", draft: false }, clock.now());
+    await own.pushed(tx, repo, number, head);
+  });
+  const ada = await client(a);
+  const get = () => ada.call<PrGetOutput>("pr_get", { repo, number });
+  h.runs.set(head, [run("check", "failure")]);
+  await reviewed(a, number);
+  await settle(a);
+  expect((await get()).checks).toMatchObject([{ name: "check", state: "failing" }]);
+  h.runs.set(head, [run("check", "success")]);
+  await settle(a);
+  const ready = await get();
+  expect(ready.can).toContain("merge");
+  expect(ready.checks).toMatchObject([{ name: "check", state: "passing" }]);
+  expect(ready.record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
+});
+
+for (const moved of [true, false]) {
+  ownTest(`a delayed merge keeps the reported time and only the merged head's checks (pushed: ${moved})`, async ({ a, time }) => {
+    const h = hubOf(a);
+    pr(a, 70);
+    await reviewed(a, 70);
+    h.runs.set(sha("a", 70), [run("check", "success")]);
+    h.onMerge = () => { throw new GithubRateLimited(time.ms + 80_000); };
+    await settle(a);
+    if (moved) {
+      pushed(a, 70);
+      h.runs.set(sha("b", 70), [run("check", "failure")]);
+    }
+    const at = new Date(time.ms + 10_000).toISOString();
+    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_at: at, merge_commit_sha: sha("c", 70) });
+    time.ms += 3_600_000;
+    await settle(a);
+    const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 70 });
+    expect(record?.checks.some((c) => c.sha === sha("a", 70))).toBe(!moved);
+    expect(record?.landed).toEqual({ at, sha: sha("c", 70) });
+    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at });
+  });
+}
+
+ownTest("a PR merged separately never inherits the rejected batch's checks", async ({ a, time }) => {
+  squashes(a);
+  const h = hubOf(a);
+  await readyTogether(a, [21, 22]);
+  await settle(a);
+  const batch = batchPr(h);
+  const head = h.pulls.get(batch)!.head.sha;
+  h.runs.set(head, [run("check", "success"), run("batch-only", "success")]);
+  h.onMerge = (n) => {
+    if (n === batch) h.pulls.set(21, { ...h.pulls.get(21)!, state: "closed", merged: true, merge_commit_sha: sha("c", 21) });
+  };
+  h.refuse.set(batch, "Base branch was modified");
+  await settle(a);
+  time.ms += 120_000;
+  await settle(a);
+  const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 21 });
+  expect(record?.landed?.sha).toBe(sha("c", 21));
+  expect(record?.checks.some((c) => c.sha === head)).toBe(false);
+});
+
+ownTest("undo of a closed batch member survives a refused enqueue but never removes another member's files", async ({ a }) => {
+  squashes(a);
+  const h = hubOf(a);
+  const [first] = await readyTogether(a, [21, 22]);
+  await settle(a);
+  const batch = batchPr(h);
+  // The other PR moves during the squash. Its old work landed even though
+  // its train row now belongs to the new head.
+  h.onMerge = (n) => { if (n === batch) pushed(a, 22); };
+  h.runs.set(h.pulls.get(batch)!.head.sha, [run("check", "success")]);
+  await settle(a);
+  expect((await change(a, first!)).state).toBe("merged");
+  const { projectRef, workstreamId } = at[a]!;
+  await expect(enqueue(deps, one.service, a, projectRef, { workstreamId, prUrl: prUrl(repo, 21) })).rejects.toThrow("closed");
+  let shared = true;
+  let commits = 0;
+  const actions = trainArea({ ...deps,
+    github: { ...deps.github, range: async () => ({ base: sha("b", 7), commits: [] }) },
+    undoGit: {
+      files: async (_s, _t, _r, _base, head) => [{ path: head, status: "added" }, ...(shared ? [{ path: "common", status: "added" }] : [])],
+      make: async () => sha("d", ++commits), drop: async () => {},
+    },
+  });
+  const live = await instance(db, "undo", { clock, areas: AREAS.map((area) => area.name === "train" ? actions : area) });
+  try {
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    const input = { repo, number: 21 };
+    const detail = await ada.call<PrGetOutput>("pr_get", input);
+    expect(detail.can).toContain("undo");
+    expect(detail.record?.checks.some((c) => c.sha === h.pulls.get(batch)!.head.sha)).toBe(false);
+    expect(await ada.call("pr_undo", input)).toMatchObject({ refused: { code: "invalid" } });
+    expect(commits).toBe(0);
+    shared = false;
+    expect(await ada.call<{ repo: string; number: number }>("pr_undo", input)).toEqual({ repo, number: batch + 1 });
+    expect(commits).toBe(3);
+  } finally {
+    await live.stop();
+  }
+});

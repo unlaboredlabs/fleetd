@@ -42,7 +42,7 @@ ownTest("a PR held by its `hold` label or closed while it was in CI isn't merged
   await settle(a);
   expect((await change(a, held)).state).toBe("ci");
   // The label comes on while CI runs, after the train took it: the merge step reads it again and leaves it in line.
-  h.pulls.set(67, { ...h.pulls.get(67)!, labels: [{ name: "hold" }] });
+  h.pulls.set(67, { ...h.pulls.get(67)!, labels: [{ name: "Hold" }] });
   h.runs.set(sha("a", 67), [run("check", "success")]);
   for (let i = 0; i < 3; i++) await settle(a);
   expect(h.merges).toEqual([]);
