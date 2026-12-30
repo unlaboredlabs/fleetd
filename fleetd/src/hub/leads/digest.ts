@@ -201,9 +201,9 @@ export function renderLeadDigest(input: DigestInput): string {
     section("Checklist", input.checklist ?? [], 20, "the rest of the list", "\n"),
     section(
       "Your questions still open in chat. One that needs no answer now: say so in a bubble opening with `[closes <its id>]`",
-      questionLines(questions, questions.length > QUESTIONS_IN_FULL),
-      questions.length,
-      "",
+      questionLines(questions, !!input.inbox && questions.length > QUESTIONS_IN_FULL),
+      input.inbox ? questions.length : QUESTIONS_IN_FULL,
+      "newer ones not shown",
       "\n",
     ),
   ];
@@ -225,6 +225,7 @@ export function renderLeadDigest(input: DigestInput): string {
     [DECISIONS, 3],
     [ELSEWHERE, 3],
     [REQUESTS, 5],
+    [QUESTIONS, 3],
     [TASKS, 5],
     [TRAIN, 4],
     [CHECKLIST, 4],
@@ -232,7 +233,7 @@ export function renderLeadDigest(input: DigestInput): string {
   ];
   let text = render();
   const asked = sections[QUESTIONS] as Section;
-  if (chars(text) > DIGEST_MAX_CHARS) {
+  if (input.inbox && chars(text) > DIGEST_MAX_CHARS) {
     asked.items = questionLines(questions, true);
     text = render();
   }
@@ -240,6 +241,7 @@ export function renderLeadDigest(input: DigestInput): string {
   const max = DIGEST_MAX_CHARS + chars(asked.items.slice(QUESTIONS_IN_FULL).join("\n"));
   for (const pass of [1, 0]) {
     for (const [i, floor] of dropOrder) {
+      if (i === QUESTIONS && input.inbox) continue;
       const s = sections[i] as Section;
       const keep = i === CHECKLIST && s.items[1]?.startsWith("- Reconcile ") ? 2 : 0;
       while (chars(text) > max && s.items.length > Math.max(keep, floor * pass)) {

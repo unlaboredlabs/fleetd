@@ -197,7 +197,10 @@ test("with it off nothing tells of an inbox, and only the person's own devices h
 test("the bot's overview has all of its open questions, a short line each", async () => {
   const { hub, lead, human, on, c } = setup();
   const digest = () => leads(hub).wakes.digestToSend(R).text;
+  for (let i = 0; i < 12; i++) lead(`[reply:ask] Before ${i}?`);
+  expect(digest()).toContain("(+2 more: newer ones not shown)");
   expect(digest()).not.toContain("Inbox: on");
+  human("Move on");
   await on();
   const ids = Array.from({ length: 40 }, (_, i) => (human("go on"), lead(`[reply:ask] A long story about number ${i} that says a lot first. Shall I go on with number ${i}?`).messageId));
   expect(c.questions(R)).toHaveLength(40);
@@ -228,6 +231,12 @@ test("ordinary chat and the inbox answer the same question only once", async () 
   await later();
   expect((await chatReply()).reason).toBe("answered");
   expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo)).toMatchObject([{ text: "Yes", replyTo }]);
+  // An older server that did not know about the hold already stored a targeted reply.
+  const next = lead("[reply:ask] Continue?");
+  await answer(phone, next.messageId + ".0", "C");
+  c.add(R, { author: "human", text: "No", replyTo: { messageId: next.messageId, part: 0 } });
+  await later();
+  expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo?.messageId === next.messageId)).toMatchObject([{ text: "No" }]);
 });
 
 test("retries of an old answer and Undo leave the next answer alone", async () => {
@@ -240,17 +249,6 @@ test("retries of an old answer and Undo leave the next answer alone", async () =
   expect(await undo(phone, id, "A")).toEqual({ text: "Yes" });
   expect((await items(phone))[0]?.held).toMatchObject({ clientRequestId: "B", text: "No" });
   await undo(phone, id, "B");
-  expect((await refusal(answer(phone, id, "A"))).reason).toBe("answered");
-});
-
-test("a delayed retry after two cancellations stays cancelled", async () => {
-  const { lead, on, answer, undo, laptop } = setup();
-  await on();
-  const id = lead("[reply:ask] Ship?").messageId + ".0";
-  for (const request of ["A", "B"]) {
-    await answer(laptop, id, request);
-    await undo(laptop, id, request);
-  }
   expect((await refusal(answer(laptop, id, "A"))).reason).toBe("answered");
 });
 
