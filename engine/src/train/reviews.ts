@@ -7,6 +7,7 @@ import { carries, filesOf, type Rebased } from "fleetd/hub/reviews/carry";
 import { findingsMessage } from "fleetd/hub/reviews/rules";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict } from "fleetd/hub/reviews/verdict_input";
 import { companyOf } from "fleetd/shared/ai_models";
+import { isOwn } from "fleetd/shared/git_host";
 import { isoMs } from "fleetd/hub/store/time";
 import { prLeft, prNote } from "fleetd/hub/train/events";
 import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, timedOut } from "fleetd/hub/train/notes";
@@ -35,10 +36,11 @@ import { getCouncil, listRounds } from "./council_store.ts";
 import { amendmentOf, heldReview, mandated, openFindings, runHeld, runOf, saveRun } from "./plan.ts";
 import { answered, LIMIT_WAIT } from "./review_lead.ts";
 import { wake } from "./wake.ts";
-import { HEALED_DROP, healedDrop, scheduleStep, settleMerged } from "./merge.ts";
+import { foundMerged, HEALED_DROP, healedDrop, scheduleStep, settleMerged } from "./merge.ts";
 import { proven } from "./landing.ts";
 import { reviewPatchId } from "./patch_id.ts";
-import type { Pull } from "./host.ts";
+import { AlreadyOnBase, GithubUnavailable, type Pull } from "./host.ts";
+import * as own from "./own.ts";
 import { ensurePeople, openOf, peopleHold, schedulePeople } from "./people.ts";
 import { summaryText } from "./post.ts";
 import * as panel from "./panel.ts";
@@ -89,7 +91,14 @@ export async function putPatch(tx: Tx, changeId: string, sha: string, patchId: s
 
 /** The patch id of `sha` against the PR's base, from GitHub's diff. No transaction need be open. */
 export async function readPatch(service: Service, team: string, deps: TrainDeps, change: Change, sha: string, base: string): Promise<string> {
-  const id = reviewPatchId(await deps.github.diff(service, team, change.repo, base, sha));
+  const diff = await deps.github.diff(service, team, change.repo, base, sha);
+  // An empty response by itself can just mean the host hasn't produced the diff yet.
+  if (!diff.trim() && !isOwn(change.prNumber)) {
+    const onto = await deps.github.branchSha(service, team, change.repo, base);
+    const { tree } = await deps.github.commit(service, team, change.repo, onto);
+    if (tree && tree === (await deps.github.commit(service, team, change.repo, sha)).tree) throw new AlreadyOnBase(base, sha);
+  }
+  const id = reviewPatchId(diff);
   if (id === undefined) throw new Error(`the patch id of ${change.repo}@${SHORT(sha)}: the diff against its merge base is empty`);
   return id;
 }
@@ -522,20 +531,26 @@ async function reviewsForBase(tx: Tx, change: Change, headSha: string, patchId: 
  */
 export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
   outsideJob(async ({ team, service }, job) => {
-    const { changeId } = job.data as { changeId: string };
+    const { changeId, failures = 0 } = job.data as { changeId: string; failures?: number };
     const { db, clock } = service;
     const change = await db.transaction(team, (tx) => records.get(tx, changeId));
     if (!change || change.state !== "queued" || isDraft(change)) return;
     // GitHub first, with no transaction open: the head, and its patch id unless it is known.
-    let headSha: string;
+    let headSha = change.headSha;
     let patchId: string;
     let base: string;
     let admitted: Admitted;
     let moved: SentBack | undefined;
     try {
       const pull = await deps.github.pull(service, team, change.repo, change.prNumber);
+      headSha = pull.head.sha.toLowerCase();
+      if (pull.merged) {
+        const settled = await foundMerged(deps, service, team, (work) => db.transaction(team, (tx) => work({ tx, team, service, deps })), change, pull);
+        if (!settled) await db.transaction(team, (tx) => scheduleAdmit(tx, change, ADMIT_RETRY_SECONDS));
+        return;
+      }
       // Closed or turned back into a draft since it was queued: no patch or reviewer needed.
-      if (!pull.merged && (pull.state === "closed" || (pull.draft && pull.state === "open"))) {
+      if (pull.state === "closed" || (pull.draft && pull.state === "open")) {
         await db.transaction(team, (tx) => followQueued(tx, clock, change, pull));
         return;
       }
@@ -545,6 +560,12 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       if (restacked.kind === "moved") {
         await db.transaction(team, (tx) => forgetPatches(tx, changeId));
         moved = { change, text: movedText(change, restacked) };
+        // Retargeting invalidates the landing commit. Prepare it on the new base before waiting on its CI.
+        if (isOwn(change.prNumber)) {
+          await db.transaction(team, (tx) => scheduleAdmit(tx, change));
+          if (change.taskId !== undefined) await tellBack(deps, service, team, moved);
+          return;
+        }
       } else if (restacked.kind === "held") await db.transaction(team, (tx) => update(tx, clock, changeId, ["queued"], (c) => ({ ...c, lastError: restacked.note })));
       base = restacked.kind === "moved" ? restacked.onto : pull.base.ref;
       const taken = restacked.kind === "live" ? await takeBaseIn(deps, service, team, change, pull) : { sha: pull.head.sha.toLowerCase() };
@@ -555,26 +576,41 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       }
       admitted = taken;
       headSha = admitted.sha;
-      const cached = await db.transaction(team, (tx) => knownPatch(tx, changeId, headSha));
-      patchId = cached?.base_ref === base ? cached.patch_id : await readPatch(service, team, deps, change, headSha, base);
+      if (!admitted.conflict) {
+        const cached = await db.transaction(team, (tx) => knownPatch(tx, changeId, headSha));
+        patchId = cached?.base_ref === base ? cached.patch_id : await readPatch(service, team, deps, change, headSha, base);
+      }
     } catch (error) {
-      await db.transaction(team, async (tx) => {
+      const back = await db.transaction(team, async (tx) => {
         // A sweep may have taken it off the train while GitHub was answering.
+        await lock(tx, `gate:${changeId}`);
         const now = await records.get(tx, changeId, true);
         if (!now || now.state !== "queued" || isDraft(now)) return;
-        await note({ tx, team, service, deps }, now, `reviews: ${(error as Error).message}`);
-        await scheduleAdmit(tx, now, ADMIT_RETRY_SECONDS);
+        let reason = (error as Error).message;
+        if (error instanceof AlreadyOnBase) {
+          const done = await finishEmpty(tx, service, now, error);
+          if (done) return done;
+          reason = "The change moved or its landing is still unconfirmed.";
+        }
+        const attempts = error instanceof GithubUnavailable ? failures : failures + 1;
+        if (isOwn(now.prNumber) && attempts >= 3) {
+          return await rebaseBack(tx, service, now, headSha, [`could not be prepared after three attempts: ${reason}`, ""]);
+        }
+        await note({ tx, team, service, deps }, now, `reviews: ${reason}`);
+        await addJob(tx, ADMIT_JOB, { changeId, failures: attempts }, ADMIT_RETRY_SECONDS);
       });
+      if (back) await tellBack(deps, service, team, back);
       return;
     }
     // Before the gate, with no transaction open: whether the head puts files back to older versions of its base's.
-    const undoes = await undoesBase(service, team, { changeId, repo: change.repo, prNumber: change.prNumber, headSha }, undo);
+    const undoes = admitted.conflict ? undefined : await undoesBase(service, team, { changeId, repo: change.repo, prNumber: change.prNumber, headSha }, undo);
     const back = await db.transaction(team, async (tx) => {
       await lock(tx, `gate:${changeId}`);
       // Still queued, as it was read: whatever moved it meanwhile wins.
       const now = await records.get(tx, changeId, true);
       if (!now || now.state !== "queued" || isDraft(now)) return undefined;
-      if (undoes) return await undoesBack(tx, service, now, headSha, undoes);
+      if (admitted.conflict) return await rebaseBack(tx, service, now, headSha, [`conflicts with ${base}`, ""]);
+      if (undoes) return await rebaseBack(tx, service, now, headSha, undoes);
       const reviews = await reviewsForBase(tx, now, headSha, patchId, base, clock.now());
       await putPatch(tx, changeId, headSha, patchId, base);
       await keepBaseIn(tx, now, admitted);
@@ -593,12 +629,28 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
 /** A Change sent back before review, and the message for its author. */
 type SentBack = { change: Change; text: string };
 
+/** End this entry once. Only fleetd's own change closes: a GitHub close cannot be pinned to the head. */
+async function finishEmpty(tx: Tx, service: Service, change: Change, result: AlreadyOnBase): Promise<SentBack | undefined> {
+  const { repo, prNumber, changeId } = change;
+  if (isOwn(prNumber)) {
+    if (!(await own.canStop(tx, repo, prNumber, []))) return;
+    const current = await own.get(tx, repo, prNumber);
+    if (!current || current.closedMs !== undefined || current.tip !== result.tip || current.base !== result.base) return;
+    await own.withdraw(tx, repo, prNumber, service.clock.now());
+  }
+  const done = await update(tx, service.clock, changeId, [change.state], (c) => ({ ...c, state: "abandoned", headSha: result.head, lastError: result.message }));
+  if (!done) return;
+  await clearReviewWaits(tx, changeId);
+  const next = isOwn(prNumber) ? "The change is closed." : "The pull request is still open. Close it if there is no more work.";
+  return { change: done, text: `${change.prUrl} left the merge train. ${result.message} ${next}` };
+}
+
 /**
- * Parks a queued Change whose head `headSha` would undo work on its base (the hub's `sendBack` from `toGate`): it
+ * Parks a queued Change whose head `headSha` conflicts with or would undo work on its base: it
  * needs a rebase, with no patch reviewed, its `change.needs_rebase` event, and the hub's `fixYourPr` message for its
  * author, in the team's own words for it, with the PR's open findings after the details.
  */
-async function undoesBack(tx: Tx, service: Service, now: Change, headSha: string, [why, details]: [string, string]): Promise<SentBack | undefined> {
+async function rebaseBack(tx: Tx, service: Service, now: Change, headSha: string, [why, details]: [string, string]): Promise<SentBack | undefined> {
   const parked = await update(tx, service.clock, now.changeId, ["queued"], (c) => {
     const { patchId: _, ...rest } = c;
     return { ...rest, headSha, state: "needs_rebase", lastError: records.errorText(why) };

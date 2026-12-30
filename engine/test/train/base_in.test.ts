@@ -4,6 +4,7 @@
 // main's commits, what each head has of them, and a merge refused for anything a real one would refuse.
 import { afterAll, beforeAll, expect } from "bun:test";
 import type { Change } from "fleetd/contracts";
+import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { CheckRun } from "fleetd/hub/train/checks";
 import { GithubError } from "../../src/github/client.ts";
@@ -11,7 +12,8 @@ import type { Instance } from "../../src/instance.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { BASE_IN_MS } from "../../src/train/base_in.ts";
 import { enqueue, type TrainDeps } from "../../src/train/changes.ts";
-import { GithubUnavailable, MERGE_MODE, type Pull, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
+import { GithubRateLimited, GithubSignedOut, GithubUnavailable, MERGE_MODE, type Pull, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
+import { mergeReady } from "../../src/train/records.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, database, instance, type TestDb, stopCluster } from "../harness.ts";
 import { drain, ownTests, putPull, seedTrainTeam, simulated, waiting } from "./standin.ts";
@@ -32,7 +34,9 @@ type Hub = {
   runs: Map<string, CheckRun[]>;
   log: string[];
   behind: boolean;
+  empty?: "pending" | "identical";
   files: Record<string, string>;
+  onPull?: () => void;
   /** Called as an update is asked for, before GitHub looks at the head it is asked for. */
   onUpdate?: (pull: Pull) => void;
   afterUpdate?: () => void;
@@ -48,12 +52,16 @@ let updates = 0;
 
 const answers: TrainGithub = {
   ...waiting,
+  pullsFrom: async (_s, t, _repo, branch) => [...hubOf(t).pulls.values()].filter((p) => p.head.ref === branch),
+  retarget: async (_s, t, _repo, n, base) => { now(hubOf(t), n).base.ref = base; },
   pull: async (_s, t, _repo, n) => {
     const h = hubOf(t);
+    h.onPull?.();
     const pull = structuredClone(now(h, n));
     return h.behind && pull.mergeable_state === "clean" && (h.has.get(pull.head.sha) ?? 0) < h.main ? { ...pull, mergeable_state: "behind" } : pull;
   },
   diff: async (_s, t, _repo, _base, head) => {
+    if (hubOf(t).empty) return "";
     const n = hubOf(t).heads.get(head) ?? 0;
     return `diff --git a/f${n}.ts b/f${n}.ts\nindex 1..2 100644\n--- a/f${n}.ts\n+++ b/f${n}.ts\n@@ -1 +1 @@\n-old\n+new ${n}\n`;
   },
@@ -64,7 +72,11 @@ const answers: TrainGithub = {
     if (hubOf(t).files["ci.yml"] && name === "fleetd:next") hubOf(t).log.push(`label #${n}`);
   },
   contains: async (_s, t, _repo, base, head) => (hubOf(t).has.get(head) ?? 0) >= Number(base.slice(1)),
-  branchSha: async (_s, t) => sha("e", hubOf(t).main),
+  branchSha: async (_s, t, _repo, branch) => {
+    if (branch === "fleetd/base") throw new GithubError("branch deleted", 404);
+    return sha("e", hubOf(t).main);
+  },
+  commit: async (_s, t, _repo, at) => ({ tree: hubOf(t).empty === "identical" ? sha("f", 1) : at, parents: [] }),
   rebase: async (_s, t, _repo, pull) => {
     const h = hubOf(t);
     h.onUpdate?.(pull);
@@ -165,12 +177,110 @@ const verdict = (t: string, taskId: string, blocking = 0, more: object = {}) =>
     ...more,
   });
 const checked = (t: string, head: string, conclusion: "success" | "failure" = "success") => hubOf(t).runs.set(head, [{ id: 1, name: "check", status: "completed", conclusion }]);
+const queue = (t: string, n: number) => enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: prUrl("acme/web", n), taskId: at[t]!.author });
 const joins = async (t: string, n: number): Promise<string> => {
-  const c = await enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: `https://github.com/acme/web/pull/${n}`, taskId: at[t]!.author });
+  const c = await queue(t, n);
   await settle(t);
   return c.changeId;
 };
 const headOf = (t: string, n: number) => now(hubOf(t), n).head.sha;
+
+ownTest("a person merges only after landing preparation retries, and a real conflict goes back to the writer", async ({ a }) => {
+  await setting(a, { merges: "people" });
+  const h = hubOf(a);
+  const n = ownNumber(1);
+  // The PR below it landed and its branch was deleted before admission. Preparing on main is busy the first time.
+  pr(a, 1, { more: { state: "closed", merged: true, head: { ref: "fleetd/base", sha: sha("a", 1), repo: { full_name: "acme/web" } } } });
+  pr(a, n, { more: { base: { ref: "fleetd/base", repo: { default_branch: "main" } } } });
+  h.onUpdate = () => {
+    delete h.onUpdate;
+    throw new GithubError("being updated", 409);
+  };
+  const id = await joins(a, n);
+  expect(now(h, n).base.ref).toBe("main");
+  const head = headOf(a, n);
+  expect(head).not.toBe(sha("a", n));
+  const review = await reviewers(a, id);
+  expect(review.map((r) => r.head_sha)).toEqual([head]);
+  checked(a, head);
+  await verdict(a, review[0]!.task_id);
+  await settle(a);
+  const ready = await change(a, id);
+  expect(await one.service.db.transaction(a, (tx) => mergeReady(tx, [ready]))).toContain(id);
+  expect(h.log).toEqual([`update #${n}`]);
+
+  const next = ownNumber(2);
+  pr(a, next);
+  h.onUpdate = () => { now(h, next).mergeable_state = "dirty"; };
+  const blocked = await joins(a, next);
+  expect(await change(a, blocked)).toMatchObject({ state: "needs_rebase", lastError: "conflicts with main" });
+  expect(await reviewers(a, blocked)).toHaveLength(0);
+});
+
+ownTest("an empty PR diff waits for proof, then leaves just that head off the train", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 1);
+  h.empty = "pending";
+  const first = messages.length;
+  const id = await joins(a, 1);
+  expect((await change(a, id)).state).toBe("queued");
+  expect(messages).toHaveLength(first);
+  h.empty = "identical";
+  await settle(a);
+  expect(await change(a, id)).toMatchObject({ state: "abandoned", headSha: headOf(a, 1), lastError: expect.stringContaining("already on main") });
+  expect(now(h, 1).state).toBe("open");
+  expect(messages.slice(first).map((m) => m.text)).toEqual([expect.stringContaining("already on main")]);
+  delete h.empty;
+  push(a, 1, sha("d", 1), 2, h.main);
+  const next = await joins(a, 1);
+  expect(next).not.toBe(id);
+  expect(await change(a, next)).toMatchObject({ state: "reviewing", headSha: sha("d", 1) });
+});
+
+ownTest("a PR merged before admission counts as merged even when the diff is empty", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 1);
+  const { changeId } = await queue(a, 1);
+  h.empty = "identical";
+  Object.assign(now(h, 1), { state: "closed", merged: true, merge_commit_sha: sha("e", 1) });
+  const first = messages.length;
+  await settle(a);
+  expect(await change(a, changeId)).toMatchObject({ state: "merged", mergedSha: sha("e", 1), byHand: true });
+  expect(messages).toHaveLength(first);
+  expect(await reviewers(a, changeId)).toHaveLength(0);
+});
+
+for (const where of ["onPull", "onUpdate"] as const) {
+  ownTest(`GitHub outages while ${where === "onPull" ? "reading" : "preparing"} a direct change do not count as failed attempts`, async ({ a }) => {
+    const n = ownNumber(1);
+    pr(a, n);
+    const h = hubOf(a);
+    const { changeId } = await queue(a, n);
+    const first = messages.length;
+    const errors = [new GithubSignedOut("signed out"), new GithubUnavailable("offline")];
+    h[where] = () => { throw errors.shift() ?? new GithubRateLimited(clock.now() + MINUTE); };
+    await settle(a);
+    expect((await change(a, changeId)).state).toBe("queued");
+    delete h[where];
+    await settle(a);
+    expect((await change(a, changeId)).state).toBe("reviewing");
+    expect(await reviewers(a, changeId)).toHaveLength(1);
+    expect(messages).toHaveLength(first);
+  });
+}
+
+ownTest("a repeated direct preparation refusal stops and tells the writer once", async ({ a }) => {
+  const n = ownNumber(1);
+  pr(a, n);
+  const first = messages.length;
+  let count = 0;
+  hubOf(a).onUpdate = () => { count++; throw new GithubError("refused", 403); };
+  const id = await joins(a, n);
+  await settle(a);
+  expect(count).toBe(3);
+  expect(await change(a, id)).toMatchObject({ state: "needs_rebase", lastError: expect.stringContaining("refused") });
+  expect(messages.slice(first).map((m) => m.text)).toEqual([expect.stringContaining("refused")]);
+});
 
 ownTest("a PR behind main is brought up to date before its review, so its checks run beside it and it lands when both are done", async ({ a }) => {
   pr(a, 1);

@@ -88,6 +88,11 @@ export async function open(tx: Tx, repo: string): Promise<OwnChange[]> {
   return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and closed_ms is null order by number desc`).map(read);
 }
 
+/** The newest hundred that were made or ended last, open or not, the latest first. */
+export async function recent(tx: Tx, repo: string): Promise<OwnChange[]> {
+  return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} order by coalesce(closed_ms, created_ms) desc, number desc limit 100`).map(read);
+}
+
 async function unlanded(tx: Tx, repo: string, branch: string): Promise<OwnChange | undefined> {
   const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo} and branch = ${branch} and landed_sha is null for update`;
   return row && read(row);
@@ -150,11 +155,51 @@ export async function trying(tx: Tx, repo: string, number: number, sha: string, 
   return row && read(row);
 }
 
+const landKey = (repo: string, number: number) => `land:${repo.toLowerCase()}:${number}`;
+
+/** A lease can expire while GitHub still has the request. A retry's refusal settles only that retry. */
+export async function advancing(tx: Tx, change: OwnChange, attempt: string, now: number): Promise<void> {
+  await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+    values (${landKey(change.repo, change.number)}, ${attempt}, ${change.repo}, ${change.landing!.base}, ${now}, ${change.base})`;
+}
+
+export async function refused(tx: Tx, repo: string, number: number, attempt: string): Promise<void> {
+  await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind = ${attempt}`;
+}
+
+export async function pending(tx: Tx, repo: string, number: number) {
+  return await tx<{ kind: string; head: string; state: string }[]>`select kind, head, state from train_waits
+    where change_id = ${landKey(repo, number)} and kind like 'advance:%'`;
+}
+
+/** Serialize the stop with trying, even if a lease expired during the git reads. */
+export async function canStop(tx: Tx, repo: string, number: number, obsolete: string[]): Promise<boolean> {
+  const [row] = await tx`select landed_sha from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
+  if (row?.landed_sha !== null) return false;
+  for (const attempt of obsolete) await refused(tx, repo, number, attempt);
+  return (await pending(tx, repo, number)).length === 0;
+}
+
 /** It landed as `sha`. A second word of it changes nothing. */
 export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<void> {
   await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null`;
+  await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind like 'advance:%'`;
 }
 
 export async function withdraw(tx: Tx, repo: string, number: number, nowMs: number): Promise<void> {
   await tx`update own_changes set closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null`;
+}
+
+/** What may be on this change's temporary landing ref. Keep both sides of a pending push across a crash. */
+export async function landRef(tx: Tx, repo: string, number: number, before: string | undefined, next: string | undefined, now: number): Promise<void> {
+  const key = landKey(repo, number);
+  if (before) {
+    const [known] = await tx`select 1 from train_waits where change_id = ${key} and kind = 'land_ref' and (head = ${before} or state = ${before})`;
+    if (!known) throw new Error(`The landing branch for ${changeLabel(number)} in ${repo} is already in use`);
+  }
+  if (next) {
+    await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+      values (${key}, 'land_ref', ${repo.toLowerCase()}, ${next}, ${now}, ${before ?? ""})
+      on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state, since_ms = excluded.since_ms`;
+  }
 }
