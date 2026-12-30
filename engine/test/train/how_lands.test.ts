@@ -16,7 +16,7 @@ const PR_ONLY = "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  t
 
 type Classic = Record<string, boolean>;
 /** What the stand-in says of the repo; a number for a read is the status it is refused with. */
-let said: { archived: boolean; push?: boolean; main: unknown[] | number; land: unknown[] | number; bypass: Record<number, string | number>; classic: Classic | null; canPush: boolean; noRef?: boolean; refusal?: string };
+let said: { archived: boolean; push?: boolean; main: unknown[] | number; land: unknown[] | number; bypass: Record<number, string | number>; classic: Classic | null; canPush: boolean; forbidden?: boolean; reviews?: number; signed?: boolean; noRef?: boolean; refusal?: string };
 let host: { files: [string, string][]; required: string[]; incomplete?: boolean; disabled?: string[] };
 const asked: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
@@ -30,10 +30,20 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(request) {
+    async fetch(request) {
       const path = decodeURIComponent(new URL(request.url).pathname);
       asked.push(`${request.method} ${path}`);
-      if (path === "/graphql") return answer({ data: { repository: { ref: said.noRef ? null : { branchProtectionRule: said.classic, refUpdateRule: { viewerCanPush: said.canPush } } } } });
+      if (path === "/graphql") {
+        const { query } = await request.json() as { query: string };
+        const errors = said.forbidden ? [{ type: "FORBIDDEN", message: "Resource not accessible by integration", path: ["repository", "ref", "branchProtectionRule"] }] : [];
+        const refUpdateRule = said.classic || !said.canPush || said.signed !== undefined || said.reviews !== undefined ? {
+          viewerCanPush: said.canPush,
+          ...(query.includes("requiredApprovingReviewCount") && { requiredApprovingReviewCount: said.reviews ?? null }),
+          ...(query.includes("requiresSignatures") && { requiresSignatures: said.signed ?? false }),
+        } : null;
+        const branchProtectionRule = said.classic && { requiresDeployments: false, ...said.classic };
+        return answer({ data: { repository: { ref: said.noRef ? null : { branchProtectionRule, refUpdateRule } } }, errors });
+      }
       if (path === `/repos/${REPO}`) return answer({ default_branch: "main", archived: said.archived, permissions: { push: said.push } });
       if (path === `/repos/${REPO}/rules/branches/main`) return answer(said.main);
       if (path === `/repos/${REPO}/rules/branches/fleetd/land/1`) return answer(said.land);
@@ -104,6 +114,30 @@ test("classic protection counts as the rules do", async () => {
   expect(await why()).toBe("no_push");
   [said.canPush, said.classic] = [true, { requiresCommitSignatures: true }];
   expect((await look()).cant).toMatchObject({ why: "other_rule", line: expect.stringContaining("Require signed commits") });
+  said.classic = { requiresDeployments: true };
+  expect((await look()).cant?.line).toContain("Require deployments");
+});
+
+test("when the App cannot read classic protection, the update rule still identifies required PRs and signatures", async () => {
+  said.forbidden = true;
+  said.canPush = false;
+  for (const reviews of [1, 0]) {
+    said.reviews = reviews;
+    expect(await why()).toBe("rule_needs_pr");
+  }
+  said.reviews = undefined;
+  said.canPush = true;
+  said.signed = true;
+  expect((await look()).cant).toMatchObject({ why: "other_rule", line: expect.stringContaining("Require signed commits") });
+});
+
+test("permission to push cannot clear an unread deployment requirement", async () => {
+  said.forbidden = true;
+  said.signed = false;
+  expect(await why()).toBe("rules_unread");
+  // Both fields null with an error is not proof of an unprotected branch.
+  said.signed = undefined;
+  await expect(look()).rejects.toThrow();
 });
 
 test("a refused push counts even without classic protection", async () => {

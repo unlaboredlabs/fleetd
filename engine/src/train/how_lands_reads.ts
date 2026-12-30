@@ -12,11 +12,12 @@ import { requiredNames } from "./own_checks.ts";
 export type LandingReads = { facts(service: Service, team: string, repo: string): Promise<LandingFacts> };
 
 const CLASSIC = `query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) {
-  branchProtectionRule { requiresApprovingReviews requiresCommitSignatures requiresDeployments lockBranch } refUpdateRule { viewerCanPush }
+  branchProtectionRule { requiresApprovingReviews requiresCommitSignatures requiresDeployments lockBranch }
+  refUpdateRule { viewerCanPush requiredApprovingReviewCount requiresSignatures }
 } } }`;
 type Classic = {
   branchProtectionRule?: { requiresApprovingReviews?: boolean; requiresCommitSignatures?: boolean; requiresDeployments?: boolean; lockBranch?: boolean } | null;
-  refUpdateRule?: { viewerCanPush?: boolean } | null;
+  refUpdateRule?: { viewerCanPush?: boolean; requiredApprovingReviewCount?: number | null; requiresSignatures?: boolean } | null;
 };
 /** The answers of `current_user_can_bypass` that hold for a push too, not for a pull request's merge alone. */
 const AROUND = new Set(["always", "exempt"]);
@@ -40,10 +41,11 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
             throw error;
           }
         };
+        let partial = false;
         const [rules, landRules, classic] = await Promise.all([
           rulesOf(base),
           rulesOf(LAND_BRANCH),
-          g.graphql(CLASSIC, { owner: ownerOf(repo), name: nameOf(repo), ref: `refs/heads/${base}` }, auth) as Promise<{ repository?: { ref?: Classic | null } | null } | null>,
+          g.graphql(CLASSIC, { owner: ownerOf(repo), name: nameOf(repo), ref: `refs/heads/${base}` }, auth, () => { partial = true; }) as Promise<{ repository?: { ref?: Classic | null } | null } | null>,
         ]);
         if (!classic?.repository?.ref) throw new Error(`GitHub's answer for ${repo}'s branch protection had no default branch`);
         // The list has a rule whoever asks; its own set says whether this App is let around it.
@@ -59,10 +61,17 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
           }
         }
         const applies = (r: BranchRule) => r.ruleset_id === undefined || !around.has(r.ruleset_id);
-        const { branchProtectionRule: p, refUpdateRule } = classic.repository.ref;
-        const kept: ClassicRule | undefined = p || refUpdateRule
-          ? { needsPr: p?.requiresApprovingReviews === true, signed: p?.requiresCommitSignatures === true, deployed: p?.requiresDeployments === true, locked: p?.lockBranch === true, canPush: refUpdateRule?.viewerCanPush === true }
-          : undefined;
+        // Without admin access GitHub can hide the protection rule but still show the update rule.
+        // A review count of zero still requires a PR. Only the protection rule says whether deployments are required.
+        const { branchProtectionRule: p, refUpdateRule: update } = classic.repository.ref;
+        if (p === undefined || update === undefined || (partial && !update)) throw new Error(`GitHub did not return the protection of ${repo}'s default branch`);
+        const kept: ClassicRule | undefined = p || update ? {
+          needsPr: p?.requiresApprovingReviews === true || update?.requiredApprovingReviewCount != null,
+          signed: p?.requiresCommitSignatures === true || update?.requiresSignatures === true,
+          deployed: p?.requiresDeployments,
+          locked: p?.lockBranch === true,
+          canPush: update?.viewerCanPush === true,
+        } : undefined;
         return { base, archived: about?.archived === true, canPush: about?.permissions?.push, rules: rules.filter(applies), landRules: landRules.filter(applies), ...(kept ? { classic: kept } : {}) };
       });
       const [files, { disabled }, required] = await Promise.all([

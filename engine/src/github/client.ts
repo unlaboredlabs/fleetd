@@ -442,12 +442,12 @@ export class Github {
   }
 
   /**
-   * A GraphQL query: its `data`, or GitHub's first error (thrown). A query's partial answer is its `data`; a mutation
+   * A GraphQL query: its `data`, or GitHub's first error (thrown). A query's partial answer calls `onPartial` and returns its `data`; a mutation
    * GitHub refused answers its field null beside the error (`{ updatePullRequestBranch: null }`), and is thrown too,
    * never taken for an answer that said nothing. GraphQL's own spent limit is said with a 200 and the type
    * `RATE_LIMITED`: a refusal for the rate limit as REST's is, with when it lifts.
    */
-  async graphql(query: string, variables: Record<string, unknown>, auth: Auth): Promise<unknown> {
+  async graphql(query: string, variables: Record<string, unknown>, auth: Auth, onPartial?: () => void): Promise<unknown> {
     const mutation = /^\s*mutation\b/.test(query);
     const answer = await this.send("POST", `${this.endpoints.api}/graphql`, { auth, body: { query, variables }, reads: !mutation });
     if (answer.status < 200 || answer.status >= 300) throw new GithubError(`GitHub refused (${answer.status}): ${said(answer.status, answer.body)}`, answer.status);
@@ -463,6 +463,7 @@ export class Github {
       (this.options.tally ?? TALLY).spent(this.options.team ?? NO_TEAM, nowMs + wait, nowMs);
       throw new GithubError(`GitHub refused: ${first} (its rate limit; ask again in ${Math.ceil(wait / 60_000)} min)`, 429, undefined, nowMs + wait);
     }
+    if (body?.errors?.length) onPartial?.();
     return data;
   }
 

@@ -10,7 +10,7 @@ import { runsOnPr } from "./pr_workflows.ts";
 /** A rule GitHub applies to a branch (`rules/branches/<branch>`). */
 export type BranchRule = { type?: string; ruleset_id?: number; ruleset_source_type?: string; ruleset_source?: string };
 /** A branch's classic protection, as GraphQL's `branchProtectionRule` and `refUpdateRule` tell it. */
-export type ClassicRule = { needsPr: boolean; signed: boolean; deployed: boolean; locked: boolean; canPush: boolean };
+export type ClassicRule = { needsPr: boolean; signed: boolean; deployed: boolean | undefined; locked: boolean; canPush: boolean };
 /** What `repo`'s host says of it. Rules the app is let around are left out by whoever reads them. */
 export type LandingFacts = {
   base: string;
@@ -83,6 +83,9 @@ function ruledOut(repo: string, { base, rules, landRules, classic, archived, can
   const classicOther = classic?.signed ? NAMES.required_signatures : classic?.deployed ? NAMES.required_deployments : undefined;
   if (other || classicOther) {
     return { why: "other_rule", line: `A GitHub rule for ${base} asks for something only a pull request can give: ${other ? nameOf(other) : classicOther}.`, url: other ? ruleUrl(repo, other) : classicUrl };
+  }
+  if (classic && classic.deployed !== false) {
+    return { why: "rules_unread", line: `GitHub didn't show fleetd whether ${base} requires deployments. Keep using pull requests.`, url: classicUrl };
   }
   const land = landRules.find((r) => mayStop(r, true));
   if (land) return { why: "no_push", line: `A GitHub rule keeps fleetd's app from its own branches, fleetd/land/**: ${nameOf(land)}. An admin of the repo can leave them out of it.`, url: ruleUrl(repo, land) };
