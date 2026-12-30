@@ -27,6 +27,7 @@ const imageFormat = (bytes: Uint8Array): string => {
   if (head.startsWith("GIF8")) return "gif";
   if (head.startsWith("RIFF") && head.endsWith("WEBP")) return "webp";
   if (head.startsWith("BM")) return "bmp";
+  if (head.startsWith("\x00\x00\x01\x00")) return "ico";
   if (head.endsWith("ftypavif")) return "avif";
   return "bin";
 };
@@ -34,8 +35,8 @@ const imageFormat = (bytes: Uint8Array): string => {
 /** Keep an image extension, even if the page suggests some other kind of file. */
 const imageName = (name: string, file: Blob | string, bytes: Uint8Array): string => {
   const type = typeof file === "string" ? file.slice(5, file.indexOf(",")) : file.type;
-  const format = /^image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml|x-icon)(?:;|$)/iu.exec(type)?.[1]?.toLowerCase();
-  const ext = format === "svg+xml" ? "svg" : format === "x-icon" ? "ico" : format === "jpeg" ? "jpg" : format ?? imageFormat(bytes);
+  const format = /^image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon)(?:;|$)/iu.exec(type)?.[1]?.toLowerCase();
+  const ext = format === "svg+xml" ? "svg" : format?.endsWith("icon") ? "ico" : format === "jpeg" ? "jpg" : format ?? imageFormat(bytes);
   if (name.toLowerCase().endsWith(`.${ext}`) || (ext === "jpg" && /\.jpeg$/iu.test(name))) return name;
   return `${name}.${ext}`;
 };

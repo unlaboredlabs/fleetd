@@ -15,6 +15,7 @@ import { FileCard } from "../chat/blocks/FileCard";
 import { domRoot } from "../dom.test-util";
 import { forgetViews } from "../panel/Sections";
 import { ArtifactsTabView } from "./ArtifactsPane";
+import { savePageFile } from "./pageFile";
 
 const FRAME = "fleetd-artifact://0123456789abcdef0123456789abcdef/";
 const framed: string[] = [];
@@ -89,6 +90,7 @@ const dom = domRoot({
     opened.length = 0;
     removed.length = 0;
     saved.length = 0;
+    made.length = 0;
     files = FILES;
     list = LIST;
     window.location.hash = "";
@@ -260,6 +262,12 @@ it("offers neither on a hub that keeps no versions", async () => {
   await mount(view(null));
   expect(button("Save itinerary.pdf")).toBeDefined();
   expect(button("Remove itinerary.pdf")).toBeUndefined();
+});
+
+it.each(["image/vnd.microsoft.icon", "image/x-icon", ""])("keeps an icon's filename with type '%s'", async (type) => {
+  const icon = new Blob([Uint8Array.of(0, 0, 1, 0, 1, 0)], { type });
+  await savePageFile("logo.ico", icon, "image");
+  expect(made[0]?.[0]).toBe("logo.ico");
 });
 
 it("saves the file an HTML report made, from its own frame with its key alone", async () => {

@@ -371,6 +371,13 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
                blob.src = URL.createObjectURL(new Blob([bytes]));
                revoked.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
                revoked.decode().then(() => URL.revokeObjectURL(revoked.src));
+               const preload = new Image();
+               preload.id = "preload";
+               preload.src = URL.createObjectURL(new File([bytes], "preload.png", { type: "image/png" }));
+               preload.decode().then(() => {
+                 URL.revokeObjectURL(preload.src);
+                 document.body.append(preload);
+               });
              </script>`
           : `![Plot](${src})\n\n![Remote](https://example.org/plot.png)`;
         return result;
@@ -407,6 +414,7 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
     await show(page, "shell", `${route}/build-times`);
     await checkPicture(report.locator("a[href] img"), "plot.png");
     await checkPicture(report.locator("#revoked"), "revoked.png");
+    await checkPicture(report.locator("#preload"), "preload.png");
     await checkPicture(report.locator("#blob"), "Build times.png");
     await show(page, "shell", `${route}/dependency-sweep`);
     await checkPicture(page.locator('[data-screen="artifact"] img'), "Dependency sweep.png");

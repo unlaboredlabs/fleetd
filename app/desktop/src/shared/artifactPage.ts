@@ -112,6 +112,18 @@ export const first = (key: string): string => `<script>(() => {
   URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
   // A page may revoke the URL as soon as its picture decodes. Keep the bytes with that image only.
   const displayed = new WeakMap();
+  // An image preloaded before insertion isn't in document.images when its URL is revoked.
+  if (location.protocol === "fleetd-artifact:") {
+    const proto = HTMLImageElement.prototype;
+    const source = Object.getOwnPropertyDescriptor(proto, "src");
+    Object.defineProperty(proto, "src", { ...source, set(value) {
+      source.set.call(this, value);
+      const src = source.get.call(this);
+      const file = blobs.get(src);
+      if (file) displayed.set(this, { src, file });
+      else displayed.delete(this);
+    } });
+  }
   URL.revokeObjectURL = (url) => {
     const src = String(url);
     const file = blobs.get(src);
