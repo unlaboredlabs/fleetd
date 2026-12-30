@@ -7,14 +7,17 @@
 // needs the loader, like them) and the starter (one that needs no loader). A part that brings a real program adds
 // a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
 // commands reach the command box.
-import { chmodSync, chownSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { FakeKeeper, FakeRecord, link } from "../../../../test/fake-managed.ts";
 import { repoKeyOf } from "../../../shared/git_host.ts";
+import { keeperward } from "../../../shared/managed/operation.ts";
+import { encode, PROTOCOL, Reader } from "../../../shared/managed/wire.ts";
 import { programs } from "../../driver/index.ts";
 import { Place } from "../../hands/place.ts";
 import { User } from "../../hands/user.ts";
+import { overlay, unmount } from "../../repo/overlay.ts";
 import { Repos } from "../../repo/repos.ts";
 import { ADMIT, capacity } from "../guest/disk.ts";
 import { serveCommands } from "../guest/door.ts";
@@ -834,15 +837,17 @@ await wall("a squeezed peer still reads and runs git status, and 150,000 files o
       + ' n = max(0, st.f_bavail * st.f_frsize - leave)\n'
       + ' if n: subprocess.run(["fallocate", "-l", str(n), f"{os.environ[\'HOME\']}/{name}"], check=True)\n'
       + 'fill("pad1", 12 << 20)\n'
-      + 'for d in range(149):\n'
+      + 'for d in range(130):\n'
       + ' p = f"many/{d}"\n'
       + ' os.makedirs(p, exist_ok=True)\n'
       + ' for i in range(1000):\n'
       + '  open(f"{p}/{i}", "w").close()\n'
-      + 'fill("pad2", 1 << 20)\n'
-      + 'os.makedirs("many/149", exist_ok=True)\n'
-      + 'for i in range(1000):\n'
-      + ' open(f"many/149/{i}", "w").close()\n'
+      + 'fill("pad2", 1536 << 10)\n'
+      + 'for d in range(130, 150):\n'
+      + ' p = f"many/{d}"\n'
+      + ' os.makedirs(p, exist_ok=True)\n'
+      + ' for i in range(1000):\n'
+      + '  open(f"{p}/{i}", "w").close()\n'
       + 'subprocess.run(["sh", "-c", \'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true\'], check=False)',
     ], { cwd: many.work });
     await wait("150k files + full disk end", () => !!manyPlace.record.ops.get("crowd")?.end, 60_000);
@@ -911,6 +916,302 @@ await wall("concurrent writers stop before the machine fills, the helper can sav
   } finally {
     await Promise.all(writers.map((pair) => pair.end()));
     rmSync(`${DATA}/padding`, { force: true });
+  }
+});
+
+await wall("small edits save on a nearly full disk, a completely full disk reports incomplete without losing edits, and a restore that doesn't fit refuses with room", async () => {
+  const wait = async (what: string, ready: () => boolean, ms = 15_000) => {
+    for (const end = Date.now() + ms; !ready(); await Bun.sleep(10)) must(Date.now() < end, what);
+  };
+  const openRaw = (place: Place) => {
+    const [a, b] = link();
+    place.join(b);
+    const msgs: Record<string, unknown>[] = [];
+    const reader = new Reader(keeperward);
+    const state = { closed: false, msgs, link: a };
+    a.listen({
+      bytes: (c) => {
+        for (const f of reader.push(c)) msgs.push(f.message as unknown as Record<string, unknown>);
+      },
+      closed: () => {
+        state.closed = true;
+      },
+    });
+    return state;
+  };
+  const overwriteInPlace = (path: string, content: string) => {
+    const fd = openSync(path, "r+");
+    try {
+      writeSync(fd, Buffer.from(content), 0, content.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  // 1. Small edits save below 2 MiB and at bavail === 0; a completely full disk reports incomplete and recovers when space is freed.
+  const savePair = await all.make({ agent: "savefull", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 8 });
+  const restedPath = `${RUN}/savefull-rested`;
+  const savePlace = await Place.open({
+    disk: "savefull", state: savePair.files.state, files: [{ path: savePair.work, dir: savePair.files.work }], owner: savePair.owner,
+    cgroup: savePair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: savePair.files.output }, rested: restedPath,
+    launch: ({ argv }, leaf) => ({ argv: savePair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+  });
+  const saveRecord = new FakeRecord("savefull");
+  const connectKeeper = async () => {
+    const keeper = new FakeKeeper(saveRecord);
+    let ready = false;
+    const [a, b] = link((head) => {
+      if (head.t === "ready") ready = true;
+      return undefined;
+    });
+    savePlace.join(a);
+    keeper.join(b);
+    await wait("keeper ready", () => ready);
+    return keeper;
+  };
+  try {
+    const k1 = await connectKeeper();
+    k1.begin("seed", ["sh", "-c", "printf 'before-overwrit\\n' > overwrite"], { cwd: savePair.work });
+    await wait("seed end", () => !!saveRecord.ops.get("seed")?.end);
+    const g0 = k1.gate(false, true);
+    await wait("seed gate", () => k1.gated.has(g0));
+    same(k1.gatedIncomplete.get(g0), false, "seed gate complete");
+
+    // Below 2 MiB free user space (~1 MiB left): small edit still saves cleanly.
+    const s1 = statfsSync(savePair.files.home);
+    const pad1 = Math.max(0, s1.bavail * s1.bsize - (1 << 20));
+    k1.begin("under2m", ["sh", "-c", `fallocate -l ${pad1} "$HOME/pad1" && printf 'under-2m\\n' > small1`], { cwd: savePair.work });
+    await wait("under2m end", () => !!saveRecord.ops.get("under2m")?.end);
+    same(saveRecord.ops.get("under2m")!.end!.result, { how: "exit", code: 0 }, "under2m exit");
+    same(saveRecord.ops.get("under2m")!.end!.left, undefined, "under2m did not skip scan");
+    const g1 = k1.gate(false, true);
+    await wait("under2m gate", () => k1.gated.has(g1));
+    same(k1.gatedIncomplete.get(g1), false, "under2m gate complete");
+    same(Buffer.from(saveRecord.files.get(`${savePair.work}/small1`) ?? []).toString(), "under-2m\n", "small edit saved under 2 MiB");
+
+    // User space exhausted to bavail === 0: small in-place edit still saves using root's 1% reserve.
+    k1.begin("zero", ["sh", "-c", 'dd if=/dev/zero of="$HOME/full1" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true'], { cwd: savePair.work });
+    await wait("zero end", () => !!saveRecord.ops.get("zero")?.end);
+    same(statfsSync(savePair.files.home).bavail, 0, "user space at 0");
+    overwriteInPlace(`${savePair.files.work}/overwrite`, "at-zero-bavail!\n");
+    const g2 = k1.gate(false, true);
+    await wait("bavail 0 gate", () => k1.gated.has(g2));
+    same(k1.gatedIncomplete.get(g2), false, "bavail 0 gate complete");
+    same(Buffer.from(saveRecord.files.get(`${savePair.work}/overwrite`) ?? []).toString(), "at-zero-bavail!\n", "small edit saved at bavail === 0");
+
+    // Completely full disk (root reserve also filled below 512 KiB): checked gate reports incomplete, unchecked closes without ack.
+    const dev = BigInt(statSync(savePair.files.state).dev);
+    const devName = basename(readlinkSync(`/sys/dev/block/${Number(((dev & 0xfff00n) >> 8n) | ((dev & 0xfffff00000000000n) >> 32n))}:${Number((dev & 0xffn) | ((dev & 0xffffff00000n) >> 12n))}`));
+    const reserved = Number(readFileSync(`/sys/fs/ext4/${devName}/reserved_clusters`, "utf8")) || 0;
+    const sRoot = statfsSync(savePair.files.state);
+    const rootPad = Math.max(0, (sRoot.bfree - reserved) * sRoot.bsize - (256 << 10));
+    writeFileSync(`${savePair.files.state}/root-fill`, Buffer.alloc(rootPad));
+    overwriteInPlace(`${savePair.files.work}/overwrite`, "final-unsaved!!\n");
+
+    const checked = openRaw(savePlace);
+    checked.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 10, disk: "savefull", us: saveRecord.us, own: saveRecord.own }));
+    await wait("checked ready", () => checked.msgs.some((m) => m.t === "ready"));
+    checked.link.send(encode({ t: "gate", n: 1, sleep: true, check: true }));
+    await wait("checked incomplete gate", () => checked.msgs.some((m) => m.t === "gated" && m.n === 1));
+    same(checked.msgs.find((m) => m.t === "gated")?.incomplete, true, "full disk reports incomplete: true");
+    same(checked.closed, false, "checked gate keeps link open");
+    checked.link.close();
+    await Bun.sleep(60);
+    same(existsSync(restedPath), false, "incomplete gate did not allow rest");
+    same(readFileSync(`${savePair.files.work}/overwrite`, "utf8"), "final-unsaved!!\n", "unsaved edit kept on disk");
+
+    const unchecked = openRaw(savePlace);
+    unchecked.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 11, disk: "savefull", us: saveRecord.us, own: saveRecord.own }));
+    await wait("unchecked ready", () => unchecked.msgs.some((m) => m.t === "ready"));
+    unchecked.link.send(encode({ t: "gate", n: 2, sleep: true }));
+    await wait("unchecked gate closes", () => unchecked.closed);
+    same(unchecked.msgs.some((m) => m.t === "gated"), false, "older cloud gets no gated on incomplete scan");
+    same(readFileSync(`${savePair.files.work}/overwrite`, "utf8"), "final-unsaved!!\n", "unsaved edit still on disk");
+
+    // Free space and confirm saving works again and recovers the last edit.
+    rmSync(`${savePair.files.state}/root-fill`, { force: true });
+    for (const f of ["pad1", "full1", "full2"]) rmSync(`${savePair.files.home}/${f}`, { force: true });
+    saveRecord.holder = 20;
+    const k2 = await connectKeeper();
+    const g3 = k2.gate(false, true);
+    await wait("recovered gate", () => k2.gated.has(g3));
+    same(k2.gatedIncomplete.get(g3), false, "recovered gate complete");
+    same(Buffer.from(saveRecord.files.get(`${savePair.work}/overwrite`) ?? []).toString(), "final-unsaved!!\n", "last edit recovered once space is free");
+  } finally {
+    rmSync(`${savePair.files.state}/root-fill`, { force: true });
+    rmSync(restedPath, { force: true });
+    await savePlace.close();
+    await savePair.end();
+  }
+
+  // 2. Initial restore larger than the disk hits real ext4 ENOSPC, refuses with room, cleans state/in, and poisons disk.
+  const bigPair = await all.make({ agent: "toobig", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 8 });
+  const bigPlace = await Place.open({
+    disk: "toobig", state: bigPair.files.state, files: [{ path: bigPair.work, dir: bigPair.files.work }], owner: bigPair.owner,
+    cgroup: bigPair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: bigPair.files.output },
+    launch: ({ argv }, leaf) => ({ argv: bigPair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+  });
+  try {
+    const raw = openRaw(bigPlace);
+    raw.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "toobig", us: 0, own: 0 }));
+    await wait("toobig ready", () => raw.msgs.some((m) => m.t === "ready"));
+    const chunk = Buffer.alloc(4 << 20, 7);
+    const parts = 40; // 160 MiB into a 128 MiB ext4 disk
+    for (let i = 0; i < parts; i++) {
+      raw.link.send(
+        encode(
+          {
+            t: "lot", no: 1, after: 0, seen: 0, piece: i, last: i === parts - 1, ...(i === 0 ? { initial: true } : {}),
+            entries: [{ path: `${bigPair.work}/huge.bin`, kind: "file", mode: 0o644, mtime: 1, size: chunk.length, part: [i, parts] }],
+          },
+          chunk,
+        ),
+      );
+      if (raw.msgs.some((m) => m.t === "refused")) break;
+    }
+    await wait("initial restore refused room", () => raw.msgs.some((m) => m.t === "refused" && m.why === "room"));
+    same(raw.closed, false, "initial restore refusal keeps link open");
+    same(readdirSync(`${bigPair.files.state}/in`), [], "staged files cleaned up after initial restore ENOSPC");
+    same(existsSync(`${bigPair.files.work}/huge.bin`), false, "huge file never moved into work");
+    // Reconnect hello on poisoned disk is refused with room and closed.
+    const reconn = openRaw(bigPlace);
+    reconn.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "toobig", us: 0, own: 0 }));
+    await wait("poisoned reconnect closed", () => reconn.closed);
+    same(reconn.msgs, [{ t: "refused", why: "room" }], "poisoned disk refuses hello with room");
+  } finally {
+    await bigPlace.close();
+    await bigPair.end();
+  }
+
+  // 3. Live disk non-initial lot that doesn't fit refuses room without poisoning; freeing space lets it apply.
+  const livePair = await all.make({ agent: "livefull", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 8 });
+  const livePlace = await Place.open({
+    disk: "livefull", state: livePair.files.state, files: [{ path: livePair.work, dir: livePair.files.work }], owner: livePair.owner,
+    cgroup: livePair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: livePair.files.output },
+    launch: ({ argv }, leaf) => ({ argv: livePair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+  });
+  try {
+    const raw = openRaw(livePlace);
+    raw.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "livefull", us: 0, own: 0 }));
+    await wait("livefull ready", () => raw.msgs.some((m) => m.t === "ready"));
+    const s = statfsSync(livePair.files.home);
+    const pad = Math.max(0, s.bavail * s.bsize - (8 << 20));
+    writeFileSync(`${livePair.files.home}/pad`, Buffer.alloc(pad));
+    chownSync(`${livePair.files.home}/pad`, BOX_USER.uid, BOX_USER.gid);
+    const chunk = Buffer.alloc(4 << 20, 3);
+    const sendLot = (target: ReturnType<typeof openRaw>) => {
+      for (let i = 0; i < 4; i++) {
+        target.link.send(
+          encode(
+            {
+              t: "lot", no: 1, after: 0, seen: 0, piece: i, last: i === 3,
+              entries: [{ path: `${livePair.work}/incoming.bin`, kind: "file", mode: 0o644, mtime: 1, size: chunk.length, part: [i, 4] }],
+            },
+            chunk,
+          ),
+        );
+      }
+    };
+    sendLot(raw);
+    await wait("live lot refused room", () => raw.msgs.some((m) => m.t === "refused" && m.why === "room"));
+    same(raw.closed, false, "live lot refusal keeps link open");
+    same(readdirSync(`${livePair.files.state}/in`), [], "live lot cleaned state/in");
+    rmSync(`${livePair.files.home}/pad`, { force: true });
+    // Reconnect is not poisoned, and resending the lot applies it.
+    const next = openRaw(livePlace);
+    next.link.send(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "livefull", us: 0, own: 0 }));
+    await wait("livefull reconnect ready", () => next.msgs.some((m) => m.t === "ready"));
+    sendLot(next);
+    await wait("livefull lot got", () => next.msgs.some((m) => m.t === "got" && m.no === 1 && m.last === true));
+    same(statSync(`${livePair.files.work}/incoming.bin`).size, 16 << 20, "incoming lot applied once space returned");
+  } finally {
+    await livePlace.close();
+    await livePair.end();
+  }
+
+  // 4. Repo-backed overlayfs pair: stat(state).dev has major 0, yet Place resolves upperdir's ext4 reserved_clusters.
+  const lowerDir = `${DATA}/ov-lower`;
+  mkdirSync(`${lowerDir}/work`, { recursive: true });
+  writeFileSync(`${lowerDir}/work/file.txt`, "initial\n");
+  chownSync(`${lowerDir}/work`, BOX_USER.uid, BOX_USER.gid);
+  chownSync(`${lowerDir}/work/file.txt`, BOX_USER.uid, BOX_USER.gid);
+  let ovDir = "";
+  let ovUp = "";
+  const ovPair = await all.make({
+    agent: "ovfull",
+    program: stand,
+    limits: { memoryMb: 128, processes: 48 },
+    diskGb: 1 / 8,
+    fill: async (files) => {
+      ovDir = files.dir;
+      ovUp = `${files.layer}/up`;
+      const ovWork = `${files.layer}/work`;
+      mkdirSync(ovUp, { recursive: true, mode: 0o755 });
+      mkdirSync(ovWork, { recursive: true, mode: 0o755 });
+      overlay(files.dir, [lowerDir], ovUp, ovWork);
+    },
+    emptied: async () => {
+      if (ovDir) unmount(ovDir, { inUse: true });
+    },
+  });
+  let ovPlace: Place | undefined;
+  const ovRecord = new FakeRecord("ovfull");
+  try {
+    ovPlace = await Place.open({
+      disk: "ovfull", state: ovPair.files.state, files: [{ path: ovPair.work, dir: ovPair.files.work }], owner: ovPair.owner,
+      cgroup: ovPair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: ovPair.files.output },
+      launch: ({ argv }, leaf) => ({ argv: ovPair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+    });
+    const ovDev = BigInt(statSync(ovPair.files.state).dev);
+    const ovMajor = Number(((ovDev & 0xfff00n) >> 8n) | ((ovDev & 0xfffff00000000000n) >> 32n));
+    same(ovMajor, 0, "overlayfs state directory has major 0");
+    const ovKeeper = new FakeKeeper(ovRecord);
+    let ovReady = false;
+    const [a, b] = link((head) => {
+      if (head.t === "ready") ovReady = true;
+      return undefined;
+    });
+    ovPlace.join(a);
+    ovKeeper.join(b);
+    await wait("ov keeper ready", () => ovReady);
+    const g0 = ovKeeper.gate(false, true);
+    await wait("ov seed gate", () => ovKeeper.gated.has(g0));
+    same(ovKeeper.gatedIncomplete.get(g0), false, "ov seed gate complete");
+
+    // Pad shared DATA down to SAVE so Disks.#share() raises reserved_clusters on the overlay's loop device (bavail === 0 while bfree stays >64 MiB).
+    const dataS = statfsSync(DATA);
+    const squeezePad = Math.max(0, dataS.bavail * dataS.bsize - (1 << 30));
+    same((await output(["fallocate", "-l", String(squeezePad), `${DATA}/ov-squeeze`])).code, 0, "ov squeeze padding");
+    await wait("ov bavail squeezed to 0", () => statfsSync(ovPair.files.state).bavail === 0);
+    // Spend most of the loop device's root reserve so (bfree - reserved_clusters) < SAVE_KEEP while bfree * bsize stays huge (>64 MiB).
+    const upDev = BigInt(statSync(ovUp).dev);
+    const upName = basename(readlinkSync(`/sys/dev/block/${Number(((upDev & 0xfff00n) >> 8n) | ((upDev & 0xfffff00000000000n) >> 32n))}:${Number((upDev & 0xffn) | ((upDev & 0xffffff00000n) >> 12n))}`));
+    const ovReserved = Number(readFileSync(`/sys/fs/ext4/${upName}/reserved_clusters`, "utf8")) || 0;
+    const ovStat = statfsSync(ovPair.files.state);
+    must(ovStat.bfree * ovStat.bsize > 64 << 20, "overlayfs bfree is still huge while reserved_clusters squeezes root");
+    const rootPad = Math.max(0, (ovStat.bfree - ovReserved) * ovStat.bsize - (256 << 10));
+    writeFileSync(`${ovPair.files.state}/root-fill`, Buffer.alloc(rootPad));
+    writeFileSync(`${ovPair.files.work}/file.txt`, "edited-under-squeeze\n");
+    chownSync(`${ovPair.files.work}/file.txt`, BOX_USER.uid, BOX_USER.gid);
+
+    const g1 = ovKeeper.gate(false, true);
+    await wait("ov squeezed gate", () => ovKeeper.gated.has(g1));
+    same(ovKeeper.gatedIncomplete.get(g1), true, "overlayfs respects upperdir reserved_clusters and reports incomplete: true");
+
+    // Release space and verify the edit saves cleanly.
+    rmSync(`${ovPair.files.state}/root-fill`, { force: true });
+    rmSync(`${DATA}/ov-squeeze`, { force: true });
+    await wait("ov space restored", () => statfsSync(ovPair.files.state).bavail * statfsSync(ovPair.files.state).bsize > 2 << 20);
+    const g2 = ovKeeper.gate(false, true);
+    await wait("ov recovered gate", () => ovKeeper.gated.has(g2));
+    same(ovKeeper.gatedIncomplete.get(g2), false, "ov recovered gate complete");
+    same(Buffer.from(ovRecord.files.get(`${ovPair.work}/file.txt`) ?? []).toString(), "edited-under-squeeze\n", "ov edit saved after space restored");
+  } finally {
+    rmSync(`${ovPair.files.state}/root-fill`, { force: true });
+    rmSync(`${DATA}/ov-squeeze`, { force: true });
+    await ovPlace?.close();
+    await ovPair.end();
+    rmSync(lowerDir, { recursive: true, force: true });
   }
 });
 

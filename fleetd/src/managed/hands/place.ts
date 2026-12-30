@@ -8,8 +8,8 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
@@ -72,8 +72,62 @@ const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
-/** User-space margin kept before index writes stop, above WAL checkpoint size so indexing never touches root's 1% reserve. */
+/** User-space margin kept before optional index writes stop, above WAL checkpoint size so they never touch root's 1% reserve. */
 const INDEX_KEEP = 2 << 20;
+/** Minimum free space (in root's saving reserve when running as root, else user space) kept below essential saving scans. */
+const SAVE_KEEP = 512 << 10;
+/** Maximum SQLite growth allowed into root's saving reserve while user space is below INDEX_KEEP.
+ *  Plus one WAL autocheckpoint (256 pages = 1 MiB), this stays under 1.5 MiB so a 2 GiB disk keeps its root headroom. */
+const SAVE_INDEX_BUDGET = 512 << 10;
+
+const isDiskFull = (error: unknown): boolean => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOSPC" || code === "SQLITE_FULL" || /database or disk is full|No space left on device/.test(String(error));
+};
+
+const unescapeMount = (s: string): string => s.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
+
+function blockReservePath(dir: string): string | undefined {
+  const dev = BigInt(statSync(dir).dev);
+  const major = Number(((dev & 0xfff00n) >> 8n) | ((dev & 0xfffff00000000000n) >> 32n));
+  if (major === 0) return undefined;
+  const minor = Number((dev & 0xffn) | ((dev & 0xffffff00000n) >> 12n));
+  const name = basename(readlinkSync(`/sys/dev/block/${major}:${minor}`));
+  const file = `/sys/fs/ext4/${name}/reserved_clusters`;
+  return existsSync(file) ? file : undefined;
+}
+
+/** On ext4 as root, `bfree` includes `reserved_clusters` (which even root cannot allocate). */
+function ext4ReservePath(dir: string): string | undefined {
+  if (process.geteuid?.() !== 0) return undefined;
+  try {
+    const direct = blockReservePath(dir);
+    if (direct) return direct;
+    // On overlayfs (repo-backed agents), `stat(dir).dev` has major 0; follow `upperdir` to the backing block device.
+    const target = realpathSync(dir);
+    let upper: string | undefined;
+    let best = -1;
+    for (const line of readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+      const sep = line.indexOf(" - ");
+      if (sep < 0) continue;
+      const mountPoint = unescapeMount(line.slice(0, sep).split(" ")[4] ?? "");
+      if (!mountPoint) continue;
+      const matches = target === mountPoint || (mountPoint === "/" ? target.startsWith("/") : target.startsWith(`${mountPoint}/`));
+      if (!matches || mountPoint.length < best) continue;
+      const after = line.slice(sep + 3).split(" ");
+      best = mountPoint.length;
+      if (after[0] !== "overlay") {
+        upper = undefined;
+        continue;
+      }
+      const match = /(?:^|,)upperdir=([^,]+)/.exec(after[2] ?? "");
+      upper = match ? unescapeMount(match[1]!) : undefined;
+    }
+    return upper ? blockReservePath(upper) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What one link asked for, and has had. */
 type Asked = {
@@ -112,6 +166,8 @@ export class Place {
   #ticking = false;
   /** A sleep gate followed by disconnect. Leave the database alone until a new keeper is admitted. */
   #cutoff = false;
+  /** An initial restore ran out of disk space: refuse every further operation so half-restored files are never used. */
+  #poisoned = false;
   /** Bytes of files sent while commands ran, since none did. */
   #streamed = 0;
   #closed = false;
@@ -142,9 +198,36 @@ export class Place {
     mkdirSync(bin, { recursive: true });
     if (owner) chownSync(bin, owner.uid, owner.gid);
     this.#tree = new Tree(files, bin, owner);
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), () => {
-      const { bavail, bsize } = statfsSync(state);
-      return bavail * (bsize || 4096) >= INDEX_KEEP;
+    const dbPath = join(state, "state.sqlite");
+    const pageSize = this.#state.db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
+    const pageCount = this.#state.db.query<{ page_count: number }, []>("PRAGMA page_count");
+    const reservePath = ext4ReservePath(state);
+    let lowSpacePages: number | undefined;
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
+      const { bavail, bfree, bsize } = statfsSync(state);
+      const block = bsize || 4096;
+      const userFree = bavail * block;
+      if (userFree >= INDEX_KEEP) {
+        lowSpacePages = undefined;
+        return true;
+      }
+      if (!essential) return false;
+      let avail = userFree;
+      if (process.geteuid?.() === 0) {
+        let reserved = 0;
+        if (reservePath) {
+          try {
+            reserved = Number(readFileSync(reservePath, "utf8")) || 0;
+          } catch {}
+        }
+        avail = Math.max(0, bfree - reserved) * block;
+      }
+      const pages = pageCount.get()?.page_count ?? 0;
+      const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
+      const pendingDb = Math.max(0, pages * pageSize - diskDb);
+      if (avail - pendingDb < SAVE_KEEP) return false;
+      lowSpacePages ??= pages;
+      return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
     });
     this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
   }
@@ -182,12 +265,17 @@ export class Place {
     this.#flushEnds();
     await this.#files.alone(async () => {});
     for (const run of this.#runs.values()) run.over();
-    this.#state.close(await this.#sync());
-    await this.#sync();
-    this.#in.close();
-    await this.#tree.close();
-    closeQuietly(this.#whole);
-    this.#notices.close();
+    try {
+      this.#state.close(await this.#sync());
+    } catch (error) {
+      if (!isDiskFull(error)) throw error;
+    } finally {
+      await this.#sync();
+      this.#in.close();
+      await this.#tree.close();
+      closeQuietly(this.#whole);
+      this.#notices.close();
+    }
   }
 
   async #sync(): Promise<boolean> {
@@ -197,21 +285,22 @@ export class Place {
   /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
    * the disk go on with another. A new link, even one that has already gone again, needs a fresh look and sync. */
   #idle(): void {
-    if (!this.#closed && !this.#asked && (!this.#runs.size || this.#cutoff) && this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
+    if (!this.#closed && !this.#asked && !this.#poisoned && (!this.#runs.size || this.#cutoff) && this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
   }
 
   async #rest(rested: string): Promise<void> {
     const turn = this.#turn;
-    const may = () => !this.#closed && !this.#asked && (!this.#runs.size || this.#cutoff) && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
+    const may = () => !this.#closed && !this.#asked && !this.#poisoned && (!this.#runs.size || this.#cutoff) && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
     await turn;
     // By then no file is too young for its time to say that it is as it was.
     await Bun.sleep(YOUNG_MS + 1);
     if (!may()) return;
+    let incomplete = false;
     await this.#files.alone(async () => {
-      await this.#look(new Set());
-      if (await this.#files.steps(this.#files.remember(), true)) await this.#look(new Set());
+      ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
-    if (!may() || !(await this.#sync()) || !may()) return;
+    if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
     // The boot ID lets the keeper distinguish that from a short sleep on the same machine.
     const background = this.#runs.size > 0;
@@ -286,16 +375,36 @@ export class Place {
     if (asked?.link !== link) return;
     switch (m.t) {
       case "lot":
-        return this.#lot(m, data);
+        return this.#lot(link, m, data);
       case "got":
         return m.last ? this.#got(m.no) : undefined;
       case "gate": {
-        await this.#settle();
-        asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
-        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own } });
+        if (this.#poisoned) {
+          await this.#say(link, { t: "refused", why: "room" });
+          return;
+        }
+        let incomplete = false;
+        try {
+          ({ incomplete } = await this.#settle());
+        } catch (error) {
+          if (!isDiskFull(error)) throw error;
+          this.#notices.lost = true;
+          incomplete = true;
+        }
+        if (incomplete) {
+          asked.sleep = false;
+          if (!m.check) return link.close();
+        } else {
+          asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
+        }
+        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete } });
         return asked.wake();
       }
       case "begin":
+        if (this.#poisoned) {
+          await this.#say(link, { t: "refused", why: "room", op: m.op });
+          return;
+        }
         asked.sleep = false;
         return this.#begin(asked, m);
     }
@@ -322,10 +431,14 @@ export class Place {
     this.#taken(m.op);
   }
 
-  #hello(link: Link, m: Extract<Placeward, { t: "hello" }>): void {
+  async #hello(link: Link, m: Extract<Placeward, { t: "hello" }>): Promise<void> {
     const { meta } = this.#state;
     if (m.holder < meta.holder) {
       this.#fire(link, { t: "refused", why: "holder" });
+      return link.close();
+    }
+    if (this.#poisoned) {
+      await this.#say(link, { t: "refused", why: "room" });
       return link.close();
     }
     if (this.options.rested) rmSync(this.options.rested, { force: true });
@@ -458,9 +571,9 @@ export class Place {
     let recorded = false;
     const over = () =>
       this.#files.alone(async () => {
-        const held = await this.#look(new Set(left ? [name] : []));
+        const { incomplete, held } = await this.#look(new Set(left ? [name] : []));
         this.#sayFiles(name);
-        recorded = this.#recordEnd(name, this.#end(name, ended, left ? "running" : held ? "size" : undefined), left);
+        recorded = this.#recordEnd(name, this.#end(name, ended, left ? "running" : incomplete || held ? "size" : undefined), left);
       });
     // A later scan can bring these changes back, as for files too big to send. Don't keep the agent
     // waiting for space that only it can free. The helper can still write in the disk's root reserve.
@@ -469,8 +582,7 @@ export class Place {
         await over();
         break;
       } catch (error) {
-        const { code } = error as NodeJS.ErrnoException;
-        if (code !== "ENOSPC" && code !== "SQLITE_FULL" && !/database or disk is full/.test(String(error))) {
+        if (!isDiskFull(error)) {
           if (this.#closed) return;
           await Bun.sleep(1_000);
           continue;
@@ -619,26 +731,26 @@ export class Place {
   // ---- Files
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
-   * hear when it is gone. `running`: what is still at work here. True if something is held back. */
-  async #look(running: ReadonlySet<string>): Promise<boolean> {
+   * hear when it is gone. `running`: what is still at work here. */
+  async #look(running: ReadonlySet<string>): Promise<{ incomplete: boolean; held: boolean }> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
-    if (!(await this.#files.look(true))) return true;
+    if (!(await this.#files.look(true))) return { incomplete: true, held: false };
     this.#files.fit(this.options.part);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
-    if (held || !waiting.length) return held;
+    if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
     for (const op of waiting) this.#state.home(op, own);
     this.#asked?.after.push({ lot: own, message: { t: "home", ops: waiting, lot: own } });
     this.#asked?.wake();
-    return held;
+    return { incomplete: false, held };
   }
-  #settle(): Promise<boolean> {
+  #settle(): Promise<{ incomplete: boolean; held: boolean }> {
     return this.#files.alone(() => this.#look(new Set()));
   }
 
   /** While something runs: what has been left alone goes out, and what a command left is looked after. */
   async #tick(): Promise<void> {
-    if (this.#ticking || this.#closed || this.#cutoff) return;
+    if (this.#ticking || this.#closed || this.#cutoff || this.#poisoned) return;
     this.#ticking = true;
     try {
       this.#flushEnds();
@@ -655,19 +767,32 @@ export class Place {
     }
   }
 
-  async #lot(m: Lot, data: Uint8Array): Promise<void> {
+  async #lot(link: Link, m: Lot, data: Uint8Array): Promise<void> {
+    if (this.#poisoned) return;
     const what = take(m, this.#state.meta.us);
     if (what === "again") return m.last ? this.#answer(m, this.#state.refused(m.no - 1, m.no)[0]?.refused ?? []) : undefined;
-    if (what === "gap" || !this.#in.add(m, data)) return;
-    const refused = await this.#files.alone(async () => {
-      const refused = await this.#in.apply(m);
-      this.#state.took(m.no, refused);
-      return refused;
-    });
-    void this.#tree.empty().catch(() => {});
-    this.#answer(m, refused);
-    // What it refused goes back as it is here.
-    this.#asked?.wake();
+    if (what === "gap") return;
+    const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
+    try {
+      if (!this.#in.add(m, data)) return;
+      const refused = await this.#files.alone(async () => {
+        const refused = await this.#in.apply(m);
+        this.#state.took(m.no, refused);
+        return refused;
+      });
+      void this.#tree.empty().catch(() => {});
+      this.#answer(m, refused);
+      // What it refused goes back as it is here.
+      this.#asked?.wake();
+    } catch (error) {
+      if (!isDiskFull(error)) throw error;
+      try {
+        this.#in.drop();
+      } catch {}
+      void this.#tree.empty().catch(() => {});
+      if (initial) this.#poisoned = true;
+      await this.#say(link, { t: "refused", why: "room" });
+    }
   }
 
   #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[]): void {
