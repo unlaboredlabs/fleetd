@@ -240,7 +240,7 @@ export function prLabel(url: string): string {
 export function changeRef(text: string, repos: readonly string[]): { repo: string; number: number } | undefined {
   const value = text.trim();
   const match = (repo: string) => repos.find((r) => r.toLowerCase() === repo.toLowerCase());
-  const named = prLink(value);
+  const named = parsePrUrl(value) ?? prLink(value);
   if (named) {
     const repo = match(named.repo);
     return repo ? { repo, number: named.number } : undefined;

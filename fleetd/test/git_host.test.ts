@@ -154,6 +154,21 @@ test("a change without a pull request has its own number, address and label", ()
   }
 });
 
+test("review keys preserve an owner or repo named pulls", () => {
+  for (const repo of ["acme/pulls", "pulls/123"]) {
+    const url = prUrl(repo, ownNumber(12));
+    expect(prKey(url)).toBe(`github.com/${repo}/pull/1000000012`);
+    expect(prKey(`https://github.com/${repo}/pulls/12/`)).toBe(prKey(prUrl(repo, 12)));
+  }
+});
+
+test("a change address can have pull/123 as its repo", () => {
+  const repo = "pull/123";
+  for (const number of [12, ownNumber(12)]) {
+    expect(changeRef(prUrl(repo, number), [repo])).toEqual({ repo, number });
+  }
+});
+
 test("a change is named by its label, its repo said where a bot has several", () => {
   const one = ["acme/shop"];
   const two = ["acme/shop", "git.cafe/acme/api"];

@@ -148,7 +148,7 @@ export function prKey(url: string): string {
     return trimmed.toLowerCase();
   }
   if (u.host === "") return trimmed.toLowerCase();
-  const key = `${u.host}${u.pathname}`.toLowerCase().replace("/pulls/", "/pull/").replace(/\/+$/, "");
+  const key = `${u.host}${u.pathname}`.toLowerCase().replace(/\/+$/, "").replace(/\/pulls\/(\d+)$/, "/pull/$1");
   return onePrUrl(`https://${key}`).replace(/^[a-z]+:\/\//, "");
 }
 
