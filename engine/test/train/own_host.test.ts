@@ -2,6 +2,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Service } from "../../src/area.ts";
 import { Github, GithubError } from "../../src/github/index.ts";
+import { TRAIN_MARK } from "fleetd/hub/train/text";
+import { CLOSE_DRAFT, closeDraft } from "../../src/train/draft.ts";
+import { trainGithub } from "../../src/train/github.ts";
 import { GithubUnavailable, NO_GITHUB, REVIEW_TASKS } from "../../src/train/host.ts";
 import { restack } from "../../src/train/restack.ts";
 import { conflicted, earlyMigration } from "../../src/train/regen.ts";
@@ -183,6 +186,58 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     expect(refs.get("fleetd/land/1")).toBe("other");
     expect((await read()).state).toBe("closed");
   } finally {
+    await one.stop();
+  }
+}));
+
+test("retrying a draft close after the comment succeeded posts the landing only once", () => viewing(bySystem("train test"), async () => {
+  const one = await instance(db, "close-draft");
+  const { service } = one;
+  const body = `Landed as ${sha}\n\n${TRAIN_MARK}`;
+  const nodes = [{ body, viewerDidAuthor: false }];
+  let state = "open";
+  let attempts = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/graphql") {
+        const comments = { nodes, pageInfo: { hasPreviousPage: false } };
+        return Response.json({ data: { repository: { pullRequest: { comments } } } });
+      }
+      if (path === `/repos/${repo}/issues/37/comments` && request.method === "POST") {
+        nodes.push({ ...await request.json() as { body: string }, viewerDidAuthor: true });
+        return Response.json({});
+      }
+      if (path !== `/repos/${repo}/pulls/37`) return new Response(null, { status: 404 });
+      if (request.method === "PATCH") {
+        if (++attempts === 1) return Response.json({ message: "interrupted" }, { status: 409 });
+        state = (await request.json() as { state: string }).state;
+      }
+      return Response.json({ state, head: { ref: "work" } });
+    },
+  });
+  try {
+    const { teamId: team } = await seedTrainTeam(db, one, service.clock, "close-draft");
+    const number = await service.db.transaction(team, async (tx) => {
+      const { change } = await own.handIn(tx, { repo, branch: "work", base: "main", title: "Cart", body: "", draft: false }, 1);
+      await tx`update own_changes set host_pr = 37, host_marker = gen_random_uuid() where number = ${change.number}`;
+      await own.landed(tx, repo, change.number, sha, 2);
+      return change.number;
+    });
+    const run = () => {
+      const github = new Github({ api: server.url.origin, web: server.url.origin }, { clock: service.clock });
+      const job = closeDraft(trainGithub(async () => ({ github, auth: { bearer: "test" } })));
+      return job.outside({ service, team, clock: service.clock }, { jobId: "close", kind: CLOSE_DRAFT, data: { repo, number }, attempts });
+    };
+    await expect(run()).rejects.toThrow("interrupted");
+    expect(state).toBe("open");
+    expect(nodes.slice(1)).toEqual([{ body, viewerDidAuthor: true }]);
+    await run();
+    expect(state).toBe("closed");
+    expect(nodes).toHaveLength(2);
+  } finally {
+    server.stop(true);
     await one.stop();
   }
 }));
