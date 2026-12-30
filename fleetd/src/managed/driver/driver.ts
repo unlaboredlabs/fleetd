@@ -14,7 +14,7 @@ import { familyOf } from "../../hub/reviews/second.ts";
 import { apart, isLong } from "../../shared/model_prices.ts";
 import type { RunUsage } from "../../shared/sessions.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX } from "../vm/pair.ts";
-import { type Box, handler, type Handle } from "./command.ts";
+import { type Box, differs, handler, type Handle } from "./command.ts";
 import { GOOGLE_MODEL } from "./gemini.ts";
 import { modelDoor, type Question } from "./model.ts";
 import type { Conversation } from "./conversation.ts";
@@ -142,14 +142,24 @@ export class ProgramHost {
             env.FLEETD_NODE_SOCK = env.FLEETD_MAC_HOME + "/node/node.sock";
             env.FLEETD_THREAD_ID = start.sessionId;
           }
-          const pipe = this.#ops.begin({
-            command, ...(local ? { by: "program" } : {}),
-            argv: macJob === undefined ? ["/bin/bash", "-c", command] : [FLEETD_IN_BOX, "mac", "logs", String(macJob), "-f"],
-            cwd: folder(cwd, "cwd"), env, input: false, merge: false, secrets: [], timeoutMs: Math.max(1, timeoutMs),
-          }, output);
+          const at = folder(cwd, "cwd"), epoch = this.#ops.epoch;
+          let stop: (() => void) | undefined, stopped = false;
+          const begin = async () => {
+            const hooked = local ? undefined : await differs(box, at, command);
+            if (stopped || this.#ops.stopping || this.#ops.epoch !== epoch) return;
+            const pipe = this.#ops.begin({
+              command, hooked, ...(local ? { by: "program" } : {}),
+              argv: macJob === undefined ? ["/bin/bash", "-c", command] : [FLEETD_IN_BOX, "mac", "logs", String(macJob), "-f"],
+              cwd: at, env, input: false, merge: false, secrets: [], timeoutMs: Math.max(1, timeoutMs),
+            }, output);
+            stop = () => pipe.signal("SIGKILL");
+            return pipe.end;
+          };
           return {
-            stop: () => pipe.signal("SIGKILL"),
-            end: pipe.end.then(({ result, limit }) => {
+            stop: () => { stopped = true; stop?.(); },
+            end: begin().then((end) => {
+              if (!end) return "stopped before it began";
+              const { result, limit } = end;
               if (limit === "time") return `timed out after ${timeoutMs}ms (arm a new monitor if you still need to wait)`;
               switch (result.how) {
                 case "exit": return `exited (code ${result.code})`;

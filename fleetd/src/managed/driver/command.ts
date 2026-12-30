@@ -95,7 +95,7 @@ for path do realpath -m -- $path || echo /; done`;
 // merge, are what setup put on the computer (Git LFS).
 const checkDrivers = `for dir do (
   cd "$dir" && cd "$(git rev-parse --show-toplevel)" || exit
-  git ls-files -z -- ":(glob)**/.gitattributes" | xargs -0r cat --
+  git ls-files -zco --exclude-standard -- ":(glob)**/.gitattributes" | xargs -0r cat --
   cat .gitattributes "$(git rev-parse --git-path info/attributes)"
 ) 2>/dev/null; done | grep -oE "(filter|diff|merge)=[^[:space:]]+" | sort -u`;
 const gits = /^(?:diff=(?:ada|bash|bibtex|cpp|csharp|css|dts|elixir|fortran|fountain|golang|html|java|kotlin|markdown|matlab|objc|pascal|perl|php|python|ruby|rust|scheme|tex)|merge=(?:text|binary|union))$/;
@@ -123,7 +123,8 @@ export async function differs(box: Pick<Box, "command">, cwd: string, command: s
   ]);
   const inside = kept(cwd);
   if (links && !(links.ok && links.said.trim().split("\n").every((path) => /^\/dev\//.test(path) || inside.some((folder) => path === folder || path.startsWith(`${folder}/`))))) return out;
-  if (drivers?.said.trim().split("\n").some((one) => one && !gits.test(one))) return ["git"];
+  // An attribute counts from when it is written, so one that this command writes does too.
+  if (/gitattributes|info\/attributes/.test(command) || drivers?.said.trim().split("\n").some((one) => one && !gits.test(one))) return ["git"];
   if (!git) return [];
   return hooks?.ok ? repoHooks(hooks.said) : undefined;
 }

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { posix } from "node:path";
 import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../src/managed/vm/programs.ts";
 import { commandPlace as placeOf, pathsNamed } from "../src/shared/managed/placement.ts";
 
@@ -37,6 +38,10 @@ test("only the relevant git hook matters, even with git options or earlier comma
     expect(commandPlace(command, programs, hooks, false)).toBe("computer");
     expect(commandPlace(command, programs, none, false)).toBe("box");
     expect(commandPlace("git log --grep=push", programs, hooks, false)).toBe("box");
+    for (const quoted of [`'${action}'`, `"${action}"`, `\\${action}`, `${action[0]}"${action.slice(1)}"`]) {
+      expect(commandPlace(`git ${quoted}`, programs, hooks, false), quoted).toBe("computer");
+      expect(commandPlace(`git ${quoted}`, programs, none, false), quoted).toBe("box");
+    }
   }
 });
 
@@ -207,7 +212,7 @@ test("an option that leaves the folders kept in step, or asks for the home's set
     "ls -L", "ls -laL docs", "du -shL .", "du --files0-from=list", "wc --files0-from=list", "sort --files0-from=list", "sort --compress-program=./x a", "split --filter='./x' a", "cp -rL docs x", "diff -r a b", "diff -ur a b", "stat -f .", "sha256sum -c sums", "md5sum --check sums",
     "tar czhf x.tgz docs", "tar -T list -cf x.tar", "tar -cf x.tar --files-from=list", "tar -I ./x -xf a", "tar xf a --to-command=./x", "zip -r x.zip docs", "curl -K c https://example.com", "curl -sSn https://example.com", "curl --netrc https://example.com", "curl --config c", "CURL_HOME=. curl https://example.com",
     "jq 'import \"a\" as a; .' x", "jq -f x.jq a", "sed -f x a", "awk -f x a", "find -L . -name x", "XDG_CONFIG_HOME=. gh pr list", "NODE_OPTIONS='-r ./x' node -p 1", "PYTHONPATH=. python3 -c 'print(1)'",
-    "gh auth status", "gh auth token", "gh config list", "gh alias list", "gh extension list", "gh pr checkout 5", "gh pr merge 5", "gh repo clone o/r", "gh own-extension",
+    "gh auth status", "gh auth token", "gh config list", "gh alias list", "gh extension list", "gh pr checkout 5", "gh pr merge 5", "gh repo clone o/r", "gh own-extension", "gh pr 'checkout' 5", "grep \"--version\"",
     "declare -x", "declare", "declare -p HOME", "typeset", "[ -v CI ]", "test -v CI", "[[ -v CI ]]", "kill 1234", "lsattr a", "mkfifo x", "infocmp", "scalar list",
   ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
   for (const command of [
@@ -216,11 +221,18 @@ test("an option that leaves the folders kept in step, or asks for the home's set
   ]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
 });
 
+test("another spelling of a word changes nothing, and a script with something the shell fills in can't be told", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  for (const command of ["gh pr create --title a '--body-file' ~/pr.md", "node -p p'rocess.versions.node'", `python3 -c "print(open('$HOME/x').read())"`, `python3 -c 'print(open("'"$HOME"'/.npmrc").read())'`, `x=a; node -p "'$x'"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("computer");
+  for (const command of [`python3 -c 'print("'"'"'")'`, `python3 -c "print('\\$5')"`, `node -p '"$HOME"'`, `node -e "console.log('a')"`]) expect(commandPlace(command, box, none, false, WORK), command).toBe("box");
+});
+
 test("a command says each path it names, and goes to the computer where a link on one leads elsewhere", () => {
   const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
-  expect(pathsNamed("cd docs && cat ../a.txt b* {c,d}.md > e; echo /etc/f; node -p 'require(\"./g.json\")'", box, WORK).filter((path) => !/[{}]|\/d\.md$|\/c$|\/-/.test(path)).sort()).toEqual(["a.txt", "docs", "docs/*.md", "docs/b*", "docs/e", "docs/g.json"].map((path) => `${WORK}/${path}`));
-  for (const command of ["cat a.txt", "cd docs && cat ../a.txt", `ls ${WORK}/a.txt`, "x=a.txt; cat $x", "echo 1 > a.txt", "sort -oa.txt b", "git add a.txt"]) expect(pathsNamed(command, box, WORK), command).toContain(`${WORK}/a.txt`);
-  for (const command of ["cat b.txt", "echo a.txt", "git commit -m a.txt"]) expect(pathsNamed(command, box, WORK), command).not.toContain(`${WORK}/a.txt`);
+  const named = (command: string) => [...new Set(pathsNamed(command, box, WORK).map((path) => posix.resolve(path)))];
+  expect(named("cd docs && cat ../a.txt b* {c,d}.md > e; echo /etc/f; node -p 'require(\"./g.json\")'").filter((path) => !/[{}>]|\/d\.md$|\/c$|\/-/.test(path)).sort()).toEqual(["a.txt", "docs", "docs/*.md", "docs/b*", "docs/e", "docs/g.json"].map((path) => `${WORK}/${path}`));
+  for (const command of ["cat a.txt", "cd docs && cat ../a.txt", `ls ${WORK}/a.txt`, "x=a.txt; cat $x", "echo 1 > a.txt", "sort -oa.txt b", "git add a.txt"]) expect(named(command), command).toContain(`${WORK}/a.txt`);
+  for (const command of ["cat b.txt", "echo a.txt", "git commit -m a.txt"]) expect(named(command), command).not.toContain(`${WORK}/a.txt`);
   expect(commandPlace("cat a.txt", box, new Set(["links"]), false, WORK)).toBe("computer");
 });
 
