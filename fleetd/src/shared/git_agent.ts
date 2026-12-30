@@ -22,7 +22,7 @@ export function gitWords(host: HostId) {
   const name = HOSTS[host].name;
   return {
     name,
-    open: `Push your branch to ${name} and use \`pull_request\` with action open, branch, title and body to open a ready PR`,
-    view: `Use \`pull_request\` with action view for checks and reviews on ${name}, or log for a failed check.`,
+    open: `Push your branch to ${name} and use \`change\` with action ready, branch, title and body to hand in your change`,
+    view: `Use \`change\` with action view for checks and reviews on ${name}, or log for a failed check.`,
   };
 }

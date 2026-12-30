@@ -96,6 +96,9 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   /** The change with its branches as they are now: one that landed, or whose branch went, is written down as such first. */
   const look = async (service: Service, team: string, repo: string, n: number): Promise<{ change: OwnChange; tip?: string; base?: string }> => {
     let change = await get(service, team, repo, n);
+    const pending = change.tried.length && !change.landedSha ? await rows(service, team, (tx) => own.pending(tx, repo, n)) : [];
+    // Include every attempt in that snapshot, even one recorded since the first read.
+    if (pending.length) change = await get(service, team, repo, n);
     if (change.hostMarker && !change.landedSha) change = await syncDraft(host, service, team, change);
     if (change.landedSha !== undefined || change.hostClosed && change.labels.includes(HOLD_LABEL) && !change.tried.length || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
     const base = await shaOf(service, team, repo, change.base);
@@ -103,6 +106,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     if (base === undefined && change.tried.length > 0) throw new GithubError(`${repo} has no branch ${change.base}`, 404);
     for (const sha of [...change.tried].reverse()) {
       if (await host.contains(service, team, repo, sha, base!)) return { change: await landed(service, team, change, sha) };
+    }
+    // Only after ruling out a landing can a moved base prove the old beforeOid can no longer match.
+    for (const p of pending) {
+      if (base && p.state === change.base && p.head !== base) await rows(service, team, (tx) => own.refused(tx, repo, n, p.kind));
     }
     if (change.closedMs !== undefined) return { change };
     const tip = await shaOf(service, team, repo, change.branch);
@@ -286,13 +293,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   // A crash after GitHub accepted the update can leave the row open. Reconcile before accepting a stop.
   const stop = (service: Service, team: string, repo: string, n: number, withdraw: boolean) =>
     exclusive(service, team, repo, n, async () => {
-      const pending = await rows(service, team, (tx) => own.pending(tx, repo, n));
-      const { change, base } = await look(service, team, repo, n);
+      const { change } = await look(service, team, repo, n);
       if (change.landedSha) throw new GithubError(`${changeLabel(n)} already landed`, 409);
-      // Only a move of the base since an outstanding request proves its beforeOid can no longer match.
-      const obsolete = pending.filter((p) => base && p.state === change.base && p.head !== base).map((p) => p.kind);
       await rows(service, team, async (tx) => {
-        if (!(await own.canStop(tx, repo, n, obsolete))) throw new GithubError(`${changeLabel(n)} may already have landed. Wait for confirmation and try again.`, 409);
+        if (!(await own.canStop(tx, repo, n))) throw new GithubError(`${changeLabel(n)} may already have landed. Wait for confirmation and try again.`, 409);
         if (withdraw) await own.withdraw(tx, repo, n, service.clock.now());
         else await own.label(tx, repo, n, HOLD_LABEL, true);
       });

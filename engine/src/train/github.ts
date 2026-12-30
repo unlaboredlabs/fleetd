@@ -560,6 +560,7 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
         if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the PR on ${repo} had no number`);
         return made.number;
       }),
+    reopen: (service, team, repo, n) => changes(service, team, repo, n, (g, auth) => g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "open" } })),
     close: (service, team, repo, n, comment) =>
       changes(service, team, repo, n, async (g, auth) => {
         const body = `${comment}\n\n${TRAIN_MARK}`;
