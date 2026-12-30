@@ -96,6 +96,31 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     const limit = new PassLimit();
     expect((await read(service, team, target, limit)).kind).toBe("running");
     expect(view.checks).toEqual([]);
+    // A lost reply blocks retargeting only while the original write can still succeed.
+    for (const action of ["edit", "ready", "landed"]) {
+      const part = `${branch}-lost-${action}`;
+      const before = await git.tip("main");
+      await git.push(part, await git.commit(before, { c: "mine" }, "mine"));
+      const submitted = await call({ ...ready, branch: part });
+      const n = submitted.number as number;
+      await github.rebase(service, team, repo, await github.pull(service, team, repo, n), false);
+      const attempt = (await github.pull(service, team, repo, n)).head.sha;
+      git.beforeAdvance = async () => { throw new GithubError("unavailable", 503); };
+      await expect(github.merge(service, team, repo, n, attempt, "squash")).rejects.toThrow("unavailable");
+      git.beforeAdvance = undefined;
+      const move = () => call(action === "edit" ? { action, change: submitted.url, base: "other" } : { ...ready, branch: part, base: "other" });
+      await expect(move()).rejects.toThrow("confirmation");
+      if (action === "landed") {
+        await git.push("main", attempt);
+        await expect(move()).rejects.toThrow("already landed");
+        expect(await call({ action: "view", change: submitted.url })).toMatchObject({ state: "merged", base: { ref: "main" } });
+        continue;
+      }
+      await git.push("main", await git.commit(before, { c: action }, "conflict"));
+      await move();
+      expect(await call({ action: "view", change: submitted.url })).toMatchObject({ state: "open", base: { ref: "other" } });
+      expect(await service.db.transaction(team, tx => own.pending(tx, repo, n))).toHaveLength(0);
+    }
     ciGithub(service).train = github;
     await github.rebase(service, team, repo, await github.pull(service, team, repo, number), false);
     const landing = (await github.pull(service, team, repo, number)).head.sha;

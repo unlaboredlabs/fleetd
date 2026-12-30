@@ -225,10 +225,9 @@ export async function pending(tx: Tx, repo: string, number: number) {
 }
 
 /** Serialize the stop with trying, even if a lease expired during the git reads. */
-export async function canStop(tx: Tx, repo: string, number: number, obsolete: string[]): Promise<boolean> {
+export async function canStop(tx: Tx, repo: string, number: number): Promise<boolean> {
   const [row] = await tx`select landed_sha from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
   if (row?.landed_sha !== null) return false;
-  for (const attempt of obsolete) await refused(tx, repo, number, attempt);
   return (await pending(tx, repo, number)).length === 0;
 }
 

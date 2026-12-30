@@ -644,7 +644,7 @@ type SentBack = { change: Change; text: string };
 async function finishEmpty(tx: Tx, service: Service, change: Change, result: AlreadyOnBase): Promise<SentBack | undefined> {
   const { repo, prNumber, changeId } = change;
   if (isOwn(prNumber)) {
-    if (!(await own.canStop(tx, repo, prNumber, []))) return;
+    if (!(await own.canStop(tx, repo, prNumber))) return;
     const current = await own.get(tx, repo, prNumber);
     if (!current || current.closedMs !== undefined || current.tip !== result.tip || current.base !== result.base) return;
     await own.withdraw(tx, repo, prNumber, service.clock.now());

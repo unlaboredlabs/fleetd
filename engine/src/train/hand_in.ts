@@ -53,8 +53,13 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
     });
   const tip = await at(branch);
   const queue = (number: number) => enqueue(deps, service, team, projectRef, { taskId, prUrl: prUrl(repo, number), fromWriter: true }, true);
+  const ours = await db.transaction(team, async tx => (await own.from(tx, repo, branch)).find(c => !c.landedSha));
+  if (ours?.tried.length && ours.base !== base) {
+    // As for edit, reconcile any outstanding write against the old base before changing it.
+    const pull = await deps.github.pull(service, team, repo, ours.number);
+    if (pull.merged) throw new ToolError("invalid", "This change has already landed.");
+  }
   if (!direct) {
-    const ours = await db.transaction(team, async tx => (await own.from(tx, repo, branch)).find(c => !c.landedSha));
     if (!ours) {
       // A PR opened directly (including by an older agent) still counts, whichever way the repo lands now.
       const pulls = await deps.github.pullsFrom(service, team, repo, branch);
