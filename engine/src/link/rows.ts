@@ -182,10 +182,11 @@ export async function anotherMac(tx: Tx, machineId: string): Promise<boolean> {
 
 /**
  * A node's hello passed: its socket `connection`, on `instanceId`, is the machine's link from here on. Writes the
- * machine as the hub's welcome does (degraded until the runner check answers) and says which link it replaced.
+ * machine as the hub's welcome does (degraded until the runner check answers) and says which link it replaced, and how
+ * long the machine wasn't heard from before it.
  * `forMac`: it enrolled just now, with a code an owner or admin made for the agents' Mac.
  */
-export async function welcome(tx: Tx, clock: Clock, instanceId: string, connection: string, hello: NodeHello, forMac = false): Promise<{ linkId: number; replaced?: Holder }> {
+export async function welcome(tx: Tx, clock: Clock, instanceId: string, connection: string, hello: NodeHello, forMac = false): Promise<{ linkId: number; awayMs: number; replaced?: Holder }> {
   const { machineId } = hello;
   const linkId = await next(tx, "links");
   const before = await locked(tx, machineId);
@@ -245,7 +246,7 @@ export async function welcome(tx: Tx, clock: Clock, instanceId: string, connecti
   // One silence job per machine while it isn't offline: whoever marked it offline finished the last one.
   const [armed] = await tx`select 1 from jobs where kind = ${SILENCE_JOB} and data->>'machineId' = ${machineId} limit 1`;
   if (!armed) await addJob(tx, SILENCE_JOB, { machineId }, HEARTBEAT_TIMEOUT_SECS);
-  return { linkId, ...(replaced ? { replaced } : {}) };
+  return { linkId, awayMs: before ? Math.max(0, now - Number(before.seen_ms)) : 0, ...(replaced ? { replaced } : {}) };
 }
 
 /** The socket closed: it is the machine's link no more, unless a newer one already is. `seenMs`: its last frame. */

@@ -327,6 +327,8 @@ type Slot = {
   readonly team: string;
   readonly machineId: string;
   readonly linkId: number;
+  /** How long the machine wasn't heard from before this link. */
+  readonly awayMs: number;
   /** Aborted when the link is replaced or dropped: its supervisor stops. */
   readonly stop: AbortController;
   /** Machine events waiting for the supervisor, applied in order. */
@@ -525,14 +527,14 @@ export class Executors {
   }
 
   /** A welcomed link: its machine's stream is subscribed to and applied until the returned detach. */
-  attach(team: string, machineId: string, linkId: number): () => void {
+  attach(team: string, machineId: string, linkId: number, awayMs = 0): () => void {
     const key = `${team}/${machineId}`;
     const previous = this.slots.get(key);
     // Two links of one machine can get here in either order: an older one coming late must not take over.
     if (previous && previous.linkId >= linkId) return () => {};
     if (previous) this.end(previous);
     const slot: Slot = {
-      team, machineId, linkId, stop: new AbortController(), inbox: [], live: false, shell: newShellState(),
+      team, machineId, linkId, awayMs, stop: new AbortController(), inbox: [], live: false, shell: newShellState(),
       originals: new Map(), receipts: new Map(),
     };
     this.slots.set(key, slot);
@@ -566,6 +568,11 @@ export class Executors {
   /** Whether this instance holds the machine's link and its node accepted the subscription on it. */
   liveHere(team: string, machineId: string): boolean {
     return this.slots.get(`${team}/${machineId}`)?.live === true;
+  }
+
+  /** How long the machine wasn't heard from before the link held here. */
+  awayHere(team: string, machineId: string): number {
+    return this.slots.get(`${team}/${machineId}`)?.awayMs ?? 0;
   }
 
   /** The thread as the stream of a link held here last said. */

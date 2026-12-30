@@ -2,17 +2,18 @@
 // interrupted once, whichever instance runs the loop and wherever its machine's socket is; the task's follower takes
 // the stall as its run's death; another team's thread of the same id, still talking, is left alone; so is a thread
 // waiting on a person, and one whose start waits at capacity until that wait ends, while a start that hangs is
-// stopped; an interrupt the node refused is asked again; and the loop comes back after its job failed.
+// stopped; an interrupt the node refused is asked again; and the loop comes back after its job failed. A deploy, after
+// which the other instance has the machine's socket, starts no thread's quiet anew, and stops none that works.
 // The node is fleetd's fake with sessions (./machine.ts); time is the test's clock. No `claude` runs.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { Task } from "fleetd/contracts";
-import type { SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
+import type { SessionCall, SessionLaunch, SessionSummary, ThreadItem } from "fleetd/shared/sessions";
 import type { Instance } from "../../src/instance.ts";
 import * as plugs from "../../src/plugs.ts";
 import { executors } from "../../src/tasks/executor/index.ts";
 import { stopsSettled } from "../../src/tasks/follow.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
-import { interruptsSettled, ORPHAN_PROMPT_RETRY_MS, STALL_MS, WATCHDOG } from "../../src/tasks/watchdog/watchdog.ts";
+import { HEARD_MS, interruptsSettled, ORPHAN_PROMPT_RETRY_MS, STALL_MS, WATCHDOG } from "../../src/tasks/watchdog/watchdog.ts";
 import { PROMPT_JOB } from "../../src/chat/prompts.ts";
 import { PROMPT_ANSWER_JOB } from "../../src/chat/requests.ts";
 import { PROPOSAL_JOB } from "../../src/projects/proposal.ts";
@@ -300,4 +301,103 @@ test("answering a lead's open approval card after STALL_MS, an in-flight proposa
   expect(await t.stalls()).toEqual([`thread.failed: "Task lead-3" on devbox stalled: no progress for 10 min while waiting on a tool prompt, so fleetd interrupted it`]);
   expect(interrupts(m)).toEqual([{ op: "interrupt", sessionId: "lead-3", runId: "r3", reason: "watchdog" }]);
   m.node.close();
+});
+
+const MIN = 60_000;
+
+/** A machine whose one agent runs on through its links: `deploy` moves its link to the other instance, `away` ms later. */
+async function through(name: string, items: ThreadItem[] = []) {
+  const t = await a(name);
+  let last: SessionSummary | undefined;
+  const taken: SessionCall[] = [];
+  const base = agent();
+  const node = (call: SessionCall, m: Machine): Answer => {
+    if (call.op === "interrupt") taken.push(call);
+    if (call.op === "subscribe") return snapshot(1, last ? [last] : [])(call, m);
+    if (call.op === "follow" && last) return { kind: "snapshot", summary: last, messages: [], items, runs: last.latestRun ? [last.latestRun] : [], truncated: false };
+    const said = base(call, m);
+    if (said && "kind" in said && said.kind === "launched") last = said.summary;
+    return said;
+  };
+  let m = await online(t, 0, node);
+  let on = 0;
+  await starts(two.service).start(t.id, (await t.add("Work")).taskId);
+  const { sessionId, runId } = await launched(m);
+  const ref = { machineId: "devbox", threadId: sessionId };
+  const views = () => executors([one, two][on]!.service).views;
+  await Promise.all([followed(t, sessionId), looping(t)]);
+  const deploy = async (away = 0) => {
+    // The machine is heard until its link goes.
+    m.tell("another", { type: "delta", messageId: "m", append: "." });
+    await Bun.sleep(20);
+    m.node.close();
+    await until(async () => (await t.link("devbox"))?.connection_id === null, "its link gone");
+    clock.at += away;
+    on = 1 - on;
+    m = await online(t, on, node, { key: m.node.key });
+    await until(async () => {
+      await views().follow(t.id, ref).catch(() => {});
+      return views().progress(t.id, ref);
+    }, "the follow on the next instance");
+  };
+  const quietFor = async (ms: number) => {
+    clock.at += ms;
+    await round();
+    return t.stalls();
+  };
+  const says = async () => {
+    m.tell(sessionId, { type: "delta", messageId: "m1", append: "more" });
+    await until(() => views().progress(t.id, ref)?.lastFrameMs === clock.at, "its words");
+  };
+  const set = (to: Partial<SessionSummary>) => void (last = { ...last!, ...to });
+  return { t, sessionId, runId: runId!, deploy, quietFor, says, set, interrupted: () => taken.length, close: () => m.node.close() };
+}
+
+test("a turn quiet through deploys is stopped once it was quiet for ten minutes in all, not ten from the last deploy", async () => {
+  const s = await through("quiet-deploys");
+  expect(await s.quietFor(8 * MIN)).toEqual([]);
+  await s.deploy();
+  expect(await s.quietFor(HEARD_MS - 1000)).toEqual([]);
+  expect(await s.quietFor(1000)).toEqual([`thread.failed: "Task ${s.sessionId}" on devbox stalled: no progress for 10 min outside a tool, so fleetd interrupted it`]);
+  expect(s.interrupted()).toBe(1);
+  s.close();
+});
+
+test("a turn that works through a deploy, its last words not recorded yet, isn't stopped", async () => {
+  const s = await through("works-deploy");
+  // Its words come all along, recorded only once they are whole: the record's last is of nine and a half minutes ago.
+  await s.quietFor(9.5 * MIN);
+  await s.says();
+  await s.deploy();
+  expect(await s.quietFor(1.5 * MIN)).toEqual([]);
+  await s.says();
+  expect(await s.quietFor(9 * MIN)).toEqual([]);
+  expect(s.interrupted()).toBe(0);
+  s.close();
+});
+
+test("a deploy leaves a command its time, and an agent whose turn ended with a Monitor running", async () => {
+  const command = { id: "i1", runId: "", status: "running", title: "Bash", startedAt: AT, updatedAt: AT, kind: { type: "command", command: "bun test", timeoutMs: 30 * MIN } } as unknown as ThreadItem;
+  const s = await through("command-deploy", [command]);
+  const waits = await through("monitor-deploy");
+  command.runId = s.runId;
+  waits.set({ status: "idle", activeRunId: undefined, latestRun: { id: "r", status: "completed", ordinal: 1, startedAt: AT, endedAt: AT }, backgroundUntil: isoMs(NOW + 60 * MIN) });
+  await s.quietFor(9 * MIN);
+  await Promise.all([s.deploy(), waits.deploy()]);
+  expect(await s.quietFor(30 * MIN)).toEqual([]);
+  // Its own time and ten minutes more, counted through the deploy.
+  expect(await s.quietFor(MIN)).toEqual([`thread.failed: "Task ${s.sessionId}" on devbox stalled: no progress for 40 min inside a tool, so fleetd interrupted it`]);
+  expect(await waits.t.stalls()).toEqual([]);
+  expect(waits.interrupted()).toBe(0);
+  s.close();
+  waits.close();
+});
+
+test("the time a machine was away counts for none of its turns' quiet", async () => {
+  const s = await through("away");
+  await s.quietFor(MIN);
+  await s.deploy(60 * MIN);
+  expect(await s.quietFor(9 * MIN - 1000)).toEqual([]);
+  expect(await s.quietFor(1000)).toHaveLength(1);
+  s.close();
 });

@@ -31,6 +31,7 @@ import {
   toAction,
   workPage,
 } from "fleetd/hub/executor/thread_view";
+import { parseMs } from "fleetd/hub/store/time";
 import type { RunInfo, ThreadEventFrame, ThreadItem, ThreadMessage } from "fleetd/shared/sessions";
 import type { Service } from "../../area.ts";
 import { links } from "../../link/links.ts";
@@ -44,8 +45,10 @@ type Ready = { state: "pending" } | { state: "open" } | { state: "failed"; error
 class Watch {
   view: ThreadView = newView();
   lastUsedMs: number;
-  /** Any machine or thread frame for the session counts as progress; starts at the follow's opening. */
+  /** Any machine or thread frame for the session counts as progress; starts at what its snapshot last recorded. */
   lastFrameMs: number;
+  /** When the follow began. */
+  readonly openedMs: number;
   /** Followed by the watchdog or an active run: stays open however long nobody reads it. */
   pinned = false;
   ready: Ready = { state: "pending" };
@@ -58,6 +61,7 @@ class Watch {
   constructor(now: number) {
     this.lastUsedMs = now;
     this.lastFrameMs = now;
+    this.openedMs = now;
   }
 
   /** Settles a pending watch; a ready one stays ready. */
@@ -85,8 +89,8 @@ class Watch {
   }
 }
 
-/** Set while the session is followed: when its last frame came, and the open tool calls of its active run. */
-export type Progress = { lastFrameMs: number; tool?: OpenTool };
+/** Set while the session is followed: since when, when its last sign of life came, and the open tool calls of its active run. */
+export type Progress = { lastFrameMs: number; openedMs: number; tool?: OpenTool };
 
 export type Tail = { items: TailRow[]; thread: Summary; truncated: boolean };
 export type Work = { rows: [string, TailRow][]; more: boolean; running: boolean };
@@ -188,6 +192,10 @@ export class Views {
       if (out.kind === "snapshot") {
         const { kind: _kind, ...snapshot } = out;
         applyThreadEvent(w.view, { type: "snapshot", ...snapshot });
+        // Quiet since before this follow (its link moved at a deploy): counted on from what was recorded last, without
+        // the time the machine was away, unless a frame came already.
+        const last = Math.max(...[snapshot.summary, ...snapshot.items].map((said) => parseMs(said.updatedAt) ?? this.now()));
+        if (w.lastFrameMs === w.openedMs) w.lastFrameMs = Math.min(w.openedMs, last + this.ex.awayHere(team, r.machineId));
         const frame: ThreadEventFrame = { sessionId: r.threadId, at: new Date(this.now()).toISOString(), event: { type: "snapshot", ...snapshot } };
         this.ex.tell(() => this.ex.sinks.thread?.(team, r.machineId, frame));
         // A push made while nobody followed it: the link was down, or another instance held it.
@@ -478,7 +486,7 @@ export class Views {
     const w = this.watches.get(keyOf(team, r));
     if (!w || !w.view.ready) return undefined;
     const tool = openTool(w.view, this.ex.trackedHere(team, r)?.activeRunId);
-    return { lastFrameMs: w.lastFrameMs, ...(tool ? { tool } : {}) };
+    return { lastFrameMs: w.lastFrameMs, openedMs: w.openedMs, ...(tool ? { tool } : {}) };
   }
 }
 
