@@ -220,7 +220,7 @@ async function loopsBack(tx: Tx, prUrl: string, after: string[]): Promise<string
  * What one pass of the checks came to: a Change, a refusal to throw once its events are in, or the PR to read (for a
  * Change already queued, `again`: a read that fails leaves it as it is).
  */
-type Decided = { change: Change } | { error: Error } | { read: true; again?: true };
+type Decided = { redirect: string } | { change: Change } | { error: Error } | { read: true; again?: true };
 
 /**
  * The enqueue's checks and, with the PR read, its write: in one transaction, under the PR's lock (and the team's
@@ -242,14 +242,7 @@ async function decide(
   const repo = parsed.repo.toLowerCase();
   const prNumber = parsed.number;
   const linked = (pull && await pendingDraft(tx, of.service, repo, pull)) ?? await canonical(tx, repo, prNumber);
-  if (linked !== prNumber) {
-    const change = await records.latestFor(tx, repo, linked);
-    if (change && sameRef(change.projectRef, projectRef)) {
-      if (source) await requireReviewOrders(tx, projectRef, change, source.direct);
-      return { change };
-    }
-    return { error: err("invalid", "This draft belongs to a change already in fleetd.") };
-  }
+  if (linked !== prNumber) return { redirect: pullUrl(repo, linked) };
   const prUrl = pullUrl(repo, prNumber);
   const refuse = async (refusal: Refusal, row?: Change): Promise<Decided> => {
     if (row) {
@@ -261,7 +254,12 @@ async function decide(
     await emit(tx, clock, projectRef, "change.refused", `Refused ${prUrl}: ${refusal.message}`, { prUrl, fix: refusal.fix });
     return { error: err("invalid", `The train refused ${prUrl}: ${refusal.message}`, refusal.fix) };
   };
-  const after = upstreams(input.after ?? []);
+  const after: string[] = [];
+  for (const url of upstreams(input.after ?? [])) {
+    const ref = records.parsePrUrl(url)!;
+    const upstream = pullUrl(ref.repo, await canonical(tx, ref.repo, ref.number));
+    if (!after.includes(upstream)) after.push(upstream);
+  }
   if (after.includes(prUrl)) return refuse({ message: "It names itself in `after`.", fix: "drop it from `after`" });
   // One enqueue with `after` at a time, from the loop check until its Change records them.
   if (after.length > 0) await lock(tx, "after");
@@ -446,6 +444,7 @@ export async function enqueue(deps: TrainDeps, service: Service, team: string, p
     }
     decided = await pass(pull, pull === undefined);
   }
+  if ("redirect" in decided) return enqueue(deps, service, team, projectRef, { ...input, prUrl: decided.redirect }, result, source);
   if ("error" in decided) throw decided.error;
   if ("read" in decided) throw new Error("the PR was read and the enqueue still asked for it");
   return decided.change;

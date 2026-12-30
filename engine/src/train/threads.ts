@@ -44,7 +44,7 @@ export type CommentResult = { thread: ChangeThread; comment: ChangeComment };
 /** One side of change threads: GitHub for pull requests, or fleetd's own tables for C-numbers. */
 export type ChangeThreadsBackend = {
   list(service: Service, team: string, repo: string, number: number): Promise<ChangeThread[]>;
-  comment(service: Service, team: string, repo: string, number: number, caller: Caller, input: CommentRequest): Promise<CommentResult>;
+  comment(service: Service, team: string, repo: string, number: number, caller: Caller, input: CommentRequest, taskId?: string): Promise<CommentResult>;
   /** Checks whether an uncertain prior comment attempt already landed on the host before repeating a keyed write. */
   reconcile?(
     service: Service,

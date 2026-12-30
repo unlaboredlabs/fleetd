@@ -89,7 +89,7 @@ import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEF
 import { batchMade, LEAD_RAN_OUT_WAIT, stopRuns } from "./batch_runs.ts";
 import { saveHead, evidence, landed as recordLanding } from "./history.ts";
 import { lock, stopping } from "./locks.ts";
-import { reviewed } from "./people.ts";
+import { DraftReview, reviewed, savePeople, schedulePeople } from "./people.ts";
 import { sayHeld } from "./note.ts";
 import { sayReady } from "./person_chat.ts";
 import { readyPass } from "./ready.ts";
@@ -995,6 +995,15 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   } catch (error) {
     // GitHub not answering is tried again. A refusal is judged only once GitHub says the PR isn't merged: a merge
     // another call made meanwhile is recorded as the merge it is.
+    if (error instanceof DraftReview) {
+      await write(async (at) => {
+        if (!(await still(at.tx, head, "merging"))) return;
+        await savePeople(at.tx, head.prUrl, service.clock.now(), error.findings);
+        await update(at.tx, service.clock, head.changeId, ["merging"], (c) => ({ ...c, state: "reviewing", lastError: error.message }));
+        await schedulePeople(at.tx, head.repo, service.clock.now());
+      });
+      return "moved";
+    }
     if (error instanceof GithubUnavailable) throw error;
     const refusal = error instanceof MergeRefused ? error : undefined;
     const message = refusal?.said ?? saidOf(error as Error);

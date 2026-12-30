@@ -4,6 +4,7 @@ CREATE TABLE change_threads (
   repo text NOT NULL,
   number bigint NOT NULL,
   thread_id text NOT NULL,
+  revision text,
   data jsonb NOT NULL,
   PRIMARY KEY (team_id, repo, number, thread_id),
   FOREIGN KEY (team_id, repo, number) REFERENCES own_changes ON DELETE CASCADE

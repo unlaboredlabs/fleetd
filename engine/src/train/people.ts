@@ -52,6 +52,18 @@ export async function ensurePeople(tx: Tx, repo: string, atMs: number): Promise<
   if (has.length === 0) await schedulePeople(tx, repo, atMs);
 }
 
+/** A review found just before a direct ref write goes back to the gate without spending a merge retry. */
+export class DraftReview extends Error {
+  constructor(readonly findings: PersonFinding[]) {
+    super("The GitHub draft has open reviews.");
+  }
+}
+
+export async function savePeople(tx: Tx, url: string, at: number, findings: PersonFinding[]) {
+  await tx`insert into review_people (pr_key, read_ms, data) values (${prKey(url)}, ${at}, ${JSON.stringify(findings)}::text::jsonb)
+    on conflict (team_id, pr_key) do update set read_ms = excluded.read_ms, data = excluded.data`;
+}
+
 /** What people have open on the PR, as its last read found it, and when that was; undefined: never read. */
 export async function openOf(tx: Tx, pr: string): Promise<{ open: PersonFinding[]; readMs: number } | undefined> {
   const [row] = await tx<{ data: PersonFinding[]; read_ms: string }[]>`select data, read_ms from review_people where pr_key = ${prKey(pr)}`;
@@ -198,8 +210,7 @@ export const peopleJob = (deps: TrainDeps, look: (tx: Tx, team: string, service:
             await tx`insert into review_people (pr_key, read_ms, data) values (${prKey(change.prUrl)}, ${clock.now()}, '[]'::jsonb)
               on conflict (team_id, pr_key) do update set read_ms = excluded.read_ms`;
           } else {
-            await tx`insert into review_people (pr_key, read_ms, data) values (${prKey(change.prUrl)}, ${clock.now()}, ${JSON.stringify(f)}::text::jsonb)
-              on conflict (team_id, pr_key) do update set read_ms = excluded.read_ms, data = excluded.data`;
+            await savePeople(tx, change.prUrl, clock.now(), f);
           }
         }
         if (failure === undefined || provesApproval(repo)) {

@@ -284,9 +284,9 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
         if (typeof made?.id !== "number") throw new Error("GitHub's answer to the review comment had no id");
         return made.id;
       }),
-    people: (service, team, repo, numbers) =>
+    people: (service, team, repo, numbers, before) =>
       call(service, team, repo, (g, auth) => {
-        return g.graphql(peopleQuery(numbers), { owner: ownerOf(repo), name: nameOf(repo) }, auth);
+        return g.graphql(peopleQuery(numbers, !!before), { owner: ownerOf(repo), name: nameOf(repo), ...before }, auth);
       }),
     required: (service, team, repo, base, fresh = false) =>
       // Kept for every instance once read whole (as the base's rules, ./merge.ts `RULES_TTL_MS`), until a merge is refused.

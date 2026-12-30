@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
-import { outsideJob, type Call, type Service, type Tx } from "../area.ts";
+import { addJob, outsideJob, type Call, type Service, type Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import type { Action } from "./actions.ts";
 import type { Pull, TrainGithub } from "./host.ts";
@@ -27,8 +27,9 @@ async function event(tx: Tx, service: Service, repo: string, number: number, hos
 async function link(tx: Tx, service: Service, change: own.OwnChange, hostPr: number) {
   const { repo, number } = change;
   const [linked] = await tx`update own_changes set host_pr = ${hostPr}
-    where repo = ${repo} and number = ${number} and host_pr is null and host_marker = ${change.hostMarker!} returning number`;
+    where repo = ${repo} and number = ${number} and host_pr is null and host_marker = ${change.hostMarker!} returning landed_sha`;
   if (linked) await event(tx, service, repo, number, hostPr, false);
+  if (linked?.landed_sha) await addJob(tx, CLOSE_DRAFT, { repo, number });
 }
 
 /** Match a pending creation only on the writer's branch in this repository. A fork copying the body is unrelated. */
@@ -67,10 +68,11 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
   const id = change.hostMarker ?? randomUUID();
   await service.db.transaction(team, async (tx) => {
     const [opened] = await tx`update own_changes set host_marker = ${id} where repo = ${repo} and number = ${number}
-      and landed_sha is null and host_pr is null and (host_marker is null or host_marker = ${id}) returning number`;
-    if (!opened) throw new ToolError("invalid", "This change has already landed or is being updated.");
+      and host_pr is null and (host_marker is null or host_marker = ${id}) returning number`;
+    if (!opened) throw new ToolError("invalid", "This change is being updated.");
   });
-  const body = `This draft follows ${changeLabel(number)}. It will merge in fleetd.\n\n${marker(id)}\n\n${change.body}`;
+  const status = change.landedSha ? `Landed as ${change.landedSha}.` : "It will merge in fleetd.";
+  const body = `This draft follows ${changeLabel(number)}. ${status}\n\n${marker(id)}\n\n${change.body}`;
   let made: number;
   try {
     made = await host.openPull(service, team, repo, change.branch, change.base, change.title, body, true);
@@ -115,12 +117,17 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
   const pull = await host.pull(service, team, repo, hostPr);
   const closed = pull.state === "closed";
   const hold = !!pull.labels?.some((l) => l.name.toLowerCase() === "hold");
-  if (!pull.merged && closed === !!change.hostClosed && hold === !!change.hostHold) return change;
+  if ((!pull.merged || pull.base.ref !== change.base) && closed === !!change.hostClosed && hold === !!change.hostHold) return change;
   return service.db.transaction(team, async (tx) => {
-    const [was] = await tx`select host_closed, landed_sha from own_changes where repo = ${repo} and number = ${number} for update`;
+    const [was] = await tx`select host_closed, landed_sha, base from own_changes where repo = ${repo} and number = ${number} for update`;
     if (was && !was.landed_sha) {
       await tx`update own_changes set host_closed = ${closed}, host_hold = ${hold} where repo = ${repo} and number = ${number}`;
-      if (pull.merged) {
+      if (pull.merged && (!was.host_closed || pull.base.ref === was.base)) {
+        // GitHub merged the writer's actual head. It supersedes our prepared commit.
+        await tx`update own_changes set tip = ${pull.head.sha}, landing_sha = null, landing_base = null
+          where repo = ${repo} and number = ${number}`;
+      }
+      if (pull.merged && pull.base.ref === was.base) {
         if (!pull.merge_commit_sha) throw new Error(`Waiting for the merge commit of ${repo}#${hostPr}`);
         if (pull.merged_by) {
           const { login, type } = pull.merged_by;
@@ -129,7 +136,7 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
         await own.landed(tx, repo, number, pull.merge_commit_sha, pull.merged_at ? Date.parse(pull.merged_at) : service.clock.now());
       } else if (closed && !was.host_closed) {
         await own.label(tx, repo, number, "hold", true);
-        const why = `#${hostPr} was closed on GitHub`;
+        const why = pull.merged ? `#${hostPr} merged into ${pull.base.ref} instead of ${was.base}` : `#${hostPr} was closed on GitHub`;
         await remember(tx, repo, number, { what: "held", at: new Date(service.clock.now()).toISOString(), text: why, why });
       }
       if (closed !== was.host_closed) await event(tx, service, repo, number, hostPr, closed);

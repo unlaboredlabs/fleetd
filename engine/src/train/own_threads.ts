@@ -7,17 +7,20 @@ import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, prUrl } from "fleetd/shared/git_host";
 import { redact } from "fleetd/shared/redact";
 import { type Caller, isHuman, type Tx } from "../area.ts";
-import { pending } from "./own.ts";
+import { currentWriter, latestFor } from "./records.ts";
+import { get, pending } from "./own.ts";
 import { schedulePeople } from "./people.ts";
 import type { ChangeThreadsBackend } from "./threads.ts";
 
-const who = (caller: Caller): ChangeWho =>
-  isHuman(caller) && caller.person ? { person: caller.person } : { agent: { title: caller.name } };
+const who = (caller: Caller, taskId?: string): ChangeWho =>
+  isHuman(caller) && caller.person ? { person: caller.person } : { agent: { title: caller.name, ...(taskId && { taskId }) } };
 
 async function list(tx: Tx, repo: string, number: number): Promise<ChangeThread[]> {
-  const rows = await tx<{ data: ChangeThread }[]>`select data from change_threads where repo = ${repo.toLowerCase()} and number = ${number}
-    order by data #>> '{comments,0,at}', thread_id`;
-  return rows.map((r) => r.data);
+  const rows = await tx<{ data: ChangeThread; moved: boolean }[]>`
+    select data, revision is distinct from coalesce(landing_sha, tip) as moved
+    from change_threads join own_changes using (team_id, repo, number)
+    where repo = ${repo.toLowerCase()} and number = ${number} order by data #>> '{comments,0,at}', thread_id`;
+  return rows.map(({ data, moved }) => moved && data.path ? { ...data, outdated: true } : data);
 }
 
 export async function ownFindings(tx: Tx, repo: string, number: number): Promise<PersonFinding[]> {
@@ -28,7 +31,7 @@ export async function ownFindings(tx: Tx, repo: string, number: number): Promise
     const people = t.comments.filter((c) => c.by.person);
     findings.push({
       kind: "thread", threadId: t.id, by: person.name, url: prUrl(repo, number),
-      ...(t.path ? { path: t.path, line: t.line } : {}),
+      ...(t.path ? { path: t.path, line: t.line } : {}), ...(t.outdated && { outdated: true }),
       said: people.map((c) => said(c.by.person!.name, c.text)),
       keys: people.map((c) => `comment:${c.id}`),
     });
@@ -49,15 +52,18 @@ function find(threads: ChangeThread[], id: string): ChangeThread {
 }
 
 async function save(tx: Tx, repo: string, number: number, thread: ChangeThread, now: number) {
-  await tx`insert into change_threads (repo, number, thread_id, data)
-    values (${repo.toLowerCase()}, ${number}, ${thread.id}, ${JSON.stringify(thread)}::text::jsonb)
+  // Only the first comment anchors the thread. A reply on a later revision never moves it.
+  await tx`insert into change_threads (repo, number, thread_id, data, revision)
+    select repo, number, ${thread.id}, ${JSON.stringify(thread)}::text::jsonb, coalesce(landing_sha, tip)
+    from own_changes where repo = ${repo.toLowerCase()} and number = ${number}
     on conflict (team_id, repo, number, thread_id) do update set data = excluded.data`;
   await schedulePeople(tx, repo, now);
 }
 
 export const ownThreads: ChangeThreadsBackend = {
   list: (service, team, repo, n) => service.db.transaction(team, (tx) => list(tx, repo, n)),
-  comment: (service, team, repo, n, caller, input) => service.db.transaction(team, async (tx) => {
+  // Only the internal agent tool supplies a task ID. A workspace key alone never identifies the writer.
+  comment: (service, team, repo, n, caller, input, taskId) => service.db.transaction(team, async (tx) => {
     await lock(tx, repo, n);
     const threads = await list(tx, repo, n);
     const { text, replyTo, commentId, ...location } = input;
@@ -68,7 +74,7 @@ export const ownThreads: ChangeThreadsBackend = {
       }
     }
     const now = service.clock.now();
-    const comment: ChangeComment = { id: commentId ?? randomUUID(), at: new Date(now).toISOString(), by: who(caller), text: redact(text) };
+    const comment: ChangeComment = { id: commentId ?? randomUUID(), at: new Date(now).toISOString(), by: who(caller, taskId), text: redact(text) };
     const thread: ChangeThread = replyTo ? find(threads, replyTo) : { id: randomUUID(), ...location, comments: [] };
     thread.comments.push(comment);
     await save(tx, repo, n, thread, now);
@@ -79,8 +85,13 @@ export const ownThreads: ChangeThreadsBackend = {
     const thread = find(await list(tx, repo, n), id);
     if (!!thread.resolved === resolved) return thread;
     const now = service.clock.now();
-    if (resolved && thread.comments[0]?.by.person && !thread.comments.some((c) => c.by.agent)) {
-      throw new ToolError("invalid", "Wait for the writer’s reply before resolving this thread.");
+    const author = thread.comments[0]?.by.person;
+    if (resolved && author && author.personId !== caller.person?.personId) {
+      const change = await latestFor(tx, repo, n);
+      const writer = change ? await currentWriter(tx, change) : (await get(tx, repo, n))?.taskId;
+      if (!writer || !thread.comments.some((c) => c.by.agent?.taskId === writer)) {
+        throw new ToolError("invalid", "Only the person who asked can resolve this before the writer replies.");
+      }
     }
     if (resolved) thread.resolved = { at: new Date(now).toISOString(), by: who(caller) };
     else delete thread.resolved;

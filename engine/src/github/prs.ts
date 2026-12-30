@@ -687,18 +687,18 @@ export async function prList(deps: Deps, call: Outside, input: { projectRef: Pro
     if (!local.length && !drafts.size) return read;
     const key = repo.toLowerCase();
     const ours = cursor ? [] : local.filter((r) => r.repo === key && !!r.pull.closedAt === closed).map((r) => r.pull);
-    const others = read.value?.pulls.filter((p) => !drafts.has(`${key}#${p.number}`)) ?? [];
+    const others = read.value?.pulls ?? [];
     return { ...read, value: { ...read.value, pulls: [...ours, ...others] } };
   } };
   const page = await listPage(combined, repos, changes, closedSince, ctx, after, (pulls) => {
     for (const [repo, pull] of pulls) heads.set(`${repo.toLowerCase()}#${pull.number}`, pull.headRefOid);
     return landings(call, pulls);
-  });
+  }, undefined, drafts);
   for (const row of page.rows) {
     if (!isOwn(row.number)) continue;
     const stored = local.find((r) => r.repo === row.repo.toLowerCase() && r.pull.number === row.number);
     if (stored?.hostPr) row.hostPr = { number: stored.hostPr, url: prUrl(row.repo, stored.hostPr) };
-    if (stored?.held) row.hold = { at: row.updatedAt };
+    if (stored?.held && !stored.pull.closedAt) row.hold = { at: row.updatedAt };
   }
   if (heads.size && page.rows.some((row) => row.queue && ["reviewing", "needs_rebase", "ci_failed"].includes(row.queue.state))) {
     await inTeam(call, (tx) => shipping(tx, now, page.rows, heads));
@@ -764,6 +764,9 @@ function tellListed(call: Outside, project: ProjectRef, behind: Promise<boolean>
   });
 }
 
+// A merge on GitHub clears the prepared landing commit. The linked PR keeps the diff even when its tip is on main.
+const mergedDraftOf = (row?: own.OwnChange) => row?.landedSha && !row.landing ? row.hostPr : undefined;
+
 function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?: boolean }> {
   const closed = row.closedMs !== undefined ? isoMs(row.closedMs) : undefined;
   const merged = row.landedSha !== undefined;
@@ -776,7 +779,7 @@ function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?
       ...(closed && { closedAt: closed, ...(merged && { mergedAt: closed }) }), statusCheckRollup: [],
     },
     body: row.body, baseRefName: row.base, additions: 0, deletions: 0, changedFiles: 0, reviews: [],
-    held: row.hostHold || row.labels.includes("hold"), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
+    held: !closed && (row.hostHold || row.labels.includes("hold")), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
   } };
 }
 
@@ -800,7 +803,8 @@ export async function prGet(
     await new PrReads(deps, call.service, call.team).detail(repo, number, version);
   const detail = read.value;
   let fileCounts: { additions: number; deletions: number; changedFiles: number } | undefined;
-  if (local && detail) {
+  const mergedDraft = mergedDraftOf(local);
+  if (local && detail && !mergedDraft) {
     const files = await new PrReads(deps, call.service, call.team).comparison(local);
     if (files.value && files.value.length < COMPARE_LIMIT) {
       fileCounts = {
@@ -812,8 +816,12 @@ export async function prGet(
     read.error ??= files.error;
   }
   if (local?.hostPr && detail) {
-    const linked = await new PrReads(deps, call.service, call.team).detail(repo, local.hostPr);
+    const linked = await new PrReads(deps, call.service, call.team).detail(repo, local.hostPr, local.landedSha);
     if (linked.value) {
+      if (mergedDraft) {
+        const { additions, deletions, changedFiles } = linked.value;
+        fileCounts = { additions, deletions, changedFiles };
+      }
       detail.reviews = linked.value.reviews;
       detail.pull.reviewDecision = linked.value.pull.reviewDecision;
     }
@@ -825,7 +833,10 @@ export async function prGet(
   if (input.threads === true && (isOwn(number) || onGithub(repo))) {
     try {
       loadedThreads = await listThreads(threadsBackend, call.service, call.team, repo, number);
-      if (local?.hostPr) loadedThreads.push(...await listThreads(threadsBackend, call.service, call.team, repo, local.hostPr));
+      if (local?.hostPr) {
+        loadedThreads.push(...await listThreads(threadsBackend, call.service, call.team, repo, local.hostPr));
+        loadedThreads.sort((a, b) => a.comments[0]!.at.localeCompare(b.comments[0]!.at));
+      }
     } catch (error) {
       threadsError = error instanceof Error ? error.message : `${hostOf(repo).name} couldn't read threads.`;
     }
@@ -878,7 +889,7 @@ export async function prGet(
   if (local && detail) {
     detail.pull.statusCheckRollup = record.checks.map(({ name, result, url, at }) => ({
       name, conclusion: result, detailsUrl: url, completedAt: at,
-      status: ["queued", "pending", "requested", "waiting", "in_progress", "not_started", "skipped", "neutral"].includes(result) ? "queued" : "completed",
+      status: ["queued", "pending", "requested", "waiting", "in_progress"].includes(result) ? "queued" : "completed",
     }));
     pr.checks = join.checksSummary(detail.pull.statusCheckRollup);
   }
@@ -911,8 +922,8 @@ export async function prGet(
 }
 
 /** The PR's head and changed-file count from its detail, or why GitHub couldn't say. */
-async function headOf(reads: PrReads, repo: string, number: number): Promise<{ head: string; files: number }> {
-  const read = await reads.detail(repo, number);
+async function headOf(reads: PrReads, repo: string, number: number, version?: string): Promise<{ head: string; files: number }> {
+  const read = await reads.detail(repo, number, version);
   const d = read.value;
   if (d && d.pull.headRefOid !== "") return { head: d.pull.headRefOid, files: Math.max(d.changedFiles, 0) };
   throw new ToolError("failed", read.error ?? `${hostOf(repo).name} has no files for ${repo}#${number}.`, "Try again in a minute; pr_get shows what fleetd records meanwhile.");
@@ -930,9 +941,10 @@ async function filesOf(deps: Deps, call: Outside, repo: string, input: number) {
     return { number, local: isOwn(number) ? await own.get(tx, repo, number) : undefined };
   });
   const reads = new PrReads(deps, call.service, call.team);
-  if (!isOwn(number)) {
-    const { head, files } = await headOf(reads, repo, number);
-    return { head, total: files, page: (i: number) => reads.files(repo, number, head, i), truncated: false };
+  const host = mergedDraftOf(local) ?? number;
+  if (!isOwn(host)) {
+    const { head, files } = await headOf(reads, repo, host, local?.landedSha);
+    return { head, total: files, page: (i: number) => reads.files(repo, host, head, i), truncated: false };
   }
   if (!local) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
   const result = await reads.comparison(local);

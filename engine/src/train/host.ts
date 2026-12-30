@@ -342,7 +342,7 @@ export type TrainGithub = {
    */
   comment(service: Service, team: string, repo: string, number: number, body: string, id: number | undefined, ref?: string): Promise<number | string>;
   /** People's reviews on the repo's PRs `numbers`: the data of the hub's query (`peopleQuery`). */
-  people(service: Service, team: string, repo: string, numbers: number[]): Promise<unknown>;
+  people(service: Service, team: string, repo: string, numbers: number[], before?: { reviews?: string; threads?: string }): Promise<unknown>;
   /** The checks the base requires: its branch protection's and its rulesets' required status checks. */
   required(service: Service, team: string, repo: string, base: string, fresh?: boolean): Promise<RequiredChecks>;
   /**

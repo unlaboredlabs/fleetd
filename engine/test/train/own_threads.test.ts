@@ -51,6 +51,9 @@ test("a person's open thread is a live finding and prevents the last step, acros
     expect((await attempt())?.tried).toEqual([made.sha]);
     await threads.resolve(one.service, a, repo, n, human, thread.id, false);
     expect(await attempt()).toBeUndefined();
+    await one.service.db.transaction(a, (tx) => own.pushed(tx, repo, n, "new"));
+    expect((await threads.list(two.service, a, repo, n)).find((t) => t.id === thread.id)?.outdated).toBe(true);
+    expect((await threads.resolve(two.service, a, repo, n, human, thread.id, true)).outdated).toBe(true);
   } finally {
     await two.stop();
     await one.stop();
@@ -79,11 +82,19 @@ test("an interrupted keyed comment retries by id, even with identical text from 
     expect(await threads.own!.list(service, id, repo, number)).toHaveLength(2);
     const resolve = { repo, number, thread: first.thread.id, resolved: true };
     await expect(prThreadResolve(threads, call(agent), resolve)).rejects.toThrow("Only a person");
-    await expect(prThreadResolve(threads, call(human), resolve)).rejects.toThrow("reply");
-    await prComment(threads, call(human), { repo, number, text: "One more question", replyTo: first.thread.id });
-    await expect(prThreadResolve(threads, call(human), resolve)).rejects.toThrow("reply");
-    await prComment(threads, call(agent), { repo, number, text: "Fixed", replyTo: first.thread.id });
+    const bo = { ...human, person: { name: "Bo", personId: "p_234567cd" } };
+    await expect(prThreadResolve(threads, call(bo), resolve)).rejects.toThrow("writer");
     expect((await prThreadResolve(threads, call(human), resolve)).thread.resolved?.by).toEqual({ person: human.person });
+    await service.db.transaction(id, (tx) => tx`update own_changes set task_id = 'T12' where number = ${number}`);
+    await prThreadResolve(threads, call(human), { ...resolve, resolved: false });
+    expect((await prThreadResolve(threads, call(human), resolve)).thread.resolved?.by).toEqual({ person: human.person });
+    const other = { ...resolve, thread: second.thread.id };
+    const reply = { repo, number, text: "Fixed", replyTo: other.thread };
+    await prComment(threads, call(agent), reply);
+    await threads.own!.comment(service, id, repo, number, agent, { text: "Seen", replyTo: other.thread }, "T13");
+    await expect(prThreadResolve(threads, call(human), other)).rejects.toThrow("writer");
+    await threads.own!.comment(service, id, repo, number, agent, { text: "Done", replyTo: other.thread }, "T12");
+    expect((await prThreadResolve(threads, call(human), other)).thread.resolved?.by).toEqual({ person: human.person });
   } finally {
     await one.stop();
   }

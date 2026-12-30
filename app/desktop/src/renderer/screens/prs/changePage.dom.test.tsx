@@ -595,8 +595,7 @@ it("shows Allowed by when a person let it land or a rule was waived", async () =
   expect(dom.host.textContent).toContain("Sam · Waived migrations check");
 });
 
-it("hides Reply and Resolve on general GitHub PR comments while keeping them on PR review threads", async () => {
-  const PR_NUM = 3726;
+it.each([3726, C12])("hides Reply and Resolve only on general GitHub comments on %i", async (PR_NUM) => {
   const PR_URL = `https://github.com/${REPO}/pull/${String(PR_NUM)}`;
   detail = {
     pr: makeRow(PR_NUM, { url: PR_URL }),

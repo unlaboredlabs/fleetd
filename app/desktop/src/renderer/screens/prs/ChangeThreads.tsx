@@ -23,9 +23,10 @@ interface ThreadProps {
   readonly onJump?: (() => void) | undefined;
 }
 
-/** Whether a thread can be replied to and resolved (all threads on fleetd-own changes, and line review threads on GitHub PRs). */
-export const isResolvableThread = (number: number, thread: Pick<ChangeThread, "path">): boolean =>
-  isOwn(number) || thread.path !== undefined;
+/** A GitHub issue comment is its own thread id (mapIssueComment), even on a linked change.
+ * Local conversations always have a separate thread id. */
+export const isResolvableThread = (number: number, thread: ChangeThread): boolean =>
+  thread.path !== undefined || (isOwn(number) && thread.id !== thread.comments[0]?.id);
 
 /** One comment thread (either whole-change or inline under a diff line). */
 export function ThreadCard({ repo, number, thread, canComment, now, models, inline = false, onJump }: ThreadProps) {
