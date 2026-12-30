@@ -34,7 +34,7 @@ export const pullRequestRules = { groups: true, skipped: "merged" } as const;
 type Make = (setup: Setup) => Promise<Landing>;
 type Register = (name: string, run: () => Promise<void>, timeout: number) => void;
 
-export function landingCases(test: Register, make: Make, rules: { groups: boolean; skipped: "merged" | "ci_failed" | "pending" }) {
+export function landingCases(test: Register, make: Make, rules: { groups: boolean; skipped: "merged" | "ci_failed" }) {
   const withRepo = async (setup: Setup, body: (w: Landing, start: string) => Promise<void>) => {
     const w = await make(setup);
     try {
@@ -135,11 +135,10 @@ export function landingCases(test: Register, make: Make, rules: { groups: boolea
     await end(w, start, await w.run("withdraw"), ["abandoned"], {});
   });
 
-  const { skipped } = rules;
-  if (skipped !== "pending") scenario("a skipped required check follows the repo's landing rules", async (w, start) => {
+  scenario("a skipped required check follows the repo's landing rules", async (w, start) => {
     const files = { SKIP: "skip\n" };
     await w.submit(files);
-    await end(w, start, await w.run(), [skipped], skipped === "merged" ? files : {});
+    await end(w, start, await w.run(), [rules.skipped], rules.skipped === "merged" ? files : {});
   });
 
   test("a restart at each step, before and after each host write, still lands the reviewed change once", async () => {
