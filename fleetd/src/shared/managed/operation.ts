@@ -153,9 +153,10 @@ export type Gated = { t: "gated"; n: number; own: number; incomplete?: boolean }
  *  - "other": this name is another command's.
  *  - "saved": it ended, and that was saved. It never runs again.
  *  - "files": a lot of ours it needs isn't there. Nothing was begun: send that, then the begin again.
+ *    Without an op, the place could not apply the lot and closes the link. `detail` is a reason code, never a path.
  *  - "full": LIMITS.open are open. Nothing was begun: again once one is saved.
  *  - "room": the disk ran out of space while taking a lot, or is poisoned from a failed initial restore. */
-export type Refused = { t: "refused"; why: (typeof WHY)[number]; op?: string; protocol?: number };
+export type Refused = { t: "refused"; why: (typeof WHY)[number]; op?: string; protocol?: number; detail?: string };
 const WHY = ["holder", "protocol", "disk", "other", "saved", "files", "full", "room"] as const;
 
 export type Keeperward = Ready | Taken | Output | End | Unknown | Home | Gated | Refused | Lot | Got;
@@ -301,7 +302,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "gated":
       return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes) };
     case "refused":
-      return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
+      return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "detail", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
     case "lot":
       return lot(m, data);
     case "got":

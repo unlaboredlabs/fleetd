@@ -1,16 +1,36 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { landingCases, pullRequestRules, type Landing, type Setup } from "fleetd/fakes/train";
+import type { Change } from "fleetd/contracts";
+import { changeLabel, isOwn } from "fleetd/shared/git_host";
 import { database, type TestDb } from "../harness.ts";
+import { GithubError } from "../../src/github/index.ts";
+import { GithubUnavailable } from "../../src/train/host.ts";
+import { landBranch } from "../../src/train/own_host.ts";
 import { World } from "./landing_world.ts";
 
 let db: TestDb;
 beforeAll(async () => void (db = await database()));
 afterAll(async () => await db?.drop());
 
-const writes = /^(rebase|merge|deleteBranch|createBranch|mergeInto|status|comment|addLabel|removeLabel|createLabel|openPull|close|editBody|retarget)$/;
+const writes = /^(make|point|drop|advance|updateRefs|rebase|merge|deleteBranch|createBranch|mergeInto|status|comment|addLabel|removeLabel|createLabel|openPull|close|editBody|retarget)$/;
 
-async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
+async function checkDirect(w: World, c: Change, noCi = false) {
+  const { host } = w;
+  const sha = c.mergedSha!;
+  expect(c.headSha).toBe(sha);
+  expect(await host.git("log", "-1", "--format=%(trailers:key=Change,valueonly)", sha)).toBe(changeLabel(c.prNumber));
+  expect((await host.git("show", "-s", "--format=%P", sha)).split(" ")).toHaveLength(1);
+  const [record] = await w.db.admin`select landed_sha from own_changes where team_id = ${w.teamId} and repo = ${c.repo} and number = ${c.prNumber}`;
+  expect(record?.landed_sha).toBe(sha);
+  if (!noCi) {
+    const check = host.checks.get(sha);
+    expect(check?.result).toBe("success");
+    expect(check!.doneMs).toBeLessThanOrEqual(host.landedAt.get(sha)!);
+  }
+}
+
+async function landingOn(way: "pr" | "direct", { crash, noCi }: Setup): Promise<Landing> {
   const w = await World.make(db, { checkMs: 60_000 });
   const { host } = w;
   if (noCi) [host.requires, host.workflows] = [[], []];
@@ -20,7 +40,7 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
     async submit(files) {
       const branch = "agent-" + ids.length;
       await w.write(branch, files);
-      ids.push(await w.ready(branch, "Add " + branch));
+      ids.push(await w[way](branch, "Add " + branch));
     },
     async redo(i, files) {
       await w.write("agent-" + i, files);
@@ -30,7 +50,7 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
     async run(during) {
       // For concurrent submissions let all the initial reviews and branch checks finish before
       // the repo worker takes the line. A runner's speed must never decide whether a batch forms.
-      if (ids.length > 1 && (await w.records()).every((c) => c.state === "queued")) {
+      if (way === "pr" && ids.length > 1 && (await w.records()).every((c) => c.state === "queued")) {
         for (const check of host.checks.values()) check.doneMs = w.now();
         await w.finishReviews();
       }
@@ -47,8 +67,16 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
         });
       }
       const changes = await w.records();
+      if (way === "direct") expect(host.pulls.size).toBe(0);
       for (const c of changes) {
-        if (!c.mergedSha || noCi) continue;
+        expect(isOwn(c.prNumber)).toBe(way === "direct");
+        if (!c.mergedSha) continue;
+        if (way === "direct") {
+          await checkDirect(w, c, noCi);
+          if (!crash) expect(await host.tip(landBranch(c.prNumber))).toBeUndefined();
+          continue;
+        }
+        if (noCi) continue;
         const head = host.tested.get(c.mergedSha)!;
         expect(await host.treeOf(head)).toEqual(await host.treeOf(c.mergedSha));
         expect(host.checks.get(head)?.result).toBe((await host.git("ls-tree", "--name-only", head)).includes("SKIP") ? "skipped" : "success");
@@ -65,7 +93,7 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
     const nth = (seen.get(at) ?? 0) + 1;
     seen.set(at, nth);
     const method = at.split(" ")[1]!;
-    if (!writes.test(method) && !(nth === 1 && ["pull", "diff", "checks", "commit"].includes(method))) return;
+    if (!writes.test(method) && !(nth === 1 && (way === "direct" || ["pull", "diff", "checks", "commit"].includes(method)))) return;
     const point = at + " " + nth;
     landing.points.push(point);
     if (crash !== point) return;
@@ -75,13 +103,15 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
   return landing;
 }
 
-landingCases(test, pullRequests, pullRequestRules);
+describe("pull requests", () => landingCases(test, (setup) => landingOn("pr", setup), pullRequestRules));
+// The direct adapter gets the skipped-check case with strict checks by commit.
+describe("direct", () => landingCases(test, (setup) => landingOn("direct", setup), { groups: false, skipped: "pending" }));
 
 test("a repo on pull requests keeps the same ordered GitHub calls, arguments and repeats", async () => {
   const w = await World.make(db);
   try {
     await w.write("agent-a", { a: "one\n" });
-    const id = await w.ready("agent-a", "Add a");
+    const id = await w.pr("agent-a", "Add a");
     // A person holds the PR through review, then releases it to the repo worker.
     w.host.pulls.get(1)!.labels.add("hold");
     await w.finishReviews();
@@ -92,3 +122,253 @@ test("a repo on pull requests keeps the same ordered GitHub calls, arguments and
     await w.stop();
   }
 }, 60_000);
+
+function trainCase(name: string, run: (w: World, start: string) => Promise<void>, mergeMode = "test_first") {
+  test(name, async () => {
+    const w = await World.make(db, { mergeMode, checkMs: 60_000 });
+    try {
+      await run(w, (await w.host.tip("main"))!);
+    } finally {
+      await w.stop();
+    }
+  }, 60_000);
+}
+
+trainCase("even in verify_after a direct change needs green checks before main", async (w, start) => {
+  // GitHub itself would allow this push. The train has to refuse it.
+  w.host.requires = [];
+  await w.write("agent-a", { FAIL: "red\n" });
+  const id = await w.direct("agent-a", "Break the build");
+  await w.until(async () => ["ci_failed", "merged"].includes((await w.change(id)).state));
+  expect(await w.host.tip("main")).toBe(start);
+  expect((await w.change(id)).state).toBe("ci_failed");
+  expect(w.host.pulls.size).toBe(0);
+}, "verify_after");
+
+trainCase("main moves just before the push, so a fresh commit is checked and lands on top", async (w, start) => {
+  await w.write("agent-a", { a: "one\n" });
+  const id = await w.direct("agent-a", "Add a");
+  let outside: string | undefined;
+  w.onCall = async (at) => {
+    if (at === "before updateRefs" && !outside) outside = await w.write("main", { other: "other\n" });
+  };
+  await w.until(async () => (await w.change(id)).state === "merged");
+  const change = await w.change(id);
+  expect(outside).toBeDefined();
+  expect(await w.host.git("rev-list", "--reverse", start + "..main")).toBe(outside + "\n" + change.mergedSha);
+  expect(await w.host.git("show", "main:a")).toBe("one");
+  expect(await w.host.git("show", "main:other")).toBe("other");
+  await checkDirect(w, change);
+  expect(w.host.pulls.size).toBe(0);
+});
+
+trainCase("the owner deletes one branch and lands another outside the train", async (w, start) => {
+  await w.write("agent-a", { a: "one\n" });
+  const tip = await w.write("agent-b", { b: "two\n" });
+  await w.direct("agent-a", "Add a");
+  await w.direct("agent-b", "Add b");
+  await w.until(async () => (await w.records()).some((c) => c.state === "ci"));
+  await w.host.git("update-ref", "-d", "refs/heads/agent-a");
+  await w.host.set("main", tip);
+  await w.until(async () => (await w.records()).map((c) => c.state).join() === "abandoned,merged");
+  await w.pass(10 * 60_000);
+  expect((await w.records()).map((c) => [c.state, c.mergedSha])).toEqual([["abandoned", undefined], ["merged", tip]]);
+  expect(await w.host.git("rev-list", start + "..main")).toBe(tip);
+  expect(w.host.pulls.size).toBe(0);
+});
+
+trainCase("one bot and one order land a direct change and a pull request in different repos", async (w) => {
+  const other = await w.addRepo("acme/cli");
+  await w.write("agent-a", { a: "one\n" });
+  await other.push("agent-b", await other.commit(await other.tip("main"), { b: "two\n" }, "Add b"));
+  await w.direct("agent-a", "Add a");
+  await w.pr("agent-b", "Add b", { host: other });
+  await w.until(async () => (await w.records()).every((c) => c.state === "merged"));
+  const changes = await w.records();
+  expect(changes.map((c) => [c.repo, changeLabel(c.prNumber), c.mergedSha])).toEqual([
+    [w.host.repo, "C1", await w.host.tip("main")],
+    [other.repo, "#1", await other.tip("main")],
+  ]);
+  await checkDirect(w, changes[0]!);
+  expect(changes[0]!.workstreamId).toBe(changes[1]!.workstreamId);
+  for (const host of [w.host, other]) expect(await host.git("rev-list", "--count", "main")).toBe("2");
+  expect(await w.host.git("diff", "--name-only", "main^", "main")).toBe("a");
+  expect(await other.git("diff", "--name-only", "main^", "main")).toBe("b");
+  expect(w.host.pulls.size).toBe(0);
+  expect(other.pulls.get(1)?.mergedSha).toBe(changes[1]!.mergedSha);
+});
+
+trainCase("an outside pull request and a direct change share a queue and land separately", async (w, start) => {
+  await w.write("outside", { a: "one\n" });
+  const pr = await w.pr("outside", "Add a", { outside: true });
+  await w.plan(pr);
+  await w.write("agent-b", { b: "two\n" });
+  await w.direct("agent-b", "Add b");
+  await w.finishReviews();
+  await w.until(async () => (await w.records()).every((c) => c.state === "merged"));
+  const changes = await w.records();
+  expect(changes.map((c) => changeLabel(c.prNumber))).toEqual(["#1", "C1"]);
+  await checkDirect(w, changes[1]!);
+  expect(changes[0]!.taskId).toBeUndefined();
+  for (const c of changes) expect(c.reviews.some((r) => r.taskId && r.taskId !== c.taskId && r.patchId === c.patchId && !r.blocking)).toBe(true);
+  expect(w.host.pulls.size).toBe(1);
+  expect(w.host.pulls.get(1)?.mergedSha).toBe(changes[0]!.mergedSha);
+  expect((await w.host.git("rev-list", start + "..main")).split("\n").sort()).toEqual(changes.map((c) => c.mergedSha!).sort());
+  expect(await w.host.git("diff", "--name-only", start, "main")).toBe("a\nb");
+});
+
+for (const way of ["pr", "direct"] as const) {
+  const base = "agent-base";
+  for (const history of ["one direct change", "deleted branch", "only PRs"] as const) {
+    trainCase(`${way} child moves to main after its parent lands (${history})`, async (w, start) => {
+      if (history === "only PRs") {
+        await w.write(base, { withdrawn: "old\n" });
+        const old = await w.pr(base, "Withdrawn");
+        await w.person(old, "withdraw");
+        await w.until(async () => (await w.change(old)).state === "abandoned");
+      }
+      const tip = await w.write(base, { parent: "one\n" });
+      const parent = await w[history === "only PRs" ? "pr" : "direct"](base, "Parent");
+      await w.write("agent-child", { child: "two\n" }, tip);
+      await w.until(async () => (await w.change(parent)).state === "merged");
+      const child = await w[way]("agent-child", "Child", { base });
+      if (history === "deleted branch") await w.host.git("update-ref", "-d", "refs/heads/" + base);
+      await w.until(async () => (await w.change(child)).state === "merged");
+      const c = await w.change(child);
+      expect((await w.pull(child)).base.ref).toBe("main");
+      expect(await w.host.git("rev-list", "--reverse", start + "..main")).toBe((await w.change(parent)).mergedSha + "\n" + c.mergedSha);
+      expect(await w.host.git("diff", "--name-only", start, "main")).toBe("child\nparent");
+      if (way === "direct") await checkDirect(w, c);
+    });
+  }
+
+  // With direct history, reuse makes the parent ambiguous even if the child's own parent landed.
+  for (const landed of [false, true]) trainCase(`${way} child stays held on a reused branch after its parent ${landed ? "landed with a lost reply" : "was withdrawn"}`, async (w, start) => {
+    const original = await w.write(base, { original: "one\n" });
+    const first = await w.direct(base, "Original");
+    await w.write("agent-child", { child: "two\n" }, original);
+    const reuse = () => w.write(base, { replacement: "three\n" }, start);
+    let interrupted = false;
+    if (landed) {
+      w.onCall = async (at, server) => {
+        if (at === "after advance" && server === "one") {
+          // The write succeeded, but the reply was lost. By recovery even the writer ref has changed.
+          await reuse();
+          interrupted = true;
+          w.die();
+        }
+      };
+    } else await w.person(first, "withdraw");
+    await w.until(async () => (await w.change(first)).state === (landed ? "merged" : "abandoned"));
+    expect(interrupted).toBe(landed);
+    if (!landed) await reuse();
+    const second = await w.pr(base, "Replacement");
+    if (landed) await w.person(second, "withdraw");
+    await w.until(async () => (await w.change(second)).state === (landed ? "abandoned" : "merged"));
+    const child = await w[way]("agent-child", "Child", { base });
+    await w.pass(10 * 60_000);
+    const record = await w.change(child);
+    const parent = await w.change(landed ? first : second);
+    expect(record.state).toBe("ready");
+    expect((await w.pull(child)).base.ref).toBe(base);
+    expect(record.lastError).toMatch(/held/i);
+    expect(record.mergedSha).toBeUndefined();
+    expect(await w.host.git("rev-list", start + "..main")).toBe(parent.mergedSha!);
+    expect(await w.host.git("diff", "--name-only", start, "main")).toBe(landed ? "original" : "replacement");
+
+    // The writer puts just the child's patch on main and changes its target explicitly.
+    await w.write("agent-child", { child: "two\n" });
+    await w.retarget(child, "main");
+    await w.until(async () => (await w.change(child)).state === "merged");
+    const updated = await w.change(child);
+    expect(await w.host.git("rev-list", parent.mergedSha + "..main")).toBe(updated.mergedSha!);
+    expect(await w.host.git("diff", "--name-only", parent.mergedSha!, "main")).toBe("child");
+    if (way === "direct") await checkDirect(w, updated);
+  });
+
+  trainCase(`${way} sees an unrelated commit with the same contents before preparation`, async (w, start) => {
+    const files = { a: "one\n" };
+    const tip = await w.write("agent-a", files);
+    const id = await w[way]("agent-a", "Add a");
+    const outside = await w.write("main", files);
+    expect(tip).not.toBe(outside);
+    await w.pass(10 * 60_000);
+    const c = await w.change(id);
+    expect(await w.host.git("rev-list", start + "..main")).toBe(outside);
+    expect(c.state).toBe("abandoned");
+    expect(c.mergedSha).toBeUndefined();
+    expect(c.lastError).toMatch(/already on main/i);
+    if (way === "pr") expect(w.host.pulls.get(c.prNumber)?.closed).toBe(false);
+    expect(w.told).toHaveLength(1);
+    expect(w.told[0]).toMatch(/already on main/i);
+
+    await w.write("agent-a", { b: "two\n" });
+    const next = way === "pr" ? await w.enqueuePr(c.prNumber) : await w.direct("agent-a", "Add b");
+    await w.until(async () => (await w.change(next)).state === "merged");
+    const updated = await w.change(next);
+    expect(updated.prNumber).toBe(c.prNumber);
+    expect(await w.host.git("rev-list", outside + "..main")).toBe(updated.mergedSha!);
+    expect(await w.host.git("show", "main:b")).toBe("two");
+    if (way === "direct") await checkDirect(w, updated);
+  });
+
+  for (const permanent of [false, true]) {
+    trainCase(`${way} preparation ${permanent ? "refusal goes to the writer" : "recovers after a transient failure"}`, async (w, start) => {
+      await w.write("agent-a", { a: "one\n" });
+      const id = await w[way]("agent-a", "Add a");
+      // Losing three replies must not use up the three definite refusals that send a direct change back.
+      let outages = 3;
+      w.onCall = (at) => {
+        if (at !== (way === "pr" ? "before rebase" : "before make")) return;
+        if (permanent) throw new GithubError("refused", 403);
+        if (outages > 0) {
+          outages--;
+          throw new GithubUnavailable("temporarily unavailable");
+        }
+      };
+      await w.until(async () => ["needs_rebase", "merged"].includes((await w.change(id)).state), undefined, 60_000);
+      const c = await w.change(id);
+      if (permanent) {
+        expect(c.state).toBe("needs_rebase");
+        expect(c.lastError).toMatch(/refused/i);
+        expect(w.told).toHaveLength(1);
+        expect(await w.host.tip("main")).toBe(start);
+      } else {
+        expect(outages).toBe(0);
+        expect(c.state).toBe("merged");
+        expect(await w.host.git("rev-list", start + "..main")).toBe(c.mergedSha!);
+        if (way === "direct") await checkDirect(w, c);
+      }
+    });
+  }
+
+  // A PR can still be labelled or closed on GitHub. A direct change cannot promise a stop
+  // until the host has answered the outstanding write to main.
+  for (const uncertain of [false, true]) for (const action of ["hold", "withdraw"] as const) {
+    trainCase(`${way} ${action} after ${uncertain ? "a lost reply" : "a refused push"} to main`, async (w, start) => {
+      await w.write("agent-a", { a: "one\n" });
+      const id = await w[way]("agent-a", "Add a");
+      let sent = false;
+      w.onCall = (at) => {
+        if (at !== (way === "direct" ? "before updateRefs" : "before merge")) return;
+        sent = true;
+        if (uncertain) throw new GithubUnavailable("lost reply");
+        throw new GithubError("refused", 403);
+      };
+      await w.until(async () => sent);
+      w.onCall = undefined;
+      expect(await w.host.tip("main")).toBe(start);
+      if (uncertain && way === "direct") {
+        await expect(w.person(id, action)).rejects.toThrow(/confirmation|already have landed/i);
+        await w.until(async () => (await w.change(id)).state === "merged");
+        await checkDirect(w, await w.change(id));
+        expect(await w.host.git("rev-list", start + "..main")).toBe((await w.change(id)).mergedSha!);
+      } else {
+        await w.person(id, action);
+        await w.pass(5 * 60_000);
+        expect(await w.host.tip("main")).toBe(start);
+        expect((await w.change(id)).state).toBe(action === "hold" ? "ready" : "abandoned");
+      }
+    });
+  }
+}
