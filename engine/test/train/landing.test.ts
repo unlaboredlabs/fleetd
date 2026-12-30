@@ -23,6 +23,10 @@ async function checkDirect(w: World, c: Change, noCi = false) {
   expect((await host.git("show", "-s", "--format=%P", sha)).split(" ")).toHaveLength(1);
   const [record] = await w.db.admin`select landed_sha from own_changes where team_id = ${w.teamId} and repo = ${c.repo} and number = ${c.prNumber}`;
   expect(record?.landed_sha).toBe(sha);
+  const [landing] = await w.db.admin`select data from change_history where team_id = ${w.teamId} and repo = ${c.repo}
+    and number = ${c.prNumber} and data ->> 'what' = 'landed'`;
+  expect(landing?.data).toMatchObject({ sha, allowedBy: { rule: "Merge train" } });
+  expect(c.byHand).toBeUndefined();
   if (!noCi) {
     const check = host.checks.get(sha);
     expect(check?.result).toBe("success");

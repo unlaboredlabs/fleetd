@@ -1,14 +1,20 @@
 // The durable part of pr_get. A change keeps its number over a withdrawal and a new hand-in.
+import { randomUUID } from "node:crypto";
+import { askedToMerge } from "fleetd/hub/train/notes";
+import { isGitHubRepo, isOwn } from "fleetd/shared/git_host";
 import type { Change, ChangeCheck, ChangeRecord, ChangeStep, ChangeWho, PersonRef, PrRow, Task } from "fleetd/contracts";
 import { agentOf, roleOf } from "fleetd/hub/prs/join";
 import type { Tx } from "../area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import type { Judged } from "./settings.ts";
+import { get } from "./records.ts";
+import type { Read } from "./who_merges.ts";
 import type { Pull } from "./host.ts";
 
 type Entry = ChangeStep & {
   base?: string;
   orderedBy?: PersonRef;
+  allowedBy?: ChangeRecord["allowedBy"];
   otherHeads?: string[];
   checks?: ChangeCheck[];
   sha?: string;
@@ -41,10 +47,11 @@ export function evidence(ci: Judged, sha: string): ChangeCheck[] {
   ];
 }
 
-// Keep only checks on this change's own head. For a batch, save the other
-// members' heads for Undo, even if a member is pushed to during the squash.
-type Head = { checks: ChangeCheck[] } | { batchPr: number; otherHeads: string[] };
-type Saved = Head & { base: string };
+// Keep the checked revision separate from an attempt to land it. Only a matching
+// reply can authorize the landing. No attempt is ever used to decide whether to retry.
+type Head = { checks: ChangeCheck[] } | { batchPr: number; batchSha: string; batchChecks: ChangeCheck[]; otherHeads: string[] };
+type Attempt = { id: string; allowedBy: NonNullable<ChangeRecord["allowedBy"]>; result?: string };
+type Saved = Head & { base: string; attempt?: Attempt };
 export async function saveHead(tx: Tx, c: Change, base: string, head: Head): Promise<void> {
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
     values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, ...head })})
@@ -52,15 +59,46 @@ export async function saveHead(tx: Tx, c: Change, base: string, head: Head): Pro
     where train_waits.head <> excluded.head or train_waits.state <> excluded.state`;
 }
 
-export async function landed(tx: Tx, c: Change, sha: string, pull: Pick<Pull, "head" | "merged_at">, batchPr?: number): Promise<void> {
+/** Save the decision after the last policy check, before sending the pinned request.
+ * Save the reply before any more host reads. A later retry has its own id. */
+export async function startMerge(write: Read, changes: Change[], at: string) {
+  const id = randomUUID();
+  await write(async (tx) => {
+    for (const change of changes) {
+      const current = await get(tx, change.changeId);
+      if (!current || current.headSha !== change.headSha || current.state !== "merging") continue;
+      const press = askedToMerge(current) ? current.mergeAsked : undefined;
+      const allowedBy = press ? { person: press.by, at: press.at } : { rule: current.mergeRule ?? "Merge train", at };
+      await tx`update train_waits set state = (state::jsonb || ${{ attempt: { id, allowedBy } }}::jsonb)::text
+        where change_id = ${change.changeId} and kind = 'change_checks' and head = ${change.headSha}`;
+    }
+  });
+  return (result: string) => write(async (tx) => {
+    for (const c of changes) await tx`update train_waits set state = jsonb_set(state::jsonb, '{attempt,result}', to_jsonb(${result}::text))::text
+      where change_id = ${c.changeId} and kind = 'change_checks' and state::jsonb #>> '{attempt,id}' = ${id}`;
+  });
+}
+
+/** Consume the checks once, for the matching member and batch. A merge found on
+ * GitHub without a successful reply belongs to the reported merger, never to the last requester. */
+export async function landingEvidence(tx: Tx, c: Change, sha: string, head: string, batchPr?: number, observed?: Pull) {
   const [last] = await tx<{ head: string; saved: Saved }[]>`delete from train_waits
     where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
-  const saved = last?.head === pull.head.sha.toLowerCase() ? last.saved : undefined;
-  await remember(tx, c.repo, c.prNumber, {
-    what: "landed", at: pull.merged_at ?? c.updatedAt, sha, text: `Merged as ${sha.slice(0, 7)}`,
-    ...(saved && "checks" in saved && { base: saved.base, checks: saved.checks }),
-    ...(saved && "batchPr" in saved && saved.batchPr === batchPr && { otherHeads: saved.otherHeads }),
-  });
+  if (!last || last.head !== head.toLowerCase()) return;
+  const saved = last.saved;
+  const batch = "batchPr" in saved ? saved : undefined;
+  if (batch?.batchPr !== batchPr || (batch?.batchSha && observed && batch.batchSha !== observed.head.sha.toLowerCase())) return;
+  const { attempt } = saved;
+  const direct = isOwn(c.prNumber) && sha === last.head && !observed?.merged_by && observed?.merge_commit_sha === sha
+    && (await tx`select 1 from own_changes where repo = ${c.repo} and number = ${c.prNumber} and ${sha} = any(tried)`).length > 0;
+  // Other hosts already require an exact read-back of a recovered train merge (landing.proven).
+  const confirmed = direct || (!observed && !isGitHubRepo(c.repo)) || attempt?.result === sha
+    || (attempt?.result === "accepted" && observed?.merge_commit_sha?.toLowerCase() === sha);
+  return {
+    base: saved.base, checks: "checks" in saved ? saved.checks : saved.batchChecks,
+    ...(batch && { otherHeads: batch.otherHeads }),
+    ...(confirmed && attempt && { allowedBy: attempt.allowedBy }),
+  };
 }
 
 export async function entries(tx: Tx, repo: string, number: number): Promise<Entry[]> {
@@ -88,6 +126,7 @@ export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, he
   };
   if (landed?.sha) {
     record.landed = { at: landed.at, sha: landed.sha };
+    if (landed.allowedBy) record.allowedBy = landed.allowedBy;
     const undo = rows.findLast((e) => e.undo)?.undo;
     if (undo && (await tx`select 1 from change_history where repo = ${pr.repo.toLowerCase()} and number = ${undo} and data ->> 'what' = 'landed'`).length) record.landed.undoneBy = undo;
   }

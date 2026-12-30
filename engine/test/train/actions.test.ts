@@ -5,7 +5,7 @@ import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import { GithubError } from "../../src/github/index.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
-import { GithubRateLimited, NO_GITHUB, type Pull } from "../../src/train/host.ts";
+import { GithubRateLimited, GithubUnavailable, NO_GITHUB, type Pull } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import { AFTER } from "../../src/train/watch.ts";
@@ -98,6 +98,7 @@ ownTest("a landing already claimed refuses the stop, and a pending stop prevents
     expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toHaveProperty("refused");
     const result = await ada.call<PrGetOutput>("pr_get", input);
     expect(result.record?.landed?.sha).toBe((await change(a, id)).mergedSha);
+    expect(result.record?.allowedBy?.rule).toBe("Merge train");
     expect(result.record?.history.at(-1)?.text).toBe(`Merged as ${result.record?.landed?.sha.slice(0, 7)}`);
     expect(result.record?.checks).toContainEqual({ name: "check", result: "success", sha: sha("a", 27) });
     expect(result.can).toContain("undo");
@@ -235,13 +236,77 @@ for (const moved of [true, false]) {
       h.runs.set(sha("b", 70), [run("check", "failure")]);
     }
     const at = new Date(time.ms + 10_000).toISOString();
-    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_at: at, merge_commit_sha: sha("c", 70) });
+    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_by: { login: "outside" }, merged_at: at, merge_commit_sha: sha("c", 70) });
     time.ms += 3_600_000;
     await settle(a);
     const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 70 });
     expect(record?.checks.some((c) => c.sha === sha("a", 70))).toBe(!moved);
     expect(record?.landed).toEqual({ at, sha: sha("c", 70) });
-    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at });
+    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at, who: { login: "outside" } });
+    expect(record?.allowedBy).toBeUndefined();
+  });
+}
+
+ownTest("a policy change in CI and a later outside merge never authorize the train", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 66);
+  await reviewed(a, 66);
+  await settle(a);
+  await peopleMerge(a);
+  h.runs.set(sha("a", 66), [run("check", "success")]);
+  await settle(a);
+  const ada = await client(a);
+  const get = () => ada.call<PrGetOutput>("pr_get", { repo, number: 66 });
+  const held = await get();
+  expect(held.pr.queue?.heldFor).toBe("person");
+  expect(held.record?.allowedBy).toBeUndefined();
+  h.pulls.set(66, { ...h.pulls.get(66)!, state: "closed", merged: true, merged_by: { login: "outside" }, merge_commit_sha: sha("c", 66) });
+  await settle(a);
+  const { record } = await get();
+  expect(record?.allowedBy).toBeUndefined();
+  expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
+});
+
+for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused"] as const) {
+  ownTest(`a person's merge request, GitHub reply ${reply}, is credited only for a confirmed landing on that head`, async ({ a, time }) => {
+    const number = 72;
+    const h = hubOf(a);
+    await peopleMerge(a);
+    pr(a, number);
+    const head = sha("a", number);
+    h.runs.set(head, [run("check", "success")]);
+    const id = await reviewed(a, number);
+    await settle(a);
+    const ada = await client(a);
+    const input = { repo, number };
+    expect(await ada.call("pr_merge", input)).toMatchObject({ asked: true });
+    const confirmed = reply === "normal" || reply === "cut short";
+    const login = reply === "refused" ? "another[bot]" : "sam";
+    h.onMerge = () => {
+      if (reply === "normal") return;
+      if (reply === "cut short after push") pushed(a, number);
+      h.pulls.set(number, { ...h.pulls.get(number)!, state: "closed", merged: true, merge_commit_sha: sha("c", number),
+        merged_by: { login, type: reply === "refused" ? "Bot" : "User" } });
+      if (reply === "lost") throw new GithubUnavailable("no response");
+      if (reply === "refused") throw new GithubError("Refused", 405);
+      throw new GithubError("GitHub merged it but didn't say the merge commit", 200);
+    };
+    await settle(a);
+    time.ms += 120_000;
+    await settle(a);
+    expect(h.tried).toBe(1);
+    const c = await change(a, id);
+    expect(c.state).toBe("merged");
+    expect(!!c.byHand).toBe(!confirmed);
+    const { record } = await ada.call<PrGetOutput>("pr_get", input);
+    expect(record?.landed?.sha).toBe(sha("c", number));
+    if (confirmed) {
+      expect(record?.allowedBy).toEqual({ person: c.mergeAsked!.by, at: c.mergeAsked!.at });
+      expect(record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
+    } else {
+      expect(record?.allowedBy).toBeUndefined();
+      expect(record?.history.at(-1)?.who).toEqual({ login });
+    }
   });
 }
 
@@ -294,7 +359,8 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
     const input = { repo, number: 21 };
     const detail = await ada.call<PrGetOutput>("pr_get", input);
     expect(detail.can).toContain("undo");
-    expect(detail.record?.checks.some((c) => c.sha === h.pulls.get(batch)!.head.sha)).toBe(false);
+    expect(detail.record?.allowedBy?.rule).toBe("Merge train");
+    expect(detail.record?.checks).toEqual([{ name: "check", result: "success", sha: h.pulls.get(batch)!.head.sha }]);
     expect(await ada.call("pr_undo", input)).toMatchObject({ refused: { code: "invalid" } });
     expect(commits).toBe(0);
     shared = false;
