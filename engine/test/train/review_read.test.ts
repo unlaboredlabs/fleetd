@@ -5,6 +5,7 @@ import type { LeadCallFrame } from "fleetd/hub/lead_calls/types";
 import { prKey } from "fleetd/hub/reviews/verdict_input";
 import { handle } from "../../../fleetd/src/cli/agent_mcp/index.ts";
 import type { Instance } from "../../src/instance.ts";
+import { taskMessage } from "../../src/leads/steer.ts";
 import { answer } from "../../src/leads/calls.ts";
 import { runOf, saveRun, wait, type Run } from "../../src/train/plan.ts";
 import { get } from "../../src/train/records.ts";
@@ -42,7 +43,7 @@ beforeAll(async () => {
   await one.service.db.transaction(workspace, async (tx) => {
     for (const [number, thread, kind, state] of [[1, "writer", "write", "running"], [2, "done", "review", "done"], [3, "peer", "review", "idle"], [4, "unrelated", "write", "running"], [5, "outside", "write", "running"]] as const) {
       const owner = thread === "outside" ? { ...projectRef, projectId: "elsewhere" } : projectRef;
-      const task = { projectRef: owner, taskId: `T${number}`, workstreamId, kind, state, ...(kind === "review" ? { pr } : {}), ...(thread === "peer" ? { parked: { class: "usage_limit" } } : {}) };
+      const task = { threadRef: { machineId: "machine", threadId: thread }, projectRef: owner, taskId: `T${number}`, workstreamId, kind, state, ...(kind === "review" ? { pr } : {}), ...(thread === "peer" ? { parked: { class: "usage_limit" } } : {}) };
       await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, data)
         values (${number}, 'machine', ${owner.projectId}, ${workstreamId}, ${state}, ${thread}, ${task}::jsonb)`;
     }
@@ -119,6 +120,16 @@ async function detail(thread: string, item: string) {
   return JSON.parse(parts);
 }
 
+test("a lead asking a finished reviewer gets directions to its evidence and leaves the verdict and task alone", async () => {
+  const before = await state();
+  const caller = { projectRef: { machineId: "machine", projectId: "bot" }, agent: { kind: "lead" as const }, by: "lead:machine/bot" };
+  const error = await taskMessage(one.service, workspace, caller, { taskId: "T2", message: "What did you see?" }).catch(e => e);
+  expect(await db.admin`select state, pending_message from tasks where team_id = ${workspace} and n = 2`).toEqual([{ state: "done", pending_message: null }]);
+  expect(error).toMatchObject({ message: expect.stringMatching(/finished.*can't/i), fix: expect.stringMatching(/review_read.*new read agent/) });
+  expect(await state()).toEqual(before);
+  expect((await entries("lead", { pr })).filter(entry => entry.kind === "finding")).toHaveLength(3);
+});
+
 test("each page rechecks the caller, including a copied continuation and the lead's decision", async () => {
   await one.service.db.transaction(workspace, async (tx) => {
     const run = (await runOf(tx, "X1"))!;
@@ -151,4 +162,20 @@ test("each page rechecks the caller, including a copied continuation and the lea
   await expect(call("outside", { item })).rejects.toThrow();
   expect((await entries("unrelated", { pr })).filter((entry) => entry.kind === "finding")).toHaveLength(3);
   expect(await state()).toEqual(before);
+});
+
+test("a manual reviewer with a recorded verdict stays done when its lead asks a question", async () => {
+  const projectRef = { machineId: "machine", projectId: "bot" };
+  const taskId = "T6";
+  const verdict = { taskId, model, prHeadSha: headSha, summary: "Checked the change.", blocking: 0, nonBlocking: 0, findings: [] };
+  await one.service.db.transaction(workspace, async tx => {
+    await tx`insert into tasks (n, machine_id, project_id, workstream_id, state, thread_id, data)
+      select 6, machine_id, project_id, workstream_id, state, 'manual', data || ${{ taskId, threadRef: { machineId: "machine", threadId: "manual" } }}::jsonb from tasks where n = 2`;
+    await tx`insert into review_verdicts (n, task_id, pr_key, sha, blocking, at_ms, data) values (2, ${taskId}, ${prKey(pr)}, ${headSha}, 0, 2, ${verdict}::jsonb)`;
+  });
+  const caller = { projectRef, agent: { kind: "lead" as const }, by: "lead:machine/bot" };
+  const error = await taskMessage(one.service, workspace, caller, { taskId, message: "What did you see?" }).catch(e => e);
+  expect(await db.admin`select state, pending_message from tasks where team_id = ${workspace} and n = 6`).toEqual([{ state: "done", pending_message: null }]);
+  expect(error).toMatchObject({ message: expect.stringMatching(/finished.*can't/i), fix: expect.stringMatching(/review_read.*new read agent/) });
+  expect((await db.admin`select data from review_verdicts where team_id = ${workspace} and task_id = ${taskId}`)[0]?.data).toEqual(verdict);
 });

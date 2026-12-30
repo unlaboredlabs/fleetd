@@ -57,7 +57,7 @@ import { decideAnnounceOnly, isAnnounceOnly } from "fleetd/hub/tasks/announce";
 import { claimsWaiting, decideUnarmedWait, isUnarmedWait } from "fleetd/hub/tasks/waiting";
 import * as recovery from "fleetd/hub/tasks/recovery";
 import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
-import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
+import { oneLine, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
 import { ASSISTANT_TAIL } from "fleetd/box/session_state";
@@ -75,7 +75,7 @@ import { BOX_AGAIN_LINE, BOX_FAILED_LINE, BOX_GAVE_UP, markBoxFailed } from "../
 import { takesBack } from "../machines/own_runners.ts";
 import { machine, machineLink } from "../link/rows.ts";
 import { failure } from "../log.ts";
-import { endTold } from "./quiet_end.ts";
+import { endTold, resultTexts } from "./quiet_end.ts";
 import { closeEndedCommands } from "../chat/requests.ts";
 import { heldEnd, unfitStart, wakesItself, wholeReply } from "../plugs/tasks.ts";
 import * as breaker from "./breaker.ts";
@@ -324,7 +324,10 @@ async function onTaskEvent(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, 
     }
     if ((unsent.length || held?.pending || held?.notices.length) && task.recovery?.mode !== "compact") {
       if (event.type === "thread.completed") await runEnded(tx, task.taskId);
-      await change(tx, clock, board => [board.release(task.taskId), false]);
+      // A Monitor can fire before we follow the completion. End that turn before continuing it.
+      if (event.type === "thread.completed" && held?.notices.length && !task.helperOf) {
+        task = await end(tx, clock, task, thread, "done", undefined, "completed", undefined);
+      } else await change(tx, clock, board => [board.release(task.taskId), false]);
       await goOn(tx, clock, task);
       return;
     }
@@ -558,13 +561,14 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const needsWhole = hostedWhole === undefined && cutReply(summaryText);
   const error = why ?? (stored && status === "failed" && stored.thread.lastError ? `[${stored.thread.lastError.class}] ${stored.thread.lastError.message}` : "");
   const escalation = escalated !== undefined ? `Not resumed automatically: ${escalated}. Decide: continue it with instructions (message_agent), split the work, or cancel it.` : "";
-  const tail = [text.trim(), error, escalation].filter((s) => s !== "").join("\n\n");
+  // A waiting turn's report belongs with the result that replaces its wake. Drop short progress notes.
+  const [waiting] = task.result && task.result.tail.length >= 500 ? await tx<{ full_result: string | null }[]>`
+    select full_result from tasks where n = ${numberOf("T", task.taskId) ?? null} and quiet_end_at = ${task.result.at}` : [];
+  const report = waiting && (waiting.full_result ?? task.result?.tail);
+  const reply = [text.trim(), error, escalation].filter(Boolean).join("\n\n");
+  const { tail: said, full } = resultTexts(report, task.result?.tail, reply, needsWhole && text.trim().startsWith("…"));
   const writer = task.kind === "write";
   const at = new Date(clock.now()).toISOString();
-  const said = resultText(tail, TAIL_MAX);
-  // If we still only have a cut summary ("…" first) plus error/escalation text that pushed length past TAIL_MAX,
-  // don't store that cut string as full_result — leave full_result null until `fill` reads the whole reply.
-  const full = needsWhole && text.trim().startsWith("…") ? undefined : fullResultText(tail);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.
   const parts = await show(tx, task.projectRef, partsOf(said));
