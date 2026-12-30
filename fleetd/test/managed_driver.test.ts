@@ -190,6 +190,12 @@ class Between {
     this.#line.join(machine);
     void this.#service.ask({ ask: "pairs" }).catch(() => {});
   }
+  async pauseModels() {
+    const reply = await this.#service!.ask({ ask: "pairs", pauseModels: true });
+    // Ordinary questions still work and cannot undo the pause.
+    expect(await this.#service!.ask({ ask: "pairs" })).toEqual([]);
+    return reply;
+  }
   /** A stream that reaches no instance: nothing on it is read until it is cut. */
   async nobody(ms: number) {
     const [machine, far] = ends();
@@ -1651,6 +1657,25 @@ test("Codex: a model call the service refuses, or that finds no stream or one no
     expect(models(f.service)).toBe(1);
   }
   expect(between.refused).toBe(2);
+});
+
+test("Codex: a draining stream holds retries and new calls until the next stream takes them", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.service.reply = () => new Response("ok");
+  between.refuse = 1;
+  const retry = f.request(long);
+  await until(() => between.refused === 1);
+  const reply = await between.pauseModels();
+  const next = f.request({ input: [] });
+  await Bun.sleep(400);
+  expect(f.service.requests).toEqual([]);
+  expect(reply).toEqual({ pairs: [], modelsPaused: true });
+  between.join();
+  expect((await Promise.all([retry, next])).map(r => r.status)).toEqual([200, 200]);
+  expect(f.service.requests.sort()).toEqual([JSON.stringify(long), JSON.stringify({ input: [] })].sort());
 });
 
 test("Codex: a model call refused for too long fails in plain words, one given up isn't sent, and one cut in its answer isn't repeated", async () => {
