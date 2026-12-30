@@ -19,7 +19,7 @@ import { browserResult, errorResult, toolResult, type ToolResult } from "./resul
 import { callerCwd, NODE_RESTARTING, nodeSocketPath, osError, sendToNode } from "./socket.ts";
 import { storeSecret } from "./store.ts";
 import { sealJobFile } from "../job_secret.ts";
-import { snapshotHash, toolList, toolsFor, SNAPSHOT, useSnapshot, type Role, type Snapshot } from "./tools.ts";
+import { LEGACY_PR, snapshotHash, toolList, toolsFor, SNAPSHOT, useSnapshot, type Role, type Snapshot } from "./tools.ts";
 import { MONITOR_SOCK_ENV, sendMonitorRequest } from "../../node/runner/host/monitor.ts";
 
 export { SERVER_NAME } from "./tools.ts";
@@ -38,7 +38,9 @@ const isBrowserOp = (op: unknown) => SNAPSHOT.tools.some((t) => t.browser && t.o
 
 /** The lead call a `tools/call` makes, or (thrown, a string) why its arguments are not one. */
 export function callOf(role: Role, name: string, args: unknown): Call {
-  const tool = toolsFor(role).find((t) => t.name === name);
+  const offered = toolsFor(role);
+  const tool = offered.find((t) => t.name === name) ??
+    (name === "pull_request" && offered.some(t => t.name === "change") ? LEGACY_PR : undefined);
   if (!tool) throw `No tool ${name} here.`;
   if (args !== null && args !== undefined && !isObject(args)) throw "The arguments must be an object.";
   const call: Call = { ...(args ?? {}), op: tool.op };

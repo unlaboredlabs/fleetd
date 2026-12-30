@@ -2,6 +2,7 @@
 // here for one that has none. The train's own row of it (`changes`, ./records.ts) is the same as a pull request's and
 // names it by its number (`ownNumber`, fleetd/shared/git_host). Every function runs in the caller's transaction as the
 // team; a repo is stored lowercased, as the train has it.
+import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import { next, type Tx } from "../area.ts";
 
@@ -67,7 +68,7 @@ const read = (r: Row): OwnChange => ({
 
 /**
  * Only a landing frees a branch for a new number. Handed in again, a withdrawn change reopens with its holds
- * and previous attempts intact. Its landing branch was deleted, so the train has to prepare it again.
+ * and previous attempts on the same base intact. Its landing branch was deleted, so the train has to prepare it again.
  */
 export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | "base" | "title" | "body" | "taskId" | "draft">, nowMs: number): Promise<{ change: OwnChange; made: boolean }> {
   const repo = given.repo.toLowerCase();
@@ -83,6 +84,7 @@ export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | 
       return { change: read(row!), made: true };
     }
   }
+  if (given.taskId !== existing.taskId) throw new ToolError("forbidden", "That branch belongs to another writer.");
   if (existing.closedMs !== undefined) {
     await tx`update own_changes set closed_ms = null, landing_sha = null, landing_base = null
       where repo = ${repo} and number = ${existing.number}`;
@@ -139,10 +141,22 @@ const found = (row: Row | undefined, repo: string, number: number): OwnChange =>
 
 /** Changes what is given of an open one, and nothing of one that ended. */
 export async function edit(tx: Tx, repo: string, number: number, to: Partial<Pick<OwnChange, "title" | "body" | "base" | "draft">>): Promise<OwnChange> {
+  // The known tip and attempted landings only prove a merge on the original base.
+  // Serialize with trying() so we never discard an advance that GitHub could still accept.
+  let retarget = false;
+  if (to.base !== undefined) {
+    const [current] = await tx`select base from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
+    retarget = current?.base !== to.base;
+    if (retarget && (await pending(tx, repo, number)).length) {
+      throw new ToolError("invalid", "This change may already have landed. Wait for confirmation before changing its base.");
+    }
+  }
   const [row] = await tx<Row[]>`
     update own_changes set
-      landing_sha = case when coalesce(${to.base ?? null}, base) = base then landing_sha end,
-      landing_base = case when coalesce(${to.base ?? null}, base) = base then landing_base end,
+      tip = case when ${retarget} then null else tip end,
+      tried = case when ${retarget} then '{}' else tried end,
+      landing_sha = case when ${retarget} then null else landing_sha end,
+      landing_base = case when ${retarget} then null else landing_base end,
       title = coalesce(${to.title ?? null}, title), body = coalesce(${to.body ?? null}, body), base = coalesce(${to.base ?? null}, base), draft = coalesce(${to.draft ?? null}, draft)
     where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null returning ${columns(tx)}`;
   return found(row, repo, number);
@@ -211,17 +225,19 @@ export async function pending(tx: Tx, repo: string, number: number) {
 }
 
 /** Serialize the stop with trying, even if a lease expired during the git reads. */
-export async function canStop(tx: Tx, repo: string, number: number, obsolete: string[]): Promise<boolean> {
+export async function canStop(tx: Tx, repo: string, number: number): Promise<boolean> {
   const [row] = await tx`select landed_sha from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
   if (row?.landed_sha !== null) return false;
-  for (const attempt of obsolete) await refused(tx, repo, number, attempt);
   return (await pending(tx, repo, number)).length === 0;
 }
 
-/** It landed as `sha`. A second word of it changes nothing. */
-export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<void> {
-  await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null`;
+/** Only the first observer of a landing can have a draft to close. */
+export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<boolean> {
+  const [row] = await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs}
+    where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null
+    returning host_pr is not null and not host_closed as close_draft`;
   await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind like 'advance:%'`;
+  return row?.close_draft === true;
 }
 
 export async function withdraw(tx: Tx, repo: string, number: number, nowMs: number): Promise<void> {

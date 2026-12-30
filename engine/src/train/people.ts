@@ -18,7 +18,7 @@ import { provesApproval } from "fleetd/hub/train/host_rules";
 import { BLOCKED_PREFIX, peopleUnread } from "fleetd/hub/train/notes";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import type { Clock } from "fleetd/shared/clock";
-import { hostOf, isOwn, parsePrUrl } from "fleetd/shared/git_host";
+import { changeLabel, hostOf, isOwn, parsePrUrl } from "fleetd/shared/git_host";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { type TrainDeps, update } from "./changes.ts";
 import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
@@ -141,7 +141,7 @@ async function afterRead(tx: Tx, service: Service, change: Change, look: (c: Cha
       const replies = local.map((f) => {
         const where = f.path ? ` on ${f.path}${f.line ? `:${f.line}` : ""}` : "";
         return `Blocking thread by ${f.by}${where}\n${f.said.map((s) => s.text).join("\n")}\n` +
-          `Fix it and push, then reply with pull_request action comment, url ${change.prUrl}, replyTo ${JSON.stringify(f.threadId)} and body. Leave resolution to the person.`;
+          `Fix it and push, then reply with change action comment, change ${change.repo} ${changeLabel(change.prNumber)}, replyTo ${JSON.stringify(f.threadId)} and body. Leave resolution to the person.`;
       });
       if (remote.length) replies.push(findingsText(linked ? { ...change, prNumber: linked } : change, remote));
       const problem = `people reviewed it on ${local.length ? "fleetd" : hostOf(change.repo).name}: ${holdWhy(fresh)}`;

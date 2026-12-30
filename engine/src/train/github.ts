@@ -9,7 +9,7 @@ import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { CheckRun, CommitStatus } from "fleetd/hub/train/checks";
 import type { ChangedFile, MergeMethod, PullTimes, RunJob, WorkflowRun } from "fleetd/hub/train/host_types";
 import { type Known, remember } from "fleetd/hub/train/other_ci";
-import { peopleQuery } from "fleetd/hub/reviews/people_rules";
+import { type Author, isAppAuthor, peopleQuery } from "fleetd/hub/reviews/people_rules";
 import { parseMs } from "fleetd/hub/store/time";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
 import { type UpToDateGithub, upToDateFrom, withoutUpToDate } from "./up_to_date.ts";
@@ -49,6 +49,31 @@ const CLASSIC_RULE =
   "branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresCodeOwnerReviews dismissesStaleReviews requireLastPushApproval requiresStrictStatusChecks } } } }";
 
 const DECISION = `query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewDecision } } }`;
+
+// A close job can restart after posting but before closing the draft. Look newest first.
+const DRAFT_COMMENTS = `query($owner: String!, $name: String!, $n: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $n) { comments(last: 100, before: $before) {
+    nodes { body viewerDidAuthor author { login __typename } } pageInfo { hasPreviousPage startCursor }
+  } } }
+}`;
+
+async function postedLanding(g: Github, auth: Auth, repo: string, n: number, body: string): Promise<boolean> {
+  type Comments = {
+    nodes: { body: string; viewerDidAuthor: boolean; author: Author }[];
+    pageInfo: { hasPreviousPage: boolean; startCursor?: string };
+  };
+  let before: string | undefined;
+  for (;;) {
+    const data = await g.graphql(DRAFT_COMMENTS, { owner: ownerOf(repo), name: nameOf(repo), n, before }, auth, () => {
+      throw new Error("GitHub returned incomplete draft comments");
+    }) as { repository: { pullRequest: { comments: Comments } } };
+    const { nodes, pageInfo } = data.repository.pullRequest.comments;
+    if (nodes.some((c) => c.body === body && (c.viewerDidAuthor || isAppAuthor(c.author, DEPS.app?.slug)))) return true;
+    if (pageInfo.hasPreviousPage === false) return false;
+    if (!pageInfo.startCursor || pageInfo.startCursor === before) throw new Error("GitHub omitted the draft comments cursor");
+    before = pageInfo.startCursor;
+  }
+}
 
 /** A commit's workflow files with their texts, in one call: over REST it is one for the folder and one for each file. */
 const WORKFLOWS = `query($owner: String!, $name: String!, $at: String!) { repository(owner: $owner, name: $name) { object(expression: $at) {
@@ -535,9 +560,13 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
         if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the PR on ${repo} had no number`);
         return made.number;
       }),
+    reopen: (service, team, repo, n) => changes(service, team, repo, n, (g, auth) => g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "open" } })),
     close: (service, team, repo, n, comment) =>
       changes(service, team, repo, n, async (g, auth) => {
-        await g.rest("POST", `/repos/${repo}/issues/${n}/comments`, { auth, body: { body: `${comment}\n\n${TRAIN_MARK}` } });
+        const body = `${comment}\n\n${TRAIN_MARK}`;
+        if (!comment.startsWith("Landed as ") || !(await postedLanding(g, auth, repo, n, body))) {
+          await g.rest("POST", `/repos/${repo}/issues/${n}/comments`, { auth, body: { body } });
+        }
         await g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "closed" } });
       }),
     rerunJob: (service, team, repo, job) => call(service, team, repo, async (g, auth) => void (await g.rest("POST", `/repos/${repo}/actions/jobs/${job}/rerun`, { auth }))),

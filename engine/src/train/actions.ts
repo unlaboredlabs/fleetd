@@ -1,6 +1,6 @@
 // A person's actions from the change page. The train and these calls take the same step lock
 // when deciding who goes first. No transaction waits on GitHub.
-import type { Change, ChangeAct, PersonRef, PrRow, PrWithdrawInput, ProjectRef } from "fleetd/contracts";
+import type { Change, ChangeAct, ChangeWho, PersonRef, PrRow, PrWithdrawInput, ProjectRef } from "fleetd/contracts";
 import { whoOf } from "fleetd/hub/api/grants";
 import { isoMs } from "fleetd/hub/store/time";
 import { HELD } from "fleetd/hub/train/notes";
@@ -50,15 +50,24 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
   const { caller, service, team } = call;
   if (!isHuman(caller) || !caller.person) throw new ToolError("forbidden", "Only a signed-in person may do that.");
   const person = { personId: caller.person.personId, name: whoOf(caller) };
+  if (!isGitHubRepo(input.repo)) throw new ToolError("invalid", "This action needs a GitHub repository.");
+  return withChange(service, team, input, (project) => requireRole(caller, "operate", project.machineId), (action) => work({ ...action, person }));
+}
+
+/** Serialize a person's or the assigned writer's change with the train's final merge decision. */
+export async function withChange<T>(
+  service: Outside["service"], team: string, input: PrWithdrawInput,
+  authorize: (project: ProjectRef, change: Change | undefined, tx: Tx) => void | Promise<void>,
+  work: (a: Omit<Action, "person">) => Promise<T>,
+): Promise<T> {
   const repo = input.repo.toLowerCase();
-  if (!isGitHubRepo(repo)) throw new ToolError("invalid", "This action needs a GitHub repository.");
   const { lease, project, change, number } = await service.db.transaction(team, async (tx) => {
     await lock(tx, `step:${repo}`);
     const number = await canonical(tx, repo, input.number);
     const change = await records.openFor(tx, repo, number) ?? await records.latestFor(tx, repo, number);
     const project = change?.projectRef ?? (await records.train(tx, repo))?.projectRef ?? (await records.list(tx, { repo, limit: 1 }))[0]?.projectRef;
     if (!project) throw new ToolError("not_found", "No bot of this workspace has that repository.");
-    requireRole(caller, "operate", project.machineId);
+    await authorize(project, change, tx);
     if (change?.state === "merging") throw busy();
     if (!isOwn(number) && await activeBatch(tx, repo, number)) {
       throw new ToolError("invalid", "Use the individual changes in this batch.");
@@ -69,7 +78,7 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
   });
   lease.start();
   try {
-    return await work({ repo, number, project, person, ...(change && { change }) });
+    return await work({ repo, number, project, ...(change && { change }) });
   } finally {
     await lease.release();
   }
@@ -80,10 +89,17 @@ export function openOnHost(deps: TrainDeps, call: Outside, input: PrWithdrawInpu
 }
 
 export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInput, what: "held" | "released" | "withdrawn") {
-  return act(call, input, async ({ repo, number, person, change }) => {
+  return act(call, input, action => stop(deps, call, action, what, { person: action.person }, input.why));
+}
+
+export function withdrawByWriter(deps: TrainDeps, call: Outside, action: Omit<Action, "person">, agent: ChangeWho["agent"]) {
+  return stop(deps, call, action, "withdrawn", { agent });
+}
+
+async function stop(deps: TrainDeps, call: Outside, { repo, number, change }: Omit<Action, "person">, what: "held" | "released" | "withdrawn", who: ChangeWho, reason?: string) {
     const { service, team, clock } = call;
     const { github } = deps;
-    const why = redact(input.why?.trim() ?? "");
+    const why = redact(reason?.trim() ?? "");
     const text = what === "held" ? "Put on hold" : what === "released" ? "Released" : "Withdrawn";
     // A GitHub issue can have a label too. Only write after confirming this is an open PR.
     // For C numbers the host checks canStop and writes the stop together, under the landing lock.
@@ -99,7 +115,7 @@ export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInpu
       await lock(tx, `step:${repo}`);
       const open = await records.openFor(tx, repo, number);
       if (open?.state === "merging" || (!open && (await records.latestFor(tx, repo, number))?.state === "merged")) throw busy();
-      await remember(tx, repo, number, { at: isoMs(clock.now()), what, who: { person }, text: why ? `${text} · ${why}` : text, ...(why && { why }) });
+      await remember(tx, repo, number, { at: isoMs(clock.now()), what, who, text: why ? `${text} · ${why}` : text, ...(why && { why }) });
       if (!open) return;
       requireRole(call.caller, "operate", open.projectRef.machineId);
       await lock(tx, `gate:${open.changeId}`);
@@ -115,7 +131,6 @@ export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInpu
       await scheduleStep(tx, repo, clock.now());
     });
     return { ok: true };
-  });
 }
 
 export function undoChange(deps: TrainDeps, after: AfterDeps, call: Outside, input: PrWithdrawInput) {

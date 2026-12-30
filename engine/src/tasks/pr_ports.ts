@@ -15,6 +15,7 @@ import { otherReads } from "../hosts/reads.ts";
 import { type HostReads, type PullNow, readsOf, UnexpectedAnswer } from "../github/reads.ts";
 import { links } from "../link/links.ts";
 import { AlreadyMerged, enqueue, type TrainDeps } from "../train/changes.ts";
+import { from as changesFrom } from "../train/own.ts";
 import { TRAIN } from "../train/deps.ts";
 import { executors } from "./executor/index.ts";
 import type { PrPorts, UnreadHost } from "./pr.ts";
@@ -62,6 +63,13 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
       const repo = other ? named : githubRepo(remote);
       // A host the team hasn't connected has no reader either.
       if (repo === undefined || (other && !(await connected(service, team, repo)))) throw { kind: "no_reader" } satisfies BranchPrError;
+      // A linked GitHub draft has a second URL but the writer's work is still the original change.
+      const direct = await service.db.transaction(team, async tx => {
+        const [row] = await tx<{ number: string }[]>`select number from own_changes where repo = ${repo.toLowerCase()} and task_id = ${taskId}
+          and closed_ms is null order by (branch = ${branch}) desc, number desc limit 1`;
+        return row && Number(row.number);
+      });
+      if (direct) return prUrl(repo, direct);
       const list = async (ask: (host: Pick<HostReads, "pullsFor" | "openPulls">) => Promise<PullNow[]>): Promise<PullNow[]> => {
         try {
           if (other) return await ask(await otherReads(service, team, repo));
@@ -84,7 +92,9 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
       };
       const own = await list((host) => host.pullsFor(repo, branch, "all"));
       if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
-      confirmed?.(openElseMerged(repo, own));
+      const landed = await service.db.transaction(team, async tx => (await changesFrom(tx, repo, branch)).find(c => c.taskId === taskId && c.landedSha));
+      const merged = landed ? prUrl(repo, landed.number) : openElseMerged(repo, own);
+      confirmed?.(merged);
       // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
       // That read refused leaves the branch's own answer, as before; one GitHub can't answer now throws, and the lookup
       // (./pr.ts) is tried again, never with a link in the report instead.
@@ -92,7 +102,7 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
         if (error.kind === "refused") return [];
         throw error;
       });
-      return writersOpenPr(repo, taskId, branch, open) ?? openElseMerged(repo, own);
+      return writersOpenPr(repo, taskId, branch, open) ?? merged;
     },
     async enqueue(service: Service, team: string, projectRef: ProjectRef, taskId: string, prUrl: string) {
       // The train reads the PR as the team's App, and takes no token for a refusal: one it can't have now is tried

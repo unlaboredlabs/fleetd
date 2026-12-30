@@ -60,6 +60,7 @@ export type PullHead = { ref: string; sha: string; repo?: { full_name: string } 
 export type Label = { name: string };
 
 export type Pull = {
+  node_id?: string;
   number: number;
   title: string;
   state: string;
