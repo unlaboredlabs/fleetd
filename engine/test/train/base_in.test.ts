@@ -386,7 +386,7 @@ ownTest("a workflow reading fleetd:next on synchronize sees the label before the
   await setting(b, { merge_mode: null });
   for (const t of [a, b]) {
     const h = hubOf(t);
-    h.files = { "ci.yml": "on: pull_request\njobs:\n  slow:\n    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')\n    runs-on: ubuntu-latest\n    steps: [{run: 'echo ok'}]\n" };
+    h.files = { "ci.yml": "on: pull_request\njobs:\n  slow:\n    if: contains(github.event.pull_request.labels.*.name, vars.TRAIN_LABEL)\n    runs-on: ubuntu-latest\n    steps: [{run: 'echo ok'}]\n" };
     pr(t, 1);
     const id = await joins(t, 1);
     expect(h.log).toEqual([]);

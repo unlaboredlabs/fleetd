@@ -197,6 +197,27 @@ export function on(doc: Yaml): unknown {
   return "on" in map ? map.on : map.true;
 }
 
+/**
+ * A job can read the PR's labels on synchronize without running again on labeled. Keep the label before the update
+ * when any workflow can do that, including through an external reusable workflow, or the merged workflows are unknown.
+ */
+export function needsPrLabels(workflows: [string, string][], changes: { path: string }[] | undefined): boolean {
+  if (!changes || changes.some((file) => file.path.startsWith(".github/workflows/"))) return true;
+  return workflows.some(([, text]) => {
+    const doc = obj(parseYaml(text));
+    const jobs = obj(doc?.jobs);
+    if (!jobs) return true;
+    for (const job of Object.values(jobs)) {
+      const uses = obj(job)?.uses;
+      if (uses !== undefined && !str(uses)?.startsWith("./")) return true;
+    }
+    // Read decoded YAML scalars, including folded expressions. Normalize literal indexes and treat dynamic ones as unknown.
+    const source = JSON.stringify(doc).replace(/\\[nrt]|\s/g, "").replace(/\['(\w+)'\]/g, ".$1");
+    return /toJSON\(\(*github(?:\)|\.event\b)/i.test(source)
+      || /github(?:\[|\.event\b(?:\.[\w*-]+)*(?:\.labels?\b|\[))/i.test(source.replace(/[()]/g, ""));
+  });
+}
+
 /** The checks the label runs, from the repo's workflow files: in a workflow the label triggers, each job whose `if:` names it. */
 export function labelGated(files: [string, string][]): string[] {
   const parsed = files.flatMap(([path, text]) => {

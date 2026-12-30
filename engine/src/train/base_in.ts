@@ -5,7 +5,7 @@
 // base was taken in BASE_IN_MS ago by the time it merges, or its host says it conflicts or must be up to date; in
 // "Test, then merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review
 // of the very patch (`gateReady`) and green checks on the very commit are asked for right before every merge.
-import { NEXT_LABEL } from "fleetd/hub/train/text";
+import { needsPrLabels } from "fleetd/hub/train/next_rules";
 import { rebasesWithGit } from "fleetd/hub/train/host_rules";
 import { BASE_IN_MS, WAIT_BASE_IN as BASE_IN } from "fleetd/hub/train/states";
 import type { Change } from "fleetd/contracts";
@@ -14,7 +14,7 @@ import { pullNow } from "../github/told.ts";
 import { supported } from "../github/unsupported.ts";
 import type { Service, Tx } from "../area.ts";
 import type { TrainDeps } from "./changes.ts";
-import { GithubUnavailable, type Pull, UNREAD_WORKFLOW } from "./host.ts";
+import { GithubUnavailable, type Pull } from "./host.ts";
 import { isHeld, rulesOf } from "./merge.ts";
 import { regenerateConfig } from "./regen.ts";
 import { baseHold } from "./restack.ts";
@@ -24,6 +24,15 @@ export { BASE_IN_MS, BASE_IN };
 
 /** A head as it goes to review: `since`, when its base was taken in, or none where it may be behind. */
 export type Admitted = { sha: string; since?: number };
+
+/** Unknown workflows or PR files keep the normal label-then-update order. */
+export async function labelFirst(deps: TrainDeps, service: Service, team: string, change: Change, base: string): Promise<boolean> {
+  try {
+    return needsPrLabels(await deps.github.workflowFiles(service, team, change.repo, base), await filesOf(deps, service, team, change));
+  } catch {
+    return true;
+  }
+}
 
 /**
  * The queued Change's PR brought up to date with its base. Its head stays as it is where nothing is to be taken in, a
@@ -35,23 +44,20 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
   const sha = pull.head.sha.toLowerCase();
   if (pull.state !== "open" || pull.merged || isHeld(pull) || baseHold(pull) !== undefined) return { sha };
   const read = <T>(work: (tx: Tx) => Promise<T>) => service.db.transaction(team, work);
+  const head = { ...change, headSha: sha };
+  if (await labelFirst(deps, service, team, head, pull.base.ref)) return { sha };
   const now = service.clock.now();
-  const since = await read((tx) => baseIn(tx, { ...change, headSha: sha }, now));
+  const since = await read((tx) => baseIn(tx, head, now));
   if (since !== undefined) return { sha, since };
   const rules = await rulesOf(deps, service, team, repo, pull.base.ref);
   // Where a push drops an approval the base is merged in, as a rebase would drop it: git only rebases.
   const merge = rules.approval && rules.dismissStale;
   if (rules.unread || (merge && rebasesWithGit(repo))) return { sha };
-  if ((await mergeDecision(deps, service, team, read, { ...change, headSha: sha })).by === "person") return { sha };
+  if ((await mergeDecision(deps, service, team, read, head)).by === "person") return { sha };
   try {
     // A migration must be checked against the original fork point before any rebase (./regen.ts).
     const dir = (await regenerateConfig(deps, service, team, repo, pull.base.ref))?.migrations;
     if (dir && (await deps.github.addedFiles(service, team, repo, change.prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { sha };
-    // A synchronize-only job can read fleetd:next without running again on "labeled". Keep its update after labeling.
-    const workflows = await deps.github.workflowFiles(service, team, repo, pull.base.ref);
-    if (workflows.some(([, text]) => text === UNREAD_WORKFLOW || text.includes(NEXT_LABEL))) return { sha };
-    const files = await filesOf(deps, service, team, { ...change, headSha: sha });
-    if (!files || files.some((f) => f.path.startsWith(".github/workflows/"))) return { sha };
     const update = supported(await deps.github.rebase(service, team, repo, pull, merge), "bring a branch up to date");
     if (update.kind === "current") return { sha, since: now };
     if (update.kind === "rebased") {

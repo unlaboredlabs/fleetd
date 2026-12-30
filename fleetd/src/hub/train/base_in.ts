@@ -6,10 +6,11 @@
 // merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review of the very
 // patch and green checks on the very commit are asked for right before every merge.
 import type { Change } from "../../shared/contracts.ts";
-import { conflicts, held, NEXT_LABEL, type Pull } from "./github.ts";
+import { conflicts, held, type Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rebasesWithGit } from "./host_rules.ts";
-import { defaultBase, labelGate } from "./next.ts";
+import { defaultBase } from "./next.ts";
+import { needsPrLabels } from "./next_rules.ts";
 import { WAIT_BASE_IN } from "./records.ts";
 import { regenerateConfig, updateWithGit } from "./regen.ts";
 import { BASE_IN_MS } from "./states.ts";
@@ -21,6 +22,15 @@ const TRIES = 3;
 
 /** A PR as it goes to review: `since`, when its base was taken in, or none where it may be behind. */
 export type Admitted = { pull: Pull; since?: number };
+
+/** Unknown workflows or PR files keep the normal label-then-update order. */
+async function labelFirst(t: Train, change: Change, tip: string): Promise<boolean> {
+  try {
+    return needsPrLabels(await t.workflowFilesAt(change.repo, tip), await t.changeFiles(change));
+  } catch {
+    return true;
+  }
+}
 
 /**
  * The Change's PR brought up to date with its base. It stays as it is where a person merges it, it is held, its
@@ -35,12 +45,13 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
     const base = pull.base.ref;
     const head = { ...change, headSha: pull.head.sha.toLowerCase() };
     if (pull.state !== "open" || pull.draft || held(pull) || base !== (await defaultBase(t, repo, pull))) return { pull };
+    const tip = await host.branchSha(repo, base);
+    if (await labelFirst(t, head, tip)) return { pull };
     const since = baseIn(t, head);
     if (since !== undefined) return { pull, since };
     if ((await t.mergeDecision(head)).by === "person") return { pull };
     const now = t.nowMs();
     // An up-to-date branch needs no update request, even while its own checks are running.
-    const tip = await host.branchSha(repo, base);
     if (await host.contains(repo, tip, head.headSha)) return { pull, since: now };
     const rules = await t.rules(repo, base);
     // Admission needs the approval policy. Read the required checks again when the PR is ready.
@@ -52,10 +63,6 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
       // Regeneration compares migrations against the original fork point. Leave it intact until that check.
       const dir = (await regenerateConfig(t, repo, base))?.migrations;
       if (dir && (await host.addedFiles(repo, prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { pull };
-      // A synchronize-only job can read fleetd:next without running again on "labeled". Keep its update after labeling.
-      if ((await t.workflowFilesAt(repo, tip)).some(([, text]) => text.includes(NEXT_LABEL))) return { pull };
-      const files = await t.changeFiles(head);
-      if (!files || files.some((f) => f.path.startsWith(".github/workflows/"))) return { pull };
       update = rebasesWithGit(repo) ? await updateWithGit(t, head, pull) : supported(await host.updateBranch(repo, prNumber, !merge && pull.rebaseable !== false), "bring a PR's branch up to date");
     } catch (error) {
       update = { why: (error as Error).message };
@@ -89,8 +96,8 @@ export function keepBaseIn(t: Train, change: Change, { pull, since }: Admitted):
 export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<boolean> {
   const { repo, changeId, headSha } = change;
   if (repoVerifying(t, repo, change.projectRef) && pull.mergeable_state !== "behind" && !conflicts(pull) && baseIn(t, change) !== undefined) {
-    const gate = await labelGate(t, repo, pull.base.ref);
-    if (gate.kind === "checks" && gate.names.length === 0) {
+    const tip = await hostApi(t, repo).branchSha(repo, pull.base.ref);
+    if (!(await labelFirst(t, change, tip))) {
       t.records.setWait(changeId, WAIT_BASE_IN, headSha, "used");
       return true;
     }

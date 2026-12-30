@@ -5,6 +5,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE_IN_MS } from "../src/hub/train/base_in.ts";
+import { needsPrLabels } from "../src/hub/train/next_rules.ts";
 import type { GhRunner } from "../src/hub/train/gh.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
 import type { MergeMode } from "../src/shared/contracts.ts";
@@ -80,33 +81,77 @@ async function passes(w: World, train = w.k.train, n = 4): Promise<void> {
   }
 }
 
+test("the train waits to label before updating if workflows read labels or their behavior is unknown", () => {
+  const needs = (job: string) => needsPrLabels([["ci.yml", `on: pull_request\njobs:\n  ci:\n    ${job}\n`]], []);
+  for (const expression of [
+    "contains(GitHub.Event.Pull_Request.Labels.*.name, vars.TRAIN_LABEL)",
+    "github [ 'event' ] . pull_request [ 'labels' ]",
+    "github.event.label.name",
+    "github.event.pull_request[vars.FIELD]",
+    "toJSON(github.event.pull_request)",
+    "toJson( github.event )",
+    "TOJSON(github)",
+  ]) expect(needs(`if: ${expression}`)).toBe(true);
+  expect(needs("uses: owner/repo/.github/workflows/check.yml@main")).toBe(true);
+  expect(needsPrLabels([["ci.yml", "not read"]], [])).toBe(true);
+  expect(needsPrLabels([["ci.yml", "on: ["]], [])).toBe(true);
+  expect(needsPrLabels([], undefined)).toBe(true);
+  expect(needsPrLabels([], [{ path: ".github/workflows/new.yml" }])).toBe(true);
+});
+
+test("labeling issues and PRs with gh leaves the review and checks side by side", () => {
+  const workflows: [string, string][] = [
+    ["mac.yml", `on: schedule
+jobs:
+  report:
+    steps:
+      - run: gh issue create --label nightly-failed --title failed
+  screens:
+    uses: ./.github/workflows/desktop-qa.yml
+`],
+    ["pin-bump.yml", `on: workflow_run
+jobs:
+  bump:
+    if: github.event.workflow_run.conclusion == 'success'
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh pr edit "$number" --add-label fleetd-train
+      - run: gh pr create --label fleetd:next
+`],
+  ];
+  expect(needsPrLabels(workflows, [])).toBe(false);
+});
+
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
-  test(`${mode}: a required job that reads fleetd:next on synchronize sees the label before the update`, async () => {
-    const k = new Kit();
-    kits.push(k);
-    k.host.mode = mode;
-    k.gh.upToDate = false;
-    k.gh.required = ["ci", "slow"];
-    k.commitMain({ ".github/workflows/ci.yml": `on: pull_request
+  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
+    test(`${mode}: the required job sees the label on synchronize (main moves ${when}, ${label})`, async () => {
+      const w = world(mode);
+      const { k } = w;
+      k.gh.required = ["ci", "slow"];
+      const workflow = { ".github/workflows/ci.yml": `on: pull_request
 jobs:
   ci:
     runs-on: ubuntu-latest
     steps: [{run: 'echo ok'}]
   slow:
-    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')
+    if: contains(github.event.pull_request.labels.*.name, ${label})
     runs-on: ubuntu-latest
     steps: [{run: 'echo ok'}]
-` });
-    k.pr(1, "fleetd/T1-a", { one: "1" });
-    k.commitMain({ two: "2" });
-    const ran = () => k.gh.log.includes("label #1") && k.gh.log.indexOf("label #1") < k.gh.log.indexOf("rebase #1");
-    k.gh.runs = () => [job(1, 1, "ci", "success"), job(2, 1, "slow", ran() ? "success" : "skipped")];
-    await k.enqueue(1);
-    await k.train.step(REPO);
-    await k.train.lanes.idle();
-    expect(k.change(1).state).toBe("merged");
-    expect(ran()).toBe(true);
-  });
+` };
+      if (when !== "in PR") k.commitMain(workflow);
+      k.pr(1, "fleetd/T1-a", when === "in PR" ? workflow : { one: "1" });
+      if (when === "before") k.commitMain({ two: "2" });
+      const ran = () => k.gh.log.includes("label #1") && k.gh.log.indexOf("label #1") < k.gh.log.indexOf("rebase #1");
+      k.gh.runs = () => [job(1, 1, "ci", "success"), job(2, 1, "slow", ran() ? "success" : "skipped")];
+      await k.enqueue(1);
+      expect(log(w)).toEqual([]);
+      if (when !== "before") k.commitMain({ two: "2" });
+      w.reviews.set(1, "clean");
+      await passes(w);
+      expect(k.change(1).state).toBe("merged");
+      expect(ran()).toBe(true);
+    });
+  }
 
   test(`${mode}: a PR behind main is brought up to date before its review, so its checks run beside it and it lands when both are done`, async () => {
     const w = world(mode);

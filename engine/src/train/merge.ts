@@ -105,7 +105,7 @@ import { ruledRuns } from "./ruled.ts";
 import { checkSpans } from "./spans.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { BASE_HELD, baseHold, movedText, restack } from "./restack.ts";
-import { BASE_IN, BASE_IN_MS, baseIn, keepBaseIn } from "./base_in.ts";
+import { BASE_IN, BASE_IN_MS, baseIn, keepBaseIn, labelFirst } from "./base_in.ts";
 import { alongside, clearReviewWaits, forgetPatches, gateReady, overdue, patchBase, putPatch, readPatch, rereviewing, schedulePass } from "./reviews.ts";
 import { fastOf, judge, type Judged, settingsOf } from "./settings.ts";
 import { notRun, stalled, stallWhy, stillNeeds } from "./stall.ts";
@@ -1538,9 +1538,7 @@ async function admittedSince(deps: TrainDeps, service: Service, team: string, wr
   if (pull.mergeable_state === "behind" || conflicts(pull)) return undefined;
   const since = await write(({ tx }) => baseIn(tx, change, service.clock.now()));
   if (since === undefined) return undefined;
-  const gate = await labelGate(deps, service, team, change.repo, pull.base.ref);
-  if (gate.kind !== "checks" || gate.names.length > 0) return undefined;
-  return since;
+  return (await labelFirst(deps, service, team, change, pull.base.ref)) ? undefined : since;
 }
 
 /** The Change goes alone: its branch brought up to date with its base, unless it goes `asItIs`, it is the head in CI. */

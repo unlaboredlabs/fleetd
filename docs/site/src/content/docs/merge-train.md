@@ -114,8 +114,9 @@ The train merges only into the repo's default branch. A PR that targets another 
 until it targets the default branch. For a stack, the train retargets each PR once the one below it lands.
 
 1. **Update.** When a PR joins or its agent pushes a fix, fleetd brings the branch up to date if needed.
-   fleetd waits until after review if a migration needs checking against the original branch point, a workflow uses
-   `fleetd:next`, or the PR changes workflow files. That way a job that needs the label sees it when the branch updates.
+   If workflows read PR labels, the PR changes workflow files, or fleetd can’t tell, it waits until after review
+   to label and update the branch. That way jobs see the label when the branch updates. A migration that needs
+   checking against the original branch point also waits until after review.
 2. **Review and CI, side by side.** A fresh reviewer agent reads the PR while the repo's checks run on the same commit.
    Blocking problems go back to the agent that wrote it.
 3. **Checks.** It waits for the checks that still run. A failed check is re-run once, to rule out a flaky test. The PR
