@@ -19,7 +19,7 @@ type Running = {
   from: Two;
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
-  waiting: "begin" | "follow" | false;
+  waiting: boolean;
   interrupted?: true;
   sent: number;
   writing?: Write;
@@ -93,7 +93,7 @@ export class Operations {
     this.#online = true;
     this.#sendTalk();
     for (const [op, run] of this.#open) {
-      run.waiting = "follow";
+      run.waiting = true;
       this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
     }
     for (const [n, gate] of this.#gates) this.#send({ t: "gate", n, interrupted: gate.interrupted });
@@ -140,7 +140,7 @@ export class Operations {
     const op = crypto.randomUUID();
     const run: Running = {
       begin: { ...request, t: "begin", op }, output, done: Promise.withResolvers(), from: [0, 0],
-      waiting: "begin", sent: 0, seq: 0, pending: [],
+      waiting: true, sent: 0, seq: 0, pending: [],
     };
     // Encode before registering it: a command too large for the wire must not be joined later.
     const begin = encode(run.begin);
@@ -193,8 +193,8 @@ export class Operations {
       if (run.begin.by && !shutdown) return;
       if (!shutdown) {
         run.interrupted = true;
-        // A saved command can answer follow with just its end, without ever taking another signal.
-        if (run.waiting === "follow") this.#send({ t: "follow", op: run.begin.op, from: run.from, interrupted: true });
+        // A command waiting for files may not have begun yet. Stop it before it can take signals.
+        if (run.waiting) this.#send({ t: "follow", op: run.begin.op, from: run.from, interrupted: true });
       }
       this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
@@ -250,7 +250,14 @@ export class Operations {
     }
     switch (m.t) {
       case "unknown":
-        run.waiting = "begin";
+        // The service never got this begin. Don't start it just to interrupt it.
+        if (run.interrupted) {
+          this.#open.delete(op);
+          run.writing?.taken();
+          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: "stopped before it began" } });
+          break;
+        }
+        run.waiting = true;
         this.#send(run.begin);
         break;
       case "taken": {
