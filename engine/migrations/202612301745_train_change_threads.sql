@@ -1,6 +1,6 @@
 -- Conversations on changes that have no pull request. Writes serialize on the change, including the final check for holds.
 CREATE TABLE change_threads (
-  team_id uuid NOT NULL DEFAULT (nullif(current_setting('fleetd.team', true), ''))::uuid,
+  team_id uuid NOT NULL DEFAULT (nullif(current_setting('fleetd.team', true), ''))::uuid REFERENCES teams ON DELETE CASCADE,
   repo text NOT NULL,
   number bigint NOT NULL,
   thread_id text NOT NULL,
