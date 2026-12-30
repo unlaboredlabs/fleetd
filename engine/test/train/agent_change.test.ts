@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChangeThread } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
+import { openFindings } from "fleetd/hub/reviews/people_rules";
 import { mergeLine, targetFor, waitingMerge } from "fleetd/hub/tasks/ci_rules";
 import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import { GithubError } from "../../src/github/index.ts";
@@ -15,6 +16,8 @@ import { GithubRateLimited, REVIEW_TASKS } from "../../src/train/host.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import * as own from "../../src/train/own.ts";
+import { savePeople } from "../../src/train/people.ts";
+import { defaultThreads } from "../../src/train/threads.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
 import { database, instance, type TestDb } from "../harness.ts";
 import { GitStandin } from "./git_standin.ts";
@@ -28,22 +31,78 @@ const repo = "acme/web";
 const branch = "agent-a";
 const ready = { action: "ready", branch, base: "main", title: "Cart", body: "Tested checkout" };
 
-for (const direct of [false, true]) test(`writer's change tool through ${direct ? "fleetd" : "a PR"}`, () => viewing(bySystem("train test"), async () => {
-  const root = mkdtempSync(join(tmpdir(), "writer-"));
-  const one = await instance(db, "writer");
+async function writer(one: Awaited<ReturnType<typeof instance>>, root: string, name: string) {
   const { service } = one;
-  try {
-    const { teamId: team, projectRef, author, workstreamId } = await seedTrainTeam(db, one, service.clock, direct ? "local" : "pull");
-    const git = new GitStandin(root, repo, () => service.clock.now(), 0);
-    await git.init({ a: "one" });
-    const github = withOwn(git.github, git.own);
-    const caller: LeadCaller = { agent: { kind: "task", taskId: author }, projectRef, threadId: "writer", by: "writer" };
-    const handler = leadCalls({ github, host: simulated, reviewers: REVIEW_TASKS }).pull_request!;
-    const call = (args: Record<string, unknown>, who = caller) => handler(service, team, who, { op: "pull_request", ...args });
-    const running = { state: "running", branch, threadRef: { ...projectRef, threadId: "writer" } };
-    await db.admin`update tasks set state = 'running', data = data || ${running}::jsonb where team_id = ${team} and data ->> 'taskId' = ${author}`;
-    await db.admin`insert into repos (team_id, n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
-      values (${team}, 99, 'm1', 'p1', 'web', 'm1', 'p1', 'github.com/acme/web', 'main')`;
+  const { teamId: team, projectRef, author, workstreamId } = await seedTrainTeam(db, one, service.clock, name);
+  const git = new GitStandin(root, repo, () => service.clock.now(), 0);
+  await git.init({ a: "one" });
+  const github = withOwn(git.github, git.own);
+  const caller: LeadCaller = { agent: { kind: "task", taskId: author }, projectRef, threadId: "writer", by: "writer" };
+  const threads = defaultThreads();
+  threads.github.list = async () => [];
+  const handler = leadCalls({ github, threads, host: simulated, reviewers: REVIEW_TASKS }).pull_request!;
+  const call = (args: Record<string, unknown>, who = caller) => handler(service, team, who, { op: "pull_request", ...args });
+  const running = { state: "running", branch, threadRef: { ...projectRef, threadId: "writer" } };
+  await db.admin`update tasks set state = 'running', data = data || ${running}::jsonb where team_id = ${team} and data ->> 'taskId' = ${author}`;
+  await db.admin`insert into repos (team_id, n, machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
+    values (${team}, 99, 'm1', 'p1', 'web', 'm1', 'p1', 'github.com/acme/web', 'main')`;
+  return { service, team, projectRef, author, workstreamId, git, github, caller, call, running };
+}
+
+function withWriter(name: string, run: (w: Awaited<ReturnType<typeof writer>>) => Promise<void>) {
+  return viewing(bySystem("train test"), async () => {
+    const root = mkdtempSync(join(tmpdir(), "writer-"));
+    const one = await instance(db, "writer");
+    try {
+      await run(await writer(one, root, name));
+    } finally {
+      await one.stop();
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+}
+
+test("view shows a person's review summary to the writer alone", () => withWriter("summary", async ({ service, team, git, github, call, author }) => {
+  await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
+  await call(ready);
+  const url = prUrl(repo, 1);
+  const body = "Check the minimum quantity";
+  const findings = openFindings({ reviews: { nodes: [{
+    databaseId: 7, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body, url,
+  }] } });
+  await service.db.transaction(team, tx => savePeople(tx, url, service.clock.now(), findings));
+  github.reviewDecision = async () => "CHANGES_REQUESTED";
+  const view = { action: "view", change: "#1" };
+  expect(await call(view)).toMatchObject({ threads: [], people: [{ by: "sam", said: [{ by: "sam", text: body }] }] });
+  await db.admin`update tasks set data = data || ${{ kind: "review", pr: url }}::jsonb where team_id = ${team} and data ->> 'taskId' = ${author}`;
+  expect(await call(view)).not.toHaveProperty("people");
+}));
+
+test("log keeps the check link when GitHub cannot supply a log", () => withWriter("logs", async ({ git, github, call }) => {
+  await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
+  await call(ready);
+  const url = "https://example.com/check";
+  github.checks = async () => ({ runs: [{ id: 8, name: "test", conclusion: "failure", status: "completed", html_url: url }], statuses: [] });
+  for (const error of [new GithubError("Not Found", 404), new GithubError("Gone", 410), new Error("the log is over 16 MiB")]) {
+    github.jobLog = async () => { throw error; };
+    expect(await call({ action: "log", change: "#1", job: "8:test" })).toEqual({ url, message: "No log is available for this check." });
+  }
+}));
+
+test("PR errors explain how to fix the branch or number", () => withWriter("refused", async ({ git, github, call }) => {
+  const tip = await git.commit(await git.tip("main"), { a: "two" }, "cart");
+  await git.push(branch, tip);
+  await git.push("other", tip);
+  github.openPull = async () => { throw new GithubError("Validation Failed", 422); };
+  await expect(call({ ...ready, base: "missing" })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("no branch missing"), fix: expect.any(String) });
+  await expect(call({ ...ready, base: "other" })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("adds nothing"), fix: expect.any(String) });
+  await expect(call(ready)).rejects.toMatchObject({ code: "invalid", fix: expect.stringContaining("base") });
+  for (const action of ["view", "log"]) await expect(call({ action, change: "#17" })).rejects.toMatchObject({ code: "not_found", fix: expect.stringContaining("number") });
+  expect(git.pulls.size).toBe(0);
+}));
+
+for (const direct of [false, true]) test(`writer's change tool through ${direct ? "fleetd" : "a PR"}`, () =>
+  withWriter(direct ? "local" : "pull", async ({ service, team, projectRef, author, workstreamId, git, github, caller, call, running }) => {
     if (direct) await db.admin`insert into repo_landing (team_id, repo, how) values (${team}, ${repo}, 'fleetd')`;
     await expect(call(ready, { ...caller, threadId: "elsewhere" })).rejects.toThrow("own change");
     await expect(call(ready, { ...caller, agent: { kind: "lead" } })).rejects.toThrow("own change");
@@ -196,8 +255,4 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     expect(await call({ action: "withdraw", change }, second)).toMatchObject({ withdrawn: true });
     await db.admin`update changes set data = data || '{"state":"merged"}'::jsonb, state = 'merged' where team_id = ${team}`;
     expect(mergeLine(url, await status(), true)).toContain("C1 has merged");
-  } finally {
-    await one.stop();
-    rmSync(root, { force: true, recursive: true });
-  }
-}));
+  }));

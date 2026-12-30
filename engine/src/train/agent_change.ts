@@ -2,13 +2,15 @@
 // order and checkout. The train's host reads both kinds of change by number, even after a setting flips.
 import type { Change, ProjectRef, Task } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
+import { peopleFinding } from "fleetd/hub/reviews/findings";
 import { type ChangeInput, draftMutation, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
 import { agentRepo } from "fleetd/shared/git_agent";
 import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, hostOf, isOwn, prUrl } from "fleetd/shared/git_host";
 import type { Caller, Service, Tx } from "../area.ts";
-import { forRepo } from "../github/index.ts";
+import { forRepo, GithubError } from "../github/index.ts";
 import { changed } from "../github/told.ts";
+import { supported } from "../github/unsupported.ts";
 import { hostClient, onGithub } from "../hosts/index.ts";
 import { requireOrderAccount } from "../leads/requester.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -25,6 +27,7 @@ import { take } from "./lease.ts";
 import { scheduleStep } from "./merge.ts";
 import { emit } from "./note.ts";
 import * as own from "./own.ts";
+import { openOf } from "./people.ts";
 import * as records from "./records.ts";
 import { schedulePass } from "./reviews.ts";
 import { defaultThreads, listThreads, prComment } from "./threads.ts";
@@ -46,6 +49,18 @@ async function assigned(tx: Tx, task: Task, owner?: Change) {
 }
 
 export async function agentChange(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, input: ChangeInput) {
+  try {
+    return await run(deps, service, team, caller, input);
+  } catch (error) {
+    if (error instanceof GithubError && error.status === 404)
+      throw new ToolError("not_found", "GitHub couldn't find the pull request or branch.", "Check the pull request number, branch name and repository access.");
+    if (error instanceof GithubError && error.status === 422)
+      throw new ToolError("invalid", "GitHub refused the pull request changes.", "Check the base branch, pushed commits and pull request fields.");
+    throw error;
+  }
+}
+
+async function run(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, input: ChangeInput) {
   const { db, clock } = service;
   const { task, thread, list } = await db.transaction(team, tx => session(tx, caller));
   const target = targetForChange(task, list, input);
@@ -101,18 +116,29 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
     const { runs, statuses } = sha ? await github.checks(...args, sha, pull.base.ref) : { runs: [], statuses: [] };
     if (action === "log") {
       const job = failedJob(runs, input.job);
-      const log = !job.job_id && hostOf(repo).id === "gitcafe" ? undefined : await github.jobLog(...args, job.id, job.job_id);
-      const tail = typeof log === "string" && tailOf(log);
+      let log: string | undefined;
+      if (job.job_id || hostOf(repo).id !== "gitcafe") {
+        try {
+          log = supported(await github.jobLog(...args, job.id, job.job_id), "read this check's log");
+        } catch {
+          // A check may have no Actions job, or its log may have expired or exceeded the read limit.
+        }
+      }
+      const tail = log && tailOf(log);
       return { url: job.html_url || url, ...(tail ? { tail } : { message: "No log is available for this check." }) };
     }
     const checks = runs.map(c => ({ job: handle(c), name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url }));
     const result = { url, title: pull.title, state: pull.merged ? "merged" : pull.state, draft: pull.draft, base: pull.base, head: pull.head, checks, statuses };
     if (task.kind === "review") return result;
-    const change = await db.transaction(team, tx => records.latestFor(tx, repo, number));
     if (!onGithub(repo)) return { ...result, reviews: (await (await hostClient(...args)).people(repo, [number])).get(number) };
+    // A request in the review summary has no thread. Show what the train's review gate read.
+    const { reviews, people } = await db.transaction(team, async tx => ({
+      reviews: (await records.latestFor(tx, repo, number))?.reviews,
+      people: (await openOf(tx, url))?.open.filter(f => f.kind === "changes").map(peopleFinding) ?? [],
+    }));
     const discussion = await listThreads(threads, ...args, number);
     if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
-    return { ...result, reviews: change?.reviews, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
+    return { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
   }
 
   return withChange(service, team, { repo, number }, (_, change, tx) => assigned(tx, task, change), async actionTarget => {

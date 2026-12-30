@@ -77,13 +77,13 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
         if (prior.state !== "open") await deps.github.reopen(service, team, repo, prior.number, "Handed in again by its writer.");
         return queue(prior.number);
       }
-      if (await db.transaction(team, tx => howLands(tx, repo)) !== "fleetd") {
-        return queue(await deps.github.openPull(service, team, repo, branch, base, given.title, given.body, draft));
-      }
     }
   }
   const onto = await at(base);
   if (await deps.github.contains(service, team, repo, tip, onto)) throw new ToolError("invalid", `${branch} adds nothing to ${base}.`, "Commit your work, push it, then hand it in.");
+  if (!direct && !ours && await db.transaction(team, tx => howLands(tx, repo)) !== "fleetd") {
+    return queue(await deps.github.openPull(service, team, repo, branch, base, given.title, given.body, draft));
+  }
   await checks?.beforeDirect(tip);
   const { change } = await db.transaction(team, async tx => {
     await checks?.authorize(tx);
