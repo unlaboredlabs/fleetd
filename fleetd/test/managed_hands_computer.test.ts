@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
+import { State } from "../src/managed/hands/state.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
 import { BASE } from "../src/shared/managed/files.ts";
 import { PROTOCOL } from "../src/shared/managed/wire.ts";
@@ -45,8 +46,8 @@ function setup() {
     // The two that stand empty between them.
     for (const name of ["run", ""]) Bun.spawnSync(["rmdir", join(own, name)]);
   });
-  const call = async (disk = "d1") => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const call = async (disk = "d1", ...more: string[]) => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work, ...more], { env: { PATH: `${dir}:${process.env.PATH}` }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string; error?: string } };
   };
@@ -78,6 +79,8 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     writeFileSync(join(at.dir, "go"), "");
 
     expect(await at.call()).toEqual({ code: 0, err: "", line });
+    // The disconnected helper runs sync in its own group before it signals that it can sleep.
+    await waitFor(() => existsSync(join(at.dir, "kept/commands-rested")), 10_000, "the final sync");
     expect(at.pids()).toEqual(pids);
     keeper.join(onSocket(await at.dial(line)));
     await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
@@ -231,6 +234,100 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect((await at.call("d2")).code).toBe(0);
   }, 60_000);
 
+  test("a disk that ran commands can never start again with an empty record", async () => {
+    const at = setup();
+    expect((await at.call()).code).toBe(0);
+    expect((await at.call("d1", "--existing")).code).toBe(0);
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    rmSync(at.state());
+    expect(await at.call("d1", "--existing")).toMatchObject({ code: 3, line: { lost: expect.any(String) } });
+    expect(existsSync(at.state())).toBe(false);
+  }, 60_000);
+
+  test("a disk restored without the log holding its first command can't start fresh", async () => {
+    const at = setup();
+    const socket = await at.dial((await at.call()).line);
+    const keeper = new FakeKeeper(begun());
+    keeper.join(onSocket(socket));
+    const ran = join(at.dir, "ran");
+    keeper.begin("1.1", ["/bin/sh", "-c", `echo ran >> ${ran}; /bin/sleep 10`], { cwd: at.work });
+    await waitFor(() => existsSync(ran), 10_000, "the command");
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    for (const suffix of ["-wal", "-shm"]) rmSync(at.state() + suffix);
+    expect(readFileSync(at.state()).length).toBeGreaterThan(0);
+    expect((await at.call("d1", "--existing")).code).toBe(3);
+    expect(readFileSync(ran, "utf8")).toBe("ran\n");
+  }, 60_000);
+
+  test("a background writer keeps the disk awake until its last write is saved", async () => {
+    const at = setup();
+    const socket = await at.dial((await at.call()).line);
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(socket));
+    keeper.begin("1.1", ["/bin/sh", "-c", `(until [ -e ${at.dir}/go ]; do /bin/sleep 0.02; done; echo last > made) >/dev/null 2>&1 &`], { cwd: at.work });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.left).toBe("running");
+    socket.destroy();
+    const marker = join(at.dir, "kept/commands-rested");
+    await Bun.sleep(300);
+    expect(existsSync(marker)).toBe(false);
+    writeFileSync(join(at.dir, "go"), "");
+    await waitFor(() => existsSync(marker), 10_000, "the final sync");
+    expect(readFileSync(join(at.work, "made"), "utf8")).toBe("last\n");
+    keeper.join(onSocket(await at.dial((await at.call("d1", "--existing")).line)));
+    await waitFor(() => record.text(join(at.work, "made")) === "last\n", 10_000, "the change");
+  }, 60_000);
+
+  for (const when of ["mid-sync", "sync failed", "record failed", "marked", "cancelled", "resumed"] as const) test(`a helper restart with a background writer, ${when}`, async () => {
+    const at = setup();
+    const marker = join(at.dir, "kept/commands-rested");
+    const syncing = join(at.dir, "syncing");
+    const go = join(at.dir, "go");
+    writeFileSync(join(at.dir, "sync"), `#!/bin/sh
+touch "${syncing}"
+while [ ! -e "${go}" ]; do sleep 0.02; done
+${when === "sync failed" ? "exit 1" : 'exec /bin/sync "$@"'}
+`, { mode: 0o755 });
+    const { line } = await at.call();
+    const socket = await at.dial(line);
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(socket));
+    keeper.begin("1.1", ["/bin/sh", "-c", "/bin/sleep 120 >/dev/null 2>&1 &"], { cwd: at.work });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.left).toBe("running");
+    const gate = keeper.gate(true);
+    await waitFor(() => keeper.gated.has(gate), 10_000, "the cutoff");
+    socket.destroy();
+    await waitFor(() => existsSync(syncing), 10_000, "the sync");
+    const resume = async () => {
+      keeper.join(onSocket(await at.dial(line)));
+      keeper.begin("1.2", ["/bin/sh", "-c", `test ! -e ${marker} && echo once >> ${at.dir}/ran && /bin/sleep 120`], { cwd: at.work });
+      await waitFor(() => existsSync(join(at.dir, "ran")), 10_000, "the next command after withdrawal");
+    };
+    if (when === "cancelled") await resume();
+    if (when === "record failed") mkdirSync(`${marker}.new`);
+    if (when !== "mid-sync") {
+      writeFileSync(go, "");
+      if (when === "marked" || when === "resumed") await waitFor(() => existsSync(marker), 10_000, "the marker");
+      else await waitFor(() => at.pids().length === 1, 10_000, "sync to exit");
+    }
+    if (when === "resumed") await resume();
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    const db = new Database(at.state());
+    const closed = db.query("SELECT closed FROM meta").get();
+    db.run("UPDATE meta SET kernel = 'another'");
+    db.close();
+    expect(existsSync(marker)).toBe(when === "marked");
+    expect(closed).toEqual({ closed: when === "marked" ? 2 : 0 });
+    expect((await at.call("d1", "--existing")).code).toBe(when === "marked" ? 0 : 3);
+    if (when === "cancelled" || when === "resumed") expect(readFileSync(join(at.dir, "ran"), "utf8")).toBe("once\n");
+  }, 60_000);
+
   test("takes no connection without its key", async () => {
     const at = setup();
     const { line } = await at.call();
@@ -298,8 +395,41 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("in a f
   expect([out, err, code]).toEqual(["all of it\n", "", 0]);
 }, 90_000);
 
+// Mounts take a root, which on most machines anybody can be in a namespace of its own.
+const asRoot = !cgroup ? undefined : Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0 ? ["unshare", "-Urm"] : process.env.GITHUB_ACTIONS ? ["sudo", "-n", "unshare", "-m"] : undefined;
+test.skipIf(!asRoot)("a computer that slept for long goes on as it was, also as its home is mounted anew in mid-run", async () => {
+  // Not in /tmp, which is another one there.
+  const dir = realpathSync(mkdtempSync(join(homedir, "fleetd-bun-test-")));
+  const own = join(cgroup!.dir, `computer-${++computers}`);
+  const child = Bun.spawn([...asRoot!, process.execPath, join(import.meta.dir, "hands-mounts.ts"), own, dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  try {
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect([out, err, code]).toEqual(["all of it\n", "", 0]);
+  } finally {
+    Bun.spawnSync([...asRoot!, "sh", "-c", 'for g in "$1"/run/op-* "$1/op-helper"; do echo 1 > "$g/cgroup.kill"; done 2>/dev/null; sleep 0.3; rmdir "$1"/run/op-* "$1/op-helper" "$1/run" "$1" 2>/dev/null; rm -rf "$2"', "sh", own, dir]);
+  }
+}, 90_000);
+
 test("its things are on the mount of the work folder", () => {
   const mounts = ["/", "/home", "/home/a\\040b", "/home/a", "/proc"].map((at, i) => `${i} 1 0:1 / ${at} rw - ext4 /dev/x rw`).join("\n");
   expect(["/srv/w", "/home/w", "/home/a b/w", "/home/ab/w"].map((folder) => mountOf(folder, mounts))).toEqual(["/", "/home", "/home/a b", "/home"]);
   expect(() => mountOf("/home/a", mounts)).toThrow("a mount of its own");
+});
+
+test("a restart before the first walk finishes still compares the files as moved", () => {
+  const home = tempHome();
+  done.push(home.done);
+  const file = join(home.dir, "state.sqlite");
+  const first = new State(file, "d1", BASE, "1:2");
+  first.close(true);
+  const interrupted = new State(file, "d1", BASE, "2:3");
+  expect(interrupted.moved).toBe(true);
+  interrupted.close();
+  const retry = new State(file, "d1", BASE, "2:3");
+  expect(retry.moved).toBe(true);
+  retry.walked();
+  retry.close();
+  const next = new State(file, "d1", BASE, "2:3");
+  expect(next.moved).toBe(false);
+  next.close();
 });

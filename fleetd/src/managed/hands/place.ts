@@ -8,12 +8,12 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
-import { Files } from "./files.ts";
+import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeQuietly, O_CLOEXEC, self } from "./libc.ts";
@@ -62,6 +62,8 @@ export type Options = {
   part?: { bytes: number; things: number };
   /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
+  /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
+  rested?: string;
 };
 
 const TICK_MS = 100;
@@ -74,6 +76,7 @@ const OUTPUTS_KEPT = 4;
 /** What one link asked for, and has had. */
 type Asked = {
   link: Link;
+  sleep?: boolean;
   /** The newest of our lots it has, and the one on its way. */
   own: number;
   lot?: { no: number; pieces: Generator<Framed<Lot>, void> };
@@ -103,6 +106,8 @@ export class Place {
   #turn: Promise<unknown> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
+  /** A sleep gate followed by disconnect. Leave the database alone until a new keeper is admitted. */
+  #cutoff = false;
   /** Bytes of files sent while commands ran, since none did. */
   #streamed = 0;
   #closed = false;
@@ -121,12 +126,14 @@ export class Place {
 
   private constructor(readonly options: Options) {
     const { state, disk, base = 0, files, owner } = options;
+    if (options.rested) rmSync(options.rested, { force: true });
     mkdirSync(state, { recursive: true, mode: 0o700 });
     this.#out = join(state, "output");
     mkdirSync(this.#out, { recursive: true });
     mkdirSync(options.output.dir, { recursive: true });
     this.#whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
-    this.#state = new State(join(state, "state.sqlite"), disk, base);
+    const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
+    this.#state = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
     const bin = join(state, "bin");
     mkdirSync(bin, { recursive: true });
     if (owner) chownSync(bin, owner.uid, owner.gid);
@@ -167,13 +174,48 @@ export class Place {
     await Promise.all(this.#ends);
     await this.#files.alone(async () => {});
     for (const run of this.#runs.values()) run.over();
-    const sync = async () => (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
-    this.#state.close(await sync());
-    await sync();
+    this.#state.close(await this.#sync());
+    await this.#sync();
     this.#in.close();
     await this.#tree.close();
     closeQuietly(this.#whole);
     this.#notices.close();
+  }
+
+  async #sync(): Promise<boolean> {
+    return (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
+  }
+
+  /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
+   * the disk go on with another. A new link, even one that has already gone again, needs a fresh look and sync. */
+  #idle(): void {
+    if (!this.#closed && !this.#asked && (!this.#runs.size || this.#cutoff) && this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
+  }
+
+  async #rest(rested: string): Promise<void> {
+    const turn = this.#turn;
+    const may = () => !this.#closed && !this.#asked && (!this.#runs.size || this.#cutoff) && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
+    await turn;
+    // By then no file is too young for its time to say that it is as it was.
+    await Bun.sleep(YOUNG_MS + 1);
+    if (!may()) return;
+    await this.#files.alone(async () => {
+      await this.#look(new Set());
+      await this.#files.steps(this.#files.remember());
+      await this.#look(new Set());
+    });
+    if (!may() || !(await this.#sync()) || !may()) return;
+    // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
+    // The boot ID lets the keeper distinguish that from a short sleep on the same machine.
+    const background = this.#runs.size > 0;
+    writeFileSync(`${rested}.new`, background ? this.#state.meta.kernel : "", { flush: true });
+    try {
+      this.#state.rest(background);
+      renameSync(`${rested}.new`, rested);
+    } catch (error) {
+      this.#state.wake(this.#state.meta.holder);
+      throw error;
+    }
   }
 
   // ---- A link
@@ -192,9 +234,11 @@ export class Place {
       },
       closed: () => {
         if (this.#asked?.link !== link) return;
-        const { wake } = this.#asked;
+        const { wake, sleep } = this.#asked;
+        this.#cutoff = !!sleep && !!this.options.rested;
         this.#asked = undefined;
         wake();
+        this.#idle();
       },
     });
   }
@@ -232,10 +276,12 @@ export class Place {
         return m.last ? this.#got(m.no) : undefined;
       case "gate": {
         await this.#settle();
+        asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
         asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own } });
         return asked.wake();
       }
       case "begin":
+        asked.sleep = false;
         return this.#begin(asked, m);
     }
     const op = this.#state.op(m.op);
@@ -267,7 +313,9 @@ export class Place {
       void this.#say(link, { t: "refused", why: "holder" });
       return link.close();
     }
-    this.#state.set({ holder: m.holder });
+    if (this.options.rested) rmSync(this.options.rested, { force: true });
+    this.#state.wake(m.holder);
+    this.#cutoff = false;
     this.#files.also(m.also ?? []);
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -455,6 +503,7 @@ export class Place {
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#streamed = 0;
+    if (!this.#cutoff) this.#idle();
   }
 
   #saved(op: Op): void {
@@ -487,7 +536,7 @@ export class Place {
 
   /** While something runs: what has been left alone goes out, and what a command left is looked after. */
   async #tick(): Promise<void> {
-    if (this.#ticking || this.#closed) return;
+    if (this.#ticking || this.#closed || this.#cutoff) return;
     this.#ticking = true;
     try {
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
