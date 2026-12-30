@@ -14,6 +14,7 @@ import { requestId } from "fleetd/hub/tasks/launch";
 import type { RunEnd, SessionCall, SessionChanges, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
 import type { Instance } from "../../src/instance.ts";
 import { createKey } from "../../src/keys/index.ts";
+import { settle } from "../../src/leads/failover.ts";
 import { type By, send as steerSend, withdraw } from "../../src/leads/steer.ts";
 import { sendRunId } from "../../src/tasks/executor/sessions.ts";
 import * as store from "../../src/tasks/executor/store.ts";
@@ -367,6 +368,47 @@ async function handedOff(t: Awaited<ReturnType<typeof a>>): Promise<void> {
 }
 
 const REFUSES = "the session can't resume: claude's conversation is gone";
+
+test("lead failover leaves running and recovering own-machine agents in their original threads", async () => {
+  const team = await a("own-failover");
+  const node = agent();
+  const machine = await online(team, 0, node.answer);
+  await live(team, two);
+  const start = (kind: "write" | "read") => spawn(two.service, team.id, team.projectRef, {
+    workstreamId: team.workstreamId, title: kind, prompt: kind, kind, placement: "own",
+  });
+  const writer = (await start("write")).task;
+  const reader = (await start("read")).task;
+  const [first, second] = launches(machine);
+  await team.said(2);
+  await work(two);
+  const failed = ended(first!.sessionId, first!.runId, "failed", "exited");
+  node.say(machine, failed);
+  await team.said(3);
+  await work(two);
+  const queued = await team.task();
+  expect(queued).toMatchObject({ state: "queued", attempt: 2, threadRef: writer.threadRef });
+
+  machine.node.close();
+  await machine.node.closed;
+  clock.at += 3 * 60_000;
+  await settle(one.service, team.id, team.projectRef, "devbox", "old-lead", "laptop", "new-lead");
+  expect(await team.task()).toEqual(queued);
+  expect(await db.admin`select thread_id from lead_orphans where team_id = ${team.id}`).toEqual([{ thread_id: "old-lead" }]);
+  expect(await db.admin`select 1 from jobs where team_id = ${team.id} and kind = 'tasks.stop'`).toHaveLength(0);
+
+  const back = await online(team, 1, agent({ sessions: [failed, running(second!.sessionId, second!.runId)] }).answer, { key: machine.node.key });
+  try {
+    await live(team, one);
+    await starts(one.service).retry(team.id);
+    expect(await team.task()).toMatchObject({ state: "running", threadRef: writer.threadRef, placement: "own" });
+    expect(sends(back).map((call) => call.sessionId)).toEqual([first!.sessionId]);
+    expect(launches(back)).toHaveLength(0);
+    expect(await team.claims()).toContainEqual({ holder: reader.taskId, state: "held" });
+  } finally {
+    back.node.close();
+  }
+});
 
 test("own placement follows a writer into a fresh thread after a failed resume", async () => {
   const team = await a("own-restart");
