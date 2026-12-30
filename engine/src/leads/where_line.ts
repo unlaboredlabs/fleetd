@@ -54,24 +54,29 @@ export async function whereLine(tx: Tx, nowMs: number, r: ProjectRef): Promise<s
   const line: AgentLine = { bot: r };
   const pick = provided && !pinned && own.length > 0 ? await pickOf(tx, line) : undefined;
   const home = rows.find(({ data }) => data.machineId === r.machineId)?.data;
-  if (provided && !pinned && line.placement !== "own_only") {
+  const local = pinned || line.placement === "local";
+  const programs = line.programs?.length ? new Intl.ListFormat("en").format(line.programs) : undefined;
+  if (provided && !local && line.placement !== "own_only") {
     const held = await heldNow(tx, nowMs);
-    if (held) parts.push(`fleetd's computers start no agent now (${held.reason})`);
+    if (held) parts.push(programs ? `${programs} agents wait for fleetd's computers (${held.reason})` : `fleetd's computers start no agent now (${held.reason})`);
     else {
       const { atOnce, tier } = await computersAllowed(tx, nowMs);
       const label = computerTierLabel(tier);
-      const start = line.placement === "hosted_default" ? "agents start on " : "";
+      const start = programs ? `${programs} agents start on ` : line.placement === "hosted_default" ? "agents start on " : "";
       parts.push(`${start}fleetd's computers, up to ${atOnce} agents at once${label ? ` on the workspace's ${label}` : ""}`);
     }
   }
   const machines = rows.map((row) => machineWords(row.data, own.includes(row.data.machineId)));
   const more = machines.length > NAMED ? ` and ${machines.length - NAMED} more` : "";
   parts.push(`the workspace's machines: ${machines.length === 0 ? "none" : machines.slice(0, NAMED).join(", ") + more}`);
-  if (provided && pinned) {
+  if (provided && local) {
     if (!home) parts.push("this bot's machine was removed");
+    else if (pick === "hosted_only") parts.push(`no agent can start by default because it needs ${home.name} and the workspace is set to "${PICK_WORDS[pick]}"`);
     else parts.push(own.includes(r.machineId) ? `agents run only on ${home.name}` : `agents wait for ${home.name}`);
-  } else if (line.placement === "hosted_default") parts.push(`placement "own" runs on ${home?.name ?? r.machineId}`);
-  else if (pick) parts.push(`agents go to ${PICK_WORDS[pick]}`);
+  } else if (line.placement === "hosted_default") {
+    if (programs && pick) parts.push(`other agents go to ${PICK_WORDS[pick]}`);
+    parts.push(`placement "own" runs on ${home?.name ?? r.machineId}`);
+  } else if (pick) parts.push(`agents go to ${PICK_WORDS[pick]}`);
   const waits = waitWords(waiting);
   if (waits !== undefined) parts.push(waits);
   return `where agents run now: ${parts.join("; ")}`;

@@ -25,6 +25,20 @@ test("the lead keeps the workspace line until the host answers for this bot", as
     });
     expect(await line()).toBe(`where agents run now: ${machines}; agents go to Your machines only`);
 
+    pickOf.fill(async (_, forLine) => {
+      if (forLine) {
+        forLine.placement = "hosted_default";
+        forLine.programs = ["Codex"];
+      }
+      return "own_only";
+    });
+    expect(await line()).toBe(`where agents run now: Codex agents wait for fleetd's computers (out of credits); ${machines}; other agents go to Your machines only; placement "own" runs on Dev`);
+    pickOf.fill(async (_, forLine) => {
+      if (forLine) forLine.placement = "local";
+      return "hosted_only";
+    });
+    expect(await line()).toBe(`where agents run now: ${machines}; no agent can start by default because it needs Dev and the workspace is set to "fleetd's computers only"`);
+
     await db.admin`insert into project_settings (team_id, machine_id, project_id, own_machines_only) values (${id}, 'devbox', 'shop', true)`;
     expect(await line()).toBe(`where agents run now: ${machines}; agents run only on Dev`);
     await db.admin`insert into machine_roles (team_id, machine_id, agents, sessions) values (${id}, 'devbox', 0, 1)`;

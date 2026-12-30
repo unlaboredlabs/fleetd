@@ -41,7 +41,13 @@ export type AgentsOn = "own_only" | "own_first" | "hosted_only";
 
 /** Only the lead's state asks for the default for this bot alongside the workspace pick. A host that
  * answers just the pick leaves the line as it was. */
-export type AgentLine = { bot: ProjectRef; placement?: "own_only" | "hosted_default" };
+export type AgentLine = {
+  bot: ProjectRef;
+  /** "local": the work needs this bot's machine, even if the workspace setting prevents a start there. */
+  placement?: "own_only" | "hosted_default" | "local";
+  /** When only some programs default to fleetd's computers, their display names. */
+  programs?: string[];
+};
 
 /** Always returns the workspace pick. When asked, also fills in the bot's placement for its lead. */
 export const pickOf = plug(async (_tx: Tx, _line?: AgentLine): Promise<AgentsOn> => "own_only");
