@@ -13,7 +13,7 @@ CREATE TABLE chat_inbox_answers (
   item TEXT NOT NULL,
   person_id TEXT NOT NULL,
   request TEXT NOT NULL,
-  -- held, sending, sent or undone
+  -- held, sending, sent, dismissed or undone
   state TEXT NOT NULL,
   until_ms INTEGER NOT NULL,
   -- who answered and what, until it went out

@@ -466,7 +466,7 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput, fromI
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
     if (!fromInbox && replyTo && writer.author === "human") {
       const item = `${replyTo.messageId}.${replyTo.part}`;
-      if (hub.db.conn.query("SELECT 1 FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ? AND state <> 'undone'").get(r.machineId, r.projectId, item)) throw alreadyAnswered();
+      if (hub.db.conn.query("SELECT 1 FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ? AND state NOT IN ('undone', 'dismissed')").get(r.machineId, r.projectId, item)) throw alreadyAnswered();
     }
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);

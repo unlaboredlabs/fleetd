@@ -98,7 +98,7 @@ export async function inboxAnswer(call: Call, input: InboxAnswerInput): Promise<
     ...(input.client === undefined ? {} : { client: input.client }),
     caller,
   };
-  await tx`delete from chat_inbox_answers where state in ('sent', 'undone') and until_ms < ${now - KEEP_MS}`;
+  await tx`delete from chat_inbox_answers where state in ('sent', 'dismissed', 'undone') and until_ms < ${now - KEEP_MS}`;
   await tx`insert into chat_inbox_answers (machine_id, project_id, item, person_id, request, state, until_ms, data)
     values (${r.machineId}, ${r.projectId}, ${input.id}, ${person}, ${input.clientRequestId}, 'held', ${untilMs}, ${data}::jsonb)`;
   await schedule(tx, { projectRef: r, item: input.id, person, request: input.clientRequestId }, untilMs);
@@ -149,11 +149,10 @@ async function deliver(run: Run, due: Due): Promise<void> {
   }
   await tx`savepoint inbox_answer`;
   try {
-    if (answer.dismiss) await dismiss({ ...run, caller }, r, row);
-    else await say({ ...run, caller }, r, row, answer);
+    await apply({ ...run, caller }, r, row, answer);
     await tx`release savepoint inbox_answer`;
     // Once it went out, its words are kept no longer.
-    await tx`update chat_inbox_answers set state = 'sent', data = '{}'::jsonb where ${mine}`;
+    await tx`update chat_inbox_answers set state = ${answer.dismiss ? "dismissed" : "sent"}, data = '{}'::jsonb where ${mine}`;
   } catch (error) {
     // Refused, it waits in the inbox again. Anything else is tried again, as the job's own failure.
     if (!(error instanceof ToolError)) throw error;
@@ -164,12 +163,19 @@ async function deliver(run: Run, due: Due): Promise<void> {
   await changedIn({ tx, clock }, r);
 }
 
-async function say(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise<void> {
-  const replyTo = questionTarget(row.item)!;
+async function apply(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise<void> {
+  const replyTo = questionTarget(row.item);
+  if (!replyTo) return dismiss(call, r, row);
   // A previous release can still take a chat reply during a rolling deploy.
   const [replied] = await call.tx`select 1 from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId}
     and data ? 'replyTo' and data -> 'replyTo' = ${replyTo}::jsonb and data ->> 'author' = 'human' and data -> 'history' is null limit 1`;
   if (replied) return;
+  if (answer.dismiss) {
+    const { tx, clock } = call;
+    const message = await byId(tx, replyTo.messageId);
+    if (message) await asksDismissed(tx, clock, call.service, r, await dismissAsk(tx, clock, message, replyTo.part, true));
+    return;
+  }
   await chatSend(
     call,
     {
@@ -189,12 +195,6 @@ async function say(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise
 /** Dismisses the way each kind has. A failure has none: its row alone keeps it away. The areas that keep a kind import this one as they load. */
 async function dismiss(call: Call, r: ProjectRef, row: Row): Promise<void> {
   const { tx, clock, caller } = call;
-  const target = questionTarget(row.item);
-  if (target) {
-    const message = await byId(tx, target.messageId);
-    if (message) await asksDismissed(tx, clock, call.service, r, await dismissAsk(tx, clock, message, target.part, true));
-    return;
-  }
   const item = (await waiting(call, r, row.person_id, await inboxes(tx))).find((i) => i.id === row.item);
   if (!item || item.kind === "failure") return;
   if (item.sessionId !== undefined) return (await import("../browser/tools.ts")).dismissTakeover(call, item.sessionId, item.at);

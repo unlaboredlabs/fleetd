@@ -221,7 +221,7 @@ test("the question at the end of a bubble", () => {
 });
 
 test("ordinary chat and the inbox answer the same question only once", async () => {
-  const { lead, on, answer, call, laptop, phone, later, c } = setup();
+  const { hub, lead, on, answer, call, laptop, phone, later, c } = setup();
   await on();
   const { messageId } = lead("[reply:ask] Ship?");
   const replyTo = { messageId, part: 0 };
@@ -232,11 +232,17 @@ test("ordinary chat and the inbox answer the same question only once", async () 
   expect((await chatReply()).reason).toBe("answered");
   expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo)).toMatchObject([{ text: "Yes", replyTo }]);
   // An older server that did not know about the hold already stored a targeted reply.
-  const next = lead("[reply:ask] Continue?");
+  const next = lead("[reply:ask] Continue?\n\n[reply:ask] Ship it?");
   await answer(phone, next.messageId + ".0", "C");
+  await answer(phone, next.messageId + ".1", "D", { dismiss: true });
+  c.add(R, { author: "human", text: "Yes", replyTo: { messageId: next.messageId, part: 1 } });
   c.add(R, { author: "human", text: "No", replyTo: { messageId: next.messageId, part: 0 } });
+  const wakes: unknown[] = [];
+  leads(hub).wakes.trigger = (_, what) => { wakes.push(what); };
   await later();
-  expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo?.messageId === next.messageId)).toMatchObject([{ text: "No" }]);
+  expect(wakes).toEqual([]);
+  expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo?.messageId === next.messageId)).toMatchObject([{ text: "Yes" }, { text: "No" }]);
+  expect(c.byId(next.messageId)?.parts?.[1]?.dismissed).toBeUndefined();
 });
 
 test("retries of an old answer and Undo leave the next answer alone", async () => {
@@ -272,7 +278,7 @@ test("draft files stay private until sent, including after Undo and resubmission
 });
 
 test("all parts that finish streaming after opt-in stay open across unrelated merges and toggles", async () => {
-  const { hub, c, clock, on, texts, human, call, laptop, later, answer } = setup();
+  const { hub, c, clock, on, texts, human, call, laptop, later, answer, bens } = setup();
   const m = c.add(R, { author: "lead", streaming: true, text: "Looking" }).message;
   clock.advance(1000);
   await on();
@@ -293,6 +299,22 @@ test("all parts that finish streaming after opt-in stay open across unrelated me
   await call(laptop, "inbox_set", { on: false });
   await later();
   expect(c.byId(m.messageId)?.parts?.[0]?.dismissed).toBe(true);
+  await call(bens, "chat_send", { projectRef: R, replyTo: { messageId: m.messageId, part: 0 }, text: "> Ship?\n\nWhat about the fix?", clientRequestId: "follow" });
+});
+
+test("a merge closes only its own part and a withdrawal still counts while switched off", async () => {
+  const { lead, human, c, on, call, laptop, texts } = setup();
+  await on();
+  const url = "https://github.com/acme/shop/pull/99";
+  const others = ["Merge PR #100?", "Merge customer accounts?", `Merge ${url}0?`];
+  const m = lead(["Merge PR #99?", ...others].map((q) => "[reply:ask] " + q).join("\n\n"));
+  human("Other work");
+  c.mergeOver(R, 99, url);
+  expect(await texts()).toEqual(others);
+  await call(laptop, "inbox_set", { on: false });
+  lead(`[closes ${m.messageId}] Never mind.`);
+  await on();
+  expect(await texts()).toEqual([]);
 });
 
 test("a new takeover in the same browser survives the old dismissal", async () => {

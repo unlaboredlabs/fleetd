@@ -201,13 +201,16 @@ export const postedByHub = (source: string | null | undefined): boolean => sourc
  */
 export function mergeAskOver(m: ChatMessage, number: number, prUrl: string, requireLink = false): ChatMessage["parts"] {
   const parts = m.parts ?? [{ start: 0, end: m.text.length }];
-  const named = mentionsPr(m.text, number, prUrl) || new RegExp(`\\bPR ?${number}\\b`, "i").test(m.text) || parts.some((p) => p.block?.kind === "pr" && p.block.number === number);
+  const prNumber = new RegExp(`\\bPR ?${number}\\b`, "i");
+  const named = mentionsPr(m.text, number, prUrl) || prNumber.test(m.text) || parts.some((p) => p.block?.kind === "pr" && p.block.number === number);
   if (!named && (requireLink || /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text))) return undefined;
+  const link = requireLink && new RegExp(`${RegExp.escape(prUrl)}(?![0-9])`, "i");
   const asks = new Set(questionParts(m.text, parts).map((q) => q.part));
   let over = false;
   const out = parts.map((p, i) => {
     const words = p.block?.kind === "ask" ? JSON.stringify(p.block) : m.text.slice(p.start, p.end);
     if (!asks.has(i) || !/\bmerg(?:e|ed|ing)\b/i.test(words)) return p;
+    if (link && !mentionsPr(words, number) && !prNumber.test(words) && !link.test(words)) return p;
     over = true;
     return p.block ? { ...p, dismissed: true } : { ...p, reply: "info" as const };
   });

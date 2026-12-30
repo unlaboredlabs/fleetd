@@ -1793,7 +1793,8 @@ export class Chat {
   private takenBack(said: ChatMessage, text: string): void {
     if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
     const ids = closedIds({ text, parts: partsOf(text) });
-    for (const open of ids.length === 0 ? [] : this.questions(said.projectRef)) {
+    if (!ids.length) return;
+    for (const open of this.questions(said.projectRef)) {
       if (!ids.includes(open.messageId) || open.seq >= said.seq) continue;
       const changed = this.update(open.messageId, (m) => {
         const parts = openOver(m, open);
@@ -1805,6 +1806,10 @@ export class Chat {
       });
       if (changed) this.announce(changed);
     }
+    // A withdrawn question retained only by a switched-off inbox needs no chat event, but must never reappear.
+    this.db.conn.query(`UPDATE chat_messages SET may_ask = 0 WHERE machine_id = ? AND project_id = ? AND seq < ? AND may_ask > 0
+      AND n IN (SELECT value FROM json_each(?)) AND json_extract(data, '$.state') = 'final' AND json_extract(data, '$.author') = 'lead'`)
+      .run(said.projectRef.machineId, said.projectRef.projectId, said.seq, JSON.stringify(ids.map(numberOf)));
   }
 
   /** Dismisses what part `part` of `message` still asks, a card or the lead's own words, and tells the lead. False when it no longer waits. */
