@@ -423,12 +423,13 @@ export class Github {
    * An answer without the list is thrown, never read as an empty one; with `complete`, a truncated list too, before it
    * can replace known branch requirements.
    */
-  async pages(path: string, call: Call & { complete?: boolean } = {}, key?: string, maxPages = 10): Promise<unknown[]> {
+  async pages(path: string, call: Call & { complete?: boolean; expectedSha?: string } = {}, key?: string, maxPages = 10): Promise<unknown[]> {
     const items: unknown[] = [];
     let url: string | undefined = `${this.endpoints.api}${path}${path.includes("?") ? "&" : "?"}per_page=100`;
     for (let page = 0; url !== undefined && page < maxPages; page++) {
       const answer = await this.send("GET", url, call);
       if (answer.status < 200 || answer.status >= 300) throw new GithubError(`GitHub refused (${answer.status}): ${said(answer.status, answer.body)}`, answer.status);
+      if (call.expectedSha && (answer.body as { sha?: string } | null)?.sha !== call.expectedSha) throw new Error("GitHub did not confirm the requested commit");
       const list = key === undefined ? answer.body : (answer.body as Record<string, unknown> | null)?.[key];
       if (!Array.isArray(list)) throw new Error("GitHub omitted the requested list");
       items.push(...list);
