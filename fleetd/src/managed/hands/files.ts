@@ -13,7 +13,7 @@ import { split, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
- * a larger or mapped file's bytes, as they were last sent. `lot`: the lot of ours with its newest change, 0 if it never had one,
+ * the file's bytes or the link target, when known. `lot`: the lot of ours with its newest change, 0 if it never had one,
  * and `bytes` the one with its newest content. `held`: not brought back, see below.
  * `went`: of a folder, the newest lot of ours that said it was gone or something else. */
 export type Row = { dir: string; name: string; kind: Kind; ino: number; size: number; mode: number; mtime: number; ctime: number; young: number; hash: string | null; lot: number; bytes: number; held: number; went: number };
@@ -43,7 +43,7 @@ const QUIET_MS = 200;
 const LARGE = 4 << 20;
 const LARGE_QUIET_MS = 3_000;
 /** The time of a file's change comes in steps of a few milliseconds. */
-const YOUNG_MS = 20;
+export const YOUNG_MS = 20;
 /** This process has more to do: links to answer, output to pass on. */
 const TURN_MS = 8;
 
@@ -186,6 +186,7 @@ export class Files {
         this.notices.lost = false;
         this.notices.paths.clear();
         await this.steps(this.#walks(all, () => this.lot()));
+        this.state.walked();
       }
       if (all) {
         this.#ask();
@@ -293,14 +294,21 @@ export class Files {
       if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot);
       return true;
     }
-    const sameTimes = sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
+    // A restore gives files new numbers and change times. Even an exact mtime can have been put back by a writer.
+    // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
+    const moved = this.state.moved && !into;
+    const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) return false;
     const unread = unreadable(was?.held);
-    if (sameFile && change === TOUCHED && !unread) {
+    if (!moved && sameFile && change === TOUCHED && !unread) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
     } else {
-      const sameBytes = !unread && !!was?.hash && was.size === st.size && (yield* this.hashOf(path)) === was.hash;
+      const sameBytes = !unread && was && was.size === st.size && ((moved && st.size === 0) || (!!was.hash && (yield* this.#content(path, kind)) === was.hash));
+      if (moved && sameBytes && (kind === "link" || (was.mode === mode && was.mtime === st.mtimeMs))) {
+        this.#put.run(next);
+        return false;
+      }
       if (sameTimes && sameBytes) return false;
       const number = lot();
       next.lot = number;
@@ -432,6 +440,24 @@ export class Files {
   /** The keeper knows of all that went in our lots up to `lot`. */
   forgetGone(lot: number): void {
     this.state.db.query("DELETE FROM file WHERE lot > 0 AND lot <= ? AND kind = 'gone'").run(lot);
+  }
+
+  *#content(path: string, kind: Kind): Generator<void, string | undefined> {
+    return kind === "link" ? this.tree.link(path)?.toString("base64") : yield* this.hashOf(path);
+  }
+
+  /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
+   * Don't attach bytes to an old row if something changed after the last look. */
+  *remember(): Generator<void> {
+    const rows = this.state.db.query<Row, []>("SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0").all();
+    for (const row of rows) {
+      const path = pathOf(row);
+      const hash = yield* this.#content(path, row.kind);
+      if (!hash) continue;
+      const st = this.tree.stat(path);
+      if (st?.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime && st.size === row.size) this.sent(row, hash);
+      yield;
+    }
   }
 
   /** Whether the hash of what is sent for it is worth keeping: it saves sending the same again. */
