@@ -629,8 +629,8 @@ export class FakeKeeper {
     // Before the disk's first lot there is nothing to build on: that one has everything.
     if (record.lot) this.#lot(made, record.lot);
   }
-  gate(): number {
-    this.#send({ t: "gate", n: ++this.#gates });
+  gate(sleep = false): number {
+    this.#send({ t: "gate", n: ++this.#gates, ...(sleep ? { sleep } : {}) });
     return this.#gates;
   }
 

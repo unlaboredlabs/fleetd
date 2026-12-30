@@ -2,7 +2,7 @@
 // its root: the real command as it is on a computer, in a cgroup and a folder of the test's. /home here is the folder's, so
 // the machine's own is in it by its name only.
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { computer, main } from "../src/managed/hands/computer.ts";
@@ -26,11 +26,11 @@ for (const name of ["a", "b", "large"]) writeFileSync(join(real, "fleetd/src/wor
 // As a computer's system has it: a mount made anywhere on it is seen everywhere.
 sh('mount --make-rshared /; [ -z "$2" ] || { mkdir "$1/$2"; mount --rbind "/home/$2" "$1/$2"; }; mount --rbind "$1" /home', real, mine);
 
-const work = join(HOME, "src/work");
-const record = Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
-const keeper = new FakeKeeper(record);
+let work = join(HOME, "src/work");
+let record = Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
+let keeper = new FakeKeeper(record);
 const call = async () => {
-  const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", "d1", "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", record.disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const line = JSON.parse(await new Response(child.stdout).text()) as { port: number; key: string };
   if (await child.exited) throw new Error(JSON.stringify(line));
   const socket = connect(line.port, "127.0.0.1");
@@ -120,5 +120,38 @@ same("same size and time", record.text(join(work, "made")), "MADE\n");
 const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"), { readonly: true });
 same("a link of the same length", db.query("SELECT lot FROM file WHERE dir = ? AND name = 'link'").get(work), { lot: record.own });
 db.close();
+// A worker's home and /var/tmp aren't in the keeper's record. A container in its own PID and mount namespaces,
+// outside the command's cgroup, keeps writing as the computer sleeps. Its entry point has the name Docker uses.
+work = join(HOME, "work/agent");
+mkdirSync(work, { recursive: true });
+record = Object.assign(new FakeRecord("d2"), { line: BASE, lot: BASE, us: BASE });
+keeper = new FakeKeeper(record);
+({ socket } = await call());
+const shim = join(dir, "containerd-shim");
+symlinkSync("/bin/sh", shim);
+const starting = begin("echo home > ~/mine; echo temp > /var/tmp/mine; truncate -s 400M ~/big; echo tail >> ~/big; touch ready; until [ -s stream ]; do sleep 0.02; done");
+await waitFor(() => existsSync(join(work, "ready")), 10_000, "the command");
+const container = Bun.spawn(["unshare", "--mount", "--pid", "--fork", "--mount-proc", "--kill-child", shim, "-c", "while :; do echo line >> stream; sleep 0.01; done"], { cwd: work, stderr: "inherit" });
+try {
+  await end(starting);
+  same("the container", record.ops.get(starting)!.end!.left, "running");
+  const gate = keeper.gate(true);
+  await waitFor(() => keeper.gated.has(gate), 10_000, "the cutoff");
+  socket.destroy();
+  await waitFor(() => existsSync(beside("commands-rested")), 3_000, "the disk with the container to rest");
+  same("what slept with it", readFileSync(beside("commands-rested"), "utf8").trim(), readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
+  const bytes = statSync(join(work, "stream")).size;
+  await waitFor(() => statSync(join(work, "stream")).size > bytes, 2_000, "the container still writing");
+  helper.signal("SIGKILL");
+  await helper.empty(10_000);
+} finally {
+  container.kill("SIGKILL");
+  await container.exited;
+}
+const worker = new Database(beside("disks/d2/state/state.sqlite"));
+worker.run("UPDATE meta SET kernel = 'another'");
+worker.close();
+await call();
+same("the worker's files", await run("cat ~/mine /var/tmp/mine; stat -c %s ~/big; tail -c 5 ~/big"), "home\ntemp\n419430405\ntail\n");
 console.log("all of it");
 process.exit(0);
