@@ -80,6 +80,8 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       }
       // At its start it saves what a login shell sets up, for the commands after it.
       if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };
+      // And around the first command of each start it reads its shell's variables, after the check its commands begin with too.
+      if (/^\{ 'eval' 'case ":\$\{LD_LIBRARY_PATH:-\/\}:" in (?:[^']|'"'"')*__cc_lib_drop;; esac' 2>\/dev\/null \|\| :; \} && env\s*$/.test(script)) return { by: "program" };
       return { command: script };
     },
   };

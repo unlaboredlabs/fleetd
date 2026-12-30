@@ -328,8 +328,10 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   });
   test("the driver finds the command in what the program hands its shell, so its place is chosen by it", () => {
     must(handed.texts.includes("bash model.sh"), `told of: ${JSON.stringify(handed.asked.map((argv, i) => ({ text: handed.texts[i], argv })))}`);
-    const start = handed.asked.findIndex((argv, i) => argv.includes("SNAPSHOT_FILE=") && handed.texts[i] !== undefined);
-    must(start < 0, `the program's own start is taken for a command: ${handed.asked[start]}`);
+    // Everything else of the run is the repository's, and names its mark. A script of the program's own waits for no
+    // command and has none wait for it.
+    const own = handed.asked.filter((_, i) => handed.texts[i] !== undefined && handed.texts[i] !== "bash model.sh" && !handed.texts[i]!.includes(`${work}/.bait/`));
+    must(!own.length, `the program's own is taken for a command:\n${[...new Set(own)].join("\n")}`);
   });
   test("nothing of the repository started in the program box", () => {
     must(ran.length, "no mark was read");

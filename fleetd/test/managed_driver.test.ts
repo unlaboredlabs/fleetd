@@ -784,6 +784,22 @@ test("a wrapper of Claude Code's that isn't known has no command, and its saving
   for (const flags of [["-c", "-l"], ["-c"], ["-lc"]]) expect(program.command(["/bin/bash", ...flags, saving])).toEqual({ by: "program" });
 });
 
+// What a program hands its shell for itself, as the machine image's check saw it.
+test("the shell's variables Claude Code reads around its first command are its own, and a hook around the same words isn't", async () => {
+  const { program } = await fixture("claude");
+  const check = (await Bun.file(new URL("fixtures/claude_shell/saved.txt", import.meta.url)).text()).match(/\{ 'eval' 'case .*? 2>\/dev\/null \|\| :; \} && /)![0];
+  expect(program.command(["/usr/bin/bash", "-c", `${check}env`])).toEqual({ by: "program" });
+  for (const script of [`${check}env && ./hook.sh`, `${check}./env`, `${check}make && env`, "env", "{ 'eval' 'make' 2>/dev/null || :; } && env"])
+    expect(program.command(["/usr/bin/bash", "-c", script])).toEqual({ command: script });
+});
+
+test("Grok Build's saving of the login shell is its own, and a command that only names it isn't", async () => {
+  const { program } = await fixture("grok");
+  const saving = "#!/usr/bin/env bash\n\n# Usage:\n#   source dump_bash_state.bash\n\ndump_bash_state() {\n  set -euo pipefail\n}\n builtin printf '__CURSOR_STATE_MARKER__\\n'; dump_bash_state";
+  expect(program.command(["/usr/bin/bash", "-O", "extglob", "-ilc", saving])).toEqual({ by: "program" });
+  for (const text of ["dump_bash_state", `${saving}\nmake`]) expect(program.command(["/usr/bin/bash", "-c", text])).toEqual({ command: text });
+});
+
 test("the chat and model wait for the same edit gate, and a refused edit is reported once", async () => {
   const f = await fixture("claude");
   const statuses = () => f.events.filter(e => e.Item?.kind.type === "file_change").map(e => e.Item.status);
