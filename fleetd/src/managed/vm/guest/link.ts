@@ -181,7 +181,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   let taken: Mux | undefined;
   let next = FIRST;
   const answer = async (q: Record<string, unknown>): Promise<unknown> => {
-    if (q.ask === "pairs") return asked.pairs();
+    if (q.ask === "pairs") return q.pauseModels === true ? { pairs: asked.pairs(), modelsPaused: true } : asked.pairs();
     if (q.ask === "make") {
       if (typeof q.program !== "string") throw new Error("program: its name");
       if (q.memoryMb !== undefined && !(Number.isSafeInteger(q.memoryMb) && (q.memoryMb as number) > 0)) throw new Error("memoryMb: a whole number of megabytes");
@@ -212,10 +212,13 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   return {
     join(stream) {
       mux?.close("a newer stream took its place");
+      let paused = false;
       const mine: Mux = new Mux(stream, {
         // An answer for a stream that is gone goes nowhere: the service asks again on the next.
         control: (q) => {
-          taken = mine;
+          // From this reply on, even a later question cannot reopen the departing stream to model calls.
+          if (q.ask === "pairs" && q.pauseModels === true) paused = true;
+          taken = paused ? undefined : mine;
           void answer(q).then(
             (ok) => mine.control({ id: q.id, ok, ...asked.space?.() }),
             (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...asked.space?.(), ...(error.why ? { why: error.why } : {}) }),
