@@ -22,7 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { listSays, newBuildWords, titleFits } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
-import { besideBottomBar, capsuleKey, filterChoices, filterItems, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
+import { besideBottomBar, besideTopBar, bottomPad, capsuleKey, filterChoices, filterItems, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -237,8 +237,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [capsuleHeight, setCapsuleHeight] = useState(0);
   // Over the safe area, which the list's own inset already leaves: the bar under the capsule (its own inset leaves only
   // part of it: the last row ended 2 pt into the capsule without this), the capsule and a gap under and over it.
-  // Beside the chat on iOS, its own bottom bar (BesideBars.tsx) stands under it, and the list already ends over that bar.
-  const insetBottom = useSafeAreaInsets().bottom;
+  // Beside the chat, its own bars float over the scroll view with soft edge fades, so the list pads for them directly.
+  const insets = useSafeAreaInsets();
+  const insetBottom = insets.bottom;
+  const ownTopPad = besideTopBar(insets.top);
+  const ownBottomPad = noBots ? bottomPad(insetBottom) : besideBottomBar(insetBottom);
   const capsuleAbove = ownBars ? besideBottomBar(insetBottom) - insetBottom : strip === undefined && bottomBar ? BOTTOM_BAR : 0;
   const capsuleRoom = wantsCapsule && capsuleHeight > 0 ? (ownBars ? 0 : capsuleAbove) + capsuleHeight + 2 * space.md : 0;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
@@ -582,9 +585,12 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         if (perfOn) listDrawn(lines.length);
       }}
       contentInsetAdjustmentBehavior="automatic"
-      // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
-      {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
-      {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom } })}
+      // Its own bars beside the chat float over the scroll view with soft edge fades: pad the scroll content to clear them.
+      {...(ownBars
+        ? { contentInsetAdjustmentBehavior: "never" as const, contentContainerStyle: { paddingTop: ownTopPad, paddingBottom: ownBottomPad + capsuleRoom, flexGrow: 1 } }
+        : capsuleRoom === 0
+          ? {}
+          : { contentContainerStyle: { paddingBottom: capsuleRoom } })}
       // No scroll bar, on any device: beside the chat (the Duo unfolded) it stood as a grey rule between the list and
       // the buttons' column.
       showsVerticalScrollIndicator={false}
@@ -599,6 +605,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             haptics.tap();
             refreshing.start(() => session.refresh());
           }}
+          progressViewOffset={ownBars ? ownTopPad : undefined}
           tintColor={t.secondary}
         />
       }
@@ -643,6 +650,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       {Platform.OS === "ios" && !ownBars && meIcon === undefined ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
       {ownBars ? (
         <View style={styles.fill}>
+          {list}
           <BesideTop
             initial={me.initial}
             label={me.label}
@@ -657,7 +665,6 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             onMe={openSettings}
             onNew={noBots ? undefined : root.newChat}
           />
-          {list}
           {noBots ? null : <BesideBottom
             filters={filterItems(choices, filter)}
             filtered={filter !== "all"}

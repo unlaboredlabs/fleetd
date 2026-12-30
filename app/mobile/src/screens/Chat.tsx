@@ -46,7 +46,7 @@ import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs, usePrefs } from "../prefsStore";
 import { initialComposerHeight, listButtonLabel, otherBotDot, shouldGlideRows, type OtherBotDot } from "../drawer";
 import { useDrawerActions, useDrawerActive } from "../ui/drawerGesture";
-import { ListBarImage } from "../ui/ListBarImage";
+import { ListBarImage, ListMenuIcon } from "../ui/ListBarImage";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { askOf, chatScreens, inChat } from "../screen";
@@ -1375,27 +1375,17 @@ const useOtherBotDot = (chatKey: Key): OtherBotDot => {
   return useHubSelect((state) => otherBotDot(state, prefs, chatKey));
 };
 
-/** Glass button on normal iPhones that opens the swipe-aside bot list, with a dot when another bot is unread or waiting. */
+/** Glass button on normal iPhones that opens the swipe-aside bot list, with its unread/waiting dot on the lines as on the Duo. */
 function ListBarButton({ chatKey, onPress }: { chatKey: Key; onPress: () => void }) {
   const t = useTheme();
   const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
   return (
-    <View style={styles.barButtonWrap}>
-      <Glass interactive style={styles.barButton}>
-        <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} style={styles.barHit} onPress={onPress}>
-          <Icon name="chatsMenu" size={20} color={t.label} weight="medium" />
-        </Pressable>
-      </Glass>
-      {dot === undefined ? null : (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.listDot,
-            { backgroundColor: dot === "warning" ? t.warning : t.accentFill, borderColor: t.thread },
-          ]}
-        />
-      )}
-    </View>
+    <Glass interactive style={styles.barButton}>
+      <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} style={styles.barHit} onPress={onPress}>
+        <ListMenuIcon ink={t.label} dotColor={dotColor} />
+      </Pressable>
+    </Glass>
   );
 }
 
@@ -1467,24 +1457,24 @@ function StripListSync({
   return <ListBarImage ink={t.label} dotColor={dotColor} onImage={onImage} />;
 }
 
-/** Android header button to open the swipe-aside bot list, with the same unread/waiting dot. */
+/** Android header button to open the swipe-aside bot list, with its unread/waiting dot on the lines. */
 function AndroidListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"]; onPress: () => void }) {
   const t = useTheme();
   const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
   useEffect(() => {
     navigation.setOptions({
       headerBackVisible: false,
       headerLeft: () => (
         <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} hitSlop={8} onPress={onPress} style={styles.androidListBtn}>
-          <Icon name="chatsMenu" size={22} color={t.label} />
-          {dot === undefined ? null : <View pointerEvents="none" style={[styles.androidListDot, { backgroundColor: dot === "warning" ? t.warning : t.accentFill }]} />}
+          <ListMenuIcon ink={t.label} dotColor={dotColor} size={26} />
         </Pressable>
       ),
     });
     return () => {
       navigation.setOptions({ headerLeft: () => null });
     };
-  }, [navigation, dot, onPress, t.label, t.warning, t.accentFill]);
+  }, [navigation, dot, dotColor, onPress, t.label]);
   return null;
 }
 
@@ -2777,12 +2767,9 @@ const styles = StyleSheet.create({
   olderError: { paddingHorizontal: space.lg, textAlign: "center" },
   error: { position: "absolute", left: 0, right: 0, paddingHorizontal: space.lg, paddingVertical: space.xs, textAlign: "center" },
   bar: { position: "absolute", left: 12, right: 12, height: BAR_BUTTON, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22 - BAR_BUTTON / 2 },
-  barButtonWrap: { width: BAR_BUTTON, height: BAR_BUTTON },
   barButton: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
   barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
-  listDot: { position: "absolute", top: 1, right: 1, width: 11, height: 11, borderRadius: 11 / 2, borderWidth: 1.5 },
   androidListBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center", marginRight: space.xs },
-  androidListDot: { position: "absolute", top: 7, right: 6, width: 8, height: 8, borderRadius: 8 / 2 },
   titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
   titleShrink: { flexShrink: 1 },
   titleGlass: { borderRadius: shape.float, borderCurve: "continuous" },
