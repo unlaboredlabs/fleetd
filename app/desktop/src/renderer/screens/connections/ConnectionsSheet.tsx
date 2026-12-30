@@ -229,7 +229,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
       case "list":
         return null;
       case "add":
-        return { title: "Add a connection", screen: "add", body: <AddPage items={addables.items} problem={addables.problem} query={adding} alone={false} /> };
+        return { title: "Add a connection", screen: "add", body: <AddPage items={addables.items} problem={addables.problem} query={adding} /> };
       case "custom":
         return { title: "Add a custom MCP", screen: "form", body: form(null, taken, bots) };
       case "google":
@@ -399,7 +399,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
       <div className={c.body} />
     ) : alone ? (
       <>
-        <AddPage items={addables.items} problem={addables.problem} query={adds ? adding : ""} alone />
+        <AddPage items={addables.items} problem={addables.problem} query={adds ? adding : ""} />
         {returns}
       </>
     ) : (

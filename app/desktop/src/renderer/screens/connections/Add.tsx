@@ -31,7 +31,7 @@ export interface Addable extends Findable {
   readonly name: string;
   /** Its button's name to assistive tech, where "Connect <name>" isn't it. */
   readonly label?: string;
-  /** What it is for, on hover. */
+  /** What it is for, under the name on Add and on hover in the short list. */
   readonly what: string;
   /** It has an account already, and takes another. */
   readonly again?: true;
@@ -148,13 +148,13 @@ export function More({ title, items, problem }: { title: string; items: Readonly
 }
 
 /** The services as tiles in their groups. What went wrong is said under them, so none moves. */
-export function AddPage({ items, problem, query, alone }: { items: ReadonlyArray<Addable>; problem: AddProblem | null; query: string; alone: boolean }) {
+export function AddPage({ items, problem, query }: { items: ReadonlyArray<Addable>; problem: AddProblem | null; query: string }) {
   const hits = found(items, query);
   // Never a dead end: what isn't among them is added by its address.
   const shown = hits.length > 0 ? hits : items.filter((i) => i.id === "custom");
   return (
     <>
-      <div className={`${c.body} ${c.list} ${alone && items.length <= MANY ? c.alone : ""}`} data-body="">
+      <div className={`${c.body} ${c.list} ${c.addPage}`} data-body="">
         {hits.length > 0 ? null : (
           <p className={c.nothing} role="status">
             No service here is called “{query.trim()}”. Add it by its address.
@@ -167,7 +167,7 @@ export function AddPage({ items, problem, query, alone }: { items: ReadonlyArray
               {shown
                 .filter((i) => i.group === group)
                 .map((i) => (
-                  <Tile key={i.id} {...i} said={alone && items.length <= MANY} onClick={i.onAdd} />
+                  <Tile key={i.id} {...i} said onClick={i.onAdd} />
                 ))}
             </ul>
           </section>
