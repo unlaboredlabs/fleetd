@@ -277,6 +277,7 @@ export class ProgramHost {
       };
       if ("RunStarted" in e) {
         this.#runEpoch = dropPending(e.RunStarted.run_id)?.epoch ?? epoch;
+        if (this.#runEpoch === this.#ops.epoch) this.#interruptedRequest = undefined;
         this.#active = owner(e.RunStarted.run_id);
         if (this.#retry && !this.#retry.id) {
           if (this.#retry.epoch === this.#ops.epoch) this.#retry.id = this.#active;
@@ -291,7 +292,10 @@ export class ProgramHost {
       if ("Joined" in e) {
         // Claude can deliver Send now in the existing turn instead of starting another.
         const joined = dropPending(e.Joined.run_id);
-        if (joined?.epoch === epoch) this.#runEpoch = epoch;
+        if (joined?.epoch === epoch) {
+          this.#runEpoch = epoch;
+          this.#interruptedRequest = undefined;
+        }
         if (this.#continuations.has(e.Joined.run_id)) return;
       }
       if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
@@ -310,6 +314,7 @@ export class ProgramHost {
         dropPending(id);
         const withdrawn = this.#withdrawn.delete(id);
         e.RunEnded.run_id = owner(id);
+        if (this.#interruptedRequest === e.RunEnded.run_id) this.#interruptedRequest = undefined;
         if (!this.#active && !withdrawn) {
           if (this.#retry && !this.#retry.id) this.#retry = undefined;
           if (this.#waitingRun) {
@@ -458,7 +463,7 @@ export class ProgramHost {
       // waits: its relay takes each one it gets for read by the model, with a steering message in it.
       if (!relayed) go();
       const saved = await this.#checkpoint(body, false, epoch);
-      if (stopped()) this.#interruptedRequest = run;
+      this.#interruptedRequest = stopped() ? run : undefined;
       if (!saved) {
         send.resolve(false);
         return "conflict";

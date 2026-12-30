@@ -806,6 +806,28 @@ test("claude: Send now joined to the current turn still waits for the files and 
   ]);
 }, 15000);
 
+test("claude: an interrupted background request does not cancel an edit warning after Send now joins", async () => {
+  const f = await fixture("claude");
+  const { service, client, events } = f;
+  service.reply = spent.claude;
+  service.hold = true;
+  client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const background = f.request({ messages: [{ role: "user", content: "title" }] });
+  await until(() => !!service.through);
+  client.send({ Send: { text: "join this send", run_id: "next", mode: "now" } });
+  await until(() => service.gates.includes(true));
+  service.through!();
+  expect((await background).status).toBe(409);
+  await until(() => events.some(e => e.Joined?.run_id === "next") && service.gates.length === 3);
+  service.refused.push("/work/a");
+  service.hold = false;
+  service.through!();
+  await until(() => events.some(e => e.RunEnded?.run_id === "old"));
+  expect(f.seen()).toContain("Read them again: /work/a");
+  expect(events.find(e => e.RunEnded?.run_id === "old")?.RunEnded.outcome).toEqual({ Completed: { text: "done" } });
+}, 15000);
+
 for (const how of ["Stop", "Send now"]) test(`claude: ${how} during the first edit check before RunStarted marks only the old run`, async () => {
   const service = new Service();
   service.hold = true;
