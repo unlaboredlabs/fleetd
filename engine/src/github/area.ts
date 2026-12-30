@@ -23,11 +23,12 @@ import { webhookRoute } from "./webhook.ts";
 import { webSession } from "../plugs/sign_in.ts";
 import { WEB_HOST } from "../web/origin.ts";
 import { each, everyBot, keyless, labelled, REMOVED } from "../seeing.ts";
+import { type ChangeThreads, defaultThreads } from "../train/threads.ts";
 
 /** The shared host (no team) that GitHub's browser redirect and webhook come to. */
 const ACCOUNTS_HOST = "accounts";
 
-export function githubArea(deps: Deps): Area {
+export function githubArea(deps: Deps, threads: ChangeThreads = defaultThreads(deps)): Area {
   return {
     name: "github",
     migrations: [{ name: "202612281400_github_limited_until", sql: limitedUntil }],
@@ -37,7 +38,7 @@ export function githubArea(deps: Deps): Area {
       github_connect: outside((call, input) => githubConnect(deps, call, input)),
       github_disconnect: outside((call) => githubDisconnect(deps, call)),
       pr_list: outside((call, input) => prList(deps, call, input)),
-      pr_get: outside((call, input) => prGet(deps, call, input)),
+      pr_get: outside((call, input) => prGet(deps, call, input, threads)),
       pr_files: outside((call, input) => prFiles(deps, call, input)),
       pr_diff: outside((call, input) => prDiff(deps, call, input)),
       // Last: what a caller going down the list calls after it finds nothing left to work on.

@@ -2974,6 +2974,16 @@ export type ChangeStateData = {
   workstreamId?: WorkstreamId;
 };
 
+/** `change.thread`: a comment, reply, resolve or reopen on a change's threads. */
+export type ChangeThreadEventData = {
+  action: "commented" | "replied" | "resolved" | "reopened";
+  by?: ChangeWho;
+  commentId?: string;
+  prNumber: number;
+  repo: GitRepo;
+  threadId: string;
+};
+
 export type ChangesListInput = {
   limit?: number;
   projectRef?: ProjectRef;
@@ -5659,6 +5669,7 @@ export type KnownHubEventType =
   | "plan.changed"
   | "plan.verified"
   | "change.state"
+  | "change.thread"
   | "ci.main"
   | "source.stale"
   | "source.fresh"
@@ -8886,8 +8897,8 @@ export type ChangeThread = {
   side?: "old" | "new";
   /** Its line is gone from the diff. */
   outdated?: boolean;
-  /** Absent while it is open; an open one of a person holds the change. */
-  resolved?: { at: Timestamp; by: ChangeWho };
+  /** Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved. */
+  resolved?: { at?: Timestamp; by: ChangeWho };
   /** Oldest first. */
   comments: ChangeComment[];
 };
@@ -9009,6 +9020,8 @@ export type PrFilesOutput = {
 export type PrGetInput = {
   number: number;
   repo: GitRepo;
+  /** Include the change's threads and comments (reads GitHub for a PR when true). */
+  threads?: boolean;
 };
 
 export type PrGetOutput = {
@@ -9139,6 +9152,44 @@ export type PrCouncil = {
   /** Short verdict for a chat card or PR list row. */
   short: string;
   verdict: PrCouncilVerdict;
+};
+
+export type PrCommentInput = {
+  /** Idempotency key: a retried call with the same id returns the posted comment without posting twice. */
+  clientRequestId?: string;
+  /** Last (or only) line of the comment on `path`. */
+  line?: number;
+  number: number;
+  /** Repo-relative file path for a line or range comment; omit for a general comment or a reply. */
+  path?: string;
+  /** Thread id to reply to; omit for a new comment. */
+  replyTo?: string;
+  repo: GitRepo;
+  /** Side of the diff `line` counts on; absent: new. */
+  side?: "old" | "new";
+  /** First line of a multi-line comment on `path`; `line` is the last. */
+  startLine?: number;
+  text: string;
+};
+
+export type PrCommentOutput = {
+  comment: ChangeComment;
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
+};
+
+export type PrThreadResolveInput = {
+  number: number;
+  repo: GitRepo;
+  resolved: boolean;
+  thread: string;
+};
+
+export type PrThreadResolveOutput = {
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
 };
 
 /** A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes. */
@@ -15188,10 +15239,12 @@ export interface ToolMap {
   personal_computer_list: { input: PersonalComputerListInput; output: PersonalComputerListOutput };
   personal_computer_stop: { input: PersonalComputerStopInput; output: PersonalComputerStopOutput };
   phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
+  pr_comment: { input: PrCommentInput; output: PrCommentOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
   pr_get: { input: PrGetInput; output: PrGetOutput };
   pr_list: { input: PrListInput; output: PrListOutput };
+  pr_thread_resolve: { input: PrThreadResolveInput; output: PrThreadResolveOutput };
   profile_create: { input: ProfileCreateInput; output: ProfileCreateOutput };
   profile_delete: { input: ProfileDeleteInput; output: ProfileDeleteOutput };
   profile_update: { input: ProfileUpdateInput; output: ProfileUpdateOutput };
@@ -15326,6 +15379,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "change.thread": ChangeThreadEventData;
   "chat.activity": ChatActivityEventData;
   "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;

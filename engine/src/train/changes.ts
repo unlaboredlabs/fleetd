@@ -44,6 +44,7 @@ import { settleTrain } from "../projects/settings.ts";
 import * as records from "./records.ts";
 import { mergeOver } from "./person_chat.ts";
 import { clearReviewWaits, parked, resolve, schedulePass } from "./reviews.ts";
+import { type ChangeThreads } from "./threads.ts";
 import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
@@ -51,7 +52,12 @@ import { warnHourly } from "./warn.ts";
 export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
 type EnqueueSource = { direct?: OrderSenders };
 
-export type TrainDeps = { readonly host: TrainHost; readonly github: TrainGithub; readonly reviewers: ReviewTasks };
+export type TrainDeps = {
+  readonly host: TrainHost;
+  readonly github: TrainGithub;
+  readonly reviewers: ReviewTasks;
+  readonly threads?: ChangeThreads;
+};
 
 /** The job that takes a queued Change to review (./reviews.ts `admitJob`). */
 export const ADMIT_JOB = "train.admit";

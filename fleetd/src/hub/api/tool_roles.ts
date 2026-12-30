@@ -311,6 +311,8 @@ export const TOOLS = {
   pr_diff: { scope: "read", module: "src/hub/prs" },
   pr_merge: { scope: "operate", module: "src/hub/prs" },
   pr_priority: { scope: "operate", module: "src/hub/prs" },
+  pr_comment: { scope: "operate", module: "src/hub/prs" },
+  pr_thread_resolve: { scope: "operate", module: "src/hub/prs" },
   review_amend: { scope: "admin", module: "src/hub/prs" },
   review_choose: { scope: "operate", module: "src/hub/prs" },
   chat_stop: { scope: "operate", module: "src/hub/chat" },
