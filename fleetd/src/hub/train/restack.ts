@@ -77,7 +77,7 @@ export async function restack(t: Train, change: Change, pull: Pull, phase: "refr
       if (phase === "merge" && (seen?.base !== main || seen.headSha !== change.headSha || seen.patchId !== change.patchId)) {
         t.pullFiles.delete(change.changeId);
         t.decisions.delete(change.changeId);
-        await t.admit(change, pull);
+        await t.admit(change, pull, true);
         return true;
       }
       if (change.lastError?.startsWith(BASE_HELD)) {

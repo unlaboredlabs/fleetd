@@ -56,3 +56,19 @@ test("a hub that dies with a PR's merge decision read: the restarted train finis
   ];
   await holds({ mode: "verify_after", upToDate: false, prs: [plain, plain, plain] }, ops);
 });
+
+// A push behind main is brought up to date before its review (train/base_in.ts), whose CI runs beside it: the hub dies
+// at each write the train makes on the way, before or after GitHub did it.
+for (const mode of ["verify_after", "test_first"] as const) {
+  test(`${mode}: a review and its CI side by side, main moving on and the hub dying at each write: it lands once, reviewed and green`, async () => {
+    const side = async (again: Op, ...crash: Op[]) => {
+      const shared = again.k === "main" && again.shared;
+      const start: Op[] = [{ k: "reviewing", pr: 1 }, { k: "push", pr: 1, fail: false, shared }, { k: "main", shared: false }];
+      const end: Op[] = [{ k: "ci", pick: 0, result: "success" }, { k: "step" }, { k: "review", pr: 1, blocking: false }, { k: "step" }, { k: "step" }];
+      await holds({ mode, upToDate: false, prs: [plain, plain] }, [...start, ...crash, { k: "step" }, again, ...end]);
+    };
+    await side({ k: "main", shared: true });
+    await side({ k: "push", pr: 1, fail: false, shared: true });
+    for (let at = 1; at <= 5; at++) for (const done of [false, true]) await side({ k: "main", shared: false }, { k: "crash", at, done });
+  });
+}

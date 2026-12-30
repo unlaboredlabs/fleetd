@@ -26,6 +26,7 @@ export {
   type TrainRow,
   type Wait,
   WAIT_BACK,
+  WAIT_BASE_IN,
   WAIT_BLOCKED,
   WAIT_CI,
   WAIT_FIXING,
