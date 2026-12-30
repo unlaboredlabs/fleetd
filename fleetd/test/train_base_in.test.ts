@@ -116,7 +116,26 @@ test("Origin's TypeScript checks run during review unless they can depend on lab
   expect(needsPrLabels([], [{ path: "origin.ci.ts" }])).toBe(true);
 });
 
-test("labeling issues and PRs with gh leaves the review and checks side by side", () => {
+test("only workflows reachable from PR jobs need their labels, including nested local calls", () => {
+  const pr = { base: "main", head: "fleetd/change" };
+  const call = (event: string, file: string) => `on: ${event}\njobs:\n  check:\n    uses: ./.github/workflows/${file}.yml`;
+  const check = (root: string, leaf?: string) => needsPrLabels([
+    [".github/workflows/ci.yml", root],
+    [".github/workflows/middle.yml", call("workflow_call", "leaf")],
+    ...(leaf === undefined ? [] : [[".github/workflows/leaf.yml", leaf] as [string, string]]),
+  ], [], pr);
+  const query = "on: workflow_call\njobs:\n  check:\n    steps: [{run: 'gh issue list --label next'}]";
+  expect(check(call("pull_request", "leaf"), query)).toBe(true);
+  expect(check(call("pull_request", "middle"), query)).toBe(true);
+  expect(check(call("workflow_dispatch", "middle"), query)).toBe(false);
+  expect(check(call("pull_request", "middle"))).toBe(true);
+  expect(check(call("pull_request", "middle"), "on: [")).toBe(true);
+  expect(check(call("pull_request", "middle"), "on: workflow_call\njobs:\n  check:\n    uses: owner/repo/.github/workflows/check.yml@main")).toBe(true);
+  expect(check(call("pull_request", "middle"), call("workflow_call", "middle"))).toBe(false);
+  expect(check("on: { pull_request: { types: [labeled] } }\njobs: { check: { runs-on: ubuntu-latest } }")).toBe(false);
+});
+
+test("labeling issues and PRs outside PR workflows leaves the review and checks side by side", () => {
   const workflows: [string, string][] = [
     ["mac.yml", `on: workflow_call
 jobs:
@@ -144,13 +163,19 @@ jobs:
   expect(needsPrLabels(workflows, [], { base: "main", head: "fleetd/change" })).toBe(false);
 });
 
+const queries: Record<string, string> = {
+  cli: `gh pr view 1 --repo acme/storefront --json labels --jq 'any(.labels[]; .name == "fleetd:next")'`,
+  issues: `gh api "repos/acme/storefront/issues?labels=fleetd%3Anext" --jq 'any(.[]; .number == 1)'`,
+  search: `gh search prs --repo acme/storefront --label fleetd:next --json number --jq 'any(.[]; .number == 1)'`,
+};
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
-  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["before", "cli"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
+  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["before", "cli"], ["before", "issues"], ["before", "search"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
     test(`${mode}: the required job sees the label on synchronize (main moves ${when}, ${label})`, async () => {
       const w = world(mode);
       const { k } = w;
       k.gh.required = ["ci", "slow"];
-      const workflow = { ".github/workflows/ci.yml": label === "script" || label === "cli" ? `on: pull_request
+      const query = queries[label];
+      const workflow = { ".github/workflows/ci.yml": label === "script" || query ? `on: pull_request
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -158,8 +183,8 @@ jobs:
       next: \${{ steps.gate.outputs.result }}
     steps:
       - id: gate
-        ${label === "cli" ? `run: |
-          next=$(gh pr view 1 --repo acme/storefront --json labels --jq 'any(.labels[]; .name == "fleetd:next")')
+        ${query ? `run: |
+          next=$(${query})
           echo "result=$next" >> "$GITHUB_OUTPUT"` : `uses: actions/github-script@v7
         with:
           script: return context.payload.pull_request.labels.some(l => l.name === "fleetd:next")`}
@@ -184,12 +209,13 @@ jobs:
       const ran = () => k.gh.log.includes("label #1") && k.gh.log.indexOf("label #1") < k.gh.log.indexOf("rebase #1");
       k.gh.runs = () => [job(1, 1, "ci", "success"), job(2, 1, "slow", ran() ? "success" : "skipped")];
       await k.enqueue(1);
-      expect(log(w)).toEqual([]);
+      const duringReview = log(w);
       if (when !== "before") k.commitMain({ two: "2" });
       w.reviews.set(1, "clean");
       await passes(w);
       expect(k.change(1).state).toBe("merged");
       expect(ran()).toBe(true);
+      expect(duringReview).toEqual([]);
     });
   }
 

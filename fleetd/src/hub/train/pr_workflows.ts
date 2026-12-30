@@ -171,26 +171,37 @@ export function runsOnPr(files: [string, string][], pr: PrShape, reads: (event: 
  */
 export function needsPrLabels(workflows: [string, string][], changes: { path: string }[] | undefined, pr?: PrShape): boolean {
   if (!changes || changes.some(({ path }) => path === "origin.ci.ts" || path.startsWith(".github/workflows/"))) return true;
-  return workflows.some(([path, text]) => {
+  const files = new Map(workflows);
+  const paths = new Set<string>();
+  for (const [path, text] of workflows) {
     // Origin supplies TypeScript. Leave any reference to labels for the ordinary post-review update.
-    if (path === "origin.ci.ts") return /label/i.test(text);
+    if (path === "origin.ci.ts") {
+      if (/label/i.test(text)) return true;
+    } else if (!pr || runsOnPr([[path, text]], pr)) paths.add(path);
+  }
+  // A Set visits local workflows added during iteration once, even when they call one another.
+  for (const path of paths) {
+    const text = files.get(path);
+    if (text === undefined) return true;
     const doc = obj(parseYaml(text));
     const jobs = obj(doc?.jobs);
-    if (!jobs) return true;
+    if (!jobs || /label/i.test(JSON.stringify(jobs))) return true;
     for (const job of Object.values(jobs)) {
       const uses = obj(job)?.uses;
-      if (uses !== undefined && (typeof uses !== "string" || !uses.startsWith("./"))) return true;
+      if (uses === undefined) continue;
+      if (typeof uses !== "string" || !uses.startsWith("./.github/workflows/")) return true;
+      paths.add(uses.slice(2));
     }
     const body = JSON.stringify(doc);
-    // CLI and API reads can gate a job too. Ignore issue query filters and workflows that never run on the PR.
-    if (/(?<![?&])\blabels\b|gh\s+pr\s+(?:view|list)\b/i.test(body) && (!pr || /\bworkflow_call\b/i.test(body) || runsOnPr([[path, text]], pr))) return true;
+    if (/gh\s+pr\s+(?:view|list)\b/i.test(body)) return true;
     // Read decoded YAML scalars, including folded expressions. Normalize literal indexes and treat dynamic ones as unknown.
     const source = body.replace(/\\[nrt]|\s/g, "").replace(/\['(\w+)'\]/g, ".$1");
     // Scripts can pass the whole event to other code without naming a label in the workflow.
-    return /actions\/github-script@|context\??(?:\.payload|\[)|github[._]event_path/i.test(source)
+    if (/actions\/github-script@|context\??(?:\.payload|\[)|github[._]event_path/i.test(source)
       || /toJSON\(\(*github(?:\)|\.event\b)/i.test(source)
-      || /github(?:\[|\.event\b(?:\.[\w*-]+)*(?:\.labels?\b|\[))/i.test(source.replace(/[()]/g, ""));
-  });
+      || /github(?:\[|\.event\b(?:\.[\w*-]+)*(?:\.labels?\b|\[))/i.test(source.replace(/[()]/g, ""))) return true;
+  }
+  return false;
 }
 
 /**
