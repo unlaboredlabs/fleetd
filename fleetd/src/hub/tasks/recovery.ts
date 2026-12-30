@@ -112,7 +112,7 @@ type Data = Record<string, unknown> | undefined;
 const BLOCKED = /\bRequest blocked\b/i;
 
 // Codex can prefix the managed driver's own 502 with "overloaded".
-const managedFailure = (message: string) => message.includes("Could not save this step or reach the model.");
+export const managedFailure = (message: string) => message.includes("Could not save this step or reach the model.");
 
 /** A provider out of capacity for now, in its own words or its status. */
 const CAPACITY =

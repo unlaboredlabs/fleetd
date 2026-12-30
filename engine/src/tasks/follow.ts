@@ -94,6 +94,7 @@ import { openHelpers, reviewContinues } from "./message_wake.ts";
 import { change, countsOn } from "./slots.ts";
 import { steers } from "./steers.ts";
 import { noteRun } from "../projects/connection_follow.ts";
+import { outageWait } from "../projects/outage.ts";
 import { servedBy } from "../projects/connections.ts";
 import { closedOrder, emit, FOLLOW, type Follower, goOn, handOver, hold, locked, message, queue, resumed, retryDue, STOP, stopLease, type Whole, write } from "./tasks.ts";
 
@@ -708,6 +709,10 @@ async function died(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, event: 
   // as fatal).
   const signedOut = !asked && signedOutEnd(data);
   const action = signedOut ? decideSignedOut(death.text, task.recovery, clock.now()) : recovery.decide(death, task.recovery, asked, clock.now(), Math.random(), recovery.RECOVERY_MAX);
+  if (action.kind === "resume" && death.kind === "Overloaded") {
+    const wait = await outageWait(tx, event);
+    if (wait !== undefined) action.recovery.nextAt = new Date(clock.now() + wait).toISOString();
+  }
   // The watchdog's stall, which the thread row does not hold yet.
   const message = (data?.error as { message?: unknown } | undefined)?.message;
   const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;

@@ -10,6 +10,7 @@ import { sendRunId } from "../../src/tasks/executor/run_id.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
 import { change } from "../../src/tasks/slots.ts";
 import { FOLLOW, RETRY } from "../../src/tasks/tasks.ts";
+import { read } from "../../src/tasks/usage/state.ts";
 import { hold, limitHit, tick } from "../../src/tasks/usage/usage.ts";
 import { starts } from "../../src/tasks/launch.ts";
 
@@ -128,6 +129,30 @@ test("two instances resuming parked agents take one bot slot and continue each o
   expect(t.sent()).toHaveLength(2);
   expect(other.sent()).toEqual([]);
   expect(await other.queued()).toEqual([]);
+});
+
+test("two workers retry a pool outage up to ten minutes, carrying a pending message only once", async () => {
+  now = START;
+  const bot = await fresh("pool");
+  await bot.link();
+  await db.admin`update tasks set pending_message = 'Keep the tests' where team_id = ${bot.id} and n = 1`;
+  const target = { machineId: "m1", threadId: "t1" };
+  let delay = 0;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await bot.limited(one, target.threadId);
+    await bot.settle();
+    const due = await bot.run(two, async ({ tx }) => (await read(tx)).parked(target)!.checkAt!);
+    const before = now;
+    now = Date.parse(due);
+    expect(now - before).toBeGreaterThan(delay);
+    delay = now - before;
+    await Promise.all([bot.tick(one, due), bot.tick(two, due)]);
+    await bot.settle();
+    expect(bot.sent()).toHaveLength(attempt);
+    expect(bot.sent().at(-1)).toEqual(["m1/t1", expect.stringContaining(CONTINUE), sendRunId(target, `fleetd-usage:m1/t1:${before}`)]);
+  }
+  expect(now - START).toBeWithin(10 * MIN, 10 * MIN + 5_001);
+  expect(bot.sent().flat().join(" ").match(/Keep the tests/g)).toHaveLength(1);
 });
 
 test("the breaker probe waits for a slot, then runs while the other task remains parked", async () => {

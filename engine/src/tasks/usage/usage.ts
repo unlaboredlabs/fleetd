@@ -28,6 +28,7 @@ import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, type NewEvent, numberOf, perInstance, type Run, type Service, type Tx } from "../../area.ts";
 import { hiddenHere, NOTHING, seeingAll } from "../../hidden.ts";
+import { outageWait } from "../../projects/outage.ts";
 import { endpointKey } from "../../projects/connections.ts";
 import { isAccountStop, ranOn } from "../../vault/account_stop.ts";
 import { bySystem, viewing } from "../../viewer.ts";
@@ -230,8 +231,19 @@ async function onLive(op: Op, event: HubEvent, account: string | undefined): Pro
     await resumeThreads(op, lifted.machineId, lifted.threads, lifted.breakerCleared, "turn");
     return;
   }
-  if (event.type !== "thread.usage_limited" || machineId === undefined) return;
+  if (machineId === undefined) return;
   const login = loginKey(machineId, account);
+  // A probe that came back as an ordinary failure has its own recovery. Don't hold that
+  // retry behind the login's fifteen-minute wait for the probe to finish.
+  const prior = state.machines.get(login)?.breaker;
+  if (event.type === "thread.failed" && event.threadId && prior?.class === "pool_exhausted" && !prior.until && prior.probe?.threadId === event.threadId) {
+    await resumeThreads(op, login, [], true, "unchecked");
+    if (state.parkedOn(login).length) await addJob(op.tx, TICK, {});
+  }
+  if (event.type !== "thread.usage_limited") return;
+  const park = event.threadId === undefined ? undefined : state.parked({ machineId, threadId: event.threadId });
+  const wait = park && await outageWait(op.tx, event);
+  if (park && wait !== undefined) park.checkAt = isoMs(nowMs(op) + wait);
   const trip = state.trip(login, isoMs(nowMs(op)));
   if (trip) {
     await emit(op, trip[0], login);
@@ -239,10 +251,15 @@ async function onLive(op: Op, event: HubEvent, account: string | undefined): Pro
   }
   const resumeAt = limitOfEvent(event)?.resumeAt;
   if (resumeAt !== undefined) await schedule(op, resumeAt);
-  const checkAt = event.threadId === undefined ? undefined : state.parked({ machineId, threadId: event.threadId })?.checkAt;
-  if (checkAt !== undefined) await schedule(op, checkAt);
-  const breakerCheck = state.machines.get(login)?.breaker?.checkAt;
-  if (breakerCheck !== undefined) await schedule(op, breakerCheck);
+  if (park?.checkAt !== undefined) await schedule(op, park.checkAt);
+  // Keep the single probe per login. When it fails, give the next due thread a turn.
+  const breaker = state.machines.get(login)?.breaker;
+  if (breaker?.class === "pool_exhausted" && !breaker.until) {
+    for (const p of state.parkedOn(login)) {
+      if (p.parked.checkAt && (!breaker.checkAt || p.parked.checkAt < breaker.checkAt)) breaker.checkAt = p.parked.checkAt;
+    }
+  }
+  if (breaker?.checkAt !== undefined) await schedule(op, breaker.checkAt);
   await moveParked(op, login);
 }
 
@@ -356,6 +373,8 @@ async function check(op: Op, login: string, parked: ParkedThread[]): Promise<voi
     if (waiting) return schedule(op, isoMs(nowMs(op) + RETRY_SECONDS * 1000));
   }
   for (const p of UsageState.inOrder(parked)) {
+    // Another thread on this login can be due sooner, even if this one has higher priority.
+    if (p.parked.class === "pool_exhausted" && !p.parked.resumeAt && p.parked.checkAt && Date.parse(p.parked.checkAt) > nowMs(op)) continue;
     const sent = await sendContinue(op, p);
     if (!sent) continue;
     const event = resumedEvent(login, isoMs(nowMs(op)), [sent], false, "check");
