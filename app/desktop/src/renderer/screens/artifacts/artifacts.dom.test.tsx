@@ -73,7 +73,7 @@ const FILES: ChatFile[] = [
 let files: ChatFile[] = FILES;
 let list: ArtifactSummary[] = LIST;
 const CONTENT: Record<string, string> = {
-  "dependency-sweep@2": "# Sweep\n\nAll **current** now.\n\n<script>alert(1)</script>",
+  "dependency-sweep@2": "# Sweep\n\nAll **current** now.\n\n[![Plot](data:image/png;base64,AAAA)](https://example.org/)\n\n<script>alert(1)</script>",
   "dependency-sweep@1": "# Sweep\n\n- 12 crates behind",
   "build-times@1": "<!doctype html><svg id=c></svg><script>c.innerHTML='<rect width=40 height=10/>'</script>",
 };
@@ -167,6 +167,15 @@ it("renders a Markdown report in the app's style, raw HTML dropped, with every v
   expect(dom.host.querySelector("script")).toBeNull();
   expect(dom.host.querySelector("[aria-label=Version]")?.textContent).toContain("Version 2 (newest)");
   expect([...dom.host.querySelectorAll("button")].some((b) => b.textContent === "Show the newest")).toBe(false);
+});
+
+it("leaves a linked Markdown picture's context menu to the browser without the desktop bridge", async () => {
+  await mount(view("dependency-sweep"));
+  const picture = dom.host.querySelector("a img");
+  expect(picture).not.toBeNull();
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  act(() => { picture?.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(false);
 });
 
 const press = async (label: string) => {

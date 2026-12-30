@@ -365,7 +365,13 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
         const { output } = result as { output: { artifact: { format: string }; content: string } };
         output.content = output.artifact.format === "html"
           ? `<a download="plot.png" href="${src}"><img src="${src}"></a><img id="blob">
-             <script>blob.src = URL.createObjectURL(new Blob([Uint8Array.fromBase64("${src.split(",")[1]}")], { type: "image/png" }));</script>`
+             <a download="revoked.png"><img id="revoked"></a>
+             <script>
+               const bytes = Uint8Array.fromBase64("${src.split(",")[1]}");
+               blob.src = URL.createObjectURL(new Blob([bytes]));
+               revoked.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+               revoked.decode().then(() => URL.revokeObjectURL(revoked.src));
+             </script>`
           : `![Plot](${src})\n\n![Remote](https://example.org/plot.png)`;
         return result;
       });
@@ -399,7 +405,8 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
       expect(readFileSync(path.join(dir, file)).toString("base64")).toBe(src.split(",")[1]);
     };
     await show(page, "shell", `${route}/build-times`);
-    await checkPicture(report.locator("a img"), "plot.png");
+    await checkPicture(report.locator("a[href] img"), "plot.png");
+    await checkPicture(report.locator("#revoked"), "revoked.png");
     await checkPicture(report.locator("#blob"), "Build times.png");
     await show(page, "shell", `${route}/dependency-sweep`);
     await checkPicture(page.locator('[data-screen="artifact"] img'), "Dependency sweep.png");

@@ -256,7 +256,7 @@ const COMPONENTS: Components = {
   },
   // Only reports keep embedded pictures. Remote pictures stay links to their source.
   img: ({ src, alt, title }) => typeof src === "string" && /^data:image\//iu.test(src)
-    ? <img src={src} alt={alt ?? ""} title={title} />
+    ? <img src={src} alt={alt ?? ""} title={title} onContextMenu={(e) => e.stopPropagation()} />
     : <ExternalLink href={typeof src === "string" ? src : undefined}>{alt || "image"}</ExternalLink>,
   table: ({ children }) => (
     <div className={s.tableWrap}>

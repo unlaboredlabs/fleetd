@@ -7,23 +7,35 @@ import { toast } from "../../ui";
 import { saySaved } from "../files/saved";
 import { errorText } from "../settings/hub";
 
-const save = async (name: string, file: Blob | string): Promise<SaveOutcome> => {
+const save = async (name: string, file: Blob | string, kind: "file" | "image"): Promise<SaveOutcome> => {
   const bytes = typeof file === "string" ? dataUrl(file)?.bytes : file.size > PAGE_FILE_MAX ? "big" : new Uint8Array(await file.arrayBuffer());
   if (bytes === undefined) return { ok: false, message: PAGE_FILE_UNREADABLE };
   if (bytes === "big" || bytes.byteLength > PAGE_FILE_MAX) return { ok: false, message: PAGE_FILE_TOO_BIG };
-  return window.fleetd.files.savePageFile({ name, bytes });
+  return window.fleetd.files.savePageFile({ name: kind === "image" ? imageName(name, file, bytes) : name, bytes });
 };
 
-export const savePageFile = async (given: string, file: Blob | string): Promise<void> => {
+export const savePageFile = async (given: string, file: Blob | string, kind: "file" | "image" = "file"): Promise<void> => {
   const name = pageFileName(given);
-  saySaved(await save(name, file).catch((e: unknown) => ({ ok: false as const, message: errorText(e) })), name);
+  saySaved(await save(name, file, kind).catch((e: unknown) => ({ ok: false as const, message: errorText(e) })), name);
+};
+
+/** A Blob need not declare its type. Use the same bytes we're about to save. */
+const imageFormat = (bytes: Uint8Array): string => {
+  const head = String.fromCharCode(...bytes.subarray(0, 12));
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "png";
+  if (head.startsWith("\xff\xd8\xff")) return "jpg";
+  if (head.startsWith("GIF8")) return "gif";
+  if (head.startsWith("RIFF") && head.endsWith("WEBP")) return "webp";
+  if (head.startsWith("BM")) return "bmp";
+  if (head.endsWith("ftypavif")) return "avif";
+  return "bin";
 };
 
 /** Keep an image extension, even if the page suggests some other kind of file. */
-const imageName = (name: string, file: Blob | string): string => {
+const imageName = (name: string, file: Blob | string, bytes: Uint8Array): string => {
   const type = typeof file === "string" ? file.slice(5, file.indexOf(",")) : file.type;
   const format = /^image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml|x-icon)(?:;|$)/iu.exec(type)?.[1]?.toLowerCase();
-  const ext = format === "svg+xml" ? "svg" : format === "x-icon" ? "ico" : format === "jpeg" ? "jpg" : format ?? "img";
+  const ext = format === "svg+xml" ? "svg" : format === "x-icon" ? "ico" : format === "jpeg" ? "jpg" : format ?? imageFormat(bytes);
   if (name.toLowerCase().endsWith(`.${ext}`) || (ext === "jpg" && /\.jpeg$/iu.test(name))) return name;
   return `${name}.${ext}`;
 };
@@ -47,7 +59,7 @@ export const pageImageMenu = async (name: string, file: Blob | string): Promise<
   const bridge = window.fleetd.files.pageImage;
   if (!bridge || (typeof file === "string" && !/^data:/iu.test(file))) return;
   const action = await bridge.menu();
-  if (action === "save") await savePageFile(imageName(name, file), file);
+  if (action === "save") await savePageFile(name, file, "image");
   if (action === "copy") {
     try {
       await bridge.copyPng(await picturePng(file));

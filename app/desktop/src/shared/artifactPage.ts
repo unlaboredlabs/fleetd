@@ -110,14 +110,25 @@ export const first = (key: string): string => `<script>(() => {
   const blobs = new Map();
   const { createObjectURL, revokeObjectURL } = URL;
   URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
-  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  // A page may revoke the URL as soon as its picture decodes. Keep the bytes with that image only.
+  const displayed = new WeakMap();
+  URL.revokeObjectURL = (url) => {
+    const src = String(url);
+    const file = blobs.get(src);
+    if (location.protocol === "fleetd-artifact:" && file) {
+      for (const img of document.images) if (img.currentSrc === src) displayed.set(img, { src, file });
+    }
+    blobs.delete(src);
+    revokeObjectURL.call(URL, url);
+  };
   // Desktop only. Electron drops long data: URLs from context-menu and copyImageAt misses subframes.
   // Hand the picture to the app for its menu. Only a choice there can save or copy it.
   if (location.protocol === "fleetd-artifact:") window.addEventListener("contextmenu", (e) => {
     const img = e.target;
     if (!e.isTrusted || !(img instanceof HTMLImageElement) || !img.naturalWidth || img.isContentEditable) return;
     const src = img.currentSrc;
-    const file = blobs.get(src) ?? (/^data:/iu.test(src) ? src : undefined);
+    const kept = displayed.get(img);
+    const file = kept?.src === src ? kept.file : blobs.get(src) ?? (/^data:/iu.test(src) ? src : undefined);
     if (file === undefined) return;
     e.preventDefault();
     const name = img.closest("a[download]")?.download || file.name || "";
