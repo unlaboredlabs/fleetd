@@ -8,6 +8,7 @@ import { emptyChat, openWindow, pageItem, type ChatItem } from "../../src/data/c
 import { selectChat } from "../../src/data/selectors";
 import { createDataLayer, type DataLayer } from "../../src/data/queries";
 import { DataProvider } from "../../src/data/react";
+import { RowView } from "../chat/ChatList";
 import { draftsOf } from "../chat/drafts";
 import { UiProvider } from "../../ui";
 import * as notifications from "../../ui/primitives/Toast";
@@ -374,7 +375,7 @@ it("shows the live exchange in an inbox opened over a distant search hit", async
   await dom.render(
     <DataProvider layer={layer}>
       <UiProvider>
-        <ItemView view={view} active input={{ ...chat, nowMs: Date.now() }} actions={{ project, send: vi.fn(), show: vi.fn(), reply: vi.fn() }} />
+        <ItemView RowView={RowView} view={view} active input={{ ...chat, nowMs: Date.now() }} actions={{ project, send: vi.fn(), show: vi.fn(), reply: vi.fn() }} />
       </UiProvider>
     </DataProvider>,
   );

@@ -7,7 +7,7 @@ import { selectWindowTail } from "../../src/data/selectors";
 import { cx } from "../../ui";
 import { BubbleActionsContext, type BubbleActions } from "../chat/actions";
 import { quoteOf, replyOf } from "../chat/bubbles";
-import { RowView } from "../chat/ChatList";
+import type { RowView } from "../chat/ChatList";
 import { prepareRows, type Row, type RowsInput } from "../chat/model";
 import { ScreenCard } from "../chat/ScreenCard";
 import { useSessions } from "../sessions/hub";
@@ -68,13 +68,21 @@ export const about = (items: readonly ChatItem[], messageId: string, text: strin
   return out;
 };
 
-export function ItemView({ view, input, actions, active }: { view: InboxView; input: RowsInput; actions: BubbleActions; active: boolean }) {
-  const { inbox, id } = view;
-  const entry = useOf(inbox, useCallback((i) => i.entry(id), [id]));
-  return entry === undefined ? null : <Item key={id} inbox={inbox} entry={entry} input={input} actions={actions} active={active} />;
+export interface ItemProps {
+  input: RowsInput;
+  actions: BubbleActions;
+  active: boolean;
+  // Importing ChatList from the lazy inbox splits its dependencies into dozens of extra files at startup.
+  RowView: typeof RowView;
 }
 
-function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: Entry; input: RowsInput; actions: BubbleActions; active: boolean }) {
+export function ItemView({ view, ...props }: ItemProps & { view: InboxView }) {
+  const { inbox, id } = view;
+  const entry = useOf(inbox, useCallback((i) => i.entry(id), [id]));
+  return entry === undefined ? null : <Item key={id} inbox={inbox} entry={entry} {...props} />;
+}
+
+function Item({ inbox, entry, input, actions, active, RowView }: ItemProps & { inbox: Inbox; entry: Entry }) {
   const { item } = entry;
   const { project } = actions;
   const { messageId } = item;

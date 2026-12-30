@@ -21,7 +21,7 @@ import { AttentionLine } from "./Attention";
 import { lookingAt, sameLooks, waitingOn, type LookAt } from "./attentionModel";
 import { hideWait, useHiddenWait } from "./hiddenWait";
 import { leadLastTurnSince, leadLastTurnUntil, leadLastTurnWorkedMs, leadTurnUntil } from "./activity";
-import { ChatList } from "./ChatList";
+import { ChatList, RowView } from "./ChatList";
 import { Island, SimpleIsland } from "./Island";
 import { useScreenTimes, withScreens } from "./screenRows";
 import { useChatData } from "./data";
@@ -682,7 +682,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
         )}
         {inbox !== undefined && input !== undefined ? (
           <Suspense fallback={null}>
-            <InboxItem view={inbox} input={input} actions={actions} active={active} />
+            <InboxItem RowView={RowView} view={inbox} input={input} actions={actions} active={active} />
           </Suspense>
         ) : null}
         <div className={s.fade} aria-hidden />
