@@ -138,6 +138,48 @@
       ],
       "type": "object"
     },
+    "ChangeThreadEventData": {
+      "description": "`change.thread`: a comment, reply, resolve or reopen on a change's threads.",
+      "properties": {
+        "action": {
+          "enum": [
+            "commented",
+            "replied",
+            "resolved",
+            "reopened"
+          ],
+          "type": "string"
+        },
+        "by": {
+          "$ref": "defs.json#/$defs/ChangeWho"
+        },
+        "commentId": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "prNumber": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "threadId": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "prNumber",
+        "threadId",
+        "action"
+      ],
+      "type": "object"
+    },
     "ChatActivityEventData": {
       "description": "`chat.activity`: a system activity in a project's chat (memory change, setup change, connection, restart, stop, lead error) shown transiently under the lead's bubble and kept in Activity. Always kept compact (under 2 KB).",
       "properties": {
@@ -572,6 +614,9 @@
         "change.state": {
           "$ref": "#/$defs/ChangeStateData"
         },
+        "change.thread": {
+          "$ref": "#/$defs/ChangeThreadEventData"
+        },
         "chat.activity": {
           "$ref": "#/$defs/ChatActivityEventData"
         },
@@ -778,6 +823,7 @@
         "change.ready",
         "change.refused",
         "change.state",
+        "change.thread",
         "chat.activity",
         "chat.mention",
         "chat.message",

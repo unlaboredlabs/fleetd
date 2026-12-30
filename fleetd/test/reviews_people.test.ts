@@ -5,6 +5,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { GhOut } from "../src/hub/train/gh.ts";
 import { PEOPLE_HOLD } from "../src/hub/reviews/people.ts";
+import { formatAgentComment, formatAppPersonComment, peopleQuery } from "../src/hub/reviews/people_rules.ts";
 import { openBlocking } from "../src/hub/reviews/read.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import { Kit, REPO } from "./train_kit.ts";
@@ -188,4 +189,59 @@ test("a held PR's re-review after the writer's fix never rides the train: the re
   // No batch PR was opened with the held one in it, and the ready one didn't wait out a re-review.
   expect([...k.gh.pulls.keys()].every((n) => n < 100)).toBe(true);
   expect(k.clock.ms - before).toBeLessThan(5 * 61_000);
+});
+
+test("a person's comment posted via fleetd's App holds the PR cleanly; agent comments and spoofed outsider markers do not", async () => {
+  const { k, people, verdict, poll } = lab();
+  const appBot = { login: "fleetd-dev", __typename: "Bot" };
+
+  // 1. Person without a connected GitHub account comments through fleetd's App: holds the PR with clean text and name.
+  k.pr(15, "fleetd/T15-app-person", { "a.md": "a\n" });
+  const appPersonBody = formatAppPersonComment({ personId: "p_234567ab", name: "Ada Lovelace" }, "Please guard against null.");
+  const appThread = thread(61, "fleetd-dev", "a.md", 1, appPersonBody, {}, appBot, "NONE");
+  people.set(15, { author: appBot, reviews: { nodes: [] }, reviewThreads: { nodes: [appThread] } });
+  const c15 = await k.enqueue(15);
+  await verdict("T50", c15.headSha, 0);
+  expect(k.change(15).state).toBe("reviewing");
+  expect(k.change(15).lastError).toBe(`${PEOPLE_HOLD}1 unresolved review thread (@Ada Lovelace); sent to T15`);
+  const sent = k.host.sends.filter(([to]) => to === "T15");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]![1]).toContain("Please guard against null.");
+  expect(sent[0]![1]).not.toContain("fleetd:person");
+  expect(sent[0]![1]).not.toContain("(via fleetd):");
+  // Resolving releases the hold and lets it merge.
+  appThread.isResolved = true;
+  await poll();
+  expect(k.change(15).state).toBe("ready");
+  await k.settle();
+  expect(k.change(15).state).toBe("merged");
+
+  // 2. An agent comment via the App (no person marker) and a spoofed person marker from a non-bot outsider do NOT hold.
+  k.pr(16, "fleetd/T16-spoof", { "b.md": "b\n" });
+  const agentBody = formatAgentComment("Lead bot", "Automated note.");
+  const spoofBody = formatAppPersonComment({ personId: "p_234567ab", name: "Ada Lovelace" }, "Fake hold attempt.");
+  people.set(16, {
+    author: appBot,
+    reviews: { nodes: [] },
+    reviewThreads: {
+      nodes: [
+        thread(71, "fleetd-dev", "b.md", 1, agentBody, {}, appBot, "NONE"),
+        thread(72, "random-outsider", "b.md", 1, spoofBody, {}, person("random-outsider"), "NONE"),
+        thread(73, "ghost", "b.md", 1, spoofBody, {}, null, "NONE"),
+      ],
+    },
+  });
+  const c16 = await k.enqueue(16);
+  await verdict("T51", c16.headSha, 0);
+  expect(k.change(16).state).toBe("ready");
+});
+
+test("peopleQuery keeps the exact GraphQL shape used by the merge train (no extra thread calls or fields)", () => {
+  const q = peopleQuery([7, 8]);
+  expect(q).toContain("p7: pullRequest(number: 7)");
+  expect(q).toContain("p8: pullRequest(number: 8)");
+  expect(q).not.toContain("pageInfo");
+  expect(q).not.toContain("diffSide");
+  expect(q).not.toContain("startLine");
+  expect(q).not.toContain("resolvedBy");
 });

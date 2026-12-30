@@ -1,7 +1,7 @@
 // People's reviews on GitHub as the review gate reads them, without gh or the database (people.ts reads and keeps
 // them): which states are watched and how often, the query and its answer read, which findings are open and from
 // whom, and the words that hold a PR on them.
-import type { Change, ChangeState } from "../../shared/contracts.ts";
+import type { Change, ChangeComment, ChangeState, ChangeThread, ChangeWho, PersonRef } from "../../shared/contracts.ts";
 import { gitWords } from "../../shared/git_agent.ts";
 import { hostOf } from "../../shared/git_host.ts";
 import { redact } from "../../shared/redact.ts";
@@ -9,6 +9,8 @@ import { clip, TRAIN_MARK } from "../train/text.ts";
 
 /** The hidden line on the agent's review fleetd posts on a PR (post.ts): never read back as a person's. */
 export const REVIEW_MARK = "<!-- fleetd:review -->";
+/** Marker appended only when fleetd's GitHub App posts a comment on behalf of a signed-in person. */
+export const PERSON_COMMENT_MARK = "<!-- fleetd:person ";
 /** The start of a Change's `lastError` while people's reviews on GitHub hold it. */
 export const peopleHold = (repo: string) => `waiting for people's reviews on ${hostOf(repo).name}: `;
 export const PEOPLE_HOLD = peopleHold("");
@@ -22,6 +24,10 @@ export const FRESH_MS = 30_000;
 export const THREADS = 50;
 export const COMMENTS = 20;
 export const TEXT_MAX = 1500;
+/** Max comment text kept in a ChangeComment (matches schema ChangeComment.text maxLength). */
+export const THREAD_TEXT_MAX = 10_000;
+/** Page size for GraphQL thread and comment reads (GitHub's max is 100). */
+export const PR_THREADS_PAGE = 100;
 
 /** One open finding of a person's: a review that requests changes, or an unresolved thread they started. */
 export type PersonFinding = {
@@ -49,6 +55,76 @@ export type Author = { login?: unknown; __typename?: unknown } | null | undefine
 export function isBot(author: Author): boolean {
   const login = typeof author?.login === "string" ? author.login : "";
   return login === "" || author?.__typename === "Bot" || login.endsWith("[bot]");
+}
+
+/** Whether `author` is a GitHub App/bot account (never a human user or deleted account), optionally matching `appSlug`. */
+export function isAppAuthor(author: Author, appSlug?: string): boolean {
+  const login = typeof author?.login === "string" ? author.login.trim() : "";
+  if (login === "") return false;
+  if (author?.__typename !== "Bot" && !login.endsWith("[bot]")) return false;
+  if (appSlug === undefined || appSlug.trim() === "") return true;
+  return login.toLowerCase().replace(/\[bot\]$/, "") === appSlug.trim().toLowerCase();
+}
+
+const PERSON_ID_RE = /^p_[a-z2-7]{8}$/;
+const APP_PERSON_TRAILER_RE = /\r?\n\r?\n<!-- fleetd:person (\{[^\r\n]*\}) -->\s*$/;
+const APP_ATTRIBUTION_HEADER_RE = /^\*\*[^*\r\n]{1,120}\*\* \(via fleetd\):\r?\n\r?\n/;
+
+/** Safe display label for a person or agent name inside a Markdown attribution header. */
+function safeAttributionName(name: string): string {
+  const clean = name.replace(/[\r\n*`<>]+/g, " ").replace(/\s+/g, " ").trim();
+  return clip(clean === "" ? "fleetd user" : clean, 80);
+}
+
+/**
+ * Formats a signed-in person's comment when fleetd's App posts it on their behalf (they haven't connected GitHub).
+ * Carries a trailing marker so fleetd's thread reader and people-review gate attribute it back to them.
+ */
+export function formatAppPersonComment(person: PersonRef, body: string): string {
+  const cleanName = person.name.replace(/[\r\n]+/g, " ").trim() || "fleetd user";
+  const safeName = safeAttributionName(cleanName);
+  const payload = JSON.stringify({ personId: person.personId, name: clip(cleanName, 80) })
+    .replace(/--/g, "\\u002d\\u002d")
+    .replace(/>/g, "\\u003e");
+  return `**${safeName}** (via fleetd):\n\n${body}\n\n${PERSON_COMMENT_MARK}${payload} -->`;
+}
+
+/**
+ * Formats a non-human caller's comment posted via fleetd's App: names the caller in Markdown without the person marker,
+ * so agent comments never trigger the human review gate.
+ */
+export function formatAgentComment(name: string, body: string): string {
+  return `**${safeAttributionName(name)}** (via fleetd):\n\n${body}`;
+}
+
+/**
+ * Extracts a signed-in person's attribution from a comment posted by fleetd's App.
+ * Only trusts the marker when `author` is a bot/App account (never a human outsider or deleted account) and the body
+ * is not an automated review/train comment.
+ */
+export function parseAppPersonComment(
+  body: string,
+  author: Author,
+  appSlug?: string,
+): { person: PersonRef; body: string } | undefined {
+  if (ours(body) || !isAppAuthor(author, appSlug)) return undefined;
+  const match = APP_PERSON_TRAILER_RE.exec(body);
+  if (!match) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[1]!);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const { personId, name } = parsed as { personId?: unknown; name?: unknown };
+  if (typeof personId !== "string" || !PERSON_ID_RE.test(personId)) return undefined;
+  if (typeof name !== "string") return undefined;
+  const cleanName = name.replace(/[\r\n]+/g, " ").trim();
+  if (cleanName === "" || cleanName.length > 80) return undefined;
+  const withoutTrailer = body.slice(0, match.index);
+  const visible = withoutTrailer.replace(APP_ATTRIBUTION_HEADER_RE, "");
+  return { person: { personId, name: cleanName }, body: visible };
 }
 
 /** Whom GitHub lets review the repo: its owner, its organization's members, its collaborators. */
@@ -106,18 +182,22 @@ export function openFindings(pull: PullNode): PersonFinding[] {
     if (!t || t.isResolved !== false) continue;
     const comments = (t.comments?.nodes ?? []).filter((c): c is CommentNode => c != null);
     const first = comments[0];
-    if (!first || !reviewer(first) || ours(text(first.body))) continue;
-    const people = comments.filter((c) => reviewer(c) && !ours(text(c.body)) && num(c.databaseId) !== undefined);
+    const firstActor = first ? threadCommentActor(first) : undefined;
+    if (!first || !firstActor) continue;
+    const people = comments.flatMap((c) => {
+      const actor = threadCommentActor(c);
+      return actor && num(c.databaseId) !== undefined ? [{ c, actor }] : [];
+    });
     const author = text(pull?.author?.login);
-    const sent = people.filter((c, i) => i === 0 || author === "" || text(c.author?.login) !== author);
+    const sent = people.filter(({ c, actor }, i) => i === 0 || author === "" || actor.viaApp || text(c.author?.login) !== author);
     const line = num(t.line);
     const f: PersonFinding = {
       kind: "thread",
-      by: text(first.author?.login),
+      by: firstActor.by,
       url: text(first.url),
       path: text(t.path),
-      said: people.map((c) => said(text(c.author?.login), text(c.body))),
-      keys: sent.map((c) => `comment:${num(c.databaseId)}`),
+      said: people.map(({ actor }) => said(actor.by, actor.body)),
+      keys: sent.map(({ c }) => `comment:${num(c.databaseId)}`),
     };
     if (line !== undefined) f.line = line;
     else if (num(t.originalLine) !== undefined) f.line = num(t.originalLine);
@@ -126,6 +206,239 @@ export function openFindings(pull: PullNode): PersonFinding[] {
     if (replyTo !== undefined) f.replyTo = replyTo;
     out.push(f);
   }
+  return out;
+}
+
+/** A human reviewer or a signed-in person who commented through fleetd's App; undefined for bots and outsiders. */
+function threadCommentActor(c: CommentNode): { by: string; body: string; viaApp: boolean } | undefined {
+  const raw = text(c.body);
+  if (ours(raw)) return undefined;
+  if (reviewer(c)) return { by: text(c.author?.login), body: raw, viaApp: false };
+  const appPerson = parseAppPersonComment(raw, c.author);
+  if (appPerson) return { by: appPerson.person.name, body: appPerson.body, viaApp: true };
+  return undefined;
+}
+
+// --- Full PR threads and comments reader (shared with the change page, reusing the same rules) ---
+
+export type GhPageInfo = { hasNextPage?: unknown; endCursor?: unknown };
+export type GhThreadCommentNode = {
+  id?: unknown;
+  databaseId?: unknown;
+  body?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  author?: Author;
+};
+export type GhReviewThreadNode = {
+  id?: unknown;
+  isResolved?: unknown;
+  isOutdated?: unknown;
+  path?: unknown;
+  line?: unknown;
+  originalLine?: unknown;
+  startLine?: unknown;
+  originalStartLine?: unknown;
+  diffSide?: unknown;
+  resolvedBy?: Author;
+  pullRequest?: { number?: unknown; repository?: { nameWithOwner?: unknown } | null } | null;
+  comments?: { pageInfo?: GhPageInfo; nodes?: (GhThreadCommentNode | null)[] };
+};
+
+const THREAD_FIELDS_FRAGMENT =
+  "fragment ThreadFields on PullRequestReviewThread { id isResolved isOutdated path line originalLine startLine originalStartLine diffSide " +
+  `resolvedBy { login __typename } comments(first: ${PR_THREADS_PAGE}) { pageInfo { hasNextPage endCursor } ` +
+  "nodes { id databaseId body createdAt updatedAt author { login __typename } } } }";
+
+/** First page of a PR's review threads and general PR comments in one GraphQL call. */
+export function prThreadsFirstPageQuery(): string {
+  return (
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " +
+    `reviewThreads(first: ${PR_THREADS_PAGE}) { pageInfo { hasNextPage endCursor } nodes { ...ThreadFields } } ` +
+    `comments(first: ${PR_THREADS_PAGE}) { pageInfo { hasNextPage endCursor } nodes { id databaseId body createdAt updatedAt author { login __typename } } } ` +
+    `} } } ${THREAD_FIELDS_FRAGMENT}`
+  );
+}
+
+/** Next page of a PR's review threads after `$after`. */
+export function prReviewThreadsPageQuery(): string {
+  return (
+    "query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " +
+    `reviewThreads(first: ${PR_THREADS_PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...ThreadFields } } ` +
+    `} } } ${THREAD_FIELDS_FRAGMENT}`
+  );
+}
+
+/** Next page of a PR's general issue comments after `$after`. */
+export function prIssueCommentsPageQuery(): string {
+  return (
+    "query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " +
+    `comments(first: ${PR_THREADS_PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id databaseId body createdAt updatedAt author { login __typename } } } ` +
+    "} } }"
+  );
+}
+
+/** Next page of comments inside one review thread after `$after`. */
+export function reviewThreadCommentsPageQuery(): string {
+  return (
+    "query($threadId: ID!, $after: String!) { node(id: $threadId) { ... on PullRequestReviewThread { " +
+    `comments(first: ${PR_THREADS_PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id databaseId body createdAt updatedAt author { login __typename } } } ` +
+    "} } }"
+  );
+}
+
+/** Reads one review thread by node id together with the repository and PR number it belongs to. */
+export function reviewThreadNodeQuery(): string {
+  return (
+    "query($threadId: ID!) { node(id: $threadId) { __typename ... on PullRequestReviewThread { " +
+    "pullRequest { number repository { nameWithOwner } } ...ThreadFields } } } " +
+    THREAD_FIELDS_FRAGMENT
+  );
+}
+
+/** Recent review threads on a PR, used to look up the GraphQL thread id of a newly posted line comment. */
+export function recentReviewThreadsQuery(): string {
+  return (
+    "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " +
+    "reviewThreads(last: 10) { nodes { ...ThreadFields } } " +
+    `} } } ${THREAD_FIELDS_FRAGMENT}`
+  );
+}
+
+/** GraphQL mutation to reply to an existing review thread (publishes immediately without a pending review). */
+export function addReviewThreadReplyMutation(): string {
+  return (
+    "mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) { " +
+    "comment { id databaseId body createdAt updatedAt author { login __typename } } } }"
+  );
+}
+
+/** GraphQL mutation to resolve or reopen a review thread, returning the updated thread. */
+export function resolveReviewThreadMutation(resolved: boolean): string {
+  const op = resolved ? "resolveReviewThread" : "unresolveReviewThread";
+  return `mutation($threadId: ID!) { ${op}(input: { threadId: $threadId }) { thread { ...ThreadFields } } } ${THREAD_FIELDS_FRAGMENT}`;
+}
+
+export type ThreadMapOptions = {
+  /** Workspace people keyed by lowercase GitHub login. */
+  peopleByLogin: ReadonlyMap<string, PersonRef>;
+  /** Configured GitHub App slug, when known, to tighten App-posted person marker verification. */
+  appSlug?: string;
+  /** Override for `resolved.by` on a live resolve performed via the App on behalf of a person. */
+  resolvedByOverride?: ChangeWho;
+  /** Override for `resolved.at` on a live resolve (GitHub GraphQL has no `resolvedAt` field). */
+  resolvedAtOverride?: string;
+};
+
+const positiveInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : undefined);
+
+function isoOf(v: unknown): string {
+  if (typeof v === "string" && v.trim() !== "") {
+    const ms = Date.parse(v);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return new Date(0).toISOString();
+}
+
+/** Maps a GitHub actor to `ChangeWho`, matching workspace people by lowercase login when connected. */
+export function changeWhoOf(author: Author, peopleByLogin: ReadonlyMap<string, PersonRef>): ChangeWho {
+  const login = text(author?.login).trim();
+  if (login !== "") {
+    const person = peopleByLogin.get(login.toLowerCase());
+    if (person) return { person };
+    return { login: clip(login, 100) };
+  }
+  return { login: "ghost" };
+}
+
+/** Maps one GitHub comment node (review or issue comment) into a redacted `ChangeComment`; undefined if automated/invalid. */
+export function mapThreadComment(node: GhThreadCommentNode | null | undefined, options: ThreadMapOptions): ChangeComment | undefined {
+  if (!node) return undefined;
+  const raw = text(node.body);
+  if (ours(raw)) return undefined;
+  const id = text(node.id).trim() || (num(node.databaseId) !== undefined ? String(num(node.databaseId)) : "");
+  if (id === "") return undefined;
+  const appPerson = parseAppPersonComment(raw, node.author, options.appSlug);
+  const by = appPerson ? { person: appPerson.person } : changeWhoOf(node.author, options.peopleByLogin);
+  const visible = appPerson ? appPerson.body : raw;
+  return {
+    id: clip(id, 100),
+    at: isoOf(node.createdAt),
+    by,
+    text: clip(redact(visible), THREAD_TEXT_MAX),
+  };
+}
+
+/** Maps a GitHub `PullRequestReviewThread` node (plus any paged comments) into a `ChangeThread`. */
+export function mapReviewThread(
+  node: GhReviewThreadNode | null | undefined,
+  extraComments: readonly (GhThreadCommentNode | null)[] = [],
+  options: ThreadMapOptions,
+): ChangeThread | undefined {
+  if (!node) return undefined;
+  const id = text(node.id).trim();
+  if (id === "") return undefined;
+  const rawNodes = [...(node.comments?.nodes ?? []), ...extraComments].filter((c): c is GhThreadCommentNode => c != null);
+  const comments = rawNodes
+    .map((c) => mapThreadComment(c, options))
+    .filter((c): c is ChangeComment => c !== undefined);
+  if (comments.length === 0) return undefined;
+  comments.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+
+  const path = text(node.path).trim();
+  const currentLine = positiveInt(node.line);
+  const line = currentLine ?? positiveInt(node.originalLine);
+  const rawStart = currentLine !== undefined ? positiveInt(node.startLine) : (positiveInt(node.originalStartLine) ?? positiveInt(node.startLine));
+  const side = node.diffSide === "LEFT" ? "old" : node.diffSide === "RIGHT" ? "new" : undefined;
+  const outdated = node.isOutdated === true || (path !== "" && currentLine === undefined);
+
+  const thread: ChangeThread = { id: clip(id, 100), comments };
+  if (path !== "") thread.path = clip(path, 1000);
+  if (line !== undefined) thread.line = line;
+  if (line !== undefined && rawStart !== undefined && rawStart < line) thread.startLine = rawStart;
+  if (side !== undefined) thread.side = side;
+  if (outdated) thread.outdated = true;
+  if (node.isResolved === true) {
+    let latest = comments.at(-1)!.at;
+    for (const c of rawNodes) {
+      const stamp = isoOf(c.updatedAt ?? c.createdAt);
+      if (stamp > latest) latest = stamp;
+    }
+    thread.resolved = {
+      at: options.resolvedAtOverride ?? latest,
+      by: options.resolvedByOverride ?? changeWhoOf(node.resolvedBy, options.peopleByLogin),
+    };
+  }
+  return thread;
+}
+
+/** Maps a GitHub general PR (issue) comment into a whole-change `ChangeThread`. */
+export function mapIssueComment(node: GhThreadCommentNode | null | undefined, options: ThreadMapOptions): ChangeThread | undefined {
+  const comment = mapThreadComment(node, options);
+  if (!comment) return undefined;
+  return { id: comment.id, comments: [comment] };
+}
+
+/** Combines review threads and general PR comments into `ChangeThread[]`, oldest first. */
+export function mapChangeThreads(
+  reviewThreads: readonly { node: GhReviewThreadNode; extraComments?: readonly (GhThreadCommentNode | null)[] }[],
+  issueComments: readonly (GhThreadCommentNode | null)[],
+  options: ThreadMapOptions,
+): ChangeThread[] {
+  const out: ChangeThread[] = [];
+  for (const item of reviewThreads) {
+    const mapped = mapReviewThread(item.node, item.extraComments ?? [], options);
+    if (mapped) out.push(mapped);
+  }
+  for (const c of issueComments) {
+    const mapped = mapIssueComment(c, options);
+    if (mapped) out.push(mapped);
+  }
+  out.sort((a, b) => {
+    const atA = a.comments[0]!.at;
+    const atB = b.comments[0]!.at;
+    return atA < atB ? -1 : atA > atB ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
   return out;
 }
 
