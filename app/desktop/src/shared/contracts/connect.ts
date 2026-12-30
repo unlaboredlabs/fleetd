@@ -16,6 +16,8 @@ export const CONNECTS = {
   },
   notion: { label: CONNECT_LABELS.notion, sites: ["notion.so", "notion.com"], url: "https://mcp.notion.com/mcp" },
   paper: { label: CONNECT_LABELS.paper, sites: ["paper.design", "app.paper.design"], url: "https://mcp.paper.design" },
+  context: { label: CONNECT_LABELS.context, sites: ["context.dev", "mcp.context.dev"], url: "https://mcp.context.dev/mcp" },
+  treg: { label: CONNECT_LABELS.treg, sites: ["treg.to"], url: "https://treg.to/mcp/" },
 } satisfies Record<Connect, { label: string; sites: string[]; url: string | undefined }>;
 
 /** The step before Google's own page, which never opens without it. Its words are the person's own: change them only
@@ -48,7 +50,7 @@ export const urlKey = (url: string): string | null => {
 export function connectOf(server: Pick<McpServer, "provider" | "transport">): Connect | undefined {
   if (server.provider !== undefined) return "google";
   const key = server.transport.type === "stdio" ? null : urlKey(server.transport.url);
-  return key === null ? undefined : (Object.keys(CONNECTS) as Connect[]).find((c) => urlKey(CONNECTS[c].url ?? "") === key);
+  return key === null ? undefined : (Object.keys(CONNECTS) as Connect[]).find((c) => CONNECTS[c].url !== undefined && urlKey(CONNECTS[c].url) === key);
 }
 
 type Reached = Pick<McpServer, "provider" | "transport" | "oauth" | "headers">;

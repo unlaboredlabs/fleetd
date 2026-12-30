@@ -1,4 +1,4 @@
-// The services bots use, as Connections shows them: Google's accounts, Paper's and Notion's, and any other MCP server.
+// The services bots use, as Connections shows them: Google's accounts, named services, and any other MCP server.
 // Each is a row that says nothing while it works (its switch says it is on), and opens its own page: whose account it
 // is, how it stands with Test, whether bots have it, which bots, another account, Disconnect. A custom server's page is
 // its form (CustomForm.tsx).
@@ -114,7 +114,7 @@ export function ServerRow({ server, at }: { server: McpServer; at: ServersAt }) 
   );
 }
 
-/** An account's own page: Google's, Paper's or Notion's. */
+/** An account's own page: Google's or a named service's. */
 export function ServerPage({ server, at }: { server: McpServer; at: ServersAt }) {
   const { change, stand, test, tested, fix, machine } = useServer(server, at);
   const { account, label } = nameOfServer(server, at.team);

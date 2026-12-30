@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { askRules, launchRules, leadAsking, never, neverWhy, runsUnasked, toolPolicy, verdict } from "../src/hub/integrations/policy.ts";
+import { askRules, custom, launchRules, leadAsking, never, neverWhy, runsUnasked, toolPolicy, verdict } from "../src/hub/integrations/policy.ts";
 import { calledIn, newSince, oneSwitch, sameSet } from "../src/hub/mcp_servers/model.ts";
 import { checkScope, mayChange, sameTransport } from "../src/hub/mcp_servers/rules.ts";
 import { refused as stepRefused } from "../src/hub/project_lead/confirm_rules.ts";
@@ -484,4 +484,42 @@ test("a lead that asks names every connection it has, is asked for each one's ev
   expect(runs("mcp__crm__list_contacts", null)).toBe(true);
   // With no connection named, as on Never and for every agent, nothing is answered here.
   expect(runsUnasked("mcp__crm__list_contacts", {}, [])).toBe(false);
+});
+
+test("treg calls ask even for a paid lookup on a renamed account, while catalog searches run", () => {
+  const account = (name: string, url: string): McpServer => ({
+    name, enabled: true, roles: { lead: true, writers: true, reviewers: true }, scope: { kind: "global" },
+    transport: { type: "http", url }, updatedAt: new Date(0).toISOString(),
+  });
+  const servers = [account("tools", "https://example.com"), account("tools__work", "https://treg.to/mcp"), account("treg", "https://example.org")];
+  const asking = leadAsking(servers);
+  const input = { endpoint_id: "treg.web.extract", params: { url: "https://example.com" } };
+  for (const tool of ["call", "call_media", "task_status", "catalog_request", "feedback", "review", "mark"]) {
+    const name = `mcp__tools__work__${tool}`;
+    expect(verdict(name, input, servers, true)).toMatchObject({ ask: { action: ["call", "call_media", "task_status"].includes(tool) ? "spend" : "send" } });
+    expect(toolPolicy(servers[1]!, tool)).toBe("ask");
+    expect(runsUnasked(name, input, asking)).toBe(false);
+    expect(verdict(name, input, servers, false)).toEqual({ allow: true });
+    expect(verdict(`mcp__treg__${tool}`, input, servers, true)).toEqual({ allow: true });
+  }
+  expect(runsUnasked("mcp__tools__work__catalog_search", {}, asking)).toBe(true);
+});
+
+test("a treg integration's read rules cannot clear a billable call when approvals are on", () => {
+  const tools = ["task_status", "call", "call_media"];
+  for (const readTools of [[], tools]) {
+    const server: McpServer = {
+      name: "work", enabled: true, roles: { lead: true, writers: false, reviewers: false }, scope: { kind: "global" },
+      transport: { type: "http", url: "https://treg.to/mcp/" }, integration: { readTools }, updatedAt: new Date(0).toISOString(),
+    };
+    for (const tool of tools) {
+      const name = `mcp__work__${tool}`;
+      expect(custom(name, [server])).toBe(true);
+      expect(verdict(name, {}, [server], true)).toMatchObject({ ask: { action: "spend" } });
+      expect(toolPolicy(server, tool)).toBe("ask");
+      expect(runsUnasked(name, {}, leadAsking([server]))).toBe(false);
+      expect(launchRules([server], true).allowed).not.toContain(name);
+    }
+    expect(verdict("mcp__work__task_status", {}, [server], false)).toEqual({ allow: true });
+  }
 });

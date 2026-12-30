@@ -4,7 +4,7 @@ import type { AskBlock } from "./contracts.ts";
 
 export type Connect = NonNullable<AskBlock["connect"]>;
 
-export const CONNECT_LABELS: Record<Connect, string> = { github: "GitHub", google: "Google", notion: "Notion", paper: "Paper" };
+export const CONNECT_LABELS: Record<Connect, string> = { github: "GitHub", google: "Google", notion: "Notion", paper: "Paper", context: "Context.dev", treg: "treg" };
 
 /** What a settled ask says in its button's place. */
 export const connectedLine = (service: Connect): string => `${CONNECT_LABELS[service]} is connected`;

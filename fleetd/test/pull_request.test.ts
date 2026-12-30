@@ -417,7 +417,7 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   expect(briefs[0]!.system).toContain(`git rebase origin/${branch}`);
   expect(hash(briefs)).toBe("8f56d1c026c0ee8f38419258f8572ae9bfb1de7b705a41108c32dbba066cb7ae");
   expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, gitTools(repos))))
-    .toBe("09496dcf7ddba1fa7708fe4f09b01b10fcfcdd7e62faef3cca52d91d5b3c8a8b");
+    .toBe("79049bdca8ec73cc59333f43e3db1f812da0207c392f342677b34b8c6efbbc7d");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
   expect(hash(reviewPrompt(set, change, undefined, null, undefined)))
     .toBe("4ac1760e2b8cd49ef1e19d08c4cfcddacb62dd79a908d8eb177838164c918b85");

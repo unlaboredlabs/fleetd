@@ -1,10 +1,17 @@
 // Who may change an MCP server, and the contracts' checks on one (tools.ts runs the tools): its scope, its input, and
 // the node capabilities its calls need.
+import { connectOf } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import type { AgentKeyInfo, McpScope, McpServer, McpServerSetInput } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import { isSealedSecret } from "../approvals/sink.ts";
 import { allows, allowsEverywhere } from "../auth/allows.ts";
 import { VAULT_PREFIX_MAX } from "./vault_values.ts";
+
+/** Context.dev also answers anonymously. Save it signed out even without a 401, so a member can connect it
+ * and agents never fall back to the anonymous tools while the sign-in is pending. */
+export function optionalSignIn(transport: McpServer["transport"]): McpServer["oauth"] {
+  return transport.type === "http" && connectOf({ transport }) === "context" ? { status: "signed_out", issuer: new URL(transport.url).origin } : undefined;
+}
 
 export const CAP_MCP_SERVERS = "mcp_servers";
 export const CAP_ONE_LEAD_MODE = "one_lead_mode";
