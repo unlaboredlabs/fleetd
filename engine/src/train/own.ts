@@ -32,6 +32,9 @@ type Row = {
   tip: string | null; landing_sha: string | null; landing_base: string | null; tried: string[]; landed_sha: string | null; created_ms: string; closed_ms: string | null;
 };
 
+const columns = (tx: Tx) => tx`repo, number, branch, base, title, body, task_id, draft, labels,
+  tip, landing_sha, landing_base, tried, landed_sha, created_ms, closed_ms`;
+
 const read = (r: Row): OwnChange => ({
   repo: r.repo,
   number: Number(r.number),
@@ -64,7 +67,7 @@ export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | 
     if (!existing) {
       const [row] = await tx<Row[]>`
         insert into own_changes (repo, number, branch, base, title, body, task_id, draft, created_ms)
-        values (${repo}, ${number}, ${given.branch}, ${given.base}, ${given.title}, ${given.body}, ${given.taskId ?? null}, ${given.draft}, ${nowMs}) returning *`;
+        values (${repo}, ${number}, ${given.branch}, ${given.base}, ${given.title}, ${given.body}, ${given.taskId ?? null}, ${given.draft}, ${nowMs}) returning ${columns(tx)}`;
       return { change: read(row!), made: true };
     }
   }
@@ -76,23 +79,23 @@ export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | 
 }
 
 export async function get(tx: Tx, repo: string, number: number): Promise<OwnChange | undefined> {
-  const [row] = await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and number = ${number}`;
+  const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and number = ${number}`;
   return row && read(row);
 }
 
 /** The repo's open ones, newest first. */
 export async function open(tx: Tx, repo: string): Promise<OwnChange[]> {
-  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and closed_ms is null order by number desc`).map(read);
+  return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and closed_ms is null order by number desc`).map(read);
 }
 
 async function unlanded(tx: Tx, repo: string, branch: string): Promise<OwnChange | undefined> {
-  const [row] = await tx<Row[]>`select * from own_changes where repo = ${repo} and branch = ${branch} and landed_sha is null for update`;
+  const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo} and branch = ${branch} and landed_sha is null for update`;
   return row && read(row);
 }
 
 /** Those from the branch, open or not, newest first. */
 export async function from(tx: Tx, repo: string, branch: string): Promise<OwnChange[]> {
-  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and branch = ${branch} order by number desc`).map(read);
+  return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and branch = ${branch} order by number desc`).map(read);
 }
 
 const found = (row: Row | undefined, repo: string, number: number): OwnChange => {
@@ -107,7 +110,7 @@ export async function edit(tx: Tx, repo: string, number: number, to: Partial<Pic
       landing_sha = case when coalesce(${to.base ?? null}, base) = base then landing_sha end,
       landing_base = case when coalesce(${to.base ?? null}, base) = base then landing_base end,
       title = coalesce(${to.title ?? null}, title), body = coalesce(${to.body ?? null}, body), base = coalesce(${to.base ?? null}, base), draft = coalesce(${to.draft ?? null}, draft)
-    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null returning *`;
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null returning ${columns(tx)}`;
   return found(row, repo, number);
 }
 
@@ -129,7 +132,7 @@ export async function pushed(tx: Tx, repo: string, number: number, tip: string):
 export async function landing(tx: Tx, repo: string, number: number, baseBranch: string, made: NonNullable<OwnChange["landing"]>): Promise<OwnChange> {
   const [row] = await tx<Row[]>`
     update own_changes set landing_sha = ${made.sha}, landing_base = ${made.base}
-    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and base = ${baseBranch} and tip = ${made.tip} returning *`;
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and base = ${baseBranch} and tip = ${made.tip} returning ${columns(tx)}`;
   if (!row) throw new Error(`${repo} ${changeLabel(number)} changed or closed while preparing its landing`);
   return read(row);
 }
@@ -143,7 +146,7 @@ export async function trying(tx: Tx, repo: string, number: number, sha: string, 
     update own_changes set tried = case when ${sha} = any(tried) then tried else array_append(tried, ${sha}) end
     where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and landing_sha = ${sha}
       and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${JSON.stringify(unless)}::text::jsonb)))
-    returning *`;
+    returning ${columns(tx)}`;
   return row && read(row);
 }
 
