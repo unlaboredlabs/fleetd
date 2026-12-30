@@ -18,10 +18,11 @@ import { provesApproval } from "fleetd/hub/train/host_rules";
 import { BLOCKED_PREFIX, peopleUnread } from "fleetd/hub/train/notes";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import type { Clock } from "fleetd/shared/clock";
-import { hostOf } from "fleetd/shared/git_host";
+import { hostOf, isOwn, parsePrUrl } from "fleetd/shared/git_host";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { type TrainDeps, update } from "./changes.ts";
 import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
+import { ownFindings } from "./own_threads.ts";
 import { note } from "./note.ts";
 import { askReviewLead } from "./review_lead.ts";
 import { take } from "./lease.ts";
@@ -53,7 +54,13 @@ export async function ensurePeople(tx: Tx, repo: string, atMs: number): Promise<
 /** What people have open on the PR, as its last read found it, and when that was; undefined: never read. */
 export async function openOf(tx: Tx, pr: string): Promise<{ open: PersonFinding[]; readMs: number } | undefined> {
   const [row] = await tx<{ data: PersonFinding[]; read_ms: string }[]>`select data, read_ms from review_people where pr_key = ${prKey(pr)}`;
-  return row ? { open: Array.isArray(row.data) ? row.data : [], readMs: Number(row.read_ms) } : undefined;
+  const open = Array.isArray(row?.data) ? row.data : [];
+  const ref = parsePrUrl(pr);
+  if (ref && isOwn(ref.number)) {
+    open.push(...await ownFindings(tx, ref.repo, ref.number));
+    return { open, readMs: Number(row?.read_ms ?? 0) };
+  }
+  return row ? { open, readMs: Number(row.read_ms) } : undefined;
 }
 
 /** The hold's note on a Change in review, unless the reviewer's blocking findings already say why it waits. */

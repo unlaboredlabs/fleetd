@@ -15,16 +15,20 @@ import type {
 } from "fleetd/contracts";
 import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn } from "fleetd/shared/git_host";
+import { redact } from "fleetd/shared/redact";
 import { acquireLease, type Call, isHuman, keepingLease, releaseLease, requireRole, type Caller, type Service, type Tx } from "../area.ts";
 import type { Deps } from "../github/app.ts";
 import { DEPS } from "../github/deps.ts";
 import * as told from "../github/told.ts";
 import { githubThreads, loadClaimedCommentIds } from "./github_threads.ts";
+import { ownThreads } from "./own_threads.ts";
 import { emit } from "./note.ts";
 import * as records from "./records.ts";
 
 /** Validated comment request passed to a thread backend (GitHub or fleetd's own storage). */
 export type CommentRequest = {
+  /** Stable comment id for a keyed write to fleetd's own table, assigned here after validation. */
+  commentId?: string;
   text: string;
   path?: string;
   line?: number;
@@ -68,9 +72,9 @@ export function threadsFor(threads: ChangeThreads, number: number): ChangeThread
   return threads.github;
 }
 
-/** Default thread backends for a service: GitHub wired to `deps` (and `own` once added here). */
+/** Default thread backends for a service: GitHub wired to `deps`, and the service’s own rows. */
 export function defaultThreads(deps: Deps = DEPS): ChangeThreads {
-  return { github: githubThreads(deps) };
+  return { github: githubThreads(deps), own: ownThreads };
 }
 
 /** Lists threads for `(repo, number)` via the matching backend. Never swallows errors as an empty list. */
@@ -317,6 +321,10 @@ export async function prComment(
   // clientRequestId never collides with or exposes another actor's comment.
   const actorScope = call.caller.person ? `p:${call.caller.person.personId}` : `k:${call.caller.keyId}`;
   const hash = createHash("sha256").update(`${actorScope}\u0000${clientRequestId}`).digest("hex").slice(0, 32);
+  if (isOwn(number)) {
+    request.commentId = hash;
+    request.text = redact(request.text);
+  }
   const repoKey = repo.toLowerCase();
   const subject = `comment:${number}:${hash}`;
   const leaseName = `pr.comment:${repoKey}:${number}:${hash}`;
@@ -368,7 +376,8 @@ export async function prComment(
   try {
     const result = await keepingLease(call.service, call.team, leaseName, holder, IDEM_LEASE_SECONDS, async () => {
       let reconciled: CommentResult | undefined;
-      if (pending !== undefined) {
+      // A local keyed write is atomic by comment id. Only remote backends must search for a prior post.
+      if (pending !== undefined && request.commentId === undefined) {
         if (backend.reconcile) {
           reconciled = await backend.reconcile(call.service, call.team, repo, number, call.caller, request, pending.startedAt);
         } else if (typeof backend.list === "function") {
