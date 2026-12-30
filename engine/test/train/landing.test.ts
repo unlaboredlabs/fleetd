@@ -24,6 +24,10 @@ async function checkDirect(w: World, c: Change, noCi = false) {
   expect((await host.git("show", "-s", "--format=%P", sha)).split(" ")).toHaveLength(1);
   const [record] = await w.db.admin`select landed_sha from own_changes where team_id = ${w.teamId} and repo = ${c.repo} and number = ${c.prNumber}`;
   expect(record?.landed_sha).toBe(sha);
+  const [landing] = await w.db.admin`select data from change_history where team_id = ${w.teamId} and repo = ${c.repo}
+    and number = ${c.prNumber} and data ->> 'what' = 'landed'`;
+  expect(landing?.data).toMatchObject({ sha, allowedBy: { rule: "Merge train" } });
+  expect(c.byHand).toBeUndefined();
   if (!noCi) {
     const check = host.checks.get(sha);
     expect(check?.result).toBe("success");
@@ -189,6 +193,27 @@ trainCase("main moves just before the push, so a fresh commit is checked and lan
   expect(await w.host.git("show", "main:other")).toBe("other");
   await checkDirect(w, change);
   expect(w.host.pulls.size).toBe(0);
+});
+
+trainCase("a refused direct write cannot authorize the owner landing that commit after a hold", async (w) => {
+  await w.write("agent-a", { a: "one\n" });
+  const id = await w.direct("agent-a", "Add a");
+  let refused = false;
+  w.onCall = (at) => {
+    if (at !== "before updateRefs") return;
+    refused = true;
+    throw new GithubError("refused", 403);
+  };
+  await w.until(async () => refused);
+  await w.person(id, "hold");
+  const { headSha, repo, prNumber } = await w.change(id);
+  await w.host.set("main", headSha);
+  await w.until(async () => (await w.change(id)).state === "merged");
+  expect(w.host.landedAt.has(headSha)).toBe(false);
+  expect((await w.change(id)).byHand).toBe(true);
+  const [row] = await db.admin`select data from change_history where team_id = ${w.teamId}
+    and repo = ${repo} and number = ${prNumber} and data ->> 'what' = 'landed'`;
+  expect(row!.data.allowedBy).toBeUndefined();
 });
 
 trainCase("the owner deletes one branch and lands another outside the train", async (w, start) => {
