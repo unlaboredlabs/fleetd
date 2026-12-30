@@ -20,6 +20,7 @@ import { profiles } from "../src/projects/profiles.ts";
 import { executors } from "../src/tasks/executor/index.ts";
 import { follower } from "../src/tasks/follow.ts";
 import { HANDOFF, handoffJob, ready } from "../src/tasks/handoff.ts";
+import { resumeRun, resumeTask } from "../src/tasks/resume.ts";
 import { locked, tasks, write } from "../src/tasks/tasks.ts";
 import { continueId, continues } from "../src/tasks/usage/port.ts";
 import { read } from "../src/tasks/usage/state.ts";
@@ -172,12 +173,90 @@ test.each(["leads", "agents"] as const)("%s: a usage limit without a reset still
   });
 });
 
-async function handoff(id: string, attempt: number, input?: string) {
+test.each(["leads", "agents"] as const)("%s: waiting for tool approval ends the outage even within a turn", async role => {
+  const { run, service } = await setup(`approval-${role}`, role, neon);
+  const events = follower(clock, service);
+  await run(async context => {
+    const { tx } = context;
+    const say = async (seconds: number, type: HubEvent["type"], data = {}) => {
+      clock.at = start + seconds * 1000;
+      const event = { ...thread, at: new Date(clock.at).toISOString(), type, summary: type,
+        data: { model: neon, runId: seconds ? "retry" : "run", ...data } };
+      await append(tx, clock, event);
+      const [row] = await tx`select seq from events order by seq desc limit 1`;
+      if (role === "leads") await follow(context);
+      else await events.apply(tx, { ...event, seq: Number(row!.seq) });
+    };
+    await say(0, busy.type, busy.data);
+    await say(12, "thread.started");
+    await say(15, "thread.waiting", { permission: { requestId: "approval", toolName: "send", summary: "Send the report" } });
+    await say(615, "thread.started");
+    await say(616, busy.type, busy.data);
+    const model = role === "leads" ? (await launchProfile(tx, service, bot)).model : (await profiles.byName(tx, (await locked(tx, 1))!.profile!))?.model;
+    expect(model).toBe(neon);
+  });
+});
+
+test("a switch after five failed retries keeps the interrupted request and each queued instruction once in order", async () => {
+  const { run, service, id } = await setup("outage-input", "agents", neon);
+  const events = follower(clock, service);
+  const sent = [{ id: "run", text: "Address the review" }, { id: "steer", text: "Check both roles" }];
+  const launches: string[] = [];
+  const queue = tasks(service.db, clock, {
+    connected: async () => true, handoff: ready,
+    resume: { run: resumeRun, send: (team, task) => resumeTask(service, team, task) },
+    launch: async (_team, _task, text) => { launches.push(text!); return { threadId: "replacement" }; },
+  }, { follower: events });
+  const calls = spyOn(executors(service), "callPatient").mockImplementation(async (_team, _machine, _op, call) => {
+    if (call.op !== "send") throw new Error(call.op);
+    sent.push({ id: call.runId, text: call.text });
+    return { kind: "sent", runId: call.runId, queued: false };
+  });
+  try {
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      await run(async context => {
+        const { tx } = context;
+        const event = { ...thread, ...unavailable, at: new Date(clock.at).toISOString(), summary: "out",
+          data: { ...unavailable.data, model: neon, runId: attempt === 1 ? "run" : sent.at(-1)!.id,
+            ...(attempt === 1 ? { turnRunIds: ["run", "steer"] } : {}) } };
+        await append(tx, clock, event);
+        const [row] = await tx`select seq from events order by seq desc limit 1`;
+        const logged = { ...event, seq: Number(row!.seq) };
+        await limitHit(context, thread.machineId, thread.threadId, logged);
+        await events.apply(tx, logged);
+        if (attempt === 6) {
+          expect(await locked(tx, 1)).toMatchObject({ attempt: 7, recovery: { mode: "fresh" } });
+          return;
+        }
+        if (attempt === 3) await tx`update tasks set pending_message = 'Also update the docs'`;
+        const due = (await read(tx)).parked(thread)!.checkAt!;
+        clock.at = Date.parse(due);
+        await tick(context, due);
+        const [resumed] = await tx`select seq, data from events where type = 'usage.resumed' order by seq desc limit 1`;
+        await events.apply(tx, { ...resumed!.data, seq: Number(resumed!.seq) });
+      });
+      if (attempt < 6) expect(await queue.start(id, "T1")).toMatchObject({ state: "running", threadRef: thread });
+    }
+  } finally {
+    calls.mockRestore();
+  }
+  expect(sent).toHaveLength(7);
+  await handoff(id, 7, sent.reverse());
+  expect(await queue.start(id, "T1")).toMatchObject({ threadRef: { threadId: "replacement" } });
+  expect(launches).toHaveLength(1);
+  expect(launches[0]!.match(/Address the review|Check both roles|Keep the tests|Also update the docs/g)).toEqual([
+    "Address the review", "Check both roles", "Keep the tests", "Also update the docs",
+  ]);
+  expect(launches[0]).not.toContain("the usage limit has reset");
+});
+
+async function handoff(id: string, attempt: number, input?: string | { id: string; text: string }[]) {
   const service = app.service;
   const executor = executors(service);
   const calls = spyOn(executor, "call").mockRejectedValue(new Error("unavailable"));
   const actions = spyOn(executor.views, "actions").mockResolvedValue([]);
-  const messages = spyOn(executor.views, "messages").mockResolvedValue(input ? [{ id: "run", role: "user", text: input, createdAt: at }] : []);
+  const inputs = typeof input === "string" ? [{ id: "run", text: input }] : input ?? [];
+  const messages = spyOn(executor.views, "messages").mockResolvedValue(inputs.map(item => ({ ...item, role: "user", createdAt: at })));
   try {
     const job = handoffJob({ actionTexts: async () => [], origin: async () => null, branchPr: async () => undefined, enqueue: async () => undefined });
     await job.outside({ service, team: id, clock }, { kind: HANDOFF, jobId: "1", attempts: 0, data: { task: "T1", attempt } });

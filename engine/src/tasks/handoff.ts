@@ -62,24 +62,28 @@ export const handoffJob = (ports: PrPorts) =>
     const n = numberOf("T", taskId) ?? 0;
     const { db } = service;
     const found = await db.transaction(team, async (tx) => {
-      const [row] = await tx<{ data: Task; change: { input?: string; instructions?: string } | null }[]>`select data,
+      const [row] = await tx<{ data: Task; change: { input?: string; moreInputs?: string[]; instructions?: string } | null }[]>`select data,
         case when capacity_switch ->> 'thread' = thread_id then capacity_switch end as change from tasks where n = ${n}`;
       if (!waits(row?.data, attempt)) return;
       const thread = row.data.threadRef;
-      const run = row.change?.input;
-      let instructions = row.change?.instructions;
-      if (run && thread.machineId === RUNNER_ID) {
-        const [hosted] = await tx<{ text: string }[]>`select text from ${computerRuns(tx)} r where session_id = ${thread.threadId} and run_id = ${run}`;
-        instructions = hosted?.text;
-      }
-      return { task: row.data, run, instructions, stored: await store.thread(tx, thread) };
+      const change = row.change;
+      const runs = change?.input ? [change.input, ...(change.moreInputs ?? [])] : [];
+      const hosted = runs.length && thread.machineId === RUNNER_ID
+        ? await tx<{ id: string; text: string }[]>`select run_id as id, text from ${computerRuns(tx)} r
+            where session_id = ${thread.threadId} and run_id = any(${tx.array(runs, "text")})`
+        : undefined;
+      const retry = runs.length ? (await prompts(tx).forThread(thread.machineId, thread.threadId)).render("usage.continue", {}) : undefined;
+      return { task: row.data, runs, hosted, retry, instructions: change?.instructions, stored: await store.thread(tx, thread) };
     });
     // It ended, or moved on to another attempt, meanwhile.
     if (!found) return;
     const { task, stored } = found;
     const thread = task.threadRef;
-    const input = found.run && thread.machineId !== RUNNER_ID ? await within(HANDOFF_STEP_MS, executors(service).views.messages(team, thread)
-      .then((messages) => messages.find((message) => message.id === found.run && message.role === "user")?.text)) : found.instructions;
+    const messages = found.hosted ?? (found.runs.length ? await within(HANDOFF_STEP_MS, executors(service).views.messages(team, thread)
+      .then(rows => rows.filter(message => message.role === "user"))) : []);
+    const byId = new Map(messages?.map(message => [message.id, message.text]));
+    const input = [found.instructions, ...found.runs.map(id => byId.get(id))]
+      .flatMap(text => text?.split("\n\n") ?? []).filter(part => part !== found.retry).join("\n\n") || undefined;
     const read = await gathered(ports, service, team, task, thread);
     const last = await lastAction(service, team, thread);
     await db.transaction(team, async (tx) => {
