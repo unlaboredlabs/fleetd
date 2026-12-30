@@ -99,6 +99,7 @@ const positiveInt = (v: unknown): v is number => typeof v === "number" && Number
 async function operateProject(tx: Tx, caller: Caller, repo: string, number: number): Promise<ProjectRef> {
   const project =
     (await records.openFor(tx, repo, number))?.projectRef ??
+    (await records.latestFor(tx, repo, number))?.projectRef ??
     (await records.train(tx, repo))?.projectRef ??
     (await records.list(tx, { repo, limit: 1 }))[0]?.projectRef;
   if (!project) {

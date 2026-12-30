@@ -80,6 +80,8 @@ test("an interrupted keyed comment retries by id, even with identical text from 
     const resolve = { repo, number, thread: first.thread.id, resolved: true };
     await expect(prThreadResolve(threads, call(agent), resolve)).rejects.toThrow("Only a person");
     await expect(prThreadResolve(threads, call(human), resolve)).rejects.toThrow("reply");
+    await prComment(threads, call(human), { repo, number, text: "One more question", replyTo: first.thread.id });
+    await expect(prThreadResolve(threads, call(human), resolve)).rejects.toThrow("reply");
     await prComment(threads, call(agent), { repo, number, text: "Fixed", replyTo: first.thread.id });
     expect((await prThreadResolve(threads, call(human), resolve)).thread.resolved?.by).toEqual({ person: human.person });
   } finally {

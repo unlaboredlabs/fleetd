@@ -205,6 +205,7 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
     openPull: async (_s, _t, _r, head, target, title, body, isDraft) => {
       opens++;
       expect(isDraft).toBe(true);
+      if (opens === 1) throw new Error("offline before sending the request");
       draft = { number: hostNumber, title, body, merged: false, state: "open", draft: true,
         head: { ref: head, sha: tip, repo: { full_name: repo } }, base: { ref: target } };
       throw new Error("lost answer");
@@ -226,10 +227,13 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
     const ada = await client(a, "operate", true, [live.httpPort]);
     const open = () => ada.call("pr_open_on_host", { repo, number });
     expect(await open()).toHaveProperty("refused");
+    // The next train read retries a request that never reached GitHub. Its
+    // response is lost too, so another read finds the existing draft by marker.
+    await expect(github.pull(service, a, repo, number)).rejects.toThrow("lost answer");
     const url = prUrl(repo, hostNumber);
     expect(await open()).toMatchObject({ url });
     expect(await open()).toMatchObject({ url });
-    expect(opens).toBe(1);
+    expect(opens).toBe(2);
     expect((await submit(hostNumber)).changeId).toBe(direct.changeId);
     expect((await github.openPulls(service, a, repo)).map((p) => p.number)).toEqual([number]);
     expect(await github.labelledPulls(service, a, repo, "fleetd-train")).toEqual([]);
@@ -239,6 +243,9 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
     expect(await ada.call("pr_hold", { repo, number: hostNumber, hold: false })).toMatchObject({ ok: true });
     expect((await github.pull(service, a, repo, number)).labels).toEqual([]);
     expect(await db.admin`select 1 from events where team_id = ${a} and type = 'change.host_pr'`).toHaveLength(2);
+    const outside = { merged: true, merged_by: { login: "sam" }, merge_commit_sha: sha("e", 4) };
+    Object.assign(draft!, outside);
+    expect(await github.pull(service, a, repo, number)).toMatchObject(outside);
   } finally {
     await live.stop();
   }

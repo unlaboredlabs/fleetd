@@ -18,6 +18,7 @@ export type OwnChange = {
   hostMarker?: string;
   hostPr?: number;
   hostClosed?: boolean;
+  hostMergedBy?: { login: string; type?: string };
   hostHold?: boolean;
   /** The branch's newest commit seen that wasn't on the base yet. */
   tip?: string;
@@ -33,12 +34,13 @@ export type OwnChange = {
 };
 type Row = {
   repo: string; number: string; branch: string; base: string; title: string; body: string; task_id: string | null; draft: boolean; labels: string[];
+  host_merged_by: OwnChange["hostMergedBy"] | null;
   host_marker: string | null; host_pr: string | null; host_closed: boolean; host_hold: boolean;
   tip: string | null; landing_sha: string | null; landing_base: string | null; tried: string[]; landed_sha: string | null; created_ms: string; closed_ms: string | null;
 };
 
 const columns = (tx: Tx) => tx`repo, number, branch, base, title, body, task_id, draft, labels,
-  host_marker, host_pr, host_closed, host_hold, tip, landing_sha, landing_base, tried, landed_sha, created_ms, closed_ms`;
+  host_marker, host_pr, host_closed, host_hold, host_merged_by, tip, landing_sha, landing_base, tried, landed_sha, created_ms, closed_ms`;
 
 const read = (r: Row): OwnChange => ({
   repo: r.repo,
@@ -52,6 +54,7 @@ const read = (r: Row): OwnChange => ({
   labels: r.labels,
   ...(r.host_marker && { hostMarker: r.host_marker }),
   ...(r.host_pr && { hostPr: Number(r.host_pr) }),
+  ...(r.host_merged_by && { hostMergedBy: r.host_merged_by }),
   ...(r.host_closed && { hostClosed: true }),
   ...(r.host_hold && { hostHold: true }),
   ...(r.tip !== null ? { tip: r.tip } : {}),
