@@ -217,10 +217,12 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
   return {
     pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => (await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true })) as Pull),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
-    checks: (service, team, repo, sha) =>
+    checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {
-        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true }, "check_runs")) as CheckRun[];
-        const combined = (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
+        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true, complete }, "check_runs")) as CheckRun[];
+        const combined = complete
+          ? { sha, statuses: await g.pages(`/repos/${repo}/commits/${sha}/status`, { auth, reads: true, complete, expectedSha: sha }, "statuses") as CommitStatus[] }
+          : (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
         if (!Array.isArray(combined?.statuses)) throw new Error(`GitHub's answer for ${repo}'s statuses on ${sha} had no list`);
         const shown = { runs, statuses: combined.statuses };
         remember(reportedOn(service, team, repo), sha, { ...shown, sha: combined.sha });
@@ -285,9 +287,9 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
       call(service, team, repo, (g, auth) => {
         return g.graphql(peopleQuery(numbers), { owner: ownerOf(repo), name: nameOf(repo) }, auth);
       }),
-    required: (service, team, repo, base) =>
+    required: (service, team, repo, base, fresh = false) =>
       // Kept for every instance once read whole (as the base's rules, ./merge.ts `RULES_TTL_MS`), until a merge is refused.
-      kept(service, team, repo, requiredOf(base), REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
+      kept(service, team, repo, requiredOf(base), fresh ? 0 : REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
         // A successful empty answer clears that source. An unread one adds its last known checks,
         // but never lets the train narrow the set of runs it waits for.
         // Persist whichever side answered before propagating a failed refresh for the job to retry.

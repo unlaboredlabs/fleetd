@@ -22,6 +22,7 @@ const repo = "acme/web";
 const base = "b".repeat(40);
 const tip = "a".repeat(40);
 const sha = "c".repeat(40);
+const green = { runs: [{ id: 1, name: "check", status: "completed", conclusion: "success", head_sha: sha }], statuses: [] };
 
 test("only the writer's pushed branch can join, and a late push prevents landing the old tip", () => viewing(bySystem("train test"), async () => {
   const one = await instance(db, "own");
@@ -51,8 +52,14 @@ test("only the writer's pushed branch can join, and a late push prevents landing
       advance: async () => { throw new Error("unexpected push"); },
       files: async () => [],
     };
+    let reports = green;
     const github = withOwn({
       ...NO_GITHUB, ...waiting,
+      checks: async (_s, _t, _r, head, onto, complete) => {
+        expect([head, onto, complete]).toEqual([sha, "main", true]);
+        return reports;
+      },
+      required: async (_s, _t, _r, _base, fresh) => ({ names: fresh ? ["check"] : [], complete: true }),
       recentPulls: async () => ({ pulls: [], more: false }),
       workflowFiles: async () => [[".github/workflows/ci.yml", "on: [pull_request, push]\njobs:\n  pr:\n    if: github.event.pull_request.labels\n"]],
       branchSha: async (_s, _t, _r, name) => {
@@ -127,6 +134,15 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     await expect(github.merge(service, teamId, repo, prNumber, sha, "squash")).rejects.toThrow("Head branch was modified");
     expect((await service.db.transaction(teamId, (tx) => own.get(tx, repo, prNumber)))?.tried).toEqual([]);
     refs.set(branch, tip);
+    // Between looking up the repository and dispatching the write the check stops being green.
+    git.advance = async (...args) => {
+      reports = { runs: [{ ...green.runs[0]!, conclusion: "skipped" }], statuses: [] };
+      await args[7]();
+      throw new Error("dispatched");
+    };
+    await expect(github.merge(service, teamId, repo, prNumber, sha, "squash")).rejects.toThrow("is expected");
+    expect((await service.db.transaction(teamId, (tx) => own.get(tx, repo, prNumber)))?.tried).toEqual([]);
+    reports = green;
     git.advance = async (_s, _t, _r, _base, _from, _to, writer, beforeWrite) => {
       await beforeWrite();
       expect(writer).toEqual({ branch, tip });
@@ -236,7 +252,7 @@ test("only a dispatched write without a definite answer blocks stopping the chan
       const client = new Github({ api: server.url.origin, web: server.url.origin }, { clock: service.clock, timeoutMs: mode === "timeout" ? 200 : 5000 });
       const git = ownGit(async () => "main", async () => mode === "uninstalled" ? undefined : { github: client, auth: { bearer: "test" } });
       const host = withOwn({
-        ...NO_GITHUB, ...waiting,
+        ...NO_GITHUB, ...waiting, checks: async () => green,
         branchSha: async (_s, _t, _r, ref) => {
           if (ref.startsWith("fleetd/land/")) throw new GithubError("missing", 404);
           return ref === "main" ? base : tip;

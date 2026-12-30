@@ -11,10 +11,11 @@ import { warnHourly } from "./warn.ts";
 
 /** The check Code Quality shows on a PR, by GitHub's docs, alone or before ` / <its job>`. */
 const QUALITY_CHECK = "CodeQL - Code Quality";
-const passed = (r: { status?: string | null; conclusion?: string | null }) => r.status === "completed" && ["success", "skipped", "neutral"].includes(r.conclusion ?? "");
 
 /** The checks among `runs` the rules' runs come with, judged, and what of the rules hasn't passed on `sha`. Rules GitHub didn't give are waited for. */
-export async function ruledRuns(github: TrainGithub, service: Service, team: string, repo: string, base: string, sha: string, runs: CheckRun[]): Promise<{ read: Checks; missing: string[] }> {
+export async function ruledRuns(github: TrainGithub, service: Service, team: string, repo: string, base: string, sha: string, runs: CheckRun[], direct = false): Promise<{ read: Checks; missing: string[] }> {
+  const passed = (r: { status?: string | null; conclusion?: string | null }) =>
+    r.status === "completed" && (r.conclusion === "success" || (!direct && (r.conclusion === "skipped" || r.conclusion === "neutral")));
   let rules: CiRules;
   let started: HeadRun[] = [];
   try {

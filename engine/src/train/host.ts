@@ -327,7 +327,7 @@ export type TrainGithub = {
   /** The diff of `sha` against its merge base with the branch `base` (`GET /repos/{repo}/compare/{base}...{sha}`). */
   diff(service: Service, team: string, repo: string, base: string, sha: string): Promise<string>;
   /** The check runs and commit statuses on `sha`; `base`, the branch whose rules say who may report one, where a host asks. */
-  checks(service: Service, team: string, repo: string, sha: string, base?: string): Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
+  checks(service: Service, team: string, repo: string, sha: string, base?: string, complete?: boolean): Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
   /**
    * Brings the PR's branch up to date with its base when it is behind, pinned to the head it has now: rebased onto it,
    * or with `merge` the base merged into it, which rewrites none of its commits.
@@ -343,7 +343,7 @@ export type TrainGithub = {
   /** People's reviews on the repo's PRs `numbers`: the data of the hub's query (`peopleQuery`). */
   people(service: Service, team: string, repo: string, numbers: number[]): Promise<unknown>;
   /** The checks the base requires: its branch protection's and its rulesets' required status checks. */
-  required(service: Service, team: string, repo: string, base: string): Promise<RequiredChecks>;
+  required(service: Service, team: string, repo: string, base: string, fresh?: boolean): Promise<RequiredChecks>;
   /**
    * What the base's rules ask of a merge beyond its checks (its rulesets' pull request rule, its branch protection's
    * reviews): neither where GitHub won't say, as the hub reads unreadable rules.

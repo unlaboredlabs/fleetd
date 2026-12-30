@@ -97,6 +97,7 @@ import { wake } from "./wake.ts";
 import { chainAlive, ensureWatch, landedUntested, watchMerged } from "./watched.ts";
 import { repos } from "../projects/store.ts";
 import { baseOf } from "./main_ci.ts";
+import { directChecks, NO_CI_WAIT, reportsOf } from "./own_checks.ts";
 import { earlierHeads, goneChecks, lastCheck, neverStarts, withoutCi } from "./no_ci.ts";
 import * as records from "./records.ts";
 import { wontRerun } from "./rerun.ts";
@@ -508,13 +509,23 @@ async function ciFrom(tx: Tx, change: Change, atMs: number, since?: number): Pro
  * decided on a PR's own head.
  */
 async function ciOf(deps: TrainDeps, service: Service, team: string, change: Change, base: string, skips: BatchSkip[] = []): Promise<Judged> {
-  const { runs, statuses } = await deps.github.checks(service, team, change.repo, change.headSha, base);
+  const direct = isOwn(change.prNumber);
+  const { runs, statuses } = direct
+    ? await deps.github.checks(service, team, change.repo, change.headSha, base, true)
+    : await deps.github.checks(service, team, change.repo, change.headSha, base);
   const { fast, required, settings } = await fastOf(deps.github, service, team, change.repo, base);
-  let read = judge(runs, statuses, fast, required, settings, [], skips);
+  const reports = direct ? reportsOf(runs, statuses) : undefined;
+  const jobs = reports ?? runs;
+  const contexts = direct ? [] : statuses;
+  let read = judge(jobs, contexts, fast, required, settings, [], skips);
   if (read.unreported.length > 0) {
     // Checks it waits for that the head's own tree no longer defines (./tree.ts, the hub's `undefinedAt`).
     const gone = await undefinedAt(deps.github, service, team, change.repo, (await workflowsOf(deps, service, team, change.repo, base))?.jobs, change.headSha, read.unreported);
-    if (gone.length > 0) read = judge(runs, statuses, fast, required, settings, gone, skips);
+    if (gone.length > 0) read = judge(jobs, contexts, fast, required, settings, gone, skips);
+  }
+  if (reports) {
+    const strict = directChecks(change.headSha, required, reports);
+    if (strict.kind === "red" || read.read.kind === "green") read.read = strict;
   }
   if (read.read.kind !== "green") return read;
   // With incomplete requirements an unrelated green status can arrive before the first workflow.
@@ -525,7 +536,7 @@ async function ciOf(deps: TrainDeps, service: Service, team: string, change: Cha
     return { ...read, read: { kind: "pending" } };
   }
   // What the base's rules wait for without naming a check: green only once that passed too.
-  const ruled = await ruledRuns(deps.github, service, team, change.repo, base, change.headSha, read.own);
+  const ruled = await ruledRuns(deps.github, service, team, change.repo, base, change.headSha, read.own, direct);
   if (ruled.read.kind === "red") return { ...read, read: ruled.read };
   return ruled.missing.length > 0 ? { ...read, read: { kind: "pending" }, unreported: [...read.unreported, ...ruled.missing] } : read;
 }
@@ -664,7 +675,7 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     read = { kind: "green" };
     // Told when it merges (`finishMerged`), with the checks it no longer waits for.
     await write(({ tx }) => tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${head.changeId}, ${NO_CI_WAIT}, ${head.repo}, ${head.headSha}, ${service.clock.now()}, ${gone.length > 0 ? goneText(gone) : NONE_GONE})
-      on conflict (team_id, change_id, kind) do update set state = excluded.state`);
+      on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state`);
   }
   const lead: Lead = { name: `#${head.prNumber}`, sha: head.headSha, sinceMs, members: [head] };
   if (read.kind === "none" || read.kind === "pending") {
@@ -818,7 +829,7 @@ async function rerunsOf(deps: TrainDeps, service: Service, team: string, write: 
     // A cancelled check is never a failure: it runs again, or CI's time decides.
     restarted = await cancelled(read.runs);
     read = { kind: "pending" };
-  } else if (read.kind === "red" && alone) {
+  } else if (read.kind === "red" && alone && !read.runs.some((r) => r.conclusion === "skipped")) {
     const now = await reruns.rerunFailed(deps.github, service, team, change.repo, read.runs, own, state, warn);
     if (now !== undefined) {
       restarted = now;
@@ -2923,8 +2934,6 @@ async function needsRebase(at: At, change: Change, why: string, out: ToAuthor[])
   if (back) out.push(back);
 }
 
-/** The `train_waits` kind of a Change that goes to merge with no CI to wait for: told on its merge. */
-const NO_CI_WAIT = "no_ci";
 /** Its `state` when no check is gone, else what the train says of those that are (`goneChecks`). */
 const NONE_GONE = "waiting";
 /** Why a batch whose branch no CI runs on goes apart: CI that runs on its PRs' own branches alone. */

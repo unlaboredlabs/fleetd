@@ -191,6 +191,17 @@ test("writers keep CI rules for uncertain path filters, external PR checks and f
   }
 });
 
+test("the last look at a landing commit sees a requirement added since CI went green", async () => {
+  const t = await team(db, "landing");
+  const required = (fresh = false) => github.required(one.service, t, "acme/web", "main", fresh);
+  const classic = `${REPO}/branches/main/protection/required_status_checks`;
+  answers = { [classic]: { contexts: [] }, [`${REPO}/rules/branches/main`]: [] };
+  expect(await required()).toEqual({ names: [], complete: true });
+  answers[classic] = { contexts: ["test"] };
+  expect(await required()).toEqual({ names: [], complete: true });
+  expect(await required(true)).toEqual({ names: ["test"], complete: true });
+});
+
 test("another instance still waits for each unread source, and only a fresh answer clears its checks", async () => {
   const t = await team(db, "partial");
   const classic = `${REPO}/branches/main/protection/required_status_checks`;
@@ -285,9 +296,9 @@ test("what a base's rules wait for on a green head: the organization's workflow 
   const org = (id: number, repository_id: number) => ({ path: ".github/workflows/org.yml", repository_id, id });
   const ran = (id: number, conclusion: string, more: object = {}) => ({ id, event: "pull_request", workflow_id: id, path: ".github/workflows/org.yml", workflow_url: `https://api.github.com/repos/acme/web/actions/required_workflows/${id}`, status: "completed", conclusion, ...more });
   const check = (name: string, conclusion: string, app: string, run = 0): CheckRun => ({ id: 1, name, status: "completed", conclusion, app: { slug: app }, html_url: `https://github.com/acme/web/actions/runs/${run}/job/1` });
-  const read = async (rules: unknown, runs: unknown[], shown: CheckRun[] = [check("preview", "success", "vercel")]) => {
+  const read = async (rules: unknown, runs: unknown[], shown: CheckRun[] = [check("preview", "success", "vercel")], direct = false) => {
     answers = { ...quiet(), [`${REPO}/rules/branches/main`]: rules, [`${REPO}/actions/runs`]: { total_count: runs.length, workflow_runs: runs } };
-    const r = await ruledRuns(github, one.service, workspace, "acme/web", "main", HEAD, shown);
+    const r = await ruledRuns(github, one.service, workspace, "acme/web", "main", HEAD, shown, direct);
     return [r.read.kind, r.missing] as const;
   };
   const workflows = (...list: object[]) => [{ type: "workflows", parameters: { workflows: list } }];
@@ -296,6 +307,8 @@ test("what a base's rules wait for on a green head: the organization's workflow 
   expect(await read(workflows(org(1, 7)), [])).toEqual(["none", missing]);
   expect(await read(workflows(org(1, 7)), [ran(5, "success")])).toEqual(["none", []]);
   expect(await read(workflows(org(1, 7)), [ran(5, "success", { workflow_url: "https://api.github.com/repos/acme/web/actions/workflows/5" })])).toEqual(["none", missing]);
+  expect(await read(workflows(org(1, 7)), [ran(5, "skipped")])).toEqual(["none", []]);
+  expect(await read(workflows(org(1, 7)), [ran(5, "skipped")], [], true)).toEqual(["none", missing]);
   // Two repos' workflows of one path are two; a newer run of one counts over its older.
   expect(await read(workflows(org(1, 7), org(2, 8)), [ran(5, "success")])).toEqual(["none", missing]);
   expect(await read(workflows(org(1, 7)), [ran(5, "success", { workflow_id: 3 }), ran(6, "failure", { workflow_id: 3 })], [check("org", "failure", "github-actions", 6)])).toEqual(["red", missing]);
