@@ -310,6 +310,7 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
   const listed = async () => draft ? [draft] : [];
   const github = withOwn({
     ...NO_GITHUB, ...waiting,
+    people: async () => ({ repository: { p31: null } }),
     branchSha: async (_s, _t, _r, ref) => ref === branch ? tip : base,
     contains: async (_s, _t, _r, from, to) => from === to,
     openPull: async (_s, _t, _r, head, target, title, body, isDraft) => {
@@ -347,6 +348,7 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
     expect((await submit(hostNumber)).changeId).toBe(direct.changeId);
     expect((await github.openPulls(service, a, repo)).map((p) => p.number)).toEqual([number]);
     expect(await github.labelledPulls(service, a, repo, "fleetd-train")).toEqual([]);
+    await expect(github.people(service, a, repo, [number])).rejects.toThrow("reviews for acme/web#31");
     expect(await ada.call("pr_get", { repo, number: hostNumber })).toMatchObject({ pr: { number, hostPr: { number: hostNumber, url } } });
     draft!.state = "closed";
     expect((await github.pull(service, a, repo, number)).labels).toContainEqual({ name: "hold" });

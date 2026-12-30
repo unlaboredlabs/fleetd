@@ -9,7 +9,7 @@
 //
 // A server that dies in between: the commit the base is asked to move to is written down first (`own.trying`), and the
 // next look at the change finds whether the base has it. The writer's branch is only ever read.
-import { readPeople } from "fleetd/hub/reviews/people_rules";
+import { readPeople, type PullNode } from "fleetd/hub/reviews/people_rules";
 import { randomUUID } from "node:crypto";
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
@@ -17,7 +17,7 @@ import { addJob, type Service, type Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import { supported } from "../github/unsupported.ts";
 import { kept } from "../github/told.ts";
-import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, type Pull, type TrainGithub } from "./host.ts";
+import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, GithubUnavailable, type Pull, type TrainGithub } from "./host.ts";
 import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
 import { CLOSE_DRAFT, syncDraft } from "./draft.ts";
 import { take } from "./lease.ts";
@@ -193,6 +193,22 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     return { kind: "rebased", sha };
   };
 
+  // The host won't enforce the draft's reviews when fleetd writes the base ref.
+  // A missing review response must not clear an existing hold.
+  const findingsOf = async (service: Service, team: string, repo: string, ids: number[]) => {
+    if (!ids.length) return new Map();
+    const read = await host.people(service, team, repo, ids);
+    for (const id of ids) {
+      const pr = (read as { repository?: Record<string, PullNode> } | null)?.repository?.[`p${id}`];
+      if (read instanceof Map ? !read.has(id) : !Array.isArray(pr?.reviews?.nodes) || !Array.isArray(pr?.reviewThreads?.nodes)) {
+        throw new GithubUnavailable(`GitHub didn't return the reviews for ${repo}#${id}.`);
+      }
+    }
+    return read instanceof Map ? read : readPeople(read, ids, {
+      appPersonCommentsByPr: await loadAppPersonCommentsForPrs(service, team, repo, ids),
+    });
+  };
+
   const merge = async (service: Service, team: string, repo: string, n: number, rawSha: string): Promise<string> => {
     const sha = rawSha.toLowerCase();
     const before = await get(service, team, repo, n);
@@ -218,11 +234,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     const beforeWrite = async () => {
       if (!(await passed(host, service, team, repo, n, base, sha))) throw new GithubError(`A status check on ${sha.slice(0, 12)} is expected.`, 405);
       if (before.hostPr) {
-        const ids = [before.hostPr];
-        const read = await host.people(service, team, repo, ids);
-        const findings = read instanceof Map ? read : readPeople(read, ids, {
-          appPersonCommentsByPr: await loadAppPersonCommentsForPrs(service, team, repo, ids),
-        });
+        const findings = await findingsOf(service, team, repo, [before.hostPr]);
         if (findings.get(before.hostPr)?.length) throw new GithubError("The GitHub draft has open reviews.", 409);
         const draft = await syncDraft(host, service, team, before);
         if (draft.landedSha || draft.hostHold) throw new GithubError("The GitHub pull request is held or merged.", 409);
@@ -294,10 +306,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       if (theirs.length === numbers.length) return await host.people(service, team, repo, numbers);
       const links = await rows(service, team, (tx) => own.drafts(tx, repo));
       const ids = numbers.map((n) => links.get(n) ?? n).filter((n) => !isOwn(n));
-      const read = ids.length ? await host.people(service, team, repo, ids) : new Map();
-      const findings = read instanceof Map ? read : readPeople(read, ids, {
-        appPersonCommentsByPr: await loadAppPersonCommentsForPrs(service, team, repo, ids),
-      });
+      const findings = await findingsOf(service, team, repo, ids);
       return new Map(numbers.map((n) => [n, findings.get(links.get(n) ?? n) ?? []]));
     },
     reviewDecision: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.reviewDecision(service, team, repo, n)),
