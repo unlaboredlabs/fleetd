@@ -14439,6 +14439,12 @@
         "pr_undo.output": {
           "$ref": "#/$defs/PrUndoOutput"
         },
+        "pr_open_on_host.input": {
+          "$ref": "#/$defs/PrOpenOnHostInput"
+        },
+        "pr_open_on_host.output": {
+          "$ref": "#/$defs/PrOpenOnHostOutput"
+        },
         "pr_priority.input": {
           "$ref": "#/$defs/PrPriorityInput"
         },
@@ -15411,6 +15417,8 @@
         "pr_withdraw.output",
         "pr_undo.input",
         "pr_undo.output",
+        "pr_open_on_host.input",
+        "pr_open_on_host.output",
         "pr_priority.input",
         "pr_priority.output",
         "pr_thread_resolve.input",
@@ -23427,6 +23435,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha",
+          "description": "Head of the displayed diff when starting a line comment on a fleetd change."
+        },
         "line": {
           "description": "Last (or only) line of the comment on `path`.",
           "maximum": 9007199254740991,
@@ -23636,6 +23648,34 @@
       "required": [
         "number",
         "repo"
+      ],
+      "type": "object"
+    },
+    "PrOpenOnHostInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrOpenOnHostOutput": {
+      "properties": {
+        "url": {
+          "$ref": "defs.json#/$defs/GitPrUrl"
+        }
+      },
+      "required": [
+        "url"
       ],
       "type": "object"
     },

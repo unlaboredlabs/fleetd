@@ -35,7 +35,7 @@ const pageObjects = new WeakMap<PrDiffOutput, Page>();
 const pageOf = (path: string, offset: number, out: PrDiffOutput): Page => {
   let page = pageObjects.get(out);
   if (page === undefined) {
-    page = { path, offset, lines: out.lines };
+    page = { path, offset, headSha: out.headSha, lines: out.lines };
     pageObjects.set(out, page);
   }
   return page;
@@ -405,6 +405,7 @@ const Row = memo(function Row({
         <InlineComposer
           repo={repo}
           number={number}
+          headSha={row.anchor.headSha}
           path={row.anchor.path}
           line={row.anchor.line}
           side={row.anchor.side}
@@ -541,7 +542,7 @@ export function LineRow({
             type="button"
             className={s.commentAdd}
             aria-label={`Comment on line ${String(commentLine)}`}
-            onClick={() => onAddComment({ path: page.path, line: commentLine, side })}
+            onClick={() => onAddComment({ headSha: page.headSha, path: page.path, line: commentLine, side })}
           >
             <Plus aria-hidden />
           </button>
@@ -576,7 +577,7 @@ function PairRow({
             type="button"
             className={s.commentAdd}
             aria-label={`Comment on old line ${String(left.old)}`}
-            onClick={() => onAddComment({ path: page.path, line: left.old as number, side: "old" })}
+            onClick={() => onAddComment({ headSha: page.headSha, path: page.path, line: left.old as number, side: "old" })}
           >
             <Plus aria-hidden />
           </button>
@@ -591,7 +592,7 @@ function PairRow({
             type="button"
             className={s.commentAdd}
             aria-label={`Comment on line ${String(right.new)}`}
-            onClick={() => onAddComment({ path: page.path, line: right.new as number, side: "new" })}
+            onClick={() => onAddComment({ headSha: page.headSha, path: page.path, line: right.new as number, side: "new" })}
           >
             <Plus aria-hidden />
           </button>

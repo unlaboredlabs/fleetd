@@ -5,14 +5,14 @@ import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import { GithubError } from "../../src/github/index.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
-import { GithubRateLimited, NO_GITHUB } from "../../src/train/host.ts";
+import { GithubRateLimited, NO_GITHUB, type Pull } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import { AFTER } from "../../src/train/watch.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
 import { AREAS, instance, key, mcpClient } from "../harness.ts";
 import { at, batchPr, readyTogether, squashes, change, clock, db, deps, hubOf, one, ownTest, peopleMerge, pr, pushed, reviewed, run, settle, setup, sha, two } from "./merge_kit.ts";
-import { waiting } from "./standin.ts";
+import { drain, waiting } from "./standin.ts";
 
 setup();
 const repo = "acme/web";
@@ -36,10 +36,10 @@ ownTest("a person's hold stops a checked PR, release clears it and withdrawal cl
   const bot = await client(b, "operate", false);
   const h = hubOf(a);
   const get = () => ada.call<PrGetOutput>("pr_get", input);
-  expect((await get()).can).toEqual(["comment", "hold", "withdraw", "urgent"]);
+  expect((await get()).can).toEqual(["comment", "open_on_host", "hold", "withdraw", "urgent"]);
   expect((await reader.call<PrGetOutput>("pr_get", input)).can).toEqual([]);
   const before = h.pullsRead.length;
-  for (const name of ["pr_hold", "pr_withdraw", "pr_undo"]) {
+  for (const name of ["pr_hold", "pr_withdraw", "pr_undo", "pr_open_on_host"]) {
     for (const who of [reader, bot, other]) {
       expect(await who.call(name, { ...input, ...(name === "pr_hold" && { hold: true }) })).toMatchObject({ refused: { code: who === other ? "not_found" : "forbidden" } });
     }
@@ -63,7 +63,8 @@ ownTest("a person's hold stops a checked PR, release clears it and withdrawal cl
   const result = await get();
   expect(result.record?.history.map((e) => e.what)).toEqual(["written", "held", "released", "withdrawn"]);
   expect(result.record?.writtenBy.agent?.taskId).toBe(at[a]!.author);
-  expect(result.can).toEqual(["comment"]);
+  expect(result.can).toEqual(["comment", "open_on_host"]);
+  expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, number) });
 });
 
 ownTest("a landing already claimed refuses the stop, and a pending stop prevents the claim", async ({ a }) => {
@@ -211,6 +212,14 @@ ownTest("a person sees a direct change's failing then passing checks before allo
   expect(ready.can).toContain("merge");
   expect(ready.checks).toMatchObject([{ name: "check", state: "passing" }]);
   expect(ready.record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
+  const checks = ["skipped", "not_started", "neutral"].map((result) => ({ name: result, result, sha: head }));
+  await db.admin`update train_waits set state = ${JSON.stringify({ checks })} where team_id = ${a} and kind = 'change_checks'`;
+  expect((await get()).pr.checks).toMatchObject({ pending: 0, notRun: 2, passed: 1 });
+  expect(await ada.call("pr_comment", { repo, number, text: "Why?" })).toHaveProperty("thread");
+  const held = await get();
+  expect(held.can).not.toContain("merge");
+  expect(held.pr.review).toMatchObject({ state: "changes_requested", people: 1 });
+  expect(await ada.call("pr_merge", { repo, number })).toMatchObject({ refused: { code: "failed" } });
 });
 
 for (const moved of [true, false]) {
@@ -295,3 +304,165 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
     await live.stop();
   }
 });
+
+ownTest("a lost draft response recovers the same PR, and its number, reviews and close belong to the change", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const branch = "work";
+  const tip = sha("a", 1);
+  const base = sha("b", 1);
+  const hostNumber = 31;
+  let opens = 0;
+  let draft: Pull | undefined;
+  const listed = async () => draft ? [draft] : [];
+  const github = withOwn({
+    ...NO_GITHUB, ...waiting,
+    people: async () => ({ repository: { p31: null } }),
+    branchSha: async (_s, _t, _r, ref) => ref === branch ? tip : base,
+    contains: async (_s, _t, _r, from, to) => from === to,
+    openPull: async (_s, _t, _r, head, target, title, body, isDraft) => {
+      opens++;
+      expect(isDraft).toBe(true);
+      if (opens === 1) throw new Error("offline before sending the request");
+      draft = { number: hostNumber, title, body, merged: false, state: "open", draft: true,
+        head: { ref: head, sha: tip, repo: { full_name: repo } }, base: { ref: target } };
+      throw new Error("lost answer");
+    },
+    pull: async (_s, _t, _r, n) => {
+      expect(n).toBe(hostNumber);
+      return draft!;
+    },
+    pullsFrom: listed, openPulls: listed, labelledPulls: async () => [hostNumber],
+  }, { defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {}, make: async () => tip });
+  const train = { ...deps, github };
+  const live = await instance(db, "draft", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea(train) : area) });
+  try {
+    const { service } = live;
+    const { projectRef, workstreamId } = at[a]!;
+    const { change: { number } } = await service.db.transaction(a, (tx) => own.handIn(tx, { repo, branch, base: "main", title: "Cart", body: "Cart", draft: false }, clock.now()));
+    const submit = (n: number) => enqueue(train, service, a, projectRef, { workstreamId, prUrl: prUrl(repo, n) });
+    const direct = await submit(number);
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    const open = () => ada.call("pr_open_on_host", { repo, number });
+    expect(await open()).toHaveProperty("refused");
+    // The next train read retries a request that never reached GitHub. Its
+    // response is lost too, so another read finds the existing draft by marker.
+    await expect(github.pull(service, a, repo, number)).rejects.toThrow("lost answer");
+    const url = prUrl(repo, hostNumber);
+    expect(await open()).toMatchObject({ url });
+    expect(await open()).toMatchObject({ url });
+    expect(opens).toBe(2);
+    expect((await submit(hostNumber)).changeId).toBe(direct.changeId);
+    const after = [prUrl(repo, 83)];
+    expect((await enqueue(train, service, a, projectRef, { workstreamId, prUrl: url, after })).after).toEqual(after);
+    await expect(enqueue(train, service, a, projectRef, { workstreamId, prUrl: direct.prUrl, after: [url] })).rejects.toThrow("itself");
+    pr(a, 42);
+    const child = await enqueue(deps, service, a, projectRef, { workstreamId, prUrl: prUrl(repo, 42), after: [url, direct.prUrl] });
+    expect(child.after).toEqual([direct.prUrl]);
+    expect((await github.openPulls(service, a, repo)).map((p) => p.number)).toEqual([number]);
+    expect(await github.labelledPulls(service, a, repo, "fleetd-train")).toEqual([]);
+    await expect(github.people(service, a, repo, [number])).rejects.toThrow("reviews for acme/web#31");
+    expect(await ada.call("pr_get", { repo, number: hostNumber })).toMatchObject({ pr: { number, hostPr: { number: hostNumber, url } } });
+    draft!.state = "closed";
+    expect((await github.pull(service, a, repo, number)).labels).toContainEqual({ name: "hold" });
+    expect(await ada.call("pr_hold", { repo, number: hostNumber, hold: false })).toMatchObject({ ok: true });
+    expect((await github.pull(service, a, repo, number)).labels).toEqual([]);
+    expect(await db.admin`select 1 from events where team_id = ${a} and type = 'change.host_pr'`).toHaveLength(2);
+    const outside = { merged: true, merged_by: { login: "sam" }, merge_commit_sha: sha("e", 4) };
+    const next = sha("f", 4);
+    await service.db.transaction(a, (tx) => own.landing(tx, repo, number, "main", { tip, base, sha: sha("c", 1) }));
+    Object.assign(draft!, outside, { head: { ...draft!.head, sha: next } });
+    expect(await github.pull(service, a, repo, number)).toMatchObject({ ...outside, head: { sha: next } });
+    expect((await service.db.transaction(a, (tx) => own.get(tx, repo, number)))?.landing).toBeUndefined();
+  } finally {
+    await live.stop();
+  }
+}));
+
+ownTest("a draft merged into a different branch holds the change, and a landed change can still open a draft", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const tip = sha("a", 3);
+  const landed = sha("c", 3);
+  const refs = new Map([["second", sha("e", 4)], ["main", sha("d", 5)]]);
+  const github = withOwn({
+    ...deps.github,
+    createBranch: async (_s, _t, _r, name, sha) => { refs.set(name, sha); },
+    branchSha: async (_s, _t, _r, name) => {
+      if (!refs.has(name)) throw new GithubError("Missing", 404);
+      return refs.get(name)!;
+    },
+    openPull: async (_s, _t, _r, branch, base, _title, body, draft) => {
+      expect(draft).toBe(true);
+      expect(body).toContain(`Landed as ${landed}`);
+      expect(refs.get(branch)).toBe(landed);
+      expect(refs.get(base)).toBe("b".repeat(40));
+      pr(a, 39, { body, head: { ref: branch, sha: landed, repo: { full_name: repo } }, base: { ref: base } });
+      throw new Error("lost answer");
+    },
+  }, {
+    defaultBranch: async () => "main", files: async () => [], point: async () => {}, advance: async () => {}, make: async () => tip,
+    drop: async (_s, _t, _r, name, at) => { expect(refs.get(name)).toBe(at); refs.delete(name); },
+  });
+  const live = await instance(db, "late", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
+  try {
+    const { service } = live;
+    pr(a, 38, { state: "closed", merged: true, base: { ref: "release" }, merge_commit_sha: tip });
+    const [first, second, reused] = await service.db.transaction(a, async (tx) => {
+      const make = async (branch: string) => (await own.handIn(tx, { repo, branch, title: branch, base: "main", body: "", draft: false }, clock.now())).change.number;
+      const n = await make("first");
+      const m = await make("second");
+      await tx`insert into trains(repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'p1', 0)`;
+      await tx`update own_changes set host_marker = gen_random_uuid(), host_pr = 38 where number = ${n}`;
+      await own.pushed(tx, repo, m, tip);
+      await own.landed(tx, repo, m, landed, clock.now());
+      const reused = await make("second");
+      await own.pushed(tx, repo, reused, refs.get("second")!);
+      return [n, m, reused] as const;
+    });
+    expect(await github.pull(service, a, repo, first)).toMatchObject({ merged: false, labels: [{ name: "hold" }] });
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    const input = { repo, number: second };
+    expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("open_on_host");
+    expect(await ada.call("pr_open_on_host", input)).toHaveProperty("refused");
+    refs.delete("second");
+    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
+    expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
+    expect((await service.db.transaction(a, (tx) => own.get(tx, repo, reused)))?.hostPr).toBeUndefined();
+    await drain([live]);
+    expect(hubOf(a).pulls.get(39)?.state).toBe("closed");
+    expect([...refs.keys()]).toEqual(["main"]);
+  } finally {
+    await live.stop();
+  }
+}));
+
+ownTest("a historical draft includes both commits when main fast-forwards to the writer's tip", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const base = sha("a", 1), first = sha("b", 2), tip = sha("c", 3);
+  const refs = new Map([["main", tip], ["work", tip]]);
+  const github = withOwn({
+    ...deps.github,
+    branchSha: async (_s, _t, _r, name) => {
+      if (!refs.has(name)) throw new GithubError("Missing", 404);
+      return refs.get(name)!;
+    },
+    contains: async (_s, _t, _r, from, to) => from === to,
+    commit: async () => ({ tree: tip, parents: [first] }),
+    createBranch: async (_s, _t, _r, name, at) => { refs.set(name, at); },
+    openPull: async (_s, _t, _r, head, target) => {
+      expect([refs.get(target), refs.get(head)]).toEqual([base, tip]);
+      return 40;
+    },
+  }, { defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {}, make: async () => tip });
+  const live = await instance(db, "fast-forward", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
+  try {
+    const number = await live.service.db.transaction(a, async (tx) => {
+      await tx`insert into trains(repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'p1', 0)`;
+      const { change } = await own.handIn(tx, { repo, branch: "work", base: "main", title: "Two commits", body: "", draft: false }, clock.now());
+      await own.pushed(tx, repo, change.number, tip);
+      await own.landing(tx, repo, change.number, "main", { tip, base, sha: sha("d", 4) });
+      return change.number;
+    });
+    expect((await github.pull(live.service, a, repo, number)).merge_commit_sha).toBe(tip);
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    expect(await ada.call("pr_open_on_host", { repo, number })).toMatchObject({ url: prUrl(repo, 40) });
+  } finally {
+    await live.stop();
+  }
+}));

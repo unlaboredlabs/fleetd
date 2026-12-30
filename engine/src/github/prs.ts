@@ -16,10 +16,10 @@
 //   just started, or one that nobody asked for them yet.
 // - The train's records and the review gate's verdicts in its own database. The changes and trains are the train
 //   area's (src/train/records.ts); the verdicts and what holds a Change in review are behind ./seams.ts.
-import { commitUrl, hostOf, isOwn } from "fleetd/shared/git_host";
+import { changeLabel, commitUrl, hostOf, isOwn, prUrl } from "fleetd/shared/git_host";
 import type { Change, ChangeThread, PrCouncil, PrDiffOutput, PrFilesOutput, PrGetOutput, PrListOutput, PrQueueStep, PrReviewEntry, ProjectRef, ChangeState } from "fleetd/contracts";
 import * as join from "fleetd/hub/prs/join";
-import { listPage, PR_FILES_PAGE, type PageReader } from "fleetd/hub/prs/page";
+import { listPage, PR_FILES_PAGE, PR_LIST_MAX, type PageReader } from "fleetd/hub/prs/page";
 import { DETAIL_TTL_MS, ERROR_TTL_MS, type GhDetail, type GhFile, type GhPage, type GhPull, type GhReview, LIST_TTL_MS, PATCH_MAX_BYTES, type Read, readDetail, readPage, str, num } from "fleetd/hub/prs/shapes";
 import { companyDisplay } from "fleetd/hub/reviews/panel_rules";
 import { prKey } from "fleetd/hub/reviews/verdict_input";
@@ -306,22 +306,39 @@ export class PrReads implements PageReader {
     }, (client) => client.detail(repo, number));
   }
 
+  /** The checked commit against its exact parent, including after the branch has gone. */
+  comparison(row: own.OwnChange): Promise<Read<GhFile[]>> {
+    const { repo, landing } = row;
+    const base = landing?.base ?? row.base;
+    const head = landing?.sha ?? row.tip;
+    if (!head) return Promise.resolve({ error: "Waiting for the first commit of this change." });
+    const key = JSON.stringify([repo, "compare", base, head]);
+    return this.cached(kept(this.service).files, key, landing ? Number.MAX_SAFE_INTEGER : DETAIL_TTL_MS, repo, async ({ github, auth }) => {
+      const raw = await github.rest("GET", `/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`, { auth, reads: true }) as { files?: unknown };
+      return readFiles(raw.files);
+    }, async () => ({ error: "Only GitHub supports this comparison." }));
+  }
+
   /** Page `page` (0-based, 100 files each) of the PR's files at `head`, kept until it falls out of the cache. */
   files(repo: string, number: number, head: string, page: number): Promise<Read<GhFile[]>> {
     const key = JSON.stringify([repo.toLowerCase(), number, head, page]);
     return this.cached(kept(this.service).files, key, Number.MAX_SAFE_INTEGER, repo, async ({ github, auth }) => {
       const v = await pullFiles(github, auth, repo, number, page);
-      if (!Array.isArray(v)) throw new Error("shape");
-      return v.map((f: Record<string, unknown>) => {
-        if (typeof f?.filename !== "string") throw new Error("shape");
-        const patch = typeof f.patch === "string" && Buffer.byteLength(f.patch) <= PATCH_MAX_BYTES ? f.patch : null;
-        return { filename: f.filename, previous_filename: (f.previous_filename as string | null | undefined) ?? null, status: str(f.status), additions: num(f.additions), deletions: num(f.deletions), patch };
-      });
+      return readFiles(v);
     }, async (client) => {
       const { value, error } = await client.files(repo, number, head, page);
       return value ? { value: value.map((f) => (f.patch != null && Buffer.byteLength(f.patch) > PATCH_MAX_BYTES ? { ...f, patch: null } : f)) } : { error: error ?? "it gave no files" };
     });
   }
+}
+
+function readFiles(v: unknown): GhFile[] {
+  if (!Array.isArray(v)) throw new Error("shape");
+  return v.map((f: Record<string, unknown>) => {
+    if (typeof f?.filename !== "string") throw new Error("shape");
+    const patch = typeof f.patch === "string" && Buffer.byteLength(f.patch) <= PATCH_MAX_BYTES ? f.patch : null;
+    return { filename: f.filename, previous_filename: (f.previous_filename as string | null | undefined) ?? null, status: str(f.status), additions: num(f.additions), deletions: num(f.deletions), patch };
+  });
 }
 
 /**
@@ -604,6 +621,31 @@ const sha = (head: string) => (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ? { 
 type Outside = Omit<Call, "tx">;
 const inTeam = <T>(call: Outside, work: (tx: Tx) => Promise<T>) => call.service.db.transaction(call.team, work);
 
+// Feed the regular join one page of local changes too. Its cursor puts open changes
+// first, then orders by time, number and repository, newest first.
+async function localPage(tx: Tx, repos: string[], after?: join.RowKey) {
+  const ms = after && Date.parse(after[1]);
+  const before = after && Number.isFinite(ms)
+    ? tx`and (closed_ms is null, coalesce(closed_ms, created_ms), number, repo) < (${after[0]}, ${ms!}, ${after[2]}, ${after[3]})` : tx``;
+  const rows = await tx<{
+    repo: string; number: string; title: string; branch: string; draft: boolean; head: string | null;
+    created_ms: string; closed_ms: string | null; merged: boolean; held: boolean; host_pr: string | null;
+  }[]>`select repo, number, title, branch, draft, coalesce(landing_sha, tip) as head, created_ms, closed_ms,
+      landed_sha is not null as merged, host_hold or 'hold' = any(labels) as held, host_pr
+    from own_changes where repo = any(${tx.array(repos.map((r) => r.toLowerCase()), "text")}::text[]) ${before}
+    order by (closed_ms is null) desc, coalesce(closed_ms, created_ms) desc, number desc, repo desc limit ${PR_LIST_MAX + 1}`;
+  return rows.map((r) => {
+    const ended = r.closed_ms === null ? undefined : isoMs(Number(r.closed_ms));
+    const pull: GhPull = {
+      number: Number(r.number), title: r.title, headRefName: r.branch, headRefOid: r.head ?? "", isDraft: r.draft,
+      createdAt: isoMs(Number(r.created_ms)), updatedAt: ended ?? isoMs(Number(r.created_ms)),
+      state: r.merged ? "MERGED" : ended ? "CLOSED" : "OPEN", statusCheckRollup: [],
+      ...(ended && { closedAt: ended, ...(r.merged && { mergedAt: ended }) }),
+    };
+    return { repo: r.repo, pull, held: r.held, hostPr: Number(r.host_pr) };
+  });
+}
+
 export async function prList(deps: Deps, call: Outside, input: { projectRef: ProjectRef; closedSince?: string; cursor?: string }): Promise<PrListOutput> {
   const project = input.projectRef;
   requireRole(call.caller, "read", project.machineId);
@@ -615,7 +657,7 @@ export async function prList(deps: Deps, call: Outside, input: { projectRef: Pro
     after = join.keyOfCursor(input.cursor);
     if (!after) throw new ToolError("invalid", "That cursor is not one pr_list gave.", "Pass a page's nextCursor as it came, or leave cursor out for the first page.");
   }
-  const { changes, repos, ctx } = await inTeam(call, async (tx) => {
+  const { changes, repos, ctx, local, drafts } = await inTeam(call, async (tx) => {
     const [exists, listed, trains, tasks] = await together(projectExists(tx, project), records.list(tx, { projectRef: project, limit: PROJECT_CHANGES }), records.trains(tx), prTasks(tx, call.caller, project));
     if (!exists) {
       throw new ToolError(
@@ -629,15 +671,35 @@ export async function prList(deps: Deps, call: Outside, input: { projectRef: Pro
     const repos = projectRepos(trains, project, listed);
     // `repos` has those of every Change, so `lines` places each.
     const { ctx, lines } = await rowCtx(tx, call.caller, tasks, repos, listed);
-    return { changes: records.inPlace(listed, lines), repos, ctx };
+    const local = await localPage(tx, repos, after);
+    const links = await tx<{ repo: string; host_pr: string }[]>`select repo, host_pr from own_changes
+      where repo = any(${tx.array(repos.map((r) => r.toLowerCase()), "text")}::text[]) and host_pr is not null`;
+    const drafts = new Set(links.map((r) => `${r.repo}#${r.host_pr}`));
+    const shown = records.inPlace(listed, lines).filter((c) => !isOwn(c.prNumber) || local.some((r) => r.repo === c.repo.toLowerCase() && r.pull.number === c.prNumber));
+    return { changes: shown, repos, ctx, local, drafts };
   });
   const heads = new Map<string, string>();
   const behind: Promise<boolean>[] | undefined = isUpFront() ? [] : undefined;
   const reads = new PrReads(deps, call.service, call.team, behind);
-  const page = await listPage(after ? new Walk(reads, call.service, call.team) : reads, repos, changes, closedSince, ctx, after, (pulls) => {
+  const source = after ? new Walk(reads, call.service, call.team) : reads;
+  const combined: PageReader = { page: async (repo, closed, cursor) => {
+    const read = await source.page(repo, closed, cursor);
+    if (!local.length && !drafts.size) return read;
+    const key = repo.toLowerCase();
+    const ours = cursor ? [] : local.filter((r) => r.repo === key && !!r.pull.closedAt === closed).map((r) => r.pull);
+    const others = read.value?.pulls ?? [];
+    return { ...read, value: { ...read.value, pulls: [...ours, ...others] } };
+  } };
+  const page = await listPage(combined, repos, changes, closedSince, ctx, after, (pulls) => {
     for (const [repo, pull] of pulls) heads.set(`${repo.toLowerCase()}#${pull.number}`, pull.headRefOid);
     return landings(call, pulls);
-  });
+  }, undefined, drafts);
+  for (const row of page.rows) {
+    if (!isOwn(row.number)) continue;
+    const stored = local.find((r) => r.repo === row.repo.toLowerCase() && r.pull.number === row.number);
+    if (stored?.hostPr) row.hostPr = { number: stored.hostPr, url: prUrl(row.repo, stored.hostPr) };
+    if (stored?.held && !stored.pull.closedAt) row.hold = { at: row.updatedAt };
+  }
   if (heads.size && page.rows.some((row) => row.queue && ["reviewing", "needs_rebase", "ci_failed"].includes(row.queue.state))) {
     await inTeam(call, (tx) => shipping(tx, now, page.rows, heads));
   }
@@ -702,6 +764,9 @@ function tellListed(call: Outside, project: ProjectRef, behind: Promise<boolean>
   });
 }
 
+// A merge on GitHub clears the prepared landing commit. The linked PR keeps the diff even when its tip is on main.
+const mergedDraftOf = (row?: own.OwnChange) => row?.landedSha && !row.landing ? row.hostPr : undefined;
+
 function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?: boolean }> {
   const closed = row.closedMs !== undefined ? isoMs(row.closedMs) : undefined;
   const merged = row.landedSha !== undefined;
@@ -714,7 +779,7 @@ function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?
       ...(closed && { closedAt: closed, ...(merged && { mergedAt: closed }) }), statusCheckRollup: [],
     },
     body: row.body, baseRefName: row.base, additions: 0, deletions: 0, changedFiles: 0, reviews: [],
-    held: row.labels.includes("hold"), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
+    held: !closed && (row.hostHold || row.labels.includes("hold")), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
   } };
 }
 
@@ -724,24 +789,54 @@ export async function prGet(
   input: { repo: string; number: number; threads?: boolean },
   threadsBackend: ChangeThreads = defaultThreads(deps),
 ): Promise<PrGetOutput> {
-  const { repo, number } = input;
-  const { project, changes, local, version } = await inTeam(call, async (tx) => {
+  const { repo } = input;
+  const { project, changes, local, version, number } = await inTeam(call, async (tx) => {
     const project = await owner(tx, call.caller, repo);
+    const number = await own.canonical(tx, repo, input.number);
     const changes = await prChanges(tx, repo, number);
     const local = isOwn(number) ? await own.get(tx, repo, number) : undefined;
     // An action on another instance also invalidates the cached label or open state.
     const [last] = local ? [] : await tx<{ seq: string }[]>`select seq from change_history where repo = ${repo.toLowerCase()} and number = ${number} order by seq desc limit 1`;
-    return { project, changes, local, version: last?.seq };
+    return { project, changes, local, version: last?.seq, number };
   });
   const read: Read<GhDetail & { held?: boolean }> = local ? ownDetail(local, changes[0]) : isOwn(number) ? {} :
     await new PrReads(deps, call.service, call.team).detail(repo, number, version);
   const detail = read.value;
+  let fileCounts: { additions: number; deletions: number; changedFiles: number } | undefined;
+  const mergedDraft = mergedDraftOf(local);
+  if (local && detail && !mergedDraft) {
+    const files = await new PrReads(deps, call.service, call.team).comparison(local);
+    if (files.value && files.value.length < COMPARE_LIMIT) {
+      fileCounts = {
+        additions: files.value.reduce((sum, f) => sum + f.additions, 0),
+        deletions: files.value.reduce((sum, f) => sum + f.deletions, 0),
+        changedFiles: files.value.length,
+      };
+    }
+    read.error ??= files.error;
+  }
+  if (local?.hostPr && detail) {
+    const linked = await new PrReads(deps, call.service, call.team).detail(repo, local.hostPr, local.landedSha);
+    if (linked.value) {
+      if (mergedDraft) {
+        const { additions, deletions, changedFiles } = linked.value;
+        fileCounts = { additions, deletions, changedFiles };
+      }
+      detail.reviews = linked.value.reviews;
+      detail.pull.reviewDecision = linked.value.pull.reviewDecision;
+    }
+    read.error ??= linked.error;
+  }
   if (!detail && changes.length === 0) throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? `${hostOf(repo).name} has no such PR.`}`, "pr_list shows the bot's PRs.");
   let loadedThreads: ChangeThread[] | undefined;
   let threadsError: string | undefined;
   if (input.threads === true && (isOwn(number) || onGithub(repo))) {
     try {
       loadedThreads = await listThreads(threadsBackend, call.service, call.team, repo, number);
+      if (local?.hostPr) {
+        loadedThreads.push(...await listThreads(threadsBackend, call.service, call.team, repo, local.hostPr));
+        loadedThreads.sort((a, b) => a.comments[0]!.at.localeCompare(b.comments[0]!.at));
+      }
     } catch (error) {
       threadsError = error instanceof Error ? error.message : `${hostOf(repo).name} couldn't read threads.`;
     }
@@ -753,6 +848,7 @@ export async function prGet(
     const { ctx } = await rowCtx(tx, call.caller, await prTasks(tx, call.caller, project), [repo], change ? [change] : []);
     const pr = join.row(repo, detail?.pull, change, ctx);
     if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
+    if (local?.hostPr) pr.hostPr = { number: local.hostPr, url: prUrl(repo, local.hostPr) };
     if (change) requireRole(call.caller, "read", change.projectRef.machineId);
     if (detail) await shipping(tx, call.clock.now(), [pr], new Map([[`${repo.toLowerCase()}#${number}`, head]]));
     // The council's one verdict, when the PR has one, stands for the agents' reviews; people's stay. Without one, each
@@ -783,7 +879,7 @@ export async function prGet(
   });
   if (detail) {
     for (const r of detail.reviews) {
-      const entry = personReview(r, head);
+      const entry = personReview(r, local?.tip ?? head);
       if (!entry) continue;
       reviews.push(entry);
       if (r.commit?.oid) record.reviewers.push({ who: entry.login ? { login: entry.login } : {}, at: entry.at, headSha: r.commit.oid, verdict: entry.verdict });
@@ -793,7 +889,7 @@ export async function prGet(
   if (local && detail) {
     detail.pull.statusCheckRollup = record.checks.map(({ name, result, url, at }) => ({
       name, conclusion: result, detailsUrl: url, completedAt: at,
-      status: ["queued", "pending", "requested", "waiting", "in_progress", "not_started", "skipped", "neutral"].includes(result) ? "queued" : "completed",
+      status: ["queued", "pending", "requested", "waiting", "in_progress"].includes(result) ? "queued" : "completed",
     }));
     pr.checks = join.checksSummary(detail.pull.statusCheckRollup);
   }
@@ -805,12 +901,14 @@ export async function prGet(
   // The train's own record of the commit it landed comes first: GitHub's can be stale or absent for a batch it closed.
   const mergeSha = (change?.state === "merged" ? change.mergedSha : undefined) ?? detail?.mergeCommit?.oid ?? change?.mergedSha;
   // Only GitHub documents pages of their own for these.
-  const tabs = onGithub(repo) ? { files: `${pr.url}/files`, checks: `${pr.url}/checks` } : { files: pr.url, checks: pr.url };
+  const url = pr.hostPr?.url ?? pr.url;
+  const tabs = onGithub(repo) && (!local || local.hostPr) ? { files: `${url}/files`, checks: `${url}/checks` } : { files: pr.url, checks: pr.url };
   return {
     pr, can, record,
     body: clip(redact(detail?.body ?? ""), 8000),
     ...(detail && detail.baseRefName !== "" ? { baseBranch: detail.baseRefName } : {}),
     ...sha(head),
+    ...fileCounts,
     ...(detail && !local ? { additions: count(detail.additions), deletions: count(detail.deletions), changedFiles: count(detail.changedFiles) } : {}),
     checks,
     reviews: reviews.slice(0, 30),
@@ -824,26 +922,52 @@ export async function prGet(
 }
 
 /** The PR's head and changed-file count from its detail, or why GitHub couldn't say. */
-async function headOf(reads: PrReads, repo: string, number: number): Promise<{ head: string; files: number }> {
-  const read = await reads.detail(repo, number);
+async function headOf(reads: PrReads, repo: string, number: number, version?: string): Promise<{ head: string; files: number }> {
+  const read = await reads.detail(repo, number, version);
   const d = read.value;
   if (d && d.pull.headRefOid !== "") return { head: d.pull.headRefOid, files: Math.max(d.changedFiles, 0) };
   throw new ToolError("failed", read.error ?? `${hostOf(repo).name} has no files for ${repo}#${number}.`, "Try again in a minute; pr_get shows what fleetd records meanwhile.");
 }
 
+// GitHub caps a comparison at 300 files. A full answer at the cap may be partial.
+const COMPARE_LIMIT = 300;
+
+async function filesOf(deps: Deps, call: Outside, repo: string, input: number) {
+  const { number, local } = await inTeam(call, async (tx) => {
+    await owner(tx, call.caller, repo);
+    const number = await own.canonical(tx, repo, input);
+    const change = await records.latestFor(tx, repo, number);
+    if (change) requireRole(call.caller, "read", change.projectRef.machineId);
+    return { number, local: isOwn(number) ? await own.get(tx, repo, number) : undefined };
+  });
+  const reads = new PrReads(deps, call.service, call.team);
+  const host = mergedDraftOf(local) ?? number;
+  if (!isOwn(host)) {
+    const { head, files } = await headOf(reads, repo, host, local?.landedSha);
+    return { head, total: files, page: (i: number) => reads.files(repo, host, head, i), truncated: false };
+  }
+  if (!local) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
+  const result = await reads.comparison(local);
+  if (!result.value) throw unread(repo, result.error);
+  const files = result.value;
+  return {
+    head: local.landing?.sha ?? local.tip!, total: files.length, truncated: files.length >= COMPARE_LIMIT,
+    page: async (i: number): Promise<Read<GhFile[]>> => ({ value: files.slice(i * PR_FILES_PAGE, (i + 1) * PR_FILES_PAGE) }),
+  };
+}
+
 export async function prFiles(deps: Deps, call: Outside, input: { repo: string; number: number; offset?: number }): Promise<PrFilesOutput> {
   const { repo, number } = input;
   const offset = input.offset ?? 0;
-  await inTeam(call, (tx) => owner(tx, call.caller, repo));
-  const reads = new PrReads(deps, call.service, call.team);
-  const { head, files: total } = await headOf(reads, repo, number);
+  const { head, total, page: readPage, truncated } = await filesOf(deps, call, repo, number);
   const page = Math.floor(offset / PR_FILES_PAGE);
-  const read = await reads.files(repo, number, head, page);
+  const read = await readPage(page);
   if (!read.value) throw unread(repo, read.error);
   const next = (page + 1) * PR_FILES_PAGE;
   return {
     files: read.value.map(join.file).filter((f) => f !== undefined),
     total: count(total),
+    ...(truncated && { truncated }),
     ...(next < total && read.value.length === PR_FILES_PAGE ? { nextOffset: next } : {}),
     ...sha(head),
   };
@@ -852,18 +976,17 @@ export async function prFiles(deps: Deps, call: Outside, input: { repo: string; 
 export async function prDiff(deps: Deps, call: Outside, input: { repo: string; number: number; path: string; offset?: number; limit?: number }): Promise<PrDiffOutput> {
   const { repo, number, path } = input;
   const limit = input.limit ?? 200;
-  await inTeam(call, (tx) => owner(tx, call.caller, repo));
-  const reads = new PrReads(deps, call.service, call.team);
-  const { head, files: totalFiles } = await headOf(reads, repo, number);
+  const { head, total: totalFiles, page: readPage, truncated } = await filesOf(deps, call, repo, number);
   const pages = Math.max(Math.ceil(totalFiles / PR_FILES_PAGE), 1);
   let found: GhFile | undefined;
   for (let page = 0; page < pages; page++) {
-    const read = await reads.files(repo, number, head, page);
+    const read = await readPage(page);
     if (!read.value) throw unread(repo, read.error);
     found = read.value.find((f) => f.filename === path);
     if (found || read.value.length < PR_FILES_PAGE) break;
   }
-  if (!found) throw new ToolError("not_found", `${repo}#${number} doesn't change ${path}.`, "pr_files lists the files it changes.");
+  if (!found && truncated) throw new ToolError("failed", "GitHub only listed the first 300 files of this change.");
+  if (!found) throw new ToolError("not_found", `${repo}${changeLabel(number)} doesn't change ${path}.`, "pr_files lists the files it changes.");
   const lines = found.patch != null ? join.diffLines(found.patch) : [];
   const total = lines.length;
   const offset = Math.min(input.offset ?? 0, total);

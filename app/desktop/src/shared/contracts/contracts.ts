@@ -9158,6 +9158,8 @@ export type PrCouncil = {
 export type PrCommentInput = {
   /** Idempotency key: a retried call with the same id returns the posted comment without posting twice. */
   clientRequestId?: string;
+  /** Head of the displayed diff when starting a line comment on a fleetd change. */
+  headSha?: CommitSha;
   /** Last (or only) line of the comment on `path`. */
   line?: number;
   number: number;
@@ -9234,6 +9236,15 @@ export type PrUndoInput = {
 export type PrUndoOutput = {
   number: number;
   repo: GitRepo;
+};
+
+export type PrOpenOnHostInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrOpenOnHostOutput = {
+  url: GitPrUrl;
 };
 
 export type PrPriorityInput = {
@@ -15311,6 +15322,7 @@ export interface ToolMap {
   pr_hold: { input: PrHoldInput; output: PrHoldOutput };
   pr_withdraw: { input: PrWithdrawInput; output: PrWithdrawOutput };
   pr_undo: { input: PrUndoInput; output: PrUndoOutput };
+  pr_open_on_host: { input: PrOpenOnHostInput; output: PrOpenOnHostOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };

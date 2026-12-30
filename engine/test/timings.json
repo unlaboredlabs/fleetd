@@ -264,6 +264,7 @@
   "test/train/own.test.ts": 1500,
   "test/train/own_checks.test.ts": 1000,
   "test/train/own_host.test.ts": 1700,
+  "test/train/own_threads.test.ts": 1500,
   "test/train/patch_id.test.ts": 1200,
   "test/train/people.test.ts": 4136,
   "test/train/plugs.test.ts": 1201,
