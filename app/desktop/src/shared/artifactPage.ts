@@ -2,7 +2,7 @@
 // it, and the page with that script put first. Shared by the desktop's fleetd-artifact:// pages (main/artifactFrames.ts),
 // the web app's (src/web/shell.ts, served by fleetd cloud on the team's own address, never the web app's) and the
 // cloud's frames route (the fleetd package's `apps/artifact_page`), so every one runs the same fence. No Node or DOM here.
-import { ARTIFACT_LINK, ARTIFACT_SAVE, ARTIFACT_USED } from "./artifactLink";
+import { ARTIFACT_IMAGE, ARTIFACT_LINK, ARTIFACT_SAVE, ARTIFACT_USED } from "./artifactLink";
 
 /** What an artifact's page may do: run its own scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
@@ -111,6 +111,18 @@ export const first = (key: string): string => `<script>(() => {
   const { createObjectURL, revokeObjectURL } = URL;
   URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
   URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  // Desktop only. Electron drops long data: URLs from context-menu and copyImageAt misses subframes.
+  // Hand the picture to the app for its menu. Only a choice there can save or copy it.
+  if (location.protocol === "fleetd-artifact:") window.addEventListener("contextmenu", (e) => {
+    const img = e.target;
+    if (!e.isTrusted || !(img instanceof HTMLImageElement) || !img.naturalWidth || img.isContentEditable) return;
+    const src = img.currentSrc;
+    const file = blobs.get(src) ?? (/^data:/iu.test(src) ? src : undefined);
+    if (file === undefined) return;
+    e.preventDefault();
+    const name = img.closest("a[download]")?.download || file.name || "";
+    post({ ${ARTIFACT_IMAGE}: { name, file }, key: "${key}" }, "*");
+  }, true);
   let files = 0;
   let until = 0;
   for (const type of ["click", "keydown"]) window.addEventListener(type, (e) => { if (e.isTrusted) { files = 10; until = now() + 30000; } }, true);

@@ -269,6 +269,10 @@ export const IPC = {
   reportSave: "report:save",
   /** invoke(PageFileRequest) → SaveOutcome. Main saves a file a bot's page made where the person picks. */
   pageFileSave: "page-file:save",
+  /** invoke() → "save" | "copy" | null. The person's choice in a picture's native menu. */
+  pageImageMenu: "page-image:menu",
+  /** invoke(Uint8Array) → void. Put PNG pixels on the clipboard. */
+  pageImageCopy: "page-image:copy",
   /** invoke(HubId, FileRequest) → OpenOutcome. Main reads a chat's picture from the hub and puts it on the clipboard. */
   fileCopyImage: "file:copy-image",
   /** main → renderer: (transfer, done, total), a few times a second while a file named by FileRequest.transfer comes. */

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { TRAFFIC_LIGHTS } from "../src/shared/frame.ts";
 import { check, launch, setView, settle, show, trafficLights } from "./harness.ts";
 import { screens } from "./registry.ts";
@@ -340,5 +340,71 @@ test("text under the Mac window's buttons is a finding unless their glass covers
     expect(await under(), "with no glass").toEqual([expect.stringContaining("you're right, it added")]);
   } finally {
     await close();
+  }
+});
+
+// Click through both formats in the built app. Pick the menu action and save path in main.
+test("a picture in an HTML or Markdown artifact copies pixels and saves its own file", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "fleetd-picture-"));
+  const { app, page, settled, close } = await launch("artifacts-published");
+  try {
+    await settled();
+    const src = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 200;
+      canvas.getContext("2d")?.fillRect(0, 0, 200, 80);
+      return canvas.toDataURL();
+    });
+    await app.evaluate(({ dialog, ipcMain, Menu }, { dir, src }) => {
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers;
+      const call = handlers.get("hub:call");
+      if (!call) throw new Error("no hub call handler");
+      handlers.set("hub:call", async (...args) => {
+        const result = await call(...args);
+        if ((args[2] as { tool: string }).tool !== "artifact_get") return result;
+        const { output } = result as { output: { artifact: { format: string }; content: string } };
+        output.content = output.artifact.format === "html"
+          ? `<a download="plot.png" href="${src}"><img src="${src}"></a><img id="blob">
+             <script>blob.src = URL.createObjectURL(new Blob([Uint8Array.fromBase64("${src.split(",")[1]}")], { type: "image/png" }));</script>`
+          : `![Plot](${src})\n\n![Remote](https://example.org/plot.png)`;
+        return result;
+      });
+      dialog.showSaveDialog = (...args: unknown[]) => Promise.resolve({ canceled: false, filePath: `${dir}/${(args.at(-1) as { defaultPath: string }).defaultPath}` });
+      let save = false;
+      Menu.prototype.popup = function () {
+        const item = this.items.find((i) => i.label === (save ? "Save image…" : "Copy image"));
+        if (!item) throw new Error("missing image action");
+        save = !save;
+        (item.click as () => void)();
+      };
+    }, { dir, src });
+    // Keep the machine's clipboard untouched, even when the suite runs in a real desktop session.
+    const copies = await app.evaluateHandle(({ clipboard, nativeImage }) => {
+      const sizes: number[] = [];
+      clipboard.write = async ([item]) => {
+        if (item === undefined) throw new Error("empty clipboard");
+        const blob = await item.getType("image/png");
+        sizes.push(nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer())).getSize().width);
+      };
+      return sizes;
+    });
+    const route = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22/artifacts";
+    const report = page.frameLocator('iframe[sandbox="allow-scripts"]');
+    const checkPicture = async (picture: Locator, file: string) => {
+      await expect(picture).toHaveCount(1);
+      await picture.click({ button: "right" });
+      await expect.poll(() => copies.evaluate((sizes) => sizes.shift())).toBe(200);
+      await picture.click({ button: "right" });
+      await expect(page.getByText(`Saved ${file}`, { exact: true })).toBeVisible();
+      expect(readFileSync(path.join(dir, file)).toString("base64")).toBe(src.split(",")[1]);
+    };
+    await show(page, "shell", `${route}/build-times`);
+    await checkPicture(report.locator("a img"), "plot.png");
+    await checkPicture(report.locator("#blob"), "Build times.png");
+    await show(page, "shell", `${route}/dependency-sweep`);
+    await checkPicture(page.locator('[data-screen="artifact"] img'), "Dependency sweep.png");
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

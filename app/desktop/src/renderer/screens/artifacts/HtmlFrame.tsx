@@ -9,13 +9,13 @@
 // once they entered something in it, for as long as it stays open (src/held.ts).
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactSource } from "../../../preload/api";
-import { linkOf, saveOf, usedIn } from "../../../shared/artifactLink";
+import { ARTIFACT_IMAGE, linkOf, saveOf, usedIn } from "../../../shared/artifactLink";
 import { RESTART_AFTER_S } from "../../../shared/updates";
 import { useDataLayer } from "../../src/data/react";
 import { holdOnReload } from "../../src/held";
 import { Button, Text } from "../../ui";
 import s from "./artifacts.module.css";
-import { savePageFile } from "./pageFile";
+import { pageImageMenu, savePageFile } from "./pageFile";
 
 /** The pages shown that the person used, by their key: until when each holds (always, once something was entered). */
 const used = new Map<string, number>();
@@ -53,6 +53,8 @@ export function HtmlFrame({ html, title, source }: { html: string; title: string
       if (use !== undefined) used.set(key, Math.max(used.get(key) ?? 0, use === "entered" ? Infinity : Date.now() + RESTART_AFTER_S * 1000));
       const href = linkOf(e.data, key);
       if (href !== undefined) void window.fleetd.openExternal(href);
+      const picture = saveOf(e.data, key, ARTIFACT_IMAGE);
+      if (picture !== undefined) void pageImageMenu(picture.name || title, picture.file);
       const made = saveOf(e.data, key);
       if (made !== undefined) void savePageFile(made.name, made.file);
     };
@@ -61,7 +63,7 @@ export function HtmlFrame({ html, title, source }: { html: string; title: string
       window.removeEventListener("message", onMessage);
       used.delete(key);
     };
-  }, [key]);
+  }, [key, title]);
   return (
     <div className={s.frameWrap}>
       {shown === null ? (
