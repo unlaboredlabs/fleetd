@@ -22,7 +22,11 @@ type Ready = { entry: Entry; from?: string };
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
   #aside: number | undefined;
-  #lot: { no: number; next: number; ready: Ready[] } | undefined;
+  #lot: { no: number; next: number; initial: boolean; ready: Ready[] } | undefined;
+
+  get initial(): boolean {
+    return !!this.#lot?.initial;
+  }
 
   constructor(
     readonly files: Files,
@@ -55,10 +59,11 @@ export class Incoming {
   add(lot: Lot, data: Uint8Array): boolean {
     if (lot.piece === 0) {
       this.drop();
-      this.#lot = { no: lot.no, next: 0, ready: [] };
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
+    if (lot.initial) have.initial = true;
     have.next++;
     let at = 0;
     try {
@@ -99,19 +104,22 @@ export class Incoming {
 
   /** Moves the whole lot into place, but for the paths it returns. Those and its number are the caller's to keep. */
   async apply(lot: Lot): Promise<string[]> {
-    const { files, tree } = this;
+    const { files } = this;
     const { ready } = this.#lot!;
-    await files.look(true);
-    for (const { entry } of ready) {
-      if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
-      // Removed here past what the sender had seen: that is refused below, as any other change is.
-      if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+    try {
+      if (!(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      for (const { entry } of ready) {
+        if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
+        // Removed here past what the sender had seen: that is refused below, as any other change is.
+        if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+      }
+      const refused: string[] = [];
+      await files.steps(this.#moves(lot, ready, refused));
+      files.forgetGone(lot.seen);
+      return refused;
+    } finally {
+      this.drop();
     }
-    const refused: string[] = [];
-    await files.steps(this.#moves(lot, ready, refused));
-    files.forgetGone(lot.seen);
-    this.drop();
-    return refused;
   }
 
   *#moves(lot: Lot, ready: Ready[], refused: string[]): Generator<void> {

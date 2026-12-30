@@ -1,12 +1,14 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { FULL_OUTPUT } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
-import { type Fault, type Faults, link } from "./fake-managed.ts";
+import { keeperward, placeward } from "../src/shared/managed/operation.ts";
+import { BadMessage, encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
+import { FakeKeeper, type Fault, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, useCgroup, done, setup } from "./managed_hands_kit.ts";
 
@@ -453,6 +455,401 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     for (let i = 0; i < 8; i++) at.keeper.input("1.2", some, i === 7);
     expect(await at.end("1.2")).toMatchObject(OK);
     expect(at.record.output("1.2")[0]).toBe("0123");
+  });
+
+  test("small edits are saved when user space is below 2 MiB", async () => {
+    const at = await setup();
+    at.join();
+    const orig = fs.statfsSync;
+    const stat = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(path, opts) as fs.StatsFs), bavail: 256, bsize: 4096 })) as typeof fs.statfsSync);
+    try {
+      at.begin("1", "echo mine > edit");
+      expect(await at.end("1")).toEqual(OK);
+      at.write("direct", "by-program\n");
+      const g = at.keeper.gate(false, true);
+      await waitFor(() => at.keeper.gated.has(g), 5_000, "gate under 2 MiB");
+      expect(at.keeper.gatedIncomplete.get(g)).toBe(false);
+      expect(at.has("edit")).toBe("mine\n");
+      expect(at.has("direct")).toBe("by-program\n");
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  test("a completely full disk reports incomplete on checked gate, closes unchecked gate without ack, never loses edits, and saves once space is free", async () => {
+    const at = await setup();
+    const restedPath = join(at.dir, "rested");
+    await at.place.close();
+    await at.open({ rested: restedPath });
+    at.join();
+    await at.gate();
+
+    const orig = fs.statfsSync;
+    const stat = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(path, opts) as fs.StatsFs), bavail: 0 })) as typeof fs.statfsSync);
+    try {
+      at.write("unsaved", "keep-me\n");
+      // New cloud: gate with check: true gets incomplete: true and keeps link open, without enabling sleep cutoff.
+      let closed = false;
+      const [a1, b1] = link();
+      at.place.join(b1);
+      const msgs1: Record<string, unknown>[] = [];
+      const reader1 = new Reader(keeperward);
+      a1.listen({
+        bytes: (c) => {
+          for (const f of reader1.push(c)) msgs1.push(f.message as unknown as Record<string, unknown>);
+        },
+        closed: () => {
+          closed = true;
+        },
+      });
+      a1.send(encode({ t: "hello", protocol: PROTOCOL, holder: 10, disk: "d1", us: at.record.us, own: at.record.own }));
+      await waitFor(() => msgs1.some((m) => m.t === "ready"), 5_000, "ready on full disk");
+      a1.send(encode({ t: "gate", n: 1, sleep: true, check: true }));
+      await waitFor(() => msgs1.some((m) => m.t === "gated" && m.n === 1), 5_000, "incomplete gated");
+      expect(msgs1.find((m) => m.t === "gated")).toMatchObject({ t: "gated", n: 1, incomplete: true });
+      expect(closed).toBe(false);
+      expect(at.read("unsaved")).toBe("keep-me\n");
+      a1.close();
+      await Bun.sleep(60);
+      expect(existsSync(restedPath)).toBe(false);
+
+      // Older cloud: gate without check closes link without acknowledging so the cloud keeps the disk.
+      let oldClosed = false;
+      const [a2, b2] = link();
+      at.place.join(b2);
+      const msgs2: Record<string, unknown>[] = [];
+      const reader2 = new Reader(keeperward);
+      a2.listen({
+        bytes: (c) => {
+          for (const f of reader2.push(c)) msgs2.push(f.message as unknown as Record<string, unknown>);
+        },
+        closed: () => {
+          oldClosed = true;
+        },
+      });
+      a2.send(encode({ t: "hello", protocol: PROTOCOL, holder: 11, disk: "d1", us: at.record.us, own: at.record.own }));
+      await waitFor(() => msgs2.some((m) => m.t === "ready"), 5_000, "ready for older cloud");
+      a2.send(encode({ t: "gate", n: 2, sleep: true }));
+      await waitFor(() => oldClosed, 5_000, "unchecked gate closes link");
+      expect(msgs2.some((m) => m.t === "gated")).toBe(false);
+      expect(at.read("unsaved")).toBe("keep-me\n");
+    } finally {
+      stat.mockRestore();
+    }
+
+    // SQLITE_FULL during gate also reports incomplete on checked gate and closes unchecked gate.
+    const weighSpy = spyOn(Files.prototype, "weigh").mockImplementation(() => {
+      throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    });
+    try {
+      const [a3, b3] = link();
+      at.place.join(b3);
+      const msgs3: Record<string, unknown>[] = [];
+      const reader3 = new Reader(keeperward);
+      let closed3 = false;
+      a3.listen({
+        bytes: (c) => {
+          for (const f of reader3.push(c)) msgs3.push(f.message as unknown as Record<string, unknown>);
+        },
+        closed: () => {
+          closed3 = true;
+        },
+      });
+      a3.send(encode({ t: "hello", protocol: PROTOCOL, holder: 12, disk: "d1", us: at.record.us, own: at.record.own }));
+      await waitFor(() => msgs3.some((m) => m.t === "ready"), 5_000, "ready for sqlite_full gate");
+      a3.send(encode({ t: "gate", n: 3, check: true }));
+      await waitFor(() => msgs3.some((m) => m.t === "gated" && m.n === 3), 5_000, "sqlite_full checked gate");
+      expect(msgs3.find((m) => m.t === "gated")).toMatchObject({ t: "gated", n: 3, incomplete: true });
+      expect(closed3).toBe(false);
+      a3.send(encode({ t: "gate", n: 4 }));
+      await waitFor(() => closed3, 5_000, "sqlite_full unchecked gate closes");
+      expect(msgs3.some((m) => m.t === "gated" && m.n === 4)).toBe(false);
+    } finally {
+      weighSpy.mockRestore();
+    }
+
+    // Once space is free, saving works again and delivers the previously unsaved edit.
+    at.record.holder = 20;
+    at.keeper = new FakeKeeper(at.record);
+    let ready = false;
+    at.join((head) => {
+      if (head.t === "ready") ready = true;
+      return undefined;
+    });
+    await waitFor(() => ready, 5_000, "ready after space returns");
+    const g = at.keeper.gate(false, true);
+    await waitFor(() => at.keeper.gated.has(g), 5_000, "saving after space returns");
+    expect(at.keeper.gatedIncomplete.get(g)).toBe(false);
+    expect(at.has("unsaved")).toBe("keep-me\n");
+  });
+
+  test("weigh holding back a large file still reports gated.incomplete: false", async () => {
+    const at = await setup({ returnBytes: 32 });
+    at.join();
+    at.begin("big", "head -c 128 /dev/zero > big.bin");
+    expect(await at.end("big")).toEqual({ result: { how: "exit", code: 0 }, left: "size" });
+    const g = at.keeper.gate(false, true);
+    await waitFor(() => at.keeper.gated.has(g), 5_000, "gate with intentional returnBytes hold");
+    expect(at.keeper.gatedIncomplete.get(g)).toBe(false);
+  });
+
+  test("a restore that runs out of space refuses with room, cleans up staged files, and poisons only initial restores", async () => {
+    // 1. Initial restore (Lot.initial: true) failing in in.add (ENOSPC) refuses room, cleans aside, and poisons disk.
+    const at1 = await setup();
+    const [a1, b1] = link();
+    at1.place.join(b1);
+    const msgs1: Record<string, unknown>[] = [];
+    let closed1 = false;
+    const reader1 = new Reader(keeperward);
+    a1.listen({
+      bytes: (c) => {
+        for (const f of reader1.push(c)) msgs1.push(f.message as unknown as Record<string, unknown>);
+      },
+      closed: () => {
+        closed1 = true;
+      },
+    });
+    a1.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 }));
+    await waitFor(() => msgs1.some((m) => m.t === "ready"), 5_000, "ready 1");
+    const origAppend = fs.appendFileSync;
+    let failAdd = true;
+    const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
+      if (failAdd && String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      return origAppend(p, data, opts);
+    }) as typeof fs.appendFileSync);
+    try {
+      a1.send(
+        encode(
+          {
+            t: "lot",
+            no: 1,
+            after: 0,
+            seen: 0,
+            piece: 0,
+            last: false,
+            initial: true,
+            entries: [{ path: at1.file("a"), kind: "file", mode: 0o644, mtime: 1, size: 5 }],
+          },
+          Buffer.from("hello"),
+        ),
+      );
+      // Pipelined follow-up piece should be ignored once poisoned.
+      a1.send(
+        encode(
+          {
+            t: "lot",
+            no: 1,
+            after: 0,
+            seen: 0,
+            piece: 1,
+            last: true,
+            entries: [{ path: at1.file("b"), kind: "file", mode: 0o644, mtime: 1, size: 5 }],
+          },
+          Buffer.from("world"),
+        ),
+      );
+      await waitFor(() => msgs1.some((m) => m.t === "refused" && m.why === "room"), 5_000, "refused room on initial add");
+      expect(closed1).toBe(false);
+      expect(readdirSync(join(at1.options.state, "in"))).toEqual([]);
+    } finally {
+      failAdd = false;
+      appendSpy.mockRestore();
+    }
+    // Reconnecting hello on poisoned disk gets refused room and closes.
+    const [r1, r2] = link();
+    at1.place.join(r2);
+    const reconn1: unknown[] = [];
+    const readerR1 = new Reader(keeperward);
+    r1.listen({
+      bytes: (c) => {
+        for (const f of readerR1.push(c)) reconn1.push(f.message);
+      },
+      closed: () => reconn1.push("closed"),
+    });
+    r1.send(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "d1", us: 0, own: 0 }));
+    await waitFor(() => reconn1.includes("closed"), 5_000, "poisoned hello closed");
+    expect(reconn1).toEqual([{ t: "refused", why: "room" }, "closed"]);
+
+    // 2. Initial restore failing partway in in.apply (ENOSPC/SQLITE_FULL) cleans aside, poisons disk, and never scans half-restored files.
+    const at2 = await setup();
+    const [a2, b2] = link();
+    at2.place.join(b2);
+    const msgs2: Record<string, unknown>[] = [];
+    const reader2 = new Reader(keeperward);
+    a2.listen({
+      bytes: (c) => {
+        for (const f of reader2.push(c)) msgs2.push(f.message as unknown as Record<string, unknown>);
+      },
+      closed: () => {},
+    });
+    a2.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 }));
+    await waitFor(() => msgs2.some((m) => m.t === "ready"), 5_000, "ready 2");
+    const origPut = Files.prototype.put;
+    let puts = 0;
+    const putSpy = spyOn(Files.prototype, "put").mockImplementation(function (this: Files, ...args) {
+      if (++puts === 2) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      return origPut.apply(this, args);
+    });
+    try {
+      a2.send(
+        encode(
+          {
+            t: "lot",
+            no: 1,
+            after: 0,
+            seen: 0,
+            piece: 0,
+            last: true,
+            initial: true,
+            entries: [
+              { path: at2.file("first"), kind: "file", mode: 0o644, mtime: 1, size: 3 },
+              { path: at2.file("second"), kind: "file", mode: 0o644, mtime: 1, size: 3 },
+            ],
+          },
+          Buffer.from("onetwo"),
+        ),
+      );
+      await waitFor(() => msgs2.some((m) => m.t === "refused" && m.why === "room"), 5_000, "refused room on partial apply");
+      expect(readdirSync(join(at2.options.state, "in"))).toEqual([]);
+      // Half-applied file exists in work/, but gate/hello are refused with room so it is never treated as agent edits.
+      expect(existsSync(at2.file("first"))).toBe(true);
+      a2.send(encode({ t: "gate", n: 1, check: true }));
+      await waitFor(() => msgs2.filter((m) => m.t === "refused" && m.why === "room").length >= 2, 5_000, "gate refused on poisoned disk");
+      expect(msgs2.some((m) => m.t === "lot" || m.t === "gated")).toBe(false);
+    } finally {
+      putSpy.mockRestore();
+    }
+    const [r3, r4] = link();
+    at2.place.join(r4);
+    const reconn2: unknown[] = [];
+    const readerR2 = new Reader(keeperward);
+    r3.listen({
+      bytes: (c) => {
+        for (const f of readerR2.push(c)) reconn2.push(f.message);
+      },
+      closed: () => reconn2.push("closed"),
+    });
+    r3.send(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "d1", us: 0, own: 0 }));
+    await waitFor(() => reconn2.includes("closed"), 5_000, "poisoned apply hello closed");
+    expect(reconn2).toEqual([{ t: "refused", why: "room" }, "closed"]);
+
+    // 3. Live disk (non-initial lot) failing on full disk refuses room, keeps link open, does NOT poison, and replays once space returns.
+    const at3 = await setup();
+    at3.join();
+    at3.keeper.edit({ [at3.file("seed")]: "ok" });
+    await at3.gate();
+    const origStatfs = fs.statfsSync;
+    const statSpy = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(origStatfs(p, opts) as fs.StatsFs), bavail: 0 })) as typeof fs.statfsSync);
+    try {
+      // Unscanned local edit + full disk causes pre-apply look(true) to stop and refuse room without overwriting local edit.
+      at3.write("local", "keep");
+      at3.keeper.edit({ [at3.file("incoming")]: "from-cloud" });
+      await waitFor(() => at3.keeper.refusals.some((r) => r.why === "room"), 5_000, "refused room on live lot");
+      expect(readdirSync(join(at3.options.state, "in"))).toEqual([]);
+      // Commands still run on the live disk so the agent can free space.
+      at3.begin("free", "echo freed", { edits: { after: at3.record.us, to: at3.record.us } });
+      expect(await at3.end("free")).toMatchObject({ result: { how: "exit", code: 0 } });
+      expect(at3.record.output("free")[0]).toBe("freed\n");
+    } finally {
+      statSpy.mockRestore();
+    }
+    // Reconnect replays the lot cleanly and also preserves the local edit.
+    at3.join();
+    await waitFor(() => existsSync(at3.file("incoming")), 5_000, "replayed lot after space returns");
+    expect(at3.read("incoming")).toBe("from-cloud");
+    expect(at3.read("local")).toBe("keep");
+    await at3.gate();
+    expect(at3.has("local")).toBe("keep");
+  });
+
+  test("compatibility: older cloud ignoring unknown gated fields and rejecting unknown refused.why still stays safe with new Place", async () => {
+    const at = await setup();
+    // Simulate older keeperward: ignores extra fields on gated, rejects "room" on refused.
+    const oldKeeperward = (m: Record<string, unknown>, data: Uint8Array) => {
+      if (m.t === "refused" && m.why === "room") throw new BadMessage("unknown why");
+      const parsed = keeperward(m, data);
+      if (parsed.t === "gated") return { t: "gated" as const, n: parsed.n, own: parsed.own };
+      return parsed;
+    };
+
+    // 1. Nearly full disk (1 MiB): older cloud gets gated (ignoring incomplete: false) and receives the edit.
+    const orig = fs.statfsSync;
+    const stat1 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bavail: 256, bsize: 4096 })) as typeof fs.statfsSync);
+    try {
+      at.write("compat", "saved\n");
+      const [a, b] = link();
+      at.place.join(b);
+      const got: Record<string, unknown>[] = [];
+      const reader = new Reader(oldKeeperward);
+      a.listen({
+        bytes: (c) => {
+          for (const f of reader.push(c)) got.push(f.message as unknown as Record<string, unknown>);
+        },
+        closed: () => {},
+      });
+      a.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 }));
+      await waitFor(() => got.some((m) => m.t === "ready"), 5_000, "older cloud ready");
+      a.send(encode({ t: "gate", n: 1 }));
+      await waitFor(() => got.some((m) => m.t === "gated" && m.n === 1), 5_000, "older cloud gated");
+      expect(got.some((m) => m.t === "lot")).toBe(true);
+      a.close();
+    } finally {
+      stat1.mockRestore();
+    }
+
+    // 2. Incoming lot ENOSPC: older cloud rejects unknown "room" as BadMessage and closes link; disk is NOT poisoned.
+    const [a2, b2] = link();
+    at.place.join(b2);
+    let badMessage = false;
+    let closed2 = false;
+    const got2: Record<string, unknown>[] = [];
+    const reader2 = new Reader(oldKeeperward);
+    a2.listen({
+      bytes: (c) => {
+        try {
+          for (const f of reader2.push(c)) got2.push(f.message as unknown as Record<string, unknown>);
+        } catch (e) {
+          if (e instanceof BadMessage) badMessage = true;
+          a2.close();
+        }
+      },
+      closed: () => {
+        closed2 = true;
+      },
+    });
+    a2.send(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "d1", us: 0, own: 1 }));
+    await waitFor(() => got2.some((m) => m.t === "ready"), 5_000, "older cloud ready 2");
+    const origAppend = fs.appendFileSync;
+    const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
+      if (String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      return origAppend(p, data, opts);
+    }) as typeof fs.appendFileSync);
+    try {
+      a2.send(encode({ t: "lot", no: 1, after: 0, seen: 1, piece: 0, last: true, entries: [{ path: at.file("x"), kind: "file", mode: 0o644, mtime: 1, size: 1 }] }, Buffer.from("x")));
+      await waitFor(() => closed2, 5_000, "older cloud closes on unknown room");
+      expect(badMessage).toBe(true);
+    } finally {
+      appendSpy.mockRestore();
+    }
+    // Reconnect succeeds because older cloud did not send initial: true.
+    at.record.holder = 5;
+    at.keeper = new FakeKeeper(at.record);
+    at.join();
+    await at.gate();
+
+    // 3. New cloud -> older machine: older placeward ignores gate.check and lot.initial; new keeperward accepts gated without incomplete.
+    const oldPlace = new Reader((m, data) => {
+      const rest = { ...m };
+      delete rest.check;
+      delete rest.initial;
+      return placeward(rest, data);
+    });
+    const gateMsg = oldPlace.push(encode({ t: "gate", n: 9, sleep: true, check: true }))[0]!.message;
+    expect(gateMsg).toEqual({ t: "gate", n: 9, sleep: true });
+    const lotMsg = oldPlace.push(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, initial: true, entries: [] }))[0]!.message;
+    expect(lotMsg).toEqual({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, entries: [] });
+    const oldGated = new Reader(keeperward).push(encode({ t: "gated", n: 9, own: 1 }))[0]!.message;
+    expect(oldGated).toEqual({ t: "gated", n: 9, own: 1 });
   });
 
   test("says when there is room for more input, though nothing else comes", async () => {

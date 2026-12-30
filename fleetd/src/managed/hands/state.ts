@@ -203,7 +203,10 @@ export class State {
   }
   /** `closed` as for `rest`. */
   close(closed = false): void {
-    if (closed) this.rest();
-    this.db.close();
+    try {
+      if (closed) this.rest();
+    } finally {
+      this.db.close();
+    }
   }
 }
