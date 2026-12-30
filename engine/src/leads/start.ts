@@ -52,6 +52,7 @@ import { sendRunId } from "../tasks/executor/run_id.ts";
 import { checkReceipts } from "./receipts.ts";
 import { adoptDrafts, legacyDrafts, releaseLaunch, settleParked, stoppedDraft } from "./legacy_drafts.ts";
 import { tracked } from "../tasks/executor/store.ts";
+import { stopThread } from "../tasks/follow.ts";
 import { recordActivity } from "../chat/activity.ts";
 import type { CapacitySwitch } from "../projects/capacity.ts";
 import { agentsPin, assistantModels } from "../projects/picks.ts";
@@ -336,6 +337,18 @@ export async function aheadNote(tx: Tx, service: Service, lead: StoredLead): Pro
   if (!change || !("repos" in change)) return undefined;
   const now = change.repos ?? "## Repos\nThis bot holds no repo besides its own directory.";
   return `The bot's repos changed since the start above was written; as they are now:\n\n${now}`;
+}
+
+/**
+ * A lead's session that a fresh one replaced: nothing is sent to it any more, so on fleetd's computers it ends now,
+ * once nothing is under way in it, rather than at its idle end, its computer paid for beside the new one's until then.
+ * With no transaction open; never throws. One still at something, or not reached, is left to that idle end.
+ */
+export async function endReplaced(service: Service, team: string, was: Pick<StoredLead, "projectRef" | "threadId" | "runsOn">): Promise<void> {
+  const thread = threadOf(was);
+  if (thread.machineId !== RUNNER_ID) return;
+  await stopThread(service, team, thread, false, "ifIdle", true)
+    .catch((error: unknown) => console.info(`leads: the replaced session ${thread.threadId} of ${key(was.projectRef)} wasn't stopped; its idle end ends it: ${failure(error)}`));
 }
 
 /**
@@ -745,7 +758,7 @@ async function launchNow(service: Service, team: string, r: ProjectRef, sessionG
           separate = bound?.origin.kind !== "chat" || !carried || carried !== await payer(tx, r, bound.origin);
         }
         const mixed = first && !separate && (change.carried.length > 0 || prepared.input !== undefined);
-        const input = !mixed && bound ? bound.origin : { kind: "unknown" as const };
+        const input: Origin = !mixed && bound ? bound.origin : { kind: "unknown", ...(bound?.origin.kind === "chat" ? { sent: bound.origin.messageIds } : {}) };
         await bindSend(tx, r, next, request, input, mixed ? change.carried : input.kind === "unknown" ? input.asked : undefined);
         await resultMoved(tx, r, previousRun, sendRunId(next, request));
         if (!request.startsWith(chatRequestId(""))) continue;
@@ -942,7 +955,9 @@ export async function restart(service: Service, team: string, r: ProjectRef): Pr
       return existing && { existing, first: await startedAgainText(tx, r) };
     });
     if (!plan) throw new ToolError("not_found", `Bot ${r.projectId} on ${r.machineId} has no lead to restart.`, "Call lead_start first.");
-    return await launch(service, team, r, plan.existing.sessionGeneration + 1, plan.first.text, false, undefined, plan.first.origin);
+    const lead = await launch(service, team, r, plan.existing.sessionGeneration + 1, plan.first.text, false, undefined, plan.first.origin);
+    void endReplaced(service, team, plan.existing);
+    return lead;
   });
 }
 
