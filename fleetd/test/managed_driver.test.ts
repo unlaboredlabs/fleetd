@@ -1260,6 +1260,17 @@ test("Antigravity refuses a database link and an invalid conversation id", async
   await expect(conversation.restore(bad)).rejects.toThrow("invalid Antigravity conversation id");
 });
 
+test("OpenCode reports a refused shell tool as failed with its reason and exit code", async () => {
+  const f = await fixture("opencode");
+  f.service.refused.push("/work/one");
+  const { code, output } = await f.command(["bash", "-c", "cd ~ && grep -c 7 /work/one"]);
+  f.send("shell:" + JSON.stringify({ metadata: { exit: code }, content: [{ type: "text", text: output }] }));
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.Item?.status === "failed")?.Item.kind).toMatchObject({
+    type: "command", exitCode: 125, output: "Command not run: edit conflict /work/one\n",
+  });
+});
+
 test("OpenCode starts the server once, waits for the recorded edit and restores the masked export", async () => {
   const f = await fixture("opencode");
   expect(f.argv).toEqual(["serve", "--stdio", "--port", "8809"]);

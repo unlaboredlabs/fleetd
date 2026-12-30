@@ -24,6 +24,8 @@ export type SignIn = { header: "authorization" | "x-api-key" | "x-goog-api-key";
 
 export interface Program {
   envFile?: string;
+  /** A mark for the program's shell plugin to recognize a refusal even if a real command exits 125. */
+  refusalMark?: string;
   /** All paths when a single file_change item stands for a patch to several files. */
   paths?: WeakMap<object, string[]>;
   conversation(home: string, mask: (lines: string) => string, ops: Operations, maskBytes?: (bytes: Uint8Array) => boolean): Conversation;

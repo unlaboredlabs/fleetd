@@ -6,7 +6,7 @@
 // The fence. OpenCode reads settings, plugins, MCP servers, agents and skills from its home, the repo and the machine,
 // and runs what it finds. A session's gets none of them: a home of its own (`home`, one folder per session), its switches
 // for the repo's and Claude Code's folders (`SWITCHES`), and one settings folder only the session's host writes, read-only
-// while it runs, with the only plugin there is (`FOREGROUND`). In that folder every tool is off but the ones named
+// while it runs, with the only plugin there is (`foreground`). In that folder every tool is off but the ones named
 // (`permissions`), so one a later OpenCode adds is off too. The repo's AGENTS.md is passed by its path. The commands the
 // agent runs get the session's own home back (`commandsFile`). It never holds the endpoint's key:
 // ./host/opencode_relay.ts does.
@@ -180,8 +180,9 @@ const SHELL_PLUGIN = "fleetd-shell";
  * OpenCode would move it to the background there, or when the model asks, and wake the session once it ended: a turn
  * nobody sent, that no stop reaches and whose end it doesn't tell. A call of its automations is never moved (its
  * tool/plugin/shell.ts), and `background` is what makes the timeout stop the command. No `cancel`: a stop then ends the
- * call at once. */
-const FOREGROUND = `const input = {
+ * call at once. Managed sessions use the promise API so a refusal can throw a tool error. A nonzero exit alone
+ * would still be a successful tool result in the conversation OpenCode sends to the model. */
+const foreground = (refusal?: string) => `const input = {
   type: "object",
   properties: {
     command: { type: "string", description: "Shell command string to execute" },
@@ -192,14 +193,19 @@ const FOREGROUND = `const input = {
 };
 export default {
   id: "fleetd.shell",
-  effect: (ctx) =>
+  ${refusal ? "setup" : "effect"}: (ctx) =>
     ctx.tool.transform((tools) =>
       tools.update("shell", (tool) => {
         const run = tool.execute;
         tool.input = input;
         tool.description = tool.description.replace(/Commands still running after .*? when they complete\\./, "A command still running at its timeout is stopped.");
         tool.execute = ({ command, workdir, timeout }, context) =>
-          run({ command, ...(workdir ? { workdir } : {}), timeout: timeout || 120000, background: true }, { ...context, cancel: undefined, automation: { id: "fleetd" } });
+          run({ command, ...(workdir ? { workdir } : {}), timeout: timeout || 120000, background: true }, { ...context, cancel: undefined, automation: { id: "fleetd" } })${refusal ? `.then(result => {
+            const mark = ${JSON.stringify(refusal)};
+            const text = result.content[0]?.text;
+            if (result.metadata?.exit === 125 && text?.startsWith(mark)) throw new Error(text.slice(mark.length));
+            return result;
+          })` : ""};
       }),
     ),
 };
@@ -207,7 +213,7 @@ export default {
 
 /** OpenCode's whole settings folder, by path under `home`: its host writes it at each start, since the relay's address, its
  * token and the prompt are the start's own. */
-export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: string; token: string }): Record<string, string> {
+export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: string; token: string }, refusal?: string): Record<string, string> {
   const { connection } = o.opencode;
   const { model } = connection;
   const limit = limits(o.opencode);
@@ -261,7 +267,7 @@ export function settings(o: AcpSpec & { opencode: OpencodeSpec }, relay: { url: 
   };
   return {
     [`${CONFIG_DIR}/opencode.json`]: literal(config),
-    [`${CONFIG_DIR}/${SHELL_PLUGIN}/index.js`]: FOREGROUND,
+    [`${CONFIG_DIR}/${SHELL_PLUGIN}/index.js`]: foreground(refusal),
     [MODELS_FILE]: "{}",
     [COMMANDS_FILE]: commandsFile(o.opencode.commands),
   };

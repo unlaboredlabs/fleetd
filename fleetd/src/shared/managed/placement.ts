@@ -43,8 +43,8 @@ function readFromHome(command: string): string | undefined {
   const args = words.join(" ");
   if (/^(?:cat(?: -[AbenstETv]+)*|ls(?: -[alhtrS]+)*|wc(?: -[clmwL]+)*)(?: --)?$/.test(args)) return read;
   if (/^(?:head|tail)(?: (?:-[nc] ?[+-]?\d+|-\d+|-[qv]))*(?: --)?$/.test(args)) return read;
-  const search = /^(?:(?:grep|egrep|fgrep|rg)(?: -[cnEFhilowvqs]+)*(?: --)?|sed(?: -[nE])?|jq(?: -r)?) /.exec(args);
-  if (search && /^(?:[\w./]+|'(?!-)[^']*'|"(?!-)[^"$`\\]*")$/.test(args.slice(search[0].length))) return read;
+  const search = /^(?:(?:grep|egrep|fgrep|rg)(?: -(?:[cnEFhilowvqs]+|m ?\d+))*(?: --)?|sed(?: -[nE])?|jq(?: -r)?) /.exec(args);
+  if (search && /^(?:[\w./][\w./-]*|'(?!-)[^']*'|"(?!-)[^"$`\\]*")$/.test(args.slice(search[0].length))) return read;
 }
 
 function allInStep(command: string, programs: ReadonlySet<string>, hooked: ReadonlySet<string>, cwd: string, names: Box["names"] = () => {}): boolean {

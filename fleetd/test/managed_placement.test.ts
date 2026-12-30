@@ -197,6 +197,8 @@ test("one read of a saved output from home names the same file and runs where th
   const task = "/tmp/claude-1000/-work/one/tasks/b1.output";
   for (const [prefix, read, output] of [
     ["cd ~ && ", `grep -c 7 ${long}`, long],
+    ["cd ~ && ", `grep -c out-of-memory ${long}`, long],
+    ["cd ~ && ", `grep -m 1 error ${long}`, long],
     ["cd /home/fleetd && ", `grep -n "a b" '${task}'`, task],
     ["cd ~&&", `cat ${short.replace("/home/fleetd", "~")}`, short],
     ["cd ~ && ", `head -n 10 "${long}"`, long],
@@ -228,7 +230,7 @@ test("starting in the home grants no other command or file to the box", () => {
   ]) expect(commandPlace(`${prefix} ${read}`, box, none, false), prefix).toBe("computer");
   for (const command of [
     `grep -c 7 .claude/projects/-work/one/tool-results/b7.txt`, `cat ${output}/../../other`, "cat ~/.npmrc", "cat ~/.claude/projects/-work/one.jsonl",
-    `grep -f patterns ${output}`, `grep '-fpatterns' ${output}`, `ls -I ${output}`, `cat -- -n ${output}`, `cat other ${output}`, `cat ${output} > copy`, `cat ${output} | head`, `${read} && ls`, `grep "$(pwd)" ${output}`,
+    `grep -m count error ${output}`, `grep -fpatterns ${output}`, `grep -f patterns ${output}`, `grep '-fpatterns' ${output}`, `ls -I ${output}`, `cat -- -n ${output}`, `cat other ${output}`, `cat ${output} > copy`, `cat ${output} | head`, `${read} && ls`, `grep "$(pwd)" ${output}`,
     `rm ${output}`, `sed -i '1d' ${output}`, `make ${output}`, `grep -R x ${output}`, `rg --pre cat x ${output}`,
   ]) expect(commandPlace(`cd ~ && ${command}`, box, none, false), command).toBe("computer");
   expect(commandPlace(`cd ~ && git commit -F ${output}`, box, new Set(["commit"]), false)).toBe("computer");
