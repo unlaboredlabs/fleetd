@@ -8,7 +8,7 @@ import type { Tx } from "../../src/area.ts";
 import { putOn, getOn } from "../../src/browser/store.ts";
 import { recordActivity } from "../../src/chat/activity.ts";
 import { INBOX_JOB } from "../../src/chat/inbox.ts";
-import { add, chatStates, finish, mergeOver, page, questions, waitingPage } from "../../src/chat/messages.ts";
+import { add, byId, chatStates, finish, mergeOver, page, questions, waitingPage } from "../../src/chat/messages.ts";
 import { ports } from "../../src/chat/ports.ts";
 import { create, get } from "../../src/chat/requests.ts";
 import { connect } from "../../src/db.ts";
@@ -252,11 +252,14 @@ test("old retries and a chat reply on a second instance cannot replace a held an
   await s.later();
   expect(await reply()).toBe("answered");
   expect(await s.answers()).toMatchObject([{ text: "Yes" }]);
-  const next = await s.lead("[reply:ask] Continue?");
+  const next = await s.lead("[reply:ask] Continue?\n\n[reply:ask] Ship it?");
   await s.answer(ANN, next.messageId + ".0", "E");
+  await s.answer(ANN, next.messageId + ".1", "F", { dismiss: true });
+  await s.human("Yes", { replyTo: { messageId: next.messageId, part: 1 } });
   await s.human("No", { replyTo: { messageId: next.messageId, part: 0 } });
   await s.later();
   expect(await s.answers()).toHaveLength(1);
+  expect((await s.within((tx) => byId(tx, next.messageId)))?.parts?.[1]?.dismissed).toBeUndefined();
 });
 
 test("a teammate cannot see files before send and another device can resubmit them", async () => {
@@ -283,9 +286,10 @@ test("a merge with no link to the question leaves it open", async () => {
   const s = await shop("merge");
   await s.on();
   await s.lead("[reply:ask] Merge customer accounts?");
+  await s.lead("[reply:ask] Merge PR #99?\n\n[reply:ask] Merge PR #100?");
   await s.human("Another task");
   await s.within((tx) => mergeOver(tx, clock, s.r, 99, "https://github.com/acme/shop/pull/99"));
-  expect(await s.texts()).toEqual(["Merge customer accounts?"]);
+  expect(await s.texts()).toEqual(["Merge customer accounts?", "Merge PR #100?"]);
 });
 
 test("the bot sees each open part and only open parts", async () => {
@@ -302,11 +306,12 @@ test("off and on keeps unanswered questions but chat follows its usual rules", a
   const s = await shop("twice");
   await s.on();
   await s.lead("[reply:ask] Ship?");
+  const withdrawn = await s.lead("[reply:ask] Continue?");
   await s.human("Another task");
   await s.call(ANN, "inbox_set", { on: false });
   expect(await s.items()).toEqual([]);
   expect((await s.within((tx) => questions(tx, s.r))).open).toEqual([]);
-  clock.at += 1000;
+  await s.lead(`[closes ${withdrawn.messageId}] Never mind.`);
   await s.on();
   expect(await s.texts()).toEqual(["Ship?"]);
 });
@@ -325,6 +330,7 @@ test("a dismissal outlives the switch, but only for its own takeover request", a
   await s.later();
   const [stored] = await db.admin<{ data: ChatMessage }[]>`select data from chat_messages where team_id = ${s.t} and data ->> 'messageId' = ${m.messageId}`;
   expect(stored?.data.parts?.[0]?.dismissed).toBe(true);
+  await s.call(BEN, "chat_send", { projectRef: s.r, replyTo: { messageId: m.messageId, part: 0 }, text: "> Ship?\n\nWhat about the fix?", clientRequestId: "follow" }, two);
   await s.on();
   expect(await s.texts()).toEqual(["Solve captcha"]);
 });

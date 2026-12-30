@@ -86,7 +86,7 @@ export class Inbox {
       caller,
     };
     this.hub.db.transaction((c) => {
-      c.query("DELETE FROM chat_inbox_answers WHERE state IN ('sent', 'undone') AND until_ms < ?").run(now - KEEP_MS);
+      c.query("DELETE FROM chat_inbox_answers WHERE state IN ('sent', 'dismissed', 'undone') AND until_ms < ?").run(now - KEEP_MS);
       c.query("INSERT INTO chat_inbox_answers (machine_id, project_id, item, person_id, request, state, until_ms, data) VALUES (?, ?, ?, ?, ?, 'held', ?, ?)")
         .run(r.machineId, r.projectId, input.id, person, input.clientRequestId, now + UNDO_MS, JSON.stringify(data));
     });
@@ -149,7 +149,7 @@ export class Inbox {
   private move(row: Row, from: AnswerState, to: AnswerState): boolean {
     return (
       this.hub.db.conn
-        .query("UPDATE chat_inbox_answers SET state = ?, data = CASE ? WHEN 'sent' THEN '{}' ELSE data END WHERE machine_id = ? AND project_id = ? AND item = ? AND person_id = ? AND request = ? AND state = ?")
+        .query("UPDATE chat_inbox_answers SET state = ?, data = CASE WHEN ? IN ('sent', 'dismissed') THEN '{}' ELSE data END WHERE machine_id = ? AND project_id = ? AND item = ? AND person_id = ? AND request = ? AND state = ?")
         .run(to, to, row.machine_id, row.project_id, row.item, row.person_id, row.request, from).changes > 0
     );
   }
@@ -158,15 +158,14 @@ export class Inbox {
   private async deliver(row: Row): Promise<void> {
     const r = refOf(row);
     let went = true;
+    const { caller, ...answer } = storedOf(row);
     try {
-      const { caller, ...answer } = storedOf(row);
-      if (answer.dismiss) await this.dismiss(r, caller, row);
-      else await this.say(r, caller, row, answer);
+      await this.apply(r, caller, row, answer);
     } catch (error) {
       went = this.gone(r, row);
       if (!went) console.warn(`inbox: ${row.item} not answered:`, error);
     }
-    this.move(row, "sending", went ? "sent" : "undone");
+    this.move(row, "sending", !went ? "undone" : answer.dismiss ? "dismissed" : "sent");
     this.changedIn(r);
   }
 
@@ -177,13 +176,19 @@ export class Inbox {
     return dismiss ? !this.waiting(r, row.person_id).some((i) => i.id === row.item) : chat(this.hub).byRequest(r, `${caller.keyId}:${row.request}`) !== undefined;
   }
 
-  private async say(r: ProjectRef, caller: Caller, row: Row, answer: Answer): Promise<void> {
-    const replyTo = questionTarget(row.item)!;
+  private async apply(r: ProjectRef, caller: Caller, row: Row, answer: Answer): Promise<void> {
+    const replyTo = questionTarget(row.item);
+    if (!replyTo) return this.dismiss(r, caller, row);
     // A reply written by an older server during the hold already answered this part.
     if (this.hub.db.conn.query(`SELECT 1 FROM chat_messages WHERE machine_id = ? AND project_id = ?
         AND json_extract(data, '$.replyTo.messageId') = ? AND json_extract(data, '$.replyTo.part') = ?
         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`)
       .get(r.machineId, r.projectId, replyTo.messageId, replyTo.part)) return;
+    if (answer.dismiss) {
+      const message = chat(this.hub).byId(replyTo.messageId);
+      if (message && chat(this.hub).dismissAsk(message, replyTo.part, true)) state(this.hub, r);
+      return;
+    }
     await send(
       this.hub,
       caller,
@@ -202,12 +207,6 @@ export class Inbox {
 
   /** Dismisses the way each kind has. A failure has none: its row alone keeps it away. */
   private async dismiss(r: ProjectRef, caller: Caller, row: Row): Promise<void> {
-    const target = questionTarget(row.item);
-    if (target) {
-      const message = chat(this.hub).byId(target.messageId);
-      if (message && chat(this.hub).dismissAsk(message, target.part, true)) state(this.hub, r);
-      return;
-    }
     const item = this.waiting(r, row.person_id).find((i) => i.id === row.item);
     if (!item || item.kind === "failure") return;
     if (item.sessionId !== undefined) return dismissTakeover(this.hub, caller, item.sessionId);

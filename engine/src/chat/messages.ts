@@ -1089,7 +1089,12 @@ async function closeQuestions(tx: Tx, clock: Clock, asks: ChatMessage[], over: (
 async function takenBack(tx: Tx, clock: Clock, said: ChatMessage, text: string): Promise<void> {
   if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
   const ids = closedIds({ text, parts: partsOf(text) });
-  if (ids.length > 0) await closeQuestions(tx, clock, (await questions(tx, said.projectRef)).open, (m, open) => (ids.includes(m.messageId) && m.seq < said.seq ? openOver(m, open) : undefined));
+  if (!ids.length) return;
+  await closeQuestions(tx, clock, (await questions(tx, said.projectRef)).open, (m, open) => (ids.includes(m.messageId) && m.seq < said.seq ? openOver(m, open) : undefined));
+  // A withdrawn question retained only by a switched-off inbox needs no chat event, but must never reappear.
+  await tx`update chat_messages set may_ask = 0 where machine_id = ${said.projectRef.machineId} and project_id = ${said.projectRef.projectId}
+    and seq < ${said.seq} and may_ask > 0 and data ->> 'state' = 'final' and data ->> 'author' = 'lead'
+    and n = any(${tx.array(ids.map((id) => nOf(id) ?? 0), "int8")})`;
 }
 
 /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look (the hub's `mergeOver`). True when something did. */

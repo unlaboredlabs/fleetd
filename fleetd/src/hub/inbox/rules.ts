@@ -13,8 +13,8 @@ export const UNDO_MS = 7_000;
 export const KEEP_MS = 30 * 24 * 60 * 60_000;
 const LINE_MAX = 160;
 
-/** `held`: Undo still takes it back. `sending`: on its way to the bot. `sent` and `undone`: over. */
-export type AnswerState = "held" | "sending" | "sent" | "undone";
+/** `held`: Undo still takes it back. `sending`: on its way to the bot. `sent`, `dismissed` and `undone`: over. */
+export type AnswerState = "held" | "sending" | "sent" | "dismissed" | "undone";
 /** What an answer says, kept until it went out. */
 export type Answer = { text?: string; attachments?: AttachmentRef[]; dismiss?: true; by?: PersonRef; tz?: string; client?: ChatClient };
 export type Kept = { request: string; person: string; state: AnswerState; untilMs: number; answer: Answer };

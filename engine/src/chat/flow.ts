@@ -327,7 +327,7 @@ export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (t
     const replyTo = asked && replied && same(replied.projectRef, r) && answerable(replied, writer.author, writer.person?.personId) ? asked : undefined;
     if (!fromInbox && !stored && replyTo && writer.author === "human") {
       const item = `${replyTo.messageId}.${replyTo.part}`;
-      const [taken] = await tx`select 1 from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and state <> 'undone'`;
+      const [taken] = await tx`select 1 from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and state not in ('undone', 'dismissed')`;
       if (taken) throw answered();
     }
     const added = stored ? { message: stored, created: false } : await add(
