@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -64,8 +64,6 @@ export type Options = {
   stays?: string;
   /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
   rested?: string;
-  /** A file with something the agent is to be told: once, at the end of the next command's output. */
-  tell?: string;
 };
 
 const TICK_MS = 100;
@@ -125,6 +123,7 @@ export class Place {
 
   private constructor(readonly options: Options) {
     const { state, disk, base = 0, files, owner } = options;
+    if (options.rested) rmSync(options.rested, { force: true });
     mkdirSync(state, { recursive: true, mode: 0o700 });
     this.#out = join(state, "output");
     mkdirSync(this.#out, { recursive: true });
@@ -185,18 +184,22 @@ export class Place {
   }
 
   /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
-   * the disk go on with another. Until somebody comes. What changed is noted before that: on the other machine a file that is as
-   * long and as old as it was can't be told from one that nobody changed. */
-  async #rest(): Promise<void> {
-    const may = () => !this.#closed && !this.#asked && this.#state.open().every(({ ended }) => ended);
-    await this.#turn;
+   * the disk go on with another. A new link, even one that has already gone again, needs a fresh look and sync. */
+  async #rest(rested: string): Promise<void> {
+    const turn = this.#turn;
+    const may = () => !this.#closed && !this.#asked && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
+    await turn;
     // By then no file is too young for its time to say that it is as it was.
     await Bun.sleep(YOUNG_MS + 1);
     if (!may()) return;
-    await this.#settle();
-    if (!(await this.#sync()) || !may()) return;
+    await this.#files.alone(async () => {
+      await this.#look(new Set());
+      await this.#files.steps(this.#files.remember());
+      await this.#look(new Set());
+    });
+    if (!may() || !(await this.#sync()) || !may()) return;
     this.#state.rest();
-    if (this.options.rested) writeFileSync(this.options.rested, "");
+    writeFileSync(rested, "");
   }
 
   // ---- A link
@@ -218,8 +221,7 @@ export class Place {
         const { wake } = this.#asked;
         this.#asked = undefined;
         wake();
-        // At worst its machine can't go for long without it being lost.
-        void this.#rest().catch(() => {});
+        if (this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
       },
     });
   }
@@ -293,8 +295,7 @@ export class Place {
       return link.close();
     }
     if (this.options.rested) rmSync(this.options.rested, { force: true });
-    this.#state.wake();
-    this.#state.set({ holder: m.holder });
+    this.#state.wake(m.holder);
     this.#files.also(m.also ?? []);
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -439,13 +440,11 @@ export class Place {
   }
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
-   * another user may read, and what is too much of a folder that is kept in part. And what there is to `tell`. */
+   * another user may read, and what is too much of a folder that is kept in part. */
   #sayFiles(name: string): void {
     const unread = this.#files.unread();
     const stayed = this.#files.stayed();
-    const { tell } = this.options;
     const lines = [
-      ...(tell && existsSync(tell) ? [`fleetd: ${readFileSync(tell, "utf8").trim()}`] : []),
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
       ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
     ];
@@ -462,7 +461,6 @@ export class Place {
     if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
     else if (run) run.passed[i] += text.length;
     appendFileSync(file, text);
-    if (tell) rmSync(tell, { force: true });
     this.#files.said();
   }
 

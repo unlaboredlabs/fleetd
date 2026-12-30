@@ -45,8 +45,8 @@ function setup() {
     // The two that stand empty between them.
     for (const name of ["run", ""]) Bun.spawnSync(["rmdir", join(own, name)]);
   });
-  const call = async (disk = "d1") => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const call = async (disk = "d1", ...more: string[]) => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "hands-computer.ts"), own, join(dir, "kept"), "--disk", disk, "--work", work, ...more], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { code, err, line: JSON.parse(out) as { port: number; key: string; lost?: string; error?: string } };
   };
@@ -229,6 +229,17 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     db.close();
     for (let i = 0; i < 2; i++) expect(await at.call()).toMatchObject({ code: 3, line: { lost: expect.any(String) } });
     expect((await at.call("d2")).code).toBe(0);
+  }, 60_000);
+
+  test("a disk that ran commands can never start again with an empty record", async () => {
+    const at = setup();
+    expect((await at.call()).code).toBe(0);
+    expect((await at.call("d1", "--existing")).code).toBe(0);
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    rmSync(at.state());
+    expect(await at.call("d1", "--existing")).toMatchObject({ code: 3, line: { lost: expect.any(String) } });
+    expect(existsSync(at.state())).toBe(false);
   }, 60_000);
 
   test("takes no connection without its key", async () => {

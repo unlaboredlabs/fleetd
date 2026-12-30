@@ -176,9 +176,10 @@ export class State {
     this.set({ closed: 1 });
     this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
   }
-  wake(): void {
-    if (this.#meta.closed) this.set({ closed: 0 });
-    this.db.run("PRAGMA synchronous = OFF");
+  wake(holder: number): void {
+    const rested = this.#meta.closed;
+    this.set({ holder, closed: 0 });
+    if (rested) this.db.run("PRAGMA synchronous = OFF");
   }
   /** `closed` as for `rest`. */
   close(closed = false): void {

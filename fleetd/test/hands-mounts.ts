@@ -54,7 +54,7 @@ const same = (what: string, is: unknown, want: unknown) => {
   if (!Bun.deepEquals(is, want)) throw new Error(`${what}: ${JSON.stringify(is)}, not ${JSON.stringify(want)}`);
 };
 const helper = new Leaf(cgroup, "helper");
-const beside = (name: string) => join(HOME, ".fleetd", name);
+const beside = (name: string) => join(HOME, ".fleetd-commands", name);
 /** The computer sleeps for long: once it rests, its programs end, and another machine has its disk, with files that
  * `cp -a` wrote anew, as another mount. */
 const sleeps = async (socket: { destroy(): void }, n: number) => {
@@ -72,8 +72,6 @@ const sleeps = async (socket: { destroy(): void }, n: number) => {
 };
 
 let { socket } = await call();
-writeFileSync(beside("commands-tell"), "news\n");
-same("what it is told, once", [await run("echo one"), await run("echo two")], ["one\nfleetd: news\n", "two\n"]);
 await run("echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
 keeper.edit({ [join(work, "a")]: "edited" });
 same("a file of the keeper's", await run("cat a"), "edited");
@@ -112,8 +110,15 @@ same("what the next one takes for a change", record.own, lots);
 // The last change before it sleeps leaves the file as long as it was and says it is as old: nobody could tell afterwards.
 sh('cd "$1"; touch -r ended "$2/time"; printf "AT\\n" > ended; touch -r "$2/time" ended', work, dir);
 await sleeps(socket, 2);
+// After the last look, neither a timestamp preserved by a copy nor a target of the same length proves equality.
+sh('cd "$1"; touch -r made "$2/time"; printf "MADE\\n" > made; touch -r "$2/time" made; ln -sfn b link', work, dir);
 await call();
 same("what it finds after one more", await run("cat a ended /tmp/kept /var/tmp/kept"), "againAT\nt\nv\n");
-same("what it takes for a change then", [record.own, record.text(join(work, "ended"))], [lots + 1, "AT\n"]);
+same("the last change before it slept", record.text(join(work, "ended")), "AT\n");
+same("same size and time", record.text(join(work, "made")), "MADE\n");
+// FakeRecord keeps regular files only. Check which lot the helper put the link in.
+const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"), { readonly: true });
+same("a link of the same length", db.query("SELECT lot FROM file WHERE dir = ? AND name = 'link'").get(work), { lot: record.own });
+db.close();
 console.log("all of it");
 process.exit(0);
