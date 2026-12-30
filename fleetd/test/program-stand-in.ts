@@ -41,10 +41,17 @@ async function model(text: string, name?: string) {
 }
 
 for await (const raw of console) {
-  const { id, method, params, type, message, uuid, request } = JSON.parse(raw);
+  const { id, method, params, type, message, uuid, request, request_id } = JSON.parse(raw);
   if (type === "user") {
     const text = JSON.stringify(message.content);
     note("input " + uuid);
+    if (text.includes("hold for joined send")) emit({ type: "system", subtype: "init", model: "claude-opus-5-6", cwd: "/work", session_id: "s", tools: ["Bash"], capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1", "interrupt_send_now_v1"] });
+    if (text.includes("join this send")) {
+      receive(text);
+      emit({ type: "command_lifecycle", command_uuid: uuid, state: "queued" });
+      emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+      continue;
+    }
     active = uuid;
     receive(text);
     const lateStart = text.includes("late start");
@@ -76,7 +83,12 @@ for await (const raw of console) {
     }
   } else if (type === "control_request") {
     note(request.subtype);
-    if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
+    if (request.send_now) {
+      emit({ type: "control_response", response: { subtype: "success", request_id, response: { send_now: "delivering" } } });
+      const status = await model("joined");
+      emit({ type: "result", subtype: "success", is_error: status !== 200, result: "done", user_message_uuid: active });
+      active = undefined;
+    } else if (request.subtype === "interrupt" && active) emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active });
   }
   else if (method === "initialize") emit({ jsonrpc: "2.0", id, result: {} });
   else if (method === "authenticate") emit({ jsonrpc: "2.0", id, result: {} });

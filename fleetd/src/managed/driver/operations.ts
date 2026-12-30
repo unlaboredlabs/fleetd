@@ -19,7 +19,7 @@ type Running = {
   from: Two;
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
-  waiting: boolean;
+  waiting: "begin" | "follow" | false;
   interrupted?: true;
   sent: number;
   writing?: Write;
@@ -93,7 +93,7 @@ export class Operations {
     this.#online = true;
     this.#sendTalk();
     for (const [op, run] of this.#open) {
-      run.waiting = true;
+      run.waiting = "follow";
       this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
     }
     for (const [n, gate] of this.#gates) this.#send({ t: "gate", n, interrupted: gate.interrupted });
@@ -140,7 +140,7 @@ export class Operations {
     const op = crypto.randomUUID();
     const run: Running = {
       begin: { ...request, t: "begin", op }, output, done: Promise.withResolvers(), from: [0, 0],
-      waiting: true, sent: 0, seq: 0, pending: [],
+      waiting: "begin", sent: 0, seq: 0, pending: [],
     };
     // Encode before registering it: a command too large for the wire must not be joined later.
     const begin = encode(run.begin);
@@ -191,7 +191,11 @@ export class Operations {
     const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
-      if (!shutdown) run.interrupted = true;
+      if (!shutdown) {
+        run.interrupted = true;
+        // A saved command can answer follow with just its end, without ever taking another signal.
+        if (run.waiting === "follow") this.#send({ t: "follow", op: run.begin.op, from: run.from, interrupted: true });
+      }
       this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
     }));
@@ -246,6 +250,7 @@ export class Operations {
     }
     switch (m.t) {
       case "unknown":
+        run.waiting = "begin";
         this.#send(run.begin);
         break;
       case "taken": {

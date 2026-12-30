@@ -766,21 +766,41 @@ test("Stop marks a model gate already waiting for files, including its replay on
   expect(f.service.gates.at(-1)).toBe(true);
 }, 15000);
 
-test("claude: an interrupt during the first edit check before RunStarted does not restart the run", async () => {
+test("claude: Send now joined to the current turn still waits for the files and answers both messages", async () => {
+  const f = await fixture("claude");
+  f.service.reply = spent.claude;
+  f.client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunStarted?.run_id === "old"));
+  f.client.send({ Send: { text: "join this send", run_id: "next", mode: "now" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
+  expect(f.events.some(e => e.Joined?.run_id === "next")).toBe(true);
+  expect(f.events.some(e => e.SendNow?.outcome === "delivering")).toBe(true);
+  expect(models(f.service)).toBe(1);
+  expect(f.service.gates).toEqual([false, false]);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([
+    { run_id: "old", outcome: { Completed: { text: "done" } } },
+    { run_id: "next", outcome: { Completed: { text: "done" } } },
+  ]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: ${how} during the first edit check before RunStarted marks only the old run`, async () => {
   const service = new Service();
   service.hold = true;
   service.reply = spent.claude;
-  service.refused.push("/work/a");
+  if (how === "Stop") service.refused.push("/work/a");
   const f = await fixture("claude", service);
   f.client.send({ Send: { text: "late start try model", run_id: "run", mode: "plain" } });
   await until(() => !!service.through && models(service) === 1);
-  f.client.send("Interrupt");
-  await Bun.sleep(50);
+  if (how === "Stop") f.client.send("Interrupt");
+  else f.client.send({ Send: { text: "finish", run_id: "next", mode: "now" } });
+  await until(() => service.gates.length === 2);
   service.hold = false;
   service.through!();
   await until(() => f.events.some(e => e.RunEnded?.run_id === "run"));
   expect(f.seen()).not.toContain("Read them again:");
   expect(models(service)).toBe(1);
+  if (how === "Send now") await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.gates).toEqual(how === "Stop" ? [false, true, true] : [false, true, true, false]);
 }, 15000);
 
 test("claude: shutdown before RunStarted after a later Send now still counts the first run", async () => {

@@ -69,8 +69,8 @@ export class ProgramHost {
   #unready?: { code: number; message: string };
   /** The newest run and its start. */
   #ran?: { id: string; ms: number };
-  /** Sends not yet started, used only if the session closes before `RunStarted` arrives. */
-  readonly #pending: { id: string; ms: number }[] = [];
+  /** Before RunStarted, Send now or the first model request can already identify the turn. */
+  readonly #pending: { id: string; ms: number; epoch?: number }[] = [];
   /** Runs withdrawn before starting whose paired `RunEnded` should not settle a starting run. */
   readonly #withdrawn = new Set<string>();
   /** Resolves a model call that arrived before its run's `RunStarted`. */
@@ -225,7 +225,7 @@ export class ProgramHost {
     }
     if (typeof cmd === "object" && "Send" in cmd) {
       const entry = { id: cmd.Send.run_id, ms: Date.now() };
-      if (cmd.Send.mode === "now") this.#pending.unshift(entry);
+      if (cmd.Send.mode === "now") this.#pending.unshift({ ...entry, epoch: this.#ops.epoch });
       else this.#pending.push(entry);
     }
     session.command(cmd);
@@ -272,12 +272,11 @@ export class ProgramHost {
       const owner = (id: string) => this.#continuations.get(id) ?? id;
       const dropPending = (id: string) => {
         const i = this.#pending.findIndex(p => p.id === id);
-        if (i >= 0) this.#pending.splice(i, 1);
+        return i >= 0 ? this.#pending.splice(i, 1)[0] : undefined;
       };
       if ("RunStarted" in e) {
-        dropPending(e.RunStarted.run_id);
+        this.#runEpoch = dropPending(e.RunStarted.run_id)?.epoch ?? epoch;
         this.#active = owner(e.RunStarted.run_id);
-        this.#runEpoch = epoch;
         if (this.#retry && !this.#retry.id) {
           if (this.#retry.epoch === this.#ops.epoch) this.#retry.id = this.#active;
           else this.#retry = undefined;
@@ -289,7 +288,9 @@ export class ProgramHost {
       }
       if ("Queued" in e && this.#continuations.has(e.Queued.run_id)) return;
       if ("Joined" in e) {
-        dropPending(e.Joined.run_id);
+        // Claude can deliver Send now in the existing turn instead of starting another.
+        const joined = dropPending(e.Joined.run_id);
+        if (joined?.epoch === epoch) this.#runEpoch = epoch;
         if (this.#continuations.has(e.Joined.run_id)) return;
       }
       if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
@@ -334,7 +335,7 @@ export class ProgramHost {
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
         const { run_id, exited } = e.RunEnded;
         let { outcome } = e.RunEnded;
-        const interrupted = this.#runEpoch !== this.#ops.epoch;
+        const interrupted = outcome === "Interrupted" || this.#runEpoch !== this.#ops.epoch;
         this.#active = undefined;
         // agy asks for its plan and models as it starts. Without them it never reaches a model and doesn't say why, not
         // in a later turn either. Say it here, and let the next turn have a new program.
@@ -438,7 +439,9 @@ export class ProgramHost {
       if (this.#active) {
         ran = this.#ran;
       } else {
-        fallback = this.#pending[0] ?? this.#ran;
+        const pending = this.#pending[0];
+        if (pending) pending.epoch ??= epoch;
+        fallback = pending ?? this.#ran;
         ran = (this.#waitingRun ??= Promise.withResolvers()).promise;
       }
       // OpenCode's relay reads the original prompt for steering, then applies this same
