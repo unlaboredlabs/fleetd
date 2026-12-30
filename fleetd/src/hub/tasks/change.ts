@@ -57,6 +57,11 @@ export function handedIn(change: Change, draft?: boolean) {
   return { url, number, state, next: `${changeLabel(number)} · ${next}` };
 }
 
+export function draftMutation(draft: boolean) {
+  const operation = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+  return `mutation($id:ID!){${operation}(input:{pullRequestId:$id}){pullRequest{id}}}`;
+}
+
 export function edits(input: ChangeInput, previous?: string | null) {
   const fields: [string, string][] = [];
   if (input.title !== undefined) fields.push(["title", input.title]);

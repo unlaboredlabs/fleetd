@@ -2,7 +2,7 @@
 // order and checkout. The train's host reads both kinds of change by number, even after a setting flips.
 import type { Change, ProjectRef, Task } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
-import { type ChangeInput, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
+import { type ChangeInput, draftMutation, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
 import { agentRepo } from "fleetd/shared/git_agent";
 import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
@@ -146,8 +146,7 @@ async function editPull(service: Service, team: string, repo: string, pull: Pull
     const { draft, ...body } = Object.fromEntries(fields);
     if (Object.keys(body).length) await g.rest("PATCH", `/repos/${repo}/pulls/${pull.number}`, { auth, body });
     if (draft !== undefined && draft !== String(pull.draft)) {
-      const op = draft === "true" ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
-      await g.graphql(`mutation($id:ID!){${op}(input:{pullRequestId:$id}){pullRequest{id}}}`, { id: pull.node_id }, auth);
+      await g.graphql(draftMutation(draft === "true"), { id: pull.node_id }, auth);
     }
   });
 }

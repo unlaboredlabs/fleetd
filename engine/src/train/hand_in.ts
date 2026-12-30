@@ -55,14 +55,14 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
     if (!ours) {
       // A PR opened directly (including by an older agent) still counts, whichever way the repo lands now.
       const pulls = await deps.github.pullsFrom(service, team, repo, branch);
-      const prior = pulls.find(p => !isOwn(p.number) && p.head.ref === branch && p.state === "open") ??
-        pulls.find(p => !isOwn(p.number) && p.head.ref === branch && !p.merged && !p.merged_at);
+      const matching = pulls.filter(p => !isOwn(p.number) && p.head.ref === branch);
+      const prior = matching.find(p => p.state === "open") ?? matching[0];
       const previous = await db.transaction(team, async tx => {
         await authorize?.(tx);
         return prior && latestFor(tx, repo, prior.number);
       });
-      if (previous && (previous.taskId !== taskId || previous.workstreamId !== writer.workstreamId)) throw notYours();
-      if (prior && (prior.state === "open" || previous)) {
+      if (prior && (prior.state === "open" || (previous && previous.state !== "merged" && !prior.merged && !prior.merged_at))) {
+        if (previous && (previous.taskId !== taskId || previous.workstreamId !== writer.workstreamId)) throw notYours();
         if (prior.head.repo ? prior.head.repo.full_name.toLowerCase() !== repo : hostOf(repo).id !== "origin") throw notYours();
         if (prior.base.ref !== base || prior.draft !== draft) throw new ToolError("invalid", "Use the existing change’s base and draft status, or edit it.");
         if (prior.state !== "open") await deps.github.reopen(service, team, repo, prior.number, "Handed in again by its writer.");

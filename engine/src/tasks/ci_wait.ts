@@ -76,7 +76,6 @@ import { onGithub } from "../hosts/index.ts";
 import { otherReads } from "../hosts/reads.ts";
 import { failure } from "../log.ts";
 import { repos } from "../projects/store.ts";
-import { TRAIN } from "../train/deps.ts";
 import { directCi } from "../train/own_checks.ts";
 import { canonical as changeNumber, get as storedChange } from "../train/own.ts";
 import { mainCi } from "../train/main_ci.ts";
@@ -265,6 +264,7 @@ async function readNow(service: Service, team: string, target: Target, limit: Pa
     if (!change.landing) return { kind: "running" };
     limit.check(service.clock.now());
     const sha = change.landing.sha;
+    const { TRAIN } = await import("../train/deps.ts");
     const ci = await directCi(TRAIN.github, service, team, repo, change.base, sha, undefined);
     const latest = await current();
     if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha || ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };

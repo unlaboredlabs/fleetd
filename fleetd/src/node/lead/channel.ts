@@ -188,7 +188,6 @@ const isResult = (v: LeadCallFrame | LeadResultFrame): v is LeadResultFrame => !
 
 /** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake, and opt-in tools. */
 const TOOL_OF_OP: Record<string, string> = {
-
   personal_computer: "personal_computer",
   job_key: "job_run",
   monitor_wake: "monitor",

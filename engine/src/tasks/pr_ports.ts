@@ -67,8 +67,7 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
       const direct = await service.db.transaction(team, async tx => {
         const [row] = await tx<{ number: string }[]>`select number from own_changes where repo = ${repo.toLowerCase()} and task_id = ${taskId}
           and closed_ms is null order by (branch = ${branch}) desc, number desc limit 1`;
-        if (row) return Number(row.number);
-        return (await changesFrom(tx, repo, branch)).find(c => c.taskId === taskId && c.landedSha)?.number;
+        return row && Number(row.number);
       });
       if (direct) return prUrl(repo, direct);
       const list = async (ask: (host: Pick<HostReads, "pullsFor" | "openPulls">) => Promise<PullNow[]>): Promise<PullNow[]> => {
@@ -93,7 +92,9 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
       };
       const own = await list((host) => host.pullsFor(repo, branch, "all"));
       if (own.some((p) => p.state === "open")) return openElseMerged(repo, own);
-      confirmed?.(openElseMerged(repo, own));
+      const landed = await service.db.transaction(team, async tx => (await changesFrom(tx, repo, branch)).find(c => c.taskId === taskId && c.landedSha));
+      const merged = landed ? prUrl(repo, landed.number) : openElseMerged(repo, own);
+      confirmed?.(merged);
       // None open on its branch: a resumed writer's newer PR from another of its branches, before the merged one.
       // That read refused leaves the branch's own answer, as before; one GitHub can't answer now throws, and the lookup
       // (./pr.ts) is tried again, never with a link in the report instead.
@@ -101,7 +102,7 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
         if (error.kind === "refused") return [];
         throw error;
       });
-      return writersOpenPr(repo, taskId, branch, open) ?? openElseMerged(repo, own);
+      return writersOpenPr(repo, taskId, branch, open) ?? merged;
     },
     async enqueue(service: Service, team: string, projectRef: ProjectRef, taskId: string, prUrl: string) {
       // The train reads the PR as the team's App, and takes no token for a refusal: one it can't have now is tried

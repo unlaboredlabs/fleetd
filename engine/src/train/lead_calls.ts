@@ -1,4 +1,3 @@
-import { agentChange } from "./agent_change.ts";
 // The train's lead calls (the hub's train/calls.ts): what the lead's channel (src/leads/) answers a node's
 // `lead_call` with for these ops. Each opens its own transactions, and refuses with the hub's ToolErrors.
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
@@ -7,6 +6,7 @@ import { reviewPlan } from "./decision.ts";
 import type { Service } from "../area.ts";
 import { changeEnqueue, type EnqueueCall, type TrainDeps } from "./changes.ts";
 import { TRAIN } from "./deps.ts";
+import { agentChange } from "./agent_change.ts";
 import { reviewRead } from "./review_read.ts";
 import { leadChoose } from "./council.ts";
 import { councilGate, reviewVerdict } from "./reviews.ts";

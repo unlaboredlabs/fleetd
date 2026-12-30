@@ -1,5 +1,4 @@
 import { noDirectLanding } from "./change.ts";
-import { isOwn } from "../../shared/git_host.ts";
 // `wait_ci`: a task asks to be woken when a GitHub Actions run, or the checks
 // on a PR's head, finish. Each wait is a row in `ci_waits`; every POLL_EVERY_MS the hub reads GitHub for each, and one
 // that finished continues its task's thread with one line: the outcome and the failing jobs.
@@ -16,7 +15,7 @@ import { isOwn } from "../../shared/git_host.ts";
 import type { Database } from "bun:sqlite";
 import type { ChangeState, ProjectRef, TaskId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { hostOf } from "../../shared/git_host.ts";
+import { hostOf, isOwn } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { parseMs } from "../store/time.ts";
 import { limitReset } from "../train/budget.ts";

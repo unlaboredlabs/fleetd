@@ -24,6 +24,7 @@ type Ports = {
   pushed(): Promise<{ branch: string; head: string } | undefined>;
   resumeAutoPush(branch: string): Promise<void>;
   assigned(repo: string, n: number): Pick<Change, "projectRef" | "workstreamId" | "taskId"> | undefined;
+  latest(repo: string, n: number): Change | undefined;
   enqueue(input: EnqueueCall): Promise<Change>;
   kick(repo: string): void;
   locks: Locks;
@@ -64,6 +65,7 @@ export async function pullRequest(tasks: Tasks, caller: LeadCaller, id: string, 
         throw denied("The bot's repos changed.", "Ask your lead to check the repo and restart this task.");
     },
     assigned: (repo, n) => train.records.openFor(repo.toLowerCase(), n),
+    latest: (repo, n) => train.records.latestFor(repo.toLowerCase(), n),
     enqueue: call => train.enqueueTaskPr(r, call),
     kick: repo => train.kick(repo.toLowerCase()),
   });
@@ -97,7 +99,22 @@ async function open(task: Task, repo: string, starter: string | undefined, input
       pushed = await ports.pushed();
       if (!pushed || pushed.branch !== branch || await host.branchTip(repo, branch) !== pushed.head) throw pushFirst();
       base = input.base ?? await host.defaultBranch(repo);
-      number = await host.openPullFor(repo, branch);
+      if (input.action === "ready") {
+        const pulls = await host.pullsFor(repo, branch, "all");
+        const prior = pulls.find(p => p.state === "open") ?? pulls[0];
+        const owner = prior && ports.latest(repo, prior.number);
+        if (prior?.state === "open") number = prior.number;
+        else if (prior && !prior.merged && !prior.merged_at && owner && owner.state !== "merged") {
+          if (!sameRef(owner.projectRef, task.projectRef) || owner.workstreamId !== task.workstreamId || owner.taskId !== task.taskId)
+            throw denied("This PR is assigned to another writer.", "Use your own branch.");
+          if (!host.reopen || prior.head.ref !== branch || prior.base.ref !== base || prior.draft !== draft ||
+              (prior.head.repo ? prior.head.repo.full_name.toLowerCase() !== repo.toLowerCase() : hostOf(repo).id !== "origin"))
+            throw invalid("Use the existing PR’s branch, base and draft status.");
+          ports.authorize(repo);
+          await host.reopen(repo, prior.number, "Handed in again by its writer.");
+          number = prior.number;
+        }
+      } else number = await host.openPullFor(repo, branch);
       if (number === undefined) {
         ports.authorize(repo);
         number = await host.openPull(repo, branch, base, title, `${byline(starter)}\n\n${body}`, draft);
@@ -138,11 +155,12 @@ async function open(task: Task, repo: string, starter: string | undefined, input
 
 export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter: string | undefined, input: Input, ports: Ports): Promise<Record<string, unknown>> {
   const target = targetForChange(task, repos, input);
-  const { repo, url } = target;
+  const { repo } = target;
+  const url = "url" in target ? target.url : undefined;
   const { action } = input;
   const name = hostOf(repo).name;
   try {
-    if (target.branch) return await open(task, repo, starter, input, ports);
+    if (target.branch !== undefined) return await open(task, repo, starter, input, ports);
     const n = target.number;
     if (n && isOwn(n)) throw noDirectLanding();
     if (!n || !url) throw invalid("Give a pull request in this workspace.");
