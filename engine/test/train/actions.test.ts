@@ -432,3 +432,37 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     await live.stop();
   }
 }));
+
+ownTest("a historical draft includes both commits when main fast-forwards to the writer's tip", async ({ a }) => viewing(bySystem("train test"), async () => {
+  const base = sha("a", 1), first = sha("b", 2), tip = sha("c", 3);
+  const refs = new Map([["main", tip], ["work", tip]]);
+  const github = withOwn({
+    ...deps.github,
+    branchSha: async (_s, _t, _r, name) => {
+      if (!refs.has(name)) throw new GithubError("Missing", 404);
+      return refs.get(name)!;
+    },
+    contains: async (_s, _t, _r, from, to) => from === to,
+    commit: async () => ({ tree: tip, parents: [first] }),
+    createBranch: async (_s, _t, _r, name, at) => { refs.set(name, at); },
+    openPull: async (_s, _t, _r, head, target) => {
+      expect([refs.get(target), refs.get(head)]).toEqual([base, tip]);
+      return 40;
+    },
+  }, { defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {}, make: async () => tip });
+  const live = await instance(db, "fast-forward", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
+  try {
+    const number = await live.service.db.transaction(a, async (tx) => {
+      await tx`insert into trains(repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'p1', 0)`;
+      const { change } = await own.handIn(tx, { repo, branch: "work", base: "main", title: "Two commits", body: "", draft: false }, clock.now());
+      await own.pushed(tx, repo, change.number, tip);
+      await own.landing(tx, repo, change.number, "main", { tip, base, sha: sha("d", 4) });
+      return change.number;
+    });
+    expect((await github.pull(live.service, a, repo, number)).merge_commit_sha).toBe(tip);
+    const ada = await client(a, "operate", true, [live.httpPort]);
+    expect(await ada.call("pr_open_on_host", { repo, number })).toMatchObject({ url: prUrl(repo, 40) });
+  } finally {
+    await live.stop();
+  }
+}));

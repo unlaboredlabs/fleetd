@@ -244,7 +244,7 @@ export function PrDetail({ repo, number, row, nowMs, tab, onTab, onBack, githubS
         <div className={s.changesPanel}>
           <DiffPane
             repo={repo}
-            number={number}
+            number={pr.number}
             githubDown={data?.githubError !== undefined}
             hasHostUrl={isWebUrl(pr.url)}
             threads={data?.threads}

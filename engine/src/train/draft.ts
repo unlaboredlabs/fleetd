@@ -45,7 +45,7 @@ async function snapshot(host: TrainGithub, service: Service, team: string, chang
   if (!landedSha) return;
   const { branch, base } = branches(change, id);
   const args = [service, team, repo] as const;
-  const parent = landing?.sha === landedSha ? landing.base : (await host.commit(...args, landedSha)).parents[0];
+  const parent = landing?.sha === landedSha || landing?.tip === landedSha ? landing.base : (await host.commit(...args, landedSha)).parents[0];
   if (!parent) throw new ToolError("failed", "The landed commit has no parent to compare.");
   for (const [name, sha] of [[branch, landedSha], [base, parent]] as const) {
     if (action === "drop") {
