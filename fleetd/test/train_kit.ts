@@ -389,7 +389,7 @@ export class FakeGh implements GhRunner {
     const sha = git(this.origin, ["commit-tree", tree.split("\n")[0]!, "-p", main, "-m", `Revert "${p.title}"`]);
     git(this.origin, ["update-ref", `refs/heads/${branch}`, sha]);
     const number = 100 + this.pulls.size;
-    this.pulls.set(number, { repo: p.repo, branch, base: p.base, title: `Revert "${p.title}"`, body, state: "open", merged: false, labels: [], draft: false, comments: [] });
+    this.pulls.set(number, { repo: p.repo, branch, base: p.base, title: `Revert "${p.title}"`, body, state: "open", merged: false, mergeable: true, labels: [], draft: false, comments: [] });
     this.reverted.push(n);
     this.log.push(`revert #${n} as #${number}`);
     return ok({ data: { revertPullRequest: { revertPullRequest: { number, url: `https://github.com/${p.repo}/pull/${number}` } } } });
@@ -480,6 +480,7 @@ export class FakeGh implements GhRunner {
         body: fields.get("body") ?? "",
         state: "open",
         merged: false,
+        mergeable: true,
         labels: [],
         draft: args.some((x, i) => args[i - 1] === "-F" && x === "draft=true"),
         comments: [],
@@ -1163,7 +1164,7 @@ export class Kit {
     git(this.clone, ["add", "-A"]);
     git(this.clone, ["commit", "-q", "-m", `change ${branch}`]);
     git(this.clone, ["push", "-q", "-f", "origin", `${branch}:${branch}`]);
-    this.gh.pulls.set(n, { repo: REPO, branch, base: "main", title: `PR ${n}`, body: "", state: "open", merged: false, labels: [], draft: false, comments: [], ...extra });
+    this.gh.pulls.set(n, { repo: REPO, branch, base: "main", title: `PR ${n}`, body: "", state: "open", merged: false, mergeable: true, labels: [], draft: false, comments: [], ...extra });
     const taskId = `T${n}`;
     this.host.tasks.set(taskId, { taskId, projectRef: PROJECT, workstreamId: WS, kind: "write", state: "done", prUrl: `https://github.com/${REPO}/pull/${n}` });
     return `https://github.com/${REPO}/pull/${n}`;

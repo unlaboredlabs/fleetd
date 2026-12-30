@@ -287,8 +287,8 @@ function said(run: NodeRun): string {
   return [...text].slice(0, 500).join("");
 }
 
-/** The base's `.fleetd/regenerate.json`, cached for `CONFIG_TTL_MS`: undefined without one, or unusable. */
-export async function regenerateConfig(t: Train, repo: string, base: string): Promise<Regenerate | undefined> {
+/** The base's `.fleetd/regenerate.json`, cached for `CONFIG_TTL_MS`: undefined without one or unusable, null on a failed read. */
+export async function regenerateConfig(t: Train, repo: string, base: string): Promise<Regenerate | undefined | null> {
   const key = `${repo}\u0000${base}`;
   const now = t.nowMs();
   const cached = t.regenConfigs.get(key);
@@ -305,7 +305,7 @@ export async function regenerateConfig(t: Train, repo: string, base: string): Pr
     }
   } catch (error) {
     t.warnHourly([`train: the regenerate config of ${repo} ${base} not read`], (error as Error).message, `train: the regenerate config of ${repo} ${base} not read: ${(error as Error).message}`);
-    return undefined;
+    return null;
   }
   t.regenConfigs.set(key, [now, config]);
   return config;

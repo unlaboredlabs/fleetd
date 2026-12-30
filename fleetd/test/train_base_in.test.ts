@@ -5,7 +5,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE_IN_MS } from "../src/hub/train/base_in.ts";
-import { needsPrLabels } from "../src/hub/train/next_rules.ts";
+import { needsPrLabels } from "../src/hub/train/pr_workflows.ts";
 import type { GhRunner } from "../src/hub/train/gh.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
 import type { MergeMode } from "../src/shared/contracts.ts";
@@ -118,44 +118,51 @@ test("Origin's TypeScript checks run during review unless they can depend on lab
 
 test("labeling issues and PRs with gh leaves the review and checks side by side", () => {
   const workflows: [string, string][] = [
-    ["mac.yml", `on: schedule
+    ["mac.yml", `on: workflow_call
 jobs:
   report:
     steps:
+      - run: gh api "$issues?labels=nightly-failed&state=all"
       - run: gh issue create --label nightly-failed --title failed
   screens:
     uses: ./.github/workflows/desktop-qa.yml
 `],
-    ["pin-bump.yml", `on: workflow_run
+    ["pin-bump.yml", `on:
+  push: { branches: [main] }
+  workflow_run: { workflows: [CI], types: [completed] }
+  schedule: [{ cron: "0 0 * * *" }]
 jobs:
   bump:
     if: github.event.workflow_run.conclusion == 'success'
     steps:
       - uses: actions/checkout@v4
+      - run: gh pr view "$number" --json labels
       - run: gh pr edit "$number" --add-label fleetd-train
       - run: gh pr create --label fleetd:next
 `],
   ];
-  expect(needsPrLabels(workflows, [])).toBe(false);
+  expect(needsPrLabels(workflows, [], { base: "main", head: "fleetd/change" })).toBe(false);
 });
 
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
-  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
+  for (const [when, label] of [["before", "'fleetd:next'"], ["before", "vars.TRAIN_LABEL"], ["before", "script"], ["before", "cli"], ["during", "'FLEETD:NEXT'"], ["in PR", "vars.TRAIN_LABEL"]] as const) {
     test(`${mode}: the required job sees the label on synchronize (main moves ${when}, ${label})`, async () => {
       const w = world(mode);
       const { k } = w;
       k.gh.required = ["ci", "slow"];
-      const workflow = { ".github/workflows/ci.yml": label === "script" ? `on: pull_request
+      const workflow = { ".github/workflows/ci.yml": label === "script" || label === "cli" ? `on: pull_request
 jobs:
   ci:
     runs-on: ubuntu-latest
     outputs:
-      next: \${{ steps.labels.outputs.result }}
+      next: \${{ steps.gate.outputs.result }}
     steps:
-      - id: labels
-        uses: actions/github-script@v7
+      - id: gate
+        ${label === "cli" ? `run: |
+          next=$(gh pr view 1 --repo acme/storefront --json labels --jq 'any(.labels[]; .name == "fleetd:next")')
+          echo "result=$next" >> "$GITHUB_OUTPUT"` : `uses: actions/github-script@v7
         with:
-          script: return context.payload.pull_request.labels.some(l => l.name === "fleetd:next")
+          script: return context.payload.pull_request.labels.some(l => l.name === "fleetd:next")`}
   slow:
     needs: ci
     if: needs.ci.outputs.next == 'true'
@@ -229,6 +236,25 @@ test("main moving on during the review starts no new round where a merge isn't h
     expect(log(w)).toEqual(mode === "verify_after" ? ["rebase #1", "merge #1"] : ["rebase #1", "rebase #1", "merge #1"]);
     expect(w.reviewed).toEqual([`#1 ${first}`]);
   }
+});
+
+test("unknown mergeability waits without spending the checks that ran during review", async () => {
+  const w = world();
+  behind(w, 1);
+  await w.k.enqueue(1);
+  const reviewed = head(w, 1);
+  w.done.set(reviewed, "success");
+  w.k.commitMain({ later: "2" });
+  w.k.gh.pulls.get(1)!.mergeable = undefined;
+  w.reviews.set(1, "clean");
+  await passes(w, w.k.train, 1);
+  expect(w.k.change(1).state).toBe("ready");
+  expect(w.k.train.records.wait(w.k.change(1).changeId, "base_in")?.state).toBe("in");
+  expect(log(w)).toEqual(["rebase #1"]);
+  w.k.gh.pulls.get(1)!.mergeable = true;
+  await passes(w);
+  expect(w.k.change(1)).toMatchObject({ state: "merged", headSha: reviewed });
+  expect(log(w)).toEqual(["rebase #1", "merge #1"]);
 });
 
 test("a PR that has main already is reviewed as it is and starts nothing", async () => {

@@ -5,7 +5,7 @@
 // base was taken in BASE_IN_MS ago by the time it merges, or its host says it conflicts or must be up to date; in
 // "Test, then merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review
 // of the very patch (`gateReady`) and green checks on the very commit are asked for right before every merge.
-import { needsPrLabels } from "fleetd/hub/train/next_rules";
+import { needsPrLabels } from "fleetd/hub/train/pr_workflows";
 import { rebasesWithGit } from "fleetd/hub/train/host_rules";
 import { BASE_IN_MS, WAIT_BASE_IN as BASE_IN } from "fleetd/hub/train/states";
 import type { Change } from "fleetd/contracts";
@@ -28,7 +28,7 @@ export type Admitted = { sha: string; since?: number };
 /** Unknown workflows or PR files keep the normal label-then-update order. */
 export async function labelFirst(deps: TrainDeps, service: Service, team: string, change: Change, base: string): Promise<boolean> {
   try {
-    return needsPrLabels(await deps.github.workflowFiles(service, team, change.repo, base), await filesOf(deps, service, team, change));
+    return needsPrLabels(await deps.github.workflowFiles(service, team, change.repo, base), await filesOf(deps, service, team, change), { base, head: change.branch });
   } catch {
     return true;
   }
@@ -56,7 +56,9 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
   if ((await mergeDecision(deps, service, team, read, head)).by === "person") return { sha };
   try {
     // A migration must be checked against the original fork point before any rebase (./regen.ts).
-    const dir = (await regenerateConfig(deps, service, team, repo, pull.base.ref))?.migrations;
+    const config = await regenerateConfig(deps, service, team, repo, pull.base.ref);
+    if (config === null) return { sha };
+    const dir = config?.migrations;
     if (dir && (await deps.github.addedFiles(service, team, repo, change.prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { sha };
     const update = supported(await deps.github.rebase(service, team, repo, pull, merge), "bring a branch up to date");
     if (update.kind === "current") return { sha, since: now };

@@ -10,7 +10,7 @@ import { conflicts, held, type Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rebasesWithGit } from "./host_rules.ts";
 import { defaultBase } from "./next.ts";
-import { needsPrLabels } from "./next_rules.ts";
+import { needsPrLabels } from "./pr_workflows.ts";
 import { WAIT_BASE_IN } from "./records.ts";
 import { regenerateConfig, updateWithGit } from "./regen.ts";
 import { BASE_IN_MS } from "./states.ts";
@@ -24,9 +24,9 @@ const TRIES = 3;
 export type Admitted = { pull: Pull; since?: number };
 
 /** Unknown workflows or PR files keep the normal label-then-update order. */
-async function labelFirst(t: Train, change: Change, tip: string): Promise<boolean> {
+async function labelFirst(t: Train, change: Change, base: string, tip: string): Promise<boolean> {
   try {
-    return needsPrLabels(await t.workflowFilesAt(change.repo, tip), await t.changeFiles(change));
+    return needsPrLabels(await t.workflowFilesAt(change.repo, tip), await t.changeFiles(change), { base, head: change.branch });
   } catch {
     return true;
   }
@@ -46,7 +46,7 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
     const head = { ...change, headSha: pull.head.sha.toLowerCase() };
     if (pull.state !== "open" || pull.draft || held(pull) || base !== (await defaultBase(t, repo, pull))) return { pull };
     const tip = await host.branchSha(repo, base);
-    if (await labelFirst(t, head, tip)) return { pull };
+    if (await labelFirst(t, head, base, tip)) return { pull };
     const since = baseIn(t, head);
     if (since !== undefined) return { pull, since };
     if ((await t.mergeDecision(head)).by === "person") return { pull };
@@ -61,7 +61,9 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
     let update: Awaited<ReturnType<typeof updateWithGit>>;
     try {
       // Regeneration compares migrations against the original fork point. Leave it intact until that check.
-      const dir = (await regenerateConfig(t, repo, base))?.migrations;
+      const config = await regenerateConfig(t, repo, base);
+      if (config === null) return { pull };
+      const dir = config?.migrations;
       if (dir && (await host.addedFiles(repo, prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { pull };
       update = rebasesWithGit(repo) ? await updateWithGit(t, head, pull) : supported(await host.updateBranch(repo, prNumber, !merge && pull.rebaseable !== false), "bring a PR's branch up to date");
     } catch (error) {
@@ -93,11 +95,12 @@ export function keepBaseIn(t: Train, change: Change, { pull, since }: Admitted):
  * once, in "Merge, then verify", and not where its base requires it up to date and it is behind, it conflicts, or the
  * label is what runs some of its checks.
  */
-export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<boolean> {
+export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<boolean | "unknown"> {
   const { repo, changeId, headSha } = change;
   if (repoVerifying(t, repo, change.projectRef) && pull.mergeable_state !== "behind" && !conflicts(pull) && baseIn(t, change) !== undefined) {
     const tip = await hostApi(t, repo).branchSha(repo, pull.base.ref);
-    if (!(await labelFirst(t, change, tip))) {
+    if (!(await labelFirst(t, change, pull.base.ref, tip))) {
+      if (pull.mergeable_state === "unknown") return "unknown";
       t.records.setWait(changeId, WAIT_BASE_IN, headSha, "used");
       return true;
     }

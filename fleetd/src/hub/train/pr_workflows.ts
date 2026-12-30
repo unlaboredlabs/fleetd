@@ -166,6 +166,34 @@ export function runsOnPr(files: [string, string][], pr: PrShape, reads: (event: 
 }
 
 /**
+ * A job can read the PR's labels on synchronize without running again on labeled. Keep the label before the update
+ * when any workflow can do that, including through an external reusable workflow, or the merged workflows are unknown.
+ */
+export function needsPrLabels(workflows: [string, string][], changes: { path: string }[] | undefined, pr?: PrShape): boolean {
+  if (!changes || changes.some(({ path }) => path === "origin.ci.ts" || path.startsWith(".github/workflows/"))) return true;
+  return workflows.some(([path, text]) => {
+    // Origin supplies TypeScript. Leave any reference to labels for the ordinary post-review update.
+    if (path === "origin.ci.ts") return /label/i.test(text);
+    const doc = obj(parseYaml(text));
+    const jobs = obj(doc?.jobs);
+    if (!jobs) return true;
+    for (const job of Object.values(jobs)) {
+      const uses = obj(job)?.uses;
+      if (uses !== undefined && (typeof uses !== "string" || !uses.startsWith("./"))) return true;
+    }
+    const body = JSON.stringify(doc);
+    // CLI and API reads can gate a job too. Ignore issue query filters and workflows that never run on the PR.
+    if (/(?<![?&])\blabels\b|gh\s+pr\s+(?:view|list)\b/i.test(body) && (!pr || /\bworkflow_call\b/i.test(body) || runsOnPr([[path, text]], pr))) return true;
+    // Read decoded YAML scalars, including folded expressions. Normalize literal indexes and treat dynamic ones as unknown.
+    const source = body.replace(/\\[nrt]|\s/g, "").replace(/\['(\w+)'\]/g, ".$1");
+    // Scripts can pass the whole event to other code without naming a label in the workflow.
+    return /actions\/github-script@|context\??(?:\.payload|\[)|github[._]event_path/i.test(source)
+      || /toJSON\(\(*github(?:\)|\.event\b)/i.test(source)
+      || /github(?:\[|\.event\b(?:\.[\w*-]+)*(?:\.labels?\b|\[))/i.test(source.replace(/[()]/g, ""));
+  });
+}
+
+/**
  * Whether a workflow of `copies` runs on `pr`, each event by the copy GitHub reads for it: a push by the head's, a
  * `pull_request` by the head merged into the base, a `pull_request_target` by the base's, and any other by either. Reads
  * a fact only when it decides; one GitHub doesn't tell for sure counts as a run.

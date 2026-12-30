@@ -68,10 +68,10 @@ const CONFIG: FileSpec<Regenerate> = {
   unread: (repo, base, why) => `train: the regenerate config of ${repo} ${base} not read: ${why}`,
 };
 
-/** The base's `.fleetd/regenerate.json` (the hub's `regenerateConfig`): undefined without one, or unusable. */
-export async function regenerateConfig(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<Regenerate | undefined> {
+/** The base's `.fleetd/regenerate.json` (the hub's `regenerateConfig`): undefined without one, null on a failed or unusable read. */
+export async function regenerateConfig(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<Regenerate | undefined | null> {
   const read = await repoFile(deps.github, service, team, repo, base, CONFIG);
-  return read?.kind === "used" ? read.value : undefined;
+  return read?.kind === "used" ? read.value : read?.kind === "none" ? undefined : null;
 }
 
 /** Where the regeneration of the Change at its current head stands, if one began. */

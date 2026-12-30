@@ -28,7 +28,7 @@ const diffOf = (head: string) => `diff --git a/f.ts b/f.ts\nindex 1..2 100644\n-
 const CONFIG = { generated: ["bun.lock", "gen/"], run: ["bun install", "bun run gen"], migrations: "migrations" };
 
 /** GitHub as the stand-in holds it, per team. */
-type Hub = { pulls: Map<number, Pull>; runs: Map<string, CheckRun[]>; config: RepoFile | undefined; added: Map<number, string[]>; onBase: string[]; merges: string[] };
+type Hub = { pulls: Map<number, Pull>; runs: Map<string, CheckRun[]>; config: RepoFile | undefined; failRead?: boolean; added: Map<number, string[]>; onBase: string[]; merges: string[] };
 const hubs = new Map<string, Hub>();
 const hubOf = (t: string) => hubs.get(t) ?? (hubs.set(t, { pulls: new Map(), runs: new Map(), config: undefined, added: new Map(), onBase: [], merges: [] }), hubs.get(t)!);
 const github: TrainGithub = {
@@ -54,7 +54,14 @@ const github: TrainGithub = {
     (steps[t] ??= []).push(`mergeInto #${p?.number}${conflict ? " conflict" : ""}`);
     return conflict ? { kind: "conflict" } : { kind: "merged", sha: sha("e", p?.number ?? 0) };
   },
-  file: async (_s, t, _repo, path) => (path === ".fleetd/regenerate.json" ? hubOf(t).config : undefined),
+  file: async (_s, t, _repo, path) => {
+    if (path !== ".fleetd/regenerate.json") return undefined;
+    if (hubOf(t).failRead) {
+      hubOf(t).failRead = false;
+      throw new Error("temporarily unavailable");
+    }
+    return hubOf(t).config;
+  },
   addedFiles: async (_s, t, _repo, n) => hubOf(t).added.get(n) ?? [],
   pullFiles: async () => [],
   fileNames: async (_s, t) => hubOf(t).onBase,
@@ -283,6 +290,19 @@ ownTest("a machine that takes no agent work runs no team's script: the regenerat
     lastError: "conflicts with main, and the train could not regenerate its generated files: devbox, where the repo's checkout is, takes no agent work",
   });
   await db.admin`delete from machine_roles where team_id = ${a.id}`;
+});
+
+ownTest("a failed config read at admission leaves the branch alone until the migration check", async ({ a }) => {
+  hubOf(a.id).failRead = true;
+  hubOf(a.id).onBase = ["0008_orders.sql"];
+  hubOf(a.id).added.set(8, ["migrations/0005_orders.sql"]);
+  script[a.id] = { exitCode: 3, outputTail: "fleetd-regenerate: it adds a duplicate migration\n" };
+  pr(a.id, 8);
+  const id = await reviewed(a.id, 8);
+  expect(hubOf(a.id).failRead).toBe(false);
+  expect(steps[a.id] ?? []).toEqual([]);
+  await settle(a.id);
+  expect((await change(a.id, id)).state).toBe("needs_rebase");
 });
 
 ownTest("a PR whose migration is named as one its base took, with other content, goes back to its writer, though it conflicts with nothing", async ({ a }) => {

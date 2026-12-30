@@ -2214,6 +2214,7 @@ export class Train {
       label = { kind: "before" };
     } else label = await next.label(this, repo, change.prNumber, hasLabel(pull, NEXT_LABEL));
     const asItIs = await goesAsItIs(this, change, pull);
+    if (asItIs === "unknown") return this.cantRebase(rebasing, "the host is still checking whether the branch merges into its base");
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
