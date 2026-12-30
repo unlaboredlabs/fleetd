@@ -63,6 +63,7 @@ export class ProgramHost {
   #tools = 0;
   #active?: string;
   #runEpoch = 0;
+  #interruptedRequest?: string;
   readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
   /** Why Antigravity on a Google sign-in got no plan or no models. */
@@ -105,7 +106,7 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker);
+    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker, id => this.#interruptedRequest === id);
     let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
@@ -435,7 +436,11 @@ export class ProgramHost {
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
       // After a kill the program can ask once more with the command result. Never let a
       // model answer start new work on the interrupted turn while its files are still copying.
-      if (stopped() || (this.#active && this.#runEpoch !== epoch)) return send.resolve(false);
+      const run = this.#active ?? this.#pending[0]?.id;
+      if (stopped() || (this.#active && this.#runEpoch !== epoch)) {
+        this.#interruptedRequest = run;
+        return send.resolve(false);
+      }
       if (this.#active) {
         ran = this.#ran;
       } else {
@@ -452,7 +457,9 @@ export class ProgramHost {
       // The model answers meanwhile. Nothing of that reaches the program before this is through. Only OpenCode's question
       // waits: its relay takes each one it gets for read by the model, with a steering message in it.
       if (!relayed) go();
-      if (!await this.#checkpoint(body, false, epoch)) {
+      const saved = await this.#checkpoint(body, false, epoch);
+      if (stopped()) this.#interruptedRequest = run;
+      if (!saved) {
         send.resolve(false);
         return "conflict";
       }

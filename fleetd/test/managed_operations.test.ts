@@ -55,6 +55,25 @@ test("a reconnect joins one operation, resumes each pipe and repeats only unconf
   expect(second.sent.at(-1)).toEqual({ t: "saved", op });
 });
 
+for (const lost of [false, true]) test(`Stop reaches a pending command before it has taken input${lost ? ", even if its begin was lost" : ""}`, async () => {
+  const ops = new Operations();
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
+  ops.begin(shell, () => {});
+  const begin = service.sent.at(-1)!;
+  if (begin.t !== "begin") throw new Error("no command");
+  const stopping = ops.stop(false);
+  expect(service.sent.at(-1)).toMatchObject({ t: "follow", op: begin.op, interrupted: true });
+  if (lost) {
+    service.close();
+    const next = connect(ops);
+    next.send({ t: "ready", holder: 1, length: 0 });
+    next.send({ t: "unknown", op: begin.op });
+    expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
+  } else service.send({ t: "end", op: begin.op, result: { how: "not run", why: "stopped" }, output: [0, 0] });
+  await stopping;
+});
+
 test("Stop marks a pending follow without waiting for taken after reconnect", async () => {
   const ops = new Operations();
   const first = connect(ops);

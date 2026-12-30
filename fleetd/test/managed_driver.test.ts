@@ -766,6 +766,23 @@ test("Stop marks a model gate already waiting for files, including its replay on
   expect(f.service.gates.at(-1)).toBe(true);
 }, 15000);
 
+for (const how of ["Stop", "Send now"]) test(`claude: a local 409 after ${how} cancels the turn without an API error`, async () => {
+  const f = await fixture("claude");
+  f.service.hold = true;
+  f.service.reply = spent.claude;
+  f.client.send({ Send: { text: "hold for joined send try model", run_id: "old", mode: "plain" } });
+  await until(() => !!f.service.through && f.events.some(e => e.RunStarted));
+  if (how === "Stop") f.client.send("Interrupt");
+  else f.client.send({ Send: { text: "finish", run_id: "next", mode: "now" } });
+  await until(() => f.service.gates.includes(true));
+  f.service.hold = false;
+  f.service.through!();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "old"));
+  expect(f.seen()).toContain("retry false");
+  expect(f.events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(f.events.find(e => e.RunEnded)?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } });
+}, 15000);
+
 test("claude: Send now joined to the current turn still waits for the files and answers both messages", async () => {
   const f = await fixture("claude");
   f.service.reply = spent.claude;

@@ -30,7 +30,7 @@ export interface Program {
   /** All paths when a single file_change item stands for a patch to several files. */
   paths?: WeakMap<object, string[]>;
   conversation(home: string, mask: (lines: string) => string, ops: Operations, maskBytes?: (bytes: Uint8Array) => boolean): Conversation;
-  start(restored: string | undefined, doors: Box["doors"], requestMasker: () => Masker): {
+  start(restored: string | undefined, doors: Box["doors"], requestMasker: () => Masker, interruptedRequest?: (run: string) => boolean): {
     cwd?: string; signIn?: SignIn; args: string[]; env: Record<string, string>; driver: Driver;
     /** A program driven over its own socket instead of its standard streams. */
     attach?(child: ChildProcess): ChildProcess;
