@@ -766,7 +766,7 @@ for (const how of ["Stop", "Send now"]) for (const first of ["old", "new"]) test
   client.send({ Send: { text: first === "old" ? "hold late end extra request" : "hold late end", run_id: "old", mode: "plain" } });
   await until(() => events.some(e => e.RunStarted?.run_id === "old"));
   if (how === "Stop") client.send("Interrupt");
-  const text = first === "new" ? "late start try model before extra request" : "late start try model";
+  const text = first === "new" ? "late start try model before extra request slow stdout" : "late start try model";
   client.send({ Send: { text, run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
   await until(() => events.some(e => e.RunEnded?.run_id === "next"));
   expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
@@ -789,6 +789,53 @@ test("claude: Send now counts a discarded answer for the new turn when both turn
   expect(counted(events)).toEqual([["next", took.claude]]);
   expect(models(service)).toBe(2); // The question and the conflict warning.
 }, 15000);
+
+test("claude: two Send now messages can both overtake the interrupted turns' stdout", async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  client.send({ Send: { text: "hold late end middle", run_id: "middle", mode: "now" } });
+  const text = "late start try model last";
+  client.send({ Send: { text, run_id: "last", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "last"));
+  expect(events.flatMap(e => e.RunStarted?.run_id ?? [])).toEqual(["old", "middle", "last"]);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: title requests before and after the old result cannot take the next question after ${how}`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold title", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (how === "Stop") {
+    // Even an exact match for a send awaiting withdrawal belongs to the old epoch.
+    client.send({ Send: { text: "Generate a short title", run_id: "queued", mode: "boundary" } });
+    await until(() => events.some(e => e.Queued?.run_id === "queued"));
+    client.send("Interrupt");
+  }
+  service.refused.push("/work/a");
+  const text = "late start try model";
+  client.send({ Send: { text, run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(seen()).toContain("before end 409");
+  expect(seen()).toContain("after end 409");
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text, expect.stringContaining("Read them again")]);
+}, 15000);
+
+test("claude: Stop releases a matching request waiting for late stdout", async () => {
+  const { client, service, events, seen, request } = await fixture("claude");
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const text = "hold late start late end";
+  client.send({ Send: { text, run_id: "next", mode: "now" } });
+  await until(() => seen().includes(text));
+  const answer = request({ messages: [{ role: "user", content: text }] });
+  await Bun.sleep(50);
+  client.send("Interrupt");
+  expect((await answer).status).toBe(409);
+  expect(service.requests).toEqual([]);
+});
 
 test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {
   const f = await question("claude");
@@ -825,12 +872,12 @@ for (const conflict of [false, true]) for (const how of ["Stop", "Send now"]) te
   expect(f.events.find(e => e.RunEnded)?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } });
 }, 15000);
 
-test("claude: Send now joined to the current turn still waits for the files and answers both messages", async () => {
+for (const text of ["join this send", "join this send late join"]) test(`claude: Send now joined to the current turn still waits for the files and answers both messages (${text})`, async () => {
   const f = await fixture("claude");
   f.service.reply = spent.claude;
   f.client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
   await until(() => f.events.some(e => e.RunStarted?.run_id === "old"));
-  f.client.send({ Send: { text: "join this send", run_id: "next", mode: "now" } });
+  f.client.send({ Send: { text, run_id: "next", mode: "now" } });
   await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
   expect(f.events.some(e => e.Joined?.run_id === "next")).toBe(true);
   expect(f.events.some(e => e.SendNow?.outcome === "delivering")).toBe(true);

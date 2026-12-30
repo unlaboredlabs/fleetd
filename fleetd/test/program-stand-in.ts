@@ -30,7 +30,8 @@ const internal = (op: string, body: object) => fetch(`http://localhost/v1interna
 let planned = true;
 
 let active: string | undefined;
-let lateEnd: unknown;
+const late: unknown[] = [];
+let joining = "";
 let activeText = "";
 const extraRequest = () => model([{ type: "tool_result", tool_use_id: "command", content: "stopped" }]);
 async function model(text: unknown, name?: string) {
@@ -48,18 +49,27 @@ for await (const raw of console) {
   if (type === "user") {
     const text = JSON.stringify(message.content);
     note("input " + uuid);
+    if (message.content === "Generate a short title") {
+      emit({ type: "command_lifecycle", command_uuid: uuid, state: "queued" });
+      continue;
+    }
     if (text.includes("hold for joined send")) emit({ type: "system", subtype: "init", model: "claude-opus-5-6", cwd: "/work", session_id: "s", tools: ["Bash"], capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1", "interrupt_send_now_v1"] });
     if (text.includes("join this send")) {
       receive(text);
+      joining = message.content;
       emit({ type: "command_lifecycle", command_uuid: uuid, state: "queued" });
-      emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+      if (!joining.includes("late join")) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
       continue;
     }
     active = uuid;
     activeText = text;
     receive(text);
     const lateStart = text.includes("late start");
-    if (!lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+    const start = { type: "command_lifecycle", command_uuid: uuid, state: "started" };
+    if (!lateStart) {
+      if (late.length) late.push(start);
+      else emit(start);
+    }
     if (text.includes("hold edit")) {
       emit({ type: "assistant", message: { id: "reply", content: [{ type: "tool_use", id: "write", name: "Write", input: { file_path: "/work/a", content: "x" } }] } });
       emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "write", content: "ok" }] } });
@@ -67,15 +77,19 @@ for await (const raw of console) {
     if (text.includes("try model") || text.includes("Read them again")) {
       const answer = model(message.content, lateStart ? "model-1" : undefined);
       // The next HTTP request overtakes stdout, but stdout itself stays in order.
-      if (lateEnd) {
+      if (late.length) {
         const extra = text.includes("extra request") && extraRequest();
-        await Bun.sleep(100);
-        emit(lateEnd);
-        lateEnd = undefined;
+        await Bun.sleep(text.includes("slow stdout") ? 1250 : 100);
+        if (late.length > 1) {
+          // Deliver the intermediate start in the same read as the previous result.
+          console.log(late.splice(0, 2).map(line => JSON.stringify(line)).join("\n"));
+          await Bun.sleep(50);
+        }
+        late.splice(0).forEach(emit);
         await extra;
       }
       const status = await answer;
-      if (lateStart) emit({ type: "command_lifecycle", command_uuid: uuid, state: "started" });
+      if (lateStart) emit(start);
       if (status !== 200) {
         emit({ type: "result", subtype: "success", terminal_reason: "api_error", is_error: true, result: "API Error: " + status, api_error_status: status, user_message_uuid: uuid });
         active = undefined;
@@ -98,13 +112,28 @@ for await (const raw of console) {
     note(request.subtype);
     if (request.send_now) {
       emit({ type: "control_response", response: { subtype: "success", request_id, response: { send_now: "delivering" } } });
-      const status = await model("joined");
+      const result = { type: "tool_result", tool_use_id: "command", content: "done" };
+      appendFileSync(path, JSON.stringify({ message: { content: [result] } }) + "\n");
+      const answer = model([result, { type: "text", text: "The user sent a new message while you were working:\n" + joining }]);
+      if (joining.includes("late join")) {
+        await Bun.sleep(100);
+        emit({ type: "command_lifecycle", command_uuid: request.message_uuid, state: "started" });
+      }
+      const status = await answer;
       emit({ type: "result", subtype: "success", is_error: status !== 200, api_error_status: status === 200 ? undefined : status, result: "done", user_message_uuid: active });
       active = undefined;
+    } else if (request.subtype === "cancel_async_message") {
+      emit({ type: "command_lifecycle", command_uuid: request.message_uuid, state: "cancelled" });
     } else if (request.subtype === "interrupt" && active) {
       if (activeText.includes("extra request")) await extraRequest();
       const end = { type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active };
-      if (activeText.includes("late end")) lateEnd = end;
+      if (activeText.includes("title")) {
+        const before = model("Generate a short title");
+        await Bun.sleep(50);
+        emit(end);
+        note("before end " + await before);
+        note("after end " + await model("Generate another title"));
+      } else if (activeText.includes("late end")) late.push(end);
       else emit(end);
     }
   }
