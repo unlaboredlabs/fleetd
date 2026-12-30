@@ -69,6 +69,8 @@ export class ProgramHost {
   #unready?: { code: number; message: string };
   /** The newest run and its start. */
   #ran?: { id: string; ms: number };
+  /** A run sent while idle whose `RunStarted` has not reached `#event` yet. */
+  #starting?: string;
   /** Ends each answer that is thrown away but still being read. */
   readonly #unused = new Set<() => void>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
@@ -211,6 +213,10 @@ export class ProgramHost {
       cmd = { Send: { ...cmd.Send, text: this.#notice + "\n\n" + cmd.Send.text } };
       this.#notice = undefined;
     }
+    if (typeof cmd === "object" && "Send" in cmd && !this.#active && !this.#starting) {
+      this.#starting = cmd.Send.run_id;
+      this.#ran = { id: cmd.Send.run_id, ms: Date.now() };
+    }
     session.command(cmd);
   }
 
@@ -255,6 +261,7 @@ export class ProgramHost {
       const owner = (id: string) => this.#continuations.get(id) ?? id;
       if ("RunStarted" in e) {
         this.#active = owner(e.RunStarted.run_id);
+        this.#starting = undefined;
         this.#runEpoch = epoch;
         if (this.#ran?.id !== this.#active) this.#ran = { id: this.#active, ms: Date.now() };
         if (this.#continuations.has(e.RunStarted.run_id)) return;
@@ -264,11 +271,15 @@ export class ProgramHost {
       if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
       if ("Item" in e && e.Item.runId) e.Item.runId = owner(e.Item.runId);
       if ("Usage" in e) e.Usage.run_id = owner(e.Usage.run_id);
-      if ("Withdrawn" in e) e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
+      if ("Withdrawn" in e) {
+        e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
+        if (e.Withdrawn.run_id === this.#starting) this.#starting = undefined;
+      }
       if ("Spans" in e) for (const span of e.Spans) if (span.runId) span.runId = owner(span.runId);
       if ("RunEnded" in e) {
         const id = e.RunEnded.run_id;
         e.RunEnded.run_id = owner(id);
+        if (e.RunEnded.run_id === this.#starting) this.#starting = undefined;
         const outcome = e.RunEnded.outcome;
         if (typeof outcome === "object" && "Superseded" in outcome) outcome.Superseded.by = owner(outcome.Superseded.by);
         this.#continuations.delete(id);
@@ -345,7 +356,7 @@ export class ProgramHost {
       if (this.#warning === text && end) throw new Error("conflict warning never reached the model");
       if (this.#warning !== text) {
         this.#warning = text;
-        if (!end) this.#retry = this.#active;
+        if (!end) this.#retry = this.#active ?? this.#starting;
         return false;
       }
     }
@@ -403,7 +414,8 @@ export class ProgramHost {
       this.#unused.add(stop);
       void usage.then(usage => {
         this.#unused.delete(stop);
-        if (usage && ran) this.#count(ran, model, usage);
+        const who = ran ?? this.#ran;
+        if (usage && who) this.#count(who, model, usage);
       });
     } };
   }

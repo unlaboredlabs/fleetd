@@ -591,9 +591,10 @@ for (const kind of ["claude", "codex"] as const) {
   test(`${kind}: stop during the save gives up the question, and its answer goes nowhere`, async () => {
     const service = new Service();
     const given = Promise.withResolvers<void>();
+    const chunk = Buffer.from(await spent[kind]().text());
     service.reply = request => {
       request.signal.addEventListener("abort", () => given.resolve());
-      return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+      return new Response(new ReadableStream({ start(c) { c.enqueue(chunk); } }));
     };
     const f = await question(kind, service, "run");
     await Bun.sleep(50);
@@ -662,12 +663,13 @@ for (const kind of ["claude", "codex"] as const) {
   }, 15000);
 
   test(`${kind}: a thrown-away answer that is still coming ends with a stop and with the session`, async () => {
+    const chunk = Buffer.from(await spent[kind]().text());
     for (const end of ["stop", "session"]) {
       const service = new Service();
       let ended = false;
       service.reply = request => {
         request.signal.addEventListener("abort", () => ended = true);
-        return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+        return new Response(new ReadableStream({ start(c) { c.enqueue(chunk); } }));
       };
       service.refused.push("/work/a");
       const f = await question(kind, service, "run");
@@ -682,6 +684,18 @@ for (const kind of ["claude", "codex"] as const) {
     }
   }, 15000);
 }
+
+test("claude: a model call that beats RunStarted still counts a thrown-away answer and retries a conflict", async () => {
+  const service = new Service();
+  service.reply = spent.claude;
+  service.refused.push("/work/a");
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "run", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "run"));
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["run", took.claude]]);
+  expect(f.seen()).toContain("Read them again: /work/a");
+}, 15000);
 
 test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
   const usage = [

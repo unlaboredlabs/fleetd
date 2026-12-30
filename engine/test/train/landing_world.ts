@@ -192,13 +192,22 @@ export class World {
     throw new Error(`not done: ${(await this.records()).map((c) => `${c.changeId} ${c.state} ${c.lastError ?? ""}`).join("; ")}`);
   }
   /** The repo worker gets the line once all the reviews have arrived. This also fixes the order of
-   * the review comment and the first step for the ordered GitHub transcript. */
+   * concurrent outside jobs (`train.people` before `train.spawn*`, `train.post` before `train.step`)
+   * for the ordered GitHub transcript. */
   async finishReviews(): Promise<void> {
     await this.until(async () => (await this.records()).every((c) => c.state === "ready") &&
       !(await this.db.admin`select 1 from jobs where team_id = ${this.teamId} and kind = 'train.post'`).length, async () => {
+      // The people read and reviewer launch are due together. Give the read its own turn so the
+      // host transcript is reproducible even when the two workers get their connections in reverse.
+      await this.db.admin`update jobs set due_at = case when exists (
+        select 1 from jobs where team_id = ${this.teamId} and kind = 'train.people' and due_at <= now()
+      ) then 'infinity'::timestamptz else now() end where team_id = ${this.teamId}
+        and kind in ('train.spawn', 'train.spawn_restored', 'train.spawn_required')
+        and (due_at <= now() or due_at = 'infinity'::timestamptz)`;
       await this.db.admin`update jobs set due_at = 'infinity' where team_id = ${this.teamId} and kind = 'train.step'`;
     });
-    await this.db.admin`update jobs set due_at = now() where team_id = ${this.teamId} and kind = 'train.step'`;
+    await this.db.admin`update jobs set due_at = now() where team_id = ${this.teamId}
+      and (kind = 'train.step' or (kind in ('train.spawn', 'train.spawn_restored', 'train.spawn_required') and due_at = 'infinity'::timestamptz))`;
   }
   /** Goes on for `ms` of the world's time. */
   async pass(ms: number): Promise<void> {
