@@ -1055,7 +1055,7 @@ test("dispatch seam routes C-numbers (isOwn) to the fleetd-stored backend and PR
   };
 
   // Without `own` wired, C-numbers fail plainly rather than hitting GitHub.
-  const withoutOwn = defaultThreads(appDeps);
+  const withoutOwn = { github: defaultThreads(appDeps).github };
   await expect(listThreads(withoutOwn, one.service, a, REPO, ownNum)).rejects.toThrow(/C7/);
   expect(graphqlCalls).toHaveLength(0);
 
