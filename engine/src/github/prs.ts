@@ -889,7 +889,10 @@ export async function prGet(
   if (local && detail) {
     detail.pull.statusCheckRollup = record.checks.map(({ name, result, url, at }) => ({
       name, conclusion: result, detailsUrl: url, completedAt: at,
-      status: ["queued", "pending", "requested", "waiting", "in_progress"].includes(result) ? "queued" : "completed",
+      // Neutral blocks a direct landing. Keep the actual conclusion alongside the failed status.
+      ...(result === "neutral" ? { state: "FAILURE" } : {
+        status: ["queued", "pending", "requested", "waiting", "in_progress"].includes(result) ? "queued" : "completed",
+      }),
     }));
     pr.checks = join.checksSummary(detail.pull.statusCheckRollup);
   }

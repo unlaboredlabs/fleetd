@@ -148,6 +148,8 @@ ownTest("withdraw keeps the branch, and undo opens an independently reviewed cha
     expect(await ada.call("pr_get", input)).toMatchObject({ pr: { title: "Add cart", hold: { by: { person } } }, body: "Cart" });
     expect(await ada.call<{ ok: boolean }>("pr_hold", { ...input, hold: false })).toEqual({ ok: true });
     expect(await ada.call<{ ok: boolean }>("pr_withdraw", input)).toEqual({ ok: true });
+    expect((await ada.call<PrGetOutput>("pr_get", input)).can).not.toContain("open_on_host");
+    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ refused: { code: "invalid" } });
     expect(refs.get("work")).toBe(tip);
     expect((await service.db.transaction(a, (tx) => own.get(tx, repo, direct.number)))?.closedMs).toBe(clock.now());
     await service.db.transaction(a, (tx) => own.landed(tx, repo, direct.number, tip, clock.now()));
@@ -206,6 +208,12 @@ ownTest("a person sees a direct change's failing then passing checks before allo
   await reviewed(a, number);
   await settle(a);
   expect((await get()).checks).toMatchObject([{ name: "check", state: "failing" }]);
+  h.runs.set(head, [run("check", "neutral")]);
+  await settle(a);
+  const neutral = await get();
+  expect(neutral.can).not.toContain("merge");
+  expect(neutral.pr.checks).toMatchObject({ state: "failing", passed: 0, failed: 1 });
+  expect(neutral.checks).toMatchObject([{ name: "check", state: "failing", conclusion: "neutral" }]);
   h.runs.set(head, [run("check", "success")]);
   await settle(a);
   const ready = await get();
@@ -214,7 +222,7 @@ ownTest("a person sees a direct change's failing then passing checks before allo
   expect(ready.record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
   const checks = ["skipped", "not_started", "neutral"].map((result) => ({ name: result, result, sha: head }));
   await db.admin`update train_waits set state = ${JSON.stringify({ checks })} where team_id = ${a} and kind = 'change_checks'`;
-  expect((await get()).pr.checks).toMatchObject({ pending: 0, notRun: 2, passed: 1 });
+  expect((await get()).pr.checks).toMatchObject({ pending: 0, notRun: 2, passed: 0, failed: 1 });
   expect(await ada.call("pr_comment", { repo, number, text: "Why?" })).toHaveProperty("thread");
   const held = await get();
   expect(held.can).not.toContain("merge");
@@ -381,6 +389,7 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
   const tip = sha("a", 3);
   const landed = sha("c", 3);
   const refs = new Map([["second", sha("e", 4)], ["main", sha("d", 5)]]);
+  let opened = 0;
   const github = withOwn({
     ...deps.github,
     createBranch: async (_s, _t, _r, name, sha) => { refs.set(name, sha); },
@@ -390,6 +399,7 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     },
     openPull: async (_s, _t, _r, branch, base, _title, body, draft) => {
       expect(draft).toBe(true);
+      opened++;
       expect(body).toContain(`Landed as ${landed}`);
       expect(refs.get(branch)).toBe(landed);
       expect(refs.get(base)).toBe("b".repeat(40));
@@ -400,7 +410,8 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     defaultBranch: async () => "main", files: async () => [], point: async () => {}, advance: async () => {}, make: async () => tip,
     drop: async (_s, _t, _r, name, at) => { expect(refs.get(name)).toBe(at); refs.delete(name); },
   });
-  const live = await instance(db, "late", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
+  const areas = AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area);
+  const live = await instance(db, "late", { clock, areas });
   try {
     const { service } = live;
     pr(a, 38, { state: "closed", merged: true, base: { ref: "release" }, merge_commit_sha: tip });
@@ -422,10 +433,21 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("open_on_host");
     expect(await ada.call("pr_open_on_host", input)).toHaveProperty("refused");
     refs.delete("second");
-    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
+    // The client never retries. Another instance must recover the draft and drop both refs.
     expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
+    const worker = await instance(db, "recover", { clock, areas });
+    try {
+      await drain([worker]);
+      await github.pull(worker.service, a, repo, second);
+      expect((await github.openPulls(worker.service, a, repo)).map((p) => p.number)).not.toContain(39);
+      await drain([worker]);
+    } finally {
+      await worker.stop();
+    }
+    expect(await service.db.transaction(a, (tx) => own.get(tx, repo, second))).toMatchObject({ hostPr: 39, hostClosed: true });
     expect((await service.db.transaction(a, (tx) => own.get(tx, repo, reused)))?.hostPr).toBeUndefined();
-    await drain([live]);
+    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
+    expect(opened).toBe(1);
     expect(hubOf(a).pulls.get(39)?.state).toBe("closed");
     expect([...refs.keys()]).toEqual(["main"]);
   } finally {

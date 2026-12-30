@@ -30,7 +30,8 @@ async function link(tx: Tx, service: Service, change: own.OwnChange, hostPr: num
   const [linked] = await tx`update own_changes set host_pr = ${hostPr}
     where repo = ${repo} and number = ${number} and host_pr is null and host_marker = ${change.hostMarker!} returning landed_sha`;
   if (linked) await event(tx, service, repo, number, hostPr, false);
-  if (linked?.landed_sha) await addJob(tx, CLOSE_DRAFT, { repo, number });
+  // A snapshot already has its job. A live draft may have landed while GitHub was opening it.
+  if (linked?.landed_sha && !change.landedSha) await addJob(tx, CLOSE_DRAFT, { repo, number });
 }
 
 // GitHub needs two named refs. After landing, the writer's branch may belong to a newer
@@ -91,6 +92,7 @@ export async function draftLink(host: TrainGithub, { service, team }: Omit<Call,
   if (!isOwn(number)) return { url: prUrl(repo, number) };
   const row = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
   if (!row) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
+  if (row.closedMs !== undefined && !row.landedSha) throw new ToolError("invalid", "This change was withdrawn.");
   const change = await recoverDraft(host, service, team, row);
   if (change.hostPr) return { url: prUrl(repo, change.hostPr) };
   return createDraft(host, service, team, change);
@@ -103,6 +105,8 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
     const [opened] = await tx`update own_changes set host_marker = ${id} where repo = ${repo} and number = ${number}
       and host_pr is null and (host_marker is null or host_marker = ${id}) returning number`;
     if (!opened) throw new ToolError("invalid", "This change is being updated.");
+    // Landed changes have no more train reads to recover a lost create response.
+    if (change.landedSha && !change.hostMarker) await addJob(tx, CLOSE_DRAFT, { repo, number, snapshot: id });
   });
   const status = change.landedSha ? `Landed as ${change.landedSha}.` : "It will merge in fleetd.";
   const body = `This draft follows ${changeLabel(number)}. ${status}\n\n${marker(id)}\n\n${change.body}`;
@@ -137,13 +141,13 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
   if (!hostPr) {
     // The service may have died after storing the marker but before sending the
     // request. Finish that write on the next train read, outside the page's lease.
-    if (!change.hostMarker || change.closedMs !== undefined) return change;
+    if (!change.hostMarker || (change.closedMs !== undefined && !change.landedSha)) return change;
     const lease = await service.db.transaction(team, (tx) => take(tx, service, team, actionKey(repo, number)));
     if (!lease) return change;
     lease.start();
     try {
       const current = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
-      if (!current?.hostMarker || current.hostPr || current.closedMs !== undefined) return current ?? change;
+      if (!current || current.hostMarker !== change.hostMarker || current.hostPr || (current.closedMs !== undefined && !current.landedSha)) return current ?? change;
       await createDraft(host, service, team, current);
       return (await service.db.transaction(team, (tx) => own.get(tx, repo, number)))!;
     } finally {
@@ -181,10 +185,16 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
   });
 }
 
-// Queued in the landing transaction, so an unavailable GitHub can be retried without repeating the landing.
+// Queued at landing, or before creating a snapshot of an already landed change.
 export const closeDraft = (host: TrainGithub) => outsideJob(async ({ service, team }, job) => {
-  const { repo, number } = job.data as { repo: string; number: number };
-  const change = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
+  const { repo, number, snapshot: id } = job.data as { repo: string; number: number; snapshot?: string };
+  let change = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
+  if (id && change?.hostMarker !== id) return;
+  if (id && change && !change.hostPr) {
+    change = await syncDraft(host, service, team, change);
+    if (change.hostMarker !== id) return;
+    if (!change.hostPr) throw new Error("Waiting for the draft to open");
+  }
   if (!change?.landedSha || !change.hostPr || change.hostClosed) return;
   const hostPr = change.hostPr;
   const pull = await host.pull(service, team, repo, hostPr);
