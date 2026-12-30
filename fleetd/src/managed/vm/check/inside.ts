@@ -10,6 +10,7 @@
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
+import { repoKeyOf } from "../../../shared/git_host.ts";
 import { programs } from "../../driver/index.ts";
 import { Repos } from "../../repo/repos.ts";
 import { ADMIT, capacity } from "../guest/disk.ts";
@@ -624,7 +625,7 @@ await wall("a new agent gets the space of an idle repository copy before the mac
   const dir = `${DATA}/repos`;
   const copy = `${dir}/copies/1`;
   mkdirSync(copy, { recursive: true });
-  writeFileSync(`${copy}/copy.json`, JSON.stringify({ n: 1, repo: "github.com/example/repo", commit: "a".repeat(40), used: 1, bytes: 2 ** 31 }));
+  writeFileSync(`${copy}/copy.json`, JSON.stringify({ n: 1, repo: repoKeyOf("example/repo"), commit: "a".repeat(40), used: 1, bytes: 2 ** 31 }));
   same((await output(["fallocate", "-l", "2G", `${copy}/files`])).code, 0, "making the copy");
   const repos = await Repos.open({ dir, owner: BOX_USER, keep: ADMIT });
   const { space, admit } = capacity(repos, all.disks);
