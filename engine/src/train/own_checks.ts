@@ -73,12 +73,11 @@ export async function directCi(host: TrainGithub, service: Service, team: string
   const ruled = await ruledRuns(host, service, team, repo, base, sha, reports, true);
   if (ruled.read.kind === "red" && ruled.read.runs.some((r) => r.conclusion === "skipped")) return { ...ci, read: ruled.read };
   if (strict.kind === "red") return { ...ci, read: strict };
-  // GitHub identifies the creator of a commit status, not its App. A login cannot prove an App pin.
+  // A status cannot prove an App pin. The check run can still start, so explain the missing source at timeout.
   for (const { name, appId } of required.sources ?? []) {
     if (runs.some((r) => r.name === name && r.app?.id === appId)) continue;
     if (statuses.some((s) => s.context === name && s.state !== "pending")) {
-      const why = `${name} (GitHub does not identify the App behind this status. Use a check run from App ${appId}.)`;
-      return { ...ci, read: { kind: "red", runs: [{ id: 0, status: "completed", conclusion: "failure", name: why }] } };
+      ruled.missing.push(`${name} from App ${appId} (GitHub does not identify the App behind the commit status)`);
     }
   }
   if (ci.read.kind === "red") return ci;

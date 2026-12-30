@@ -10,6 +10,7 @@ import type { Pull } from "../../src/train/host.ts";
 import { goneChecks, lastCheck, writerWithoutCi } from "../../src/train/no_ci.ts";
 import { fastOf, judge } from "../../src/train/settings.ts";
 import { directCi, passed } from "../../src/train/own_checks.ts";
+import { stalled, stallWhy } from "../../src/train/stall.ts";
 import { ruledRuns } from "../../src/train/ruled.ts";
 import { instance, type TestDb, team, startPair, stopCluster } from "../harness.ts";
 
@@ -366,10 +367,18 @@ test("a status without a verifiable App cannot stand in for a pinned check", asy
     [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses: [{ context, state: "success", creator: { login: "ci[bot]" } }] },
     [`${REPO}/rules/branches/main`]: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context, integration_id: 12345 }] } }],
   };
-  const read = async () => (await directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read;
-  expect(await read()).toMatchObject({ kind: "red", runs: [{ name: "external-ci (GitHub does not identify the App behind this status. Use a check run from App 12345.)" }] });
-  answers[`${REPO}/commits/${HEAD}/check-runs`] = { total_count: 1, check_runs: [{ id: 1, name: context, app: { id: 12345 }, status: "completed", conclusion: "success", head_sha: HEAD }] };
-  expect((await read()).kind).toBe("green");
+  const poll = (...runs: CheckRun[]) => {
+    answers[`${REPO}/commits/${HEAD}/check-runs`] = { total_count: runs.length, check_runs: runs };
+    return directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1");
+  };
+  const prepare = { id: 1, name: "prepare", app: { id: 12345 }, status: "in_progress", head_sha: HEAD };
+  expect((await poll(prepare)).read.kind).toBe("pending");
+  const done = { ...prepare, status: "completed", conclusion: "success" };
+  const waiting = await poll(done);
+  expect(waiting.read.kind).toBe("pending");
+  const timeout = stalled(waiting, NOW, NOW + 45 * MIN);
+  expect(timeout && stallWhy(timeout)).toContain("external-ci from App 12345 (GitHub does not identify the App behind the commit status)");
+  expect((await poll(done, { ...done, id: 2, name: context })).read.kind).toBe("green");
 });
 
 test("the final direct check enforces the required App and the repo's current fast checks", async () => {
