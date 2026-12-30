@@ -315,6 +315,7 @@ export async function prComment(
   call: Outside,
   input: PrCommentInput,
   sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms),
+  writerTaskId?: string,
 ): Promise<PrCommentOutput> {
   const { repo, request, clientRequestId } = validateCommentInput(input);
   const { project, number, change } = await target(call, repo, input.number, request.replyTo);
@@ -323,7 +324,7 @@ export async function prComment(
   const next = commentNext(request.replyTo !== undefined);
 
   if (clientRequestId === undefined) {
-    const result = await backend.comment(call.service, call.team, repo, number, call.caller, request);
+    const result = await backend.comment(call.service, call.team, repo, number, call.caller, request, writerTaskId);
     const unkeyedHash = createHash("sha256").update(result.comment.id).digest("hex").slice(0, 32);
     await call.service.db.transaction(call.team, async (tx) => {
       await told.keep(tx, repo.toLowerCase(), `comment:${number}:u:${unkeyedHash}`, call.clock.now(), { status: "done", result } satisfies IdemRecord);

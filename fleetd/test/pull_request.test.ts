@@ -11,7 +11,8 @@ import { hubReads, readHead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { agentPullRequest } from "../src/hub/tasks/pull_request.ts";
 import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
-import { GhError, type Pull } from "../src/hub/train/github.ts";
+import { repoOf } from "../src/hub/github_app/gh.ts";
+import { GhError, type Pull, TrainGitHub } from "../src/hub/train/github.ts";
 import { type HostApi, UNSUPPORTED } from "../src/hub/train/host_api.ts";
 import { Locks } from "../src/hub/train/mutex.ts";
 import { agentTools, answerLine, type LeadSocketHooks, keptOut } from "../src/node/lead/channel.ts";
@@ -89,6 +90,7 @@ function fixture(repo: string) {
     kick: name => kicks.push(name),
     authorize: () => {},
     assigned: () => task,
+    latest: () => undefined,
   };
   const call = (input: Parameters<typeof agentPullRequest>[3], agent = task) => agentPullRequest(agent, [repoRow(repo)], "Ada", input, ports);
   return { url, link, writes, queued, kicks, finding, pull, host, ports, call };
@@ -401,7 +403,7 @@ test("a writer's enqueue retry leaves a review hold and a CI timeout in place", 
   } finally { k.done(); }
 });
 
-test("GitHub's original tools and prompt templates still render byte for byte", () => {
+test("the change tool keeps the pull_request wire op and the GitHub hand-in line", () => {
   const repos = [repoRow("acme/shop")];
   const set = PromptSet.defaults();
   const git = gitTools(repos, task);
@@ -409,18 +411,78 @@ test("GitHub's original tools and prompt templates still render byte for byte", 
   expect(agentTools(undefined, undefined, git).snapshot).toEqual(BUILT_IN);
   expect(toolList("worker").tools.some(t => t.name === "pull_request")).toBeFalse();
   const input = { task, projectTitle: "Shop", decisions: [], elsewhere: [], memory: "", branch, baseBranch: "main" };
-  // SHA-256 snapshots of the serialized tools and the rendered prompts before host selection.
+  const ready = { ...open, action: "ready" };
+  expect(decodeLeadCall(callOf("worker", "pull_request", open))).toEqual({ op: "pull_request", ...open });
+  expect(decodeLeadCall(callOf("worker", "change", ready))).toEqual({ op: "pull_request", ...ready });
+  for (const action of ["view", "log", "comment", "edit", "withdraw"]) {
+    const input = { action, change: "C12" };
+    expect(decodeLeadCall(callOf("worker", "change", input))).toEqual({ op: "pull_request", ...input });
+  }
+  for (const action of ["merge", "release", "approve", "hold", "undo"]) {
+    expect(() => callOf("worker", "change", { action, change: "C12" })).toThrow();
+    expect(() => decodeLeadCall({ op: "pull_request", action, change: "#7" })).toThrow();
+  }
+  expect(() => callOf("lead", "change", ready)).toThrow();
+  expect(keptOut(["mcp__fleetd__change"], "pull_request")).toBeUndefined();
+  expect(keptOut(["mcp__fleetd__pull_request"], "pull_request")).toBeUndefined();
+  // Snapshots of the unchanged lead tools and review prompt.
   const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
-  expect(hash(toolList("worker"))).toBe("f9f0d3d57d18af74f5147b31ad615d73a82879b825e782da2819273fb429337f");
+  expect(overLimits(toolList("worker").tools)).toEqual([]);
   expect(hash(toolList("lead"))).toBe("8aeb1f96a17bcfcc439cfac89d12286e7ce6538209ef8353ebf1ec2963bf97e3");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
   expect(briefs[0]!.system).toContain(`git rebase origin/${branch}`);
-  expect(hash(briefs)).toBe("8f56d1c026c0ee8f38419258f8572ae9bfb1de7b705a41108c32dbba066cb7ae");
-  expect(hash(renderLeadStart(set, P, "Example", "", "", "", "", undefined, gitTools(repos))))
-    .toBe("79049bdca8ec73cc59333f43e3db1f812da0207c392f342677b34b8c6efbbc7d");
+  expect(briefs[0]!.system).toContain("With a GitHub origin, push and open a ready PR against main.");
+  const direct = renderTaskPrompt(set, { ...input, git: "fleetd" });
+  expect(direct.system).toContain("use `change` with action ready");
+  expect(direct.system).not.toContain("gh pr create");
+  expect(renderLeadStart(set, P, "Example", "", "", "", "", undefined, gitTools(repos)).system).toContain("C12 in fleetd");
   const change = { prNumber: 7, repo: "acme/shop", prUrl: prUrl("acme/shop", 7), headSha: head } as Change;
   expect(hash(reviewPrompt(set, change, undefined, null, undefined)))
     .toBe("4ac1760e2b8cd49ef1e19d08c4cfcddacb62dd79a908d8eb177838164c918b85");
+  const directReview = reviewPrompt(set, { ...change, prNumber: 1_000_000_012, prUrl: prUrl(change.repo, 1_000_000_012) }, undefined, null, undefined);
+  expect(directReview).toContain("acme/shop C12");
+  expect(directReview).not.toMatch(/gh pr|1000000012/);
   const other = renderTaskPrompt(set, { ...input, git: gitTools([repoRow(origin)], task) });
   expect(other.first).toContain(task.prompt);
+});
+
+test("a writer can hand in, inspect and withdraw its GitHub PR, never somebody else's", async () => {
+  const f = fixture("acme/shop");
+  const ready = { ...open, action: "ready" };
+  expect(await f.call(ready)).toMatchObject({ number: 7, url: f.url, next: expect.stringContaining("#7") });
+  expect(await f.call({ action: "view", change: "#7" })).toMatchObject({ title: "Orders" });
+  await expect(f.call({ action: "view", change: "C7" })).rejects.toThrow("self-hosted");
+  f.ports.host = () => ({ ...f.host, close: async (...args) => { f.writes.push(args); } });
+  const owner = f.ports.assigned;
+  f.ports.assigned = () => ({ ...task, taskId: "T2" });
+  for (const action of ["edit", "withdraw", "comment"]) {
+    await expect(f.call({ action, change: "#7", body: "bad" })).rejects.toThrow("assigned");
+  }
+  for (const action of ["merge", "approve", "release"]) await expect(f.call({ action, change: "#7" })).rejects.toThrow("incomplete");
+  expect(f.writes).toHaveLength(1);
+  f.ports.assigned = owner;
+  expect(await f.call({ action: "withdraw", change: f.url })).toEqual({ url: f.url, withdrawn: true });
+  expect(f.writes[1]).toEqual(["acme/shop", 7, "Withdrawn by its writer."]);
+  f.pull.state = "closed";
+  f.ports.latest = () => ({ ...task, state: "abandoned" } as unknown as Change);
+  f.ports.host = () => ({ ...f.host, reopen: async (...args) => { f.writes.push(args); f.pull.state = "open"; } });
+  expect(await f.call(ready)).toMatchObject({ number: 7 });
+  expect(f.writes[2]).toEqual(["acme/shop", 7, "Handed in again by its writer."]);
+});
+
+test("both draft mutations use the PR's GitHub App installation", async () => {
+  const repo = "acme/shop";
+  const calls: (string | undefined)[] = [];
+  let draft = true;
+  const github = new TrainGitHub({
+    async run(args) {
+      calls.push(repoOf(args));
+      const answer = args.includes("graphql") ? { data: {} } : { ...fixture(repo).pull, node_id: "PR_7", draft };
+      return { exitCode: 0, stdout: `HTTP/2 200 OK\r\n\r\n${JSON.stringify(answer)}`, stderr: "" };
+    },
+  }, { expect() {}, forget() {}, touch() {}, fail() {} }, Date.now, async () => {});
+  await github.editPull(repo, 7, [["draft", "false"]]);
+  draft = false;
+  await github.editPull(repo, 7, [["draft", "true"]]);
+  expect(calls).toEqual([repo, repo, repo, repo]);
 });

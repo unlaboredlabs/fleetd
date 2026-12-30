@@ -44,7 +44,7 @@ export class PromptSet {
     return r;
   }
 
-  render(id: string, vars: Vars, git?: GitTools): string {
+  render(id: string, vars: Vars, git?: GitTools | "fleetd"): string {
     const text = this.get(id).text;
     return render(git ? gitInstructions(text, git) : text, vars);
   }
