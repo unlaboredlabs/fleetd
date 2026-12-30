@@ -27,7 +27,8 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
   let text = "";
   let over = false;
   let wake = () => {};
-  channel.on("error", () => {}).on("close", () => ((over = true), wake()));
+  for (const end of ["end", "close"]) channel.on(end, () => ((over = true), wake()));
+  channel.on("error", () => {});
   channel.on("data", (chunk: Buffer) => {
     const all = (text + String(chunk)).split("\n");
     text = all.pop()!;
@@ -40,7 +41,9 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
   };
 }
 
-/** The service's side of a driver's link: the conversation is kept, and a command goes to the keeper and comes back. */
+const PIECE = 1024 * 1024;
+/** The service's side of a driver's link: the driver is given the conversation there is, what it saves is kept, and a
+ * command goes to the keeper and comes back. */
 export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[]; texts?: (string | undefined)[] }): void {
   const end = linked(channel);
   const reader = new Reader(serviceward);
@@ -62,7 +65,11 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
     closed: () => {},
     bytes: (chunk) => {
       for (const { message: m, data } of reader.push(chunk)) {
-        if (m.t === "hello") send({ t: "ready", holder: 1, length: 0 });
+        if (m.t === "hello") {
+          const { conversation } = saw;
+          for (let at = 0; at < conversation.length; at += PIECE) send({ t: "talk", at }, conversation.subarray(at, at + PIECE));
+          send({ t: "ready", holder: 1, length: conversation.length });
+        }
         else if (m.t === "talk") {
           saw.conversation = Buffer.concat([saw.conversation.subarray(0, m.at), data]);
           if (m.last) send({ t: "talked", length: saw.conversation.length });
