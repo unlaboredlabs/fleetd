@@ -456,6 +456,14 @@ export const selectChat = perKey((key) =>
   ),
 );
 
+/** While a pin or search result holds the chat far back, the inbox still follows new messages and pending sends. */
+export const selectWindowTail = perKey((key) =>
+  memo(
+    (s) => [s.chatWindows?.[key] === undefined ? undefined : s.chats[key], mineOf(s.chatSends[key], s.me), retrying(s.chatStates[key])],
+    (chat, sends, again) => (chat === undefined ? undefined : chatItems(chat, sends, again)),
+  ),
+);
+
 // The live agents view (A2): the hub's agents_list, each row merged with the live feed (the board subscription carries
 // every lane, the leads' included), and one agent's work (agent_work).
 

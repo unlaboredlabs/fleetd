@@ -18,7 +18,7 @@ import type { ProjectRow } from "../../src/data/selectors";
 import { useShownYet } from "../../ui";
 import { replyOf } from "../chat/bubbles";
 import { plainText } from "../../../shared/plain";
-import { secretTitle } from "../inline/request";
+import { secretTitle } from "../inline/outcome";
 import type { NotifyKind } from "./notifier";
 
 export interface Latest {

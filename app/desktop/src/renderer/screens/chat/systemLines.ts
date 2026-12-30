@@ -6,7 +6,7 @@
 // back to back with the same bot, either way, fold into one line of their own ("3 messages with Shop", RelayGroup.tsx).
 import type { ChatMessage } from "../../src/data/chat-contract";
 import type { ChatItem as InlineItem } from "../../../shared/contracts";
-import { approvalOutcome, secretOutcome } from "../inline/request";
+import { approvalOutcome, secretOutcome } from "../inline/outcome";
 import { proposal } from "../../../shared/proposal";
 import { isBotRelay, type Row } from "./model";
 

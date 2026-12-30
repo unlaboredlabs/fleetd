@@ -1,0 +1,522 @@
+/* The button beside the bot's name: the title's own glass, its room opening and closing as it comes and goes. */
+.traySlot {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+}
+.traySlot[data-enter] {
+  animation: tray-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+.traySlot[data-leave] {
+  animation: tray-out 180ms cubic-bezier(0.2, 0, 0, 1) forwards;
+  pointer-events: none;
+}
+@keyframes tray-in {
+  from {
+    width: 0;
+    margin-inline-end: calc(-1 * var(--space-2)); /* the row's own gap */
+    opacity: 0;
+  }
+  to {
+    width: var(--tray-w);
+  }
+}
+@keyframes tray-out {
+  from {
+    width: var(--tray-w);
+  }
+  to {
+    width: 0;
+    margin-inline-end: calc(-1 * var(--space-2)); /* the row's own gap */
+    opacity: 0;
+  }
+}
+.tray {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  height: calc(var(--top-bar-height) - 2 * var(--glass-inset));
+  padding-inline: 11px 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-rim),
+    var(--glass-lift);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition:
+    box-shadow var(--dur-quick) var(--ease-snap),
+    transform var(--dur-quick) var(--ease-snap);
+}
+.tray:hover {
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-rim),
+    inset 0 0 0 100px var(--glass-hover),
+    var(--glass-lift);
+}
+.tray:active {
+  transform: scale(0.97);
+}
+.tray[aria-pressed="true"] {
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge-open),
+    inset 0 1px 0 var(--glass-rim),
+    inset 0 0 0 100px var(--glass-open),
+    var(--glass-lift);
+}
+.tray:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.tray > svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.count {
+  min-width: 9px;
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .tray {
+    background: var(--raised);
+    backdrop-filter: none;
+  }
+}
+
+/* The list over the bots' own box. */
+.list {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+  padding-bottom: var(--space-3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.list[data-open] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@starting-style {
+  .list[data-open] {
+    opacity: 0;
+  }
+}
+.list::-webkit-scrollbar {
+  width: var(--space-2);
+}
+.list::-webkit-scrollbar-thumb {
+  border-inline-width: 2px;
+}
+.slot {
+  --gutter: calc(var(--sidebar-w) - 100%);
+  display: grid;
+  grid-template: 1fr / minmax(0, 1fr);
+  padding-inline: max(var(--space-2), var(--gutter)) max(0px, var(--space-2) - var(--gutter));
+}
+.slot[data-phase="in"] {
+  animation: row-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+.slot[data-phase="out"] {
+  animation: row-out 180ms cubic-bezier(0.2, 0, 0, 1) 120ms both;
+}
+.list[data-over] .slot {
+  animation-play-state: paused;
+}
+@keyframes row-in {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+@keyframes row-out {
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+.clip {
+  min-height: 0;
+}
+.slot[data-phase] > .clip {
+  overflow: hidden;
+}
+.row {
+  position: relative;
+  box-sizing: border-box;
+  margin-bottom: 2px;
+  padding: var(--space-2) 10px 9px;
+  border-radius: var(--radius-row);
+  overflow: clip;
+  font-size: var(--text-md);
+  line-height: 19px;
+}
+.row:hover {
+  background: var(--row-hover);
+}
+.row[data-on] {
+  background: var(--row-on);
+}
+.opens {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+.opens:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.top {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-body);
+  line-height: 20px;
+  font-weight: var(--weight-strong);
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.words {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.top + .words {
+  margin-top: 1px;
+}
+/* With no job over it the question is the row's first line, so it reads as one. */
+.top > .words {
+  color: var(--text);
+}
+.row[data-state]:not([data-state="waiting"]) .name {
+  color: var(--quiet);
+  font-weight: var(--weight-medium);
+}
+.row[data-state]:not([data-state="waiting"]) .top > .words {
+  color: var(--quiet);
+}
+.dot {
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: -1px;
+  border-radius: 50%;
+  background: var(--danger-fill, var(--danger));
+}
+/* Answered, it stays as a mark without its colour: taking it away would move the words beside it. */
+.dot[data-done] {
+  background: var(--faint);
+}
+.top:has(> .words) > .dot {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+.date {
+  flex: none;
+  color: var(--faint);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.dismiss {
+  position: absolute;
+  top: -2px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--quiet);
+  opacity: 0;
+  cursor: pointer;
+  pointer-events: none;
+}
+.dismiss > svg {
+  width: 14px;
+  height: 14px;
+}
+.row:hover .dismiss,
+.dismiss:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dismiss:hover {
+  background: var(--row-on);
+  color: var(--text);
+}
+.row:hover .date {
+  visibility: hidden;
+}
+/* Its room is there before the pointer is, so nothing in the row moves for it. */
+.row[data-state="waiting"] .top:not(:has(> .date)) {
+  padding-inline-end: 20px;
+}
+.undo {
+  flex: none;
+  margin: -1px -6px;
+  padding: 1px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.undo:hover,
+.cardUndo:hover {
+  background: var(--hover);
+}
+.undo:focus-visible,
+.cardUndo:focus-visible,
+.job:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+/* The question's card. */
+.card {
+  --prose-size: var(--text-body);
+  --prose-leading: var(--leading-body);
+  --prose-gap: 10px;
+  --prose-head-gap: 16px;
+  --prose-indent: 22px;
+  --prose-item-gap: 4px;
+  --code-size: 13px;
+  --code-leading: 20px;
+  --code-pad-y: 9px;
+  --code-pad-x: 13px;
+  --code-radius: var(--radius-md);
+  --code-inline-size: 0.87em;
+  --code-inline-pad: 1px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: min(100%, 440px);
+  margin-top: var(--space-1);
+  padding: 14px 14px 14px var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+.card[data-in-chat][data-said] {
+  gap: var(--space-1);
+  padding-bottom: 15px;
+}
+.question {
+  display: flex;
+  gap: var(--space-2);
+}
+.question > .dot {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+.ask {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--weight-medium);
+}
+.job {
+  align-self: flex-start;
+  max-width: 100%;
+  margin-bottom: -8px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  text-align: start;
+  cursor: pointer;
+}
+.card[data-said] > .job {
+  margin-bottom: 0;
+}
+.job:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-height: 32px;
+}
+/* As high as the answer that takes their place, so nothing around it moves. */
+.answers > button {
+  height: auto;
+  min-height: 32px;
+  padding-block: 5px;
+  line-height: 20px;
+}
+/* Alone, its words start where the question's do. */
+.answers > :only-child {
+  margin-inline-start: calc(-1 * var(--space-3) - 1px);
+}
+.answer {
+  display: flex;
+  align-items: flex-start;
+  min-height: 32px;
+}
+.said {
+  flex: 1;
+  min-width: 0;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.said[data-quiet] {
+  color: var(--quiet);
+}
+.cardUndo {
+  flex: none;
+  height: 32px;
+  margin: 0 -2px 0 auto;
+  padding: 2px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 28px;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+[data-in-chat] > .answer {
+  min-height: 0;
+}
+[data-in-chat] > .answer > .said {
+  padding-block: 0;
+}
+[data-in-chat] > .answer > .cardUndo {
+  margin-block: -5px;
+}
+
+/* One question's view, over the chat. */
+.item {
+  position: absolute;
+  inset: 0;
+  animation: item-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes item-in {
+  from {
+    opacity: 0;
+  }
+}
+.scroller {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.rows {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: auto;
+  padding: var(--top-bar-height) 0 var(--island-inset);
+  animation: rows-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes rows-in {
+  from {
+    transform: translateY(3px);
+  }
+}
+/* Under what brings its own buttons (an approval, a screen): Dismiss, or that it was. */
+.aside {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  color: var(--quiet);
+  font-size: var(--text-md);
+  line-height: 20px;
+}
+/* Its words start where the card above does. */
+.aside > [data-answers] {
+  margin-inline-start: calc(-1 * var(--space-3) - 3px);
+}
+/* In the title while something is open (ChatScreen): back to the chat. */
+svg[data-inbox-back] {
+  flex: none;
+  margin-inline: -2px;
+  color: var(--quiet);
+}
+/* The bots (Sidebar's pages) while a bot's inbox is in their place, and as they come back. */
+nav > [data-inbox] > :first-child {
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+nav > [data-inbox="open"] > :first-child {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  nav > [data-inbox] > :first-child {
+    transition: none;
+  }
+  .traySlot[data-enter],
+  .slot[data-phase="in"],
+  .item,
+  .rows {
+    animation: none;
+  }
+  .traySlot[data-leave],
+  .slot[data-phase="out"] {
+    animation-duration: 1ms;
+    animation-delay: 0s;
+  }
+  .list {
+    transition: none;
+  }
+}

@@ -32,10 +32,10 @@
 // among the pins only, and keeps its section. A row's menu hides its bot (W1358): it goes to Hidden, a section of yours
 // drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
 // a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
-import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronLeft, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { ChatSection } from "../../../shared/contracts";
 import type { DataLayer } from "../../src/data/queries";
 import { HubScope, useDataLayer, useHub, useHubs } from "../../src/data/react";
@@ -44,7 +44,8 @@ import { AddProjectScreen } from "../projects/addScreen";
 import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
 import { useBotLocked } from "../settings/botAdmin";
-import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { InboxList, useInboxRun } from "../inbox/on";
+import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, usePhone, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
@@ -130,6 +131,21 @@ const SearchButton = () => {
  * which picks another, and at its end search and New bot, two round buttons, a plain plus for the second (W1105).
  */
 export function SidebarTop({ go, hub }: { go: (screen: Screen) => void; hub: string }) {
+  const run = useInboxRun(hub);
+  if (usePhone() && run?.list) {
+    return (
+      <div className={s.sideHead}>
+        <div className={s.hubRow}>
+          <Tooltip content="Back to chat" side="bottom">
+            <button type="button" className={s.circle} aria-label="Back to chat" onClick={() => run.inbox.close()}>
+              <ChevronLeft aria-hidden />
+            </button>
+          </Tooltip>
+          <strong>Inbox</strong>
+        </div>
+      </div>
+    );
+  }
   const newBot = onWeb() ? undefined : display("go:projects.add", window.fleetd.platform);
   return (
     <div className={s.sideHead}>
@@ -486,6 +502,10 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
     return [...drawn, ...projects.filter((p) => !at.has(p))].map((p) => ({ key: p.key, section: p.section }));
   }, [projects, hubs, view, folded]);
   const shownHub = hubs.find((h) => h.id === hub) ?? hubs[0];
+  const inbox = useInboxRun(shownHub?.id);
+  // It stays once it was open, to fade both ways.
+  const [inboxed, setInboxed] = useState(false);
+  if (inbox !== undefined && !inboxed) setInboxed(true);
   const openOn = (id: string): ProjectKey | null => (screen.id === "project" && screen.at === id ? screen.project : null);
   const hold = { onPointerEnter: () => holdRows(keys ?? null), onPointerLeave: () => holdRows(null) };
   // A hub whose projects haven't loaded (offline from the start, say) waits on its own.
@@ -541,8 +561,9 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
       aria-label="Sidebar"
       data-compact={view.compact || undefined}
     >
-      <div ref={pages} className={s.pages} {...press}>
-        <div ref={pane} className={s.list} {...hold}>
+      {/* Going through a bot's inbox, its questions are in the bots' place. */}
+      <div ref={pages} className={s.pages} data-inbox={inboxed ? (inbox === undefined ? "away" : "open") : undefined} {...press}>
+        <div ref={pane} className={s.list} inert={inbox !== undefined} {...hold}>
           {shownHub === undefined ? null : group(shownHub, jumpOf)}
         </div>
         {([-1, 1] as const).map((side) => {
@@ -562,6 +583,11 @@ export const Sidebar = memo(function Sidebar({ projects, screen, jumpHints, fact
             </div>
           );
         })}
+        {inboxed ? (
+          <Suspense fallback={null}>
+            <InboxList view={inbox} />
+          </Suspense>
+        ) : null}
       </div>
       <div className={s.foot}>
         <You screen={screen} factory={factory} go={go} />
