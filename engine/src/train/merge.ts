@@ -615,6 +615,14 @@ async function neverRanSince(tx: Tx, change: Change, atMs: number): Promise<numb
 /** The batch built on the stage in CI, and the ready line one may be built from. */
 type Chain = { follower: Batch | undefined; candidates: Candidate[] };
 
+/** A rule that stops direct landings gives the lane back to PRs while the change waits. */
+async function releaseForRule(service: Service, team: string, write: Write, head: Change, fresh = false): Promise<boolean> {
+  const hold = await landingHold(service, team, head, fresh);
+  if (!hold) return false;
+  await write((at) => release(at, [head], hold));
+  return true;
+}
+
 async function inCi(deps: TrainDeps, service: Service, team: string, write: Write, head: Change, sinceMs: number, chain: Chain, out: ToAuthor[]): Promise<Did> {
   const pull = await pullAt(deps.github, service, team, head.repo, head.prNumber, { head: head.headSha });
   // Merged or closed on GitHub while its CI runs (or never starts): it leaves the lane now, as it does from the ready
@@ -645,11 +653,7 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     await write((at) => release(at, [head], HELD));
     return "moved";
   }
-  const restriction = await landingHold(service, team, head);
-  if (restriction) {
-    await write((at) => release(at, [head], restriction));
-    return "moved";
-  }
+  if (await releaseForRule(service, team, write, head)) return "moved";
   // A new hold during priority CI gives the line back at once rather than waiting until CI times out.
   if (head.urgent) {
     if (pull.draft) {
@@ -966,11 +970,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     return false;
   });
   if (!stillReady) return "moved";
-  const restriction = await landingHold(service, team, head, true);
-  if (restriction) {
-    await write((at) => release(at, [head], restriction));
-    return "moved";
-  }
+  if (await releaseForRule(service, team, write, head, true)) return "moved";
   // By the method the repo's rules allow (the hub's `rules(...).method`).
   const rules = await rulesOf(deps, service, team, head.repo, base);
   const { method } = rules;
@@ -1025,13 +1025,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     // The rules may have changed since they were read: the next try reads them again, and so does the approval of one
     // where the base's rules are the train's to keep.
     await rulesAgain(service, team, head.repo, base);
-    if (!after.merged && after.state === "open" && isOwn(head.prNumber)) {
-      const hold = await landingHold(service, team, head, true);
-      if (hold) {
-        await write((at) => release(at, [head], hold));
-        return "moved";
-      }
-    }
+    if (!after.merged && after.state === "open" && await releaseForRule(service, team, write, head, true)) return "moved";
     // Refused for an approval it doesn't have, by GitHub's own answer: it waits in line for one.
     const awaits = !after.merged && (provesApproval(head.repo)
       ? await awaitsApproval(deps, service, team, head, await rulesOf(deps, service, team, head.repo, base))

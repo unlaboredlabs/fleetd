@@ -26,7 +26,7 @@ import { warnHourly } from "./warn.ts";
 export const KEPT_MS = 10 * 60_000;
 
 /** This instance's own; a test offers the choice and puts a stand-in in `reads`. */
-export const choice = perInstance(() => ({ offered: false, reads: undefined as LandingReads | undefined, looking: new Map<string, Promise<void>>() }));
+export const choice = perInstance(() => ({ offered: false, reads: undefined as LandingReads | undefined, looking: new Map<string, Promise<unknown>>() }));
 
 // Made at the first look, not as the module loads: the projects area's settings, which call this, load before the train's deps do.
 async function readsOf(service: Service): Promise<LandingReads> {
@@ -90,6 +90,22 @@ async function keep(tx: Tx, repo: string, look: LandingLook, startedMs: number):
 
 const lookNow = async (service: Service, team: string, repo: string): Promise<LandingLook> => lookAt(repo, await (await readsOf(service)).facts(service, team, repo));
 
+/** Refresh the answer shared by the settings and the train. A concurrent, newer read wins. */
+async function refreshLook(service: Service, team: string, r: ProjectRef, repo: string, was?: LandingLook | null): Promise<LandingLook> {
+  const started = service.clock.now();
+  const now = await lookNow(service, team, repo);
+  return service.db.transaction(team, async (tx) => {
+    if (!(await keep(tx, repo, now, started))) {
+      const [newer] = await tx<{ look: LandingLook }[]>`select look from repo_landing where repo = ${repo}`;
+      return newer!.look;
+    }
+    if (!Bun.deepEquals(now, was)) {
+      await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
+    }
+    return now;
+  });
+}
+
 /** Only direct changes wait on a new restriction, even after a switch back to PRs. Share one read
  * per minute while polling, but ask again before preparing the branch and before moving main. */
 export async function landingHold(service: Service, team: string, change: Change, fresh = false): Promise<string | undefined> {
@@ -100,18 +116,13 @@ export async function landingHold(service: Service, team: string, change: Change
   const [row] = await db.transaction(team, (tx) => tx<{ look: LandingLook | null; look_ms: string | null }[]>`
     select look, look_ms from repo_landing where repo = ${repo}`);
   let look = row?.look;
-  if (fresh || !look || started - Number(row?.look_ms) >= 60_000) {
+  if (fresh || !look || started - Number(row?.look_ms) >= 60_000 || change.lastError === RULES_HELD + NOT_READ.line) {
     try {
-      look = await lookNow(service, team, repo);
+      look = await refreshLook(service, team, r, repo, look);
     } catch (error) {
       warnHourly(service, `landing ${team}\0${repo}`, (error as Error).message, `train: ${repo}'s rules not read: ${(error as Error).message}`);
       return RULES_HELD + NOT_READ.line;
     }
-    const now = look;
-    await db.transaction(team, async (tx) => {
-      if (!(await keep(tx, repo, now, started)) || Bun.deepEquals(row?.look, now)) return;
-      await append(tx, clock, { at: isoMs(clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
-    });
   }
   const { cant } = look;
   if (!cant) return;
@@ -129,14 +140,7 @@ function lookBeside(service: Service, team: string, r: ProjectRef, repo: string,
   const { looking } = choice(service);
   const key = `${team}\u0000${repo}`;
   if (looking.has(key)) return;
-  const look = (async () => {
-    const started = service.clock.now();
-    const now = await lookNow(service, team, repo);
-    await service.db.transaction(team, async (tx) => {
-      if (!(await keep(tx, repo, now, started)) || (was && Bun.deepEquals(now, was))) return;
-      await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: r.machineId, projectId: r.projectId, summary: `fleetd looked at how ${repo}'s changes can land`, data: { landing: repo } });
-    });
-  })()
+  const look = refreshLook(service, team, r, repo, was)
     .catch((error: Error) => warnHourly(service, `landing ${key}`, error.message, `train: ${repo}'s rules not read for how its changes land: ${error.message}`))
     .finally(() => looking.delete(key));
   looking.set(key, look);

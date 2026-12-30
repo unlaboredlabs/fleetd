@@ -10,7 +10,7 @@ import { companyOf } from "fleetd/shared/ai_models";
 import { isOwn } from "fleetd/shared/git_host";
 import { isoMs } from "fleetd/hub/store/time";
 import { prLeft, prNote } from "fleetd/hub/train/events";
-import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, timedOut } from "fleetd/hub/train/notes";
+import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, RULES_HELD, timedOut } from "fleetd/hub/train/notes";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { cachedServed, type ServedModels, servedModels } from "../projects/models.ts";
 import { FRESH_MS } from "fleetd/hub/reviews/people_rules";
@@ -555,7 +555,7 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
         await db.transaction(team, (tx) => followQueued(tx, clock, change, pull));
         return;
       }
-      const hold = await landingHold(service, team, change, true);
+      const hold = await landingHold(service, team, change, !change.lastError?.startsWith(RULES_HELD));
       if (hold) {
         await db.transaction(team, async (tx) => {
           const now = await records.get(tx, changeId, true);

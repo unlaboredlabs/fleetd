@@ -4,12 +4,11 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { landingNotes, lookAt, otherHost } from "fleetd/hub/train/how_lands";
 import type { Service } from "../../src/area.ts";
-import { Conditional, Github, Tally } from "../../src/github/client.ts";
+import { Conditional, Github, GithubError, Tally } from "../../src/github/client.ts";
 import { UNREAD_WORKFLOW } from "../../src/train/host.ts";
-import { landingReads } from "../../src/train/how_lands_reads.ts";
-
-import { database } from "../harness.ts";
 import { choice, howLands } from "../../src/train/how_lands.ts";
+import { landingReads } from "../../src/train/how_lands_reads.ts";
+import { database } from "../harness.ts";
 import { World } from "./landing_world.ts";
 
 const service = {} as Service;
@@ -217,7 +216,7 @@ test("a repo on another host isn't offered it", () => {
   expect(otherHost("git.cafe/acme/web").cant).toEqual({ why: "host", line: "GitCafe: fleetd can't yet make sure that only it writes the main branch there." });
 });
 
-for (const when of ["before review", "in CI", "just before merging"] as const) {
+for (const when of ["before review", "in CI", "just before merging", "at the final push"] as const) {
   test(`a new GitHub rule ${when} holds direct changes, tells the lead once and clears automatically`, async () => {
     const db = await database();
     const w = await World.make(db, { checkMs: 60_000 });
@@ -229,7 +228,16 @@ for (const when of ["before review", "in CI", "just before merging"] as const) {
       await w.write("agent-a", { a: "one" });
       const id = await w.direct("agent-a", "Add a");
       if (when !== "before review") await w.until(async () => (await w.change(id)).state === "ci");
-      if (when === "just before merging") {
+      if (when === "in CI") {
+        for (const check of w.host.checks.values()) check.doneMs += 5 * 60_000;
+      }
+      if (when === "at the final push") {
+        w.onCall = (at) => {
+          if (at !== "before updateRefs") return;
+          said.main = [rule("pull_request")];
+          throw new GithubError("Changes must be made through a pull request.", 200, "graphql_refused");
+        };
+      } else if (when === "just before merging") {
         w.onCall = (at) => {
           if (at === "after checks") said.main = [rule("pull_request")];
         };
