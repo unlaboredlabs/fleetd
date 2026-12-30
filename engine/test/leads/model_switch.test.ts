@@ -558,7 +558,7 @@ test("the first turn after a switch answers the message sent as it beside the on
   const say = (text: string) => reply(two.service, t.id, { projectRef: bot, by: "lead", agent: { kind: "lead" } as never, threadId: first.sessionId, via: ref.machineId } as LeadCaller, { op: "reply", text } as never);
   await expect(say("Yes.")).rejects.toThrow(`2 of the person's messages wait on you: [${carried}] [${moved}]`);
   await say(`[${carried}] [${moved}] Yes, both.`);
-  expect((await db.admin`select data -> 'addressed' as ids from chat_messages where team_id = ${t.id} and project_id = ${bot.projectId} and data ->> 'author' = 'lead'`).map(({ ids }) => ids)).toEqual([[carried, moved]]);
+  expect((await db.admin<{ ids: string[] }[]>`select data -> 'addressed' as ids from chat_messages where team_id = ${t.id} and project_id = ${bot.projectId} and data ->> 'author' = 'lead'`).map(({ ids }) => ids)).toEqual([[carried, moved]]);
 });
 
 /** The turn a message was promised for its person's word, queued as a call of the lead's background turn does. */
