@@ -11,11 +11,17 @@ const FOR_ANOTHER = 1 << 3;
 
 export class User {
   readonly #root = capabilities();
+  readonly #plain: Uint32Array;
   readonly #past: Uint32Array;
 
   constructor(readonly owner: Owner) {
     // Files of root's groups aren't this user's to read. A process with root's rights has no need of them.
     setGroups();
+    // setfsuid clears only filesystem caps, not CAP_SYS_RESOURCE. Drop effective caps too so writes as
+    // the user cannot spend ext4's root reserve.
+    this.#plain = this.#root.slice();
+    this.#plain[0] = 0;
+    this.#plain[3] = 0;
     this.#past = this.#root.slice();
     this.#past[0] = this.#root[1]! & (PAST_RIGHTS | (owner.sudo ? FOR_ANOTHER : 0));
     this.#past[3] = 0;
@@ -27,13 +33,13 @@ export class User {
   as<T>(work: () => T, past = false): T {
     setFsGroup(this.owner.gid);
     setFsUser(this.owner.uid);
+    setCapabilities(past ? this.#past : this.#plain);
     try {
-      if (past) setCapabilities(this.#past);
       return work();
     } finally {
       setFsUser(0);
       setFsGroup(0);
-      if (past) setCapabilities(this.#root);
+      setCapabilities(this.#root);
     }
   }
 }

@@ -26,6 +26,7 @@ import { Repos } from "../../repo/repos.ts";
 import { LINK_PORT } from "../hypervisor.ts";
 import { BOX_ENV, HOME_IN_BOX, MODEL_URL, OUTPUT_IN_BOX, type Pair, type Program } from "../pair.ts";
 import { agents, type Plan, type Room } from "./agents.ts";
+import { ADMIT, capacity, diskFull } from "./disk.ts";
 import { serveCommands } from "./door.ts";
 import { ends, firstLine, link, linked, type Link } from "./link.ts";
 import { DATA, boot, listen } from "./machine.ts";
@@ -40,10 +41,9 @@ export type Table = {
   ensure(name: string): Promise<void>;
 };
 
-/** A command box's memory unless its making says another, its processes, and the most an agent's disk holds. */
+/** A command box's memory unless its making says another, and its processes. */
 const COMMAND_MB = 1024;
 const COMMAND_PROCESSES = 512;
-const DISK_GB = 16;
 /** The most of a `guest` command's output that is passed on, and how long it gets unless it says. */
 const GUEST_OUTPUT = 16 << 20;
 const GUEST_MS = 60_000;
@@ -129,7 +129,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     const gone = () => {
       if (host === mine) host = undefined;
     };
-    mine.started.then(({ server }) => server.done.then(gone), gone);
+    mine.started.then(({ server }) => server.done.then(gone, gone), gone);
   };
   const session = async (near: Duplex) => {
     const say = (line: Begun) => `${JSON.stringify(line)}\n`;
@@ -230,8 +230,8 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
         early = undefined;
         if (host) host.program.connect(linked(near));
         else early = linked(near);
-      } else if (to === "session") void session(near);
-      else void guest(near);
+      } else if (to === "session") void session(near).catch(() => near.destroy());
+      else void guest(near).catch(() => near.destroy());
       return far;
     },
     secrets(values) {
@@ -251,7 +251,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       host = undefined;
       // One that still waits for its driver's link has started nothing, and no link can come to it any more: it isn't
       // waited for.
-      const over = last?.started.then(({ server }) => (server.stop(), server.done), () => {});
+      const over = last?.started.then(({ server }) => (server.stop(), server.done.catch(() => {})), () => {});
       await Promise.race([over, Bun.sleep(LAST_MS)]);
       await place.close();
     },
@@ -262,16 +262,26 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
 export async function main(table: Table): Promise<void> {
   const all = pairs(await boot());
   // Git fetches into the shared copies as the boxes' user, behind a command box's guard, in no box.
-  const repos = await Repos.open({ dir: `${DATA}/repos`, owner: { uid: 1000, gid: 1000 }, guard: (argv, cwd) => all.guarded(argv, { cwd }) });
+  const repos = await Repos.open({
+    dir: `${DATA}/repos`,
+    owner: { uid: 1000, gid: 1000 },
+    keep: ADMIT,
+    pending: () => all.disks.pending,
+    otherAgents: () => all.disks.count > 1,
+    guard: (argv, cwd) => all.guarded(argv, { cwd }),
+  });
+  const { diskGb, admit, space } = capacity(repos, all.disks);
   const plan = async (make: Make): Promise<Plan> => {
     const row = table.programs[make.program];
     if (!row) throw new Error(`no program is named ${make.program}`);
+    await admit();
     await table.ensure(make.program);
+    await admit();
     const { folder } = make;
     return {
       program: row,
       limits: { memoryMb: make.memoryMb ?? COMMAND_MB, processes: COMMAND_PROCESSES },
-      diskGb: DISK_GB,
+      diskGb,
       fill: folder && (async (files) => {
         const got = await repos.folder({ ...folder, agent: make.agent, dir: files.dir, layer: files.layer });
         if (!got.ok) throw Object.assign(new Error(got.text), { why: got.why });
@@ -280,7 +290,21 @@ export async function main(table: Table): Promise<void> {
       stand: (pair, door) => room(make, row, pair, door),
     };
   };
-  const line: Link = link(agents(all, plan, (pair, to, near) => line.door(pair, to, near)));
+  const asked = agents(all, plan, (pair, to, near) => line.door(pair, to, near));
+  const line: Link = link({
+    ...asked,
+    space,
+    async make(make) {
+      try {
+        await asked.make(make);
+      } catch (error) {
+        // The disk can fill during setup as well. A failed make has already cleared its partial pair.
+        if (!diskFull(error)) throw error;
+        await admit();
+        throw Object.assign(new Error("This machine's disk filled while starting the agent. Try another machine."), { why: "room" });
+      }
+    },
+  });
   await listen(LINK_PORT, (socket) => line.join(socket.on("error", () => {})));
 }
 

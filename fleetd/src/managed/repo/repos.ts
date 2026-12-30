@@ -104,6 +104,10 @@ export type Options = {
   guard?: Guard;
   /** Bytes of the disk never filled by a copy. A tenth of it unless given. */
   keep?: number;
+  /** Space also promised to agents, changing as they write. */
+  pending?: () => number;
+  /** A different agent may occupy space even with no repository layer. */
+  otherAgents?: () => boolean;
   /** Tests: where a repository is fetched from, and git's config for that. */
   host?: { url: (repo: string) => string; config?: [string, string][]; bytes?: number };
 };
@@ -216,6 +220,18 @@ export class Repos {
     return { free, total, copies };
   }
 
+  /** Count whole copies too when all their layers can go. A fetch pins its base before it starts. */
+  reclaimable(): number {
+    const busy = new Set([...this.#under, ...[...this.#layers.values()].map((l) => l.copy)]);
+    for (const n of busy) {
+      const base = this.#copies.get(n)?.on;
+      if (base !== undefined) busy.add(base);
+    }
+    let bytes = 0;
+    for (const c of this.#copies.values()) if (!busy.has(c.n)) bytes += c.bytes;
+    return bytes;
+  }
+
   /** Ends idle copies, the one longest unused first, until `bytes` more fit on the disk. Whether they do. */
   async free(bytes: number): Promise<boolean> {
     while (this.#disk().free < bytes + this.#keep()) {
@@ -238,10 +254,10 @@ export class Repos {
       } catch (error) {
         // A copy that went meanwhile may have been what the step lacked room for.
         if (told(error) || !(error instanceof Full || this.#short(error) || this.#gone !== before)) throw error;
-        const never = error instanceof Full && error.bytes + this.#keep() > this.#disk().total;
+        const never = error instanceof Full && error.bytes + this.#reserve() > this.#disk().total;
         for (let idle = this.#idle(); idle && !never; idle = this.#idle()) await this.#drop(idle);
         if (!never && !again && this.#gone !== before) continue;
-        if (never || (this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "Even without old file contents, this repository and its checked-out files need a larger disk on fleetd's server.");
+        if (never || (!this.o.otherAgents?.() && this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "Even without old file contents, this repository and its checked-out files need a larger disk on fleetd's server.");
         throw new No("room", "There's no room for this repository on the disk of fleetd's server right now: other agents' repositories fill it.");
       }
     }
@@ -534,6 +550,10 @@ export class Repos {
   }
 
   #keep(): number {
+    return this.#reserve() + (this.o.pending?.() ?? 0);
+  }
+
+  #reserve(): number {
     return this.o.keep ?? this.#disk().total / 10;
   }
 

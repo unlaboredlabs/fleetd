@@ -54,6 +54,7 @@ export type Report = {
   n: number;
   /** The newest order it had carried out or begun to. 0 after it started: it has none. */
   order: number;
+  /** diskGb: uncommitted GiB counting idle caches, zero when another whole machine's disk won't fit. */
   free: { memoryMb: number; cpus: number; diskGb: number };
   vms: (Vm & {
     /** What it has now, so a smaller number is a shrink that is done and its memory free. */
@@ -71,7 +72,7 @@ export type Report = {
 };
 
 /** A run that wasn't done: "number", an older number than it knows or one that was ended; "permit", the report it names is
- * past PERMIT_MS or not its own; "room", there isn't the memory. */
+ * past PERMIT_MS or not its own; "room", there isn't the memory or disk. */
 export type RefusedRun = { t: "refused"; why: (typeof WHY)[number] } & Vm & Order;
 const WHY = ["number", "permit", "room"] as const;
 

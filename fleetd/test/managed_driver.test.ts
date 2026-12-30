@@ -896,7 +896,7 @@ test("the chat and model wait for the same edit gate, and a refused edit is repo
   f.service.refused.push("/work/a");
   const run_id = crypto.randomUUID();
   f.client.send({ Send: { text: "hold edit, try model", run_id, mode: "plain" } });
-  await until(() => !!f.service.through && statuses().length > 0);
+  await until(() => !!f.service.through && statuses().length > 0 && models(f.service) > 0);
   expect(statuses()).toEqual(["running"]);
   expect(models(f.service)).toBe(1);
   const first = f.service.through!;
