@@ -510,7 +510,7 @@ esac`,
         if (frame.t === "hello") {
           peer = ws;
           ws.send(JSON.stringify({ t: "welcome", hubId: "fleetd-team", protocol: 1, capabilities: [] }));
-          ws.send(JSON.stringify({ t: "session_call", id: "sub", call: { op: "subscribe" } }));
+          ws.send(JSON.stringify({ t: "session_call", id: "sub", call: { op: "subscribe", after: 0 } }));
           return;
         }
         frames.push(frame);
