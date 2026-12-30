@@ -21,6 +21,7 @@ import type { Clock } from "fleetd/shared/clock";
 import { hostOf } from "fleetd/shared/git_host";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { type TrainDeps, update } from "./changes.ts";
+import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
 import { note } from "./note.ts";
 import { askReviewLead } from "./review_lead.ts";
 import { take } from "./lease.ts";
@@ -162,7 +163,10 @@ export const peopleJob = (deps: TrainDeps, look: (tx: Tx, team: string, service:
           const chunk = numbers.slice(i, i + CHUNK);
           // A host other than GitHub has no such query: its client gives the open findings themselves.
           const read = await deps.github.people(service, team, repo, chunk);
-          for (const [n, f] of read instanceof Map ? (read as Map<number, PersonFinding[]>) : readPeople(read, chunk)) found.set(n, f);
+          const appPersonCommentsByPr = read instanceof Map ? undefined : await loadAppPersonCommentsForPrs(service, team, repo, chunk);
+          for (const [n, f] of read instanceof Map ? (read as Map<number, PersonFinding[]>) : readPeople(read, chunk, { appPersonCommentsByPr })) {
+            found.set(n, f);
+          }
         }
       } catch (error) {
         failure = error;

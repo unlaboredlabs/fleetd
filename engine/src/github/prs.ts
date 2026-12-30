@@ -16,8 +16,8 @@
 //   just started, or one that nobody asked for them yet.
 // - The train's records and the review gate's verdicts in its own database. The changes and trains are the train
 //   area's (src/train/records.ts); the verdicts and what holds a Change in review are behind ./seams.ts.
-import { commitUrl, hostOf } from "fleetd/shared/git_host";
-import type { Change, PrCouncil, PrDiffOutput, PrFilesOutput, PrGetOutput, PrListOutput, PrQueueStep, PrReviewEntry, ProjectRef, ChangeState } from "fleetd/contracts";
+import { commitUrl, hostOf, isOwn } from "fleetd/shared/git_host";
+import type { Change, ChangeThread, PrCouncil, PrDiffOutput, PrFilesOutput, PrGetOutput, PrListOutput, PrQueueStep, PrReviewEntry, ProjectRef, ChangeState } from "fleetd/contracts";
 import * as join from "fleetd/hub/prs/join";
 import { listPage, PR_FILES_PAGE, type PageReader } from "fleetd/hub/prs/page";
 import { DETAIL_TTL_MS, ERROR_TTL_MS, type GhDetail, type GhFile, type GhPage, type GhPull, type GhReview, LIST_TTL_MS, PATCH_MAX_BYTES, type Read, readDetail, readPage, str, num } from "fleetd/hub/prs/shapes";
@@ -42,6 +42,7 @@ import { REVIEW_AMEND } from "../train/planned.ts";
 import { mayMerge } from "../train/changes.ts";
 import * as records from "../train/records.ts";
 import { shipping } from "../train/stranded.ts";
+import { type ChangeThreads, defaultThreads, listThreads } from "../train/threads.ts";
 import { GithubError, unanswered } from "./client.ts";
 import { type Deps, reposToken } from "./app.ts";
 import { type forRepo, repoClient } from "./index.ts";
@@ -697,12 +698,26 @@ function tellListed(call: Outside, project: ProjectRef, behind: Promise<boolean>
   });
 }
 
-export async function prGet(deps: Deps, call: Outside, input: { repo: string; number: number }): Promise<PrGetOutput> {
+export async function prGet(
+  deps: Deps,
+  call: Outside,
+  input: { repo: string; number: number; threads?: boolean },
+  threadsBackend: ChangeThreads = defaultThreads(deps),
+): Promise<PrGetOutput> {
   const { repo, number } = input;
   const { project, changes } = await inTeam(call, async (tx) => ({ project: await owner(tx, call.caller, repo), changes: await prChanges(tx, repo, number) }));
   const read = await new PrReads(deps, call.service, call.team).detail(repo, number);
   const detail = read.value;
   if (!detail && changes.length === 0) throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? `${hostOf(repo).name} has no such PR.`}`, "pr_list shows the bot's PRs.");
+  let loadedThreads: ChangeThread[] | undefined;
+  let threadsError: string | undefined;
+  if (input.threads === true && (isOwn(number) || onGithub(repo))) {
+    try {
+      loadedThreads = await listThreads(threadsBackend, call.service, call.team, repo, number);
+    } catch (error) {
+      threadsError = error instanceof Error ? error.message : `${hostOf(repo).name} couldn't read threads.`;
+    }
+  }
   // The landing of the head GitHub shows stands over a newer refusal of the same revision; a later push has none.
   const change = join.changeFor(detail?.pull, changes);
   const head = detail?.pull.headRefOid ?? change?.headSha ?? "";
@@ -753,9 +768,10 @@ export async function prGet(deps: Deps, call: Outside, input: { repo: string; nu
     checks,
     reviews: reviews.slice(0, 30),
     history: steps,
+    ...(loadedThreads !== undefined ? { threads: loadedThreads } : {}),
     ...(assignment ? { reviewAssignment: assignment } : {}),
     links: { ...tabs, pr: pr.url, ...(mergeSha ? { mergeCommit: commitUrl(repo, mergeSha) } : {}) },
-    ...errorText(read.error),
+    ...errorText(read.error ?? threadsError),
     next: "pr_files lists its changed files; pr_diff pages one file's diff.",
   };
 }
