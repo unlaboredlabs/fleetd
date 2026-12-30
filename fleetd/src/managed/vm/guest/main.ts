@@ -267,6 +267,7 @@ export async function main(table: Table): Promise<void> {
     owner: { uid: 1000, gid: 1000 },
     keep: ADMIT,
     pending: () => all.disks.pending,
+    otherAgents: () => all.disks.count > 1,
     guard: (argv, cwd) => all.guarded(argv, { cwd }),
   });
   const { diskGb, admit, space } = capacity(repos, all.disks);
@@ -286,10 +287,7 @@ export async function main(table: Table): Promise<void> {
         if (!got.ok) throw Object.assign(new Error(got.text), { why: got.why });
       }),
       emptied: () => repos.end(make.agent),
-      stand: async (pair, door) => {
-        await admit();
-        return room(make, row, pair, door);
-      },
+      stand: (pair, door) => room(make, row, pair, door),
     };
   };
   const asked = agents(all, plan, (pair, to, near) => line.door(pair, to, near));

@@ -627,14 +627,16 @@ await wall("a new agent gets the space of an idle repository copy before the mac
   mkdirSync(copy, { recursive: true });
   writeFileSync(`${copy}/copy.json`, JSON.stringify({ n: 1, repo: repoKeyOf("example/repo"), commit: "a".repeat(40), used: 1, bytes: 2 ** 31 }));
   same((await output(["fallocate", "-l", "2G", `${copy}/files`])).code, 0, "making the copy");
-  const repos = await Repos.open({ dir, owner: BOX_USER, keep: ADMIT });
+  const repos = await Repos.open({ dir, owner: BOX_USER, keep: ADMIT, pending: () => all.disks.pending });
   const { space, admit } = capacity(repos, all.disks);
   const { diskMb, disk } = space();
   same([disk?.sizeMb, disk?.agentMb, disk?.reposMb], [4096, 2048, 2048], "the disk sizes");
   must(disk!.freeMb < 2048 && diskMb! >= 2048, "the idle copy didn't count as available");
   await admit();
   must(!existsSync(copy), "the idle copy is still there");
-  same((await output(["fallocate", "-l", "2G", `${dir}/busy`])).code, 0, "the busy space");
+  // Just over 2 GiB free, but not enough for the new disk's own overhead as well.
+  const pad = repos.used().free - all.disks.pending - ADMIT - (4 << 20);
+  same((await output(["fallocate", "-l", String(pad), `${dir}/busy`])).code, 0, "the busy space");
   try {
     same(await admit().then(() => "admitted", (e) => e.why), "room", "the refusal");
     same(space().diskMb, 0, "the machine's answer after eviction");
@@ -659,6 +661,27 @@ await wall("a disk held longer than the first ten seconds goes in the end, while
   same(await Promise.race([ending, Bun.sleep(5_000).then(() => "still held")]), undefined, "the last unmount");
   must(!existsSync(`${DATA}/agents/slow.disk`), "the file is still there");
   must(!mounting, "making a disk ran to the mount without yielding");
+});
+
+await wall("a burst can use idle agents' space, and command output cannot refill its root reserve", async () => {
+  const others: Pair[] = [];
+  const free = () => statfsSync(DATA).bavail * statfsSync(DATA).bsize;
+  try {
+    for (const agent of ["one", "two", "three"]) others.push(await all.make({ agent, program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 8 }));
+    const first = others[0]!;
+    const pad = free() - (1792 << 20);
+    same((await output(["fallocate", "-l", String(pad), `${DATA}/padding`])).code, 0, "the padding");
+    await Bun.sleep(250);
+    const burst = await shell(first, "dd if=/dev/zero of=burst bs=1M count=256 conv=fsync");
+    const noisy = await output(["bash", "-c", `for i in {1..17}; do dd if=/dev/zero bs=1M count=48 conv=fsync >> ${first.files.state}/log || exit 1; sleep 0.22; done`]);
+    must(noisy.code !== 0 && noisy.err.includes("No space left") && free() >= 2 ** 30, `root drained the machine to ${free()}`);
+    writeFileSync(`${others[1]!.files.state}/save`, Buffer.alloc(1 << 20));
+    same(burst.code, 0, `a burst with idle peers: ${burst.err}`);
+    must(all.disks.pending < 300 << 20, "sparse inode tables counted as writes");
+  } finally {
+    await Promise.all(others.map((pair) => pair.end()));
+    rmSync(`${DATA}/padding`, { force: true });
+  }
 });
 
 await wall("concurrent writers stop before the machine fills, the helper can save and deleted data gives space back", async () => {

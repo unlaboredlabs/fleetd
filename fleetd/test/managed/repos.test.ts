@@ -493,8 +493,12 @@ if (!root) {
       const of = (repo: string) => ({ repo, may: [repo] });
       // Space promised to agents without repository layers can be had on a different machine.
       m.o.pending = () => 32 << 20;
+      m.o.otherAgents = () => true;
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: false, why: "room" });
-      delete m.o.pending;
+      // A fresh disk still has its own reserve, and the pack plus checkout can never fit here.
+      m.o.pending = () => 1 << 20;
+      m.o.otherAgents = () => false;
+      expect(await m.repos.folder(m.ask("e", packed, of("github.com/acme/packed")))).toMatchObject({ ok: false, why: "big" });
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
       expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big", text: expect.stringContaining("checked-out files need a larger disk") });

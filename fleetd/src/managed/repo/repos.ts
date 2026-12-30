@@ -106,6 +106,8 @@ export type Options = {
   keep?: number;
   /** Space also promised to agents, changing as they write. */
   pending?: () => number;
+  /** A different agent may occupy space even with no repository layer. */
+  otherAgents?: () => boolean;
   /** Tests: where a repository is fetched from, and git's config for that. */
   host?: { url: (repo: string) => string; config?: [string, string][]; bytes?: number };
 };
@@ -255,7 +257,7 @@ export class Repos {
         const never = error instanceof Full && error.bytes + this.#reserve() > this.#disk().total;
         for (let idle = this.#idle(); idle && !never; idle = this.#idle()) await this.#drop(idle);
         if (!never && !again && this.#gone !== before) continue;
-        if (never || (!this.o.pending?.() && this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "Even without old file contents, this repository and its checked-out files need a larger disk on fleetd's server.");
+        if (never || (!this.o.otherAgents?.() && this.#copies.size === 0 && this.#layers.size === 0 && readdirSync(this.#at("new")).length === 0)) throw new No("big", "Even without old file contents, this repository and its checked-out files need a larger disk on fleetd's server.");
         throw new No("room", "There's no room for this repository on the disk of fleetd's server right now: other agents' repositories fill it.");
       }
     }

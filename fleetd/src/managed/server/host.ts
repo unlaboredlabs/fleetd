@@ -41,8 +41,8 @@ export function room(): () => Room {
 }
 
 const GB = 2 ** 30;
-/** Leave the server room for updates, logs and changes in the pinned files. */
-const SPARE = 3 * GB;
+/** Allow 1 GiB for downloads and logs after sizing, leaving at least 2 GiB free even then. */
+const SPARE = 2 * GB;
 const fileOf = (part: string): string => `${createHash("sha256").update(part).digest("hex").slice(0, 24)}.disk`;
 
 function available(dir: string): number {
@@ -60,7 +60,7 @@ export function disks(dir: string, owner?: { uid: number; gid: number }, space =
     return { name, path, size, used: blocks * 512, at: mtimeMs };
   });
   const reusable = files().reduce((n, file) => n + file.used, 0);
-  const size = Math.max(0, Math.floor((space(dir) + reusable - SPARE) / (2 * GB))) * GB;
+  const size = Math.min(16, Math.max(0, Math.floor((space(dir) + reusable - SPARE - GB) / (2 * GB)))) * GB;
   const budget = (busy: Set<string>) => {
     const active = new Set([...busy].map(fileOf));
     const idle = [];

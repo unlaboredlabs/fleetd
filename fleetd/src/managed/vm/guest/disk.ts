@@ -16,26 +16,32 @@ export const diskFull = (e: unknown) => ["ENOSPC", "SQLITE_FULL"].includes((e as
 export function capacity(repos: Repos, disks: Disks) {
   const sizeMb = Math.floor(Number(readFileSync("/sys/class/block/vdc/size", "utf8")) / 2048);
   const agentMb = Math.min(8192, Math.floor(sizeMb / 2));
+  // mkfs writes under 5 MiB even on 8 GiB. Include the helper's 1% in the same decision everywhere.
+  const overhead = (8 + Math.ceil(agentMb / 100)) * MB;
+  const room = (bytes: number) => {
+    const available = bytes - disks.pending - overhead;
+    return available >= ADMIT ? Math.floor(available / MB) : 0;
+  };
   let freeing: Promise<boolean> | undefined;
-  const free = () => (freeing ??= repos.free(0).finally(() => { freeing = undefined; }));
+  const free = () => (freeing ??= repos.free(overhead).finally(() => { freeing = undefined; }));
   setInterval(() => {
-    if (!freeing && repos.used().free - disks.pending < ADMIT && repos.reclaimable()) void free().catch((e) => console.warn(String(e)));
+    if (!freeing && !room(repos.used().free) && repos.reclaimable()) void free().catch((e) => console.warn(String(e)));
   }, 500).unref();
   const space = (): Space => {
     const { free, total, copies } = repos.used();
-    const available = free + repos.reclaimable() - disks.pending;
-    const diskMb = available >= ADMIT ? Math.floor(available / MB) : 0;
+    const diskMb = room(free + repos.reclaimable());
     const agents = readdirSync(`${DATA}/agents`).reduce((n, file) => n + (statSync(`${DATA}/agents/${file}`, { throwIfNoEntry: false })?.blocks ?? 0) * 512, 0);
     const reposMb = Math.floor(copies.reduce((n, c) => n + c.bytes, 0) / MB);
     return { diskMb, disk: { sizeMb, agentMb, usedMb: Math.floor((total - free) / MB), freeMb: Math.floor(free / MB), reposMb, agentsMb: Math.floor(agents / MB) } };
   };
   const admit = async () => {
-    if (!(await free())) throw Object.assign(new Error("This machine's disk is full. Try another machine."), { why: "room" });
+    if (!room(repos.used().free)) await free();
+    if (!room(repos.used().free)) throw Object.assign(new Error("This machine's disk is full. Try another machine."), { why: "room" });
   };
   return { diskGb: agentMb / 1024, admit, space };
 }
 
-type Mounted = { file: string; reserve: string; normal: number; root: number };
+type Mounted = { file: string; reserve: string; normal: number; root: number; last: number; initial: number };
 
 /** Divide the room above the saving line between all mounted disks. The kernel enforces each share even if
  * all the agents write at once between readings. No space is allocated until somebody actually writes. */
@@ -45,7 +51,12 @@ export class Disks {
   pending = 0;
 
   constructor() {
-    setInterval(() => this.#share(), 200).unref();
+    // A buffered burst can spend 100 MiB in well under 200 ms. Lend idle space back as it writes.
+    setInterval(() => this.#share(), 10).unref();
+  }
+
+  get count(): number {
+    return this.#mounted.size;
   }
 
   mount(path: string, file: string, device: string): void {
@@ -53,8 +64,9 @@ export class Disks {
     // blocks reserved by mkfs -m are the helper's to save with. Read both anew on each mount.
     const reserve = `/sys/fs/ext4/${device.slice(5)}/reserved_clusters`;
     const normal = Number(readFileSync(reserve, "utf8"));
-    const { bfree, bavail } = statfsSync(path);
-    this.#mounted.set(path, { file, reserve, normal, root: bfree - bavail - normal });
+    const { bfree, bavail, bsize } = statfsSync(path);
+    const initial = bfree * bsize + statSync(file).blocks * 512;
+    this.#mounted.set(path, { file, reserve, normal, root: bfree - bavail - normal, last: normal, initial });
     this.#share();
   }
 
@@ -68,16 +80,20 @@ export class Disks {
     if (!this.#mounted.size) return;
     const disks = [...this.#mounted].map(([path, disk]) => {
       const { bfree, bsize } = statfsSync(path);
-      const { size, blocks } = statSync(disk.file);
-      // Count dirty data before it reaches the loop file, and metadata (including inode tables yet to be
-      // initialised). The helper's remaining root blocks are already promised too.
-      this.pending += Math.max(0, size - bfree * bsize - blocks * 512) + Math.min(bfree, disk.root) * bsize;
-      return { ...disk, bfree, bsize };
+      // Count only growth since mount that has yet to reach the backing file. Sparse inode tables
+      // excluded from bfree on a brand new filesystem are not dirty writes.
+      const dirty = Math.max(0, disk.initial - bfree * bsize - statSync(disk.file).blocks * 512);
+      // Root may already have spent part of its last allowance. Never grant that part again out of SAVE.
+      const saving = Math.max(0, Math.min(disk.root, bfree - disk.last));
+      this.pending += dirty + saving * bsize;
+      return { disk, bfree, bsize, saving };
     });
     const data = statfsSync(DATA);
     const each = Math.max(0, data.bavail * data.bsize - SAVE - this.pending) / disks.length;
-    for (const { reserve, normal, root, bfree, bsize } of disks) {
-      writeFileSync(reserve, String(Math.max(normal, bfree - root - Math.floor(each / bsize))));
+    for (const { disk, bfree, bsize, saving } of disks) {
+      const limit = Math.max(disk.normal, bfree - saving - Math.floor(each / bsize));
+      if (limit !== disk.last) writeFileSync(disk.reserve, String(limit));
+      disk.last = limit;
     }
   }
 }

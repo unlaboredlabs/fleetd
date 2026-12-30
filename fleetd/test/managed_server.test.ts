@@ -95,17 +95,22 @@ test("the server counts sparse disks at full size, making room from idle caches 
   const dir = folder();
   const gb = 2 ** 30;
   // 31 GiB available after the system and tools, including whatever the disk files take.
-  const space = () => 31 * gb - readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).blocks * 512, 0);
+  let installed = 0;
+  const space = () => 31 * gb - installed - readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).blocks * 512, 0);
   const host = disks(dir, undefined, space);
   const busy = new Set(["one"]);
   const one = await host.path("one", busy);
   expect(statSync(one).size).toBe(14 * gb);
   expect(statSync(one).blocks).toBe(0);
+  expect(host.free(busy)).toBe(15);
+  installed = 200 << 20;
   expect(host.free(busy)).toBe(14);
   const idle = await host.path("old", new Set(["old", "one"]));
   writeFileSync(idle, "old");
   truncateSync(idle, 16 * gb);
-  expect(disks(dir, undefined, space).free(busy)).toBe(14);
+  expect(disks(dir, undefined, () => 80 * gb).sizeGb).toBe(16);
+  installed = gb; // The pinned files and logs have now taken the update allowance.
+  expect(host.free(busy)).toBe(14);
   busy.add("two");
   const two = await host.path("two", busy);
   expect(existsSync(idle)).toBe(false);
