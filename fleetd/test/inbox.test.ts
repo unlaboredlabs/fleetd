@@ -46,7 +46,7 @@ function setup() {
   const texts = async (caller = laptop) => (await items(caller)).map((i) => i.text);
   const answer = (caller: typeof laptop, id: string, clientRequestId: string, more: object = { text: "Yes" }) =>
     call<InboxAnswerOutput>(caller, "inbox_answer", { projectRef: R, id, clientRequestId, ...more });
-  const undo = (caller: typeof laptop, id: string) => call<InboxUndoOutput>(caller, "inbox_undo", { projectRef: R, id });
+  const undo = (caller: typeof laptop, id: string, clientRequestId: string) => call<InboxUndoOutput>(caller, "inbox_undo", { projectRef: R, id, clientRequestId });
   const answers = () => c.page(R, undefined, undefined, 100).messages.filter((m) => m.inbox);
   const later = () => (clock.advance(7000), inbox(hub).due());
   return { ...kit, ann, ben, laptop, phone, bens, c, lead, human, on, items, texts, answer, undo, answers, later };
@@ -117,7 +117,7 @@ test("an answer reaches the bot once: undone, asked again, from two devices, and
   expect(held).toMatchObject({ held: { text: "Yes, go", by: { name: "Ann" } } });
   expect((await items(phone))[0]).toMatchObject({ id, held: { text: "Yes, go" } });
   // The other device undoes it, and gets the words; the undone request sent again stays undone.
-  expect(await undo(phone, id)).toEqual({ text: "Yes, go" });
+  expect(await undo(phone, id, "r1")).toEqual({ text: "Yes, go" });
   expect((await refusal(answer(laptop, id, "r1"))).reason).toBe("answered");
   await later();
   expect(answers()).toHaveLength(0);
@@ -125,17 +125,17 @@ test("an answer reaches the bot once: undone, asked again, from two devices, and
   await answer(laptop, id, "r2", { text: "No" });
   expect((await refusal(answer(phone, id, "r3"))).reason).toBe("answered");
   expect((await refusal(answer(bens, id, "r4"))).reason).toBe("answered");
-  expect((await refusal(undo(bens, id))).reason).toBe("sent");
+  expect((await refusal(undo(bens, id, "r2"))).reason).toBe("sent");
   expect(await answer(laptop, id, "r2", { text: "No" })).toMatchObject({ held: { text: "No" } });
   // The server restarts while it is held, then again in the middle of sending.
   clock.advance(7000);
   await new Inbox(hub).start();
-  hub.db.conn.run("UPDATE chat_inbox_answers SET state = 'sending', data = ? WHERE item = ?", [JSON.stringify({ text: "No", caller: laptop }), id]);
+  hub.db.conn.run("UPDATE chat_inbox_answers SET state = 'sending', data = ? WHERE request = 'r2'", [JSON.stringify({ text: "No", caller: laptop })]);
   await new Inbox(hub).start();
   await later();
   expect(answers()).toMatchObject([{ text: "No", replyTo: { messageId, part: 0 }, person: { name: "Ann" }, inbox: true }]);
   expect(await answer(laptop, id, "r2", { text: "No" })).toEqual({});
-  expect((await refusal(undo(laptop, id))).reason).toBe("sent");
+  expect((await refusal(undo(laptop, id, "r2"))).reason).toBe("sent");
   expect(await items()).toEqual([]);
   // An answer in words the question no longer waits for still goes out: the person wrote it.
   const next = lead("[reply:ask] And now?");
@@ -161,7 +161,7 @@ test("every kind can be dismissed, on all devices, a request to take over a brow
   c.activity(R, { kind: "lead", label: "The turn failed", tone: "danger", endsWait: true } as never);
   const list = await items();
   expect(list.map((i) => i.kind).sort()).toEqual(["card", "card", "card", "card", "failure", "question", "screen"]);
-  expect((await refusal(answer(laptop, "B1", "w"))).code).toBe("invalid");
+  expect((await refusal(answer(laptop, list.find((i) => i.sessionId)!.id, "w"))).code).toBe("invalid");
   for (const { id } of list) await answer(laptop, id, `d-${id}`, { dismiss: true });
   expect((await items(phone)).every((i) => i.held?.dismiss)).toBe(true);
   await later();
@@ -215,4 +215,108 @@ test("the question at the end of a bubble", () => {
     ["**Ready to go. Ship it?**", "**Ready to go. Ship it?**"],
   ];
   for (const [text, tail] of cases) expect(questionTail(text)).toBe(tail);
+});
+
+test("ordinary chat and the inbox answer the same question only once", async () => {
+  const { lead, on, answer, call, laptop, phone, later, c } = setup();
+  await on();
+  const { messageId } = lead("[reply:ask] Ship?");
+  const replyTo = { messageId, part: 0 };
+  const chatReply = () => refusal(call(phone, "chat_send", { projectRef: R, replyTo, text: "No", clientRequestId: "B" }));
+  await answer(laptop, messageId + ".0", "A");
+  expect((await chatReply()).reason).toBe("answered");
+  await later();
+  expect((await chatReply()).reason).toBe("answered");
+  expect(c.page(R, undefined, undefined, 100).messages.filter((m) => m.replyTo)).toMatchObject([{ text: "Yes", replyTo }]);
+});
+
+test("retries of an old answer and Undo leave the next answer alone", async () => {
+  const { lead, on, answer, undo, laptop, phone, items } = setup();
+  await on();
+  const id = lead("[reply:ask] Ship?").messageId + ".0";
+  await answer(laptop, id, "A");
+  await undo(phone, id, "A");
+  await answer(laptop, id, "B", { text: "No" });
+  expect(await undo(phone, id, "A")).toEqual({ text: "Yes" });
+  expect((await items(phone))[0]?.held).toMatchObject({ clientRequestId: "B", text: "No" });
+  await undo(phone, id, "B");
+  expect((await refusal(answer(phone, id, "A"))).reason).toBe("answered");
+});
+
+test("a delayed retry after two cancellations stays cancelled", async () => {
+  const { lead, on, answer, undo, laptop } = setup();
+  await on();
+  const id = lead("[reply:ask] Ship?").messageId + ".0";
+  for (const request of ["A", "B"]) {
+    await answer(laptop, id, request);
+    await undo(laptop, id, request);
+  }
+  expect((await refusal(answer(laptop, id, "A"))).reason).toBe("answered");
+});
+
+test("draft files stay private until sent, including after Undo and resubmission on another device", async () => {
+  const { lead, on, items, call, answer, undo, later, laptop, phone, bens } = setup();
+  await on();
+  await on(bens);
+  const id = lead("[reply:ask] Ship?").messageId + ".0";
+  const { attachmentId } = await call(laptop, "attachment_put", { name: "a.txt", mime: "text/plain", dataB64: btoa("draft") });
+  const read = () => call(bens, "attachment_get", { projectRef: R, attachmentId });
+  const draft = { text: "Draft", attachments: [attachmentId] };
+  await answer(laptop, id, "A", draft);
+  await refusal(read());
+  expect(Object.keys((await items(bens))[0]!.held!).sort()).toEqual(["by", "until"]);
+  expect(await undo(phone, id, "A")).toMatchObject({ attachments: [{ attachmentId }] });
+  await refusal(read());
+  await refusal(answer(bens, id, "B", draft));
+  await answer(phone, id, "C", draft);
+  await later();
+  expect(await read()).toMatchObject({ dataB64: btoa("draft") });
+});
+
+test("all parts that finish streaming after opt-in stay open across unrelated merges and toggles", async () => {
+  const { hub, c, clock, on, texts, human, call, laptop, later, answer } = setup();
+  const m = c.add(R, { author: "lead", streaming: true, text: "Looking" }).message;
+  clock.advance(1000);
+  await on();
+  clock.advance(1000);
+  const asks = ["Ship?", "Merge customer accounts?"];
+  c.finish(m, asks.map((q) => "[reply:ask] " + q).join("\n\n"));
+  expect(await texts()).toEqual(asks);
+  human("Other work");
+  const digest = leads(hub).wakes.digestToSend(R).text;
+  for (const q of asks) expect(digest).toContain(`- ${m.messageId} ${q}`);
+  c.mergeOver(R, 99, "https://github.com/acme/shop/pull/99");
+  expect(await texts()).toEqual(asks);
+  await call(laptop, "inbox_set", { on: false });
+  clock.advance(1000);
+  await on();
+  expect(await texts()).toEqual(asks);
+  await answer(laptop, m.messageId + ".0", "D", { dismiss: true });
+  await call(laptop, "inbox_set", { on: false });
+  await later();
+  expect(c.byId(m.messageId)?.parts?.[0]?.dismissed).toBe(true);
+});
+
+test("a new takeover in the same browser survives the old dismissal", async () => {
+  const { hub, clock, on, items, answer, laptop, later } = setup();
+  await on();
+  const session = { sessionId: "B1", projectRef: R, threadId: "t1", purpose: "website", state: "live", control: "agent", startedAt: new Date(clock.now()).toISOString() };
+  const ask = (reason: string) => saveScreen(hub, { ...session, takeoverReason: reason, asked: { at: new Date(clock.now()).toISOString(), reason } } as never);
+  ask("Sign in");
+  await answer(laptop, (await items())[0]!.id, "A", { dismiss: true });
+  clock.advance(1000);
+  ask("Solve captcha");
+  expect((await items())[0]?.held).toBeUndefined();
+  await later();
+  expect(await items()).toMatchObject([{ text: "Solve captcha" }]);
+});
+
+test("the proposal names who can act on a vault import, even in a teammate's turn", async () => {
+  const { hub, c, ann, ben, bens, on, texts } = setup();
+  await on();
+  await on(bens);
+  const card = { proposalId: "VP123", state: "open", scope: "hub", why: "Set up the shop", items: [] } as const;
+  const m = c.add(R, { author: "lead", text: "Import?", for: ben, vaultImport: { ...card, items: [] } }).message;
+  hub.db.conn.run("INSERT INTO vault_imports (proposal_id, machine_id, project_id, person_id, state, data, created_ms) VALUES (?, 'devbox', 'shop', ?, 'open', ?, 1)", [card.proposalId, ann.personId, JSON.stringify({ ...card, messageId: m.messageId })]);
+  expect([await texts(), await texts(bens)]).toEqual([["Set up the shop"], []]);
 });

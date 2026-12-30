@@ -300,7 +300,7 @@ import m296 from "../hub/store/migrations/202612251700_new_mail.sql" with { type
 import m297 from "../hub/store/migrations/202612261349_enroll_mac.sql" with { type: "text" };
 import m298 from "../hub/store/migrations/202612261815_chat_unread.sql" with { type: "text" };
 import m299 from "../hub/store/migrations/202612271500_lead_copies_of_their_own.sql" with { type: "text" };
-import m300 from "../hub/store/migrations/202612281730_inbox.sql" with { type: "text" };
+import m300 from "../hub/store/migrations/202612301700_inbox.sql" with { type: "text" };
 
 export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "0001_initial", sql: m0 },
@@ -603,5 +603,5 @@ export const MIGRATIONS: readonly { name: string; sql: string }[] = [
   { name: "202612261349_enroll_mac", sql: m297 },
   { name: "202612261815_chat_unread", sql: m298 },
   { name: "202612271500_lead_copies_of_their_own", sql: m299 },
-  { name: "202612281730_inbox", sql: m300 },
+  { name: "202612301700_inbox", sql: m300 },
 ];

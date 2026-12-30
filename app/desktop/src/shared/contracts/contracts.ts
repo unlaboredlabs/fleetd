@@ -6341,6 +6341,8 @@ export type InboxHeld = {
   attachments?: AttachmentRef[];
   /** Who gave it. */
   by?: PersonRef;
+  /** Only on the answering person's devices. Pass it back to Undo. */
+  clientRequestId?: string;
   dismiss?: true;
   text?: string;
   /** When it goes out; until then it can be undone. */
@@ -6404,6 +6406,8 @@ export type InboxSetOutput = {
 };
 
 export type InboxUndoInput = {
+  /** The held answer to undo. */
+  clientRequestId: string;
   id: string;
   projectRef: ProjectRef;
 };

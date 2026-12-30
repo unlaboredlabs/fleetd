@@ -208,9 +208,10 @@ export const declinedLine = (id: string) =>
   `The person dismissed your request to take over screen ${id}: they won't do it now. Go on without it if you can, or say what is left undone.`;
 
 /** A person dismisses the request to take screen `id` over (the hub's `dismissTakeover`): it stays its agent's, asks no more, and the agent is told. */
-export async function dismissTakeover({ tx, team, caller, service }: Call, id: string): Promise<void> {
+export async function dismissTakeover({ tx, team, caller, service }: Call, id: string, askedAt: string): Promise<void> {
   const session = await personsScreen(tx, caller, id, "dismisses a request to take over", true);
   if (session.state !== "live" || session.control !== "agent" || session.takeoverReason === undefined) return;
+  if ((session.asked?.at ?? session.startedAt) !== askedAt) return;
   const { takeoverReason: _, ...rest } = session;
   await save(tx, service, rest);
   await retell(tx, service.clock, session.projectRef);
