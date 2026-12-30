@@ -59,7 +59,8 @@ it("shows what the list knows while GitHub is asked, then the rest", async () =>
   const summary = () => root.host.querySelector('[aria-label="Summary"]')?.textContent;
   const first = summary();
   expect(first).toContain("1 check failed");
-  expect(first).toContain("A writer");
+  expect(first).toContain("Agent");
+  expect(first).not.toContain("A writer");
   expect(text()).toContain("Loading…");
   expect(text()).not.toContain("No description");
   await pr.land();
