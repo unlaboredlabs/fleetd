@@ -294,25 +294,30 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         // but never lets the train narrow the set of runs it waits for.
         // Persist whichever side answered before propagating a failed refresh for the job to retry.
         let failure: unknown;
+        type Check = { context?: string; integration_id?: number | null; app_id?: number | null };
+        type Classic = { contexts?: string[]; checks?: Check[] };
+        const sources: { name: string; appId: number }[] = [];
+        const namesOf = (checks: Check[]) => checks.flatMap(({ context, integration_id, app_id }) => {
+          if (!context) return [];
+          const appId = integration_id ?? app_id;
+          if (appId && appId > 0) sources.push({ name: context, appId });
+          return [context];
+        });
+        const classicOf = (p?: Classic | null) => Array.isArray(p?.contexts) || Array.isArray(p?.checks)
+          ? [...(p?.contexts ?? []), ...namesOf(p?.checks ?? [])] : undefined;
         let ruleChecks: string[] | undefined;
         let classicChecks: string[] | undefined;
         try {
           const rules = (await g.pages(`/repos/${repo}/rules/branches/${encodeURIComponent(base)}`, { auth, reads: true, complete: true })) as
-            { type?: string; parameters?: { required_status_checks?: { context?: string }[] } }[];
-          ruleChecks = rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []).flatMap((c) => c.context ? [c.context] : []);
+            { type?: string; parameters?: { required_status_checks?: Check[] } }[];
+          ruleChecks = namesOf(rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []));
         } catch (error) {
           if (noPlan(error)) ruleChecks = [];
           else if (error instanceof GithubRateLimited) throw error;
           else if (!absent(error, 404) && !absent(error, 403)) failure = error;
         }
         try {
-          const p = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true })) as {
-            contexts?: string[];
-            checks?: { context?: string }[];
-          } | null;
-          if (Array.isArray(p?.contexts) || Array.isArray(p?.checks)) {
-            classicChecks = [...(p?.contexts ?? []), ...(p?.checks ?? []).flatMap((c) => c.context ? [c.context] : [])];
-          }
+          classicChecks = classicOf(await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true }) as Classic | null);
         } catch (error) {
           // No protection on the branch, or none its plan has: nothing it requires.
           if (absent(error, 404) || noPlan(error)) classicChecks = [];
@@ -322,11 +327,9 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
             try {
               const b = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}`, { auth, reads: true })) as {
                 protected?: boolean;
-                protection?: { required_status_checks?: { contexts?: string[] } };
+                protection?: { required_status_checks?: Classic };
               } | null;
-              const contexts = b?.protection?.required_status_checks?.contexts;
-              if (Array.isArray(contexts)) classicChecks = contexts;
-              else if (b?.protected === false) classicChecks = [];
+              classicChecks = classicOf(b?.protection?.required_status_checks) ?? (b?.protected === false ? [] : undefined);
             } catch (error) {
               if (!absent(error, 403) && !absent(error, 404)) failure ??= error;
             }
@@ -338,7 +341,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         }));
         if (failure) throw failure;
         const names = new Set([...(known.ruleChecks ?? []), ...(known.classicChecks ?? [])]);
-        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined };
+        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined, ...(sources.length && { sources }) };
       }), (r) => r.complete),
     rules: (service, team, repo, base) =>
       call(service, team, repo, async (g, auth) => {

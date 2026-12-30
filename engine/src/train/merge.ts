@@ -97,7 +97,7 @@ import { wake } from "./wake.ts";
 import { chainAlive, ensureWatch, landedUntested, watchMerged } from "./watched.ts";
 import { repos } from "../projects/store.ts";
 import { baseOf } from "./main_ci.ts";
-import { directChecks, NO_CI_WAIT, reportsOf } from "./own_checks.ts";
+import { directCi, NO_CI_WAIT } from "./own_checks.ts";
 import { earlierHeads, goneChecks, lastCheck, neverStarts, withoutCi } from "./no_ci.ts";
 import * as records from "./records.ts";
 import { wontRerun } from "./rerun.ts";
@@ -509,23 +509,16 @@ async function ciFrom(tx: Tx, change: Change, atMs: number, since?: number): Pro
  * decided on a PR's own head.
  */
 async function ciOf(deps: TrainDeps, service: Service, team: string, change: Change, base: string, skips: BatchSkip[] = []): Promise<Judged> {
-  const direct = isOwn(change.prNumber);
-  const { runs, statuses } = direct
-    ? await deps.github.checks(service, team, change.repo, change.headSha, base, true)
-    : await deps.github.checks(service, team, change.repo, change.headSha, base);
+  if (isOwn(change.prNumber)) {
+    return directCi(deps.github, service, team, change.repo, base, change.headSha, await workflowsOf(deps, service, team, change.repo, base), change.changeId);
+  }
+  const { runs, statuses } = await deps.github.checks(service, team, change.repo, change.headSha, base);
   const { fast, required, settings } = await fastOf(deps.github, service, team, change.repo, base);
-  const reports = direct ? reportsOf(runs, statuses) : undefined;
-  const jobs = reports ?? runs;
-  const contexts = direct ? [] : statuses;
-  let read = judge(jobs, contexts, fast, required, settings, [], skips);
+  let read = judge(runs, statuses, fast, required, settings, [], skips);
   if (read.unreported.length > 0) {
     // Checks it waits for that the head's own tree no longer defines (./tree.ts, the hub's `undefinedAt`).
     const gone = await undefinedAt(deps.github, service, team, change.repo, (await workflowsOf(deps, service, team, change.repo, base))?.jobs, change.headSha, read.unreported);
-    if (gone.length > 0) read = judge(jobs, contexts, fast, required, settings, gone, skips);
-  }
-  if (reports) {
-    const strict = directChecks(change.headSha, required, reports);
-    if (strict.kind === "red" || read.read.kind === "green") read.read = strict;
+    if (gone.length > 0) read = judge(runs, statuses, fast, required, settings, gone, skips);
   }
   if (read.read.kind !== "green") return read;
   // With incomplete requirements an unrelated green status can arrive before the first workflow.
@@ -536,7 +529,7 @@ async function ciOf(deps: TrainDeps, service: Service, team: string, change: Cha
     return { ...read, read: { kind: "pending" } };
   }
   // What the base's rules wait for without naming a check: green only once that passed too.
-  const ruled = await ruledRuns(deps.github, service, team, change.repo, base, change.headSha, read.own, direct);
+  const ruled = await ruledRuns(deps.github, service, team, change.repo, base, change.headSha, read.own);
   if (ruled.read.kind === "red") return { ...read, read: ruled.read };
   return ruled.missing.length > 0 ? { ...read, read: { kind: "pending" }, unreported: [...read.unreported, ...ruled.missing] } : read;
 }

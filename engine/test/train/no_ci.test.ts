@@ -9,6 +9,7 @@ import { afterMergeGithub, reportedOn, trainGithub } from "../../src/train/githu
 import type { Pull } from "../../src/train/host.ts";
 import { goneChecks, lastCheck, writerWithoutCi } from "../../src/train/no_ci.ts";
 import { fastOf, judge } from "../../src/train/settings.ts";
+import { directCi, passed } from "../../src/train/own_checks.ts";
 import { ruledRuns } from "../../src/train/ruled.ts";
 import { instance, type TestDb, team, startPair, stopCluster } from "../harness.ts";
 
@@ -292,6 +293,60 @@ test("a push workflow's `paths` is read from what the push changed: the files th
   expect(await none(made([{ sha: FORK }, { sha: TIP }]))).toBe(false);
 });
 
+test("only optional skips wait two minutes from the last report, or its first observation", async () => {
+  const t = await team(db, "direct-skips");
+  const skip = { id: 1, name: "test", head_sha: HEAD, status: "completed", conclusion: "skipped" };
+  const read = async (...runs: CheckRun[]) => {
+    answers = { ...quiet(), ...checks(HEAD, runs), [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses: [] } };
+    return (await directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read;
+  };
+  const first = { ...skip, completed_at: iso(NOW - 120_000) };
+  const last = { ...skip, id: 2, started_at: first.completed_at, completed_at: iso(NOW - 119_999) };
+  expect((await read(first, last)).kind).toBe("pending");
+  expect((await read(first, { ...last, conclusion: null, status: "queued" })).kind).toBe("pending");
+  expect((await read(first, { ...last, conclusion: "success" })).kind).toBe("green");
+  expect((await read(skip)).kind).toBe("pending");
+  try {
+    late = 1;
+    expect((await read(first, last)).kind).toBe("red");
+    late = 120_000;
+    expect(await read(skip)).toMatchObject({ kind: "red", runs: [{ name: "test (skipped)" }] });
+    expect((await read(skip, { ...skip, id: 2 })).kind).toBe("pending");
+  } finally {
+    late = 0;
+  }
+});
+
+test("the final direct check enforces the required App and the repo's current fast checks", async () => {
+  const branch = `${REPO}/branches/main`;
+  const classic = `${branch}/protection/required_status_checks`;
+  const protection = { contexts: ["build"], checks: [{ context: "build", app_id: 15368 }] };
+  const rule = { type: "required_status_checks", parameters: { required_status_checks: [{ context: "build", integration_id: 15368 }] } };
+  const build = { id: 1, name: "build", head_sha: HEAD, status: "completed", conclusion: "success", app: { id: 15368 } };
+  const t = await team(db, "direct-gates");
+  const ready = (runs: unknown[], statuses: unknown[] = []) => {
+    Object.assign(answers, checks(HEAD, runs), { [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses } });
+    return passed(github, one.service, t, "acme/web", ownNumber(1), "main", HEAD);
+  };
+  for (const source of [
+    { [`${REPO}/rules/branches/main`]: [rule] },
+    { [classic]: protection },
+    { [classic]: new Refusal(403, "Forbidden"), [branch]: { protected: true, protection: { required_status_checks: protection } } },
+  ]) {
+    answers = { ...quiet(), ...source };
+    expect(await ready([{ ...build, app: { id: 12345 } }])).toBe(false);
+    expect(await ready([], [{ context: "build", state: "success" }])).toBe(false);
+    expect(await ready([build])).toBe(true);
+  }
+  const file = JSON.stringify({ fastChecks: ["lint"] });
+  answers[`${REPO}/contents/.fleetd/train.json`] = { type: "file", encoding: "base64", size: file.length, content: Buffer.from(file).toString("base64") };
+  const lint = { ...build, id: 2, name: "lint" };
+  expect(await ready([build, lint])).toBe(true);
+  expect(await ready([build, { ...lint, conclusion: "failure" }])).toBe(false);
+  expect(await ready([build, { ...lint, status: "in_progress", conclusion: null }])).toBe(false);
+  expect(await ready([build])).toBe(false);
+});
+
 test("what a base's rules wait for on a green head: the organization's workflow and the scan themselves, passed", async () => {
   const org = (id: number, repository_id: number) => ({ path: ".github/workflows/org.yml", repository_id, id });
   const ran = (id: number, conclusion: string, more: object = {}) => ({ id, event: "pull_request", workflow_id: id, path: ".github/workflows/org.yml", workflow_url: `https://api.github.com/repos/acme/web/actions/required_workflows/${id}`, status: "completed", conclusion, ...more });
@@ -308,13 +363,18 @@ test("what a base's rules wait for on a green head: the organization's workflow 
   expect(await read(workflows(org(1, 7)), [ran(5, "success")])).toEqual(["none", []]);
   expect(await read(workflows(org(1, 7)), [ran(5, "success", { workflow_url: "https://api.github.com/repos/acme/web/actions/workflows/5" })])).toEqual(["none", missing]);
   expect(await read(workflows(org(1, 7)), [ran(5, "skipped")])).toEqual(["none", []]);
-  expect(await read(workflows(org(1, 7)), [ran(5, "skipped")], [], true)).toEqual(["none", missing]);
+  expect(await read(workflows(org(1, 7)), [ran(5, "skipped")], [], true)).toEqual(["red", missing]);
   // Two repos' workflows of one path are two; a newer run of one counts over its older.
   expect(await read(workflows(org(1, 7), org(2, 8)), [ran(5, "success")])).toEqual(["none", missing]);
   expect(await read(workflows(org(1, 7)), [ran(5, "success", { workflow_id: 3 }), ran(6, "failure", { workflow_id: 3 })], [check("org", "failure", "github-actions", 6)])).toEqual(["red", missing]);
   const scan = [{ type: "code_scanning", parameters: { code_scanning_tools: [{ tool: "CodeQL" }] } }];
   expect(await read(scan, [], [check("CodeQL", "success", "vercel")])).toEqual(["none", ["CodeQL (a required scan)"]]);
   expect(await read(scan, [], [check("CodeQL", "success", "github-advanced-security")])).toEqual(["green", []]);
+  const skipped = check("CodeQL", "skipped", "github-advanced-security");
+  expect(await read(scan, [], [skipped])).toEqual(["green", []]);
+  expect(await read(scan, [], [skipped], true)).toEqual(["red", ["CodeQL (a required scan)"]]);
+  expect((await ruledRuns(github, one.service, workspace, "acme/web", "main", HEAD, [skipped], true)).read)
+    .toMatchObject({ kind: "red", runs: [{ name: "CodeQL (skipped)" }] });
   // Rules GitHub doesn't give, or in a shape fleetd doesn't know, are waited for.
   expect(await read(new Refusal(403, "Resource not accessible by integration"), [])).toEqual(["none", ["what the rules of main wait for (GitHub didn't say)"]]);
   expect(await read([{ type: "workflows" }], [])).toEqual(["none", ["a run the rules of main require"]]);

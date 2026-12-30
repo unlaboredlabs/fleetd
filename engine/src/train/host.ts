@@ -257,7 +257,7 @@ export type BranchMerge = { kind: "merged"; sha: string } | { kind: "conflict" }
  * The checks a base requires, as far as GitHub says: those it is known to, and whether that is all of them. The names
  * only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs left out) needs `complete`.
  */
-export type RequiredChecks = { names: string[]; complete: boolean };
+export type RequiredChecks = { names: string[]; complete: boolean; sources?: { name: string; appId: number }[] };
 
 /** What decides, beside its files and required checks, whether CI runs on a PR into a base (`TrainGithub.ciRules`). */
 export type CiRules = {
