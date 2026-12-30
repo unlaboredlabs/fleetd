@@ -23,11 +23,9 @@
 // - A writer's files and commits on its result before its end is said. Here they come seconds after, when the read
 //   is in (an end here is a transaction, which can't wait on a machine), with an event of the service's own,
 //   `task.kept`, so an app that read the task at its end reads it again.
-import { assistantTail } from "fleetd/box/session_state";
 import type { Task, TaskFile, TaskResult, ThreadRef, WorkStep } from "fleetd/contracts";
 import { cursorOf, fitPage, stepOf, WORK_PAGE_MAX_BYTES } from "fleetd/hub/agents/paging";
 import { parts as partsOf } from "fleetd/hub/chat/parts";
-import { fullResultText, resultText, TAIL_MAX } from "fleetd/hub/tasks/render";
 import { commitsArgv, commitsOf, filesArgv, filesOf, KEPT_FOR_MS, KEPT_STEPS, keptPage, keptSteps, pathBatches } from "fleetd/hub/tasks/kept_rules";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -37,7 +35,7 @@ import { cmdCheck } from "../chat/cmd.ts";
 import { wholeReply } from "../plugs/tasks.ts";
 import { executors } from "./executor/index.ts";
 import { within } from "./resume.ts";
-import { isCappedFullResult, retold } from "./quiet_end.ts";
+import { CUT_CLOSING, isCappedFullResult, resultTexts, retold } from "./quiet_end.ts";
 import { emit, KEEP, type Keep, keptThen, locked, type Whole, write } from "./tasks.ts";
 
 export { KEEP };
@@ -106,20 +104,16 @@ async function fill(service: Service, team: string, clock: Clock, ended: Task & 
       : await within(WHOLE_READ_MS, executors(service).views.latestText(team, ended.threadRef)).catch(() => undefined);
   if (reply === undefined || !reply.trim().endsWith(whole.ends)) return;
   const closing = [reply.trim(), ...whole.after].filter(Boolean).join("\n\n");
-  const summary = [assistantTail(reply).trim(), ...whole.after].filter(Boolean).join("\n\n");
   const n = numberOf("T", ended.taskId) ?? 0;
   await service.db.transaction(team, async (tx) => {
     const now = await locked(tx, n);
     if (!stillEnded(now, ended.endedAt ?? "") || !now.result) return;
     // What the end made the result from: its whole when the tail was cut, else the tail itself.
     const [was] = await tx<{ full: string | null }[]>`select full_result as full from tasks where n = ${n}`;
-    // Replace just the final summary. A retry already has the whole closing text.
     const previous = was?.full ?? now.result.tail;
-    if (previous.endsWith(closing) || isCappedFullResult(previous)) return;
-    const text = previous.endsWith("\n\n" + summary) ? previous.slice(0, -summary.length) + closing : closing;
-    if (text.length <= previous.length) return;
-    const tail = resultText(text, TAIL_MAX);
-    const full = fullResultText(text);
+    const earlier = was?.full?.endsWith(CUT_CLOSING) ? was.full.slice(0, -CUT_CLOSING.length) : undefined;
+    if (!earlier && (closing.length <= previous.length || isCappedFullResult(previous))) return;
+    const { tail, full } = resultTexts(earlier, now.result.tail, closing);
     const parts = await show(tx, now.projectRef, partsOf(tail));
     const { parts: _was, ...rest } = now.result;
     const result: TaskResult = { ...rest, tail, ...(parts?.some((p) => p.block !== undefined) ? { parts } : {}) };

@@ -5,6 +5,7 @@
 // node says of a session it started. No `claude` runs.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { assistantTail } from "fleetd/box/session_state";
+import { fullResultText } from "fleetd/hub/tasks/render";
 import type { Task } from "fleetd/contracts";
 import type { SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
 import { addJob, append } from "../../src/area.ts";
@@ -68,13 +69,20 @@ const live = (t: TestTeam, via: Instance) => until(async () => (await via.servic
 const ended = (sessionId: string, runId: string, status: "failed" | "interrupted", end: "exited" | "requested"): SessionSummary =>
   session(sessionId, { status, latestRun: { id: runId, status, ordinal: 1, endedAt: LATER, end }, latestAssistantTail: "Halfway there.", updatedAt: LATER });
 
-test.each(["report", "queued", "long closing", "short notes"])("a Monitor wake keeps the report and replaces short notes (%s)", async mode => {
+test.each([
+  ["report", 80], ["queued", 80], ["short notes", 80], ["long closing", 80], ["missing", 80],
+  ["under cap", 260], ["capped", 3700], ["near cap", 3400], ["overlap", 3450],
+] as const)("a Monitor wake keeps the report and replaces short notes (%s)", async (mode, copies) => {
   const t = await a("monitor-" + mode.replace(" ", "-"));
-  const report = "Order report. " + "Details. ".repeat(80);
-  const closing = (mode === "long closing" ? "Closing details. ".repeat(150) : "") + "Monitor finished.";
+  const pr = "https://github.com/acme/shop/pull/42";
+  const conclusion = mode === "capped" || mode === "under cap";
+  const report = "Order report. " + "Details. ".repeat(copies) + "One mismatch." + (conclusion ? " " + pr : "");
+  const interrupted = mode === "overlap" || mode === "near cap";
+  const long = interrupted || mode === "long closing" || mode === "missing";
+  const closing = (long ? `Second report. ${pr} ` + "Closing details. ".repeat(150) : "") + "Monitor finished.";
   const node = launchAgent({ send: true, onCall: call => call.op === "follow" ? {
-    kind: "snapshot", summary: completed(call.sessionId, "monitor"), items: [], runs: [], truncated: false,
-    messages: [{ id: "closing", runId: "monitor", role: "assistant", text: closing, createdAt: LATER }],
+    kind: "snapshot", summary: completed(call.sessionId, "first"), items: [], runs: [], truncated: mode === "missing",
+    messages: mode === "missing" ? [] : [{ id: "first", runId: "first", role: "assistant", text: report, createdAt: LATER }],
   } : "default" });
   const m = await online(t, 0, node.answer);
   await live(t, two);
@@ -84,17 +92,20 @@ test.each(["report", "queued", "long closing", "short notes"])("a Monitor wake k
   const notes = mode === "short notes";
   let events = 1;
   for (let i = 0; i < (notes ? 10 : 1); i++) {
-    node.say(m, { ...completed(sessionId, run), latestAssistantTail: notes ? "Still waiting. ".repeat(10) + i : report, watchingUntil: mode === "queued" ? undefined : new Date(clock.now() + 60_000).toISOString() });
+    node.say(m, { ...completed(sessionId, run), latestAssistantTail: notes ? "Still waiting. ".repeat(10) + i : assistantTail(report), watchingUntil: mode === "queued" ? undefined : new Date(clock.now() + 60_000).toISOString() });
     await t.said(++events);
     clock.at++;
     run = notes ? "monitor" + i : "monitor";
     if (mode === "queued") await two.service.db.transaction(t.id, tx => wakeMonitor(tx, clock, { machineId: "devbox", threadId: sessionId }, "Job ended", run));
     await work(two);
+    if (conclusion) expect((await t.task()).result?.tail).toContain("One mismatch. " + pr);
     if (mode !== "queued") node.say(m, running(sessionId, run));
     await t.said(++events);
     await work(one);
   }
-  node.say(m, { ...completed(sessionId, run), latestAssistantTail: assistantTail(closing) });
+  if (long && mode !== "missing") m.tell(sessionId, { type: "message", id: "closing", runId: run, role: "assistant", text: closing, createdAt: LATER });
+  const last = interrupted ? ended(sessionId, run, "interrupted", "requested") : completed(sessionId, run);
+  node.say(m, { ...last, latestAssistantTail: assistantTail(closing) });
   await t.said(++events);
   await work(two);
   m.node.close();
@@ -104,7 +115,20 @@ test.each(["report", "queued", "long closing", "short notes"])("a Monitor wake k
   if (notes) return expect((await t.task()).result?.tail).toBe(closing);
   expect(wakes[0]?.text).toContain("Order report.");
   const read = await taskList(one.service, t.id, { projectRef: t.projectRef, agent: { kind: "lead" }, by: "lead:devbox/p1" }, { taskId: task.taskId });
-  expect(read.fullResult).toBe(report.trim() + "\n\n" + closing);
+  if (mode === "missing") {
+    expect(wakes[0]?.text).not.toContain("has it whole");
+    expect(wakes[0]?.text).toContain("only the end");
+    expect(read.fullResult).toContain(report);
+    expect(read.next).toContain("only the end");
+    return;
+  }
+  if (conclusion) {
+    expect(wakes[0]?.text).toContain("One mismatch.");
+    expect((await t.task()).result?.tail).toContain("One mismatch. " + pr);
+  }
+  if (long || conclusion) expect(wakes[0]?.text).toContain(pr);
+  const combined = report + "\n\n" + closing;
+  expect(read.fullResult).toBe(fullResultText(combined) ?? combined);
 });
 
 test("a task whose run died is queued to recover, with why and when, and until then nothing tries it: no message, no launch in a new thread", async () => {

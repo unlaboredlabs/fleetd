@@ -11,7 +11,7 @@
 //   sweep only while the team has quiet ends left: a team with none has no job, so idle workspaces cost nothing.
 import { isReviewer } from "../train/plan.ts";
 import type { ProjectRef, Task, TaskResult } from "fleetd/contracts";
-import { endWakesLead, FULL_RESULT_CAP, newPr, taskResultLines, taskTurnLines } from "fleetd/hub/tasks/render";
+import { endWakesLead, FULL_RESULT_CAP, fullResultText, newPr, resultText, TAIL_MAX, taskResultLines, taskTurnLines } from "fleetd/hub/tasks/render";
 import type { Clock } from "fleetd/shared/clock";
 import { type JobHandler, numberOf, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
@@ -28,6 +28,22 @@ const CAPPED_FULL_RESULT = new RegExp(`\\n\\n\\[cut at ${FULL_CAP_KB} KB of \\d+
 /** Whether `fullResult` was cut at `FULL_RESULT_CAP` by `fullResultText`. */
 export const isCappedFullResult = (full: string) => CAPPED_FULL_RESULT.test(full);
 
+/** While a linked machine's closing reply is missing, fullResult holds the earlier report. */
+export const CUT_CLOSING = "\n\n[Cut: only the end of the last reply came through. See result.tail.]";
+
+/** Build both views of the same result at turn end and again when the machine supplies its whole reply. */
+export function resultTexts(earlier: string | undefined, previousTail: string | undefined, reply: string, partial = false) {
+  // A capped fullResult has the beginning only. Keep the conclusion and let resultText reuse the final Refs line.
+  const capped = earlier && isCappedFullResult(earlier);
+  const joined = capped && previousTail
+    ? previousTail.replace(/(\n\nRefs: [^\n]*)?$/, refs => `\n\n${reply}${refs}`)
+    : [earlier, reply].filter(Boolean).join("\n\n");
+  const tail = resultText(joined, TAIL_MAX);
+  // Don't cap the earlier report together with a temporary summary. The whole reply can still fit in part.
+  if (partial) return { tail, full: earlier ? earlier + CUT_CLOSING : undefined };
+  return { tail, full: capped ? earlier : fullResultText(joined) ?? (earlier ? joined : undefined) };
+}
+
 /** Whether `result.tail` was cut (by `resultText` or by the node's summary tail). */
 export const isCutTail = (tail: string) => tail.startsWith("…") || tail.includes("\n…\n");
 
@@ -43,6 +59,7 @@ function resultLines(task: Task, result: TaskResult, escalated: boolean, waits: 
   if (fullResult === undefined) {
     return `${base}\n  > (Cut: only the end came through; fullResult is not stored.)`;
   }
+  if (fullResult.endsWith(CUT_CLOSING)) return `${base}\n  > (Cut: only the end of the last reply came through. See fullResult for the earlier report.)`;
   if (isCappedFullResult(fullResult)) {
     return `${base}\n  > (Cut: \`agents\` with taskId ${task.taskId} has the first ${FULL_CAP_KB} KB in fullResult; its end and Refs are above.)`;
   }

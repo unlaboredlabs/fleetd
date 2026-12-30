@@ -57,7 +57,7 @@ import { decideAnnounceOnly, isAnnounceOnly } from "fleetd/hub/tasks/announce";
 import { claimsWaiting, decideUnarmedWait, isUnarmedWait } from "fleetd/hub/tasks/waiting";
 import * as recovery from "fleetd/hub/tasks/recovery";
 import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
-import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
+import { oneLine, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
 import { ASSISTANT_TAIL } from "fleetd/box/session_state";
@@ -75,7 +75,7 @@ import { BOX_AGAIN_LINE, BOX_FAILED_LINE, BOX_GAVE_UP, markBoxFailed } from "../
 import { takesBack } from "../machines/own_runners.ts";
 import { machine, machineLink } from "../link/rows.ts";
 import { failure } from "../log.ts";
-import { endTold } from "./quiet_end.ts";
+import { endTold, resultTexts } from "./quiet_end.ts";
 import { closeEndedCommands } from "../chat/requests.ts";
 import { heldEnd, unfitStart, wakesItself, wholeReply } from "../plugs/tasks.ts";
 import * as breaker from "./breaker.ts";
@@ -565,13 +565,11 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const [waiting] = task.result && task.result.tail.length >= 500 ? await tx<{ full_result: string | null }[]>`
     select full_result from tasks where n = ${numberOf("T", task.taskId) ?? null} and quiet_end_at = ${task.result.at}` : [];
   const report = waiting && (waiting.full_result ?? task.result?.tail);
-  const cut = report?.startsWith("…") ? "(Cut: only the end of the earlier report came through.)" : undefined;
-  const tail = [cut, report, text.trim(), error, escalation].filter(Boolean).join("\n\n");
+  const earlier = report?.startsWith("…") ? `(Cut: only the end of the earlier report came through.)\n\n${report}` : report;
+  const reply = [text.trim(), error, escalation].filter(Boolean).join("\n\n");
+  const { tail: said, full } = resultTexts(earlier, task.result?.tail, reply, needsWhole && text.trim().startsWith("…"));
   const writer = task.kind === "write";
   const at = new Date(clock.now()).toISOString();
-  const said = resultText(tail, TAIL_MAX);
-  // A joined result stays readable even when both turns fit in the tail.
-  const full = needsWhole && tail.startsWith("…") ? undefined : fullResultText(tail) ?? (report ? tail : undefined);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.
   const parts = await show(tx, task.projectRef, partsOf(said));
