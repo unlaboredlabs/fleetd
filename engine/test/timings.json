@@ -250,7 +250,7 @@
   "test/train/job_log.test.ts": 1344,
   "test/train/jobs.test.ts": 3645,
   "test/train/label.test.ts": 1372,
-  "test/train/landing.test.ts": 23663,
+  "test/train/landing.test.ts": 106830,
   "test/train/latest.test.ts": 1200,
   "test/train/merge.test.ts": 153383,
   "test/train/no_ci.test.ts": 3937,
