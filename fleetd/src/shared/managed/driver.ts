@@ -46,7 +46,9 @@ export type Asked = Command & {
   by?: "program";
 };
 
-export type Serviceward = DriverHello | Talk | Asked | Follow | Input | Signal | Resize | Saved | Gate;
+/** Stop and Send now can finish once the command and its edits are saved. The copy to the box
+ * may still be running. Only the interrupted turn's gates may pass it. Repeat the flag on reconnect. */
+export type Serviceward = DriverHello | Talk | Asked | Input | Resize | Saved | ((Follow | Signal | Gate) & { interrupted?: true });
 
 /** Some of the saved conversation, which comes as the data: pieces in order from hello's `have`, or 0, before `ready`. */
 export type Told = { t: "talk"; at: number };
@@ -105,12 +107,15 @@ export function serviceward(m: Record<string, unknown>, data: Uint8Array): Servi
         ...maybe(m, "by", (v, what) => oneOf(v, ["program"], what)),
       };
     case "follow":
-    case "input":
     case "signal":
+    case "gate": {
+      const message = placeward(m, data) as Follow | Signal | Gate;
+      return m.interrupted === true ? { ...message, interrupted: true } : message;
+    }
+    case "input":
     case "resize":
     case "saved":
-    case "gate":
-      return placeward(m, data) as Exclude<Serviceward, DriverHello | Talk | Asked>;
+      return placeward(m, data) as Input | Resize | Saved;
     default:
       return unknownMessage(m.t);
   }

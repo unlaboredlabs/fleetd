@@ -316,7 +316,11 @@ export class ProgramHost {
           }
         }
         const outcome = e.RunEnded.outcome;
-        if (typeof outcome === "object" && "Superseded" in outcome) outcome.Superseded.by = owner(outcome.Superseded.by);
+        if (typeof outcome === "object" && "Superseded" in outcome) {
+          outcome.Superseded.by = owner(outcome.Superseded.by);
+          // The next model request can arrive before its RunStarted.
+          if (e.RunEnded.run_id === this.#active) this.#active = undefined;
+        }
         this.#continuations.delete(id);
       }
       if ("Item" in e && (e.Item.kind.type === "file_change" ||
@@ -330,6 +334,7 @@ export class ProgramHost {
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
         const { run_id, exited } = e.RunEnded;
         let { outcome } = e.RunEnded;
+        const interrupted = this.#runEpoch !== this.#ops.epoch;
         this.#active = undefined;
         // agy asks for its plan and models as it starts. Without them it never reaches a model and doesn't say why, not
         // in a later turn either. Say it here, and let the next turn have a new program.
@@ -346,13 +351,13 @@ export class ProgramHost {
         if (exited || outcome === "Interrupted" || !("Completed" in outcome)) {
           // A failure can precede even the first log line. Keep the last complete checkpoint.
           this.#warning = undefined;
-          if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate()).refused);
+          if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate(interrupted)).refused);
         } else {
           try {
-            if (!await this.#checkpoint(undefined, true)) return this.#continue(e);
+            if (!await this.#checkpoint(undefined, true, this.#runEpoch)) return this.#continue(e);
           } catch {
             // A missing log must not turn a failed save into a success or leave the caller waiting.
-            this.#publish((await this.#ops.gate()).refused);
+            this.#publish((await this.#ops.gate(interrupted)).refused);
             e.RunEnded.outcome = { Failed: { class: "other", message: "Could not save the program's conversation." } };
             this.#server!.stop();
           }
@@ -379,7 +384,7 @@ export class ProgramHost {
   async #checkpoint(body: unknown, end = false, epoch = this.#ops.epoch) {
     // Take the snapshot first so it can never include an edit newer than the gate.
     const save = await this.#conversation.snapshot(body);
-    const { refused, kept } = await this.#ops.gate();
+    const { refused, kept } = await this.#ops.gate(epoch !== this.#ops.epoch);
     this.#publish(refused);
     if (refused.length || kept.length) {
       const text = [
@@ -427,7 +432,9 @@ export class ProgramHost {
       const prior = this.#requests.get(key);
       if (prior !== undefined && (once || prior !== actions)) return send.resolve(false);
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
-      if (stopped()) return send.resolve(false);
+      // After a kill the program can ask once more with the command result. Never let a
+      // model answer start new work on the interrupted turn while its files are still copying.
+      if (stopped() || (this.#active && this.#runEpoch !== epoch)) return send.resolve(false);
       if (this.#active) {
         ran = this.#ran;
       } else {

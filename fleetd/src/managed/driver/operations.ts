@@ -13,23 +13,25 @@ export interface Link {
 type Restore = { bytes: Buffer; notice?: string };
 
 type Write = { message: Input; data: Uint8Array; taken: () => void };
+type Control = (Signal & { interrupted?: true }) | Resize;
 type Running = {
   begin: Asked;
   from: Two;
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
   waiting: boolean;
+  interrupted?: true;
   sent: number;
   writing?: Write;
   seq: number;
-  pending: (Signal | Resize)[];
+  pending: Control[];
 };
 
 export class Operations {
   #link?: Link;
   #open = new Map<string, Running>();
   #next = 0;
-  #gates = new Map<number, PromiseWithResolvers<Through>>();
+  #gates = new Map<number, PromiseWithResolvers<Through> & { interrupted?: true }>();
   #shutdown?: PromiseWithResolvers<void>;
   #ready: PromiseWithResolvers<Restore> | undefined = Promise.withResolvers<Restore>();
 
@@ -92,9 +94,9 @@ export class Operations {
     this.#sendTalk();
     for (const [op, run] of this.#open) {
       run.waiting = true;
-      this.#send({ t: "follow", op, from: run.from });
+      this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
     }
-    for (const n of this.#gates.keys()) this.#send({ t: "gate", n });
+    for (const [n, gate] of this.#gates) this.#send({ t: "gate", n, interrupted: gate.interrupted });
   }
 
   #send(message: Serviceward, data?: Uint8Array) {
@@ -122,11 +124,11 @@ export class Operations {
     }
   }
 
-  gate(): Promise<Through> {
+  gate(interrupted = false): Promise<Through> {
     const n = ++this.#next;
-    const gate = Promise.withResolvers<Through>();
+    const gate = { ...Promise.withResolvers<Through>(), interrupted: interrupted || undefined };
     this.#gates.set(n, gate);
-    this.#send({ t: "gate", n });
+    this.#send({ t: "gate", n, interrupted: gate.interrupted });
     if (this.#shutdown && !this.#online) this.#abandon();
     return gate.promise;
   }
@@ -166,7 +168,7 @@ export class Operations {
     };
   }
 
-  #control(run: Running, message: Signal | Resize) {
+  #control(run: Running, message: Control) {
     if (!this.#open.has(message.op)) return;
     run.pending.push(message);
     if (!run.waiting) this.#send(message);
@@ -179,10 +181,18 @@ export class Operations {
     this.epoch++;
     this.stopping = true;
     if (shutdown) this.#shutdown ??= Promise.withResolvers<void>();
+    // A model call can already be waiting for the copy. Update that same gate.
+    if (!shutdown) {
+      for (const [n, gate] of this.#gates) {
+        gate.interrupted = true;
+        this.#send({ t: "gate", n, interrupted: true });
+      }
+    }
     const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
-      this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq });
+      if (!shutdown) run.interrupted = true;
+      this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
     }));
     if (this.#shutdown) {
@@ -255,7 +265,7 @@ export class Operations {
       case "output": {
         const stream = m.fd === 1 ? 0 : 1;
         const chunk = fresh(m.at, data, run.from[stream]);
-        if (!chunk) this.#send({ t: "follow", op, from: run.from });
+        if (!chunk) this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
         else if (chunk.length) {
           run.from[stream] += chunk.length;
           run.output(m.fd, chunk);
@@ -264,7 +274,7 @@ export class Operations {
       }
       case "end":
         if (m.output.some((size, i) => size > run.from[i]!)) {
-          this.#send({ t: "follow", op, from: run.from });
+          this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
           return;
         }
         this.#open.delete(op);

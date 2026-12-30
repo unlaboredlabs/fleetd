@@ -52,6 +52,8 @@ class Service {
     if (c.signals().length) this.stopped = () => c.exit({ how: "signal", signal: "SIGKILL" });
   });
   readonly order: string[] = [];
+  readonly gates: boolean[] = [];
+  readonly kills: boolean[] = [];
   grokReply?: "cut" | "refuse";
   cut = false;
   plan?: () => Response;
@@ -94,6 +96,7 @@ class Service {
               send({ t: "ready", holder: 1, length: this.conversation.length, notice: this.notice });
               break;
             case "gate": {
+              this.gates.push(!!m.interrupted);
               const gate = this.keeper.gate();
               expect(this.keeper.gated.has(gate)).toBe(true);
               this.through = () => send({ t: "gated", n: m.n, refused: [...this.refused], kept: [] });
@@ -137,6 +140,7 @@ class Service {
               this.take = () => send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
               break;
             case "signal":
+              this.kills.push(!!m.interrupted);
               this.keeper.signal(m.op, m.name);
               break;
           }
@@ -716,6 +720,50 @@ test("claude: a queued send whose model call beats RunStarted counts its own thr
   await until(() => counted(f.events).length > 0);
   expect(counted(f.events)).toEqual([["second", took.claude]]);
   expect(f.seen()).toContain("Read them again: /work/a");
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`${how} marks only the interrupted turn, even when the next Read beats RunStarted`, async () => {
+  const f = await fixture("claude");
+  const { service, client, events } = f;
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const command = f.command();
+  await until(() => !!service.end);
+  const next = { text: "late start try model to Read", run_id: "next" };
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { ...next, mode: "now" } });
+  await until(() => !!service.stopped);
+  service.hold = true;
+  service.stopped!();
+  service.end!();
+  await command;
+  await until(() => service.gates.length > 0);
+  expect(service.kills).toEqual([true]);
+  if (how === "Stop") {
+    expect(service.gates).toEqual([true]);
+    service.through!();
+    await until(() => events.some(e => e.RunEnded?.run_id === "old"));
+    client.send({ Send: { ...next, mode: "plain" } });
+  }
+  await until(() => service.gates.at(-1) === false);
+  expect(events.some(e => e.RunStarted?.run_id === "next")).toBe(false);
+  service.hold = false;
+  service.through!();
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.gates.slice(-2)).toEqual([false, false]);
+}, 15000);
+
+test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {
+  const f = await question("claude");
+  f.client.send("Interrupt");
+  await until(() => f.seen().includes("interrupt"));
+  f.service.connect(f.host);
+  expect(f.service.gates).toEqual([false, true, true]);
+  f.save();
+  expect((await f.answer).status).toBe(409);
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.service.gates.at(-1)).toBe(true);
 }, 15000);
 
 test("claude: an interrupt during the first edit check before RunStarted does not restart the run", async () => {
