@@ -90,8 +90,10 @@ export async function landingEvidence(tx: Tx, c: Change, sha: string, head: stri
   if (batch?.batchPr !== batchPr || (batch?.batchSha && observed && batch.batchSha !== observed.head.sha.toLowerCase())) return;
   const { attempt } = saved;
   const direct = isOwn(c.prNumber) && attempt?.advance && sha === last.head && !observed?.merged_by && observed?.merge_commit_sha === sha;
+  // Compare at the precision GitHub supplies. REST normally drops the fractional second.
+  const precision = observed?.merged_at?.includes(".") ? 1 : 1000;
   const recovered = attempt && !attempt.result && observed?.trainBotId && observed.merged_by?.id === observed.trainBotId
-    && observed.merged_at && Date.parse(observed.merged_at) >= Date.parse(attempt.at);
+    && observed.merged_at && Date.parse(observed.merged_at) >= Math.floor(Date.parse(attempt.at) / precision) * precision;
   // Other hosts already require an exact read-back of a recovered train merge (landing.proven).
   const confirmed = direct || (!observed && !isGitHubRepo(c.repo)) || attempt?.result === sha
     || ((recovered || attempt?.result === "accepted") && observed?.merge_commit_sha?.toLowerCase() === sha);

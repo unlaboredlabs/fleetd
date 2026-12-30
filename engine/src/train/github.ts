@@ -17,7 +17,6 @@ import { TRAIN_CONTEXT, TRAIN_MARK } from "fleetd/hub/train/text";
 import { perInstance, type Service } from "../area.ts";
 import { FetchRefused, guardedFetch } from "../artifacts/fetch.ts";
 import type { At } from "../github/login.ts";
-import { botUser } from "../github/bot_user.ts";
 import { DEPS } from "../github/deps.ts";
 import { BODY_MAX_BYTES } from "../github/client.ts";
 import { type Auth, forRepo, type Github, GithubError, NoLogin, rateLimitedUntil, unanswered, whole } from "../github/index.ts";
@@ -221,8 +220,13 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId,
       const pull = await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true }) as Pull;
       // GitHub reports the bot account's id in merged_by, not the App installation or App id.
       if (pull?.merged && appSlug && pull.merged_by?.type === "Bot" && pull.merged_by.login.toLowerCase() === `${appSlug}[bot]`) {
-        const bot = await botUser(g.endpoints.api, `${appSlug}[bot]`).catch(() => undefined);
-        if (bot?.id) pull.trainBotId = bot.id;
+        // A temporary lookup failure must retry the read before the train consumes the attempt.
+        const bot = await g.rest("GET", `/users/${encodeURIComponent(pull.merged_by.login)}`, { auth, reads: true }).catch((error) => {
+          if (absent(error, 404) || absent(error, 403)) return {};
+          throw error;
+        }) as { id?: number } | null;
+        if (!bot) throw new GithubUnavailable("GitHub didn't return the App's bot account");
+        if (bot.id && Number.isSafeInteger(bot.id) && bot.id > 0) pull.trainBotId = bot.id;
       }
       return pull;
     }),

@@ -2,9 +2,10 @@ import { expect } from "bun:test";
 import type { PrGetOutput } from "fleetd/contracts";
 import { deliberate } from "fleetd/hub/train/reverts";
 import { ownNumber, prUrl } from "fleetd/shared/git_host";
-import { GithubError } from "../../src/github/index.ts";
+import { Github, GithubError } from "../../src/github/index.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
+import { trainGithub } from "../../src/train/github.ts";
 import { GithubRateLimited, GithubUnavailable, NO_GITHUB, type Pull } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
 import { withOwn } from "../../src/train/own_host.ts";
@@ -267,8 +268,9 @@ ownTest("a policy change in CI and a later outside merge never authorize the tra
   expect(record?.history.at(-1)?.who).toEqual({ login: "outside" });
 });
 
-for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused", "lost from App", "before attempt", "other bot", "refused from App"] as const) {
+for (const reply of ["normal", "cut short", "cut short after push", "lost", "refused", "lost from App", "lost during App lookup outage", "before attempt", "other bot", "refused from App"] as const) {
   ownTest(`a person's merge request, GitHub reply ${reply}, is credited only for a confirmed landing on that head`, async ({ a, time }) => {
+    time.ms += 250;
     const number = 72;
     const h = hubOf(a);
     await peopleMerge(a);
@@ -280,16 +282,18 @@ for (const reply of ["normal", "cut short", "cut short after push", "lost", "ref
     const ada = await client(a);
     const input = { repo, number };
     expect(await ada.call("pr_merge", input)).toMatchObject({ asked: true });
-    const confirmed = reply === "normal" || reply === "cut short" || reply === "lost from App";
-    const bot = ["lost from App", "before attempt", "other bot", "refused from App"].includes(reply);
+    const outage = reply === "lost during App lookup outage";
+    const confirmed = reply === "normal" || reply === "cut short" || reply === "lost from App" || outage;
+    const bot = outage || ["lost from App", "before attempt", "other bot", "refused from App"].includes(reply);
     const login = bot ? "fleetd[bot]" : reply === "refused" ? "another[bot]" : "sam";
     h.onMerge = () => {
       if (reply === "normal") return;
       if (bot) {
         const pull = h.pulls.get(number)!;
         pull.merged_by = { login, type: "Bot", id: reply === "other bot" ? 43 : 42 };
-        pull.trainBotId = 42;
-        pull.merged_at = new Date(time.ms + (reply === "before attempt" ? -1000 : 1000)).toISOString();
+        if (!outage) pull.trainBotId = 42;
+        const merged = time.ms + (reply === "before attempt" ? -1000 : 100);
+        pull.merged_at = outage ? new Date(time.ms + 1000).toISOString() : new Date(merged).toISOString().replace(/\.\d{3}Z$/, "Z");
         if (reply !== "refused from App") {
           h.unanswered.add(number);
           return;
@@ -304,11 +308,34 @@ for (const reply of ["normal", "cut short", "cut short after push", "lost", "ref
       if (reply === "refused") throw new GithubError("Refused", 405);
       throw new GithubError("GitHub merged it but didn't say the merge commit", 200);
     };
-    await settle(a);
-    time.ms += 120_000;
-    await settle(a);
+    if (outage) {
+      let available = false;
+      const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+        if (decodeURIComponent(new URL(request.url).pathname) === "/users/fleetd[bot]") {
+          return available ? Response.json({ id: 42 }) : Response.json({ message: "Unavailable" }, { status: 503 });
+        }
+        return Response.json(h.pulls.get(number));
+      } });
+      try {
+        const github = new Github({ api: server.url.origin, web: server.url.origin }, { clock, sleep: async () => {} });
+        h.readMerged = trainGithub(async () => ({ github, auth: { bearer: "test" } }), 12345, "fleetd").pull;
+        await settle(a);
+        time.ms += 120_000;
+        await settle(a);
+        expect((await change(a, id)).state).not.toBe("merged");
+        available = true;
+        time.ms += 120_000;
+        await settle(a);
+      } finally {
+        server.stop(true);
+      }
+    } else {
+      await settle(a);
+      time.ms += 120_000;
+      await settle(a);
+    }
     expect(h.tried).toBe(1);
-    if (reply === "lost from App") expect(h.merges).toHaveLength(1);
+    if (reply === "lost from App" || outage) expect(h.merges).toHaveLength(1);
     const c = await change(a, id);
     expect(c.state).toBe("merged");
     expect(!!c.byHand).toBe(!confirmed);
