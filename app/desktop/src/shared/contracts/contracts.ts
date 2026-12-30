@@ -9158,6 +9158,8 @@ export type PrCouncil = {
 export type PrCommentInput = {
   /** Idempotency key: a retried call with the same id returns the posted comment without posting twice. */
   clientRequestId?: string;
+  /** Head of the displayed diff when starting a line comment on a fleetd change. */
+  headSha?: CommitSha;
   /** Last (or only) line of the comment on `path`. */
   line?: number;
   number: number;

@@ -319,6 +319,10 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
 
   return {
     ...host,
+    deleteBranch: async (service, team, repo, branch, before) => {
+      if (!before) return host.deleteBranch(service, team, repo, branch);
+      if (await shaOf(service, team, repo, branch) === before) await git.drop(service, team, repo, branch, before);
+    },
     pull: (service, team, repo, n) => (isOwn(n) ? pullOf(service, team, repo, n) : host.pull(service, team, repo, n)),
     rebase: (service, team, repo, pull, ...rest) => (isOwn(pull.number) ? exclusive(service, team, repo, pull.number, () => rebase(service, team, repo, pull)) : host.rebase(service, team, repo, pull, ...rest)),
     merge: (service, team, repo, n, ...rest) => (isOwn(n) ? exclusive(service, team, repo, n, () => merge(service, team, repo, n, rest[0])) : host.merge(service, team, repo, n, ...rest)),

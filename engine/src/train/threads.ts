@@ -30,6 +30,7 @@ import * as records from "./records.ts";
 export type CommentRequest = {
   /** Stable comment id for a keyed write to fleetd's own table, assigned here after validation. */
   commentId?: string;
+  headSha?: string;
   text: string;
   path?: string;
   line?: number;
@@ -148,7 +149,7 @@ function validateCommentInput(input: PrCommentInput): {
     clientRequestId = input.clientRequestId.trim();
   }
 
-  const hasDiffLoc = input.path !== undefined || input.line !== undefined || input.startLine !== undefined || input.side !== undefined;
+  const hasDiffLoc = input.headSha !== undefined || input.path !== undefined || input.line !== undefined || input.startLine !== undefined || input.side !== undefined;
   if (input.replyTo !== undefined) {
     if (typeof input.replyTo !== "string" || input.replyTo.trim() === "" || input.replyTo.trim().length > MAX_ID) {
       throw new ToolError("invalid", `replyTo must be a non-empty thread id of at most ${MAX_ID} characters.`);
@@ -165,6 +166,9 @@ function validateCommentInput(input: PrCommentInput): {
   }
 
   if (hasDiffLoc) {
+    if (input.headSha !== undefined && (typeof input.headSha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.headSha))) {
+      throw new ToolError("invalid", "headSha must be a full commit SHA.");
+    }
     if (typeof input.path !== "string" || input.path.length === 0) {
       throw new ToolError("invalid", "path is required when commenting on a diff line or range.");
     }
@@ -193,6 +197,7 @@ function validateCommentInput(input: PrCommentInput): {
         text,
         path,
         line: input.line,
+        ...(input.headSha && { headSha: input.headSha }),
         ...(input.startLine !== undefined ? { startLine: input.startLine } : {}),
         ...(input.side !== undefined ? { side: input.side } : {}),
       },

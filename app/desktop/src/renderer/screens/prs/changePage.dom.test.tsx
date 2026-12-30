@@ -454,6 +454,7 @@ it("renders inline threads on diff lines, collapses resolved threads, and posts 
     path: "src/train.ts",
     line: 10,
     side: "new",
+    headSha: HEAD_SHA,
     text: "Nice and readable.",
   });
 });

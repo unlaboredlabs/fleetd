@@ -5,6 +5,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
 import { addJob, outsideJob, type Call, type Service, type Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
+import { supported } from "../github/unsupported.ts";
 import type { Action } from "./actions.ts";
 import type { Pull, TrainGithub } from "./host.ts";
 import { take } from "./lease.ts";
@@ -32,23 +33,55 @@ async function link(tx: Tx, service: Service, change: own.OwnChange, hostPr: num
   if (linked?.landed_sha) await addJob(tx, CLOSE_DRAFT, { repo, number });
 }
 
-/** Match a pending creation only on the writer's branch in this repository. A fork copying the body is unrelated. */
+// GitHub needs two named refs. After landing, the writer's branch may belong to a newer
+// change and the base already contains this commit, so pin both ends of the original diff.
+function branches(change: own.OwnChange, id: string) {
+  const prefix = `fleetd/scratch/draft-${id}`;
+  return change.landedSha ? { branch: `${prefix}/head`, base: `${prefix}/base` } : change;
+}
+
+async function snapshot(host: TrainGithub, service: Service, team: string, change: own.OwnChange, id: string, action: "create" | "drop") {
+  const { repo, landedSha, landing } = change;
+  if (!landedSha) return;
+  const { branch, base } = branches(change, id);
+  const args = [service, team, repo] as const;
+  const parent = landing?.sha === landedSha ? landing.base : (await host.commit(...args, landedSha)).parents[0];
+  if (!parent) throw new ToolError("failed", "The landed commit has no parent to compare.");
+  for (const [name, sha] of [[branch, landedSha], [base, parent]] as const) {
+    if (action === "drop") {
+      await host.deleteBranch(...args, name, sha);
+      continue;
+    }
+    try {
+      supported(await host.createBranch(...args, name, sha), "create a temporary branch");
+    } catch (error) {
+      // A retry can find one or both refs already created. Never repoint a moved ref.
+      if (!(error instanceof GithubError && error.status === 422 && await host.branchSha(...args, name) === sha)) throw error;
+    }
+  }
+}
+
+/** Match a pending creation only on its expected refs in this repository. A fork copying the body is unrelated. */
 export async function pendingDraft(tx: Tx, service: Service, repo: string, pull: Pull) {
   const id = /<!-- fleetd-draft:([0-9a-f-]{36}) -->/.exec(pull.body ?? "")?.[1];
   if (!id || isOwn(pull.number) || pull.head.repo?.full_name.toLowerCase() !== repo.toLowerCase()) return;
-  const change = (await own.from(tx, repo, pull.head.ref)).find((c) => c.hostMarker === id && !c.hostPr && c.base === pull.base.ref);
+  const change = await own.pendingHostPr(tx, repo, id);
   if (!change) return;
+  const { branch, base } = branches(change, id);
+  if (pull.head.ref !== branch || pull.base.ref !== base || (change.landedSha && pull.head.sha !== change.landedSha)) return;
   await link(tx, service, change, pull.number);
   return change.number;
 }
 
 /** A retry after losing the create response finds the same PR, including if somebody has since closed it. */
 export async function recoverDraft(host: TrainGithub, service: Service, team: string, change: own.OwnChange) {
-  const { repo, branch, hostMarker } = change;
+  const { repo, hostMarker } = change;
   if (!hostMarker || change.hostPr) return change;
+  const { branch } = branches(change, hostMarker);
   const pulls = await host.pullsFrom(service, team, repo, branch);
   return service.db.transaction(team, async (tx) => {
-    const found = pulls.find((p) => !isOwn(p.number) && p.head.repo?.full_name.toLowerCase() === repo && p.body?.includes(marker(hostMarker)));
+    const found = pulls.find((p) => !isOwn(p.number) && p.head.repo?.full_name.toLowerCase() === repo && p.body?.includes(marker(hostMarker))
+      && (!change.landedSha || p.head.sha === change.landedSha));
     if (found) await link(tx, service, change, found.number);
     return (await own.get(tx, repo, change.number))!;
   });
@@ -73,9 +106,11 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
   });
   const status = change.landedSha ? `Landed as ${change.landedSha}.` : "It will merge in fleetd.";
   const body = `This draft follows ${changeLabel(number)}. ${status}\n\n${marker(id)}\n\n${change.body}`;
+  const { branch, base } = branches(change, id);
   let made: number;
   try {
-    made = await host.openPull(service, team, repo, change.branch, change.base, change.title, body, true);
+    await snapshot(host, service, team, change, id, "create");
+    made = await host.openPull(service, team, repo, branch, base, change.title, body, true);
   } catch (error) {
     // A definite refusal didn't create a draft. An uncertain request is reconciled on the next look.
     if (error instanceof GithubError && error.status && error.status < 500) {
@@ -84,6 +119,7 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
         const recovered = await recoverDraft(host, service, team, change);
         if (recovered.hostPr) return { url: prUrl(repo, recovered.hostPr) };
       }
+      await snapshot(host, service, team, change, id, "drop");
       await service.db.transaction(team, async (tx) => {
         await tx`update own_changes set host_marker = null where repo = ${repo} and number = ${number} and host_marker = ${id} and host_pr is null`;
       });
@@ -151,8 +187,12 @@ export const closeDraft = (host: TrainGithub) => outsideJob(async ({ service, te
   const change = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
   if (!change?.landedSha || !change.hostPr || change.hostClosed) return;
   const hostPr = change.hostPr;
-  if ((await host.pull(service, team, repo, hostPr)).state === "open") {
+  const pull = await host.pull(service, team, repo, hostPr);
+  if (pull.state === "open") {
     await host.close(service, team, repo, hostPr, `Landed as ${change.landedSha}`);
+  }
+  if (change.hostMarker && pull.head.ref === branches(change, change.hostMarker).branch) {
+    await snapshot(host, service, team, change, change.hostMarker, "drop");
   }
   await service.db.transaction(team, async (tx) => {
     await tx`update own_changes set host_closed = true where repo = ${repo} and number = ${number}`;

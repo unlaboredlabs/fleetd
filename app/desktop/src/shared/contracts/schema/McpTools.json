@@ -23434,6 +23434,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha",
+          "description": "Head of the displayed diff when starting a line comment on a fleetd change."
+        },
         "line": {
           "description": "Last (or only) line of the comment on `path`.",
           "maximum": 9007199254740991,

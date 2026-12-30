@@ -12,7 +12,7 @@ import { AFTER } from "../../src/train/watch.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
 import { AREAS, instance, key, mcpClient } from "../harness.ts";
 import { at, batchPr, readyTogether, squashes, change, clock, db, deps, hubOf, one, ownTest, peopleMerge, pr, pushed, reviewed, run, settle, setup, sha, two } from "./merge_kit.ts";
-import { waiting } from "./standin.ts";
+import { drain, waiting } from "./standin.ts";
 
 setup();
 const repo = "acme/web";
@@ -379,34 +379,55 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
 
 ownTest("a draft merged into a different branch holds the change, and a landed change can still open a draft", async ({ a }) => viewing(bySystem("train test"), async () => {
   const tip = sha("a", 3);
+  const landed = sha("c", 3);
+  const refs = new Map([["second", sha("e", 4)], ["main", sha("d", 5)]]);
   const github = withOwn({
     ...deps.github,
-    openPull: async (_s, _t, _r, branch, _base, _title, body, draft) => {
-      expect(draft).toBe(true);
-      expect(body).toContain(`Landed as ${tip}`);
-      return 39;
+    createBranch: async (_s, _t, _r, name, sha) => { refs.set(name, sha); },
+    branchSha: async (_s, _t, _r, name) => {
+      if (!refs.has(name)) throw new GithubError("Missing", 404);
+      return refs.get(name)!;
     },
-  }, { defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {}, make: async () => tip });
+    openPull: async (_s, _t, _r, branch, base, _title, body, draft) => {
+      expect(draft).toBe(true);
+      expect(body).toContain(`Landed as ${landed}`);
+      expect(refs.get(branch)).toBe(landed);
+      expect(refs.get(base)).toBe("b".repeat(40));
+      pr(a, 39, { body, head: { ref: branch, sha: landed, repo: { full_name: repo } }, base: { ref: base } });
+      throw new Error("lost answer");
+    },
+  }, {
+    defaultBranch: async () => "main", files: async () => [], point: async () => {}, advance: async () => {}, make: async () => tip,
+    drop: async (_s, _t, _r, name, at) => { expect(refs.get(name)).toBe(at); refs.delete(name); },
+  });
   const live = await instance(db, "late", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
   try {
     const { service } = live;
     pr(a, 38, { state: "closed", merged: true, base: { ref: "release" }, merge_commit_sha: tip });
-    const [first, second] = await service.db.transaction(a, async (tx) => {
+    const [first, second, reused] = await service.db.transaction(a, async (tx) => {
       const make = async (branch: string) => (await own.handIn(tx, { repo, branch, title: branch, base: "main", body: "", draft: false }, clock.now())).change.number;
       const n = await make("first");
       const m = await make("second");
       await tx`insert into trains(repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'p1', 0)`;
       await tx`update own_changes set host_marker = gen_random_uuid(), host_pr = 38 where number = ${n}`;
       await own.pushed(tx, repo, m, tip);
-      await own.landed(tx, repo, m, tip, clock.now());
-      return [n, m] as const;
+      await own.landed(tx, repo, m, landed, clock.now());
+      const reused = await make("second");
+      await own.pushed(tx, repo, reused, refs.get("second")!);
+      return [n, m, reused] as const;
     });
     expect(await github.pull(service, a, repo, first)).toMatchObject({ merged: false, labels: [{ name: "hold" }] });
     const ada = await client(a, "operate", true, [live.httpPort]);
     const input = { repo, number: second };
     expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("open_on_host");
+    expect(await ada.call("pr_open_on_host", input)).toHaveProperty("refused");
+    refs.delete("second");
     expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
     expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
+    expect((await service.db.transaction(a, (tx) => own.get(tx, repo, reused)))?.hostPr).toBeUndefined();
+    await drain([live]);
+    expect(hubOf(a).pulls.get(39)?.state).toBe("closed");
+    expect([...refs.keys()]).toEqual(["main"]);
   } finally {
     await live.stop();
   }
