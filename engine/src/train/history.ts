@@ -43,7 +43,17 @@ export function evidence(ci: Judged, sha: string): ChangeCheck[] {
   ];
 }
 
-export async function allowed(tx: Tx, c: Change, base: string, checks: ChangeCheck[]): Promise<void> {
+// Checks are visible while someone decides whether to merge. Passing them
+// does not authorize a landing. The last policy check can still send it back.
+type Checked = { base: string; checks: ChangeCheck[] };
+export async function checked(tx: Tx, c: Change, base: string, checks: ChangeCheck[]): Promise<void> {
+  await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
+    values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, checks })})
+    on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state, since_ms = excluded.since_ms
+    where train_waits.head <> excluded.head or train_waits.state <> excluded.state`;
+}
+
+async function allowed(tx: Tx, c: Change, { base, checks }: Checked): Promise<void> {
   const press = askedToMerge(c) ? c.mergeAsked : undefined;
   const rule = c.mergeRule ?? "Merge train";
   await remember(tx, c.repo, c.prNumber, {
@@ -53,6 +63,9 @@ export async function allowed(tx: Tx, c: Change, base: string, checks: ChangeChe
 }
 
 export async function landed(tx: Tx, c: Change, sha: string, hand?: Record<string, unknown>): Promise<void> {
+  const [last] = await tx<{ head: string; saved: Checked }[]>`delete from train_waits
+    where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
+  if (!hand && last?.head === c.headSha) await allowed(tx, c, last.saved);
   const who = typeof hand?.mergedBy === "string" ? { login: hand.mergedBy } : undefined;
   await remember(tx, c.repo, c.prNumber, {
     what: "landed", at: typeof hand?.mergedAt === "string" ? hand.mergedAt : c.updatedAt,
@@ -65,11 +78,13 @@ export async function entries(tx: Tx, repo: string, number: number): Promise<Ent
   return rows.map(({ data }) => data);
 }
 
-export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, held: boolean | undefined): Promise<ChangeRecord> {
+export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, held: boolean | undefined, change?: Change): Promise<ChangeRecord> {
   const rows = await entries(tx, pr.repo, pr.number);
   const wrote = rows.findLast((e) => e.what === "written");
   const allow = rows.findLast((e) => e.what === "allowed" && e.sha === head);
   const landed = rows.findLast((e) => e.what === "landed");
+  const [current] = !change || landed ? [] : await tx<{ saved: Checked }[]>`select state::jsonb as saved from train_waits
+    where change_id = ${change.changeId} and kind = 'change_checks' and head = ${head}`;
   const stop = rows.findLast((e) => e.what === "held" || e.what === "released");
   if (held ?? (stop ? stop.what === "held" : pr.queue?.heldFor === "hold")) {
     pr.hold = stop?.what === "held" ? { at: stop.at, ...(stop.who && { by: stop.who }), ...(stop.why && { why: stop.why }) } : { at: pr.updatedAt };
@@ -79,7 +94,7 @@ export async function recordOf(tx: Tx, pr: PrRow, base: string, head: string, he
     writtenBy: wrote?.who?.agent || wrote?.who?.login ? wrote.who : author,
     ...(wrote?.orderedBy && { orderedBy: wrote.orderedBy }),
     baseBranch: base || allow?.base || wrote?.base || "",
-    checks: allow?.checks ?? [], reviewers: [],
+    checks: allow?.checks ?? current?.saved.checks ?? [], reviewers: [],
     history: rows.map(({ at, what, text, who }) => ({ at, what, text, ...(who && { who }) })),
   };
   if (allow) record.allowedBy = { at: allow.at, ...(allow.who?.person && { person: allow.who.person }), ...(allow.rule && { rule: allow.rule }) };

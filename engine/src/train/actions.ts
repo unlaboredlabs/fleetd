@@ -9,14 +9,15 @@ import { isGitHubRepo, isOwn } from "fleetd/shared/git_host";
 import { redact } from "fleetd/shared/redact";
 import { type Call, type Caller, isHuman, requireRole, type Tx } from "../area.ts";
 import { closedQueued, mayMerge, type TrainDeps } from "./changes.ts";
-import { entries, remember } from "./history.ts";
+import { remember } from "./history.ts";
 import { take } from "./lease.ts";
+import { BATCH_BRANCH } from "./batch_text.ts";
 import { actionKey, lock, stopping } from "./locks.ts";
 import { backInLine, scheduleStep } from "./merge.ts";
 import { sayHeld } from "./note.ts";
 import * as records from "./records.ts";
 import type { AfterDeps } from "./watched.ts";
-import { undo } from "./undo.ts";
+import { previousUndo, undo } from "./undo.ts";
 
 type Outside = Omit<Call, "tx">;
 export type Action = { repo: string; number: number; project: ProjectRef; person: PersonRef; change?: Change };
@@ -27,9 +28,9 @@ export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: P
   if (!mayMerge(caller, change?.projectRef ?? project)) return [];
   const can: ChangeAct[] = [];
   if (isGitHubRepo(repo) && (!isOwn(number) || hasThreads)) can.push("comment");
-  if (await stopping(tx, repo, number)) return can;
+  if (pr.branch?.endsWith(BATCH_BRANCH) || await stopping(tx, repo, number)) return can;
   if (pr.state === "merged") {
-    if (isGitHubRepo(repo) && !(await entries(tx, repo, number)).some((e) => e.undo)) can.push("undo");
+    if (isGitHubRepo(repo) && !(await previousUndo(tx, repo, number))?.queued) can.push("undo");
   } else if (pr.state !== "closed" && change?.state !== "merging") {
     if (isGitHubRepo(repo)) can.push(pr.hold ? "release" : "hold", "withdraw");
     if (change && !records.TERMINAL_STATES.includes(change.state)) {
@@ -75,7 +76,9 @@ export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInpu
     const text = what === "held" ? "Put on hold" : what === "released" ? "Released" : "Withdrawn";
     // A GitHub issue can have a label too. Only write after confirming this is an open PR.
     // For C numbers the host checks canStop and writes the stop together, under the landing lock.
-    if (change?.state === "merged" || (await github.pull(service, team, repo, number)).state !== "open") {
+    const pull = await github.pull(service, team, repo, number);
+    if (pull.head.ref.endsWith(BATCH_BRANCH)) throw new ToolError("invalid", "Hold or withdraw the individual changes in this batch.");
+    if (change?.state === "merged" || pull.state !== "open") {
       throw new ToolError("invalid", "This change is no longer open.");
     }
     if (what === "withdrawn") await github.close(service, team, repo, number, "Withdrawn in fleetd.");

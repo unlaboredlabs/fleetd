@@ -57,7 +57,7 @@ export type TrainDeps = {
   readonly host: TrainHost;
   readonly github: TrainGithub;
   readonly reviewers: ReviewTasks;
-  readonly undoGit?: Pick<import("./own_git.ts").OwnGit, "make" | "drop">;
+  readonly undoGit?: Pick<import("./own_git.ts").OwnGit, "make" | "drop" | "files">;
   readonly threads?: ChangeThreads;
 };
 

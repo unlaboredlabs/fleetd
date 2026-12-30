@@ -641,7 +641,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         }[];
         let login: string | undefined;
         for (const e of list) {
-          if (e.event === "labeled" && e.label?.name === "hold" && typeof e.actor?.login === "string") login = e.actor.login;
+          if (e.event === "labeled" && typeof e.label?.name === "string" && e.label.name.toLowerCase() === "hold" && typeof e.actor?.login === "string") login = e.actor.login;
         }
         return login;
       }),

@@ -87,7 +87,7 @@ import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
 import { batchMade, LEAD_RAN_OUT_WAIT, stopRuns } from "./batch_runs.ts";
-import { allowed, evidence, landed as recordLanding } from "./history.ts";
+import { checked as saveChecks, evidence, landed as recordLanding } from "./history.ts";
 import { lock, stopping } from "./locks.ts";
 import { reviewed } from "./people.ts";
 import { sayHeld } from "./note.ts";
@@ -532,6 +532,14 @@ async function ciOf(deps: TrainDeps, service: Service, team: string, change: Cha
   return ruled.missing.length > 0 ? { ...read, read: { kind: "pending" }, unreported: [...read.unreported, ...ruled.missing] } : read;
 }
 
+/** On a change without a PR, show what the train actually saw on this head,
+ * including failures and checks still missing at the time a person decides. */
+async function observeCi(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, base: string, skips: BatchSkip[] = []) {
+  const ci = await ciOf(deps, service, team, change, base, skips);
+  if (isOwn(change.prNumber)) await write(({ tx }) => saveChecks(tx, change, base, evidence(ci, change.headSha)));
+  return ci;
+}
+
 /**
  * A head whose CI timed out, watched as the hub's train watches it: once its checks finish green it goes back in the
  * queue (CI_FINISHED_LATE), with no push needed; red, it goes back to its author.
@@ -548,7 +556,7 @@ async function watchTimedOut(deps: TrainDeps, service: Service, team: string, wr
     });
     return;
   }
-  let { read } = await ciOf(deps, service, team, change, pull.base.ref);
+  let { read } = await observeCi(deps, service, team, write, change, pull.base.ref);
   // Nothing reports because no CI runs on it (it timed out before the train knew):
   // back in the queue, where it merges on its review alone.
   const noCi = read.kind === "none" && (await withoutCi(deps.github, service, team, change.repo, pull, earlierHeads(change)));
@@ -648,7 +656,7 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
   }
   // A PR's own head, not a batch's: it merges alone, so the checks a batch skips are decided here.
   const skips = await skipsOf(deps, service, team, head.repo, pull.base.ref);
-  const ci = await ciOf(deps, service, team, head, pull.base.ref, skips);
+  const ci = await observeCi(deps, service, team, write, head, pull.base.ref, skips);
   const { own, neverRan, removed } = ci;
   const rerun = await rerunsOf(deps, service, team, write, head, head.headSha, pull.base.ref, ci, true);
   let read = rerun.read;
@@ -737,7 +745,7 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     if (await stopping(at.tx, now.repo, now.prNumber)) return "wait";
     const merging = await update(at.tx, service.clock, now.changeId, ["ci"], (c) => ({ ...c, state: "merging" }));
     if (!merging) return "moved";
-    await allowed(at.tx, merging, pull.base.ref, evidence(ci, head.headSha));
+    await saveChecks(at.tx, merging, pull.base.ref, evidence(ci, head.headSha));
     // Its CI passed: what an earlier look with none to wait for left is no longer so.
     if (!noCi) restate = (await at.tx`delete from train_waits where change_id = ${head.changeId} and kind = ${NO_CI_WAIT} returning 1`).length > 0;
     // Green after a re-run: its author and the lead hear in one line that a check was flaky (the hub's `flakyNote`).
@@ -1238,7 +1246,7 @@ async function tellOwnRed(at: At, change: Change, red: CheckRun[], what: string,
 async function waits(deps: TrainDeps, service: Service, team: string, write: Write, change: Change, pull: Pull, note: string, rules: BaseRules & { unread?: true }, out: ToAuthor[]): Promise<void> {
   const { clock } = service;
   if (change.patchId === undefined) return;
-  const own = (await ciOf(deps, service, team, change, pull.base.ref, await skipsOf(deps, service, team, change.repo, pull.base.ref))).read;
+  const own = (await observeCi(deps, service, team, write, change, pull.base.ref, await skipsOf(deps, service, team, change.repo, pull.base.ref))).read;
   if (own.kind === "red") {
     const red = own.runs;
     await write((at) => tellOwnRed(at, change, red, "it waits for a person, and no one merges it red", out));
@@ -1747,7 +1755,7 @@ const LABEL_TOLD_WAIT = "label_told";
 /** The `train_waits` kind of a head whose checks wait for a runner: since when. */
 const RUNNERS_WAIT = "runners";
 const labelKey = (repo: string, n: number) => `label:${repo}#${n}`;
-export const isHeld = (pull: Pull) => pull.labels?.some((l) => l.name === HOLD_LABEL) ?? false;
+export const isHeld = (pull: Pull) => pull.labels?.some((l) => l.name.toLowerCase() === HOLD_LABEL) ?? false;
 const hasLabel = (pull: Pull) => pull.labels?.some((l) => l.name === NEXT_LABEL) ?? false;
 
 /** Each repo's and base's workflows this instance read, with when (the hub's `NextLabels.gated`). */
@@ -1917,7 +1925,7 @@ async function testedAlone(deps: TrainDeps, service: Service, team: string, writ
     const baseSha = await deps.github.branchSha(service, team, change.repo, pull.base.ref);
     const range = await deps.github.range(service, team, change.repo, baseSha, change.headSha);
     if (!range || range.base !== baseSha) return false;
-    const { read, own } = await ciOf(deps, service, team, change, pull.base.ref, await skipsOf(deps, service, team, change.repo, pull.base.ref));
+    const { read, own } = await observeCi(deps, service, team, write, change, pull.base.ref, await skipsOf(deps, service, team, change.repo, pull.base.ref));
     return read.kind === "green" && unprovenSkips(own, { label: labelled, gate }).length === 0;
   } catch {
     return false;
@@ -2332,7 +2340,7 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     }
     if (moved.length === batch.members.length) {
       const checks = evidence(ci, batch.sha);
-      for (const c of moved) await allowed(at.tx, c, base, checks);
+      for (const c of moved) await saveChecks(at.tx, c, base, checks);
       return true;
     }
     await release(at, batch.members, MEMBER_LEFT);

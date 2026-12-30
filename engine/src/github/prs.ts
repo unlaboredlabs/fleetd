@@ -758,7 +758,7 @@ export async function prGet(
     // The council's one verdict, when the PR has one, stands for the agents' reviews; people's stay. Without one, each
     // agent's report is shown as it is: one reviewer's clean report is no approval of the PR (`commented`), and one
     // with a blocking finding, or an earlier one it says is still open, asks for changes.
-    const record = await recordOf(tx, pr, detail?.baseRefName ?? "", head, detail?.held);
+    const record = await recordOf(tx, pr, detail?.baseRefName ?? "", head, detail?.held, local ? change : undefined);
     const can = await actions(tx, call.caller, project, pr, change, !!threadsBackend.own);
     const agents = await verdicts(tx, pr.url);
     const reviews: PrReviewEntry[] = agents.map((v) => {
@@ -790,9 +790,16 @@ export async function prGet(
     }
   }
   reviews.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  if (local && detail) {
+    detail.pull.statusCheckRollup = record.checks.map(({ name, result, url, at }) => ({
+      name, conclusion: result, detailsUrl: url, completedAt: at,
+      status: ["queued", "pending", "requested", "waiting", "in_progress", "not_started", "skipped", "neutral"].includes(result) ? "queued" : "completed",
+    }));
+    pr.checks = join.checksSummary(detail.pull.statusCheckRollup);
+  }
   const checks = detail ? detail.pull.statusCheckRollup.map(join.check).filter((c) => c !== undefined).slice(0, 60) : [];
   record.reviewers.sort((a, b) => a.at.localeCompare(b.at));
-  if ((!record.landed && checks.length) || !record.checks.length) record.checks = checks.map((c) => ({
+  if (!local && ((!record.landed && checks.length) || !record.checks.length)) record.checks = checks.map((c) => ({
     name: c.name, sha: head, result: c.conclusion ?? c.state, ...(c.url && { url: c.url }), ...(c.completedAt && { at: c.completedAt }),
   }));
   // The train's own record of the commit it landed comes first: GitHub's can be stale or absent for a batch it closed.
