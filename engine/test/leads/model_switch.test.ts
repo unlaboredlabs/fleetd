@@ -19,6 +19,7 @@ import { DIRECTORY_ROWS } from "../../src/leads/ports.ts";
 import { liveSince } from "../../src/tasks/executor/store.ts";
 import { flushJob } from "../../src/tasks/queue/queue.ts";
 import { OwnTurn, queueOwnTurn } from "../../src/leads/own_turn.ts";
+import { reply } from "../../src/leads/reply.ts";
 import { bindRun } from "../../src/leads/requester.ts";
 import { project, whole } from "../harness.ts";
 import { clock, NOW, until } from "../link/fixtures.ts";
@@ -535,6 +536,29 @@ test("Codex delivery bindings follow the first send and the retargeted queue, ne
   expect(moved[0]).not.toHaveProperty("leadGroup");
   expect(accepted).toHaveProperty("leadGroup", expect.any(String));
   expect(moved[1]).toHaveProperty("leadGroup", (accepted as Send & { leadGroup: string }).leadGroup);
+});
+
+test("the first turn after a switch answers the message sent as it beside the one carried over, each by name", async () => {
+  const { projectRef: bot } = await project(db, t.id, ref.machineId, "delivery-reply");
+  await pick("gpt-6.3-astra", bot);
+  await person.call("lead_start", bot);
+  await settle();
+  const carried = await human("Carried over", bot);
+  await settle();
+  await pick(opus, bot);
+  const moved = await human("Sent as its first turn", bot);
+  await settle();
+  const first = sends.at(-1)!;
+  expect(first.text).toContain("Sent as its first turn");
+  expect(await originOf(first, bot)).toEqual({ kind: "unknown", asked: [carried] });
+  report(node, { ...running(first.sessionId, first.runId), projectId: bot.projectId, model: opus, turnInputsComplete: true, turnRunIds: [first.runId] });
+  await until(async () => (await db.admin`select 1 from threads where team_id = ${t.id} and thread_id = ${first.sessionId} and tracked ->> 'activeRunId' = ${first.runId} and tracked ->> 'activeRunStarting' = 'false'`).length > 0);
+  // Neither shows as taken yet.
+  await db.admin`update chat_messages set data = jsonb_set(data, '{delivery}', '"queued"') where team_id = ${t.id} and data ->> 'messageId' in (${carried}, ${moved})`;
+  const say = (text: string) => reply(two.service, t.id, { projectRef: bot, by: "lead", agent: { kind: "lead" } as never, threadId: first.sessionId, via: ref.machineId } as LeadCaller, { op: "reply", text } as never);
+  await expect(say("Yes.")).rejects.toThrow(`2 of the person's messages wait on you: [${carried}] [${moved}]`);
+  await say(`[${carried}] [${moved}] Yes, both.`);
+  expect((await db.admin`select data -> 'addressed' as ids from chat_messages where team_id = ${t.id} and project_id = ${bot.projectId} and data ->> 'author' = 'lead'`).map(({ ids }) => ids)).toEqual([[carried, moved]]);
 });
 
 /** The turn a message was promised for its person's word, queued as a call of the lead's background turn does. */

@@ -59,6 +59,8 @@ test("a lead started again answers mid-turn what its first turn lists as unanswe
       on conflict (team_id, machine_id, thread_id) do update set data = excluded.data, tracked = excluded.tracked`;
   });
   const later = await queued("th-new", "And the price?");
+  // However many wait behind them.
+  for (let n = 0; n < 49; n++) await queued("th-new", `Waiting ${n}`);
   await expect(say(`[${later}] Ten.`)).rejects.toMatchObject({ reason: "not_waiting" });
   await say(`[${first}] [${second}] Yes, it runs again.`);
   const answers = await asTeam(db, a, (tx) => tx<{ ids: string[] }[]>`select data -> 'addressed' as ids from chat_messages where data ->> 'author' = 'lead'`);
