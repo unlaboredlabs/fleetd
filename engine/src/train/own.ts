@@ -2,6 +2,7 @@
 // here for one that has none. The train's own row of it (`changes`, ./records.ts) is the same as a pull request's and
 // names it by its number (`ownNumber`, fleetd/shared/git_host). Every function runs in the caller's transaction as the
 // team; a repo is stored lowercased, as the train has it.
+import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, ownNumber } from "fleetd/shared/git_host";
 import { next, type Tx } from "../area.ts";
 
@@ -71,6 +72,7 @@ export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | 
       return { change: read(row!), made: true };
     }
   }
+  if (given.taskId !== existing.taskId) throw new ToolError("forbidden", "That branch belongs to another writer.");
   if (existing.closedMs !== undefined) {
     await tx`update own_changes set closed_ms = null, landing_sha = null, landing_base = null
       where repo = ${repo} and number = ${existing.number}`;

@@ -529,12 +529,13 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
         if (typeof out.sha !== "string") throw new Error(`merging into ${branch} returned no sha`);
         return { kind: "merged", sha: out.sha.toLowerCase() };
       }),
-    openPull: (service, team, repo, head, base, title, body) =>
+    openPull: (service, team, repo, head, base, title, body, draft) =>
       call(service, team, repo, async (g, auth) => {
-        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body } })) as { number?: unknown } | null;
-        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the batch PR on ${repo} had no number`);
+        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body, ...(draft && { draft }) } })) as { number?: unknown } | null;
+        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the PR on ${repo} had no number`);
         return made.number;
       }),
+    reopen: (service, team, repo, n) => changes(service, team, repo, n, (g, auth) => g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "open" } })),
     close: (service, team, repo, n, comment) =>
       changes(service, team, repo, n, async (g, auth) => {
         await g.rest("POST", `/repos/${repo}/issues/${n}/comments`, { auth, body: { body: `${comment}\n\n${TRAIN_MARK}` } });

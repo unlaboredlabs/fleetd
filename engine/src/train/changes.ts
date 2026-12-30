@@ -50,7 +50,7 @@ import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
 /** `change_enqueue`'s call (contracts `ChangeEnqueueCall`). */
-export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
+export type EnqueueCall = { fromWriter?: boolean; taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
 type EnqueueSource = { direct?: OrderSenders };
 
 export type TrainDeps = {
@@ -267,6 +267,9 @@ async function decide(
     // Another project's Change is its lead's alone.
     if (!sameRef(existing0.projectRef, projectRef)) {
       return { error: err("invalid", `${prUrl} is already on the merge train for another bot.`, "leave it to that bot's lead; enqueue a PR of your own bot's work") };
+    }
+    if (input.fromWriter && (task?.taskId !== existing0.taskId || task?.workstreamId !== existing0.workstreamId)) {
+      throw new ToolError("forbidden", "That change belongs to another writer or order.");
     }
     if (result && task?.taskId !== existing0.taskId) await records.currentWriter(tx, existing0);
     if (source) await requireReviewOrders(tx, projectRef, (await records.get(tx, existing0.changeId)) ?? existing0, source.direct);

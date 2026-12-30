@@ -190,6 +190,7 @@ export const waiting: Pick<TrainGithub, "checks" | "rebase" | "status" | "commen
   openPull: async () => {
     throw new Error("this stand-in forms no batch");
   },
+  reopen: async () => { throw new Error("unexpected reopen"); },
   close: async () => {
     throw new Error("this stand-in closes nothing");
   },
