@@ -43,7 +43,7 @@ import { Leaf } from "./leaf.ts";
 import { Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
 import { onSocket } from "./socket.ts";
-import { busy, Lost } from "./state.ts";
+import { busy, hasRecord, Lost } from "./state.ts";
 
 /** What differs between a computer and a test. */
 export type Parts = {
@@ -102,7 +102,8 @@ export async function main(argv: string[], parts: Parts): Promise<number> {
     const dir = parts.dir(real);
     if (keep) return await run(disk, work, real, dir, parts);
     // A fresh database would answer "never begun" for an operation that might already have run on this disk.
-    if (existing && !statSync(join(dir, "disks", disk, "state/state.sqlite"), { throwIfNoEntry: false })?.size) line = { lost: "its record of commands is missing" };
+    const file = join(dir, "disks", disk, "state/state.sqlite");
+    if (existing && (!existsSync(file) || !hasRecord(file, disk))) line = { lost: "its record of commands is missing" };
     else line = await call(disk, work, dir, parts);
   } catch (e) {
     line = { error: (e as Error).message };

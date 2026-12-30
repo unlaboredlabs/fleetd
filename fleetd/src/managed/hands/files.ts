@@ -186,7 +186,7 @@ export class Files {
         this.notices.lost = false;
         this.notices.paths.clear();
         await this.steps(this.#walks(all, () => this.lot()));
-        this.state.moved = false;
+        this.state.walked();
       }
       if (all) {
         this.#ask();

@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
 import { Leaf } from "../src/managed/hands/leaf.ts";
+import { State } from "../src/managed/hands/state.ts";
 import { onSocket } from "../src/managed/hands/socket.ts";
 import { BASE } from "../src/shared/managed/files.ts";
 import { PROTOCOL } from "../src/shared/managed/wire.ts";
@@ -242,6 +243,42 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(existsSync(at.state())).toBe(false);
   }, 60_000);
 
+  test("a disk restored without the log holding its first command can't start fresh", async () => {
+    const at = setup();
+    const socket = await at.dial((await at.call()).line);
+    const keeper = new FakeKeeper(begun());
+    keeper.join(onSocket(socket));
+    const ran = join(at.dir, "ran");
+    keeper.begin("1.1", ["/bin/sh", "-c", `echo ran >> ${ran}; /bin/sleep 10`], { cwd: at.work });
+    await waitFor(() => existsSync(ran), 10_000, "the command");
+    at.helper.signal("SIGKILL");
+    await at.helper.empty(10_000);
+    for (const suffix of ["-wal", "-shm"]) rmSync(at.state() + suffix);
+    expect(readFileSync(at.state()).length).toBeGreaterThan(0);
+    expect((await at.call("d1", "--existing")).code).toBe(3);
+    expect(readFileSync(ran, "utf8")).toBe("ran\n");
+  }, 60_000);
+
+  test("a background writer keeps the disk awake until its last write is saved", async () => {
+    const at = setup();
+    const socket = await at.dial((await at.call()).line);
+    const record = begun();
+    const keeper = new FakeKeeper(record);
+    keeper.join(onSocket(socket));
+    keeper.begin("1.1", ["/bin/sh", "-c", `(until [ -e ${at.dir}/go ]; do /bin/sleep 0.02; done; echo last > made) >/dev/null 2>&1 &`], { cwd: at.work });
+    await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
+    expect(record.ops.get("1.1")!.end!.left).toBe("running");
+    socket.destroy();
+    const marker = join(at.dir, "kept/commands-rested");
+    await Bun.sleep(300);
+    expect(existsSync(marker)).toBe(false);
+    writeFileSync(join(at.dir, "go"), "");
+    await waitFor(() => existsSync(marker), 10_000, "the final sync");
+    expect(readFileSync(join(at.work, "made"), "utf8")).toBe("last\n");
+    keeper.join(onSocket(await at.dial((await at.call("d1", "--existing")).line)));
+    await waitFor(() => record.text(join(at.work, "made")) === "last\n", 10_000, "the change");
+  }, 60_000);
+
   test("takes no connection without its key", async () => {
     const at = setup();
     const { line } = await at.call();
@@ -328,4 +365,22 @@ test("its things are on the mount of the work folder", () => {
   const mounts = ["/", "/home", "/home/a\\040b", "/home/a", "/proc"].map((at, i) => `${i} 1 0:1 / ${at} rw - ext4 /dev/x rw`).join("\n");
   expect(["/srv/w", "/home/w", "/home/a b/w", "/home/ab/w"].map((folder) => mountOf(folder, mounts))).toEqual(["/", "/home", "/home/a b", "/home"]);
   expect(() => mountOf("/home/a", mounts)).toThrow("a mount of its own");
+});
+
+test("a restart before the first walk finishes still compares the files as moved", () => {
+  const home = tempHome();
+  done.push(home.done);
+  const file = join(home.dir, "state.sqlite");
+  const first = new State(file, "d1", BASE, "1:2");
+  first.close(true);
+  const interrupted = new State(file, "d1", BASE, "2:3");
+  expect(interrupted.moved).toBe(true);
+  interrupted.close();
+  const retry = new State(file, "d1", BASE, "2:3");
+  expect(retry.moved).toBe(true);
+  retry.walked();
+  retry.close();
+  const next = new State(file, "d1", BASE, "2:3");
+  expect(next.moved).toBe(false);
+  next.close();
 });

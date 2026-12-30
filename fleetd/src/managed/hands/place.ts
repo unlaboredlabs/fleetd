@@ -185,9 +185,13 @@ export class Place {
 
   /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
    * the disk go on with another. A new link, even one that has already gone again, needs a fresh look and sync. */
+  #idle(): void {
+    if (!this.#closed && !this.#asked && !this.#runs.size && this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
+  }
+
   async #rest(rested: string): Promise<void> {
     const turn = this.#turn;
-    const may = () => !this.#closed && !this.#asked && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
+    const may = () => !this.#closed && !this.#asked && !this.#runs.size && this.#turn === turn && this.#state.open().every(({ ended }) => ended);
     await turn;
     // By then no file is too young for its time to say that it is as it was.
     await Bun.sleep(YOUNG_MS + 1);
@@ -221,7 +225,7 @@ export class Place {
         const { wake } = this.#asked;
         this.#asked = undefined;
         wake();
-        if (this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
+        this.#idle();
       },
     });
   }
@@ -483,6 +487,7 @@ export class Place {
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#streamed = 0;
+    this.#idle();
   }
 
   #saved(op: Op): void {

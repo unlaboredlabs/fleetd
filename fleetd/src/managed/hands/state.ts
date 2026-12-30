@@ -81,6 +81,16 @@ const op = (r: OpRow): Op => ({
   left: r.left === 1,
 });
 
+/** Before opening a used disk for writing: what was restored could be just the SQLite header without its log. */
+export function hasRecord(file: string, disk: string): boolean {
+  const db = new Database(file, { readonly: true });
+  try {
+    return !!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'meta'").get() && !!db.query("SELECT 1 FROM meta WHERE disk = ? AND indexed = 1").get(disk);
+  } finally {
+    db.close();
+  }
+}
+
 /** Whether a command there has no end yet, asked by another process than the place, which may be another release's. */
 export function busy(file: string): boolean {
   const db = new Database(file, { readonly: true });
@@ -96,10 +106,15 @@ export class State {
   #meta: Meta;
   /** The disk is on another machine than before, or seen another way: each file has another number and time of its last
    * change there, though nothing was done to it. Until all of it was looked at once. */
-  moved: boolean;
+  get moved(): boolean {
+    return this.#meta.roots !== this.roots;
+  }
+  walked(): void {
+    if (this.moved) this.set({ roots: this.roots });
+  }
 
   /** `base`: the newest lot of the keeper's that a new disk was made with. `roots`: the folders, by their numbers now. */
-  constructor(file: string, disk: string, base: number, roots: string) {
+  constructor(file: string, disk: string, base: number, private readonly roots: string) {
     this.db = new Database(file, { create: true, strict: true });
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA synchronous = FULL");
@@ -112,9 +127,10 @@ export class State {
       this.db.close();
       throw new Lost(why);
     }
-    this.moved = this.#meta.kernel !== kernel() || (this.#meta.roots !== "" && this.#meta.roots !== roots);
+    const moved = this.#meta.kernel !== kernel() || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // From here on the disk is in use, and that is written before anything is changed.
-    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel(), roots });
+    // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
+    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
     this.db.run("PRAGMA synchronous = OFF");
   }
 
