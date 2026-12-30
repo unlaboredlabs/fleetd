@@ -364,20 +364,26 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
         if ((args[2] as { tool: string }).tool !== "artifact_get") return result;
         const { output } = result as { output: { artifact: { format: string }; content: string } };
         output.content = output.artifact.format === "html"
-          ? `<a download="plot.png" href="${src}"><img src="${src}"></a><img id="blob">
-             <a download="revoked.png"><img id="revoked"></a>
+          ? `<style>img { width: 90px }</style><a download="plot.png" href="${src}"><img src="${src}"></a><img id="blob">
              <script>
                const bytes = Uint8Array.fromBase64("${src.split(",")[1]}");
                blob.src = URL.createObjectURL(new Blob([bytes]));
-               revoked.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
-               revoked.decode().then(() => URL.revokeObjectURL(revoked.src));
-               const preload = new Image();
-               preload.id = "preload";
-               preload.src = URL.createObjectURL(new File([bytes], "preload.png", { type: "image/png" }));
-               preload.decode().then(() => {
-                 URL.revokeObjectURL(preload.src);
-                 document.body.append(preload);
-               });
+               for (const method of ["property", "attribute", "markup"]) {
+                 const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+                 const link = document.createElement("a");
+                 link.download = method + ".png";
+                 if (method === "markup") link.innerHTML = '<img src="' + url + '">';
+                 else {
+                   const img = new Image();
+                   if (method === "property") img.src = url;
+                   else img.setAttribute("src", url);
+                   link.append(img);
+                 }
+                 link.firstChild.decode().then(() => {
+                   URL.revokeObjectURL(url);
+                   document.body.append(link);
+                 });
+               }
              </script>`
           : `![Plot](${src})\n\n![Remote](https://example.org/plot.png)`;
         return result;
@@ -405,6 +411,7 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
     const report = page.frameLocator('iframe[sandbox="allow-scripts"]');
     const checkPicture = async (picture: Locator, file: string) => {
       await expect(picture).toHaveCount(1);
+      await picture.evaluate((img: HTMLImageElement) => img.decode());
       await picture.click({ button: "right" });
       await expect.poll(() => copies.evaluate((sizes) => sizes.shift())).toBe(200);
       await picture.click({ button: "right" });
@@ -413,9 +420,15 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
     };
     await show(page, "shell", `${route}/build-times`);
     await checkPicture(report.locator("a[href] img"), "plot.png");
-    await checkPicture(report.locator("#revoked"), "revoked.png");
-    await checkPicture(report.locator("#preload"), "preload.png");
     await checkPicture(report.locator("#blob"), "Build times.png");
+    for (const file of ["property.png", "attribute.png", "markup.png"]) {
+      await checkPicture(report.locator(`[download="${file}"] img`), file);
+    }
+    await report.locator("body").evaluate(() => {
+      HTMLCanvasElement.prototype.getContext = () => null;
+    });
+    await report.locator('[download="markup.png"] img').click({ button: "right" });
+    await expect(page.getByText("Couldn’t read this image", { exact: true })).toBeVisible();
     await show(page, "shell", `${route}/dependency-sweep`);
     await checkPicture(page.locator('[data-screen="artifact"] img'), "Dependency sweep.png");
   } finally {

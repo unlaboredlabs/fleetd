@@ -38,6 +38,13 @@ export const saveOf = (data: unknown, key: string, kind: typeof ARTIFACT_SAVE | 
   return { name, file };
 };
 
+/** A null picture means the frame couldn't draw the decoded image at its original size. */
+export const imageOf = (data: unknown, key: string): ReturnType<typeof saveOf> | null => {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { [ARTIFACT_IMAGE]: image, key: carried } = data as Record<string, unknown>;
+  return carried === key && image === null ? null : saveOf(data, key, ARTIFACT_IMAGE);
+};
+
 /** What a data: URL holds, as a browser reads it; undefined for one it can't. */
 export const dataUrl = (url: string): { readonly mime: string; readonly bytes: Uint8Array<ArrayBuffer> } | undefined => {
   const comma = url.indexOf(",");
