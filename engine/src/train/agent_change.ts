@@ -138,7 +138,11 @@ async function run(deps: TrainDeps, service: Service, team: string, caller: Lead
     const people = findings.get(number)?.filter(f => f.kind === "changes").map(peopleFinding) ?? [];
     const discussion = await listThreads(threads, ...args, number);
     if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
-    return { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
+    const view = { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
+    if (view.reviewDecision === "CHANGES_REQUESTED" && !people.length && !discussion.some(t => t.path && !t.resolved)) {
+      return { ...view, message: `A review asking for changes is older than the last 100 reviews and can be read at ${url}.` };
+    }
+    return view;
   }
 
   return withChange(service, team, { repo, number }, (_, change, tx) => assigned(tx, task, change), async actionTarget => {

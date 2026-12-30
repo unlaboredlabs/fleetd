@@ -83,6 +83,19 @@ for (const draft of [true, false]) test(`view reads current review summaries on 
     expect(await call(view)).not.toHaveProperty("people");
   }));
 
+test("view points to a request older than the last 100 reviews", () => withWriter("older", async ({ git, github, call }) => {
+  await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
+  const { url } = await call(ready);
+  const request = { databaseId: 1, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body: "Fix the total", url };
+  const reviews = [request, ...Array.from({ length: 100 }, (_, i) => ({ ...request, databaseId: i + 2, state: "COMMENTED", body: "Thanks" }))];
+  github.people = async () => ({ repository: { p1: { reviews: { nodes: reviews.slice(-100) } } } });
+  github.reviewDecision = async () => "CHANGES_REQUESTED";
+  const view = { action: "view", change: "#1" };
+  expect(await call(view)).toMatchObject({ people: [], threads: [], message: `A review asking for changes is older than the last 100 reviews and can be read at ${url}.` });
+  reviews.pop();
+  expect(await call(view)).not.toHaveProperty("message");
+}));
+
 test("a new PR opens without reading or comparing the base first", () => withWriter("opening", async ({ git, github, call }) => {
   await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
   const calls: string[] = [];
