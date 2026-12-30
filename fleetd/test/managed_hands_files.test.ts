@@ -37,11 +37,20 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
     await waitFor(() => existsSync(at.file("ok")), 5_000);
     const { place } = at;
+    const refusals: unknown[] = [];
     const [mine, its] = link();
     const got: { no: number; refused: string[] }[] = [];
     let closed = false;
     const reader = new Reader(keeperward);
-    mine.listen({ closed: () => (closed = true), bytes: (chunk) => reader.push(chunk).forEach(({ message: m }) => m.t === "got" && got.push(m)) });
+    mine.listen({
+      closed: () => (closed = true),
+      bytes(chunk) {
+        for (const { message: m } of reader.push(chunk)) {
+          if (m.t === "got") got.push(m);
+          if (m.t === "refused") refusals.push(m);
+        }
+      },
+    });
     place.join(its);
     const { disk, own } = at.record;
     const us = at.record.lot;
@@ -56,6 +65,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     // One nobody removed is another copy than the sender thinks.
     mine.send(encode({ ...head, no: us + 3, after: us + 2, entries: [same("never")] }));
     await waitFor(() => closed, 5_000, "the link to be closed");
+    expect(refusals).toEqual([{ t: "refused", why: "files", detail: "missing-file" }]);
   });
 
   test("both wrote one file: what is there stands, and the command that needed the edit doesn't run", async () => {

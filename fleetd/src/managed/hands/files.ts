@@ -329,7 +329,11 @@ export class Files {
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
     } else {
       const sameBytes = !unread && was && was.size === st.size && ((moved && st.size === 0) || (!!was.hash && (yield* this.#content(path, kind)) === was.hash));
-      if (moved && sameBytes && (kind === "link" || (was.mode === mode && was.mtime === st.mtimeMs))) {
+      // Each checkout has its own Git files (loose or packed refs, reflogs, the computer's ready marker).
+      // A restore can change their times. Sending just the time can require a file the other checkout
+      // never had, or conflict with an index refreshed there by git status.
+      const gitTime = moved && sameBytes && was.mtime !== st.mtimeMs && !waits && this.tree.roots.some((root) => path.startsWith(`${root}/.git/`));
+      if (moved && sameBytes && (kind === "link" || (was.mode === mode && (was.mtime === st.mtimeMs || gitTime)))) {
         this.#put.run(next);
         return false;
       }

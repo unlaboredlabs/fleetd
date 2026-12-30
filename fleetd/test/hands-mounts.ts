@@ -71,17 +71,23 @@ const sleeps = async (socket: { destroy(): void }, n: number) => {
   if (statSync(join(work, "a")).ino === inode) throw new Error("the files weren't written anew");
 };
 
+// The computer cloned the repository itself. The box packs refs and never had these loose files.
+sh('cd "$1"; mkdir -p .git/refs/heads .git/logs/refs/heads; touch .git/fleetd-work-ready; echo main > .git/refs/heads/main; echo log > .git/logs/refs/heads/main', work);
 let { socket } = await call();
-await run("echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
+await run("echo changed > .git/index; echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
 keeper.edit({ [join(work, "a")]: "edited" });
 same("a file of the keeper's", await run("cat a"), "edited");
 const { own } = record;
 
 await sleeps(socket, 1);
+// The restore changed times but no contents. The box can have its own newer index.
+sh('cd "$1"; touch -t 202501010000 .git/index .git/fleetd-work-ready .git/refs/heads/main .git/logs/refs/heads/main', work);
 ({ socket } = await call());
 await waitFor(() => !existsSync(beside("commands-rested")), 10_000, "it to be awake");
 same("what it finds again", await run("cat a made link /tmp/kept /var/tmp/kept ~/kept ../beside; ls"), "editedmade\neditedt\nv\nh\nout\na\nlarge\nlink\nmade\n");
 same("what it takes for a change", record.own, own);
+same("the computer's ref", await run("cat .git/refs/heads/main; echo new > .git/refs/heads/main"), "main\n");
+same("a changed ref reaches the keeper", record.text(join(work, ".git/refs/heads/main")), "new\n");
 
 // In mid-run the disk itself comes in place of the stand-in. What runs, and what is run later, sees what it saw.
 const mount = `grep ' ${HOME} ' /proc/self/mountinfo`;
