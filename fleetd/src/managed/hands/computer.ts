@@ -16,8 +16,12 @@
 // Before the first call for a disk the work folder is made as the agent's record begins it, a commit of its repository.
 // What is there then is no change: only what differs from that goes either way.
 //
-// Commands have a /tmp of the agent's own, on its disk: the machine's own goes with every longer sleep. It is laid over
-// that for this process and all it starts, and for nothing else on the computer.
+// Commands have a /tmp and a /var/tmp of the agent's own, on its disk: the machine's own go with every longer sleep. They
+// are laid over those for this process and all it starts, and for nothing else on the computer.
+//
+// After such a sleep the computer is another machine with the same files. There home is a mount of its own, a stand-in at
+// first, for which the disk itself is swapped once all files are back, a minute or two later. So nothing here goes by the
+// mount that home is on, and this process and what it starts keep what they saw as it began.
 //
 // It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
 // the user whose the work folder is.
@@ -44,20 +48,21 @@ export type Parts = {
   self: string[];
   /** Its cgroup, made here. */
   cgroup: string;
-  /** Where it keeps its things, on the mount of the work folder. */
+  /** Where it keeps its things, on the mount of the work folder: the same place on each machine the disk is on. */
   dir: (work: string) => string;
   /** Whether it needs root, and its commands another user. */
   root: boolean;
-  /** Whether it may lay the agent's own /tmp over the machine's. */
+  /** Whether it may lay the agent's own /tmp and /var/tmp over the machine's. */
   tmp: boolean;
   /** Where the system names what everyone's session on it has: one NAME=value a line. */
   system: string;
 };
 
 const CGROUPS = "/sys/fs/cgroup";
-export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment" });
-/** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there, which stays the machine's. */
-const OVER_TMP = `/usr/bin/mkdir -p "$1" "$0/\${1##*/}" && /usr/bin/mount --bind "$1" "$0/\${1##*/}" && /usr/bin/mount --rbind "$0" ${TMP} && shift && exec "$@"`;
+export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(under(work, [HOME]) ? realpathSync(HOME) : mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment" });
+/** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there ($1), which stays the machine's, and
+ * the folder $2 is /var/tmp. */
+const OVER_TMP = `/usr/bin/mkdir -p "$1" "$0/\${1##*/}" && /usr/bin/mount --bind "$1" "$0/\${1##*/}" && /usr/bin/mount --rbind "$0" ${TMP} && /usr/bin/mount --bind "$2" /var/tmp && shift 2 && exec "$@"`;
 
 /** The image's own variables, which every command on a computer has. */
 const IMAGE_ENV = "/etc/fleetd/guest.env";
@@ -74,6 +79,8 @@ const NOTICES = { max_user_watches: 524_288, max_queued_events: 65_536 };
 type Line = { port: number; key: string } | { lost: string } | { error: string };
 /** A disk's /tmp. It lies where no command goes by its path. */
 const tmpOf = (own: string): string => join(own, "tmp");
+/** And its /var/tmp, which is only kept: no other place has it. */
+const varTmpOf = (own: string): string => join(own, "var-tmp");
 /** What the process says of itself, once it knows. One that names no protocol is from before they did, and speaks 1. */
 type Said = { disk: string; work: string; line: Line; protocol?: number };
 
@@ -177,10 +184,12 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     const tmp = parts.tmp && (existsSync(tmpOf(own)) || !existsSync(own));
     if (tmp) {
       mkdirSync(own, { recursive: true, mode: 0o700 });
-      mkdirSync(tmpOf(own), { recursive: true });
-      chmodSync(tmpOf(own), 0o1777);
+      for (const one of [tmpOf(own), varTmpOf(own)]) {
+        mkdirSync(one, { recursive: true });
+        chmodSync(one, 0o1777);
+      }
     }
-    const over = tmp ? ["/usr/bin/unshare", "--mount", "--propagation", "slave", "/bin/sh", "-c", OVER_TMP, tmpOf(own), BOX_DIR] : [];
+    const over = tmp ? ["/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-c", OVER_TMP, tmpOf(own), BOX_DIR, varTmpOf(own)] : [];
     const log = openSync(join(dir, "log"), "w", 0o600);
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
     const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });

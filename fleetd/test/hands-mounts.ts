@@ -1,0 +1,123 @@
+// A computer that comes back as another machine, for managed_hands_computer.test.ts, in a mount namespace of its own and as
+// its root: the real command as it is on a computer, in a cgroup and a folder of the test's. /home here is the folder's, so
+// the machine's own is in it by its name only.
+import { Database } from "bun:sqlite";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { computer, main } from "../src/managed/hands/computer.ts";
+import { Leaf } from "../src/managed/hands/leaf.ts";
+import { onSocket } from "../src/managed/hands/socket.ts";
+import { BASE, HOME } from "../src/shared/managed/files.ts";
+import { FakeKeeper, FakeRecord } from "./fake-managed.ts";
+import { waitFor } from "./helpers.ts";
+
+const [cgroup, dir, ...argv] = process.argv.slice(2) as [string, string, ...string[]];
+if (argv.length) process.exit(await main(argv, { ...computer([process.execPath, import.meta.path, cgroup, dir]), cgroup, root: false, system: join(dir, "environment") }));
+
+const sh = (script: string, ...args: string[]) => {
+  const { exitCode, stderr } = Bun.spawnSync(["/bin/sh", "-ec", script, "sh", ...args], { stdout: "ignore", stderr: "pipe" });
+  if (exitCode) throw new Error(`${script}: ${stderr}`);
+};
+const real = join(dir, "home");
+const mine = "/" + process.execPath.split("/")[1] === "/home" ? process.execPath.split("/")[2]! : "";
+mkdirSync(join(real, "fleetd/src/work"), { recursive: true });
+for (const name of ["a", "b", "large"]) writeFileSync(join(real, "fleetd/src/work", name), name === "large" ? "x".repeat(1 << 20) : name);
+// As a computer's system has it: a mount made anywhere on it is seen everywhere.
+sh('mount --make-rshared /; [ -z "$2" ] || { mkdir "$1/$2"; mount --rbind "/home/$2" "$1/$2"; }; mount --rbind "$1" /home', real, mine);
+
+const work = join(HOME, "src/work");
+const record = Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
+const keeper = new FakeKeeper(record);
+const call = async () => {
+  const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", "d1", "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  const line = JSON.parse(await new Response(child.stdout).text()) as { port: number; key: string };
+  if (await child.exited) throw new Error(JSON.stringify(line));
+  const socket = connect(line.port, "127.0.0.1");
+  socket.on("error", () => {});
+  socket.write(`${line.key}\n`);
+  keeper.join(onSocket(socket));
+  return { ...line, socket };
+};
+let ops = 0;
+const begin = (script: string) => {
+  const op = `1.${++ops}`;
+  keeper.begin(op, ["/bin/sh", "-c", script], { cwd: work, env: { PATH: process.env.PATH! } });
+  return op;
+};
+const end = async (op: string) => {
+  await waitFor(() => !!record.ops.get(op)!.end, 20_000, `the end of ${op}`);
+  return record.output(op).join("");
+};
+const run = (script: string) => end(begin(script));
+const same = (what: string, is: unknown, want: unknown) => {
+  if (!Bun.deepEquals(is, want)) throw new Error(`${what}: ${JSON.stringify(is)}, not ${JSON.stringify(want)}`);
+};
+const helper = new Leaf(cgroup, "helper");
+const state = () => {
+  const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"), { readonly: true });
+  try {
+    return (db.query("SELECT closed FROM meta").get() as { closed: number }).closed;
+  } finally {
+    db.close();
+  }
+};
+/** The computer sleeps for long: once it rests, its programs end, and another machine has its disk, with files that
+ * `cp -a` wrote anew, as another mount. */
+const sleeps = async (socket: { destroy(): void }, n: number) => {
+  socket.destroy();
+  await waitFor(() => state() === 1, 10_000, "it to rest");
+  helper.signal("SIGKILL");
+  await helper.empty(10_000);
+  const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"));
+  db.run("UPDATE meta SET kernel = 'another'");
+  db.close();
+  const inode = statSync(join(work, "a")).ino;
+  if (n > 1) sh('umount -l "$1"', HOME);
+  sh('cp -a "$1/fleetd" "$1/disk"; rm -r "$1/fleetd"; cp -a "$1/disk" "$1/fleetd"; rm -r "$1/disk"; mount --bind "$1/fleetd" "$2"', real, HOME);
+  if (statSync(join(work, "a")).ino === inode) throw new Error("the files weren't written anew");
+};
+
+let { socket } = await call();
+await run("echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
+keeper.edit({ [join(work, "a")]: "edited" });
+same("a file of the keeper's", await run("cat a"), "edited");
+const { own } = record;
+
+await sleeps(socket, 1);
+({ socket } = await call());
+same("what it finds again", await run("cat a made link /tmp/kept /var/tmp/kept ~/kept ../beside; ls"), "editedmade\neditedt\nv\nh\nout\na\nlarge\nlink\nmade\n");
+same("what it takes for a change", record.own, own);
+
+// In mid-run the disk itself comes in place of the stand-in. What runs, and what is run later, sees what it saw.
+const mount = `grep ' ${HOME} ' /proc/self/mountinfo`;
+const before = await run(mount);
+const long = begin(`echo at >> work-began; until [ -e go ]; do sleep 0.02; done; mv work-began ended; ${mount}`);
+await waitFor(() => { try { return !!readFileSync(join(work, "work-began"), "utf8"); } catch { return false; } }, 10_000, "the long command");
+sh('mount --bind "$1/fleetd" "$2"', real, HOME);
+keeper.edit({ [join(work, "a")]: "again" });
+writeFileSync(join(work, "go"), "");
+same("the mount in mid-run", await end(long), before);
+same("a file of the keeper's after it", await run("cat a"), "again");
+same("a file that it moved", record.text(join(work, "ended")), "at\n");
+renameSync(join(work, "go"), join(work, "gone"));
+same("a file moved by its path", [await run("ls go gone 2>/dev/null"), record.text(join(work, "gone"))], ["gone\n", ""]);
+
+// A helper that starts after that sees the disk by the other mount, and it is no other disk.
+await Bun.sleep(30);
+await run("true");
+helper.signal("SIGKILL");
+await helper.empty(10_000);
+const lots = record.own;
+({ socket } = await call());
+same("what the next one finds", await run("cat a ended /var/tmp/kept"), "againat\nv\n");
+same("what the next one takes for a change", record.own, lots);
+
+// The last change before it sleeps leaves the file as long as it was and says it is as old: nobody could tell afterwards.
+sh('cd "$1"; touch -r ended "$2/time"; printf "AT\\n" > ended; touch -r "$2/time" ended', work, dir);
+await sleeps(socket, 2);
+await call();
+same("what it finds after one more", await run("cat a ended /tmp/kept /var/tmp/kept"), "againAT\nt\nv\n");
+same("what it takes for a change then", [record.own, record.text(join(work, "ended"))], [lots + 1, "AT\n"]);
+console.log("all of it");
+process.exit(0);
