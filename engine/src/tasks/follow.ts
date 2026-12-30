@@ -565,9 +565,8 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const [waiting] = task.result && task.result.tail.length >= 500 ? await tx<{ full_result: string | null }[]>`
     select full_result from tasks where n = ${numberOf("T", task.taskId) ?? null} and quiet_end_at = ${task.result.at}` : [];
   const report = waiting && (waiting.full_result ?? task.result?.tail);
-  const earlier = report?.startsWith("…") ? `(Cut: only the end of the earlier report came through.)\n\n${report}` : report;
   const reply = [text.trim(), error, escalation].filter(Boolean).join("\n\n");
-  const { tail: said, full } = resultTexts(earlier, task.result?.tail, reply, needsWhole && text.trim().startsWith("…"));
+  const { tail: said, full } = resultTexts(report, task.result?.tail, reply, needsWhole && text.trim().startsWith("…"));
   const writer = task.kind === "write";
   const at = new Date(clock.now()).toISOString();
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):

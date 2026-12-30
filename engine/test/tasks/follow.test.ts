@@ -71,18 +71,22 @@ const ended = (sessionId: string, runId: string, status: "failed" | "interrupted
 
 test.each([
   ["report", 80], ["queued", 80], ["short notes", 80], ["long closing", 80], ["missing", 80],
+  ["second short", 80], ["second cut", 80],
   ["under cap", 260], ["capped", 3700], ["near cap", 3400], ["overlap", 3450],
 ] as const)("a Monitor wake keeps the report and replaces short notes (%s)", async (mode, copies) => {
   const t = await a("monitor-" + mode.replace(" ", "-"));
   const pr = "https://github.com/acme/shop/pull/42";
   const conclusion = mode === "capped" || mode === "under cap";
-  const report = "Order report. " + "Details. ".repeat(copies) + "One mismatch." + (conclusion ? " " + pr : "");
+  const second = mode === "second short" || mode === "second cut";
+  const missing = mode === "missing" || second;
+  const report = "Order report. " + "Details. ".repeat(copies) + (second ? "OK." : "One mismatch.") + (conclusion ? " " + pr : "");
+  const middle = "Second report. " + "Closing details. ".repeat(mode === "second cut" ? 150 : 50) + "One mismatch. " + pr;
   const interrupted = mode === "overlap" || mode === "near cap";
   const long = interrupted || mode === "long closing" || mode === "missing";
   const closing = (long ? `Second report. ${pr} ` + "Closing details. ".repeat(150) : "") + "Monitor finished.";
   const node = launchAgent({ send: true, onCall: call => call.op === "follow" ? {
-    kind: "snapshot", summary: completed(call.sessionId, "first"), items: [], runs: [], truncated: mode === "missing",
-    messages: mode === "missing" ? [] : [{ id: "first", runId: "first", role: "assistant", text: report, createdAt: LATER }],
+    kind: "snapshot", summary: completed(call.sessionId, "first"), items: [], runs: [], truncated: missing,
+    messages: missing ? [] : [{ id: "first", runId: "first", role: "assistant", text: report, createdAt: LATER }],
   } : "default" });
   const m = await online(t, 0, node.answer);
   await live(t, two);
@@ -91,14 +95,15 @@ test.each([
   let { sessionId, runId: run } = launches(m)[0]!;
   const notes = mode === "short notes";
   let events = 1;
-  for (let i = 0; i < (notes ? 10 : 1); i++) {
-    node.say(m, { ...completed(sessionId, run), latestAssistantTail: notes ? "Still waiting. ".repeat(10) + i : assistantTail(report), watchingUntil: mode === "queued" ? undefined : new Date(clock.now() + 60_000).toISOString() });
+  const waiting = notes ? Array.from({ length: 10 }, (_, i) => "Still waiting. ".repeat(10) + i) : second ? [report, middle] : [report];
+  for (const [i, text] of waiting.entries()) {
+    node.say(m, { ...completed(sessionId, run), latestAssistantTail: assistantTail(text), watchingUntil: mode === "queued" ? undefined : new Date(clock.now() + 60_000).toISOString() });
     await t.said(++events);
     clock.at++;
-    run = notes ? "monitor" + i : "monitor";
+    run = "monitor" + i;
     if (mode === "queued") await two.service.db.transaction(t.id, tx => wakeMonitor(tx, clock, { machineId: "devbox", threadId: sessionId }, "Job ended", run));
     await work(two);
-    if (conclusion) expect((await t.task()).result?.tail).toContain("One mismatch. " + pr);
+    if (conclusion || text === middle) expect((await t.task()).result?.tail).toContain("One mismatch. " + pr);
     if (mode !== "queued") node.say(m, running(sessionId, run));
     await t.said(++events);
     await work(one);
@@ -115,6 +120,18 @@ test.each([
   if (notes) return expect((await t.task()).result?.tail).toBe(closing);
   expect(wakes[0]?.text).toContain("Order report.");
   const read = await taskList(one.service, t.id, { projectRef: t.projectRef, agent: { kind: "lead" }, by: "lead:devbox/p1" }, { taskId: task.taskId });
+  if (second) {
+    for (const view of [wakes[0]?.text, (await t.task()).result?.tail, read.fullResult]) {
+      expect(view).toContain("One mismatch. " + pr);
+      expect(view).toContain(closing);
+    }
+    expect(read.fullResult).toContain(report);
+    if (mode === "second cut") {
+      expect(wakes[0]?.text).not.toContain("has it whole");
+      expect(read.fullResult).toContain("only the end");
+    }
+    return;
+  }
   if (mode === "missing") {
     expect(wakes[0]?.text).not.toContain("has it whole");
     expect(wakes[0]?.text).toContain("only the end");

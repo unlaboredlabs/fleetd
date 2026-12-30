@@ -31,8 +31,18 @@ export const isCappedFullResult = (full: string) => CAPPED_FULL_RESULT.test(full
 /** While a linked machine's closing reply is missing, fullResult holds the earlier report. */
 export const CUT_CLOSING = "\n\n[Cut: only the end of the last reply came through. See result.tail.]";
 
+const CUT_EARLIER = "(Cut: only the end of the earlier report came through.)";
+
 /** Build both views of the same result at turn end and again when the machine supplies its whole reply. */
 export function resultTexts(earlier: string | undefined, previousTail: string | undefined, reply: string, partial = false) {
+  // Another turn started before the closing reply was read. Keep its available text without repeating the first report.
+  if (earlier?.endsWith(CUT_CLOSING) && previousTail) {
+    const first = earlier.slice(0, -CUT_CLOSING.length);
+    const end = previousTail.startsWith(first) ? previousTail.slice(first.length).trimStart() : previousTail.split("\n…\n").at(-1);
+    const available = `${first}\n\n${CUT_EARLIER}\n\n${end}`;
+    earlier = isCappedFullResult(first) ? first : fullResultText(available) ?? available;
+  }
+  if (earlier?.startsWith("…")) earlier = `${CUT_EARLIER}\n\n${earlier}`;
   // A capped fullResult has the beginning only. Keep the conclusion and let resultText reuse the final Refs line.
   const capped = earlier && isCappedFullResult(earlier);
   const joined = capped && previousTail
@@ -63,6 +73,7 @@ function resultLines(task: Task, result: TaskResult, escalated: boolean, waits: 
   if (isCappedFullResult(fullResult)) {
     return `${base}\n  > (Cut: \`agents\` with taskId ${task.taskId} has the first ${FULL_CAP_KB} KB in fullResult; its end and Refs are above.)`;
   }
+  if (fullResult.includes(CUT_EARLIER)) return `${base}\n  > ${CUT_EARLIER} See fullResult for the available text.`;
   return lines;
 }
 
