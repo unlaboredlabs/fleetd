@@ -33,6 +33,7 @@ import { fitPhoto, jpegName, libraryPick, refits } from "../photo";
 import { manipulator } from "../photoNative";
 import { mimeOf, pickedName, refusal, type Uploaded } from "../upload";
 import { Avatar } from "./Avatar";
+import { DrawerBlock } from "./drawerGesture";
 import { Glass, GlassGroup } from "./Glass";
 import { haptics } from "./haptics";
 import { afterMenu } from "./HoldMenu";
@@ -453,7 +454,8 @@ export const Composer = memo(function Composer({
   );
 
   return (
-    <View pointerEvents="box-none">
+    <DrawerBlock active>
+      <View pointerEvents="box-none">
       {picker.open ? <View style={styles.pickerWrap}>{picker.picker}</View> : pickerOpen ? (
         <View style={styles.pickerWrap}>
           <MentionPicker groups={mentionGroups} onPick={pickMention} />
@@ -533,6 +535,7 @@ export const Composer = memo(function Composer({
         </GlassGroup>
       </View>
     </View>
+    </DrawerBlock>
   );
 });
 

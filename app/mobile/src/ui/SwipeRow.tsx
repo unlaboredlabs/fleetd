@@ -13,6 +13,7 @@ import Animated, { interpolateColor, ReduceMotion, useAnimatedReaction, useAnima
 import { scheduleOnRN } from "react-native-worklets";
 import { BODY, BUTTON, CARD_RADIUS, circles, closed, drag, FADE, grab, handedVelocity, openDistance, POP, release, shouldClose, SLOP, SURFACE, swallows, tapCloses, touchCloses, touchDown, type Drag, type Opened } from "../swipe";
 import { useTheme } from "../theme";
+import { useDrawerListGround } from "./drawerGesture";
 import { haptics } from "./haptics";
 import { Icon, type IconName } from "./Icon";
 
@@ -146,6 +147,7 @@ function SwipeRowInner({
   open: SharedValue<Opened>;
 }) {
   const t = useTheme();
+  const ground = useDrawerListGround() ?? t.bg;
   /** How far the row is across (along `meta.dir`), capsule expansion, and card lift/opacity (identical surface spring). */
   const x = useSharedValue(0);
   const expansion = useSharedValue(0);
@@ -297,10 +299,10 @@ function SwipeRowInner({
     const m = meta.value;
     return {
       transform: [{ translateX: x.value * m.dir }],
-      backgroundColor: interpolateColor(lift.value, [0, 1], [t.bg, t.lifted]),
+      backgroundColor: interpolateColor(lift.value, [0, 1], [ground, t.lifted]),
       borderRadius: Math.min(CARD_RADIUS, m.height / 2) * Math.min(1, Math.max(0, lift.value)),
     };
-  });
+  }, [ground, t.lifted]);
 
   return (
     <GestureDetector gesture={pan}>
@@ -320,7 +322,7 @@ function SwipeRowInner({
           if (m.width !== width || m.height !== height) meta.value = { ...m, width, height };
         }}
       >
-        {side === 0 ? null : <AboveMask color={t.bg} lift={lift} />}
+        {side === 0 ? null : <AboveMask color={ground} lift={lift} />}
         {actions.slice(0, MOST).map((a, i) => (
           <Circle
             key={a.label}
