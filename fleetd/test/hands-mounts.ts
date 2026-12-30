@@ -2,7 +2,7 @@
 // its root: the real command as it is on a computer, in a cgroup and a folder of the test's. /home here is the folder's, so
 // the machine's own is in it by its name only.
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { computer, main } from "../src/managed/hands/computer.ts";
@@ -54,19 +54,12 @@ const same = (what: string, is: unknown, want: unknown) => {
   if (!Bun.deepEquals(is, want)) throw new Error(`${what}: ${JSON.stringify(is)}, not ${JSON.stringify(want)}`);
 };
 const helper = new Leaf(cgroup, "helper");
-const state = () => {
-  const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"), { readonly: true });
-  try {
-    return (db.query("SELECT closed FROM meta").get() as { closed: number }).closed;
-  } finally {
-    db.close();
-  }
-};
+const beside = (name: string) => join(HOME, ".fleetd", name);
 /** The computer sleeps for long: once it rests, its programs end, and another machine has its disk, with files that
  * `cp -a` wrote anew, as another mount. */
 const sleeps = async (socket: { destroy(): void }, n: number) => {
   socket.destroy();
-  await waitFor(() => state() === 1, 10_000, "it to rest");
+  await waitFor(() => existsSync(beside("commands-rested")), 10_000, "it to rest");
   helper.signal("SIGKILL");
   await helper.empty(10_000);
   const db = new Database(join(HOME, ".fleetd-commands/disks/d1/state/state.sqlite"));
@@ -79,6 +72,8 @@ const sleeps = async (socket: { destroy(): void }, n: number) => {
 };
 
 let { socket } = await call();
+writeFileSync(beside("commands-tell"), "news\n");
+same("what it is told, once", [await run("echo one"), await run("echo two")], ["one\nfleetd: news\n", "two\n"]);
 await run("echo made > made; ln -s a link; rm b; echo t > /tmp/kept; echo v > /var/tmp/kept; echo h > ~/kept; echo out > /home/fleetd/src/beside");
 keeper.edit({ [join(work, "a")]: "edited" });
 same("a file of the keeper's", await run("cat a"), "edited");
@@ -86,6 +81,7 @@ const { own } = record;
 
 await sleeps(socket, 1);
 ({ socket } = await call());
+await waitFor(() => !existsSync(beside("commands-rested")), 10_000, "it to be awake");
 same("what it finds again", await run("cat a made link /tmp/kept /var/tmp/kept ~/kept ../beside; ls"), "editedmade\neditedt\nv\nh\nout\na\nlarge\nlink\nmade\n");
 same("what it takes for a change", record.own, own);
 

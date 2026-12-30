@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -62,6 +62,10 @@ export type Options = {
   part?: { bytes: number; things: number };
   /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
+  /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
+  rested?: string;
+  /** A file with something the agent is to be told: once, at the end of the next command's output. */
+  tell?: string;
 };
 
 const TICK_MS = 100;
@@ -190,7 +194,9 @@ export class Place {
     await Bun.sleep(YOUNG_MS + 1);
     if (!may()) return;
     await this.#settle();
-    if ((await this.#sync()) && may()) this.#state.rest();
+    if (!(await this.#sync()) || !may()) return;
+    this.#state.rest();
+    if (this.options.rested) writeFileSync(this.options.rested, "");
   }
 
   // ---- A link
@@ -286,6 +292,7 @@ export class Place {
       void this.#say(link, { t: "refused", why: "holder" });
       return link.close();
     }
+    if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake();
     this.#state.set({ holder: m.holder });
     this.#files.also(m.also ?? []);
@@ -432,11 +439,13 @@ export class Place {
   }
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
-   * another user may read, and what is too much of a folder that is kept in part. */
+   * another user may read, and what is too much of a folder that is kept in part. And what there is to `tell`. */
   #sayFiles(name: string): void {
     const unread = this.#files.unread();
     const stayed = this.#files.stayed();
+    const { tell } = this.options;
     const lines = [
+      ...(tell && existsSync(tell) ? [`fleetd: ${readFileSync(tell, "utf8").trim()}`] : []),
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
       ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
     ];
@@ -453,6 +462,7 @@ export class Place {
     if (passed[0] + passed[1] + text.length > LIMITS.outputBytes) this.#state.passed(name, passed);
     else if (run) run.passed[i] += text.length;
     appendFileSync(file, text);
+    if (tell) rmSync(tell, { force: true });
     this.#files.said();
   }
 

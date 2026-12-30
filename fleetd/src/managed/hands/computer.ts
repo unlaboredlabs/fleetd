@@ -23,10 +23,14 @@
 // first, for which the disk itself is swapped once all files are back, a minute or two later. So nothing here goes by the
 // mount that home is on, and this process and what it starts keep what they saw as it began.
 //
+// Two files beside fleetd's others in home are between the service and this process, for which no call is needed:
+// `commands-rested` is there while nobody is and everything is written down, so that the computer may sleep, and what
+// `commands-tell` says is told to the agent with its next command, once.
+//
 // It is root's, for the cgroups, and keeps what is its own where the commands' user can't write. The commands run as
 // the user whose the work folder is.
 import { timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
@@ -230,12 +234,16 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     mkdirSync(own, { recursive: true, mode: 0o700 });
     const output = join(dir, "output");
     const { uid, gid } = statSync(real);
+    const beside = under(work, [HOME]) ? join(HOME, ".fleetd") : dir;
+    if (mkdirSync(beside, { recursive: true }) && parts.root) chownSync(beside, uid, gid);
     const place = await Place.open({
       disk,
       base: BASE,
       state: join(own, "state"),
       files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
       stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
+      rested: join(beside, "commands-rested"),
+      tell: join(beside, "commands-tell"),
       cgroup: commands,
       containers: CONTAINERS,
       output: { path: output, dir: output },
