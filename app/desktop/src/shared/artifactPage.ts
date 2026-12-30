@@ -110,7 +110,20 @@ export const first = (key: string): string => `<script>(() => {
   const blobs = new Map();
   const { createObjectURL, revokeObjectURL } = URL;
   URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
-  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  // Chromium blocks canvas export for blob SVGs with HTML labels. Reuse an SVG the page still
+  // holds after revocation, without keeping it alive or letting download links use a revoked URL.
+  const revokedSvgs = new Map();
+  const collected = location.protocol === "fleetd-artifact:" ? new FinalizationRegistry((src) => revokedSvgs.delete(src)) : null;
+  URL.revokeObjectURL = (url) => {
+    const src = String(url);
+    const file = blobs.get(src);
+    if (collected && file?.type.split(";")[0].trim() === "image/svg+xml") {
+      revokedSvgs.set(src, new WeakRef(file));
+      collected.register(file, src);
+    }
+    blobs.delete(src);
+    revokeObjectURL.call(URL, url);
+  };
   // Desktop only. Electron drops long data: URLs from context-menu and copyImageAt misses subframes.
   // Hand the picture to the app for its menu. Only a choice there can save or copy it.
   if (location.protocol === "fleetd-artifact:") window.addEventListener("contextmenu", async (e) => {
@@ -119,7 +132,7 @@ export const first = (key: string): string => `<script>(() => {
     const src = img.currentSrc;
     if (!/^(data|blob):/iu.test(src)) return;
     e.preventDefault();
-    const file = blobs.get(src) ?? (/^data:/iu.test(src) ? src : undefined);
+    const file = blobs.get(src) ?? revokedSvgs.get(src)?.deref() ?? (/^data:/iu.test(src) ? src : undefined);
     const name = img.closest("a[download]")?.download || file?.name || "";
     const send = (file) => post({ ${ARTIFACT_IMAGE}: file ? { name, file } : null, key: "${key}" }, "*");
     if (file !== undefined) return send(file);

@@ -409,14 +409,14 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
     });
     const route = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22/artifacts";
     const report = page.frameLocator('iframe[sandbox="allow-scripts"]');
-    const checkPicture = async (picture: Locator, file: string) => {
+    const checkPicture = async (picture: Locator, file: string, expected = src.split(",")[1]) => {
       await expect(picture).toHaveCount(1);
       await picture.evaluate((img: HTMLImageElement) => img.decode());
       await picture.click({ button: "right" });
       await expect.poll(() => copies.evaluate((sizes) => sizes.shift())).toBe(200);
       await picture.click({ button: "right" });
       await expect(page.getByText(`Saved ${file}`, { exact: true })).toBeVisible();
-      expect(readFileSync(path.join(dir, file)).toString("base64")).toBe(src.split(",")[1]);
+      expect(readFileSync(path.join(dir, file)).toString("base64")).toBe(expected);
     };
     await show(page, "shell", `${route}/build-times`);
     await checkPicture(report.locator("a[href] img"), "plot.png");
@@ -424,6 +424,19 @@ test("a picture in an HTML or Markdown artifact copies pixels and saves its own 
     for (const file of ["property.png", "attribute.png", "markup.png"]) {
       await checkPicture(report.locator(`[download="${file}"] img`), file);
     }
+    // Chromium refuses canvas export for a blob SVG containing HTML. The report still has the original.
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="64"><foreignObject width="200" height="64"><div xmlns="http://www.w3.org/1999/xhtml">Chart label</div></foreignObject></svg>';
+    await report.locator("body").evaluate(async (body, svg) => {
+      const chart = new Image();
+      chart.id = "chart";
+      const file = new Blob([svg], { type: "image/svg+xml" });
+      Object.assign(window, { chartFile: file });
+      chart.src = URL.createObjectURL(file);
+      body.append(chart);
+      await chart.decode();
+      URL.revokeObjectURL(chart.src);
+    }, svg);
+    await checkPicture(report.locator("#chart"), "Build times.svg", Buffer.from(svg).toString("base64"));
     await report.locator("body").evaluate(() => {
       HTMLCanvasElement.prototype.getContext = () => null;
     });
