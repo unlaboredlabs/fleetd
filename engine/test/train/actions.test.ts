@@ -615,7 +615,10 @@ ownTest("a merge to a different branch holds the change, and a recovered histori
     await service.db.transaction(a, async (tx) => {
       await tx`insert into jobs (kind, data, due_at, claim) values ('train.close_draft', ${input}::jsonb, now(), gen_random_uuid())`;
     });
-    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
+    // Opening the page must recover the missing link without a direct tool call.
+    const page = await ada.call<PrGetOutput>("pr_get", input);
+    expect(page.pr.state).toBe("merged");
+    expect(page.pr.hostPr).toBeUndefined();
     await db.admin`delete from jobs where team_id = ${a} and kind = 'train.close_draft' and claim is not null`;
     expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
     refs.delete("second");
@@ -639,7 +642,7 @@ ownTest("a merge to a different branch holds the change, and a recovered histori
   }
 }));
 
-for (const order of ["linked first", "lost before sending", "lost after creation", "lost with 422", "old marker", "withdrawn"]) {
+for (const order of ["linked first", "lost before sending", "lost after creation", "lost with delayed visibility", "lost with 422", "old marker", "withdrawn"]) {
   ownTest(`opening a direct change on GitHub, ${order}, never creates a PR after landing`, async ({ a }) => viewing(bySystem("train test"), async () => {
     const tip = sha("a", 1), base = sha("b", 1);
     const refs = new Map([["main", base], ["work", tip]]);
@@ -698,7 +701,7 @@ for (const order of ["linked first", "lost before sending", "lost after creation
         expect([...refs.keys()]).toEqual(["main", "work"]);
         return;
       }
-      if (order !== "lost after creation") expect(await open()).toEqual({ url });
+      if (!order.startsWith("lost")) expect(await open()).toEqual({ url });
       if (order === "withdrawn") {
         expect(await ada.call("pr_withdraw", { repo, number })).toMatchObject({ ok: true });
         expect((await ada.call<PrGetOutput>("pr_get", { repo, number })).can).toContain("open_on_host");
@@ -706,9 +709,20 @@ for (const order of ["linked first", "lost before sending", "lost after creation
       } else {
         if (order === "linked first") await land();
         expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
+        if (order === "lost with delayed visibility") {
+          // GitHub accepted the draft but omitted it from the first lookup.
+          const pulls = hubOf(a).pulls;
+          const accepted = pulls.get(70)!;
+          pulls.delete(70);
+          await drain([live]);
+          expect(hubOf(a).closings).toEqual([]);
+          pulls.set(70, accepted);
+          await ada.call("pr_get", { repo, number });
+        }
         await drain([live]);
         expect(hubOf(a).closings).toEqual([`#70: Landed as ${tip}`]);
         expect(hubOf(a).pulls.get(70)?.state).toBe("closed");
+        expect((await ada.call<PrGetOutput>("pr_get", { repo, number })).pr.hostPr).toEqual({ number: 70, url });
       }
       expect(await open()).toEqual({ url });
       expect(hubOf(a).pulls.size).toBe(1);

@@ -30,7 +30,7 @@ import { endpointNames } from "../projects/connections.ts";
 import { redact } from "fleetd/shared/redact";
 import { ToolError } from "fleetd/shared/errors";
 import { step } from "fleetd/shared/timing";
-import { allows, type Call, type Caller, perInstance, projectExists, requireRole, type Service, type Tx } from "../area.ts";
+import { allows, type Call, type Caller, jobNow, perInstance, projectExists, requireRole, type Service, type Tx } from "../area.ts";
 import { isUpFront, together } from "../db.ts";
 import { forCaller } from "../seeing.ts";
 import { append } from "../events.ts";
@@ -40,6 +40,7 @@ import { dispatchPlan, type Run } from "../train/plan.ts";
 import { reviewAssignment } from "../train/amend.ts";
 import { REVIEW_AMEND } from "../train/planned.ts";
 import { actions } from "../train/actions.ts";
+import { CLOSE_DRAFT } from "../train/draft.ts";
 import { recordOf } from "../train/history.ts";
 import * as own from "../train/own.ts";
 import { mayMerge } from "../train/changes.ts";
@@ -850,6 +851,8 @@ export async function prGet(
     if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
     if (local?.hostPr) pr.hostPr = { number: local.hostPr, url: prUrl(repo, local.hostPr) };
     if (change) requireRole(call.caller, "read", change.projectRef.machineId);
+    // GitHub may have listed the draft only after the first cleanup ran. Linking it refreshes the page.
+    if (local?.landedSha && local.hostMarker && !local.hostPr) await jobNow(tx, CLOSE_DRAFT, { repo: local.repo, number });
     if (detail) await shipping(tx, call.clock.now(), [pr], new Map([[`${repo.toLowerCase()}#${number}`, head]]));
     // The council's one verdict, when the PR has one, stands for the agents' reviews; people's stay. Without one, each
     // agent's report is shown as it is: one reviewer's clean report is no approval of the PR (`commented`), and one
