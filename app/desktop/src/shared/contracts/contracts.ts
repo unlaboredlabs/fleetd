@@ -8897,8 +8897,8 @@ export type ChangeThread = {
   side?: "old" | "new";
   /** Its line is gone from the diff. */
   outdated?: boolean;
-  /** Absent while it is open; an open one of a person holds the change. */
-  resolved?: { at: Timestamp; by: ChangeWho };
+  /** Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved. */
+  resolved?: { at?: Timestamp; by: ChangeWho };
   /** Oldest first. */
   comments: ChangeComment[];
 };

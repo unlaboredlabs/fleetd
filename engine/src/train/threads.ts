@@ -15,7 +15,7 @@ import type {
 } from "fleetd/contracts";
 import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn } from "fleetd/shared/git_host";
-import { acquireLease, type Call, isHuman, releaseLease, requireRole, type Caller, type Service, type Tx } from "../area.ts";
+import { acquireLease, type Call, isHuman, keepingLease, releaseLease, requireRole, type Caller, type Service, type Tx } from "../area.ts";
 import type { Deps } from "../github/app.ts";
 import { DEPS } from "../github/deps.ts";
 import * as told from "../github/told.ts";
@@ -40,6 +40,16 @@ export type CommentResult = { thread: ChangeThread; comment: ChangeComment };
 export type ChangeThreadsBackend = {
   list(service: Service, team: string, repo: string, number: number): Promise<ChangeThread[]>;
   comment(service: Service, team: string, repo: string, number: number, caller: Caller, input: CommentRequest): Promise<CommentResult>;
+  /** Checks whether an uncertain prior comment attempt already landed on the host before repeating a keyed write. */
+  reconcile?(
+    service: Service,
+    team: string,
+    repo: string,
+    number: number,
+    caller: Caller,
+    input: CommentRequest,
+    startedAtMs: number,
+  ): Promise<CommentResult | undefined>;
   resolve(service: Service, team: string, repo: string, number: number, caller: Caller, thread: string, resolved: boolean): Promise<ChangeThread>;
 };
 
@@ -134,10 +144,10 @@ function validateCommentInput(input: PrCommentInput): {
   }
 
   if (hasDiffLoc) {
-    if (typeof input.path !== "string" || input.path.trim() === "") {
+    if (typeof input.path !== "string" || input.path.length === 0) {
       throw new ToolError("invalid", "path is required when commenting on a diff line or range.");
     }
-    const path = input.path.trim();
+    const path = input.path;
     if (path.length > MAX_PATH || /[\r\n\0]/.test(path) || path.startsWith("/") || path.split("/").includes("..")) {
       throw new ToolError("invalid", "path must be a repo-relative file path.");
     }
@@ -210,10 +220,63 @@ async function emitThreadEvent(
 const commentNext = (reply: boolean) =>
   reply ? "pr_get with threads: true shows the updated thread." : "pr_get with threads: true reads all threads on this change.";
 
+type IdemRecord =
+  | { status: "done"; result: CommentResult }
+  | { status: "pending"; startedAt: number; request: CommentRequest };
+
+const RECONCILE_SKEW_MS = 60_000;
+
+function doneResultOf(raw: unknown): CommentResult | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.status === "done" && obj.result && typeof obj.result === "object") {
+    return obj.result as CommentResult;
+  }
+  if (obj.thread && obj.comment && obj.status === undefined) {
+    return obj as CommentResult;
+  }
+  return undefined;
+}
+
+function pendingOf(raw: unknown): Extract<IdemRecord, { status: "pending" }> | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.status === "pending" && typeof obj.startedAt === "number") {
+    return obj as Extract<IdemRecord, { status: "pending" }>;
+  }
+  return undefined;
+}
+
+/** Fallback reconciliation using `backend.list` when a backend does not provide a dedicated `reconcile` method. */
+function matchListedComment(threads: readonly ChangeThread[], request: CommentRequest, startedAtMs: number): CommentResult | undefined {
+  const cutoff = startedAtMs - RECONCILE_SKEW_MS;
+  for (let i = threads.length - 1; i >= 0; i--) {
+    const thread = threads[i]!;
+    if (request.replyTo !== undefined) {
+      if (thread.id !== request.replyTo) continue;
+    } else if (request.path !== undefined && request.line !== undefined) {
+      const side = request.side ?? "new";
+      if (thread.path !== request.path || thread.line !== request.line || (thread.side ?? "new") !== side) continue;
+      if (request.startLine !== undefined && request.startLine < request.line && thread.startLine !== request.startLine) continue;
+    } else if (thread.path !== undefined) {
+      continue;
+    }
+    for (let j = thread.comments.length - 1; j >= 0; j--) {
+      const comment = thread.comments[j]!;
+      const atMs = Date.parse(comment.at);
+      if (Number.isFinite(atMs) && atMs < cutoff) continue;
+      if (comment.text === request.text) {
+        return { thread, comment };
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * `pr_comment`: posts a general comment, diff line/range comment, or reply in an existing thread.
  * Dispatches to GitHub or fleetd's own thread backend by `number`, enforces `operate`, deduplicates retries
- * carrying `clientRequestId` (sequential and concurrent), and emits `change.thread`.
+ * carrying `clientRequestId` (sequential, concurrent, and across lost DB commits), and emits `change.thread`.
  */
 export async function prComment(
   threads: ChangeThreads,
@@ -252,25 +315,39 @@ export async function prComment(
   const holder = `${call.service.instance.id}:${randomUUID()}`;
 
   let acquired = false;
+  let pending: Extract<IdemRecord, { status: "pending" }> | undefined;
+  let startedAt = call.clock.now();
   for (let tries = 0; ; tries++) {
     const now = call.clock.now();
     const state = await call.service.db.transaction(call.team, async (tx) => {
-      const existing = await told.lastRead<CommentResult>(tx, repoKey, subject, now);
-      if (existing) return { kind: "hit" as const, hit: existing.data };
+      const existing = await told.lastRead<IdemRecord | CommentResult>(tx, repoKey, subject, now);
+      const hit = doneResultOf(existing?.data);
+      if (hit) return { kind: "hit" as const, hit };
       if (!(await acquireLease(tx, leaseName, holder, IDEM_LEASE_SECONDS))) return { kind: "busy" as const };
       // Double-check under the lease in case the previous holder committed right before releasing.
-      const after = await told.lastRead<CommentResult>(tx, repoKey, subject, now);
-      if (after) {
+      const after = await told.lastRead<IdemRecord | CommentResult>(tx, repoKey, subject, now);
+      const afterHit = doneResultOf(after?.data);
+      if (afterHit) {
         await releaseLease(tx, leaseName, holder);
-        return { kind: "hit" as const, hit: after.data };
+        return { kind: "hit" as const, hit: afterHit };
       }
-      return { kind: "acquired" as const };
+      const priorPending = pendingOf(after?.data);
+      if (priorPending) {
+        return { kind: "acquired" as const, pending: priorPending, startedAt: priorPending.startedAt };
+      }
+      // Record the in-flight attempt before touching GitHub so any crash or failed commit after the remote write
+      // reconciles on retry instead of posting a duplicate.
+      const marker: Extract<IdemRecord, { status: "pending" }> = { status: "pending", startedAt: now, request };
+      await told.keep(tx, repoKey, subject, now, marker);
+      return { kind: "acquired" as const, pending: undefined, startedAt: now };
     });
     if (state.kind === "hit") {
       return { thread: state.hit.thread, comment: state.hit.comment, next };
     }
     if (state.kind === "acquired") {
       acquired = true;
+      pending = state.pending;
+      startedAt = state.startedAt;
       break;
     }
     if (tries >= IDEM_WAIT_TRIES) {
@@ -281,9 +358,39 @@ export async function prComment(
 
   let released = false;
   try {
-    const result = await backend.comment(call.service, call.team, repo, number, call.caller, request);
+    const result = await keepingLease(call.service, call.team, leaseName, holder, IDEM_LEASE_SECONDS, async () => {
+      let reconciled: CommentResult | undefined;
+      if (pending !== undefined) {
+        if (backend.reconcile) {
+          reconciled = await backend.reconcile(call.service, call.team, repo, number, call.caller, request, pending.startedAt);
+        } else if (typeof backend.list === "function") {
+          const listed = await backend.list(call.service, call.team, repo, number);
+          reconciled = matchListedComment(listed, request, pending.startedAt);
+        } else {
+          throw new ToolError(
+            "failed",
+            "A previous comment attempt with this clientRequestId did not finish committing and could not be verified; check the pull request before retrying with a new clientRequestId.",
+          );
+        }
+      }
+      if (reconciled) return reconciled;
+      try {
+        return await backend.comment(call.service, call.team, repo, number, call.caller, request);
+      } catch (error) {
+        // On a definite client refusal (invalid input, missing target, forbidden), clear the pending marker so a fixed retry starts clean.
+        if (
+          pending === undefined &&
+          error instanceof ToolError &&
+          (error.code === "invalid" || error.code === "not_found" || error.code === "forbidden")
+        ) {
+          await call.service.db.transaction(call.team, (tx) => told.forget(tx, repoKey, subject)).catch(() => {});
+        }
+        throw error;
+      }
+    });
+    const doneAt = Math.max(call.clock.now(), startedAt);
     await call.service.db.transaction(call.team, async (tx) => {
-      await told.keep(tx, repoKey, subject, call.clock.now(), result);
+      await told.keep(tx, repoKey, subject, doneAt, { status: "done", result } satisfies IdemRecord);
       await emitThreadEvent(tx, call, project, {
         repo,
         prNumber: number,

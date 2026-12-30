@@ -57,18 +57,25 @@ export function isBot(author: Author): boolean {
   return login === "" || author?.__typename === "Bot" || login.endsWith("[bot]");
 }
 
-/** Whether `author` is a GitHub App/bot account (never a human user or deleted account), optionally matching `appSlug`. */
+/** Whether `author` is the configured GitHub App (`appSlug` is required so unrelated bots never match). */
 export function isAppAuthor(author: Author, appSlug?: string): boolean {
+  const slug = appSlug?.trim().toLowerCase() ?? "";
+  if (slug === "") return false;
   const login = typeof author?.login === "string" ? author.login.trim() : "";
   if (login === "") return false;
   if (author?.__typename !== "Bot" && !login.endsWith("[bot]")) return false;
-  if (appSlug === undefined || appSlug.trim() === "") return true;
-  return login.toLowerCase().replace(/\[bot\]$/, "") === appSlug.trim().toLowerCase();
+  return login.toLowerCase().replace(/\[bot\]$/, "") === slug;
 }
 
 const PERSON_ID_RE = /^p_[a-z2-7]{8}$/;
 const APP_PERSON_TRAILER_RE = /\r?\n\r?\n<!-- fleetd:person (\{[^\r\n]*\}) -->\s*$/;
-const APP_ATTRIBUTION_HEADER_RE = /^\*\*[^*\r\n]{1,120}\*\* \(via fleetd\):\r?\n\r?\n/;
+const APP_ATTRIBUTION_HEADER_RE = /^\*\*([^*\r\n]{1,120})\*\* \(via fleetd\):\r?\n\r?\n/;
+const AUTOMATED_TRAILER_RE = /(?:^|\r?\n)<!-- fleetd:(?:review|train) -->\s*$/;
+
+/** Neutralizes any literal person-attribution marker inside untrusted or copied comment text. */
+function neutralizePersonMarker(body: string): string {
+  return body.replace(/<!--\s*fleetd:person\b/gi, "<!-- fleetd-quoted:person");
+}
 
 /** Safe display label for a person or agent name inside a Markdown attribution header. */
 function safeAttributionName(name: string): string {
@@ -86,21 +93,32 @@ export function formatAppPersonComment(person: PersonRef, body: string): string 
   const payload = JSON.stringify({ personId: person.personId, name: clip(cleanName, 80) })
     .replace(/--/g, "\\u002d\\u002d")
     .replace(/>/g, "\\u003e");
-  return `**${safeName}** (via fleetd):\n\n${body}\n\n${PERSON_COMMENT_MARK}${payload} -->`;
+  return `**${safeName}** (via fleetd):\n\n${neutralizePersonMarker(body)}\n\n${PERSON_COMMENT_MARK}${payload} -->`;
 }
 
 /**
  * Formats a non-human caller's comment posted via fleetd's App: names the caller in Markdown without the person marker,
- * so agent comments never trigger the human review gate.
+ * neutralizing any copied person markers so agent comments never trigger the human review gate.
  */
 export function formatAgentComment(name: string, body: string): string {
-  return `**${safeAttributionName(name)}** (via fleetd):\n\n${body}`;
+  return `**${safeAttributionName(name)}** (via fleetd):\n\n${neutralizePersonMarker(body)}`;
+}
+
+/** Strips fleetd's App attribution header and person-marker trailer from a known fleetd-posted human comment. */
+export function stripAppPersonFraming(body: string, personName: string): string {
+  const trailer = APP_PERSON_TRAILER_RE.exec(body);
+  const withoutTrailer = trailer ? body.slice(0, trailer.index) : body;
+  const header = APP_ATTRIBUTION_HEADER_RE.exec(withoutTrailer);
+  if (header && header[1] === safeAttributionName(personName)) {
+    return withoutTrailer.slice(header[0].length);
+  }
+  return withoutTrailer;
 }
 
 /**
- * Extracts a signed-in person's attribution from a comment posted by fleetd's App.
- * Only trusts the marker when `author` is a bot/App account (never a human outsider or deleted account) and the body
- * is not an automated review/train comment.
+ * Extracts a signed-in person's attribution from a comment posted by fleetd's configured GitHub App (`appSlug`).
+ * Requires a matching `appSlug` (never accepts arbitrary bots or human outsiders) and a matching attribution header
+ * so an agent wrapping or quoting another comment cannot spoof a person.
  */
 export function parseAppPersonComment(
   body: string,
@@ -123,7 +141,9 @@ export function parseAppPersonComment(
   const cleanName = name.replace(/[\r\n]+/g, " ").trim();
   if (cleanName === "" || cleanName.length > 80) return undefined;
   const withoutTrailer = body.slice(0, match.index);
-  const visible = withoutTrailer.replace(APP_ATTRIBUTION_HEADER_RE, "");
+  const header = APP_ATTRIBUTION_HEADER_RE.exec(withoutTrailer);
+  if (!header || header[1] !== safeAttributionName(cleanName)) return undefined;
+  const visible = withoutTrailer.slice(header[0].length);
   return { person: { personId, name: cleanName }, body: visible };
 }
 
@@ -133,8 +153,17 @@ export const REVIEWERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 /** A person who reviews the repo, not a bot or a passer-by. */
 export const reviewer = (n: { author?: Author; authorAssociation?: unknown }) => !isBot(n.author) && REVIEWERS.includes(text(n.authorAssociation));
 
-/** What fleetd posted itself: the agent's review, the train's comments. */
-export const ours = (body: string) => body.includes(REVIEW_MARK) || body.includes(TRAIN_MARK);
+/** Whether `body` ends with a standalone fleetd automated review/train marker (never inline prose, fenced code, or a via-fleetd comment). */
+export function ours(body: string): boolean {
+  if (APP_ATTRIBUTION_HEADER_RE.test(body)) return false;
+  const match = AUTOMATED_TRAILER_RE.exec(body);
+  if (!match) return false;
+  // Ignore markers inside an unclosed fenced code block.
+  const before = body.slice(0, match.index);
+  const fences = before.match(/^[ \t]*(?:```|~~~)/gm);
+  if (fences && fences.length % 2 === 1) return false;
+  return true;
+}
 
 /** The query for PRs `numbers` of the repo in `$owner/$name`. */
 export function peopleQuery(numbers: number[]): string {
@@ -148,24 +177,71 @@ export function peopleQuery(numbers: number[]): string {
 }
 
 export type ReviewNode = { databaseId?: unknown; state?: unknown; body?: unknown; url?: unknown; authorAssociation?: unknown; author?: Author };
-export type CommentNode = { databaseId?: unknown; body?: unknown; url?: unknown; authorAssociation?: unknown; author?: Author };
+export type CommentNode = { id?: unknown; databaseId?: unknown; body?: unknown; url?: unknown; authorAssociation?: unknown; author?: Author };
 export type ThreadNode = { isResolved?: unknown; isOutdated?: unknown; path?: unknown; line?: unknown; originalLine?: unknown; comments?: { nodes?: CommentNode[] } };
 export type PullNode = { author?: Author; reviews?: { nodes?: ReviewNode[] }; reviewThreads?: { nodes?: ThreadNode[] } } | null;
+
+export type OpenFindingsOptions = {
+  /** Configured GitHub App slug, when known. Without `appPersonComments` or `appSlug`, bot comments are never attributed to a person. */
+  appSlug?: string;
+  /** Recorded fleetd-posted human App comments for this PR (keyed by node id and `db:<databaseId>`). When provided, ONLY recorded comments count. */
+  appPersonComments?: ReadonlyMap<string, PersonRef>;
+};
+
+export type ReadPeopleOptions = {
+  appSlug?: string;
+  appPersonCommentsByPr?: ReadonlyMap<number, ReadonlyMap<string, PersonRef>>;
+};
 
 export const text = (v: unknown) => (typeof v === "string" ? v : "");
 export const num = (v: unknown) => (typeof v === "number" && Number.isInteger(v) ? v : undefined);
 export const said = (by: string, body: string) => ({ by, text: clip(redact(body.trim()), TEXT_MAX) });
 
+function lookupRecordedPerson(
+  node: { id?: unknown; databaseId?: unknown },
+  recorded?: ReadonlyMap<string, PersonRef>,
+): PersonRef | undefined {
+  if (!recorded) return undefined;
+  const id = text(node.id).trim();
+  if (id !== "") {
+    const byId = recorded.get(id);
+    if (byId) return byId;
+  }
+  const dbId = num(node.databaseId);
+  if (dbId !== undefined) {
+    const byDb = recorded.get(`db:${dbId}`);
+    if (byDb) return byDb;
+  }
+  return undefined;
+}
+
+function isRecordedUserComment(node: { id?: unknown; databaseId?: unknown }, userCommentIds?: ReadonlySet<string>): boolean {
+  if (!userCommentIds || userCommentIds.size === 0) return false;
+  const id = text(node.id).trim();
+  if (id !== "" && userCommentIds.has(id)) return true;
+  const dbId = num(node.databaseId);
+  if (dbId !== undefined && userCommentIds.has(`db:${dbId}`)) return true;
+  return false;
+}
+
 /** Each PR's open findings, from the query's `data`: none for a PR GitHub didn't return. */
-export function readPeople(data: unknown, numbers: number[]): Map<number, PersonFinding[]> {
+export function readPeople(data: unknown, numbers: number[], options?: ReadPeopleOptions): Map<number, PersonFinding[]> {
   const repo = (data as { repository?: Record<string, PullNode> } | null)?.repository ?? {};
   const out = new Map<number, PersonFinding[]>();
-  for (const n of numbers) out.set(n, openFindings(repo[`p${n}`] ?? null));
+  for (const n of numbers) {
+    const prOptions: OpenFindingsOptions | undefined = options
+      ? {
+          ...(options.appSlug ? { appSlug: options.appSlug } : {}),
+          ...(options.appPersonCommentsByPr ? { appPersonComments: options.appPersonCommentsByPr.get(n) ?? new Map() } : {}),
+        }
+      : undefined;
+    out.set(n, openFindings(repo[`p${n}`] ?? null, prOptions));
+  }
   return out;
 }
 
 /** A PR's open findings: each person's request for changes still standing, then their unresolved threads. */
-export function openFindings(pull: PullNode): PersonFinding[] {
+export function openFindings(pull: PullNode, options?: OpenFindingsOptions): PersonFinding[] {
   const out: PersonFinding[] = [];
   // Each person's latest say, in the order GitHub gave the reviews: a review that only comments says nothing.
   const latest = new Map<string, ReviewNode>();
@@ -182,10 +258,10 @@ export function openFindings(pull: PullNode): PersonFinding[] {
     if (!t || t.isResolved !== false) continue;
     const comments = (t.comments?.nodes ?? []).filter((c): c is CommentNode => c != null);
     const first = comments[0];
-    const firstActor = first ? threadCommentActor(first) : undefined;
+    const firstActor = first ? threadCommentActor(first, options) : undefined;
     if (!first || !firstActor) continue;
     const people = comments.flatMap((c) => {
-      const actor = threadCommentActor(c);
+      const actor = threadCommentActor(c, options);
       return actor && num(c.databaseId) !== undefined ? [{ c, actor }] : [];
     });
     const author = text(pull?.author?.login);
@@ -209,13 +285,22 @@ export function openFindings(pull: PullNode): PersonFinding[] {
   return out;
 }
 
-/** A human reviewer or a signed-in person who commented through fleetd's App; undefined for bots and outsiders. */
-function threadCommentActor(c: CommentNode): { by: string; body: string; viaApp: boolean } | undefined {
+/** A human reviewer or a verified fleetd-posted human App comment; undefined for bots and outsiders. */
+function threadCommentActor(c: CommentNode, options?: OpenFindingsOptions): { by: string; body: string; viaApp: boolean } | undefined {
   const raw = text(c.body);
-  if (ours(raw)) return undefined;
+  // Fleetd never posts automated review/train comments as line-level review threads, so quoting markers in a human line comment never hides it.
   if (reviewer(c)) return { by: text(c.author?.login), body: raw, viaApp: false };
-  const appPerson = parseAppPersonComment(raw, c.author);
-  if (appPerson) return { by: appPerson.person.name, body: appPerson.body, viaApp: true };
+  if (options?.appPersonComments !== undefined) {
+    const recorded = lookupRecordedPerson(c, options.appPersonComments);
+    if (recorded && (options.appSlug === undefined || isAppAuthor(c.author, options.appSlug))) {
+      return { by: recorded.name, body: stripAppPersonFraming(raw, recorded.name), viaApp: true };
+    }
+    return undefined;
+  }
+  if (options?.appSlug) {
+    const appPerson = parseAppPersonComment(raw, c.author, options.appSlug);
+    if (appPerson) return { by: appPerson.person.name, body: appPerson.body, viaApp: true };
+  }
   return undefined;
 }
 
@@ -287,11 +372,13 @@ export function reviewThreadCommentsPageQuery(): string {
   );
 }
 
-/** Reads one review thread by node id together with the repository and PR number it belongs to. */
+/** Reads one review thread (or review comment, for fallback resolution) by node id together with its repository and PR number. */
 export function reviewThreadNodeQuery(): string {
   return (
-    "query($threadId: ID!) { node(id: $threadId) { __typename ... on PullRequestReviewThread { " +
-    "pullRequest { number repository { nameWithOwner } } ...ThreadFields } } } " +
+    "query($threadId: ID!) { node(id: $threadId) { __typename " +
+    "... on PullRequestReviewThread { pullRequest { number repository { nameWithOwner } } ...ThreadFields } " +
+    "... on PullRequestReviewComment { id databaseId pullRequest { number repository { nameWithOwner } } } " +
+    "} } " +
     THREAD_FIELDS_FRAGMENT
   );
 }
@@ -300,7 +387,7 @@ export function reviewThreadNodeQuery(): string {
 export function recentReviewThreadsQuery(): string {
   return (
     "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { " +
-    "reviewThreads(last: 10) { nodes { ...ThreadFields } } " +
+    "reviewThreads(last: 20) { nodes { ...ThreadFields } } " +
     `} } } ${THREAD_FIELDS_FRAGMENT}`
   );
 }
@@ -319,11 +406,26 @@ export function resolveReviewThreadMutation(resolved: boolean): string {
   return `mutation($threadId: ID!) { ${op}(input: { threadId: $threadId }) { thread { ...ThreadFields } } } ${THREAD_FIELDS_FRAGMENT}`;
 }
 
+export type RecordedThreadResolution = {
+  at: string;
+  by: ChangeWho;
+  /** GitHub login reported as `resolvedBy.login` when fleetd performed the resolve (used to detect external re-resolutions). */
+  resolvedByLogin?: string;
+};
+
 export type ThreadMapOptions = {
   /** Workspace people keyed by lowercase GitHub login. */
   peopleByLogin: ReadonlyMap<string, PersonRef>;
   /** Configured GitHub App slug, when known, to tighten App-posted person marker verification. */
   appSlug?: string;
+  /** Recorded fleetd-posted human App comments for this PR (keyed by node id and `db:<databaseId>`). When provided, ONLY recorded comments are attributed as App-posted human comments. */
+  appPersonComments?: ReadonlyMap<string, PersonRef>;
+  /** Recorded comment ids posted via `pr_comment` (never dropped as automated even if they end with a marker). */
+  userCommentIds?: ReadonlySet<string>;
+  /** True when mapping a comment just posted via `pr_comment`, or a line-level review thread comment (never dropped as automated). */
+  allowAutomated?: boolean;
+  /** Recorded fleetd-initiated thread resolutions for this PR, keyed by thread id. */
+  resolutions?: ReadonlyMap<string, RecordedThreadResolution>;
   /** Override for `resolved.by` on a live resolve performed via the App on behalf of a person. */
   resolvedByOverride?: ChangeWho;
   /** Override for `resolved.at` on a live resolve (GitHub GraphQL has no `resolvedAt` field). */
@@ -355,12 +457,27 @@ export function changeWhoOf(author: Author, peopleByLogin: ReadonlyMap<string, P
 export function mapThreadComment(node: GhThreadCommentNode | null | undefined, options: ThreadMapOptions): ChangeComment | undefined {
   if (!node) return undefined;
   const raw = text(node.body);
-  if (ours(raw)) return undefined;
+  if (!options.allowAutomated && !isRecordedUserComment(node, options.userCommentIds) && ours(raw)) return undefined;
   const id = text(node.id).trim() || (num(node.databaseId) !== undefined ? String(num(node.databaseId)) : "");
   if (id === "") return undefined;
-  const appPerson = parseAppPersonComment(raw, node.author, options.appSlug);
-  const by = appPerson ? { person: appPerson.person } : changeWhoOf(node.author, options.peopleByLogin);
-  const visible = appPerson ? appPerson.body : raw;
+
+  let by: ChangeWho;
+  let visible: string;
+  if (options.appPersonComments !== undefined) {
+    const recorded = lookupRecordedPerson(node, options.appPersonComments);
+    if (recorded && (options.appSlug === undefined || isAppAuthor(node.author, options.appSlug))) {
+      by = { person: recorded };
+      visible = stripAppPersonFraming(raw, recorded.name);
+    } else {
+      by = changeWhoOf(node.author, options.peopleByLogin);
+      visible = raw;
+    }
+  } else {
+    const appPerson = parseAppPersonComment(raw, node.author, options.appSlug);
+    by = appPerson ? { person: appPerson.person } : changeWhoOf(node.author, options.peopleByLogin);
+    visible = appPerson ? appPerson.body : raw;
+  }
+
   return {
     id: clip(id, 100),
     at: isoOf(node.createdAt),
@@ -379,13 +496,15 @@ export function mapReviewThread(
   const id = text(node.id).trim();
   if (id === "") return undefined;
   const rawNodes = [...(node.comments?.nodes ?? []), ...extraComments].filter((c): c is GhThreadCommentNode => c != null);
+  // Fleetd never posts automated review/train comments as line-level review threads, so quoting markers in review threads never hides them.
+  const commentOptions: ThreadMapOptions = options.allowAutomated ? options : { ...options, allowAutomated: true };
   const comments = rawNodes
-    .map((c) => mapThreadComment(c, options))
+    .map((c) => mapThreadComment(c, commentOptions))
     .filter((c): c is ChangeComment => c !== undefined);
   if (comments.length === 0) return undefined;
   comments.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
-  const path = text(node.path).trim();
+  const path = text(node.path);
   const currentLine = positiveInt(node.line);
   const line = currentLine ?? positiveInt(node.originalLine);
   const rawStart = currentLine !== undefined ? positiveInt(node.startLine) : (positiveInt(node.originalStartLine) ?? positiveInt(node.startLine));
@@ -399,15 +518,22 @@ export function mapReviewThread(
   if (side !== undefined) thread.side = side;
   if (outdated) thread.outdated = true;
   if (node.isResolved === true) {
-    let latest = comments.at(-1)!.at;
-    for (const c of rawNodes) {
-      const stamp = isoOf(c.updatedAt ?? c.createdAt);
-      if (stamp > latest) latest = stamp;
+    if (options.resolvedAtOverride !== undefined || options.resolvedByOverride !== undefined) {
+      thread.resolved = {
+        ...(options.resolvedAtOverride !== undefined ? { at: options.resolvedAtOverride } : {}),
+        by: options.resolvedByOverride ?? changeWhoOf(node.resolvedBy, options.peopleByLogin),
+      };
+    } else {
+      const recorded = options.resolutions?.get(id);
+      const ghLogin = text(node.resolvedBy?.login).trim().toLowerCase().replace(/\[bot\]$/, "");
+      const recLogin = recorded?.resolvedByLogin?.trim().toLowerCase().replace(/\[bot\]$/, "") ?? "";
+      if (recorded && (recLogin === "" || ghLogin === "" || recLogin === ghLogin)) {
+        thread.resolved = { at: recorded.at, by: recorded.by };
+      } else {
+        // GitHub's GraphQL API does not expose `resolvedAt`: omit `at` honestly for external resolutions.
+        thread.resolved = { by: changeWhoOf(node.resolvedBy, options.peopleByLogin) };
+      }
     }
-    thread.resolved = {
-      at: options.resolvedAtOverride ?? latest,
-      by: options.resolvedByOverride ?? changeWhoOf(node.resolvedBy, options.peopleByLogin),
-    };
   }
   return thread;
 }

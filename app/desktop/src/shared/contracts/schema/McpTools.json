@@ -19890,10 +19890,9 @@
             }
           },
           "required": [
-            "at",
             "by"
           ],
-          "description": "Absent while it is open; an open one of a person holds the change."
+          "description": "Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved."
         },
         "comments": {
           "type": "array",

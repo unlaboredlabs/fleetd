@@ -13,14 +13,18 @@ import {
   type GhPageInfo,
   type GhReviewThreadNode,
   type GhThreadCommentNode,
+  isAppAuthor,
+  isBot,
   mapChangeThreads,
   mapIssueComment,
   mapReviewThread,
   mapThreadComment,
+  ours,
   prIssueCommentsPageQuery,
   prReviewThreadsPageQuery,
   prThreadsFirstPageQuery,
   recentReviewThreadsQuery,
+  type RecordedThreadResolution,
   resolveReviewThreadMutation,
   reviewThreadCommentsPageQuery,
   reviewThreadNodeQuery,
@@ -44,6 +48,99 @@ import type { ChangeThreadsBackend, CommentRequest, CommentResult } from "./thre
 const MAX_OUTER_PAGES = 20;
 /** Safety cap on inner GraphQL pages (comments inside one review thread): 10 × 100 = 1,000 comments. */
 const MAX_INNER_PAGES = 10;
+/** Clock-skew allowance when reconciling an uncertain prior write against GitHub timestamps. */
+const RECONCILE_SKEW_MS = 60_000;
+
+/** Durable per-PR metadata kept in `github_reads` (`read_ms`/`told_ms` null so 24h cache pruning never drops it). */
+type ThreadsMeta = {
+  resolutions?: Record<string, RecordedThreadResolution>;
+  personComments?: Record<string, PersonRef>;
+  userComments?: string[];
+};
+
+const metaSubject = (number: number) => `threads_meta:${number}`;
+
+async function loadThreadsMeta(service: Service, team: string, repo: string, number: number): Promise<ThreadsMeta> {
+  const rows = await service.db.transaction(team, (tx) => tx<{ data: ThreadsMeta | null }[]>`
+    select data from github_reads where repo = ${repo.toLowerCase()} and subject = ${metaSubject(number)}`);
+  const raw = rows[0]?.data;
+  return raw && typeof raw === "object" ? raw : {};
+}
+
+async function updateThreadsMeta(
+  service: Service,
+  team: string,
+  repo: string,
+  number: number,
+  mutate: (meta: ThreadsMeta) => void,
+): Promise<void> {
+  const repoKey = repo.toLowerCase();
+  const subject = metaSubject(number);
+  await service.db.transaction(team, async (tx) => {
+    await tx`insert into github_reads (repo, subject, data) values (${repoKey}, ${subject}, '{}'::jsonb) on conflict do nothing`;
+    const rows = await tx<{ data: ThreadsMeta | null }[]>`
+      select data from github_reads where repo = ${repoKey} and subject = ${subject} for update`;
+    const raw = rows[0]?.data;
+    const next: ThreadsMeta = {
+      ...(raw?.resolutions ? { resolutions: { ...raw.resolutions } } : {}),
+      ...(raw?.personComments ? { personComments: { ...raw.personComments } } : {}),
+      ...(Array.isArray(raw?.userComments) ? { userComments: [...raw.userComments] } : {}),
+    };
+    mutate(next);
+    await tx`update github_reads set data = ${JSON.stringify(next)}::text::jsonb where repo = ${repoKey} and subject = ${subject}`;
+  });
+}
+
+function commentKeysOf(node: { id?: unknown; databaseId?: unknown }): string[] {
+  const keys: string[] = [];
+  if (typeof node.id === "string" && node.id.trim() !== "") keys.push(node.id.trim());
+  if (typeof node.databaseId === "number" && Number.isInteger(node.databaseId)) keys.push(`db:${node.databaseId}`);
+  return keys;
+}
+
+function metaToMaps(meta: ThreadsMeta): {
+  resolutions: Map<string, RecordedThreadResolution>;
+  appPersonComments: Map<string, PersonRef>;
+  userCommentIds: Set<string>;
+} {
+  const resolutions = new Map<string, RecordedThreadResolution>();
+  if (meta.resolutions && typeof meta.resolutions === "object") {
+    for (const [k, v] of Object.entries(meta.resolutions)) {
+      if (v && typeof v === "object" && typeof v.at === "string" && v.by) resolutions.set(k, v);
+    }
+  }
+  const appPersonComments = new Map<string, PersonRef>();
+  if (meta.personComments && typeof meta.personComments === "object") {
+    for (const [k, v] of Object.entries(meta.personComments)) {
+      if (v && typeof v === "object" && typeof v.personId === "string" && typeof v.name === "string") {
+        appPersonComments.set(k, v);
+      }
+    }
+  }
+  const userCommentIds = new Set<string>(Array.isArray(meta.userComments) ? meta.userComments.filter((s): s is string => typeof s === "string") : []);
+  return { resolutions, appPersonComments, userCommentIds };
+}
+
+/** Loads recorded fleetd-posted human App comments for a batch of PR numbers (used by the people-review gate). */
+export async function loadAppPersonCommentsForPrs(
+  service: Service,
+  team: string,
+  repo: string,
+  numbers: readonly number[],
+): Promise<Map<number, Map<string, PersonRef>>> {
+  const out = new Map<number, Map<string, PersonRef>>();
+  if (numbers.length === 0) return out;
+  const subjects = numbers.map(metaSubject);
+  const rows = await service.db.transaction(team, (tx) => tx<{ subject: string; data: ThreadsMeta | null }[]>`
+    select subject, data from github_reads where repo = ${repo.toLowerCase()} and subject = any(${tx.array(subjects, "text")})`);
+  for (const row of rows) {
+    const n = Number(row.subject.slice("threads_meta:".length));
+    if (!Number.isInteger(n) || !row.data) continue;
+    const { appPersonComments } = metaToMaps(row.data);
+    if (appPersonComments.size > 0) out.set(n, appPersonComments);
+  }
+  return out;
+}
 
 const notInstalled = (repo: string) =>
   `The workspace's GitHub App isn't installed on ${repo}: an admin installs it there (${settingsPath("Connections")}).`;
@@ -198,12 +295,78 @@ async function pageInnerComments(at: At, thread: GhReviewThreadNode): Promise<(G
 }
 
 type ThreadNodeResponse = {
-  node?: (GhReviewThreadNode & { __typename?: unknown }) | null;
+  node?: (GhReviewThreadNode & { __typename?: unknown; databaseId?: unknown }) | null;
 };
 
+function threadContainsComment(
+  thread: GhReviewThreadNode,
+  extraComments: readonly (GhThreadCommentNode | null)[],
+  commentId: string,
+  commentDbId?: number,
+): boolean {
+  const all = [...(thread.comments?.nodes ?? []), ...extraComments];
+  return all.some(
+    (c) =>
+      c != null &&
+      ((typeof c.id === "string" && c.id === commentId) ||
+        (commentDbId !== undefined && typeof c.databaseId === "number" && c.databaseId === commentDbId)),
+  );
+}
+
 /**
- * Verifies that GraphQL node `threadId` is a `PullRequestReviewThread` belonging to `(repo, number)`.
- * Guards against cross-repo and cross-PR mutations (especially when acting with a person's user token).
+ * Locates the owning `PullRequestReviewThread` on `(owner/name, number)` containing a review comment id.
+ * Used when a caller passes a `PullRequestReviewComment` node id (e.g. returned after a creation lookup miss).
+ */
+async function findReviewThreadForComment(
+  at: At,
+  owner: string,
+  name: string,
+  number: number,
+  commentId: string,
+  commentDbId?: number,
+): Promise<GhReviewThreadNode | undefined> {
+  // Fast path: check recent threads first.
+  const recent = (await at.github.graphql(recentReviewThreadsQuery(), { owner, name, number }, at.auth)) as {
+    repository?: { pullRequest?: { reviewThreads?: { nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+  } | null;
+  for (const node of recent?.repository?.pullRequest?.reviewThreads?.nodes ?? []) {
+    if (!node) continue;
+    const extra = node.comments?.pageInfo?.hasNextPage === true ? await pageInnerComments(at, node) : [];
+    if (threadContainsComment(node, extra, commentId, commentDbId)) return node;
+  }
+
+  // Full scan of the PR's review threads (still strictly scoped to this repo + PR number).
+  const first = (await at.github.graphql(prThreadsFirstPageQuery(), { owner, name, number }, at.auth)) as {
+    repository?: { pullRequest?: { reviewThreads?: { pageInfo?: GhPageInfo; nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+  } | null;
+  const conn0 = first?.repository?.pullRequest?.reviewThreads;
+  if (!conn0 || !Array.isArray(conn0.nodes)) return undefined;
+  for (const node of conn0.nodes) {
+    if (!node) continue;
+    const extra = node.comments?.pageInfo?.hasNextPage === true ? await pageInnerComments(at, node) : [];
+    if (threadContainsComment(node, extra, commentId, commentDbId)) return node;
+  }
+  const seen = new Set<string>();
+  let after = nextCursor(conn0.pageInfo, seen);
+  for (let page = 1; after !== undefined && page < MAX_OUTER_PAGES; page++) {
+    const next = (await at.github.graphql(prReviewThreadsPageQuery(), { owner, name, number, after }, at.auth)) as {
+      repository?: { pullRequest?: { reviewThreads?: { pageInfo?: GhPageInfo; nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+    } | null;
+    const conn = next?.repository?.pullRequest?.reviewThreads;
+    if (!conn || !Array.isArray(conn.nodes)) break;
+    for (const node of conn.nodes) {
+      if (!node) continue;
+      const extra = node.comments?.pageInfo?.hasNextPage === true ? await pageInnerComments(at, node) : [];
+      if (threadContainsComment(node, extra, commentId, commentDbId)) return node;
+    }
+    after = nextCursor(conn.pageInfo, seen);
+  }
+  return undefined;
+}
+
+/**
+ * Verifies that GraphQL node `threadId` is a `PullRequestReviewThread` (or a `PullRequestReviewComment` belonging to one)
+ * owned by `(repo, number)`. Guards against cross-repo and cross-PR mutations (especially when acting with a person's token).
  */
 async function readOwnedReviewThread(at: At, repo: string, number: number, threadId: string): Promise<GhReviewThreadNode> {
   const data = (await at.github.graphql(reviewThreadNodeQuery(), { threadId }, at.auth)) as ThreadNodeResponse | null;
@@ -213,6 +376,23 @@ async function readOwnedReviewThread(at: At, repo: string, number: number, threa
   }
   if (node.__typename === "IssueComment") {
     throw new ToolError("invalid", "General pull request comments are not review threads and cannot be replied to or resolved as threads.");
+  }
+  if (node.__typename === "PullRequestReviewComment") {
+    const pr = node.pullRequest;
+    if (pr) {
+      const ownerRepo = typeof pr.repository?.nameWithOwner === "string" ? pr.repository.nameWithOwner : "";
+      const prNum = typeof pr.number === "number" ? pr.number : undefined;
+      if (prNum !== number || ownerRepo.toLowerCase() !== repo.toLowerCase()) {
+        throw new ToolError("not_found", `Thread ${threadId} was not found on ${repo}#${number}.`);
+      }
+    }
+    const { owner, name } = assertGitHubRepo(repo);
+    const dbId = typeof node.databaseId === "number" && Number.isInteger(node.databaseId) ? node.databaseId : undefined;
+    const found = await findReviewThreadForComment(at, owner, name, number, threadId, dbId);
+    if (!found) {
+      throw new ToolError("not_found", `Thread ${threadId} was not found on ${repo}#${number}.`);
+    }
+    return found;
   }
   if (node.__typename !== undefined && node.__typename !== "PullRequestReviewThread") {
     throw new ToolError("not_found", `Thread ${threadId} was not found on ${repo}#${number}.`);
@@ -224,6 +404,14 @@ async function readOwnedReviewThread(at: At, repo: string, number: number, threa
     throw new ToolError("not_found", `Thread ${threadId} was not found on ${repo}#${number}.`);
   }
   return node;
+}
+
+/** Ensures a confirmed newly created comment appears exactly once in `thread.comments` (even on stale read-back). */
+function withConfirmedComment(thread: ChangeThread, comment: ChangeComment): CommentResult {
+  const existing = thread.comments.find((c) => c.id === comment.id);
+  if (existing) return { thread, comment: existing };
+  const comments = [...thread.comments, comment].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return { thread: { ...thread, comments }, comment };
 }
 
 /** Converts a REST comment payload (issue comment or pull review comment) into `GhThreadCommentNode`. */
@@ -258,12 +446,58 @@ function formatBodyForCaller(caller: Caller, asPerson: boolean, text: string): s
 export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
   const appSlug = deps.app?.slug;
 
+  async function recordPostedComment(
+    service: Service,
+    team: string,
+    repo: string,
+    number: number,
+    caller: Caller,
+    asPerson: boolean,
+    body: string,
+    node: GhThreadCommentNode,
+    appPersonComments: Map<string, PersonRef>,
+    userCommentIds: Set<string>,
+  ): Promise<void> {
+    const keys = commentKeysOf(node);
+    if (keys.length === 0) return;
+    const isAppHuman = !asPerson && isHuman(caller) && caller.person !== undefined;
+    const keepFromAutomatedFilter = ours(body);
+    if (isAppHuman) {
+      for (const k of keys) appPersonComments.set(k, caller.person!);
+    }
+    if (keepFromAutomatedFilter) {
+      for (const k of keys) userCommentIds.add(k);
+    }
+    if (!isAppHuman && !keepFromAutomatedFilter) return;
+    await updateThreadsMeta(service, team, repo, number, (meta) => {
+      if (isAppHuman) {
+        meta.personComments ??= {};
+        for (const k of keys) meta.personComments[k] = caller.person!;
+      }
+      if (keepFromAutomatedFilter) {
+        const set = new Set(meta.userComments ?? []);
+        for (const k of keys) set.add(k);
+        meta.userComments = [...set];
+      }
+    });
+  }
+
   return {
     async list(service, team, repo, number): Promise<ChangeThread[]> {
       const { owner, name } = assertGitHubRepo(repo);
       const at = await appClient(deps, service, team, repo, number);
-      const peopleByLogin = await loadPeopleByLogin(service, team);
-      const options: ThreadMapOptions = { peopleByLogin, ...(appSlug ? { appSlug } : {}) };
+      const [peopleByLogin, meta] = await Promise.all([
+        loadPeopleByLogin(service, team),
+        loadThreadsMeta(service, team, repo, number),
+      ]);
+      const { resolutions, appPersonComments, userCommentIds } = metaToMaps(meta);
+      const options: ThreadMapOptions = {
+        peopleByLogin,
+        ...(appSlug ? { appSlug } : {}),
+        appPersonComments,
+        userCommentIds,
+        resolutions,
+      };
 
       try {
         const first = (await at.github.graphql(prThreadsFirstPageQuery(), { owner, name, number }, at.auth)) as {
@@ -327,35 +561,48 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
     async comment(service, team, repo, number, caller, input: CommentRequest): Promise<CommentResult> {
       const { owner, name } = assertGitHubRepo(repo);
       const { at, asPerson } = await actorClient(deps, service, team, repo, number, caller);
-      const peopleByLogin = await loadPeopleByLogin(service, team);
-      const options: ThreadMapOptions = { peopleByLogin, ...(appSlug ? { appSlug } : {}) };
+      const [peopleByLogin, meta] = await Promise.all([
+        loadPeopleByLogin(service, team),
+        loadThreadsMeta(service, team, repo, number),
+      ]);
+      const { resolutions, appPersonComments, userCommentIds } = metaToMaps(meta);
+      const options: ThreadMapOptions = {
+        peopleByLogin,
+        ...(appSlug ? { appSlug } : {}),
+        appPersonComments,
+        userCommentIds,
+        resolutions,
+      };
       const body = formatBodyForCaller(caller, asPerson, input.text);
 
       try {
         // 1. Reply in an existing review thread.
         if (input.replyTo !== undefined) {
-          await readOwnedReviewThread(at, repo, number, input.replyTo);
-          const replyData = (await at.github.graphql(addReviewThreadReplyMutation(), { threadId: input.replyTo, body }, at.auth)) as {
+          const owned = await readOwnedReviewThread(at, repo, number, input.replyTo);
+          const canonicalThreadId = typeof owned.id === "string" && owned.id.trim() !== "" ? owned.id.trim() : input.replyTo;
+          const replyData = (await at.github.graphql(addReviewThreadReplyMutation(), { threadId: canonicalThreadId, body }, at.auth)) as {
             addPullRequestReviewThreadReply?: { comment?: GhThreadCommentNode | null } | null;
           } | null;
           const replyNode = replyData?.addPullRequestReviewThreadReply?.comment;
-          const comment = mapThreadComment(replyNode, options);
+          if (replyNode) {
+            await recordPostedComment(service, team, repo, number, caller, asPerson, body, replyNode, appPersonComments, userCommentIds);
+          }
+          const comment = mapThreadComment(replyNode, { ...options, allowAutomated: true });
           if (!comment) {
             throw new ToolError("failed", `GitHub didn't return the reply posted on ${repo}#${number}.`);
           }
           // Re-read the thread so the caller receives the full, up-to-date thread with all comments.
           try {
-            const refreshed = await readOwnedReviewThread(at, repo, number, input.replyTo);
+            const refreshed = await readOwnedReviewThread(at, repo, number, canonicalThreadId);
             const extra = refreshed.comments?.pageInfo?.hasNextPage === true ? await pageInnerComments(at, refreshed) : [];
             const mapped = mapReviewThread(refreshed, extra, options);
             if (mapped) {
-              const found = mapped.comments.find((c) => c.id === comment.id) ?? comment;
-              return { thread: mapped, comment: found };
+              return withConfirmedComment(mapped, comment);
             }
           } catch {
             // The reply already succeeded on GitHub; fall back gracefully rather than failing and risking a duplicate retry.
           }
-          return { thread: { id: clip(input.replyTo, 100), comments: [comment] }, comment };
+          return { thread: { id: clip(canonicalThreadId, 100), comments: [comment] }, comment };
         }
 
         // 2. Comment on a specific diff line or multi-line range.
@@ -381,8 +628,9 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
           }
           const createdRaw = await at.github.rest("POST", `/repos/${repo}/pulls/${number}/comments`, { auth: at.auth, body: payload });
           const createdNode = restCommentNode(createdRaw);
+          await recordPostedComment(service, team, repo, number, caller, asPerson, body, createdNode, appPersonComments, userCommentIds);
           const createdDbId = typeof createdNode.databaseId === "number" ? createdNode.databaseId : undefined;
-          const createdComment = mapThreadComment(createdNode, options);
+          const createdComment = mapThreadComment(createdNode, { ...options, allowAutomated: true });
           if (!createdComment) {
             throw new ToolError("failed", `GitHub didn't return the line comment posted on ${repo}#${number}.`);
           }
@@ -402,12 +650,11 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
             if (match) {
               const mapped = mapReviewThread(match, [], options);
               if (mapped) {
-                const found = mapped.comments.find((c) => c.id === createdComment.id) ?? mapped.comments.at(-1) ?? createdComment;
-                return { thread: mapped, comment: found };
+                return withConfirmedComment(mapped, createdComment);
               }
             }
           } catch {
-            // The line comment already posted on GitHub; return the REST-derived thread rather than throwing.
+            // The line comment already posted on GitHub; return the REST-derived thread (readOwnedReviewThread resolves it too).
           }
           const fallbackThread: ChangeThread = {
             id: createdComment.id,
@@ -420,10 +667,17 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
           return { thread: fallbackThread, comment: createdComment };
         }
 
-        // 3. General comment on the whole pull request (GitHub Issues comments API).
+        // 3. General comment on the whole pull request (verify it is actually a PR, never an ordinary issue).
+        const pull = (await at.github.rest("GET", `/repos/${repo}/pulls/${number}`, { auth: at.auth })) as {
+          number?: unknown;
+        } | null;
+        if (!pull || (pull.number !== undefined && pull.number !== number)) {
+          throw new ToolError("not_found", `GitHub doesn't know ${repo}#${number}, or the account can't see it.`);
+        }
         const createdRaw = await at.github.rest("POST", `/repos/${repo}/issues/${number}/comments`, { auth: at.auth, body: { body } });
         const createdNode = restCommentNode(createdRaw);
-        const thread = mapIssueComment(createdNode, options);
+        await recordPostedComment(service, team, repo, number, caller, asPerson, body, createdNode, appPersonComments, userCommentIds);
+        const thread = mapIssueComment(createdNode, { ...options, allowAutomated: true });
         if (!thread || thread.comments.length === 0) {
           throw new ToolError("failed", `GitHub didn't return the comment posted on ${repo}#${number}.`);
         }
@@ -433,21 +687,171 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
       }
     },
 
-    async resolve(service, team, repo, number, caller, threadId, resolved): Promise<ChangeThread> {
-      assertGitHubRepo(repo);
+    async reconcile(service, team, repo, number, caller, input, startedAtMs): Promise<CommentResult | undefined> {
+      const { owner, name } = assertGitHubRepo(repo);
       const { at, asPerson } = await actorClient(deps, service, team, repo, number, caller);
-      const peopleByLogin = await loadPeopleByLogin(service, team);
-      const callerWho: ChangeWho | undefined = isHuman(caller) && caller.person ? { person: caller.person } : undefined;
+      const [peopleByLogin, meta] = await Promise.all([
+        loadPeopleByLogin(service, team),
+        loadThreadsMeta(service, team, repo, number),
+      ]);
+      const { resolutions, appPersonComments, userCommentIds } = metaToMaps(meta);
       const options: ThreadMapOptions = {
         peopleByLogin,
         ...(appSlug ? { appSlug } : {}),
-        ...(resolved ? { resolvedAtOverride: isoMs(service.clock.now()) } : {}),
+        appPersonComments,
+        userCommentIds,
+        resolutions,
+      };
+      const expectedBody = formatBodyForCaller(caller, asPerson, input.text);
+      const cutoff = startedAtMs - RECONCILE_SKEW_MS;
+
+      const matchesNode = (c: GhThreadCommentNode | null | undefined): c is GhThreadCommentNode => {
+        if (!c || typeof c.body !== "string" || c.body !== expectedBody) return false;
+        if (typeof c.createdAt === "string" && c.createdAt.trim() !== "") {
+          const atMs = Date.parse(c.createdAt);
+          if (Number.isFinite(atMs) && atMs < cutoff) return false;
+        }
+        if (asPerson) {
+          if (isBot(c.author)) return false;
+          if (isHuman(caller) && caller.person) {
+            const login = typeof c.author?.login === "string" ? c.author.login.trim().toLowerCase() : "";
+            const mapped = login !== "" ? peopleByLogin.get(login) : undefined;
+            if (mapped && mapped.personId !== caller.person.personId) return false;
+          }
+        } else if (appSlug ? !isAppAuthor(c.author, appSlug) : !isBot(c.author)) {
+          return false;
+        }
+        return true;
+      };
+
+      try {
+        // 1. Reconcile a reply on an existing thread.
+        if (input.replyTo !== undefined) {
+          const owned = await readOwnedReviewThread(at, repo, number, input.replyTo);
+          const extra = owned.comments?.pageInfo?.hasNextPage === true ? await pageInnerComments(at, owned) : [];
+          const all = [...(owned.comments?.nodes ?? []), ...extra];
+          for (let i = all.length - 1; i >= 0; i--) {
+            const c = all[i];
+            if (!matchesNode(c)) continue;
+            await recordPostedComment(service, team, repo, number, caller, asPerson, expectedBody, c, appPersonComments, userCommentIds);
+            const comment = mapThreadComment(c, { ...options, allowAutomated: true });
+            const mapped = mapReviewThread(owned, extra, options);
+            if (comment && mapped) return withConfirmedComment(mapped, comment);
+          }
+          return undefined;
+        }
+
+        // 2. Reconcile a line or range comment.
+        if (input.path !== undefined && input.line !== undefined) {
+          const targetPath = input.path;
+          const targetLine = input.line;
+          const targetStartLine = input.startLine;
+          const targetSide = input.side ?? "new";
+          const checkNodes = async (nodes: readonly (GhReviewThreadNode | null)[]): Promise<CommentResult | undefined> => {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+              const t = nodes[i];
+              if (!t || t.path !== targetPath) continue;
+              const line = typeof t.line === "number" ? t.line : (typeof t.originalLine === "number" ? t.originalLine : undefined);
+              if (line !== targetLine) continue;
+              const side = t.diffSide === "LEFT" ? "old" : "new";
+              if (side !== targetSide) continue;
+              if (targetStartLine !== undefined && targetStartLine < targetLine) {
+                const startLine = typeof t.startLine === "number" ? t.startLine : (typeof t.originalStartLine === "number" ? t.originalStartLine : undefined);
+                if (startLine !== targetStartLine) continue;
+              }
+              const first = (t.comments?.nodes ?? []).find((c): c is GhThreadCommentNode => c != null);
+              if (!matchesNode(first)) continue;
+              await recordPostedComment(service, team, repo, number, caller, asPerson, expectedBody, first, appPersonComments, userCommentIds);
+              const comment = mapThreadComment(first, { ...options, allowAutomated: true });
+              const mapped = mapReviewThread(t, [], options);
+              if (comment && mapped) return withConfirmedComment(mapped, comment);
+            }
+            return undefined;
+          };
+
+          const recent = (await at.github.graphql(recentReviewThreadsQuery(), { owner, name, number }, at.auth)) as {
+            repository?: { pullRequest?: { reviewThreads?: { nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+          } | null;
+          const hit = await checkNodes(recent?.repository?.pullRequest?.reviewThreads?.nodes ?? []);
+          if (hit) return hit;
+
+          const firstPage = (await at.github.graphql(prThreadsFirstPageQuery(), { owner, name, number }, at.auth)) as {
+            repository?: { pullRequest?: { reviewThreads?: { pageInfo?: GhPageInfo; nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+          } | null;
+          const conn0 = firstPage?.repository?.pullRequest?.reviewThreads;
+          if (!conn0 || !Array.isArray(conn0.nodes)) return undefined;
+          const firstHit = await checkNodes(conn0.nodes);
+          if (firstHit) return firstHit;
+          const seen = new Set<string>();
+          let after = nextCursor(conn0.pageInfo, seen);
+          for (let page = 1; after !== undefined && page < MAX_OUTER_PAGES; page++) {
+            const next = (await at.github.graphql(prReviewThreadsPageQuery(), { owner, name, number, after }, at.auth)) as {
+              repository?: { pullRequest?: { reviewThreads?: { pageInfo?: GhPageInfo; nodes?: (GhReviewThreadNode | null)[] } | null } | null } | null;
+            } | null;
+            const conn = next?.repository?.pullRequest?.reviewThreads;
+            if (!conn || !Array.isArray(conn.nodes)) break;
+            const pageHit = await checkNodes(conn.nodes);
+            if (pageHit) return pageHit;
+            after = nextCursor(conn.pageInfo, seen);
+          }
+          return undefined;
+        }
+
+        // 3. Reconcile a general PR comment.
+        const firstPage = (await at.github.graphql(prThreadsFirstPageQuery(), { owner, name, number }, at.auth)) as {
+          repository?: { pullRequest?: { comments?: { pageInfo?: GhPageInfo; nodes?: (GhThreadCommentNode | null)[] } | null } | null } | null;
+        } | null;
+        const conn0 = firstPage?.repository?.pullRequest?.comments;
+        if (!conn0 || !Array.isArray(conn0.nodes)) return undefined;
+        const allComments: (GhThreadCommentNode | null)[] = [...conn0.nodes];
+        const seen = new Set<string>();
+        let after = nextCursor(conn0.pageInfo, seen);
+        for (let page = 1; after !== undefined && page < MAX_OUTER_PAGES; page++) {
+          const next = (await at.github.graphql(prIssueCommentsPageQuery(), { owner, name, number, after }, at.auth)) as {
+            repository?: { pullRequest?: { comments?: { pageInfo?: GhPageInfo; nodes?: (GhThreadCommentNode | null)[] } | null } | null } | null;
+          } | null;
+          const conn = next?.repository?.pullRequest?.comments;
+          if (!conn || !Array.isArray(conn.nodes)) break;
+          allComments.push(...conn.nodes);
+          after = nextCursor(conn.pageInfo, seen);
+        }
+        for (let i = allComments.length - 1; i >= 0; i--) {
+          const c = allComments[i];
+          if (!matchesNode(c)) continue;
+          await recordPostedComment(service, team, repo, number, caller, asPerson, expectedBody, c, appPersonComments, userCommentIds);
+          const thread = mapIssueComment(c, { ...options, allowAutomated: true });
+          if (thread && thread.comments.length > 0) return { thread, comment: thread.comments[0]! };
+        }
+        return undefined;
+      } catch (error) {
+        throw toToolError(error, repo, number);
+      }
+    },
+
+    async resolve(service, team, repo, number, caller, threadId, resolved): Promise<ChangeThread> {
+      assertGitHubRepo(repo);
+      const { at, asPerson } = await actorClient(deps, service, team, repo, number, caller);
+      const [peopleByLogin, meta] = await Promise.all([
+        loadPeopleByLogin(service, team),
+        loadThreadsMeta(service, team, repo, number),
+      ]);
+      const { resolutions, appPersonComments, userCommentIds } = metaToMaps(meta);
+      const callerWho: ChangeWho | undefined = isHuman(caller) && caller.person ? { person: caller.person } : undefined;
+      const resolvedAt = isoMs(service.clock.now());
+      const options: ThreadMapOptions = {
+        peopleByLogin,
+        ...(appSlug ? { appSlug } : {}),
+        appPersonComments,
+        userCommentIds,
+        resolutions,
+        ...(resolved ? { resolvedAtOverride: resolvedAt } : {}),
         ...(resolved && !asPerson && callerWho ? { resolvedByOverride: callerWho } : {}),
       };
 
       try {
-        await readOwnedReviewThread(at, repo, number, threadId);
-        const data = (await at.github.graphql(resolveReviewThreadMutation(resolved), { threadId }, at.auth)) as {
+        const owned = await readOwnedReviewThread(at, repo, number, threadId);
+        const canonicalThreadId = typeof owned.id === "string" && owned.id.trim() !== "" ? owned.id.trim() : threadId;
+        const data = (await at.github.graphql(resolveReviewThreadMutation(resolved), { threadId: canonicalThreadId }, at.auth)) as {
           resolveReviewThread?: { thread?: GhReviewThreadNode | null } | null;
           unresolveReviewThread?: { thread?: GhReviewThreadNode | null } | null;
         } | null;
@@ -464,6 +868,20 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
         if (resolved && mapped.resolved && mapped.resolved.by.login === "ghost" && callerWho) {
           mapped.resolved = { ...mapped.resolved, by: callerWho };
         }
+        // Persist fleetd-initiated resolution metadata (or clear it on reopen) so subsequent pr_get refreshes preserve the exact person and timestamp.
+        const ghResolvedByLogin = typeof node.resolvedBy?.login === "string" ? node.resolvedBy.login.trim() : "";
+        await updateThreadsMeta(service, team, repo, number, (stored) => {
+          stored.resolutions ??= {};
+          if (resolved && mapped.resolved) {
+            stored.resolutions[mapped.id] = {
+              at: mapped.resolved.at ?? resolvedAt,
+              by: mapped.resolved.by,
+              ...(ghResolvedByLogin !== "" ? { resolvedByLogin: ghResolvedByLogin } : {}),
+            };
+          } else {
+            delete stored.resolutions[mapped.id];
+          }
+        });
         return mapped;
       } catch (error) {
         throw toToolError(error, repo, number);

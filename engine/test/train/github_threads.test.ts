@@ -16,7 +16,7 @@ import type {
   PrListOutput,
   PrThreadResolveOutput,
 } from "fleetd/contracts";
-import { formatAgentComment, formatAppPersonComment, openFindings, REVIEW_MARK } from "fleetd/hub/reviews/people_rules";
+import { formatAgentComment, formatAppPersonComment, openFindings, readPeople, REVIEW_MARK } from "fleetd/hub/reviews/people_rules";
 import { TRAIN_MARK } from "fleetd/hub/train/text";
 import { ownNumber } from "fleetd/shared/git_host";
 import type { Deps } from "../../src/github/app.ts";
@@ -27,7 +27,8 @@ import { area as people } from "../../src/people/area.ts";
 import { area as tasks } from "../../src/tasks/area.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { TRAIN } from "../../src/train/deps.ts";
-import { type ChangeThreads, type ChangeThreadsBackend, defaultThreads, listThreads } from "../../src/train/threads.ts";
+import { loadAppPersonCommentsForPrs } from "../../src/train/github_threads.ts";
+import { type ChangeThreads, type ChangeThreadsBackend, defaultThreads, listThreads, prComment } from "../../src/train/threads.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
 import { database, instance, key, mcpClient, personKey, project, stopWith, team, type TestDb } from "../harness.ts";
 import { bound, githubPerson, type StandIn, standIn } from "../github/standin.ts";
@@ -211,6 +212,20 @@ function installFakeGithubHandlers() {
       const ic = fakeIssueComments.find((c) => c.id === id);
       if (ic) {
         return { data: { node: { __typename: "IssueComment" } } };
+      }
+      const owningThreadByComment = fakeThreads.find((x) => x.comments.some((c) => c.id === id));
+      if (owningThreadByComment) {
+        const c = owningThreadByComment.comments.find((x) => x.id === id)!;
+        return {
+          data: {
+            node: {
+              __typename: "PullRequestReviewComment",
+              id: c.id,
+              databaseId: c.databaseId,
+              pullRequest: { number: owningThreadByComment.prNumber, repository: { nameWithOwner: owningThreadByComment.repo } },
+            },
+          },
+        };
       }
       const t = fakeThreads.find((x) => x.id === id);
       if (!t) return { data: { node: null } };
@@ -505,7 +520,7 @@ beforeEach(async () => {
   graphqlCalls = [];
   restPosts = [];
   await db.admin`delete from events where team_id = ${a} and type = 'change.thread'`;
-  await db.admin`delete from github_reads where team_id = ${a} and subject like 'comment:%'`;
+  await db.admin`delete from github_reads where team_id = ${a} and (subject like 'comment:%' or subject like 'threads_meta:%')`;
 });
 
 test("pr_get with threads: true maps general, line, range, outdated and resolved threads with paging, author mapping, redaction, clipping and anti-spoofing", async () => {
@@ -577,6 +592,10 @@ test("pr_get with threads: true maps general, line, range, outdated and resolved
       ],
     },
   ];
+  // Record PRRC_2 as a genuine fleetd-posted human App comment in threads_meta.
+  await asTeam(a, (tx) => tx`
+    insert into github_reads (repo, subject, data)
+    values (${REPO.toLowerCase()}, ${`threads_meta:${PR_NUM}`}, ${JSON.stringify({ personComments: { PRRC_2: { personId: "p_234567cd", name: "Bo" }, "db:2": { personId: "p_234567cd", name: "Bo" } } })}::text::jsonb)`);
   fakeIssueComments = [
     {
       id: "IC_1",
@@ -645,7 +664,7 @@ test("pr_get with threads: true maps general, line, range, outdated and resolved
   // 3. Spoofed marker from non-bot outsider NOT mapped to { person }.
   expect(range.comments[2]!.by).toEqual({ login: "outsider" });
 
-  // Outdated & resolved thread: falls back to originalLine/originalStartLine, maps deleted user to ghost, clips long text.
+  // Outdated & externally resolved thread: falls back to originalLine/originalStartLine, omits unknown external resolved.at, maps deleted user to ghost, clips long text.
   const outdated = threads.find((t) => t.id === "PRRT_outdated")!;
   expect(outdated).toMatchObject({
     id: "PRRT_outdated",
@@ -655,10 +674,10 @@ test("pr_get with threads: true maps general, line, range, outdated and resolved
     side: "new",
     outdated: true,
     resolved: {
-      at: "2031-05-06T04:00:00.000Z",
       by: { person: { personId: "p_234567ab", name: "Ada" } },
     },
   });
+  expect(outdated.resolved?.at).toBeUndefined();
   expect(outdated.comments[0]!.by).toEqual({ login: "ghost" });
   expect(outdated.comments[0]!.text.length).toBeLessThanOrEqual(10_000);
 
@@ -729,16 +748,25 @@ test("pr_comment posts general, single-line, multi-line range and thread replies
   expect(boPost.auth).toStartWith("Bearer ghs_");
   expect(String(boPost.body.body)).toContain("**Bo** (via fleetd):");
   expect(String(boPost.body.body)).toContain("<!-- fleetd:person");
-  // Verify the posted comment blocks in the people gate!
-  const findings = openFindings({
-    author: { login: "fleetd-dev" },
-    reviews: { nodes: [] },
-    reviewThreads: {
-      nodes: fakeThreads
-        .filter((t) => t.id === boLine.thread.id)
-        .map((t) => ({ ...t, comments: { nodes: t.comments } })),
+  // Verify the posted comment is recorded in threads_meta and blocks in the people gate!
+  const appPersonCommentsByPr = await loadAppPersonCommentsForPrs(one.service, a, REPO, [PR_NUM]);
+  const findings = readPeople(
+    {
+      repository: {
+        [`p${PR_NUM}`]: {
+          author: { login: "fleetd-dev" },
+          reviews: { nodes: [] },
+          reviewThreads: {
+            nodes: fakeThreads
+              .filter((t) => t.id === boLine.thread.id)
+              .map((t) => ({ ...t, comments: { nodes: t.comments } })),
+          },
+        },
+      },
     },
-  });
+    [PR_NUM],
+    { appPersonCommentsByPr },
+  ).get(PR_NUM)!;
   expect(findings).toHaveLength(1);
   expect(findings[0]!.by).toBe("Bo");
   expect(findings[0]!.said[0]!.text).toBe("Handle edge case.");
@@ -1041,4 +1069,346 @@ test("dispatch seam routes C-numbers (isOwn) to the fleetd-stored backend and PR
   } finally {
     await live.stop();
   }
+});
+
+test("M1: line comment returned after a creation lookup miss (PRRC_ fallback id) is accepted by both reply and resolve, while cross-PR comments stay rejected", async () => {
+  // Simulate recentReviewThreadsQuery returning [] right after line comment creation (read-after-write lag).
+  let missRecent = true;
+  graphqlOverride = (query) => {
+    if (missRecent && query.includes("reviewThreads(last:")) {
+      return { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } };
+    }
+    return undefined;
+  };
+
+  const line = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    path: "src/a.ts",
+    line: 4,
+    text: "On this line",
+  });
+  expect(line.thread.id).toStartWith("PRRC_");
+
+  // Even while recentReviewThreadsQuery still returns [], reply and resolve resolve PRRC_ to its owning PRRT_ via full thread scan!
+  const reply = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    replyTo: line.thread.id,
+    text: "Follow-up reply",
+  });
+  expect(reply.thread.id).toStartWith("PRRT_");
+  expect(reply.thread.comments.map((c) => c.text)).toEqual(["On this line", "Follow-up reply"]);
+
+  const resolved = await ada.call<PrThreadResolveOutput>("pr_thread_resolve", {
+    repo: REPO,
+    number: PR_NUM,
+    thread: line.thread.id,
+    resolved: true,
+  });
+  expect(resolved.thread.id).toBe(reply.thread.id);
+  expect(resolved.thread.resolved?.by).toEqual({ person: { personId: "p_234567ab", name: "Ada" } });
+
+  // A PullRequestReviewComment belonging to another PR must STILL be rejected not_found.
+  missRecent = false;
+  fakeThreads.push({
+    id: "PRRT_other_99",
+    repo: REPO,
+    prNumber: 99,
+    path: "src/a.ts",
+    line: 1,
+    startLine: null,
+    originalLine: 1,
+    originalStartLine: null,
+    diffSide: "RIGHT",
+    isOutdated: false,
+    isResolved: false,
+    resolvedBy: null,
+    comments: [{ id: "PRRC_other_99", databaseId: 9901, body: "Other PR", createdAt: "2031-05-06T01:00:00Z", author: { login: "ada-gh", __typename: "User" } }],
+  });
+  expect((await ada.call<Refused>("pr_comment", { repo: REPO, number: PR_NUM, replyTo: "PRRC_other_99", text: "nope" })).refused.code).toBe("not_found");
+  expect((await ada.call<Refused>("pr_thread_resolve", { repo: REPO, number: PR_NUM, thread: "PRRC_other_99", resolved: true })).refused.code).toBe("not_found");
+});
+
+test("M2: refreshing a thread resolved through fleetd's App preserves the exact person and resolution time, while reopening clears it and external resolves omit time", async () => {
+  fakeThreads = [
+    {
+      id: "PRRT_old",
+      repo: REPO,
+      prNumber: PR_NUM,
+      path: "src/a.ts",
+      line: 5,
+      startLine: null,
+      originalLine: 5,
+      originalStartLine: null,
+      diffSide: "RIGHT",
+      isOutdated: false,
+      isResolved: false,
+      resolvedBy: null,
+      comments: [{ id: "PRRC_old", databaseId: 500, body: "Old comment", createdAt: "2031-05-01T00:00:00Z", author: { login: "ada-gh", __typename: "User" } }],
+    },
+  ];
+
+  // Bo (unconnected, via App) resolves the older thread at NOW (2031-05-06T07:08:09.000Z).
+  const resolved = await bo.call<PrThreadResolveOutput>("pr_thread_resolve", {
+    repo: REPO,
+    number: PR_NUM,
+    thread: "PRRT_old",
+    resolved: true,
+  });
+  expect(resolved.thread.resolved).toEqual({
+    at: new Date(NOW).toISOString(),
+    by: { person: { personId: "p_234567cd", name: "Bo" } },
+  });
+
+  // Refresh via pr_get { threads: true }: MUST keep Bo and NOW (not fleetd-dev and not 2031-05-01)!
+  const refreshed = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  expect(refreshed.threads![0]!.resolved).toEqual({
+    at: new Date(NOW).toISOString(),
+    by: { person: { personId: "p_234567cd", name: "Bo" } },
+  });
+
+  // Reopen via fleetd clears the recorded resolution.
+  await bo.call<PrThreadResolveOutput>("pr_thread_resolve", { repo: REPO, number: PR_NUM, thread: "PRRT_old", resolved: false });
+  const afterReopen = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  expect(afterReopen.threads![0]!.resolved).toBeUndefined();
+
+  // If resolved externally on GitHub afterwards, resolved.at is omitted honestly instead of reusing 2031-05-01.
+  fakeThreads[0]!.isResolved = true;
+  fakeThreads[0]!.resolvedBy = { login: "external-user", __typename: "User" };
+  const external = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  expect(external.threads![0]!.resolved).toEqual({ by: { login: "external-user" } });
+  expect(external.threads![0]!.resolved?.at).toBeUndefined();
+});
+
+test("M3: a bot copying or forging a person's marker is never attributed as that person on pr_get or in openFindings", async () => {
+  const joText = formatAppPersonComment({ personId: "p_234567cd", name: "Bo" }, "Update the docs");
+  // Bot worker copies Bo's comment through pr_comment (uses formatAgentComment via App).
+  const copied = await botOperate.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    path: "src/a.ts",
+    line: 8,
+    text: joText,
+  });
+  expect(copied.comment.by).toEqual({ login: "fleetd-dev" });
+
+  // Also inject a third-party bot and a direct raw-forged App comment not posted through pr_comment.
+  fakeThreads.push(
+    {
+      id: "PRRT_other_bot",
+      repo: REPO,
+      prNumber: PR_NUM,
+      path: "src/a.ts",
+      line: 9,
+      startLine: null,
+      originalLine: 9,
+      originalStartLine: null,
+      diffSide: "RIGHT",
+      isOutdated: false,
+      isResolved: false,
+      resolvedBy: null,
+      comments: [{ id: "PRRC_other_bot", databaseId: 701, body: joText, createdAt: "2031-05-06T01:00:00Z", author: { login: "other-app", __typename: "Bot" } }],
+    },
+    {
+      id: "PRRT_forged_app",
+      repo: REPO,
+      prNumber: PR_NUM,
+      path: "src/a.ts",
+      line: 10,
+      startLine: null,
+      originalLine: 10,
+      originalStartLine: null,
+      diffSide: "RIGHT",
+      isOutdated: false,
+      isResolved: false,
+      resolvedBy: null,
+      comments: [{ id: "PRRC_forged_app", databaseId: 702, body: joText, createdAt: "2031-05-06T01:00:00Z", author: { login: "fleetd-dev", __typename: "Bot" } }],
+    },
+  );
+
+  const got = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  for (const t of got.threads!) {
+    expect(t.comments[0]!.by.person).toBeUndefined();
+  }
+
+  // None of those 3 threads create a blocking finding in the people gate!
+  const appPersonCommentsByPr = await loadAppPersonCommentsForPrs(one.service, a, REPO, [PR_NUM]);
+  const findings = readPeople(
+    {
+      repository: {
+        [`p${PR_NUM}`]: {
+          author: { login: "fleetd-dev" },
+          reviews: { nodes: [] },
+          reviewThreads: { nodes: fakeThreads.map((t) => ({ ...t, comments: { nodes: t.comments } })) },
+        },
+      },
+    },
+    [PR_NUM],
+    { appPersonCommentsByPr },
+  ).get(PR_NUM)!;
+  expect(findings).toHaveLength(0);
+});
+
+test("M4: general pr_comment rejects an ordinary GitHub issue without posting to /issues/{number}/comments", async () => {
+  const issueNum = 77;
+  // Stand-in only serves GET /repos/acme/app/pulls/5; GET /repos/acme/app/pulls/77 returns 404 (like a GitHub issue).
+  const res = await ada.call<Refused>("pr_comment", { repo: REPO, number: issueNum, text: "Should not post to issue" });
+  expect(res.refused.code).toBe("not_found");
+  expect(restPosts).toHaveLength(0);
+});
+
+test("M5: quoting fleetd automation markers in general or line comments succeeds, stays visible on pr_get, and is not dropped", async () => {
+  const inlineQuote = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    text: "The code contains <!-- fleetd:review --> and <!-- fleetd:train -->",
+  });
+  expect(inlineQuote.comment.text).toContain("<!-- fleetd:review -->");
+
+  const trailingMarker = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    text: "Trailing marker:\n\n<!-- fleetd:review -->",
+  });
+  expect(trailingMarker.comment.text).toContain("<!-- fleetd:review -->");
+
+  const appAgentQuote = await botOperate.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    text: "Agent quoting:\n\n<!-- fleetd:review -->",
+  });
+  expect(appAgentQuote.comment.text).toContain("<!-- fleetd:review -->");
+
+  const lineQuote = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    path: "src/a.ts",
+    line: 4,
+    text: "Line quoting <!-- fleetd:review -->",
+  });
+  expect(lineQuote.comment.text).toContain("<!-- fleetd:review -->");
+
+  const got = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  const ids = got.threads!.map((t) => t.id);
+  expect(ids).toContain(inlineQuote.thread.id);
+  expect(ids).toContain(trailingMarker.thread.id);
+  expect(ids).toContain(appAgentQuote.thread.id);
+  expect(ids).toContain(lineQuote.thread.id);
+});
+
+test("M6: retrying clientRequestId after a DB commit failure between GitHub write and DB commit reconciles instead of posting twice", async () => {
+  // Simulate a real failure on the SECOND insert into github_reads (after the pending row committed and GitHub accepted the POST).
+  const realThreads = defaultThreads(appDeps);
+  let githubReadInserts = 0;
+  let injectedFailure = false;
+  const flakyDb = {
+    ...one.service.db,
+    transaction: <T>(teamId: string, fn: (tx: Parameters<Parameters<typeof one.service.db.transaction>[1]>[0]) => Promise<T>) =>
+      one.service.db.transaction(teamId, async (tx) => {
+        const wrapped = new Proxy(tx, {
+          apply(target, thisArg, args: [TemplateStringsArray, ...unknown[]]) {
+            const sql = args[0]?.[0] ?? "";
+            if (sql.includes("insert into github_reads") && sql.includes("read_ms")) {
+              githubReadInserts++;
+              if (githubReadInserts === 2 && !injectedFailure) {
+                injectedFailure = true;
+                return Promise.reject(new Error("database interrupted"));
+              }
+            }
+            return Reflect.apply(target, thisArg, args);
+          },
+        });
+        return fn(wrapped);
+      }),
+  };
+  const caller = {
+    createdAt: new Date(NOW).toISOString(),
+    grants: [{ machines: "*" as const, role: "operate" as const }],
+    keyId: "k-ada",
+    name: "Ada",
+    person: { personId: "p_234567ab", name: "Ada" },
+    prefix: "fld_test",
+    kind: "human" as const,
+  };
+  const call = {
+    team: a,
+    caller,
+    clock,
+    service: { ...one.service, db: flakyDb },
+  };
+
+  // 1. First attempt: writes pending, posts to GitHub (restPosts becomes 1), then DB commit of done throws.
+  await expect(
+    prComment(realThreads, call, { repo: REPO, number: PR_NUM, text: "Crash after GitHub POST", clientRequestId: "crash-1" }),
+  ).rejects.toThrow("database interrupted");
+  expect(restPosts).toHaveLength(1);
+
+  // 2. Retry with the same clientRequestId: reconciles against GitHub, adopts the posted comment, does NOT post a second time!
+  const retry = await prComment(realThreads, call, { repo: REPO, number: PR_NUM, text: "Crash after GitHub POST", clientRequestId: "crash-1" });
+  expect(restPosts).toHaveLength(1);
+  expect(retry.comment.id).toBe(fakeIssueComments[0]!.id);
+
+  // 3. Third call hits cached done record cleanly.
+  const third = await prComment(realThreads, call, { repo: REPO, number: PR_NUM, text: "Crash after GitHub POST", clientRequestId: "crash-1" });
+  expect(third.comment.id).toBe(retry.comment.id);
+  expect(restPosts).toHaveLength(1);
+});
+
+test("M7: reply always includes the newly confirmed comment in thread.comments even when the follow-up read returns stale data", async () => {
+  fakeThreads = [
+    {
+      id: "PRRT_stale",
+      repo: REPO,
+      prNumber: PR_NUM,
+      path: "src/a.ts",
+      line: 3,
+      startLine: null,
+      originalLine: 3,
+      originalStartLine: null,
+      diffSide: "RIGHT",
+      isOutdated: false,
+      isResolved: false,
+      resolvedBy: null,
+      comments: [{ id: "PRRC_first", databaseId: 800, body: "First", createdAt: "2031-05-06T01:00:00Z", author: { login: "ada-gh", __typename: "User" } }],
+    },
+  ];
+  // Force node(id: $threadId) to keep returning only the first comment even after the reply mutation succeeded.
+  graphqlOverride = (query, variables) => {
+    if (query.includes("node(id: $threadId)") && variables.threadId === "PRRT_stale") {
+      return {
+        data: {
+          node: {
+            ...threadPayload(fakeThreads[0]!),
+            comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [fakeThreads[0]!.comments[0]!] },
+          },
+        },
+      };
+    }
+    return undefined;
+  };
+
+  const replied = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    replyTo: "PRRT_stale",
+    text: "Confirmed reply",
+  });
+  expect(replied.thread.comments.map((c) => c.id)).toEqual(["PRRC_first", replied.comment.id]);
+});
+
+test("M8: valid Git paths with leading or trailing spaces are preserved verbatim on both write and read", async () => {
+  const spacedPath = " a.ts";
+  const created = await ada.call<PrCommentOutput>("pr_comment", {
+    repo: REPO,
+    number: PR_NUM,
+    path: spacedPath,
+    line: 4,
+    text: "Leading space filename",
+  });
+  expect(restPosts[0]!.body.path).toBe(spacedPath);
+  expect(created.thread.path).toBe(spacedPath);
+
+  const got = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
+  expect(got.threads!.find((t) => t.id === created.thread.id)!.path).toBe(spacedPath);
 });
