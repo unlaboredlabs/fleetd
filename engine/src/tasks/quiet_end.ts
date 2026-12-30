@@ -11,7 +11,8 @@
 //   sweep only while the team has quiet ends left: a team with none has no job, so idle workspaces cost nothing.
 import { isReviewer } from "../train/plan.ts";
 import type { ProjectRef, Task, TaskResult } from "fleetd/contracts";
-import { endWakesLead, FULL_RESULT_CAP, fullResultText, newPr, taskResultLines } from "fleetd/hub/tasks/render";
+import { body } from "fleetd/hub/leads/events";
+import { endWakesLead, FULL_RESULT_CAP, fullResultText, newPr, resultText, TAIL_MAX, taskResultLines } from "fleetd/hub/tasks/render";
 import type { Clock } from "fleetd/shared/clock";
 import { type JobHandler, numberOf, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
@@ -54,7 +55,7 @@ const foldOf = (taskId: string) => `task:${taskId}`;
 const priorFold = (taskId: string, at: string) => `turn:${taskId}:${at}`;
 
 /** Independent of the sweep and the lead's queue. The current turn lives in result and full_result. */
-export type TurnReports = { waits?: string; prior: { at: string; text: string; waits?: string }[] };
+export type TurnReports = { waits?: string; prior: { at: string; text: string; waits?: string; cut?: boolean }[] };
 
 /** Keep earlier turns of a waiting task, and any final result the lead has yet to read. A delayed
  * machine read can still address that turn's line after the next one takes its place. */
@@ -72,14 +73,17 @@ export async function previousReports(tx: Tx, task: Task): Promise<TurnReports["
   if (!previous) return [];
   const prior = previous.reports?.prior ?? [];
   const text = previous.full ?? task.result.tail;
-  if (text && prior.reduce((n, p) => n + p.text.length + 2, 0) < FULL_RESULT_CAP) prior.push({ at: task.result.at, text, waits: previous.reports?.waits });
+  if (text && prior.reduce((n, p) => n + p.text.length + 2, 0) < FULL_RESULT_CAP) {
+    prior.push({ at: task.result.at, text, waits: previous.reports?.waits, cut: !previous.full && isCutTail(text) });
+  }
   return prior;
 }
 
 /** Only the latest turn goes in result.tail and its wake. The per-task read keeps both turns. */
 export function wholeResult(reports: TurnReports | null, full: string | undefined, result?: TaskResult): string | undefined {
-  if (!reports?.prior.length) return full;
-  const text = [...reports.prior.map(p => p.text), full ?? result?.tail].filter(Boolean).join("\n\n");
+  const prior = reports?.prior.filter(p => !p.cut);
+  if (!prior?.length) return full;
+  const text = [...prior.map(p => p.text), full ?? result?.tail].filter(Boolean).join("\n\n");
   return fullResultText(text) ?? text;
 }
 
@@ -139,17 +143,24 @@ export async function endsUntold(tx: Tx, r: ProjectRef): Promise<Set<string>> {
   return new Set(rows.map((row) => row.id));
 }
 
-/**
- * Task `task`'s result made again (`result`, its reply read whole, ./kept.ts): the line of its end still held for its
- * lead's wake says it in its place, unless that wake went already. `escalated`: the line said the task was not resumed.
- */
-export async function retold(tx: Tx, task: Task, result: TaskResult, escalated: boolean, waits: string | undefined, fullResult?: string): Promise<void> {
+/** Replace the queued line, or send only the missing opening if a wake already took the tail. */
+export async function retold(
+  tx: Tx, clock: Clock, task: Task, result: TaskResult, escalated: boolean, waits: string | undefined,
+  fullResult: string | undefined, missingOpening?: string,
+): Promise<void> {
   const r = task.projectRef;
   const current = task.result?.at === result.at;
   const fold = current ? foldOf(task.taskId) : priorFold(task.taskId, result.at);
   const text = resultLines(task, result, escalated, waits, fullResult);
-  await tx`update lead_triggers set trigger = jsonb_set(trigger, '{text}', to_jsonb(${text}::text))
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${fold}`;
+  const updated = await tx`update lead_triggers set trigger = jsonb_set(trigger, '{text}', to_jsonb(${text}::text))
+    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${fold} returning 1`;
+  if (updated.length || !waits || missingOpening === undefined || !fullResult) return;
+  const opening = resultText(missingOpening, TAIL_MAX);
+  const available = isCappedFullResult(fullResult) ? `the first ${FULL_CAP_KB} KB` : "the whole report";
+  await wakeLead(tx, clock, r, {
+    kind: "line", line: "task_result", workstreamId: task.workstreamId,
+    text: [`- ${task.taskId} report updated. \`agents\` with taskId ${task.taskId} now has ${available} in fullResult.`, ...(opening ? body(opening) : [])].join("\n"),
+  });
 }
 
 /**

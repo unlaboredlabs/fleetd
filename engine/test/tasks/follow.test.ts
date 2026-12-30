@@ -69,18 +69,23 @@ const live = (t: TestTeam, via: Instance) => until(async () => (await via.servic
 const ended = (sessionId: string, runId: string, status: "failed" | "interrupted", end: "exited" | "requested"): SessionSummary =>
   session(sessionId, { status, latestRun: { id: runId, status, ordinal: 1, endedAt: LATER, end }, latestAssistantTail: "Halfway there.", updatedAt: LATER });
 
-test.each(["unread", "early read and sweep", "wake before follower", "fetch while running", "fetch after closing"])(
-  "a Monitor wake leaves the report and closing note for the lead once each (%s)", async (timing) => {
+test.each([
+  "unread", "early read and sweep", "wake before follower", "fetch while running", "fetch after closing",
+  "fetch after early delivery", "fetch after final delivery", "fetch missing message", "silent failure", "silent interrupt",
+])(
+  "a Monitor wake leaves each report for the lead once (%s)", async (timing) => {
     const t = await a("monitor-" + timing.replaceAll(" ", "-"));
-    const queued = timing === "wake before follower";
+    const silent = timing.startsWith("silent");
+    const queued = timing === "wake before follower" || silent;
+    const missing = timing === "fetch missing message";
     const deferred = timing.startsWith("fetch");
     const report = "Order report. " + (queued ? "" : "Details. ".repeat(260)) + "One mismatch.";
     const note = "Monitor finished.";
     const node = launchAgent({
       send: true,
       onCall: (call, m) => call.op === "follow" ? {
-        kind: "snapshot", summary: completed(call.sessionId, launches(m)[0]!.runId), items: [], runs: [], truncated: false,
-        messages: [{ id: "report", runId: launches(m)[0]!.runId, role: "assistant", text: report, createdAt: LATER }],
+        kind: "snapshot", summary: completed(call.sessionId, launches(m)[0]!.runId), items: [], runs: [], truncated: missing,
+        messages: missing ? [] : [{ id: "report", runId: launches(m)[0]!.runId, role: "assistant", text: report, createdAt: LATER }],
       } : "default",
     });
     const m = await online(t, 0, node.answer);
@@ -117,10 +122,10 @@ test.each(["unread", "early read and sweep", "wake before follower", "fetch whil
         expect((await read()).fullResult).toBe(report);
         expect((await t.wakes()).map(w => w.line)).toEqual(["quiet"]);
       }
-      if (timing === "early read and sweep") {
+      if (timing === "early read and sweep" || timing === "fetch after early delivery") {
         await one.service.db.transaction(t.id, tx => wakeLead(tx, clock, t.projectRef, { kind: "line", line: "train", text: "Other news" }));
         await flush();
-        expect(sent.join("")).toContain("Order report.");
+        expect(sent.join("")).toContain("One mismatch.");
       }
       clock.at++;
       if (queued) await work(two);
@@ -136,19 +141,54 @@ test.each(["unread", "early read and sweep", "wake before follower", "fetch whil
         await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${KEEP}`;
         await work(two);
       };
-      if (timing === "fetch while running") {
+      if (timing === "fetch while running" || timing === "fetch after early delivery") {
         await fetch();
         expect((await read()).fullResult).toBe(report);
       }
-      // The late read sees a newer assistant message in the same session.
-      m.tell(sessionId, { type: "message", id: "note", runId: "monitor", role: "assistant", text: note, createdAt: LATER });
-      node.say(m, { ...completed(sessionId, "monitor"), latestAssistantTail: note });
+      if (silent) {
+        // With no new assistant message the node still reports the previous turn's text.
+        const status = timing === "silent failure" ? "failed" : "interrupted";
+        node.say(m, session(sessionId, {
+          status, updatedAt: LATER, latestAssistantTail: report,
+          latestRun: { id: "monitor", ordinal: 2, endedAt: LATER, status,
+            ...(status === "failed" ? { end: "failed", failure: { class: "invalid_request", message: "Bad request" } } : { end: "requested" }) },
+        }));
+      } else {
+        // The late read sees a newer assistant message in the same session.
+        m.tell(sessionId, { type: "message", id: "note", runId: "monitor", role: "assistant", text: note, createdAt: LATER });
+        node.say(m, { ...completed(sessionId, "monitor"), latestAssistantTail: note });
+      }
       await t.said(4);
       await work(two);
-      if (timing === "fetch after closing") await fetch();
+      if (timing === "fetch after final delivery" || missing) {
+        await flush();
+        expect(sent.join("")).toContain(note);
+        const partial = await read();
+        expect(partial.fullResult).toBeUndefined();
+        expect(partial.next).toContain("fullResult is not stored");
+        clock.at++;
+      }
+      if (timing === "fetch after closing" || timing === "fetch after final delivery" || missing) await fetch();
       await flush();
       const lines = sent.join("\n");
-      for (const text of ["Order report.", "One mismatch.", note]) expect(lines.split(text), text).toHaveLength(2);
+      expect(lines.split("One mismatch.")).toHaveLength(2);
+      if (missing) {
+        expect((await read()).fullResult).toBeUndefined();
+        expect((await read()).next).toContain("fullResult is not stored");
+        return;
+      }
+      expect(lines.split("Order report.")).toHaveLength(2);
+      if (silent) {
+        expect((await t.task()).state).toBe("failed");
+        if (timing === "silent failure") expect(lines).toContain("Bad request");
+        expect(String((await read()).fullResult).split("Order report.")).toHaveLength(2);
+        return;
+      }
+      expect(lines.split(note)).toHaveLength(2);
+      if (timing.endsWith("delivery")) {
+        expect(sent[0]).toContain("fullResult is not stored");
+        expect(sent.find(message => message.includes("Order report."))).toContain("now has the whole report in fullResult");
+      }
       if (!queued) expect(lines).toContain("fullResult");
       expect((await read()).fullResult).toBe(`${report}\n\n${note}`);
     } finally {

@@ -60,7 +60,7 @@ import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
 import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
-import { ASSISTANT_TAIL } from "fleetd/box/session_state";
+import { ASSISTANT_TAIL, assistantTail } from "fleetd/box/session_state";
 import type { Clock } from "fleetd/shared/clock";
 import { CAP_BACKGROUND_UNTIL } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -554,7 +554,12 @@ export async function backgroundRunning(tx: Tx, nowMs: number, thread: ThreadRef
  */
 async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: "done" | "failed", why: string | undefined, endCause: string | undefined, escalated: string | undefined, monitor = false): Promise<Task> {
   const stored = await store.thread(tx, thread);
-  const summaryText = stored?.thread.latestMessageTail ?? "";
+  const prior = await previousReports(tx, task);
+  const last = prior.at(-1);
+  // A failure before the first word leaves the session's previous assistant message in place.
+  // Its waiting turn already owns that report, even if the machine read has since filled it.
+  const latest = stored?.thread.latestMessageTail ?? "";
+  const summaryText = status === "failed" && last?.waits && latest === assistantTail(last.text) ? "" : latest;
   // A session on fleetd's computers has each of its messages stored whole already (`wholeReply`): read it in this transaction so
   // result.tail, full_result and the lead's wake have the whole text immediately, independent of the computer staying up.
   const hostedWhole =
@@ -570,7 +575,6 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   // A keep job addresses a turn by result.at, even when two turns finish in one clock tick.
   const at = new Date(Math.max(clock.now(), task.result ? Date.parse(task.result.at) + 1 : 0)).toISOString();
   const said = resultText(tail, TAIL_MAX);
-  const prior = await previousReports(tx, task);
   const full = needsWhole && text.trim().startsWith("…") ? undefined : fullResultText(tail);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.

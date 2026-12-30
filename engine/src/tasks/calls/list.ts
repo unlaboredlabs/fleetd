@@ -245,9 +245,11 @@ export async function taskList(service: Service, team: string, caller: LeadCalle
         startingOf(tx, [row.data], service.clock.now()),
         storedFull === undefined ? hostedFullFallback(tx, row.data, row.full_result ?? undefined) : Promise.resolve(undefined),
       ]);
-      return { task: task as Task, fullResult: wholeResult(row.turn_reports, storedFull ?? fallback, row.data.result), next, starting };
+      const missing = row.turn_reports?.prior.some(p => p.cut);
+      return { task: task as Task, fullResult: wholeResult(row.turn_reports, storedFull ?? fallback, row.data.result), next, starting, missing };
     });
-    const parts = [read.next, fullResultNote(read.task, read.fullResult, caller), await changing(service, team, read.task)].filter((p): p is string => p !== undefined);
+    const earlier = read.missing ? "An earlier report was cut on the machine. Its fullResult is not stored." : undefined;
+    const parts = [read.next, earlier, fullResultNote(read.task, read.fullResult, caller), await changing(service, team, read.task)].filter((p): p is string => p !== undefined);
     return {
       tasks: withStarting([read.task], read.starting),
       // Its whole result, when the tail cuts it: only this per-task read carries it.
