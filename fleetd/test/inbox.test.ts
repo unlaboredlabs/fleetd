@@ -145,6 +145,18 @@ test("an answer reaches the bot once: undone, asked again, from two devices, and
   expect(answers()).toHaveLength(2);
 });
 
+test("dismissing a Connect card after a chat reply closes it in Inbox, chat and the bot's questions", async () => {
+  const { lead, on, call, laptop, answer, later, items, c } = setup();
+  await on();
+  const { messageId } = lead(card({ question: "To read your code", connect: "github", repo: "acme/web" }));
+  await call(laptop, "chat_send", { projectRef: R, replyTo: { messageId, part: 0 }, text: "Which repo?", clientRequestId: "reply" });
+  await answer(laptop, messageId + ".0", "dismiss", { dismiss: true });
+  await later();
+  expect(await items()).toEqual([]);
+  expect(c.byId(messageId)?.parts?.[0]?.dismissed).toBe(true);
+  expect(c.questions(R)).toEqual([]);
+});
+
 test("every kind can be dismissed, on all devices, a request to take over a browser too", async () => {
   const { hub, lead, human, on, items, answer, later, laptop, phone, c } = setup();
   await on();

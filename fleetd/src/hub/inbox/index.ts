@@ -12,6 +12,7 @@ import { isoMs } from "../auth/index.ts";
 import { dismissTakeover } from "../browser/tools.ts";
 import { chatState, send, state } from "../chat/flow.ts";
 import { chat } from "../chat/index.ts";
+import { offersConnect } from "../chat/rules.ts";
 import * as attachments from "../intake/attachments.ts";
 import { answerHeld } from "../memory/tools.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -179,13 +180,15 @@ export class Inbox {
   private async apply(r: ProjectRef, caller: Caller, row: Row, answer: Answer): Promise<void> {
     const replyTo = questionTarget(row.item);
     if (!replyTo) return this.dismiss(r, caller, row);
-    // A reply written by an older server during the hold already answered this part.
-    if (this.hub.db.conn.query(`SELECT 1 FROM chat_messages WHERE machine_id = ? AND project_id = ?
+    const message = answer.dismiss ? chat(this.hub).byId(replyTo.messageId) : undefined;
+    const part = message?.parts?.[replyTo.part];
+    // A chat reply, even from an older server during the hold, answers a question but leaves Connect open.
+    const replied = this.hub.db.conn.query(`SELECT 1 FROM chat_messages WHERE machine_id = ? AND project_id = ?
         AND json_extract(data, '$.replyTo.messageId') = ? AND json_extract(data, '$.replyTo.part') = ?
         AND json_extract(data, '$.author') = 'human' AND json_extract(data, '$.history') IS NULL`)
-      .get(r.machineId, r.projectId, replyTo.messageId, replyTo.part)) return;
+      .get(r.machineId, r.projectId, replyTo.messageId, replyTo.part);
+    if (replied && !(part && offersConnect(part))) return;
     if (answer.dismiss) {
-      const message = chat(this.hub).byId(replyTo.messageId);
       if (message && chat(this.hub).dismissAsk(message, replyTo.part, true)) state(this.hub, r);
       return;
     }

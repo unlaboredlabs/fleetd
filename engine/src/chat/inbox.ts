@@ -7,6 +7,7 @@
 // it dismisses), under the row Undo takes too, so an answer goes out once or comes back, never both. The hub's
 // `sending` is that transaction.
 import type { BrowserSession, ChatJob, InboxAnswerInput, InboxAnswerOutput, InboxItem, InboxListInput, InboxListOutput, InboxSetInput, InboxSetOutput, InboxUndoInput, InboxUndoOutput, PersonId, PersonRef, ProjectRef } from "fleetd/contracts";
+import { offersConnect } from "fleetd/hub/chat/rules";
 import { type Answer, type AnswerState, answered, backOf, cardItem, checkAnswer, checkKind, failureItem, heldOf, KEEP_MS, type Kept, listed, notAPerson, questionItems, questionTarget, screenItem, sent, UNDO_MS } from "fleetd/hub/inbox/rules";
 import { isoMs } from "fleetd/hub/store/time";
 import { ToolError } from "fleetd/shared/errors";
@@ -166,13 +167,14 @@ async function deliver(run: Run, due: Due): Promise<void> {
 async function apply(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise<void> {
   const replyTo = questionTarget(row.item);
   if (!replyTo) return dismiss(call, r, row);
-  // A previous release can still take a chat reply during a rolling deploy.
+  const message = answer.dismiss ? await byId(call.tx, replyTo.messageId) : undefined;
+  const part = message?.parts?.[replyTo.part];
+  // A chat reply, even from an older server during the hold, answers a question but leaves Connect open.
   const [replied] = await call.tx`select 1 from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId}
     and data ? 'replyTo' and data -> 'replyTo' = ${replyTo}::jsonb and data ->> 'author' = 'human' and data -> 'history' is null limit 1`;
-  if (replied) return;
+  if (replied && !(part && offersConnect(part))) return;
   if (answer.dismiss) {
     const { tx, clock } = call;
-    const message = await byId(tx, replyTo.messageId);
     if (message) await asksDismissed(tx, clock, call.service, r, await dismissAsk(tx, clock, message, replyTo.part, true));
     return;
   }

@@ -145,6 +145,18 @@ test("an answer reaches the bot once: undone, asked again, from two devices on t
   expect(await db.admin`select 1 from chat_inbox_answers where team_id = ${s.t} and state = 'held'`).toHaveLength(0);
 });
 
+test("dismissing a Connect card after a chat reply closes it in Inbox, chat and the bot's questions", async () => {
+  const s = await shop("connect");
+  await s.on();
+  const { messageId } = await s.lead('```fleetd-block\n{"v":1,"kind":"ask","question":"To read your code","connect":"github","repo":"acme/web"}\n```');
+  await s.call(ANN, "chat_send", { projectRef: s.r, replyTo: { messageId, part: 0 }, text: "Which repo?", clientRequestId: "reply" });
+  await s.answer(ANN, messageId + ".0", "dismiss", { dismiss: true });
+  await s.later();
+  expect(await s.items()).toEqual([]);
+  expect((await s.within((tx) => byId(tx, messageId)))?.parts?.[0]?.dismissed).toBe(true);
+  expect((await s.within((tx) => questions(tx, s.r))).open).toEqual([]);
+});
+
 test("every kind is in the list, its job only where it is certain, and can be dismissed, a request to take over a browser too", async () => {
   const s = await shop("dismiss");
   await s.on();
