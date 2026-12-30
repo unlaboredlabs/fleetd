@@ -201,7 +201,7 @@ export class Place {
     mkdirSync(options.output.dir, { recursive: true });
     this.#whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
     const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
-    this.#state = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
+    this.#state = new State(join(state, "state.sqlite"), disk, base, roots.join(" "), !!options.rested);
     const bin = join(state, "bin");
     mkdirSync(bin, { recursive: true });
     if (owner) chownSync(bin, owner.uid, owner.gid);
@@ -417,7 +417,18 @@ export class Place {
         return this.#begin(asked, m);
     }
     const op = this.#state.op(m.op);
-    if (!op) return this.#tell({ t: "unknown", op: m.op });
+    if (!op) {
+      // "unknown" tells the keeper to send begin again. An interrupted disk may have lost
+      // the operation itself, so finish the follow at the output the keeper already has.
+      if (!this.#state.meta.interrupted) return this.#tell({ t: "unknown", op: m.op });
+      if (m.t !== "follow") return;
+      // Remember the name too. No begin can match an empty command hash.
+      this.#state.db.transaction(() => {
+        this.#state.begun(m.op, "");
+        this.#state.ended({ t: "end", op: m.op, result: { how: "unknown" }, output: [0, 0], lot: this.#state.meta.own });
+      })();
+      return this.#follow(asked, m.op, m.from);
+    }
     if (m.t === "saved") return this.#saved(op);
     if (op.saved) return this.#tell({ t: "refused", why: "saved", op: m.op });
     const run = this.#runs.get(m.op);
@@ -904,7 +915,8 @@ export class Place {
       const op = this.#state.op(name);
       if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
       have.ended = true;
-      this.#fire(asked.link, op.end);
+      // A hard stop can leave less output on disk than the keeper has already saved.
+      this.#fire(asked.link, op.end.result.how === "unknown" ? { ...op.end, output: have.sent } : op.end);
     }
     while (asked.after[0] && asked.after[0].lot <= asked.own) this.#fire(asked.link, asked.after.shift()!.message);
   }

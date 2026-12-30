@@ -216,7 +216,7 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(readFileSync(ran, "utf8")).toBe("1.1\n1.2\n");
   }, 60_000);
 
-  test("comes back after it was killed, and says when its disk can't", async () => {
+  test("comes back after it was killed, even on a new machine", async () => {
     const at = setup();
     const { line } = await at.call();
     at.helper.signal("SIGKILL");
@@ -230,7 +230,7 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     const db = new Database(at.state());
     db.run("UPDATE meta SET kernel = 'another'");
     db.close();
-    for (let i = 0; i < 2; i++) expect(await at.call()).toMatchObject({ code: 3, line: { lost: expect.any(String) } });
+    expect((await at.call("d1", "--existing")).code).toBe(0);
     expect((await at.call("d2")).code).toBe(0);
   }, 60_000);
 
@@ -324,8 +324,14 @@ ${when === "sync failed" ? "exit 1" : 'exec /bin/sync "$@"'}
     db.close();
     expect(existsSync(marker)).toBe(when === "marked");
     expect(closed).toEqual({ closed: when === "marked" ? 2 : 0 });
-    expect((await at.call("d1", "--existing")).code).toBe(when === "marked" ? 0 : 3);
-    if (when === "cancelled" || when === "resumed") expect(readFileSync(join(at.dir, "ran"), "utf8")).toBe("once\n");
+    const again = await at.call("d1", "--existing");
+    expect(again.code).toBe(0);
+    if (when === "cancelled" || when === "resumed") {
+      keeper.join(onSocket(await at.dial(again.line)));
+      await waitFor(() => !!record.ops.get("1.2")!.end, 10_000, "the interruption");
+      expect(record.ops.get("1.2")!.end!.result).toEqual({ how: "unknown" });
+      expect(readFileSync(join(at.dir, "ran"), "utf8")).toBe("once\n");
+    }
   }, 60_000);
 
   test("takes no connection without its key", async () => {

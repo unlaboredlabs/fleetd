@@ -254,7 +254,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     });
     const key = Buffer.from(crypto.randomUUID());
     const server = createServer((socket) => greet(socket, key, place));
-    // The disk is good for the next one only when it is closed.
+    // Finish the record when possible so the next boot knows the disk was at rest.
     const stop = () => {
       server.close();
       void place.close().finally(() => process.exit(0));

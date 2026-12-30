@@ -322,6 +322,44 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     expect(Place.open(at.options)).rejects.toThrow("went down");
   });
 
+  for (const missing of [false, true]) test(`an interrupted command is never repeated on a new machine, operation record ${missing ? "lost" : "present"}`, async () => {
+    const at = await setup();
+    await at.place.close();
+    const helper = await at.helper();
+    at.join();
+    at.begin("1.1", "echo made > kept; echo some; sleep 60");
+    await waitFor(() => at.record.output("1.1")[0] === "some\n", 5_000);
+    helper.kill("SIGKILL");
+    await helper.exited;
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(at.options.state, "state.sqlite"));
+    expect(db.query("SELECT closed FROM meta").get()).toEqual({ closed: 0 });
+    db.run("UPDATE meta SET kernel = 'another'");
+    // A hard stop can lose the tail of the SQLite log even on a disk with an intact index.
+    if (missing) db.run("DELETE FROM op");
+    else rmSync(join(at.options.state, "output/1.1.1"));
+    // Also cover a disk written before the helper kept this flag.
+    if (db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'interrupted'").get()) db.run("ALTER TABLE meta DROP COLUMN interrupted");
+    db.close();
+    at.apart = undefined;
+    const computer = { rested: join(at.dir, "commands-rested") };
+    await at.open(computer);
+    // The helper can restart again before the keeper gets its first answer.
+    await at.place.close();
+    await at.open(computer);
+    at.join();
+    expect(await at.end("1.1")).toEqual({ result: { how: "unknown" } });
+    expect(at.record.output("1.1")[0]).toBe("some\n");
+    expect(at.op("1.1").end).toMatchObject({ output: [5, 0] });
+    at.begin("1.2", "cat kept");
+    expect(await at.end("1.2")).toMatchObject(OK);
+    expect(at.record.output("1.2")[0]).toBe("made\n");
+    const saved = new Database(join(at.options.state, "state.sqlite"), { readonly: true });
+    expect(saved.query("SELECT saved FROM op WHERE op = '1.1'").get()).toEqual({ saved: 1 });
+    saved.close();
+    expect(at.ran()).toEqual(["1.1", "1.2"]);
+  }, 20_000);
+
   test("a computer gone midway leaves its command unknown, and the next one starts from the record", async () => {
     const at = await setup();
     at.join();

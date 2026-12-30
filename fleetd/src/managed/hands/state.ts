@@ -1,8 +1,7 @@
 // What a place keeps through a restart of its own, in one SQLite file outside the folders it watches.
 //
-// Nothing here waits for the disk to have it, and the files of the commands never do either: written is written for any
-// other process, whatever becomes of this one. Only a machine that goes down hard loses it. Such a disk is `Lost` as a
-// whole, even if most of it is there, and the agent goes on from the record on another one.
+// A hard stop can lose the last writes. After one, a missing operation is no longer proof it never ran.
+// Keep that fact through further helper restarts on this disk, even if the keeper has yet to reconnect.
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import type { End, Two } from "../../shared/managed/operation.ts";
@@ -16,6 +15,7 @@ CREATE TABLE IF NOT EXISTS meta(
   disk TEXT NOT NULL,
   kernel TEXT NOT NULL,
   closed INTEGER NOT NULL DEFAULT 0,
+  interrupted INTEGER NOT NULL DEFAULT 0,
   boot INTEGER NOT NULL DEFAULT 0,
   indexed INTEGER NOT NULL DEFAULT 0,
   holder INTEGER NOT NULL DEFAULT 0,
@@ -64,7 +64,7 @@ CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
  * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
  * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. A disk that was
  * made before there was one of these has its default. */
-type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string };
+type Meta = { disk: string; kernel: string; closed: number; interrupted: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
 export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };
@@ -116,27 +116,29 @@ export class State {
   }
 
   /** `base`: the newest lot of the keeper's that a new disk was made with. `roots`: the folders, by their numbers now. */
-  constructor(file: string, disk: string, base: number, private readonly roots: string) {
+  constructor(file: string, disk: string, base: number, private readonly roots: string, computer = false) {
     this.db = new Database(file, { create: true, strict: true });
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA wal_autocheckpoint = 256");
     this.db.run("PRAGMA synchronous = FULL");
     this.db.run(SCHEMA);
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'interrupted'").get()) this.db.run("ALTER TABLE meta ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#readMeta = this.db.query<Meta, []>("SELECT * FROM meta");
     this.#meta = this.#readMeta.get()!;
     const cold = this.#meta.kernel !== kernel();
     const unsafe = cold && (!this.#meta.closed || this.open().some((op) => !op.ended));
-    const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : unsafe ? "its machine went down while it was in use" : undefined;
+    const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : unsafe && !computer ? "its machine went down while it was in use" : undefined;
     if (why) {
       this.db.close();
       throw new Lost(why);
     }
+    const interrupted = unsafe ? 1 : this.#meta.interrupted;
     const moved = cold || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // Reopening a rested disk does not put it in use. Only a successful greeting does.
     // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
-    this.set({ boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
+    this.set({ interrupted, boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
     if (!this.#meta.closed) this.db.run("PRAGMA synchronous = OFF");
   }
 
