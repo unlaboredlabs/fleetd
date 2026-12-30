@@ -7,10 +7,10 @@
 // it dismisses), under the row Undo takes too, so an answer goes out once or comes back, never both. The hub's
 // `sending` is that transaction.
 import type { BrowserSession, ChatJob, InboxAnswerInput, InboxAnswerOutput, InboxItem, InboxListInput, InboxListOutput, InboxSetInput, InboxSetOutput, InboxUndoInput, InboxUndoOutput, PersonId, PersonRef, ProjectRef } from "fleetd/contracts";
-import { type Answer, type AnswerState, answered, backOf, cardItem, checkAnswer, checkKind, failureItem, heldOf, KEEP_MS, type Kept, listed, notAPerson, questionItems, screenItem, sent, UNDO_MS } from "fleetd/hub/inbox/rules";
+import { type Answer, type AnswerState, answered, backOf, cardItem, checkAnswer, checkKind, failureItem, heldOf, KEEP_MS, type Kept, listed, notAPerson, questionItems, questionTarget, screenItem, sent, UNDO_MS } from "fleetd/hub/inbox/rules";
 import { isoMs } from "fleetd/hub/store/time";
 import { ToolError } from "fleetd/shared/errors";
-import { addJob, allows, append, type Call, type Caller, eventsFirst, type Job, messageKind, projectExists, requireRole, type Run, together, type Tx, unknownProject } from "../area.ts";
+import { allows, append, type Call, type Caller, eventsFirst, type Job, messageKind, projectExists, requireRole, type Run, together, type Tx, unknownProject } from "../area.ts";
 import { admins, heldLines } from "../artifacts/memory_lines.ts";
 import { onBot } from "../hidden.ts";
 import { asksDismissed, chatSend } from "./flow.ts";
@@ -25,10 +25,10 @@ messageKind(INBOX_JOB);
 type Row = { item: string; person_id: string; request: string; state: AnswerState; until_ms: string; data: Stored };
 /** What a held row keeps to send it as its person would have. */
 type Stored = Answer & { caller: Caller };
-type Due = { projectRef: ProjectRef; item: string; request: string };
+type Due = { projectRef: ProjectRef; item: string; person: string; request: string };
 /** What the list is read with: a call, or the job sending an answer. */
 type At = Pick<Run, "tx" | "clock" | "service">;
-const keptOf = (row: Row): Kept => ({ state: row.state, untilMs: Number(row.until_ms), answer: row.data });
+const keptOf = (row: Row): Kept => ({ person: row.person_id, request: row.request, state: row.state, untilMs: Number(row.until_ms), answer: row.data });
 
 /** The caller, who can reach the bot: to anyone else it doesn't exist. */
 async function inBot({ tx, caller }: Call, r: ProjectRef): Promise<PersonId> {
@@ -44,8 +44,11 @@ export async function inboxSet({ tx, clock, caller }: Call, { on }: InboxSetInpu
   await eventsFirst(tx);
   const [is] = await tx<{ on: boolean }[]>`select inbox_ms is not null as on from people where person_id = ${id}`;
   if (is?.on === on) return { on };
-  if (on) await openInbox(tx, id);
-  await tx`update people set inbox_ms = ${on ? clock.now() : null} where person_id = ${id}`;
+  if (on) {
+    await openInbox(tx, id);
+    const now = clock.now();
+    await tx`update people set inbox_ms = coalesce(inbox_since_ms, ${now}), inbox_since_ms = coalesce(inbox_since_ms, ${now}) where person_id = ${id}`;
+  } else await tx`update people set inbox_ms = null where person_id = ${id}`;
   await append(tx, clock, { at: isoMs(clock.now()), type: "inbox.changed", summary: "Inbox changed", data: { personId: id } });
   return { on };
 }
@@ -57,8 +60,8 @@ export async function inboxList(call: Call, { projectRef: r }: InboxListInput): 
 async function list(at: At, r: ProjectRef, person: PersonId): Promise<InboxItem[]> {
   const who = await inboxes(at.tx);
   if (!who.on.some((p) => p.personId === person)) return [];
-  const [items, rows] = await together(waiting(at, r, person, who), at.tx<Row[]>`select item, person_id, request, state, until_ms, data from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId}`);
-  return listed(items, new Map(rows.map((row) => [row.item, keptOf(row)])));
+  const [items, rows] = await together(waiting(at, r, person, who), at.tx<Row[]>`select item, person_id, request, state, until_ms, data from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId} and state <> 'undone'`);
+  return listed(items, new Map(rows.map((row) => [row.item, keptOf(row)])), person);
 }
 
 /** Holds the caller's answer. The same request again gives the same result; an item answered already, by whomever, is refused. */
@@ -71,16 +74,17 @@ export async function inboxAnswer(call: Call, input: InboxAnswerInput): Promise<
   // From here the team's writers of events go one after the other: two devices answering at once too.
   await eventsFirst(tx);
   const [kept] = await tx<Row[]>`select item, person_id, request, state, until_ms, data from chat_inbox_answers
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${input.id}`;
-  if (kept && kept.person_id === person && kept.request === input.clientRequestId && kept.state !== "undone") {
-    return kept.state === "held" ? { held: heldOf(keptOf(kept)) } : {};
+    where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${input.id} and person_id = ${person} and request = ${input.clientRequestId}`;
+  if (kept) {
+    if (kept.state === "undone") throw answered();
+    return kept.state === "held" ? { held: heldOf(keptOf(kept), person) } : {};
   }
-  const item = kept?.request === input.clientRequestId ? undefined : (await list(call, r, person)).find((i) => i.id === input.id);
+  const item = (await list(call, r, person)).find((i) => i.id === input.id);
   if (!item || item.held) throw answered();
   checkKind(item, input.dismiss);
   const files = ports(service).attachments;
   const ids = input.attachments ?? [];
-  if (ids.length > 0) await files.check(tx, caller, ids, clock.now());
+  if (ids.length > 0) await files.check(tx, caller, ids, clock.now(), true);
   const [refs, [by]] = await together(
     ids.length > 0 ? files.refs(tx, ids) : Promise.resolve([]),
     tx<PersonRef[]>`select person_id as "personId", name from people where person_id = ${person}`,
@@ -94,26 +98,29 @@ export async function inboxAnswer(call: Call, input: InboxAnswerInput): Promise<
     ...(input.client === undefined ? {} : { client: input.client }),
     caller,
   };
-  if (ids.length > 0) await files.claim(tx, ids, r);
   await tx`delete from chat_inbox_answers where state in ('sent', 'undone') and until_ms < ${now - KEEP_MS}`;
   await tx`insert into chat_inbox_answers (machine_id, project_id, item, person_id, request, state, until_ms, data)
-    values (${r.machineId}, ${r.projectId}, ${input.id}, ${person}, ${input.clientRequestId}, 'held', ${untilMs}, ${data}::jsonb)
-    on conflict (team_id, machine_id, project_id, item) do update
-      set person_id = excluded.person_id, request = excluded.request, state = excluded.state, until_ms = excluded.until_ms, data = excluded.data`;
-  await addJob(tx, INBOX_JOB, { projectRef: r, item: input.id, request: input.clientRequestId } satisfies Due, UNDO_MS / 1000);
+    values (${r.machineId}, ${r.projectId}, ${input.id}, ${person}, ${input.clientRequestId}, 'held', ${untilMs}, ${data}::jsonb)`;
+  await schedule(tx, { projectRef: r, item: input.id, person, request: input.clientRequestId }, untilMs);
   await changedIn(call, r);
-  return { held: heldOf({ state: "held", untilMs, answer: data }) };
+  return { held: heldOf({ person, request: input.clientRequestId, state: "held", untilMs, answer: data }, person) };
 }
 
+/** A relative delay from Postgres now() would start before the wait for the team's event lock. */
+const schedule = (tx: Tx, due: Due, untilMs: number) =>
+  tx`insert into jobs (kind, data, due_at) values (${INBOX_JOB}, ${due}::jsonb, ${isoMs(untilMs)}::timestamptz)`;
+
 /** Takes the caller's own answer back, and gives its words. */
-export async function inboxUndo(call: Call, { projectRef: r, id }: InboxUndoInput): Promise<InboxUndoOutput> {
+export async function inboxUndo(call: Call, { projectRef: r, id, clientRequestId }: InboxUndoInput): Promise<InboxUndoOutput> {
   const { tx, caller } = call;
   const person = await inBot(call, r);
   requireRole(caller, "operate", r.machineId);
   await eventsFirst(tx);
-  const [row] = await tx<{ data: Stored }[]>`update chat_inbox_answers set state = 'undone'
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${id} and person_id = ${person} and state = 'held' returning data`;
-  if (!row) throw sent();
+  const mine = tx`machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${id} and person_id = ${person} and request = ${clientRequestId}`;
+  const [row] = await tx<Pick<Row, "data" | "state">[]>`select data, state from chat_inbox_answers where ${mine} for update`;
+  if (row?.state === "undone") return backOf(row.data);
+  if (row?.state !== "held") throw sent();
+  await tx`update chat_inbox_answers set state = 'undone' where ${mine}`;
   await changedIn(call, r);
   return backOf(row.data);
 }
@@ -122,13 +129,17 @@ export async function inboxUndo(call: Call, { projectRef: r, id }: InboxUndoInpu
 export const inboxJob = ({ service, team, clock }: Omit<Run, "tx">, job: Job): Promise<void> =>
   service.db.transaction(team, (tx) => deliver({ tx, team, clock, service }, job.data as Due));
 
-async function deliver(run: Run, { projectRef: r, item, request }: Due): Promise<void> {
+async function deliver(run: Run, due: Due): Promise<void> {
   const { tx, clock } = run;
+  const { projectRef: r, item, person, request } = due;
   await eventsFirst(tx);
-  const [row] = await tx<Row[]>`select item, person_id, request, state, until_ms, data from chat_inbox_answers
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and request = ${request} and state = 'held' for update`;
+  const mine = tx`machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and person_id = ${person} and request = ${request}`;
+  const [row] = await tx<Row[]>`select item, person_id, request, state, until_ms, data from chat_inbox_answers where ${mine} and state = 'held' for update`;
   if (!row) return;
-  const mine = tx`machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item}`;
+  if (clock.now() < Number(row.until_ms)) {
+    await schedule(tx, due, Number(row.until_ms));
+    return;
+  }
   const { caller, ...answer } = row.data;
   // Whoever left the workspace or the bot since says nothing in it any more.
   const there = await tx`select 1 from people where person_id = ${row.person_id} and removed_ms is null and ${onBot(tx, row.person_id, r)}`;
@@ -154,14 +165,14 @@ async function deliver(run: Run, { projectRef: r, item, request }: Due): Promise
 }
 
 async function say(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise<void> {
-  const [messageId = "", part] = row.item.split(".");
+  const replyTo = questionTarget(row.item)!;
   await chatSend(
     call,
     {
       projectRef: r,
       text: answer.text ?? "",
       clientRequestId: row.request,
-      replyTo: { messageId, part: Number(part) },
+      replyTo,
       ...(answer.attachments ? { attachments: answer.attachments.map((a) => a.attachmentId) } : {}),
       ...(answer.tz === undefined ? {} : { tz: answer.tz }),
       ...(answer.client === undefined ? {} : { client: answer.client }),
@@ -174,16 +185,21 @@ async function say(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise
 /** Dismisses the way each kind has. A failure has none: its row alone keeps it away. The areas that keep a kind import this one as they load. */
 async function dismiss(call: Call, r: ProjectRef, row: Row): Promise<void> {
   const { tx, clock, caller } = call;
+  const target = questionTarget(row.item);
+  if (target) {
+    const message = await byId(tx, target.messageId);
+    if (message) await asksDismissed(tx, clock, call.service, r, await dismissAsk(tx, clock, message, target.part, true));
+    return;
+  }
   const item = (await waiting(call, r, row.person_id, await inboxes(tx))).find((i) => i.id === row.item);
   if (!item || item.kind === "failure") return;
-  if (item.sessionId !== undefined) return (await import("../browser/tools.ts")).dismissTakeover(call, item.sessionId);
+  if (item.sessionId !== undefined) return (await import("../browser/tools.ts")).dismissTakeover(call, item.sessionId, item.at);
   const message = await byId(tx, item.messageId ?? "");
   if (!message) return;
   if (message.item?.kind === "secret_request") await signInDismiss(call, { requestId: message.item.requestId });
   else if (message.item) await approvalAnswer(call, { requestId: message.item.requestId, decision: "deny" });
   else if (message.vaultImport) await (await import("../vault/import.ts")).dismissImport(tx, clock, caller, message.vaultImport.proposalId);
   else if (message.remembered) await (await import("../artifacts/memory.ts")).memoryHoldAnswer(call, { projectRef: r, messageId: message.messageId, keep: false });
-  else await asksDismissed(tx, clock, call.service, r, await dismissAsk(tx, clock, message, item.part ?? 0, true));
 }
 
 /** Everything that waits for `person` in the bot, whatever was answered here. */
@@ -199,7 +215,7 @@ async function waiting({ tx, clock, service }: At, r: ProjectRef, person: Person
     admins(tx),
   );
   const admin = keepers.includes(person);
-  const theirs = cards.flatMap(({ data: { importFor, ...m } }) => (mine(m.for?.personId) && mine(importFor) ? [m] : []));
+  const theirs = cards.flatMap(({ data: { importFor, ...m } }) => ((m.vaultImport ? importFor === person : mine(m.for?.personId)) ? [m] : []));
   const requests = await together(...theirs.map((m) => (m.item ? get(tx, m.item.requestId) : Promise.resolve(undefined))));
   const jobs = await jobsOf(tx, r, [...requests.map((q) => q?.workstreamId), ...screens.map((s) => s.w)]);
   return [

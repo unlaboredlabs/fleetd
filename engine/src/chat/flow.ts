@@ -46,6 +46,7 @@ import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { noteFirst } from "../plugs.ts";
 import { ToolError } from "fleetd/shared/errors";
+import { answered } from "fleetd/hub/inbox/rules";
 import { ExecutorError } from "fleetd/hub/executor/error";
 import { fromExecutor } from "fleetd/hub/link/node_errors";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -320,10 +321,15 @@ export async function chatSend(call: Call, input: ChatSendInput, checkChips?: (t
     );
     if (signedOut.length > 0) throw new ToolError("forbidden", "This key is signed out of the workspace, so the message wasn't sent.", "Sign in again, then send it again.");
     // Also under the lock, so of two messages with the same file from before signing in again only one takes it.
-    if (ids.length > 0 && !stored) await p.attachments.check(tx, caller, ids, clock.now());
+    if (ids.length > 0 && !stored) await p.attachments.check(tx, caller, ids, clock.now(), fromInbox);
     const replied = input.replyTo ? repliedExplicit : tap?.message;
     const asked = input.replyTo ?? tap?.replyTo;
     const replyTo = asked && replied && same(replied.projectRef, r) && answerable(replied, writer.author, writer.person?.personId) ? asked : undefined;
+    if (!fromInbox && !stored && replyTo && writer.author === "human") {
+      const item = `${replyTo.messageId}.${replyTo.part}`;
+      const [taken] = await tx`select 1 from chat_inbox_answers where machine_id = ${r.machineId} and project_id = ${r.projectId} and item = ${item} and state <> 'undone'`;
+      if (taken) throw answered();
+    }
     const added = stored ? { message: stored, created: false } : await add(
       tx,
       clock,

@@ -152,7 +152,7 @@ export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
   await tx`delete from push_devices where person_id = ${personId}`;
   await tx`delete from chat_reads where person_id = ${personId}`;
   await tx`delete from chat_inbox_answers where person_id = ${personId}`;
-  await tx`update people set inbox_ms = null where person_id = ${personId} and inbox_ms is not null`;
+  await tx`update people set inbox_ms = null, inbox_since_ms = null where person_id = ${personId}`;
 }
 
 /** Sets the team's push relay: undefined goes back to the default, an empty URL turns pushes off. */

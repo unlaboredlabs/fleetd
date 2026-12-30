@@ -39,6 +39,7 @@ import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
 import { inbox } from "../inbox/index.ts";
+import { answered as alreadyAnswered } from "../inbox/rules.ts";
 import * as attachments from "../intake/attachments.ts";
 import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
@@ -456,13 +457,17 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput, fromI
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
     }
-    attachments.check(hub, caller, ids);
     await ensure(hub, r);
+    attachments.check(hub, caller, ids, fromInbox);
     // Only a lead message of this chat, or the person's own, is answered; any other names nothing, and the text goes
     // as it is. A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;
     const answered = input.replyTo ? repliedIn(hub, { projectRef: r, author: writer.author, replyTo: input.replyTo, ...(writer.person ? { person: writer.person } : {}) }) : tap?.message;
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
+    if (!fromInbox && replyTo && writer.author === "human") {
+      const item = `${replyTo.messageId}.${replyTo.part}`;
+      if (hub.db.conn.query("SELECT 1 FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ? AND state <> 'undone'").get(r.machineId, r.projectId, item)) throw alreadyAnswered();
+    }
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);
     const added = chat(hub).add(r, {

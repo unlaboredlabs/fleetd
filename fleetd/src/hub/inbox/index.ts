@@ -21,7 +21,7 @@ import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { importItems } from "../vault/import.ts";
 import { vault } from "../vault/index.ts";
-import { type Answer, type AnswerState, answered, backOf, cardItem, checkAnswer, checkKind, failureItem, heldOf, KEEP_MS, type Kept, listed, questionItems, screenItem, sent, UNDO_MS } from "./rules.ts";
+import { type Answer, type AnswerState, answered, backOf, cardItem, checkAnswer, checkKind, failureItem, heldOf, KEEP_MS, type Kept, listed, questionItems, questionTarget, screenItem, sent, UNDO_MS } from "./rules.ts";
 
 type Row = { machine_id: string; project_id: string; item: string; person_id: string; request: string; state: AnswerState; until_ms: number; data: string };
 /** What a held row keeps to send it as its person would have. */
@@ -29,7 +29,7 @@ type Stored = Answer & { caller: Caller };
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 const refOf = (row: Row): ProjectRef => ({ machineId: row.machine_id, projectId: row.project_id });
 const storedOf = (row: Row) => JSON.parse(row.data) as Stored;
-const keptOf = (row: Row): Kept => ({ state: row.state, untilMs: row.until_ms, answer: storedOf(row) });
+const keptOf = (row: Row): Kept => ({ request: row.request, person: row.person_id, state: row.state, untilMs: row.until_ms, answer: storedOf(row) });
 
 /** The hub's inbox, `inbox(hub)`. */
 export const inbox = (hub: Hub) => hub.area("inbox", (h) => new Inbox(h));
@@ -47,32 +47,34 @@ export class Inbox {
   set(person: PersonId, on: boolean): void {
     if (this.isOn(person) === on) return;
     this.hub.db.transaction((c) => {
-      const since = this.hub.clock.now();
-      if (on) chat(this.hub).openInbox(person, store(this.hub).projectsList());
-      c.query("UPDATE people SET inbox_ms = ? WHERE person_id = ?").run(on ? since : null, person);
+      if (on) {
+        chat(this.hub).openInbox(person, store(this.hub).projectsList());
+        c.query("UPDATE people SET inbox_ms = COALESCE(inbox_since_ms, ?1), inbox_since_ms = COALESCE(inbox_since_ms, ?1) WHERE person_id = ?2").run(this.hub.clock.now(), person);
+      } else c.query("UPDATE people SET inbox_ms = NULL WHERE person_id = ?").run(person);
     });
     this.changed(person);
   }
 
   list(r: ProjectRef, person: PersonId): InboxItem[] {
     if (!this.isOn(person)) return [];
-    const rows = this.hub.db.all<Row>("SELECT * FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ?", [r.machineId, r.projectId]);
-    return listed(this.waiting(r, person), new Map(rows.map((row) => [row.item, keptOf(row)])));
+    const rows = this.hub.db.all<Row>("SELECT * FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND state <> 'undone'", [r.machineId, r.projectId]);
+    return listed(this.waiting(r, person), new Map(rows.map((row) => [row.item, keptOf(row)])), person);
   }
 
   /** Holds `caller`'s answer. The same request again gives the same result; an item answered already, by whomever, is refused. */
   answer(caller: Caller, person: PersonId, input: InboxAnswerInput): InboxAnswerOutput {
     const r = input.projectRef;
     checkAnswer(input);
-    const kept = this.row(r, input.id);
-    if (kept && kept.person_id === person && kept.request === input.clientRequestId && kept.state !== "undone") {
-      return kept.state === "held" ? { held: heldOf(keptOf(kept)) } : {};
+    const kept = this.row(r, input.id, person, input.clientRequestId);
+    if (kept) {
+      if (kept.state === "undone") throw answered();
+      return kept.state === "held" ? { held: heldOf(keptOf(kept), person) } : {};
     }
-    const item = kept?.request === input.clientRequestId ? undefined : this.list(r, person).find((i) => i.id === input.id);
+    const item = this.list(r, person).find((i) => i.id === input.id);
     if (!item || item.held) throw answered();
     checkKind(item, input.dismiss);
     const ids = input.attachments ?? [];
-    attachments.check(this.hub, caller, ids);
+    attachments.check(this.hub, caller, ids, true);
     const now = this.hub.clock.now();
     const by = personRef(this.hub.db, person);
     const files = attachments.refs(this.hub, ids);
@@ -84,20 +86,20 @@ export class Inbox {
       caller,
     };
     this.hub.db.transaction((c) => {
-      attachments.claim(this.hub, ids, r);
       c.query("DELETE FROM chat_inbox_answers WHERE state IN ('sent', 'undone') AND until_ms < ?").run(now - KEEP_MS);
-      c.query("INSERT OR REPLACE INTO chat_inbox_answers (machine_id, project_id, item, person_id, request, state, until_ms, data) VALUES (?, ?, ?, ?, ?, 'held', ?, ?)")
+      c.query("INSERT INTO chat_inbox_answers (machine_id, project_id, item, person_id, request, state, until_ms, data) VALUES (?, ?, ?, ?, ?, 'held', ?, ?)")
         .run(r.machineId, r.projectId, input.id, person, input.clientRequestId, now + UNDO_MS, JSON.stringify(data));
     });
     this.arm();
     this.changedIn(r);
-    return { held: heldOf({ state: "held", untilMs: now + UNDO_MS, answer: data }) };
+    return { held: heldOf({ person, request: input.clientRequestId, state: "held", untilMs: now + UNDO_MS, answer: data }, person) };
   }
 
   /** Takes `person`'s own answer back, and gives its words. */
-  undo(r: ProjectRef, person: PersonId, id: string): InboxUndoOutput {
-    const row = this.row(r, id);
-    if (!row || row.person_id !== person || !this.move(row, "held", "undone")) throw sent();
+  undo(r: ProjectRef, person: PersonId, id: string, request: string): InboxUndoOutput {
+    const row = this.row(r, id, person, request);
+    if (row?.state === "undone") return backOf(storedOf(row));
+    if (!row || !this.move(row, "held", "undone")) throw sent();
     this.changedIn(r);
     return backOf(storedOf(row));
   }
@@ -119,7 +121,7 @@ export class Inbox {
   /** What goes with a removed person: their switch, and the answers they still had held. */
   forget(person: PersonId): void {
     this.hub.db.transaction((c) => {
-      c.query("UPDATE people SET inbox_ms = NULL WHERE person_id = ?").run(person);
+      c.query("UPDATE people SET inbox_ms = NULL, inbox_since_ms = NULL WHERE person_id = ?").run(person);
       c.query("DELETE FROM chat_inbox_answers WHERE person_id = ?").run(person);
     });
   }
@@ -135,8 +137,8 @@ export class Inbox {
     this.timer.unref();
   }
 
-  private row(r: ProjectRef, id: string): Row | undefined {
-    return this.hub.db.all<Row>("SELECT * FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ?", [r.machineId, r.projectId, id])[0];
+  private row(r: ProjectRef, id: string, person: string, request: string): Row | undefined {
+    return this.hub.db.all<Row>("SELECT * FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ? AND person_id = ? AND request = ?", [r.machineId, r.projectId, id, person, request])[0];
   }
 
   private rows(is: "held" | "sending"): Row[] {
@@ -147,8 +149,8 @@ export class Inbox {
   private move(row: Row, from: AnswerState, to: AnswerState): boolean {
     return (
       this.hub.db.conn
-        .query("UPDATE chat_inbox_answers SET state = ?, data = CASE ? WHEN 'sent' THEN '{}' ELSE data END WHERE machine_id = ? AND project_id = ? AND item = ? AND request = ? AND state = ?")
-        .run(to, to, row.machine_id, row.project_id, row.item, row.request, from).changes > 0
+        .query("UPDATE chat_inbox_answers SET state = ?, data = CASE ? WHEN 'sent' THEN '{}' ELSE data END WHERE machine_id = ? AND project_id = ? AND item = ? AND person_id = ? AND request = ? AND state = ?")
+        .run(to, to, row.machine_id, row.project_id, row.item, row.person_id, row.request, from).changes > 0
     );
   }
 
@@ -176,7 +178,7 @@ export class Inbox {
   }
 
   private async say(r: ProjectRef, caller: Caller, row: Row, answer: Answer): Promise<void> {
-    const [messageId = "", part] = row.item.split(".");
+    const replyTo = questionTarget(row.item)!;
     await send(
       this.hub,
       caller,
@@ -184,7 +186,7 @@ export class Inbox {
         projectRef: r,
         text: answer.text ?? "",
         clientRequestId: row.request,
-        replyTo: { messageId, part: Number(part) },
+        replyTo,
         ...(answer.attachments ? { attachments: answer.attachments.map((a) => a.attachmentId) } : {}),
         ...(answer.tz === undefined ? {} : { tz: answer.tz }),
         ...(answer.client === undefined ? {} : { client: answer.client }),
@@ -195,6 +197,12 @@ export class Inbox {
 
   /** Dismisses the way each kind has. A failure has none: its row alone keeps it away. */
   private async dismiss(r: ProjectRef, caller: Caller, row: Row): Promise<void> {
+    const target = questionTarget(row.item);
+    if (target) {
+      const message = chat(this.hub).byId(target.messageId);
+      if (message && chat(this.hub).dismissAsk(message, target.part, true)) state(this.hub, r);
+      return;
+    }
     const item = this.waiting(r, row.person_id).find((i) => i.id === row.item);
     if (!item || item.kind === "failure") return;
     if (item.sessionId !== undefined) return dismissTakeover(this.hub, caller, item.sessionId);
@@ -206,7 +214,6 @@ export class Inbox {
       await vault(this.hub).load();
       await importItems(this.hub, vault(this.hub).viewer(caller), { proposalId: message.vaultImport.proposalId, dismiss: true });
     } else if (message.remembered) answerHeld(this.hub, caller, { projectRef: r, messageId: message.messageId, keep: false });
-    else if (chat(this.hub).dismissAsk(message, item.part ?? 0, true)) state(this.hub, r);
   }
 
   /** Everything that waits for `person` in the bot, whatever was answered here. */
@@ -215,7 +222,9 @@ export class Inbox {
     const mine = (id: string) => id === person || !chat(hub).onHub(id);
     const admin = isAdminPerson(hub, person);
     const cards = chat(hub).pendingCards(r).flatMap((m) => {
-      if ((m.for && !mine(m.for.personId)) || (m.remembered && !admin)) return [];
+      if (m.vaultImport) {
+        if (!hub.db.conn.query("SELECT 1 FROM vault_imports WHERE proposal_id = ? AND person_id = ? AND state = 'open'").get(m.vaultImport.proposalId, person)) return [];
+      } else if ((m.for && !mine(m.for.personId)) || (m.remembered && !admin)) return [];
       const request = m.item ? approvals(hub).get(m.item.requestId) : undefined;
       if (m.item && request?.state !== "open") return [];
       return cardItem(m, request?.text, this.job(r, request?.workstreamId)) ?? [];

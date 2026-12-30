@@ -71,11 +71,8 @@ export const INBOX_LINE =
 
 /** The lead's open questions, every one: past ten, or when the digest is full, in fewer words each instead of fewer lines. */
 const QUESTIONS_IN_FULL = 10;
-const questionLines = (open: ChatMessage[], short: boolean): string[] =>
-  open.map((m) => {
-    const words = askedWords(m);
-    return `- ${m.messageId} ${short ? oneLine(questionTail(words) ?? words, 60) : oneLine(words, 120)}`;
-  });
+const questionLines = (open: { messageId: string; words: string }[], short: boolean): string[] =>
+  open.map(({ messageId, words }) => `- ${messageId} ${short ? oneLine(questionTail(words) ?? words, 60) : oneLine(words, 120)}`);
 
 /** The pause, when it ends, and who can lift it. */
 export function usageLine(_machine: string, paused: string): string {
@@ -189,7 +186,10 @@ export function renderLeadDigest(input: DigestInput): string {
   if (input.proofByUse === true) head += `\n${PROOF_LINE}`;
   if (input.inbox === true) head += `\n${INBOX_LINE}`;
   if (input.personalComputer !== undefined) head += `\n${input.personalComputer}`;
-  const questions = input.questions ?? [];
+  const questions = (input.questions ?? []).flatMap((m) => {
+    const asks = askedWords(m);
+    return (input.inbox ? asks : asks.slice(0, 1)).map((words) => ({ messageId: m.messageId, words }));
+  });
   const sections: Section[] = [
     section("Work", input.workstreams.map((w) => workstreamLines(w, input.facts.get(w.workstreamId))), 20, "older ones not shown", "\n"),
     section("Agents", input.tasks ?? [], 20, "`agents`", "\n"),

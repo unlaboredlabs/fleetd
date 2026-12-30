@@ -11051,6 +11051,10 @@
           "$ref": "defs.json#/$defs/PersonRef",
           "description": "Who gave it."
         },
+        "clientRequestId": {
+          "description": "Only on the answering person's devices. Pass it back to Undo.",
+          "type": "string"
+        },
         "dismiss": {
           "enum": [
             true
@@ -11229,6 +11233,12 @@
     },
     "InboxUndoInput": {
       "properties": {
+        "clientRequestId": {
+          "description": "The held answer to undo.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
         "id": {
           "maxLength": 80,
           "minLength": 1,
@@ -11240,7 +11250,8 @@
       },
       "required": [
         "projectRef",
-        "id"
+        "id",
+        "clientRequestId"
       ],
       "type": "object"
     },

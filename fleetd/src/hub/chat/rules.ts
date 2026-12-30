@@ -197,12 +197,12 @@ export const postedByHub = (source: string | null | undefined): boolean => sourc
 /**
  * A lead message's parts once PR `number` has merged: what it asked about merging it asks no more, as a person's answer
  * would have it. Undefined when it asked nothing of the kind. A question about merging that names no PR is about the one
- * that just did; one about another PR, or about anything else, still waits.
+ * that just did unless it stays in an inbox, where a reference to this PR is required.
  */
-export function mergeAskOver(m: ChatMessage, number: number, prUrl: string): ChatMessage["parts"] {
+export function mergeAskOver(m: ChatMessage, number: number, prUrl: string, requireLink = false): ChatMessage["parts"] {
   const parts = m.parts ?? [{ start: 0, end: m.text.length }];
   const named = mentionsPr(m.text, number, prUrl) || new RegExp(`\\bPR ?${number}\\b`, "i").test(m.text) || parts.some((p) => p.block?.kind === "pr" && p.block.number === number);
-  if (!named && /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text)) return undefined;
+  if (!named && (requireLink || /#\d|\bPR ?\d|\/pull\/\d/i.test(m.text))) return undefined;
   const asks = new Set(questionParts(m.text, parts).map((q) => q.part));
   let over = false;
   const out = parts.map((p, i) => {
@@ -225,11 +225,13 @@ export function asksOver(m: Pick<ChatMessage, "text" | "parts">): ChatMessage["p
   return parts.map((p, i) => (!asks.has(i) ? p : p.block ? { ...p, dismissed: true } : { ...p, reply: "info" as const }));
 }
 
-/** The first thing lead message `m` still asks, in its own words: a card's question, else the bubble that asks. */
-export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string {
-  const parts = m.parts ?? [{ start: 0, end: m.text.length }];
-  const part = parts[questionParts(m.text, parts)[0]?.part ?? 0];
-  return part?.block?.kind === "ask" ? part.block.question : m.text.slice(part?.start, part?.end);
+/** Each question the lead message still asks, in its own words. */
+export function askedWords(m: Pick<ChatMessage, "text" | "parts">): string[] {
+  const parts = questionBubbles(m.text, m.parts) ?? [{ start: 0, end: m.text.length }];
+  return questionParts(m.text, parts).map(({ part }) => {
+    const p = parts[part]!;
+    return p.block?.kind === "ask" ? p.block.question : m.text.slice(p.start, p.end);
+  });
 }
 
 export const itemOpen = (item: ChatItem) => (item as { state?: string }).state === "open";
