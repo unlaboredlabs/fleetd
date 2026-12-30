@@ -190,6 +190,7 @@ export const HOST: TrainHost = {
 
 /** A PR as the train reads it from GitHub (`GET /repos/{repo}/pulls/{n}`). */
 export type Pull = {
+  user?: { login?: string } | null;
   number: number;
   state: string;
   merged: boolean;

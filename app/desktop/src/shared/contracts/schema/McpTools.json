@@ -14421,6 +14421,24 @@
         "pr_merge.output": {
           "$ref": "#/$defs/PrMergeOutput"
         },
+        "pr_hold.input": {
+          "$ref": "#/$defs/PrHoldInput"
+        },
+        "pr_hold.output": {
+          "$ref": "#/$defs/PrHoldOutput"
+        },
+        "pr_withdraw.input": {
+          "$ref": "#/$defs/PrWithdrawInput"
+        },
+        "pr_withdraw.output": {
+          "$ref": "#/$defs/PrWithdrawOutput"
+        },
+        "pr_undo.input": {
+          "$ref": "#/$defs/PrUndoInput"
+        },
+        "pr_undo.output": {
+          "$ref": "#/$defs/PrUndoOutput"
+        },
         "pr_priority.input": {
           "$ref": "#/$defs/PrPriorityInput"
         },
@@ -15387,6 +15405,12 @@
         "pr_comment.output",
         "pr_merge.input",
         "pr_merge.output",
+        "pr_hold.input",
+        "pr_hold.output",
+        "pr_withdraw.input",
+        "pr_withdraw.output",
+        "pr_undo.input",
+        "pr_undo.output",
         "pr_priority.input",
         "pr_priority.output",
         "pr_thread_resolve.input",
@@ -23509,6 +23533,108 @@
       },
       "required": [
         "asked"
+      ],
+      "type": "object"
+    },
+    "PrHoldInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "hold": {
+          "type": "boolean"
+        },
+        "why": {
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "repo",
+        "hold"
+      ],
+      "type": "object"
+    },
+    "PrHoldOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PrWithdrawInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "why": {
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrWithdrawOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PrUndoInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrUndoOutput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
       ],
       "type": "object"
     },

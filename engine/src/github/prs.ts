@@ -39,6 +39,9 @@ import { lanePage, type LaneRow } from "../tasks/lane_page.ts";
 import { dispatchPlan, type Run } from "../train/plan.ts";
 import { reviewAssignment } from "../train/amend.ts";
 import { REVIEW_AMEND } from "../train/planned.ts";
+import { actions } from "../train/actions.ts";
+import { recordOf } from "../train/history.ts";
+import * as own from "../train/own.ts";
 import { mayMerge } from "../train/changes.ts";
 import * as records from "../train/records.ts";
 import { shipping } from "../train/stranded.ts";
@@ -293,12 +296,13 @@ export class PrReads implements PageReader {
   }
 
   /** One PR's detail. */
-  detail(repo: string, number: number): Promise<Read<GhDetail>> {
-    const key = JSON.stringify([repo.toLowerCase(), number]);
+  detail(repo: string, number: number, version?: string): Promise<Read<GhDetail & { held?: boolean }>> {
+    const key = JSON.stringify([repo.toLowerCase(), number, version]);
     return this.cached(kept(this.service).details, key, DETAIL_TTL_MS, repo, async ({ github, auth }) => {
-      const d = readDetail(await pullDetail(github, auth, repo, number));
+      const raw = await pullDetail(github, auth, repo, number) as { labels?: { nodes?: { name: string }[] } };
+      const d = readDetail(raw);
       if (!d) throw new Error("shape");
-      return d;
+      return { ...d, held: raw.labels?.nodes?.some((l) => l.name.toLowerCase() === "hold") };
     }, (client) => client.detail(repo, number));
   }
 
@@ -698,6 +702,22 @@ function tellListed(call: Outside, project: ProjectRef, behind: Promise<boolean>
   });
 }
 
+function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?: boolean }> {
+  const closed = row.closedMs !== undefined ? isoMs(row.closedMs) : undefined;
+  const merged = row.landedSha !== undefined;
+  return { value: {
+    pull: {
+      number: row.number, title: row.title, isDraft: row.draft, headRefName: row.branch,
+      headRefOid: row.landing?.sha ?? row.tip ?? latest?.headSha ?? "",
+      state: merged ? "MERGED" : closed ? "CLOSED" : "OPEN",
+      createdAt: isoMs(row.createdMs), updatedAt: closed ?? latest?.updatedAt ?? isoMs(row.createdMs),
+      ...(closed && { closedAt: closed, ...(merged && { mergedAt: closed }) }), statusCheckRollup: [],
+    },
+    body: row.body, baseRefName: row.base, additions: 0, deletions: 0, changedFiles: 0, reviews: [],
+    held: row.labels.includes("hold"), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
+  } };
+}
+
 export async function prGet(
   deps: Deps,
   call: Outside,
@@ -705,8 +725,16 @@ export async function prGet(
   threadsBackend: ChangeThreads = defaultThreads(deps),
 ): Promise<PrGetOutput> {
   const { repo, number } = input;
-  const { project, changes } = await inTeam(call, async (tx) => ({ project: await owner(tx, call.caller, repo), changes: await prChanges(tx, repo, number) }));
-  const read = await new PrReads(deps, call.service, call.team).detail(repo, number);
+  const { project, changes, local, version } = await inTeam(call, async (tx) => {
+    const project = await owner(tx, call.caller, repo);
+    const changes = await prChanges(tx, repo, number);
+    const local = isOwn(number) ? await own.get(tx, repo, number) : undefined;
+    // An action on another instance also invalidates the cached label or open state.
+    const [last] = local ? [] : await tx<{ seq: string }[]>`select seq from change_history where repo = ${repo.toLowerCase()} and number = ${number} order by seq desc limit 1`;
+    return { project, changes, local, version: last?.seq };
+  });
+  const read: Read<GhDetail & { held?: boolean }> = local ? ownDetail(local, changes[0]) : isOwn(number) ? {} :
+    await new PrReads(deps, call.service, call.team).detail(repo, number, version);
   const detail = read.value;
   if (!detail && changes.length === 0) throw new ToolError("not_found", `${repo}#${number}: ${read.error ?? `${hostOf(repo).name} has no such PR.`}`, "pr_list shows the bot's PRs.");
   let loadedThreads: ChangeThread[] | undefined;
@@ -721,18 +749,24 @@ export async function prGet(
   // The landing of the head GitHub shows stands over a newer refusal of the same revision; a later push has none.
   const change = join.changeFor(detail?.pull, changes);
   const head = detail?.pull.headRefOid ?? change?.headSha ?? "";
-  const { pr, reviews, steps, assignment } = await inTeam(call, async (tx) => {
+  const { pr, reviews, steps, assignment, record, can } = await inTeam(call, async (tx) => {
     const { ctx } = await rowCtx(tx, call.caller, await prTasks(tx, call.caller, project), [repo], change ? [change] : []);
     const pr = join.row(repo, detail?.pull, change, ctx);
     if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
+    if (change) requireRole(call.caller, "read", change.projectRef.machineId);
     if (detail) await shipping(tx, call.clock.now(), [pr], new Map([[`${repo.toLowerCase()}#${number}`, head]]));
     // The council's one verdict, when the PR has one, stands for the agents' reviews; people's stay. Without one, each
     // agent's report is shown as it is: one reviewer's clean report is no approval of the PR (`commented`), and one
     // with a blocking finding, or an earlier one it says is still open, asks for changes.
-    const agents = pr.council === undefined ? await verdicts(tx, pr.url) : [];
+    const record = await recordOf(tx, pr, detail?.baseRefName ?? "", head, detail?.held, local ? change : undefined);
+    const can = await actions(tx, call.caller, project, pr, change, !!threadsBackend.own, detail?.body);
+    const agents = await verdicts(tx, pr.url);
     const reviews: PrReviewEntry[] = agents.map((v) => {
       const current = change && change.headSha === head ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;
       const reviewer = ctx.tasksById.get(v.taskId);
+      const agent = reviewer ? join.agentOf(reviewer, join.roleOf(reviewer)) : { taskId: v.taskId };
+      record.reviewers.push({ who: { agent }, ...(reviewer?.model && { model: reviewer.model }),
+        at: v.at, headSha: v.sha, verdict: requestsChanges(v.verdict) ? "changes_requested" : "commented" });
       return {
         verdict: requestsChanges(v.verdict) ? "changes_requested" : "commented",
         ...(reviewer ? { agent: join.agentOf(reviewer, join.roleOf(reviewer)) } : {}),
@@ -745,26 +779,39 @@ export async function prGet(
     });
     const assignment = call.service.registry.tools.has(REVIEW_AMEND) && change && detail?.pull.state.toUpperCase() === "OPEN" && !detail.pull.isDraft && head === change.headSha
       ? await reviewAssignment(tx, call, change) : undefined;
-    return { pr, reviews, assignment, steps: await history(tx, changes.map((c) => c.changeId)) };
+    return { pr, reviews: pr.council ? [] : reviews, record, can, assignment, steps: await history(tx, changes.map((c) => c.changeId)) };
   });
   if (detail) {
     for (const r of detail.reviews) {
       const entry = personReview(r, head);
-      if (entry) reviews.push(entry);
+      if (!entry) continue;
+      reviews.push(entry);
+      if (r.commit?.oid) record.reviewers.push({ who: entry.login ? { login: entry.login } : {}, at: entry.at, headSha: r.commit.oid, verdict: entry.verdict });
     }
   }
   reviews.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  if (local && detail) {
+    detail.pull.statusCheckRollup = record.checks.map(({ name, result, url, at }) => ({
+      name, conclusion: result, detailsUrl: url, completedAt: at,
+      status: ["queued", "pending", "requested", "waiting", "in_progress", "not_started", "skipped", "neutral"].includes(result) ? "queued" : "completed",
+    }));
+    pr.checks = join.checksSummary(detail.pull.statusCheckRollup);
+  }
   const checks = detail ? detail.pull.statusCheckRollup.map(join.check).filter((c) => c !== undefined).slice(0, 60) : [];
+  record.reviewers.sort((a, b) => a.at.localeCompare(b.at));
+  if (!local && ((!record.landed && checks.length) || !record.checks.length)) record.checks = checks.map((c) => ({
+    name: c.name, sha: head, result: c.conclusion ?? c.state, ...(c.url && { url: c.url }), ...(c.completedAt && { at: c.completedAt }),
+  }));
   // The train's own record of the commit it landed comes first: GitHub's can be stale or absent for a batch it closed.
   const mergeSha = (change?.state === "merged" ? change.mergedSha : undefined) ?? detail?.mergeCommit?.oid ?? change?.mergedSha;
   // Only GitHub documents pages of their own for these.
   const tabs = onGithub(repo) ? { files: `${pr.url}/files`, checks: `${pr.url}/checks` } : { files: pr.url, checks: pr.url };
   return {
-    pr,
+    pr, can, record,
     body: clip(redact(detail?.body ?? ""), 8000),
     ...(detail && detail.baseRefName !== "" ? { baseBranch: detail.baseRefName } : {}),
     ...sha(head),
-    ...(detail ? { additions: count(detail.additions), deletions: count(detail.deletions), changedFiles: count(detail.changedFiles) } : {}),
+    ...(detail && !local ? { additions: count(detail.additions), deletions: count(detail.deletions), changedFiles: count(detail.changedFiles) } : {}),
     checks,
     reviews: reviews.slice(0, 30),
     history: steps,

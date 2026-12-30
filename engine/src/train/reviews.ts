@@ -36,7 +36,7 @@ import { getCouncil, listRounds } from "./council_store.ts";
 import { amendmentOf, heldReview, mandated, openFindings, runHeld, runOf, saveRun } from "./plan.ts";
 import { answered, LIMIT_WAIT } from "./review_lead.ts";
 import { wake } from "./wake.ts";
-import { foundMerged, HEALED_DROP, healedDrop, scheduleStep, settleMerged } from "./merge.ts";
+import { foundMerged, HEALED_DROP, healedDrop, isHeld, scheduleStep, settleMerged } from "./merge.ts";
 import { proven } from "./landing.ts";
 import { reviewPatchId } from "./patch_id.ts";
 import { AlreadyOnBase, GithubUnavailable, type Pull } from "./host.ts";
@@ -779,7 +779,7 @@ export const passJob = (deps: TrainDeps) =>
     // Merged: by the train itself, or by someone else.
     const landed = pull?.merged ? await proven(deps.github, service, team, seen.change) : undefined;
     let green: boolean | undefined;
-    if (seen.check && pull?.state === "open" && !pull.merged && !pull.draft && !pull.labels?.some((label) => label.name === "hold") && pull.head.sha.toLowerCase() === seen.change.headSha) {
+    if (seen.check && pull?.state === "open" && !pull.merged && !pull.draft && !isHeld(pull) && pull.head.sha.toLowerCase() === seen.change.headSha) {
       const { repo, headSha } = seen.change;
       const checks = await deps.github.checks(service, team, repo, headSha, pull.base.ref).catch(() => undefined);
       const rules = checks && await fastOf(deps.github, service, team, repo, pull.base.ref).catch(() => undefined);
@@ -821,7 +821,7 @@ export const passJob = (deps: TrainDeps) =>
         return await schedulePass(tx, change, clock.now(), inSeconds, failed);
       }
       const checkedWriter = read && !read.draft && read.number === change.prNumber && read.head.ref === change.branch &&
-        read.head.repo?.full_name.toLowerCase() === change.repo && !read.labels?.some((label) => label.name === "hold") ? seen.change.taskId : undefined;
+        read.head.repo?.full_name.toLowerCase() === change.repo && !isHeld(read) ? seen.change.taskId : undefined;
       await look({ ...at, checkedWriter }, change, { inSeconds, unread: failed }, served);
       const current = await records.get(tx, changeId);
       if (current) await stillBlocked(at, current, read);
