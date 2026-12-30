@@ -7,7 +7,7 @@
 // - The background read after a task's end. Here it is a job (`tasks.keep`, an outside job: it waits on the machine
 //   with no transaction held), added by the end's own transaction (./tasks.ts `emit` and `keep`), so an instance that
 //   dies while it reads leaves the job, which another runs. A task that ended again since (continued, then ended once
-//   more) has its own job for that end: this one writes nothing.
+//   more) has its own job for that end. This one can still fill its own report.
 // - Its order against the end's stop (the hub reads first and stops after). Here a stop of an ended agent that finds
 //   its read not done hands itself to that read (./tasks.ts `handOver`), which adds it at its end: the box on fleetd's
 //   computers isn't put to sleep under the read, and the stop waits no longer than the read's bounded steps.
@@ -26,7 +26,7 @@
 import type { Task, TaskFile, TaskResult, ThreadRef, WorkStep } from "fleetd/contracts";
 import { cursorOf, fitPage, stepOf, WORK_PAGE_MAX_BYTES } from "fleetd/hub/agents/paging";
 import { parts as partsOf } from "fleetd/hub/chat/parts";
-import { resultText, TAIL_MAX } from "fleetd/hub/tasks/render";
+import { fullResultText, resultText, TAIL_MAX } from "fleetd/hub/tasks/render";
 import { commitsArgv, commitsOf, filesArgv, filesOf, KEPT_FOR_MS, KEPT_STEPS, keptPage, keptSteps, pathBatches } from "fleetd/hub/tasks/kept_rules";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -36,7 +36,7 @@ import { cmdCheck } from "../chat/cmd.ts";
 import { wholeReply } from "../plugs/tasks.ts";
 import { executors } from "./executor/index.ts";
 import { within } from "./resume.ts";
-import { retold, wholeResult } from "./quiet_end.ts";
+import { retold, type TurnReports, wholeResult } from "./quiet_end.ts";
 import { emit, KEEP, type Keep, keptThen, locked, type Whole, write } from "./tasks.ts";
 
 export { KEEP };
@@ -73,7 +73,8 @@ export const keepJob = outsideJob(async ({ team, service, clock }, job) => {
   const task = row?.data;
   const ended = stillEnded(task, at) ? task : undefined;
   // First and in a transaction of its own, so its lead's line, held a few seconds for its wake, says it whole.
-  if (ended && whole) await fill(service, team, clock, ended, whole);
+  const thread = whole?.thread ?? ended?.threadRef;
+  if (whole && thread) await fill(service, team, clock, taskId, at, thread, whole);
   const steps = ended && (await stepsOf(service, team, ended.threadRef));
   const work = ended?.kind === "write" ? await gitOf(service, team, ended) : undefined;
   await service.db.transaction(team, async (tx) => {
@@ -96,32 +97,41 @@ export const keepJob = outsideJob(async ({ team, service, clock }, job) => {
  * The ended task's result made again from its reply read whole off its session (the hub's `fill`): its tail cut in its
  * middle, its whole for `agents` with its taskId, and its lead's line while that is still held. Nothing when the
  * machine can't say in WHOLE_READ_MS, the reply it has is another (one that doesn't end as the summary did), it is
- * no longer than what the end had, or the task ended again since.
+ * no longer than what the end had, or the turn is no longer kept.
  */
-async function fill(service: Service, team: string, clock: Clock, ended: Task & { threadRef: ThreadRef }, whole: Whole): Promise<void> {
+async function fill(service: Service, team: string, clock: Clock, taskId: string, at: string, thread: ThreadRef, whole: Whole): Promise<void> {
   const reply =
-    ended.threadRef.machineId === RUNNER_ID
-      ? await service.db.transaction(team, (tx) => wholeReply(tx, ended.threadRef.threadId, whole.ends))
-      : await within(WHOLE_READ_MS, executors(service).views.latestText(team, ended.threadRef)).catch(() => undefined);
+    thread.machineId === RUNNER_ID
+      ? await service.db.transaction(team, (tx) => wholeReply(tx, thread.threadId, whole.ends))
+      : await within(WHOLE_READ_MS, executors(service).views.latestText(team, thread, whole.ends, whole.runId));
   if (reply === undefined || !reply.trim().endsWith(whole.ends)) return;
   const text = [reply.trim(), ...whole.after].filter((s) => s !== "").join("\n\n");
-  const n = numberOf("T", ended.taskId) ?? 0;
+  const n = numberOf("T", taskId) ?? 0;
   await service.db.transaction(team, async (tx) => {
-    const now = await locked(tx, n);
-    if (!stillEnded(now, ended.endedAt ?? "") || !now.result) return;
-    // What the end made the result from: its whole when the tail was cut, else the tail itself.
-    const [was] = await tx<{ full: string | null }[]>`select full_result as full from tasks where n = ${n}`;
-    if (text.length <= (whole.before ? now.result.tail : was?.full ?? now.result.tail).length) return;
+    const [row] = await tx<{ data: Task; full_result: string | null; turn_reports: TurnReports | null }[]>`
+      select data, full_result, turn_reports from tasks where n = ${n} for update`;
+    const now = row?.data;
+    if (!row || !now?.result) return;
+    const prior = row.turn_reports?.prior.find(p => p.at === at);
+    const original = prior ? whole.result : now.result;
+    if (original?.at !== at || text.length <= (prior?.text ?? row.full_result ?? original.tail).length) return;
     const tail = resultText(text, TAIL_MAX);
-    const full = wholeResult(whole.before, text);
-    const parts = await show(tx, now.projectRef, partsOf(tail));
-    const { parts: _was, ...rest } = now.result;
-    const result: TaskResult = { ...rest, tail, ...(parts?.some((p) => p.block !== undefined) ? { parts } : {}) };
-    const next: Task = { ...now, result };
-    await write(tx, next);
-    await tx`update tasks set full_result = ${full ?? null} where n = ${n}`;
-    await retold(tx, clock, next, result, whole.escalated, full);
-    await emit(tx, clock, next, "task.kept", `${ended.taskId} kept its whole result: ${next.title}`);
+    const full = fullResultText(text);
+    const result = { ...original, tail };
+    if (prior) {
+      prior.text = full ?? text;
+      await tx`update tasks set turn_reports = ${row.turn_reports}::jsonb where n = ${n}`;
+    } else {
+      const parts = await show(tx, now.projectRef, partsOf(tail));
+      delete result.parts;
+      if (parts?.some(p => p.block !== undefined)) result.parts = parts;
+      await write(tx, { ...now, result });
+      await tx`update tasks set full_result = ${full ?? null} where n = ${n}`;
+    }
+    const waits = prior ? prior.waits : row.turn_reports?.waits;
+    const combined = wholeResult(row.turn_reports, prior ? row.full_result ?? undefined : full, now.result);
+    await retold(tx, now, result, whole.escalated, waits, combined);
+    await emit(tx, clock, now, "task.kept", `${taskId} kept its whole result: ${now.title}`);
   });
 }
 

@@ -287,8 +287,12 @@ export async function send(run: SendRun, by: By, req: SteerRequest): Promise<Ste
   if (!text) throw invalid("The steer has no text.");
   const [existing] = await tx<{ data: Steer }[]>`select data from steers where request = ${crid}`;
   if (existing) return existing.data;
-  if (to.task?.kind === "review" && to.task.state === "done" && !(await currentReviewer(tx, to.task.taskId, now))) {
-    throw invalid("This reviewer has finished and can't take more questions.", "Use review_read for its evidence or start a new read agent to investigate.");
+  if (to.task?.kind === "review" && to.task.state === "done") {
+    // A standalone review has no train assignment. Its verdict still closes it.
+    const [verdict] = await tx`select 1 from review_verdicts where task_id = ${to.task.taskId} limit 1`;
+    if (verdict || !(await currentReviewer(tx, to.task.taskId, now))) {
+      throw invalid("This reviewer has finished and can't take more questions.", "Use review_read for its evidence or start a new read agent to investigate.");
+    }
   }
   const draft: Omit<Steer, "id"> = {
     target: req.target,

@@ -51,28 +51,36 @@ function resultLines(task: Task, result: TaskResult, escalated: boolean, waits: 
 
 /** A better copy of the same turn (fill or the quiet sweep) replaces its pending line. */
 const foldOf = (taskId: string) => `task:${taskId}`;
+const priorFold = (taskId: string, at: string) => `turn:${taskId}:${at}`;
 
-/** A new turn must leave the previous turn's unread line in place. Keep its text for agents too,
- * even if the lead took the quiet line while the task was waiting. */
-export async function previousReport(tx: Tx, task: Task): Promise<string | undefined> {
-  if (!task.result || task.helperOf) return;
+/** Independent of the sweep and the lead's queue. The current turn lives in result and full_result. */
+export type TurnReports = { waits?: string; prior: { at: string; text: string; waits?: string }[] };
+
+/** Keep earlier turns of a waiting task, and any final result the lead has yet to read. A delayed
+ * machine read can still address that turn's line after the next one takes its place. */
+export async function previousReports(tx: Tx, task: Task): Promise<TurnReports["prior"]> {
+  if (!task.result || task.helperOf) return [];
   const r = task.projectRef;
-  const [previous] = await tx<{ full: string | null }[]>`
+  const [previous] = await tx<{ full: string | null; reports: TurnReports | null }[]>`
     with pending as (
-      update lead_triggers set trigger = trigger - 'fold'
+      update lead_triggers set trigger = jsonb_set(trigger, '{fold}', to_jsonb(${priorFold(task.taskId, task.result.at)}::text))
       where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${foldOf(task.taskId)}
       returning 1
     )
-    select full_result as full from tasks where n = ${numberOf("T", task.taskId) ?? null}
-      and (quiet_end_at is not null or exists (select 1 from pending))`;
-  return previous ? previous.full ?? task.result.tail : undefined;
+    select full_result as full, turn_reports as reports from tasks where n = ${numberOf("T", task.taskId) ?? null}
+      and (turn_reports ->> 'waits' is not null or quiet_end_at is not null or exists (select 1 from pending))`;
+  if (!previous) return [];
+  const prior = previous.reports?.prior ?? [];
+  const text = previous.full ?? task.result.tail;
+  if (text && prior.reduce((n, p) => n + p.text.length + 2, 0) < FULL_RESULT_CAP) prior.push({ at: task.result.at, text, waits: previous.reports?.waits });
+  return prior;
 }
 
 /** Only the latest turn goes in result.tail and its wake. The per-task read keeps both turns. */
-export function wholeResult(before: string | undefined, text: string): string | undefined {
-  if (!before) return fullResultText(text);
-  const both = [before, text].filter(Boolean).join("\n\n");
-  return fullResultText(both) ?? both;
+export function wholeResult(reports: TurnReports | null, full: string | undefined, result?: TaskResult): string | undefined {
+  if (!reports?.prior.length) return full;
+  const text = [...reports.prior.map(p => p.text), full ?? result?.tail].filter(Boolean).join("\n\n");
+  return fullResultText(text) ?? text;
 }
 
 const resultIdentity = (task: Task, result: TaskResult) => task.kind === "read" && result.status === "done"
@@ -97,23 +105,28 @@ const stillWaits = async (tx: Tx, clock: Clock, task: Task, result: TaskResult, 
  * final result wakes it; a turn it ended while it still waits is a quiet line. `prBefore`: the PR its lead knew of
  * before this turn, which a PR its lookup finds now is new against.
  */
-export async function endTold(tx: Tx, clock: Clock, task: Task, result: TaskResult, escalated: boolean, prBefore: string | undefined, fullResult?: string): Promise<void> {
+export async function endTold(
+  tx: Tx, clock: Clock, task: Task, result: TaskResult, escalated: boolean, prBefore: string | undefined,
+  { full, prior = [], monitor }: { full?: string; prior?: TurnReports["prior"]; monitor?: boolean } = {},
+): Promise<void> {
   const n = numberOf("T", task.taskId) ?? null;
   // A reply to its lead's or a person's words wakes the lead whatever it still waits on; the mark goes with this end.
   const reply = (await tx`update tasks set reply_due = false where n = ${n} and reply_due returning n`).length > 0;
   // The train delivers its own findings and missing-verdict decisions. A routine review end is not a lead turn.
   // Reviews the lead asked for separately, and explicit replies, still go to it.
   if (!reply && task.kind === "review" && (await isReviewer(tx, task.taskId))) return;
-  const waits = await stillWaits(tx, clock, task, result, escalated);
+  const waits = monitor ? "a Monitor" : await stillWaits(tx, clock, task, result, escalated);
+  const reports = waits || prior.length ? { waits, prior } : null;
+  const fullResult = full && wholeResult(reports, full, result);
   const fold = foldOf(task.taskId);
   if (waits === undefined || reply || endWakesLead(result, escalated, waits)) {
-    await tx`update tasks set quiet_end_at = null, quiet_pr = null, quiet_idle = false where n = ${n}`;
+    await tx`update tasks set turn_reports = ${reports}::jsonb, quiet_end_at = null, quiet_pr = null, quiet_idle = false where n = ${n}`;
     // A reply still says what the task waits on (as on the hub): it isn't finished while that may wake it.
     await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "task_result", workstreamId: task.workstreamId, text: resultLines(task, result, escalated, waits, fullResult), fold, ...resultIdentity(task, result) });
     await owe(tx, clock, task, result.at);
     return;
   }
-  await tx`update tasks set quiet_end_at = ${result.at}, quiet_pr = ${prBefore ?? null}, quiet_idle = false where n = ${n}`;
+  await tx`update tasks set turn_reports = ${reports}::jsonb, quiet_end_at = ${result.at}, quiet_pr = ${prBefore ?? null}, quiet_idle = false where n = ${n}`;
   await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "quiet", workstreamId: task.workstreamId, text: resultLines(task, result, escalated, waits, fullResult), fold });
   await sweepDue(tx);
 }
@@ -130,12 +143,13 @@ export async function endsUntold(tx: Tx, r: ProjectRef): Promise<Set<string>> {
  * Task `task`'s result made again (`result`, its reply read whole, ./kept.ts): the line of its end still held for its
  * lead's wake says it in its place, unless that wake went already. `escalated`: the line said the task was not resumed.
  */
-export async function retold(tx: Tx, clock: Clock, task: Task, result: TaskResult, escalated: boolean, fullResult?: string): Promise<void> {
+export async function retold(tx: Tx, task: Task, result: TaskResult, escalated: boolean, waits: string | undefined, fullResult?: string): Promise<void> {
   const r = task.projectRef;
-  // A reply's line keeps saying what the task still waits on.
-  const text = resultLines(task, result, escalated, await stillWaits(tx, clock, task, result, escalated), fullResult);
+  const current = task.result?.at === result.at;
+  const fold = current ? foldOf(task.taskId) : priorFold(task.taskId, result.at);
+  const text = resultLines(task, result, escalated, waits, fullResult);
   await tx`update lead_triggers set trigger = jsonb_set(trigger, '{text}', to_jsonb(${text}::text))
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${foldOf(task.taskId)}`;
+    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${fold}`;
 }
 
 /**

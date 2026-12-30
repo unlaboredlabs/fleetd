@@ -11,7 +11,9 @@ import type { Instance } from "../../src/instance.ts";
 import * as store from "../../src/tasks/executor/store.ts";
 import { stopsSettled } from "../../src/tasks/follow.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
-import { FOLLOW } from "../../src/tasks/tasks.ts";
+import { FLUSH_JOB, wakeLead } from "../../src/leads/lead_wakes.ts";
+import { ports } from "../../src/leads/ports.ts";
+import { FOLLOW, KEEP, wakeMonitor } from "../../src/tasks/tasks.ts";
 import { taskList } from "../../src/tasks/calls/list.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { instance, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
@@ -67,45 +69,94 @@ const live = (t: TestTeam, via: Instance) => until(async () => (await via.servic
 const ended = (sessionId: string, runId: string, status: "failed" | "interrupted", end: "exited" | "requested"): SessionSummary =>
   session(sessionId, { status, latestRun: { id: runId, status, ordinal: 1, endedAt: LATER, end }, latestAssistantTail: "Halfway there.", updatedAt: LATER });
 
-test.each([false, true])("a Monitor wake leaves the report and closing note for the lead once each (read early: %s)", async (early) => {
-  const t = await a(early ? "monitor-read" : "monitor-report");
-  const report = "Order report. " + "Details. ".repeat(260) + "One mismatch.";
-  const note = "Monitor finished.";
-  const node = launchAgent({
-    onCall: call => call.op === "follow" ? {
-      kind: "snapshot", summary: completed(call.sessionId, "first"), items: [], runs: [], truncated: false,
-      messages: [{ id: "report", runId: "first", role: "assistant", text: report, createdAt: LATER }],
-    } : "default",
-  });
-  const m = await online(t, 0, node.answer);
-  await live(t, two);
-  const task = await starts(two.service).create(t.id, { projectRef: t.projectRef, workstreamId: t.workstreamId, title: "Check orders", kind: "read", prompt: "Check the orders." });
-  await starts(two.service).start(t.id, task.taskId);
-  const { sessionId, runId } = launches(m)[0]!;
-  const read = () => taskList(one.service, t.id, { projectRef: t.projectRef, agent: { kind: "lead" }, by: "lead:devbox/p1" }, { taskId: task.taskId });
-  node.say(m, { ...completed(sessionId, runId), latestAssistantTail: "…" + report.slice(-1999), watchingUntil: new Date(clock.now() + 60_000).toISOString() });
-  await t.said(2);
-  await work(two);
-  expect((await read()).fullResult).toBe(report);
-  const first = await t.wakes();
-  expect(first.map(w => w.line)).toEqual(["quiet"]);
-  if (early) await db.admin`delete from lead_triggers where team_id = ${t.id}`;
-
-  clock.at++;
-  node.say(m, running(sessionId, "monitor"));
-  await t.said(3);
-  await work(one);
-  node.say(m, { ...completed(sessionId, "monitor"), latestAssistantTail: note });
-  await t.said(4);
-  await work(two);
-  m.node.close();
-  const last = await t.wakes();
-  expect(last.at(-1)?.line).toBe("task_result");
-  const lines = [...(early ? first : []), ...last].map(w => w.text).join("\n");
-  for (const text of ["Order report.", "One mismatch.", note]) expect(lines.split(text), text).toHaveLength(2);
-  expect(lines).toContain("fullResult");
-  expect((await read()).fullResult).toBe(`${report}\n\n${note}`);
-});
+test.each(["unread", "early read and sweep", "wake before follower", "fetch while running", "fetch after closing"])(
+  "a Monitor wake leaves the report and closing note for the lead once each (%s)", async (timing) => {
+    const t = await a("monitor-" + timing.replaceAll(" ", "-"));
+    const queued = timing === "wake before follower";
+    const deferred = timing.startsWith("fetch");
+    const report = "Order report. " + (queued ? "" : "Details. ".repeat(260)) + "One mismatch.";
+    const note = "Monitor finished.";
+    const node = launchAgent({
+      send: true,
+      onCall: (call, m) => call.op === "follow" ? {
+        kind: "snapshot", summary: completed(call.sessionId, launches(m)[0]!.runId), items: [], runs: [], truncated: false,
+        messages: [{ id: "report", runId: launches(m)[0]!.runId, role: "assistant", text: report, createdAt: LATER }],
+      } : "default",
+    });
+    const m = await online(t, 0, node.answer);
+    await live(t, two);
+    const task = await starts(two.service).create(t.id, { projectRef: t.projectRef, workstreamId: t.workstreamId, title: "Check orders", kind: "read", prompt: "Check the orders." });
+    await starts(two.service).start(t.id, task.taskId);
+    const { sessionId, runId } = launches(m)[0]!;
+    const read = () => taskList(one.service, t.id, { projectRef: t.projectRef, agent: { kind: "lead" }, by: "lead:devbox/p1" }, { taskId: task.taskId });
+    const sent: string[] = [];
+    const lead = ports(one.service);
+    const turns = lead.turns;
+    lead.turns = { ...turns, send: async (_, __, message) => { sent.push(message); return { queued: false }; } };
+    const flush = async () => {
+      await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${FLUSH_JOB}`;
+      await work(one);
+      expect(await t.wakes()).toEqual([]);
+    };
+    try {
+      await one.service.db.transaction(t.id, async tx => {
+        await tx`insert into leads (machine_id, project_id, thread_id, started_at, last_wake_at, session_generation)
+          values ('devbox', 'p1', 'lead', '2031-05-01', '2031-05-01', 1)`;
+        await tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data) values ('devbox', 'lead', 'p1', '', '{"status":"idle"}')`;
+      });
+      node.say(m, { ...completed(sessionId, runId), latestAssistantTail: queued ? report : "…" + report.slice(-1999), watchingUntil: new Date(clock.now() + 60_000).toISOString() });
+      await t.said(2);
+      if (queued) {
+        await two.service.db.transaction(t.id, tx => wakeMonitor(tx, clock, { machineId: "devbox", threadId: sessionId }, "Job ended", "monitor"));
+      } else if (deferred) {
+        await two.jobs();
+        const held = await db.admin`update jobs set due_at = now() + interval '1 hour' where team_id = ${t.id} and kind = ${KEEP} returning 1`;
+        expect(held).toHaveLength(1);
+      } else {
+        await work(two);
+        expect((await read()).fullResult).toBe(report);
+        expect((await t.wakes()).map(w => w.line)).toEqual(["quiet"]);
+      }
+      if (timing === "early read and sweep") {
+        await one.service.db.transaction(t.id, tx => wakeLead(tx, clock, t.projectRef, { kind: "line", line: "train", text: "Other news" }));
+        await flush();
+        expect(sent.join("")).toContain("Order report.");
+      }
+      clock.at++;
+      if (queued) await work(two);
+      else node.say(m, running(sessionId, "monitor"));
+      await t.said(3);
+      await work(one);
+      expect((await t.task()).state).toBe("running");
+      if (timing === "early read and sweep") {
+        await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = 'tasks.quiet_ends'`;
+        await work(one);
+      }
+      const fetch = async () => {
+        await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${KEEP}`;
+        await work(two);
+      };
+      if (timing === "fetch while running") {
+        await fetch();
+        expect((await read()).fullResult).toBe(report);
+      }
+      // The late read sees a newer assistant message in the same session.
+      m.tell(sessionId, { type: "message", id: "note", runId: "monitor", role: "assistant", text: note, createdAt: LATER });
+      node.say(m, { ...completed(sessionId, "monitor"), latestAssistantTail: note });
+      await t.said(4);
+      await work(two);
+      if (timing === "fetch after closing") await fetch();
+      await flush();
+      const lines = sent.join("\n");
+      for (const text of ["Order report.", "One mismatch.", note]) expect(lines.split(text), text).toHaveLength(2);
+      if (!queued) expect(lines).toContain("fullResult");
+      expect((await read()).fullResult).toBe(`${report}\n\n${note}`);
+    } finally {
+      lead.turns = turns;
+      m.node.close();
+    }
+  },
+);
 
 test("a task whose run died is queued to recover, with why and when, and until then nothing tries it: no message, no launch in a new thread", async () => {
   const t = await a("dies");
