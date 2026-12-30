@@ -63,14 +63,14 @@ export const mayStop = (rule: BranchRule, land: boolean): boolean => !MET.has(ru
 /** The page an admin changes `rule` on. */
 function ruleUrl(repo: string, rule: BranchRule): string {
   const of = rule.ruleset_source_type === "Organization" && rule.ruleset_source ? `organizations/${rule.ruleset_source}` : repo;
-  return `https://github.com/${of}/settings/rules${rule.ruleset_id === undefined ? "" : `/${rule.ruleset_id}`}`;
+  return `https://${hostOf(repo).key}/${of}/settings/rules${rule.ruleset_id === undefined ? "" : `/${rule.ruleset_id}`}`;
 }
 
 /** Why the host's rules keep `repo` on pull requests; undefined when they don't. */
 function ruledOut(repo: string, { base, rules, landRules, classic, archived, canPush }: LandingFacts): RepoLandingCant | undefined {
   if (archived) return { why: "no_push", line: `${repo} is archived on GitHub, so nothing can land in it.` };
   if (canPush === false) return { why: "no_push", line: `fleetd's app may not push to ${repo}. An admin of the repo can give it write access on GitHub.` };
-  const classicUrl = `https://github.com/${repo}/settings/branches`;
+  const classicUrl = `https://${hostOf(repo).key}/${repo}/settings/branches`;
   const needsPr = rules.find((r) => r.type === "pull_request");
   if (needsPr || classic?.needsPr) {
     return { why: "rule_needs_pr", line: `GitHub's rules for ${base} only accept pull requests. An admin of the repo can change that on GitHub.`, url: needsPr ? ruleUrl(repo, needsPr) : classicUrl };
