@@ -735,6 +735,23 @@ test("claude: an interrupt during the first edit check before RunStarted does no
   expect(models(service)).toBe(1);
 }, 15000);
 
+test("claude: shutdown before RunStarted after a later Send now still counts the first run", async () => {
+  const service = new Service();
+  service.reply = spent.claude;
+  service.hold = true;
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "first", mode: "plain" } });
+  await until(() => !!service.through && models(service) === 1);
+  f.client.send({ Send: { text: "finish", run_id: "second", mode: "now" } });
+  await Bun.sleep(50);
+  f.client.send({ Shutdown: { grace: { secs: 2, nanos: 0 } } });
+  await Bun.sleep(50);
+  service.hold = false;
+  service.through!();
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["first", took.claude]]);
+}, 15000);
+
 test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
   const usage = [
     [{ type: "response.completed", response: { usage: { input_tokens: 300_000, output_tokens: 40 } } }, { inputTokens: 300_000, longInputTokens: 300_000, longOutputTokens: 40 }],

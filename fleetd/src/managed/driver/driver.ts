@@ -111,7 +111,7 @@ export class ProgramHost {
     const cleanup = () => {
       if (this.#gone) return;
       this.#gone = true;
-      this.#waitingRun?.resolve(this.#pending[0] ?? this.#ran);
+      this.#waitingRun?.resolve(undefined);
       this.#waitingRun = undefined;
       this.#monitors?.stop();
       commands?.close();
@@ -189,7 +189,7 @@ export class ProgramHost {
         // Shutdown must also reach the child if an interrupt is waiting on a lost link.
         if (cmd !== "Interrupt" && "Shutdown" in cmd) {
           this.#closing = true;
-          this.#waitingRun?.resolve(this.#pending[0] ?? this.#ran);
+          this.#waitingRun?.resolve(undefined);
           this.#waitingRun = undefined;
           monitors.stop();
           for (const stop of this.#unused) stop();
@@ -212,6 +212,8 @@ export class ProgramHost {
     if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
       this.#retry = undefined;
+      this.#waitingRun?.resolve(undefined);
+      this.#waitingRun = undefined;
       this.#monitors?.cancel();
       for (const stop of this.#unused) stop();
       await this.#ops.stop(false);
@@ -407,6 +409,7 @@ export class ProgramHost {
     const stopped = () => this.#gone || this.#ops.stopping || epoch !== this.#ops.epoch;
     const send = Promise.withResolvers<boolean | string>();
     let ran: { id: string; ms: number } | Promise<{ id: string; ms: number } | undefined> | undefined;
+    let fallback: { id: string; ms: number } | undefined;
     let model = "";
     const saved = this.#ordered(async () => {
       const bytes = new Uint8Array(await request.clone().arrayBuffer());
@@ -425,7 +428,12 @@ export class ProgramHost {
       if (prior !== undefined && (once || prior !== actions)) return send.resolve(false);
       if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
       if (stopped()) return send.resolve(false);
-      ran = this.#active ? this.#ran : (this.#waitingRun ??= Promise.withResolvers()).promise;
+      if (this.#active) {
+        ran = this.#ran;
+      } else {
+        fallback = this.#pending[0] ?? this.#ran;
+        ran = (this.#waitingRun ??= Promise.withResolvers()).promise;
+      }
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
       const mask = relayed || !json.length ? undefined : this.options.requestMasker();
@@ -448,7 +456,7 @@ export class ProgramHost {
       this.#unused.add(stop);
       void usage.then(async usage => {
         this.#unused.delete(stop);
-        const who = ran instanceof Promise ? await ran : ran;
+        const who = (ran instanceof Promise ? await ran : ran) ?? fallback;
         if (usage && who) this.#count(who, model, usage);
       });
     } };
