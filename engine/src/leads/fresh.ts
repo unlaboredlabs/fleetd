@@ -91,7 +91,7 @@ import { ownAgain, ownNext, ownWaiting } from "./own_turn.ts";
 import { prompts } from "./prompts.ts";
 import { replayTurns, stoppedSince } from "./recovery.ts";
 import { carriedInto } from "./reply.ts";
-import { aheadStale, aheadUnrun, endAhead, launchedOf, launchRefusal, locked, moveBusy, relaunch, sessionSettings, stagedFolderChanged, switchBlocker, switchLaunch } from "./start.ts";
+import { aheadStale, aheadUnrun, endAhead, endReplaced, launchedOf, launchRefusal, locked, moveBusy, relaunch, sessionSettings, stagedFolderChanged, switchBlocker, switchLaunch } from "./start.ts";
 
 /** A lead idle this long has lost its prompt cache: its next turn starts a fresh session (the hub's LEAD_FRESH_AFTER_MS). */
 export const FRESH_AFTER_MS = 3_600_000;
@@ -605,8 +605,8 @@ async function freshIf(
     console.info(`leads: ${team}: the lead of ${r.machineId}/${r.projectId} starts a fresh session: ${plan.why}${plan.unrun ? " (its session started ahead ends unrun)" : ""}`);
     const text = plan.tail === undefined ? first.trim() : `${plan.tail}\n\n${first.trim()}`;
     const lead = await relaunch(service, team, r, plan.lead.sessionGeneration + 1, text, plan.origin, asked, claim, results);
-    // The session started ahead never ran a turn: it ends, its computer with it, off the message's way.
-    if (plan.unrun) void endAhead(service, team, plan.lead);
+    // The session before ends, off the message's way: one started ahead never ran a turn, and its computer goes with it.
+    void (plan.unrun ? endAhead : endReplaced)(service, team, plan.lead);
     const changed = plan.changed;
     const called = (name: string) => (changed ? calledIn(changed.now, name) : name);
     const split = changed ? connectedSplit(newSince(changed.now, changed.before), plan.failed, called) : undefined;
@@ -888,7 +888,9 @@ export async function switchIfDue(service: Service, team: string, r: ProjectRef,
           await ownAgain(tx, clock, r, thread, runs);
           return startedAgainText(tx, r);
         });
-        return await relaunch(service, team, r, go.lead.sessionGeneration + 1, first.text, first.origin);
+        const lead = await relaunch(service, team, r, go.lead.sessionGeneration + 1, first.text, first.origin);
+        void endReplaced(service, team, go.lead);
+        return lead;
       }
       const candidate = go.candidate;
       if (candidate) {
