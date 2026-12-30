@@ -310,7 +310,7 @@ const options = of(
     "files-with-matches filter find-copies find-copies-harder find-renames first-parent fixed-strings fixup follow force force-if-includes force-with-lease format " +
     "full-index full-name function-context get get-all get-regexp git-common-dir git-dir git-path graph grep hard heads histogram ignore-all-space ignore-blank-lines " +
     "ignore-case ignore-space-at-eol ignore-space-change ignored include-untracked index invert-grep is-ancestor is-bare-repository is-inside-work-tree " +
-    "is-shallow-repository keep keep-index left-right line-number list local long mainline match max-count merge merged merges message minimal mixed modified name-only " +
+    "is-shallow-repository keep keep-index left-right line-number list local long mainline match max-count merge merge-base merged merges message minimal mixed modified name-only " +
     "name-status no-abbrev no-abbrev-commit no-color no-commit no-decorate no-detach no-edit no-ext-diff no-ff no-gpg-sign no-index no-merged no-merges no-notes " +
     "no-patch no-prefix no-rebase no-renames no-stat no-tags no-textconv no-track no-verify no-walk not notes numbered numstat oneline orphan others ours output " +
     "parents patch patience path-format perl-regexp pickaxe-all pickaxe-regex points-to porcelain prefix pretty prune quiet raw rebase refs relative remotes " +
