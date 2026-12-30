@@ -4,8 +4,10 @@
 // merges it; the watch (./watch.ts) follows the base after a merge. `trainArea` takes what the train
 // reaches in other areas and GitHub (./host.ts, and the watch's ./watched.ts), so tests give stand-ins; `area` is the
 // service's own.
+import hostPr from "../../migrations/202612301740_train_host_pr.sql" with { type: "text" };
+import { CLOSE_DRAFT, closeDraft } from "./draft.ts";
 import history from "../../migrations/202612301700_train_change_history.sql" with { type: "text" };
-import { stopChange, undoChange } from "./actions.ts";
+import { openOnHost, stopChange, undoChange } from "./actions.ts";
 import ownChanges from "../../migrations/202612301245_train_own_changes.sql" with { type: "text" };
 import { type Area, outside as outsideTool } from "../area.ts";
 import { ADMIT_JOB, changesList, ENQUEUE_JOB, enqueueJob, FUNDING_ADMIT_JOB, prMerge, prPriority, type TrainDeps } from "./changes.ts";
@@ -30,7 +32,7 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
   const threads = deps.threads ?? defaultThreads();
   return {
     name: "train",
-    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }, { name: "202612301700_train_change_history", sql: history }],
+    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }, { name: "202612301700_train_change_history", sql: history }, { name: "202612301740_train_host_pr", sql: hostPr }],
     abilities: [
       REVIEW_LIMIT_NOTICE, REVIEW_PLANS, REVIEW_MANDATES, REVIEW_FUNDING, REVIEW_PARTIAL, REVIEW_DELIVERY, REVIEW_AUTO_WAIT, REVIEW_KEY_DISPATCH,
       ...(amendmentContract ? [REVIEW_AMEND_REVISION] : []),
@@ -44,6 +46,7 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
       pr_merge: prMerge,
       pr_hold: outsideTool((call, input) => stopChange(deps, call, input, input.hold ? "held" : "released")),
       pr_withdraw: outsideTool((call, input) => stopChange(deps, call, input, "withdrawn")),
+      pr_open_on_host: outsideTool((call, input) => openOnHost(deps, call, input)),
       pr_undo: outsideTool((call, input) => undoChange(deps, after, call, input)),
       pr_comment: outsideTool((call, input) => prComment(threads, call, input)),
       pr_thread_resolve: outsideTool((call, input) => prThreadResolve(threads, call, input)),
@@ -51,6 +54,7 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
       review_choose: outsideTool((call, input) => toolChoose(call.service, call.team, councilGate(deps, call.service, call.team), call.caller, input as unknown as Record<string, unknown>)),
     },
     jobs: each(everyBot("a repository's merge train carries every bot's changes, in one order"), {
+      [CLOSE_DRAFT]: closeDraft(deps.github),
       [START_REVIEW_LEAD]: startReviewLead, [ADMIT_JOB]: admitJob(deps, after.reverts), [PASS_JOB]: passJob(deps), [SPAWN_JOB]: spawnJob(deps), [REQUIRED_SPAWN_JOB]: spawnJob(deps),
       [FUNDING_ADMIT_JOB]: admitJob(deps, after.reverts), [FUNDING_PASS_JOB]: passJob(deps), [KEY_PASS_JOB]: passJob(deps), [RESTORED_SPAWN_JOB]: spawnJob(deps),
       [STEP_JOB]: stepJob(deps), [POST_JOB]: postJob(deps), [CANCEL_JOB]: cancelJob(deps), [NUDGE_JOB]: nudgeJob, [PEOPLE_JOB]: peopleJob(deps, (tx, team, service, change) => lookAt(tx, team, service, deps, change)), [WATCH_JOB]: watchJob(deps, after), [REGEN_JOB]: regenJob(deps, (tx, repo, atMs) => scheduleStep(tx, repo, atMs)), [READY_JOB]: readyJob(deps), [ENQUEUE_JOB]: enqueueJob(deps), [screens.SCREENS_JOB]: screens.screensJob(deps), [screens.SCREENS_WATCH_JOB]: screens.watchJob(deps), [screens.SCREENS_POST_JOB]: screens.postJob(deps) }),

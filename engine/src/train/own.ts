@@ -2,7 +2,7 @@
 // here for one that has none. The train's own row of it (`changes`, ./records.ts) is the same as a pull request's and
 // names it by its number (`ownNumber`, fleetd/shared/git_host). Every function runs in the caller's transaction as the
 // team; a repo is stored lowercased, as the train has it.
-import { changeLabel, ownNumber } from "fleetd/shared/git_host";
+import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import { next, type Tx } from "../area.ts";
 
 export type OwnChange = {
@@ -15,6 +15,10 @@ export type OwnChange = {
   taskId?: string;
   draft: boolean;
   labels: string[];
+  hostMarker?: string;
+  hostPr?: number;
+  hostClosed?: boolean;
+  hostHold?: boolean;
   /** The branch's newest commit seen that wasn't on the base yet. */
   tip?: string;
   /** The commit that would land: `tip`, the branch's, as one commit on `base`, the base branch's. */
@@ -29,11 +33,12 @@ export type OwnChange = {
 };
 type Row = {
   repo: string; number: string; branch: string; base: string; title: string; body: string; task_id: string | null; draft: boolean; labels: string[];
+  host_marker: string | null; host_pr: string | null; host_closed: boolean; host_hold: boolean;
   tip: string | null; landing_sha: string | null; landing_base: string | null; tried: string[]; landed_sha: string | null; created_ms: string; closed_ms: string | null;
 };
 
 const columns = (tx: Tx) => tx`repo, number, branch, base, title, body, task_id, draft, labels,
-  tip, landing_sha, landing_base, tried, landed_sha, created_ms, closed_ms`;
+  host_marker, host_pr, host_closed, host_hold, tip, landing_sha, landing_base, tried, landed_sha, created_ms, closed_ms`;
 
 const read = (r: Row): OwnChange => ({
   repo: r.repo,
@@ -45,6 +50,10 @@ const read = (r: Row): OwnChange => ({
   ...(r.task_id !== null ? { taskId: r.task_id } : {}),
   draft: r.draft,
   labels: r.labels,
+  ...(r.host_marker && { hostMarker: r.host_marker }),
+  ...(r.host_pr && { hostPr: Number(r.host_pr) }),
+  ...(r.host_closed && { hostClosed: true }),
+  ...(r.host_hold && { hostHold: true }),
   ...(r.tip !== null ? { tip: r.tip } : {}),
   ...(r.landing_sha !== null ? { landing: { sha: r.landing_sha, tip: r.tip!, base: r.landing_base! } } : {}),
   tried: r.tried,
@@ -81,6 +90,18 @@ export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | 
 export async function get(tx: Tx, repo: string, number: number): Promise<OwnChange | undefined> {
   const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and number = ${number}`;
   return row && read(row);
+}
+
+/** A GitHub draft is another address for the same change. */
+export async function canonical(tx: Tx, repo: string, number: number): Promise<number> {
+  if (isOwn(number)) return number;
+  const [row] = await tx`select number from own_changes where repo = ${repo.toLowerCase()} and host_pr = ${number}`;
+  return row ? Number(row.number) : number;
+}
+
+export async function drafts(tx: Tx, repo: string): Promise<Map<number, number>> {
+  const links = await tx<{ number: string; host_pr: string }[]>`select number, host_pr from own_changes where repo = ${repo.toLowerCase()} and host_pr is not null`;
+  return new Map(links.map((r) => [Number(r.number), Number(r.host_pr)]));
 }
 
 /** The repo's open ones, newest first. */
@@ -149,7 +170,7 @@ export async function landing(tx: Tx, repo: string, number: number, baseBranch: 
 export async function trying(tx: Tx, repo: string, number: number, sha: string, unless: string[]): Promise<OwnChange | undefined> {
   const [row] = await tx<Row[]>`
     update own_changes set tried = case when ${sha} = any(tried) then tried else array_append(tried, ${sha}) end
-    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and landing_sha = ${sha}
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and not host_hold and (host_marker is null or host_pr is not null) and landing_sha = ${sha}
       and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${JSON.stringify(unless)}::text::jsonb)))
     returning ${columns(tx)}`;
   return row && read(row);

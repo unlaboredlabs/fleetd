@@ -12,11 +12,12 @@
 import { randomUUID } from "node:crypto";
 import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
-import type { Service, Tx } from "../area.ts";
+import { addJob, type Service, type Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import { supported } from "../github/unsupported.ts";
 import { kept } from "../github/told.ts";
 import { AlreadyOnBase, type BranchUpdate, GithubRateLimited, type Pull, type TrainGithub } from "./host.ts";
+import { CLOSE_DRAFT, syncDraft } from "./draft.ts";
 import { take } from "./lease.ts";
 import * as own from "./own.ts";
 import type { OwnChange } from "./own.ts";
@@ -81,15 +82,19 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     });
 
   const landed = async (service: Service, team: string, change: OwnChange, sha: string): Promise<OwnChange> => {
-    await rows(service, team, (tx) => own.landed(tx, change.repo, change.number, sha, service.clock.now()));
+    await rows(service, team, async (tx) => {
+      await own.landed(tx, change.repo, change.number, sha, service.clock.now());
+      if (change.hostPr && !change.hostClosed) await addJob(tx, CLOSE_DRAFT, { repo: change.repo, number: change.number });
+    });
     await dropLand(service, team, change.repo, change.number);
     return await get(service, team, change.repo, change.number);
   };
 
   /** The change with its branches as they are now: one that landed, or whose branch went, is written down as such first. */
   const look = async (service: Service, team: string, repo: string, n: number): Promise<{ change: OwnChange; tip?: string; base?: string }> => {
-    const change = await get(service, team, repo, n);
-    if (change.landedSha !== undefined || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
+    let change = await get(service, team, repo, n);
+    if (change.hostMarker && !change.landedSha) change = await syncDraft(host, service, team, change);
+    if (change.landedSha !== undefined || change.hostClosed && change.labels.includes(HOLD_LABEL) || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
     const base = await shaOf(service, team, repo, change.base);
     // Whether an earlier try landed is not known without its base.
     if (base === undefined && change.tried.length > 0) throw new GithubError(`${repo} has no branch ${change.base}`, 404);
@@ -133,7 +138,7 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       title: change.title,
       body: change.body,
       mergeable_state: base === undefined ? "unknown" : made?.base === base ? "clean" : "behind",
-      labels: change.labels.map((name) => ({ name })),
+      labels: (change.hostHold ? [...change.labels, HOLD_LABEL] : change.labels).map((name) => ({ name })),
       merge_commit_sha: change.landedSha ?? null,
       created_at: iso(change.createdMs),
       closed_at: change.closedMs === undefined ? null : iso(change.closedMs),
@@ -187,7 +192,8 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
 
   const merge = async (service: Service, team: string, repo: string, n: number, rawSha: string): Promise<string> => {
     const sha = rawSha.toLowerCase();
-    const before = await get(service, team, repo, n);
+    const before = await syncDraft(host, service, team, await get(service, team, repo, n));
+    if (before.landedSha || before.hostHold) throw new GithubError("The GitHub pull request is held or merged.", 409);
     if (!before.landing || before.landing.sha !== sha || (await shaOf(service, team, repo, before.branch)) !== before.landing.tip) {
       throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
     }
@@ -267,9 +273,12 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     people: async (service, team, repo, numbers) => {
       const theirs = numbers.filter((n) => !isOwn(n));
       if (theirs.length === numbers.length) return await host.people(service, team, repo, numbers);
-      const read = (theirs.length > 0 ? await host.people(service, team, repo, theirs) : {}) as { repository?: object };
+      const links = await rows(service, team, (tx) => own.drafts(tx, repo));
+      const ids = numbers.map((n) => links.get(n) ?? n).filter((n) => !isOwn(n));
+      const read = (ids.length > 0 ? await host.people(service, team, repo, ids) : {}) as { repository?: Record<string, unknown> };
+      if (read instanceof Map) return new Map(numbers.map((n) => [n, read.get(links.get(n) ?? n) ?? []]));
       const none = { reviews: { nodes: [] }, reviewThreads: { nodes: [] } };
-      return { ...read, repository: { ...read.repository, ...Object.fromEntries(numbers.filter(isOwn).map((n) => [`p${n}`, none])) } };
+      return { ...read, repository: { ...read.repository, ...Object.fromEntries(numbers.filter(isOwn).map((n) => [`p${n}`, read.repository?.[`p${links.get(n)}`] ?? none])) } };
     },
     reviewDecision: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.reviewDecision(service, team, repo, n)),
     addedFiles: async (service, team, repo, n) => {
@@ -290,7 +299,19 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       if (!isOwn(n)) return host.addLabel(service, team, repo, n, name);
       return name.toLowerCase() === HOLD_LABEL ? stop(service, team, repo, n, false) : rows(service, team, (tx) => own.label(tx, repo, n, name, true));
     },
-    removeLabel: (service, team, repo, n, name) => (isOwn(n) ? rows(service, team, (tx) => own.label(tx, repo, n, name, false)) : host.removeLabel(service, team, repo, n, name)),
+    removeLabel: async (service, team, repo, n, name) => {
+      if (!isOwn(n)) return host.removeLabel(service, team, repo, n, name);
+      if (name === HOLD_LABEL) {
+        const c = await get(service, team, repo, n);
+        if (c.hostHold && c.hostPr) {
+          await host.removeLabel(service, team, repo, c.hostPr, name);
+          await rows(service, team, async (tx) => {
+            await tx`update own_changes set host_hold = false where repo = ${c.repo} and number = ${n}`;
+          });
+        }
+      }
+      await rows(service, team, (tx) => own.label(tx, repo, n, name, false));
+    },
     labelledPulls: async (service, team, repo, name) => [
       ...(await host.labelledPulls(service, team, repo, name)),
       ...(await openOwn(service, team, repo)).filter((c) => c.labels.includes(name)).map((c) => c.number),

@@ -529,10 +529,10 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId)
         if (typeof out.sha !== "string") throw new Error(`merging into ${branch} returned no sha`);
         return { kind: "merged", sha: out.sha.toLowerCase() };
       }),
-    openPull: (service, team, repo, head, base, title, body) =>
+    openPull: (service, team, repo, head, base, title, body, draft) =>
       call(service, team, repo, async (g, auth) => {
-        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body } })) as { number?: unknown } | null;
-        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the batch PR on ${repo} had no number`);
+        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body, ...(draft && { draft }) } })) as { number?: unknown } | null;
+        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the PR on ${repo} had no number`);
         return made.number;
       }),
     close: (service, team, repo, n, comment) =>

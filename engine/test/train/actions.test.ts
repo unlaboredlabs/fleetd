@@ -36,10 +36,10 @@ ownTest("a person's hold stops a checked PR, release clears it and withdrawal cl
   const bot = await client(b, "operate", false);
   const h = hubOf(a);
   const get = () => ada.call<PrGetOutput>("pr_get", input);
-  expect((await get()).can).toEqual(["comment", "hold", "withdraw", "urgent"]);
+  expect((await get()).can).toEqual(["comment", "open_on_host", "hold", "withdraw", "urgent"]);
   expect((await reader.call<PrGetOutput>("pr_get", input)).can).toEqual([]);
   const before = h.pullsRead.length;
-  for (const name of ["pr_hold", "pr_withdraw", "pr_undo"]) {
+  for (const name of ["pr_hold", "pr_withdraw", "pr_undo", "pr_open_on_host"]) {
     for (const who of [reader, bot, other]) {
       expect(await who.call(name, { ...input, ...(name === "pr_hold" && { hold: true }) })).toMatchObject({ refused: { code: who === other ? "not_found" : "forbidden" } });
     }
@@ -63,7 +63,8 @@ ownTest("a person's hold stops a checked PR, release clears it and withdrawal cl
   const result = await get();
   expect(result.record?.history.map((e) => e.what)).toEqual(["written", "held", "released", "withdrawn"]);
   expect(result.record?.writtenBy.agent?.taskId).toBe(at[a]!.author);
-  expect(result.can).toEqual(["comment"]);
+  expect(result.can).toEqual(["comment", "open_on_host"]);
+  expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, number) });
 });
 
 ownTest("a landing already claimed refuses the stop, and a pending stop prevents the claim", async ({ a }) => {

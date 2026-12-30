@@ -314,6 +314,7 @@ export const TOOLS = {
   pr_comment: { scope: "operate", module: "src/hub/prs" },
   pr_hold: { scope: "operate", module: "src/hub/prs" },
   pr_withdraw: { scope: "operate", module: "src/hub/prs" },
+  pr_open_on_host: { scope: "operate", module: "src/hub/prs" },
   pr_undo: { scope: "operate", module: "src/hub/prs" },
   pr_thread_resolve: { scope: "operate", module: "src/hub/prs" },
   review_amend: { scope: "admin", module: "src/hub/prs" },
