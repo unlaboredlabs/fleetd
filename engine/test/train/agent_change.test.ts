@@ -62,20 +62,39 @@ function withWriter(name: string, run: (w: Awaited<ReturnType<typeof writer>>) =
   });
 }
 
-test("view shows a person's review summary to the writer alone", () => withWriter("summary", async ({ service, team, git, github, call, author }) => {
+for (const draft of [true, false]) test(`view reads current review summaries on a ${draft ? "draft" : "PR"} for the writer alone`, () =>
+  withWriter(draft ? "draft" : "summary", async ({ service, team, git, github, call, author }) => {
+    await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
+    await call({ ...ready, draft });
+    const url = prUrl(repo, 1);
+    const body = "Check the minimum quantity";
+    const review = { databaseId: 7, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body, url };
+    const pull = { reviews: { nodes: [review] } };
+    github.people = async () => ({ repository: { p1: pull } });
+    github.reviewDecision = async () => "CHANGES_REQUESTED";
+    const view = { action: "view", change: "#1" };
+    expect(await call(view)).toMatchObject({ draft, threads: [], people: [{ by: "sam", said: [{ by: "sam", text: body }] }] });
+    await service.db.transaction(team, tx => savePeople(tx, url, service.clock.now(), openFindings(pull)));
+    review.state = "DISMISSED";
+    github.reviewDecision = async () => undefined;
+    expect(await call(view)).toMatchObject({ people: [] });
+    github.people = async () => { throw new Error("reviewers must not read other reviews"); };
+    await db.admin`update tasks set data = data || ${{ kind: "review", pr: url }}::jsonb where team_id = ${team} and data ->> 'taskId' = ${author}`;
+    expect(await call(view)).not.toHaveProperty("people");
+  }));
+
+test("a new PR opens without reading or comparing the base first", () => withWriter("opening", async ({ git, github, call }) => {
   await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
-  await call(ready);
-  const url = prUrl(repo, 1);
-  const body = "Check the minimum quantity";
-  const findings = openFindings({ reviews: { nodes: [{
-    databaseId: 7, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body, url,
-  }] } });
-  await service.db.transaction(team, tx => savePeople(tx, url, service.clock.now(), findings));
-  github.reviewDecision = async () => "CHANGES_REQUESTED";
-  const view = { action: "view", change: "#1" };
-  expect(await call(view)).toMatchObject({ threads: [], people: [{ by: "sam", said: [{ by: "sam", text: body }] }] });
-  await db.admin`update tasks set data = data || ${{ kind: "review", pr: url }}::jsonb where team_id = ${team} and data ->> 'taskId' = ${author}`;
-  expect(await call(view)).not.toHaveProperty("people");
+  const calls: string[] = [];
+  const { branchSha, pullsFrom, contains, openPull } = github;
+  github.branchSha = async (...args) => { calls.push("branchSha " + args[3]); return branchSha(...args); };
+  github.pullsFrom = async (...args) => { calls.push("pullsFrom"); return pullsFrom(...args); };
+  github.contains = async (...args) => { calls.push("contains"); return contains(...args); };
+  github.openPull = async (...args) => {
+    expect(calls).toEqual(["branchSha " + branch, "pullsFrom"]);
+    return openPull(...args);
+  };
+  expect(await call(ready)).toMatchObject({ number: 1 });
 }));
 
 test("log keeps the check link when GitHub cannot supply a log", () => withWriter("logs", async ({ git, github, call }) => {

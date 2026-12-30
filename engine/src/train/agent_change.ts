@@ -3,6 +3,7 @@
 import type { Change, ProjectRef, Task } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { peopleFinding } from "fleetd/hub/reviews/findings";
+import { type PersonFinding, readPeople } from "fleetd/hub/reviews/people_rules";
 import { type ChangeInput, draftMutation, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
 import { agentRepo } from "fleetd/shared/git_agent";
 import { ToolError } from "fleetd/shared/errors";
@@ -27,7 +28,6 @@ import { take } from "./lease.ts";
 import { scheduleStep } from "./merge.ts";
 import { emit } from "./note.ts";
 import * as own from "./own.ts";
-import { openOf } from "./people.ts";
 import * as records from "./records.ts";
 import { schedulePass } from "./reviews.ts";
 import { defaultThreads, listThreads, prComment } from "./threads.ts";
@@ -131,11 +131,11 @@ async function run(deps: TrainDeps, service: Service, team: string, caller: Lead
     const result = { url, title: pull.title, state: pull.merged ? "merged" : pull.state, draft: pull.draft, base: pull.base, head: pull.head, checks, statuses };
     if (task.kind === "review") return result;
     if (!onGithub(repo)) return { ...result, reviews: (await (await hostClient(...args)).people(repo, [number])).get(number) };
-    // A request in the review summary has no thread. Show what the train's review gate read.
-    const { reviews, people } = await db.transaction(team, async tx => ({
-      reviews: (await records.latestFor(tx, repo, number))?.reviews,
-      people: (await openOf(tx, url))?.open.filter(f => f.kind === "changes").map(peopleFinding) ?? [],
-    }));
+    const reviews = (await db.transaction(team, tx => records.latestFor(tx, repo, number)))?.reviews;
+    // Review summaries have no thread, and the train doesn't poll queued drafts.
+    const read = await github.people(...args, [number]);
+    const findings: Map<number, PersonFinding[]> = read instanceof Map ? read : readPeople(read, [number]);
+    const people = findings.get(number)?.filter(f => f.kind === "changes").map(peopleFinding) ?? [];
     const discussion = await listThreads(threads, ...args, number);
     if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
     return { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
