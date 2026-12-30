@@ -283,7 +283,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     if (change.state === "reviewing" && pull.head.sha.toLowerCase() !== change.headSha) continue;
     if (pull.head.sha.toLowerCase() !== change.headSha) {
       try {
-        await t.readyMoved(change, pull);
+        await t.admit(change, pull);
       } catch (error) {
         readyError(t, change, (error as Error).message);
       }
