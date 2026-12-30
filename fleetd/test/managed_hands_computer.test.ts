@@ -79,6 +79,8 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     writeFileSync(join(at.dir, "go"), "");
 
     expect(await at.call()).toEqual({ code: 0, err: "", line });
+    // The disconnected helper runs sync in its own group before it signals that it can sleep.
+    await waitFor(() => existsSync(join(at.dir, "kept/commands-rested")), 10_000, "the final sync");
     expect(at.pids()).toEqual(pids);
     keeper.join(onSocket(await at.dial(line)));
     await waitFor(() => !!record.ops.get("1.1")!.end, 10_000, "the end");
