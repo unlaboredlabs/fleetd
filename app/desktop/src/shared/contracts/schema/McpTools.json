@@ -19482,12 +19482,13 @@
       "x-open": true
     },
     "PrHeldFor": {
-      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, an approval, its base's rules, or a review limit choice.",
       "enum": [
         "person",
         "hold",
         "approval",
-        "review"
+        "review",
+        "rules"
       ],
       "type": "string",
       "x-open": true
@@ -19593,7 +19594,7 @@
         },
         "heldFor": {
           "$ref": "#/$defs/PrHeldFor",
-          "description": "Set while it is ready and the train leaves it for a person: it is then out of the line, with no position."
+          "description": "Set while a hold keeps the change out of the line, with no position."
         },
         "length": {
           "description": "PRs waiting in the same line, none that waits for a person among them.",
@@ -19612,7 +19613,7 @@
           "type": "integer"
         },
         "reason": {
-          "description": "Why it is held or was sent back: a conflict, failing check names, or the refusal's fix. A ready PR has one only\nwhile it waits for a person (its bot's Who merges, its `hold` label, an approval its base requires).",
+          "description": "Why the change is on hold or was sent back, including any rule preventing it from landing.",
           "maxLength": 2000,
           "type": "string"
         },

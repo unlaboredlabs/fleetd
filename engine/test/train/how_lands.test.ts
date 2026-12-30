@@ -2,13 +2,14 @@
 // team's App (src/train/how_lands_reads.ts) as a local stand-in gives it. A rule fleetd doesn't know, and a read that
 // fails, never count as "nothing in the way".
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import type { PrGetOutput } from "fleetd/contracts";
 import { landingNotes, lookAt, otherHost } from "fleetd/hub/train/how_lands";
 import type { Service } from "../../src/area.ts";
 import { Conditional, Github, GithubError, Tally } from "../../src/github/client.ts";
 import { UNREAD_WORKFLOW } from "../../src/train/host.ts";
 import { choice, howLands } from "../../src/train/how_lands.ts";
 import { landingReads } from "../../src/train/how_lands_reads.ts";
-import { database } from "../harness.ts";
+import { database, key, mcpClient } from "../harness.ts";
 import { World } from "./landing_world.ts";
 
 const service = {} as Service;
@@ -247,7 +248,15 @@ for (const when of ["before review", "in CI", "just before merging", "at the fin
       const end = w.now() + 3 * 60_000;
       await w.until(async () => w.now() >= end, keepNotices);
       const reason = "GitHub's rules for main only accept pull requests.";
-      expect((await w.change(id)).lastError).toContain(reason);
+      const change = await w.change(id);
+      expect(change.lastError).toContain(reason);
+      const [team] = await db.admin`select name from teams where team_id = ${t}`;
+      const reader = await mcpClient([w.httpPort], team.name, await key(db, t, "shipping", { role: "read" }));
+      const shipping = async () => (await reader.call<PrGetOutput>("pr_get", { repo: REPO, number: change.prNumber })).pr.queue;
+      const held = await shipping();
+      expect(held).toMatchObject({ state: when === "before review" ? "queued" : "ready", length: 0, heldFor: "rules", reason: (await look()).cant!.line });
+      expect(held?.position).toBeUndefined();
+      expect(held?.canMerge).toBeUndefined();
       expect(await w.host.tip("main")).toBe(start);
       if (when === "before review") expect(w.host.checks.size).toBe(0);
       // A second direct change waits on the same rule. A PR can pass both.
@@ -264,6 +273,11 @@ for (const when of ["before review", "in CI", "just before merging", "at the fin
       expect(w.told).toEqual([]);
       w.onCall = undefined;
       said.main = [];
+      await w.until(async () => (await w.change(id)).state === "ci");
+      const resumed = await shipping();
+      expect(resumed?.state).toBe("ci");
+      expect(resumed?.heldFor).toBeUndefined();
+      expect(resumed?.reason).toBeUndefined();
       await w.until(async () => (await w.records()).every((c) => c.state === "merged"));
       expect(w.host.pulls.size).toBe(1);
     } finally {

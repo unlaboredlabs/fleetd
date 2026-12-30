@@ -60,6 +60,7 @@ const lineAt = (q: PrRow["queue"]): number | undefined => (q?.position === undef
  * a newer hub. Such a PR isn't in the merge line. Undefined for any other.
  */
 export const waitsOn = (q: PrRow["queue"]): "you" | "held" | undefined => {
+  if (q?.heldFor === "rules") return "held";
   if (q?.heldFor === undefined || q.state !== "ready") return undefined;
   return q.heldFor === "person" ? "you" : "held";
 };
@@ -68,7 +69,7 @@ export const waitsOn = (q: PrRow["queue"]): "you" | "held" | undefined => {
 const stuck = (q: PrRow["queue"]): boolean => q?.reason?.startsWith("Recovery needed:") === true;
 
 /** Whether where it stands says its whole wait, so the hub's reason would only say it again in the train's terms. */
-export const saysItsWait = (q: PrRow["queue"]): boolean => stuck(q) || (waitsOn(q) !== undefined && (q?.heldFor === "person" || q?.heldFor === "hold" || q?.heldFor === "approval"));
+export const saysItsWait = (q: PrRow["queue"]): boolean => stuck(q) || q?.heldFor === "rules" || (waitsOn(q) !== undefined && (q?.heldFor === "person" || q?.heldFor === "hold" || q?.heldFor === "approval"));
 
 const WITH_FLEETD: ReadonlySet<string> = new Set<ChangeState>(["queued", "reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"]);
 
@@ -83,6 +84,7 @@ const calm = <T extends { readonly tone: Tone }>(pr: Partial<Pick<PrRow, "queue"
 const waitLine = (pr: Pick<PrRow, "queue"> & Partial<Pick<PrRow, "repo" | "checks">>): StateLine => {
   const q = pr.queue;
   const host = hostOf(pr.repo ?? "").name;
+  if (q?.heldFor === "rules") return { word: "on hold", sentence: q.reason ?? `On hold because of the repository’s rules on ${host}.`, tone: "needs-you" };
   if (q?.heldFor === "hold") return { word: "on hold", sentence: `On hold until someone takes its hold label off on ${host}.`, tone: "needs-you" };
   if (q?.heldFor === "approval") {
     const from = q.reason?.includes("other than who ordered") === true ? " from someone other than who asked for the work" : "";

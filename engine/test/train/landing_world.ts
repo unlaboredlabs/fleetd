@@ -64,6 +64,7 @@ export class World {
   }
 
   get service() { return this.server.instance.service; }
+  get httpPort() { return this.server.instance.httpPort; }
 
   async addRepo(repo: string): Promise<GitStandin> {
     const host = new GitStandin(join(this.root, repo), repo, this.now, this.host.checkMs);

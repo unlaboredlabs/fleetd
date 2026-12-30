@@ -1,7 +1,7 @@
 // The train's waits and the notes it keeps on a Change (service.ts runs the train), and what the lead does next
 // about one.
 import type { Change, PrHeldFor } from "../../shared/contracts.ts";
-import { hostOf } from "../../shared/git_host.ts";
+import { hostOf, isOwn } from "../../shared/git_host.ts";
 import { peopleHold } from "../reviews/people_rules.ts";
 import { provesApproval } from "./host_rules.ts";
 
@@ -111,7 +111,7 @@ export const approvalNote = (repo: string): string =>
   provesApproval(repo)
     ? `held: waiting for a person's approval on ${hostOf(repo).name}, known to be from someone other than who ordered the work`
     : APPROVAL;
-/** The start of a ready Change's `lastError` while rules of its base can't be met or read (`holdsForRules`), then which. */
+/** The start of a queued or ready Change's `lastError` while rules of its base can't be met or read, then which. */
 export const RULES_HELD = "held by its base's rules: ";
 /** The start of a ready Change's `lastError` while its repo's line is stopped (landing.ts), then by what. */
 export const LINE_STOPPED = "held: the line is stopped: ";
@@ -121,10 +121,11 @@ export const ROUND_LIMIT_PREFIX = "held: round limit: ";
 export const NEEDS_YOU_PREFIX = "held: needs you: ";
 /**
  * Who a Change the train leaves alone waits for: a person to merge it (its bot's Who merges), its `hold` label to
- * come off, an approval its base requires, or a round-limit hold; undefined for any other. Such a
+ * come off, an approval, a change to its base's rules, or a round-limit hold; undefined for any other. Such a
  * Change takes no place in the merge line the apps show, and the PRs behind it count without it.
  */
 export function heldFor(c: Change): PrHeldFor | undefined {
+  if ((c.state === "queued" || c.state === "ready") && isOwn(c.prNumber) && c.lastError?.startsWith(RULES_HELD)) return "rules";
   if (c.state === "reviewing" && (c.lastError?.startsWith(ROUND_LIMIT_PREFIX) || c.lastError?.startsWith(NEEDS_YOU_PREFIX))) return "review";
   if (c.state !== "ready") return undefined;
   if (c.lastError === peopleNote(c.repo)) return "person";
