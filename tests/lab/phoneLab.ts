@@ -18,6 +18,7 @@ import { callToolWith, check, descendants, fleetdCommand, ok, picture, type Rgb 
 import { seedReviewExamples } from "./factory/reviewExamples.ts";
 import { seedFactoryOutput } from "./factory/outputExamples.ts";
 import { seedAgentMessages } from "./factory/agentMessages.ts";
+import { seedArtifactExamples } from "./factory/artifactExamples.ts";
 import { type Factory, MACHINE, withFactory } from "./factory/kit.ts";
 
 const [runDir, host] = process.argv.slice(2);
@@ -454,6 +455,16 @@ await withFactory(
         const { checks } = await must("doctor_list", { machineId: "mac", rerun: true });
         check(checks.some(({ id }: { id: string }) => id === "mac/mac_screen_lock"), "sample Mac joined and reported its checks");
       }
+      await seedArtifactExamples({
+        dir: f.dir,
+        cursor: f.cursor,
+        lead: f.leadAt(path.join(machineHome, "docs")),
+        must,
+        projectRef: docs,
+        threadId: threads.get("docs") ?? "",
+        turnEnds,
+        waitEvent: f.waitEvent,
+      });
       const stopped = ready(f);
       if (BUSY_MS > 0) await busy(f, must, refs, workstreamId, stopped);
       await stopped;

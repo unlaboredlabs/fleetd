@@ -60,7 +60,7 @@ CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
 CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
 
-/** `closed`: its place was closed or rests, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
+/** `closed`: 0 in use, 1 synced and at rest, 2 synced at the cutoff with only background writers left. `us` and `own`: the newest lot of ours it holds, and of
  * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
  * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. A disk that was
  * made before there was one of these has its default. */
@@ -122,12 +122,14 @@ export class State {
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#meta = this.db.query("SELECT * FROM meta").get() as Meta;
-    const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : this.#meta.kernel !== kernel() && !this.#meta.closed ? "its machine went down while it was in use" : undefined;
+    const cold = this.#meta.kernel !== kernel();
+    const unsafe = cold && (!this.#meta.closed || this.open().some((op) => !op.ended));
+    const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : unsafe ? "its machine went down while it was in use" : undefined;
     if (why) {
       this.db.close();
       throw new Lost(why);
     }
-    const moved = this.#meta.kernel !== kernel() || (this.#meta.roots !== "" && this.#meta.roots !== roots);
+    const moved = cold || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // From here on the disk is in use, and that is written before anything is changed.
     // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
     this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel(), roots: moved ? "moving" : roots });
@@ -187,9 +189,9 @@ export class State {
   }
 
   /** Only when the whole disk is written: the next machine may use it, until this one does again. */
-  rest(): void {
+  rest(background = false): void {
     this.db.run("PRAGMA synchronous = FULL");
-    this.set({ closed: 1 });
+    this.set({ closed: background ? 2 : 1 });
     this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
   }
   wake(holder: number): void {
