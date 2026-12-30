@@ -25,7 +25,8 @@ export async function remember(tx: Tx, repo: string, number: number, entry: Entr
 export async function written(tx: Tx, c: Change, pull: Pull): Promise<void> {
   const [row] = c.taskId ? await tx<{ data: Task }[]>`select data from tasks where n = ${Number(c.taskId.slice(1))}` : [];
   const writer = row?.data;
-  const who: ChangeWho = writer ? { agent: agentOf(writer, roleOf(writer)) } : pull.user?.login ? { login: pull.user.login } : {};
+  const agent = writer?.title ? agentOf(writer, roleOf(writer)) : c.taskId ? { taskId: c.taskId } : undefined;
+  const who: ChangeWho = agent ? { agent } : pull.user?.login ? { login: pull.user.login } : {};
   const orderedBy = (await workstreamGet(tx, c.workstreamId))?.startedBy;
   await remember(tx, c.repo, c.prNumber, {
     what: "written", at: c.createdAt, text: "Submitted for review", who, base: pull.base.ref, ...(orderedBy && { orderedBy }),
