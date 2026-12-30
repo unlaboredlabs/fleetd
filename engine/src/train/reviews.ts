@@ -7,6 +7,7 @@ import { carries, filesOf, type Rebased } from "fleetd/hub/reviews/carry";
 import { findingsMessage } from "fleetd/hub/reviews/rules";
 import { encode, prKey, readVerdict, refusePlaceholder, type ReviewVerdict } from "fleetd/hub/reviews/verdict_input";
 import { companyOf } from "fleetd/shared/ai_models";
+import { isOwn } from "fleetd/shared/git_host";
 import { isoMs } from "fleetd/hub/store/time";
 import { prLeft, prNote } from "fleetd/hub/train/events";
 import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, timedOut } from "fleetd/hub/train/notes";
@@ -545,6 +546,12 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       if (restacked.kind === "moved") {
         await db.transaction(team, (tx) => forgetPatches(tx, changeId));
         moved = { change, text: movedText(change, restacked) };
+        // Retargeting invalidates the landing commit. Prepare it on the new base before waiting on its CI.
+        if (isOwn(change.prNumber)) {
+          await db.transaction(team, (tx) => scheduleAdmit(tx, change));
+          if (change.taskId !== undefined) await tellBack(deps, service, team, moved);
+          return;
+        }
       } else if (restacked.kind === "held") await db.transaction(team, (tx) => update(tx, clock, changeId, ["queued"], (c) => ({ ...c, lastError: restacked.note })));
       base = restacked.kind === "moved" ? restacked.onto : pull.base.ref;
       const taken = restacked.kind === "live" ? await takeBaseIn(deps, service, team, change, pull) : { sha: pull.head.sha.toLowerCase() };
@@ -555,8 +562,10 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       }
       admitted = taken;
       headSha = admitted.sha;
-      const cached = await db.transaction(team, (tx) => knownPatch(tx, changeId, headSha));
-      patchId = cached?.base_ref === base ? cached.patch_id : await readPatch(service, team, deps, change, headSha, base);
+      if (!admitted.conflict) {
+        const cached = await db.transaction(team, (tx) => knownPatch(tx, changeId, headSha));
+        patchId = cached?.base_ref === base ? cached.patch_id : await readPatch(service, team, deps, change, headSha, base);
+      }
     } catch (error) {
       await db.transaction(team, async (tx) => {
         // A sweep may have taken it off the train while GitHub was answering.
@@ -568,13 +577,14 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       return;
     }
     // Before the gate, with no transaction open: whether the head puts files back to older versions of its base's.
-    const undoes = await undoesBase(service, team, { changeId, repo: change.repo, prNumber: change.prNumber, headSha }, undo);
+    const undoes = admitted.conflict ? undefined : await undoesBase(service, team, { changeId, repo: change.repo, prNumber: change.prNumber, headSha }, undo);
     const back = await db.transaction(team, async (tx) => {
       await lock(tx, `gate:${changeId}`);
       // Still queued, as it was read: whatever moved it meanwhile wins.
       const now = await records.get(tx, changeId, true);
       if (!now || now.state !== "queued" || isDraft(now)) return undefined;
-      if (undoes) return await undoesBack(tx, service, now, headSha, undoes);
+      if (admitted.conflict) return await rebaseBack(tx, service, now, headSha, [`conflicts with ${base}`, ""]);
+      if (undoes) return await rebaseBack(tx, service, now, headSha, undoes);
       const reviews = await reviewsForBase(tx, now, headSha, patchId, base, clock.now());
       await putPatch(tx, changeId, headSha, patchId, base);
       await keepBaseIn(tx, now, admitted);
@@ -594,11 +604,11 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
 type SentBack = { change: Change; text: string };
 
 /**
- * Parks a queued Change whose head `headSha` would undo work on its base (the hub's `sendBack` from `toGate`): it
+ * Parks a queued Change whose head `headSha` conflicts with or would undo work on its base: it
  * needs a rebase, with no patch reviewed, its `change.needs_rebase` event, and the hub's `fixYourPr` message for its
  * author, in the team's own words for it, with the PR's open findings after the details.
  */
-async function undoesBack(tx: Tx, service: Service, now: Change, headSha: string, [why, details]: [string, string]): Promise<SentBack | undefined> {
+async function rebaseBack(tx: Tx, service: Service, now: Change, headSha: string, [why, details]: [string, string]): Promise<SentBack | undefined> {
   const parked = await update(tx, service.clock, now.changeId, ["queued"], (c) => {
     const { patchId: _, ...rest } = c;
     return { ...rest, headSha, state: "needs_rebase", lastError: records.errorText(why) };

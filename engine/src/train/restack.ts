@@ -66,11 +66,13 @@ export async function landedBase(deps: TrainDeps, service: Service, team: string
   for (let depth = 0; depth < DEPTH && base !== main; depth++) {
     const from = (await deps.github.pullsFrom(service, team, repo, base)).filter((p) => p.head.ref === base && (p.head.repo?.full_name.toLowerCase() ?? repo) === repo);
     if (from.some((p) => p.state === "open")) break;
-    // A fleetd number and a PR number have independent counters. On an ambiguous date prefer a withdrawal.
+    // The counters are independent, and handing a withdrawn change in again keeps its original creation date.
+    // Compare the last use of the branch. On an ambiguous date prefer a withdrawal.
     const mixed = from.some((p) => isOwn(p.number)) && from.some((p) => !isOwn(p.number));
+    const ended = (p: Pull) => Date.parse(p.closed_at ?? p.merged_at ?? p.created_at ?? "");
     const newest = from.sort((x, y) => {
       if (!mixed) return y.number - x.number;
-      return Date.parse(y.created_at ?? "") - Date.parse(x.created_at ?? "") ||
+      return ended(y) - ended(x) ||
         Number(!!(x.merged || x.merged_at)) - Number(!!(y.merged || y.merged_at));
     })[0];
     if (!newest) break;

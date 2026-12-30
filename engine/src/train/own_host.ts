@@ -188,7 +188,12 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
     }
     if ((await git.defaultBranch(service, team, repo)) !== before.base || (await shaOf(service, team, repo, before.base)) !== before.landing.base) throw new GithubError(BASE_MOVED, 405);
-    const change = await rows(service, team, (tx) => own.trying(tx, repo, n, sha, [HOLD_LABEL]));
+    const attempt = `advance:${randomUUID()}`;
+    const change = await rows(service, team, async (tx) => {
+      const current = await own.trying(tx, repo, n, sha, [HOLD_LABEL]);
+      if (current) await own.advancing(tx, current, attempt, service.clock.now());
+      return current;
+    });
     if (!change) {
       const now = await get(service, team, repo, n);
       if (now.closedMs === undefined && !now.draft && !now.labels.includes(HOLD_LABEL)) throw new GithubError(BASE_MOVED, 405);
@@ -200,6 +205,9 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
       await git.advance(service, team, repo, base, from, sha, { branch: change.branch, tip: change.landing!.tip });
     } catch (error) {
       if (!(error instanceof GithubError)) throw error;
+      if (error.status === 409 || error.status === 422 || error.message.startsWith("GitHub refused:")) {
+        await rows(service, team, (tx) => own.refused(tx, repo, n, attempt));
+      }
       const at = (await host.branchSha(service, team, repo, base)).toLowerCase();
       if (!(await host.contains(service, team, repo, sha, at))) {
         if ((await shaOf(service, team, repo, change.branch)) !== change.landing!.tip) throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
@@ -213,11 +221,17 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
   // A crash after GitHub accepted the update can leave the row open. Reconcile before accepting a stop.
   const stop = (service: Service, team: string, repo: string, n: number, withdraw: boolean) =>
     exclusive(service, team, repo, n, async () => {
-      const { change } = await look(service, team, repo, n);
+      const pending = await rows(service, team, (tx) => own.pending(tx, repo, n));
+      const { change, base } = await look(service, team, repo, n);
       if (change.landedSha) throw new GithubError(`${changeLabel(n)} already landed`, 409);
-      if (!withdraw) return rows(service, team, (tx) => own.label(tx, repo, n, HOLD_LABEL, true));
-      await rows(service, team, (tx) => own.withdraw(tx, repo, n, service.clock.now()));
-      await dropLand(service, team, repo, n);
+      // Only a move of the base since an outstanding request proves its beforeOid can no longer match.
+      const obsolete = pending.filter((p) => base && p.state === change.base && p.head !== base).map((p) => p.kind);
+      await rows(service, team, async (tx) => {
+        if (!(await own.canStop(tx, repo, n, obsolete))) throw new GithubError(`${changeLabel(n)} may already have landed. Wait for confirmation and try again.`, 409);
+        if (withdraw) await own.withdraw(tx, repo, n, service.clock.now());
+        else await own.label(tx, repo, n, HOLD_LABEL, true);
+      });
+      if (withdraw) await dropLand(service, team, repo, n);
     });
 
   const files = async (service: Service, team: string, repo: string, n: number): Promise<MergeFile[] | undefined> => {

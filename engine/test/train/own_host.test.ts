@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Service } from "../../src/area.ts";
 import { Github, GithubError } from "../../src/github/index.ts";
-import { NO_GITHUB, REVIEW_TASKS } from "../../src/train/host.ts";
+import { GithubUnavailable, NO_GITHUB, REVIEW_TASKS } from "../../src/train/host.ts";
 import { landedBase } from "../../src/train/restack.ts";
 import { conflicted, earlyMigration } from "../../src/train/regen.ts";
 import { takeBaseIn } from "../../src/train/base_in.ts";
@@ -104,6 +104,12 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: 2 });
     github.pullsFrom = async () => [{ ...previous, number: 2 }, closed];
     expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: prNumber });
+    // C1 reopened after the PR merged and was withdrawn again. Its creation date still predates the PR.
+    github.pullsFrom = async () => [
+      { ...closed, number: 2, merged: true, closed_at: "2030-01-02T00:00:00Z" },
+      { ...closed, created_at: previous.created_at, closed_at: "2030-01-03T00:00:00Z" },
+    ];
+    expect(await landedBase(deps, service, teamId, change, child)).toMatchObject({ kind: "closed", closed: prNumber });
     // The writer is the only one who may regenerate their branch or rename a migration.
     github.file = async () => ({ text: JSON.stringify({ generated: ["gen"], run: ["bun run gen"], migrations: "db" }) });
     github.addedFiles = async () => ["db/001_old.sql"];
@@ -125,6 +131,28 @@ test("only the writer's pushed branch can join, and a late push prevents landing
     await expect(github.merge(service, teamId, repo, prNumber, sha, "squash")).rejects.toThrow("Head branch was modified");
     expect((await read()).head.sha).toBe(refs.get(branch)!);
     expect(refs.get("main")).toBe(base);
+    refs.set(branch, tip);
+    await github.rebase(service, teamId, repo, await read(), false);
+    // An expired lease and a lost reply leave GitHub free to finish the write. A refused retry cannot settle it.
+    const stop = async () => {
+      await expect(github.addLabel(service, teamId, repo, prNumber, "hold")).rejects.toThrow("confirmation");
+      await expect(github.close(service, teamId, repo, prNumber, "stop")).rejects.toThrow("confirmation");
+    };
+    git.advance = async () => {
+      await db.admin`delete from leases where team_id = ${teamId} and name = ${`land:${repo}:${prNumber}`}`;
+      await stop();
+      throw new GithubUnavailable("connection lost");
+    };
+    const merge = () => github.merge(service, teamId, repo, prNumber, sha, "squash");
+    await expect(merge()).rejects.toThrow("connection lost");
+    git.advance = async () => { throw new GithubError("retry refused", 409); };
+    await expect(merge()).rejects.toThrow("retry refused");
+    await stop();
+    expect(await read()).toMatchObject({ state: "open", labels: [] });
+    // Another push to main rules out that request. A hold can now succeed.
+    refs.set("main", "f".repeat(40));
+    await github.addLabel(service, teamId, repo, prNumber, "hold");
+    await github.removeLabel(service, teamId, repo, prNumber, "hold");
     // A replacement since preparation is not ours to delete.
     refs.set("fleetd/land/1", "other");
     await github.close(service, teamId, repo, prNumber, "stop");

@@ -4,6 +4,7 @@
 // main's commits, what each head has of them, and a merge refused for anything a real one would refuse.
 import { afterAll, beforeAll, expect } from "bun:test";
 import type { Change } from "fleetd/contracts";
+import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { CheckRun } from "fleetd/hub/train/checks";
 import { GithubError } from "../../src/github/client.ts";
@@ -12,6 +13,7 @@ import { trainArea } from "../../src/train/area.ts";
 import { BASE_IN_MS } from "../../src/train/base_in.ts";
 import { enqueue, type TrainDeps } from "../../src/train/changes.ts";
 import { GithubUnavailable, MERGE_MODE, type Pull, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
+import { mergeReady } from "../../src/train/records.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, database, instance, type TestDb, stopCluster } from "../harness.ts";
 import { drain, ownTests, putPull, seedTrainTeam, simulated, waiting } from "./standin.ts";
@@ -48,6 +50,8 @@ let updates = 0;
 
 const answers: TrainGithub = {
   ...waiting,
+  pullsFrom: async (_s, t, _repo, branch) => [...hubOf(t).pulls.values()].filter((p) => p.head.ref === branch),
+  retarget: async (_s, t, _repo, n, base) => { now(hubOf(t), n).base.ref = base; },
   pull: async (_s, t, _repo, n) => {
     const h = hubOf(t);
     const pull = structuredClone(now(h, n));
@@ -166,11 +170,43 @@ const verdict = (t: string, taskId: string, blocking = 0, more: object = {}) =>
   });
 const checked = (t: string, head: string, conclusion: "success" | "failure" = "success") => hubOf(t).runs.set(head, [{ id: 1, name: "check", status: "completed", conclusion }]);
 const joins = async (t: string, n: number): Promise<string> => {
-  const c = await enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: `https://github.com/acme/web/pull/${n}`, taskId: at[t]!.author });
+  const c = await enqueue(deps, one.service, t, at[t]!.projectRef, { prUrl: prUrl("acme/web", n), taskId: at[t]!.author });
   await settle(t);
   return c.changeId;
 };
 const headOf = (t: string, n: number) => now(hubOf(t), n).head.sha;
+
+ownTest("a person merges only after landing preparation retries, and a real conflict goes back to the writer", async ({ a }) => {
+  await setting(a, { merges: "people" });
+  const h = hubOf(a);
+  const n = ownNumber(1);
+  // The PR below it landed before admission. Preparing on main is busy the first time.
+  pr(a, 1, { more: { state: "closed", merged: true, head: { ref: "fleetd/base", sha: sha("a", 1), repo: { full_name: "acme/web" } } } });
+  pr(a, n, { more: { base: { ref: "fleetd/base", repo: { default_branch: "main" } } } });
+  h.onUpdate = () => {
+    delete h.onUpdate;
+    throw new GithubError("being updated", 409);
+  };
+  const id = await joins(a, n);
+  expect(now(h, n).base.ref).toBe("main");
+  const head = headOf(a, n);
+  expect(head).not.toBe(sha("a", n));
+  const review = await reviewers(a, id);
+  expect(review.map((r) => r.head_sha)).toEqual([head]);
+  checked(a, head);
+  await verdict(a, review[0]!.task_id);
+  await settle(a);
+  const ready = await change(a, id);
+  expect(await one.service.db.transaction(a, (tx) => mergeReady(tx, [ready]))).toContain(id);
+  expect(h.log).toEqual([`update #${n}`]);
+
+  const next = ownNumber(2);
+  pr(a, next);
+  h.onUpdate = () => { now(h, next).mergeable_state = "dirty"; };
+  const blocked = await joins(a, next);
+  expect(await change(a, blocked)).toMatchObject({ state: "needs_rebase", lastError: "conflicts with main" });
+  expect(await reviewers(a, blocked)).toHaveLength(0);
+});
 
 ownTest("a PR behind main is brought up to date before its review, so its checks run beside it and it lands when both are done", async ({ a }) => {
   pr(a, 1);

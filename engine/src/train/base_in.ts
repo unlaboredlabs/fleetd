@@ -23,7 +23,7 @@ import { filesOf, mergeDecision } from "./who_merges.ts";
 export { BASE_IN_MS, BASE_IN };
 
 /** A head as it goes to review: `since`, when its base was taken in, or none where it may be behind. */
-export type Admitted = { sha: string; since?: number };
+export type Admitted = { sha: string; since?: number; conflict?: true };
 
 /** Unknown workflows or PR files keep the normal label-then-update order. */
 export async function labelFirst(deps: TrainDeps, service: Service, team: string, change: Change, base: string): Promise<boolean> {
@@ -56,6 +56,7 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
   const rules = await rulesOf(deps, service, team, repo, pull.base.ref);
   // Where a push drops an approval the base is merged in, as a rebase would drop it: git only rebases.
   const merge = rules.approval && rules.dismissStale;
+  if (own && rules.unread) throw new GithubUnavailable("Waiting to read the base branch rules before preparing the landing");
   if (rules.unread || (merge && rebasesWithGit(repo))) return { sha };
   if (!own && (await mergeDecision(deps, service, team, read, head)).by === "person") return { sha };
   try {
@@ -71,8 +72,11 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
       if (after.head.sha.toLowerCase() !== update.sha || after.base.ref !== pull.base.ref) return undefined;
       return { sha: update.sha, since: now };
     }
+    // No landing push means no checks. Send conflicts back and retry a busy or unconfirmed preparation.
+    if (own && update.kind === "conflict") return { sha, conflict: true };
+    if (own) throw new GithubUnavailable("The landing commit is not ready yet");
   } catch (error) {
-    if (error instanceof GithubUnavailable) throw error;
+    if (own || error instanceof GithubUnavailable) throw error;
     console.info(`train: ${change.changeId} goes to review as it is, ${hostOf(repo).name} not bringing it up to date: ${(error as Error).message}`);
   }
   return (await pullNow(deps.github, service, team, repo, change.prNumber)).head.sha.toLowerCase() === sha ? { sha } : undefined;
