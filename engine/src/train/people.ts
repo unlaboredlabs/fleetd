@@ -22,6 +22,7 @@ import { hostOf, isOwn, parsePrUrl } from "fleetd/shared/git_host";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { type TrainDeps, update } from "./changes.ts";
 import { loadAppPersonCommentsForPrs } from "./github_threads.ts";
+import * as own from "./own.ts";
 import { ownFindings } from "./own_threads.ts";
 import { note } from "./note.ts";
 import { askReviewLead } from "./review_lead.ts";
@@ -122,8 +123,17 @@ async function afterRead(tx: Tx, service: Service, change: Change, look: (c: Cha
       // its own review settles; while it needs a decision, review_read includes these too.
       if (!change.lastError) await holdNote(tx, service.clock, change, why);
     } else {
-      const problem = `people reviewed it on ${hostOf(change.repo).name}: ${holdWhy(fresh)}`;
-      const text = fixYourPr(await prompts.forTask(tx, change.projectRef, author), change, problem, findingsText(change, fresh));
+      const local = fresh.filter((f) => f.url.startsWith("fleetd://"));
+      const remote = fresh.filter((f) => !f.url.startsWith("fleetd://"));
+      const linked = isOwn(change.prNumber) && remote.length ? (await own.get(tx, change.repo, change.prNumber))?.hostPr : undefined;
+      const replies = local.map((f) => {
+        const where = f.path ? ` on ${f.path}${f.line ? `:${f.line}` : ""}` : "";
+        return `Blocking thread by ${f.by}${where}\n${f.said.map((s) => s.text).join("\n")}\n` +
+          `Fix it and push, then reply with pull_request action comment, url ${change.prUrl}, replyTo ${JSON.stringify(f.threadId)} and body. Leave resolution to the person.`;
+      });
+      if (remote.length) replies.push(findingsText(linked ? { ...change, prNumber: linked } : change, remote));
+      const problem = `people reviewed it on ${local.length ? "fleetd" : hostOf(change.repo).name}: ${holdWhy(fresh)}`;
+      const text = fixYourPr(await prompts.forTask(tx, change.projectRef, author), change, problem, replies.join("\n\n"));
       out.push({ change, author, text, fresh, why });
     }
   }
