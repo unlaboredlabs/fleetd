@@ -8,6 +8,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { eventData, type ChatBlock, type ChatItem, type ChatMessage, type HubEventOf } from "../../../shared/contracts";
 import { isChatVisible, isPendingRequest } from "../../../shared/chatActivity";
+import { changeLabel } from "../../../shared/gitHost";
 import type { HubId } from "../../../shared/hubs";
 import { questionParts } from "../../../shared/chatQuestions";
 import { botLine, isBotCard, proposal } from "../../../shared/proposal";
@@ -59,7 +60,7 @@ const AT_ONCE = 4;
 const MAX = 160;
 
 const BLOCK_WORDS: Record<ChatBlock["kind"], (b: ChatBlock) => string> = {
-  pr: (b) => (b.kind === "pr" ? `Pull request #${String(b.number)}${b.title === undefined ? "" : `: ${b.title}`}` : ""),
+  pr: (b) => (b.kind === "pr" ? `${changeLabel(b.number)}${b.title === undefined ? "" : `: ${b.title}`}` : ""),
   ask: (b) => (b.kind === "ask" ? b.question : ""),
   checklist: (b) => (b.kind === "checklist" ? (b.title ?? "A checklist") : ""),
   table: (b) => (b.kind === "table" ? (b.title ?? "A table") : ""),

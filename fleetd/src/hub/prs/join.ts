@@ -94,19 +94,29 @@ export function checkState(c: GhCheck): [string, ChecksState] | undefined {
   return [name, state];
 }
 
+/** True when a completed check run didn't run (skipped or never started) rather than passing or failing. */
+const isDidntRun = (c: GhCheck): boolean => {
+  if (c.__typename === "StatusContext" || (c.state != null && c.status == null)) return false;
+  if ((c.status ?? "").toLowerCase() !== "completed") return false;
+  const s = (c.conclusion ?? "").toUpperCase();
+  return s === "SKIPPED" || s === "NOT_STARTED";
+};
+
 export function checksSummary(checks: GhCheck[]): ChecksSummary {
   let passed = 0;
   let failed = 0;
   let pending = 0;
+  let notRun = 0;
   for (const c of checks) {
     const s = checkState(c)?.[1];
     if (s === undefined) continue;
-    if (s === "passing") passed++;
+    if (isDidntRun(c)) notRun++;
+    else if (s === "passing") passed++;
     else if (s === "failing") failed++;
     else pending++;
   }
   const state: ChecksState = failed > 0 ? "failing" : pending > 0 ? "pending" : passed > 0 ? "passing" : "none";
-  return { state, passed, failed, pending };
+  return notRun > 0 ? { state, passed, failed, pending, notRun } : { state, passed, failed, pending };
 }
 
 const optText = (s: string | null | undefined, max: number) =>
