@@ -103,6 +103,7 @@ const PLAIN: readonly (readonly [RegExp, string])[] = [
 ];
 const plainly = (reason: string): string => PLAIN.reduce((s, [from, to]) => s.replace(from, to), reason);
 
+import { changeLabel, parsePrUrl } from "../../../shared/gitHost.ts";
 import { FLEETD_COMPUTERS, RUNNER_ID } from "../../../shared/providers.ts";
 
 const machineWord = (name: string | undefined): string => (name === RUNNER_ID ? FLEETD_COMPUTERS : (name ?? "its machine"));
@@ -189,15 +190,16 @@ export function ciWaitsIn(reason: string | undefined): CiWait[] {
   if (many !== null) return counted(many[1] ?? "");
   const m = /^waiting on wait_ci for (.+)$/isu.exec(text);
   if (m === null) return [];
-  return (m[1] ?? "").split(/,\s+(?=https?:\/\/)/u).map((part) => {
+  return (m[1] ?? "").split(/,\s+(?=(?:https?|fleetd):\/\/)/u).map((part) => {
     const url = part.split(/\s/u)[0] ?? "";
-    const pr = /\/pull\/(\d+)/u.exec(url);
+    const parsed = parsePrUrl(url)?.number;
+    const pr = parsed ?? (/\/pull\/(\d+)/u.exec(url) !== null ? Number(/\/pull\/(\d+)/u.exec(url)?.[1]) : undefined);
     const got = /\((\d+) of (\d+) checks done\)/u.exec(part);
     const total = Number(got?.[2] ?? 0);
     return {
       url,
-      ...(pr === null ? {} : { pr: Number(pr[1]) }),
-      kind: /\(until it merges\)/u.test(part) ? "merge" : pr === null ? "run" : "checks",
+      ...(pr === undefined ? {} : { pr }),
+      kind: /\(until it merges\)/u.test(part) ? "merge" : pr === undefined ? "run" : "checks",
       ...(got === null || total <= 0 ? {} : { progress: { done: Math.min(Number(got[1]), total), total } }),
     };
   });
@@ -246,15 +248,16 @@ const ordinal = (n: number): string => {
 /** Where a PR waiting to merge stands on the merge train, in a few words: "#3031 in review", "#3031 3rd in line",
  * "#3031 next to merge", "#3031 merging". No count of its reviews: the board's isn't the round's reviewers. */
 export function mergeWords(n: number, pr: { readonly state: string; readonly position?: number | undefined } | undefined): { readonly words: string } {
-  if (pr === undefined) return { words: `#${n} to merge` };
-  if (pr.state === "reviewing") return { words: `#${n} in review` };
-  if (pr.state === "rebasing") return { words: `#${n} rebasing` };
-  if (pr.state === "ci") return { words: `#${n} train checks` };
-  if (pr.state === "merging") return { words: `#${n} merging` };
+  const label = changeLabel(n);
+  if (pr === undefined) return { words: `${label} to merge` };
+  if (pr.state === "reviewing") return { words: `${label} in review` };
+  if (pr.state === "rebasing") return { words: `${label} rebasing` };
+  if (pr.state === "ci") return { words: `${label} train checks` };
+  if (pr.state === "merging") return { words: `${label} merging` };
   if ((pr.state === "queued" || pr.state === "ready") && pr.position !== undefined) {
-    return { words: pr.position === 0 ? `#${n} next to merge` : `#${n} ${ordinal(pr.position + 1)} in line` };
+    return { words: pr.position === 0 ? `${label} next to merge` : `${label} ${ordinal(pr.position + 1)} in line` };
   }
-  return { words: `#${n} to merge` };
+  return { words: `${label} to merge` };
 }
 
 /** A lane's wait_ci's in a few words: one by its PR ("#12 to merge", "#12 checks 7/12") or as a CI run, several as
@@ -264,7 +267,7 @@ export function ciWaitWords(waits: readonly CiWait[]): string {
   const [one] = waits;
   if (one !== undefined && waits.length === 1) {
     if (one.kind === "run") return "CI run";
-    const pr = one.pr === undefined ? "its PR" : `#${one.pr}`;
+    const pr = one.pr === undefined ? "its PR" : changeLabel(one.pr);
     if (one.kind === "merge") return `${pr} to merge`;
     return one.progress === undefined ? `${pr} checks` : `${pr} checks ${one.progress.done}/${one.progress.total}`;
   }
@@ -303,8 +306,8 @@ export function waitWords(lane: { readonly status: string; readonly statusReason
   const waits = lane.status === "idle" ? ciWaitsIn(reason) : [];
   if (waits.length > 0) return ciWaitWords(waits);
   const words = line.words;
-  if (words === MERGE) return lane.pr ? `#${lane.pr.number} to merge` : "its PR to merge";
-  if (words === PR_CHECKS) return lane.pr ? `#${lane.pr.number} checks` : "its PR's checks";
+  if (words === MERGE) return lane.pr ? `${changeLabel(lane.pr.number)} to merge` : "its PR to merge";
+  if (words === PR_CHECKS) return lane.pr ? `${changeLabel(lane.pr.number)} checks` : "its PR's checks";
   for (const [test, to] of TERSE) if (test.test(words)) return words.replace(test, to);
   const own = /^waiting for “(.+)”( and \d+ more)?$/u.exec(words);
   if (own) return own[1];
