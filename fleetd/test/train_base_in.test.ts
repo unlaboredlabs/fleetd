@@ -8,7 +8,7 @@ import { BASE_IN_MS } from "../src/hub/train/base_in.ts";
 import type { GhRunner } from "../src/hub/train/gh.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
 import type { MergeMode } from "../src/shared/contracts.ts";
-import { git, gitOut, Kit, PROJECT, REPO } from "./train_kit.ts";
+import { git, gitOut, job, Kit, PROJECT, REPO } from "./train_kit.ts";
 
 setDefaultTimeout(60_000);
 let kits: Kit[] = [];
@@ -81,6 +81,33 @@ async function passes(w: World, train = w.k.train, n = 4): Promise<void> {
 }
 
 for (const mode of ["verify_after", "test_first"] as MergeMode[]) {
+  test(`${mode}: a required job that reads fleetd:next on synchronize sees the label before the update`, async () => {
+    const k = new Kit();
+    kits.push(k);
+    k.host.mode = mode;
+    k.gh.upToDate = false;
+    k.gh.required = ["ci", "slow"];
+    k.commitMain({ ".github/workflows/ci.yml": `on: pull_request
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo ok'}]
+  slow:
+    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')
+    runs-on: ubuntu-latest
+    steps: [{run: 'echo ok'}]
+` });
+    k.pr(1, "fleetd/T1-a", { one: "1" });
+    k.commitMain({ two: "2" });
+    const ran = () => k.gh.log.includes("label #1") && k.gh.log.indexOf("label #1") < k.gh.log.indexOf("rebase #1");
+    k.gh.runs = () => [job(1, 1, "ci", "success"), job(2, 1, "slow", ran() ? "success" : "skipped")];
+    await k.enqueue(1);
+    await k.train.step(REPO);
+    await k.train.lanes.idle();
+    expect(k.change(1).state).toBe("merged");
+    expect(ran()).toBe(true);
+  });
+
   test(`${mode}: a PR behind main is brought up to date before its review, so its checks run beside it and it lands when both are done`, async () => {
     const w = world(mode);
     behind(w, 1);
@@ -292,31 +319,36 @@ test("main taken in over 30 minutes before the merge is taken in and tested once
   }
 });
 
-test("the 30-minute limit applies again after the first refresh, right up to the merge", async () => {
-  const w = world();
-  behind(w, 1);
-  await w.k.enqueue(1);
-  const first = head(w, 1);
-  w.k.commitMain({ "later.txt": "later" });
-  w.k.clock.ms += BASE_IN_MS;
-  w.reviews.set(1, "clean");
-  const runs = w.k.gh.runs!;
-  let second: string | undefined;
-  w.k.gh.runs = (sha) => {
-    if (sha !== first && sha === head(w, 1)) {
-      if (!second) {
-        second = sha;
-        w.k.commitMain({ "latest.txt": "latest" });
-        w.k.clock.ms += BASE_IN_MS;
-      }
-      w.done.set(sha, "success");
+for (const moves of [false, true]) {
+  test(`31-minute checks on ${moves ? "a moving" : "an unchanged"} main finish after at most one refresh`, async () => {
+    const seen = new Set<string>();
+    const branch = "fleetd/T1-a";
+    const k = new Kit({ sleep: async (ms) => {
+      const sha = k.gh.headOf(branch)!;
+      if (k.change(1).state === "ci" && !seen.has(sha)) {
+        seen.add(sha);
+        k.clock.ms += 31 * MINUTE;
+        if (moves) k.commitMain({ [`other${seen.size}`]: "3" });
+      } else k.clock.ms += ms;
+    } });
+    kits.push(k);
+    k.host.mode = "verify_after";
+    k.gh.upToDate = false;
+    k.gh.required = ["ci"];
+    k.pr(1, branch, { one: "1" });
+    k.commitMain({ two: "2" });
+    k.gh.runs = (sha) => [job(1, 1, "ci", sha === k.gh.headOf(branch) && !seen.has(sha) ? undefined : "success")];
+    await k.enqueue(1);
+    for (let i = 0; i < (moves ? 2 : 1); i++) {
+      k.clock.ms += 10_000;
+      await k.train.step(REPO);
+      await k.train.lanes.idle();
     }
-    return runs(sha);
-  };
-  await passes(w);
-  expect(log(w)).toEqual(["rebase #1", "rebase #1", "rebase #1", "merge #1"]);
-  expect(w.k.change(1).headSha).not.toBe(second);
-});
+    expect(k.change(1).state).toBe("merged");
+    expect(seen.size).toBe(moves ? 2 : 1);
+    expect(seen.has(k.change(1).headSha)).toBe(true);
+  });
+}
 
 test("a held PR, one a person merges and one whose approval a push would drop are left as they are", async () => {
   const w = world();

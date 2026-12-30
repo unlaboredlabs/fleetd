@@ -6,7 +6,7 @@
 // merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review of the very
 // patch and green checks on the very commit are asked for right before every merge.
 import type { Change } from "../../shared/contracts.ts";
-import { conflicts, held, type Pull } from "./github.ts";
+import { conflicts, held, NEXT_LABEL, type Pull } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { rebasesWithGit } from "./host_rules.ts";
 import { defaultBase, labelGate } from "./next.ts";
@@ -40,7 +40,8 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
     if ((await t.mergeDecision(head)).by === "person") return { pull };
     const now = t.nowMs();
     // An up-to-date branch needs no update request, even while its own checks are running.
-    if (await host.contains(repo, await host.branchSha(repo, base), head.headSha)) return { pull, since: now };
+    const tip = await host.branchSha(repo, base);
+    if (await host.contains(repo, tip, head.headSha)) return { pull, since: now };
     const rules = await t.rules(repo, base);
     // Admission needs the approval policy. Read the required checks again when the PR is ready.
     t.ciConfigs.delete(`${repo}\u0000${base}`);
@@ -51,6 +52,10 @@ export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<
       // Regeneration compares migrations against the original fork point. Leave it intact until that check.
       const dir = (await regenerateConfig(t, repo, base))?.migrations;
       if (dir && (await host.addedFiles(repo, prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { pull };
+      // A synchronize-only job can read fleetd:next without running again on "labeled". Keep its update after labeling.
+      if ((await t.workflowFilesAt(repo, tip)).some(([, text]) => text.includes(NEXT_LABEL))) return { pull };
+      const files = await t.changeFiles(head);
+      if (!files || files.some((f) => f.path.startsWith(".github/workflows/"))) return { pull };
       update = rebasesWithGit(repo) ? await updateWithGit(t, head, pull) : supported(await host.updateBranch(repo, prNumber, !merge && pull.rebaseable !== false), "bring a PR's branch up to date");
     } catch (error) {
       update = { why: (error as Error).message };
@@ -93,10 +98,8 @@ export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<
   return false;
 }
 
-/** Whether the base in the Change is too old to merge on: that goes, so it is brought up to date next. */
+/** Once the pre-review update expires, only a head that still contains the base can use those checks. */
 export function baseTooOld(t: Train, change: Change): boolean {
   const wait = t.records.wait(change.changeId, WAIT_BASE_IN);
-  if (!wait || wait.head !== change.headSha || t.nowMs() - wait.sinceMs < BASE_IN_MS) return false;
-  t.records.endWait(change.changeId, WAIT_BASE_IN);
-  return true;
+  return wait?.head === change.headSha && t.nowMs() - wait.sinceMs >= BASE_IN_MS;
 }

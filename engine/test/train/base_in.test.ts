@@ -59,7 +59,10 @@ const answers: TrainGithub = {
   },
   file: async (_s, _t, _repo, path) => (path.startsWith("f") ? { text: "new\n" } : undefined),
   checks: async (_s, t, _repo, head) => ({ runs: hubOf(t).runs.get(head) ?? [], statuses: [] }),
-  workflowFiles: async (_s, t) => Object.entries(hubOf(t).files).map(([name, text]) => ({ name, text })) as never,
+  workflowFiles: async (_s, t) => Object.entries(hubOf(t).files),
+  addLabel: async (_s, t, _repo, n, name) => {
+    if (hubOf(t).files["ci.yml"] && name === "fleetd:next") hubOf(t).log.push(`label #${n}`);
+  },
   contains: async (_s, t, _repo, base, head) => (hubOf(t).has.get(head) ?? 0) >= Number(base.slice(1)),
   branchSha: async (_s, t) => sha("e", hubOf(t).main),
   rebase: async (_s, t, _repo, pull) => {
@@ -345,23 +348,24 @@ for (const when of ["its review ends", "it merges"]) {
   });
 }
 
-ownTest("a second update has its own 30 minutes, including time spent waiting for CI", async ({ a, time }) => {
-  pr(a, 1);
-  const id = await joins(a, 1);
-  hubOf(a).main++;
-  time.ms += BASE_IN_MS;
-  await verdict(a, (await reviewers(a, id))[0]!.task_id);
-  await settle(a);
-  const second = headOf(a, 1);
-  expect(hubOf(a).log).toEqual(["update #1", "update #1"]);
-  hubOf(a).main++;
-  time.ms += BASE_IN_MS;
-  checked(a, second);
-  await settle(a);
-  expect(hubOf(a).log).toEqual(["update #1", "update #1", "update #1"]);
-  checked(a, headOf(a, 1));
-  await settle(a);
-  expect(hubOf(a).log.at(-1)).toBe(`merge #1 at ${headOf(a, 1)}`);
+ownTest("31-minute checks refresh once on a moving main and never on an unchanged main", async ({ a, b, time }) => {
+  for (const t of [a, b]) {
+    const h = hubOf(t);
+    pr(t, 1);
+    const id = await joins(t, 1);
+    await verdict(t, (await reviewers(t, id))[0]!.task_id);
+    await settle(t);
+    for (let i = 0; i < (t === a ? 2 : 1); i++) {
+      const head = headOf(t, 1);
+      expect((await change(t, id)).state).toBe("ci");
+      if (t === a) h.main++;
+      time.ms += 31 * MINUTE;
+      checked(t, head);
+      await settle(t);
+    }
+    expect((await change(t, id)).state).toBe("merged");
+    expect(h.log).toEqual([...(t === a ? ["update #1"] : []), "update #1", `merge #1 at ${headOf(t, 1)}`]);
+  }
 });
 
 ownTest("where main must be in a branch as it merges, one that moved is taken in again after the review", async ({ a }) => {
@@ -378,14 +382,18 @@ ownTest("where main must be in a branch as it merges, one that moved is taken in
   expect(hubOf(a).log.at(-1)).toBe(`merge #1 at ${headOf(a, 1)}`);
 });
 
-ownTest("checks the train's label runs start after the review, on main as it is then", async ({ a }) => {
-  hubOf(a).files = { "ci.yml": "on: pull_request\njobs:\n  slow:\n    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')\n    runs-on: ubuntu-latest\n    steps: []\n" };
-  pr(a, 1);
-  const id = await joins(a, 1);
-  hubOf(a).main++;
-  await verdict(a, (await reviewers(a, id))[0]!.task_id);
-  await settle(a);
-  expect(hubOf(a).log).toEqual(["update #1", "update #1"]);
+ownTest("a workflow reading fleetd:next on synchronize sees the label before the update in both modes", async ({ a, b }) => {
+  await setting(b, { merge_mode: null });
+  for (const t of [a, b]) {
+    const h = hubOf(t);
+    h.files = { "ci.yml": "on: pull_request\njobs:\n  slow:\n    if: contains(github.event.pull_request.labels.*.name, 'fleetd:next')\n    runs-on: ubuntu-latest\n    steps: [{run: 'echo ok'}]\n" };
+    pr(t, 1);
+    const id = await joins(t, 1);
+    expect(h.log).toEqual([]);
+    await verdict(t, (await reviewers(t, id))[0]!.task_id);
+    await settle(t);
+    expect(h.log).toEqual(["label #1", "update #1"]);
+  }
 });
 
 ownTest("a held PR, and one a person merges, stay as their writer pushed them", async ({ a, b }) => {

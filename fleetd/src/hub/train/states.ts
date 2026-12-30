@@ -69,7 +69,7 @@ export const WAIT_RULES = "rules";
 export const WAIT_REBASE = "rebase";
 /** Its head holds its base as it was then (base_in.ts): `in` until it goes to CI with it, once; then `used`. */
 export const WAIT_BASE_IN = "base_in";
-/** Maximum time from bringing a branch up to date to merging it in "Merge, then verify". */
+/** How long "Merge, then verify" can reuse a pre-review update after the base moves. */
 export const BASE_IN_MS = 30 * 60_000;
 /** Its merge landed, but not as checked (`UNEXPECTED_LANDING`): its repo's line stops until its lead enqueues it again. */
 export const WAIT_LANDING = "landing";

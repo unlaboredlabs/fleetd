@@ -1705,14 +1705,14 @@ export class Train {
     });
   }
 
-  /** Active workflow files at `commit` (those switched off excluded), cached by commit. */
-  private async workflowFilesAt(repo: string, commit: string, ci: BaseConfig): Promise<[string, string][]> {
+  /** Workflow files cached by commit. With a CI config, exclude those switched off. */
+  async workflowFilesAt(repo: string, commit: string, ci?: BaseConfig): Promise<[string, string][]> {
     const key = `${repo}@${commit}`;
     const files = this.workflowsAt.get(key) ?? (await hostApi(this, repo).workflowFiles(repo, commit));
     // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
     this.workflowsAt.set(key, files);
     if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
-    return files.filter(([path]) => !ci.disabled?.includes(path));
+    return files.filter(([path]) => !ci?.disabled?.includes(path));
   }
 
   /**
@@ -2207,7 +2207,6 @@ export class Train {
     if (!rebasing) return;
     const base = pull.base.ref;
     // Already tested on the base as it is now: no label, no rebase, and no second CI run on the same tree.
-    const since = this.nowMs();
     const tested = await batch.testedAlone(this, change, pull);
     let label: next.Labelled;
     if (tested) {
@@ -2237,10 +2236,8 @@ export class Train {
       [headSha, patchId] = await this.seen(change, rebased);
       this.pushed.set(change.changeId, [headSha, this.nowMs()]);
     }
-    if (!asItIs) {
-      this.records.endWait(change.changeId, WAIT_BASE_IN);
-      this.records.startWait(change, WAIT_BASE_IN, headSha, since, "used");
-    }
+    // Only the update made before review expires. Its replacement goes through ordinary CI once, however long it takes.
+    if (!asItIs) this.records.endWait(change.changeId, WAIT_BASE_IN);
     // The gate checks whether the approved diff survived the rebase unchanged, alongside CI.
     const moved = patchId !== rebasing.patchId || headSha !== rebasing.headSha;
     let inCi = this.update(change.changeId, ["rebasing"], (c) => {
@@ -2405,15 +2402,18 @@ export class Train {
       const at = checked === NOT_CHECKED && namesBase(repo) ? await hostApi(this, repo).branchSha(repo, base) : checked;
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging, base)) return;
+      if (checked === NOT_CHECKED && baseTooOld(this, merging)) {
+        const host = hostApi(this, repo);
+        const tip = at === NOT_CHECKED ? await host.branchSha(repo, base) : at;
+        if (!(await host.contains(repo, tip, headSha))) {
+          this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
+          return;
+        }
+      }
       // Re-check immediately before github.merge (after all awaits) so a late blocking verdict during baseSinceCi stops the merge.
       const latest = this.records.get(merging.changeId);
       if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
         if (latest && latest.state === "merging" && latest.patchId !== undefined) this.pullBackToReview(latest.changeId, latest.patchId);
-        return;
-      }
-      // Where a merge isn't held to the base as it is now, one whose base was taken in too long ago goes the same way.
-      if (checked === NOT_CHECKED && baseTooOld(this, merging)) {
-        this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
         return;
       }
       const checkedBase = at === NOT_CHECKED ? undefined : { ref: base, sha: at };

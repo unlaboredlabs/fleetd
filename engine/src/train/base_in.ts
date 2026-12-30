@@ -5,6 +5,7 @@
 // base was taken in BASE_IN_MS ago by the time it merges, or its host says it conflicts or must be up to date; in
 // "Test, then merge" only while its base hasn't moved, as any PR there. What may merge is no different: a clean review
 // of the very patch (`gateReady`) and green checks on the very commit are asked for right before every merge.
+import { NEXT_LABEL } from "fleetd/hub/train/text";
 import { rebasesWithGit } from "fleetd/hub/train/host_rules";
 import { BASE_IN_MS, WAIT_BASE_IN as BASE_IN } from "fleetd/hub/train/states";
 import type { Change } from "fleetd/contracts";
@@ -13,11 +14,11 @@ import { pullNow } from "../github/told.ts";
 import { supported } from "../github/unsupported.ts";
 import type { Service, Tx } from "../area.ts";
 import type { TrainDeps } from "./changes.ts";
-import { GithubUnavailable, type Pull } from "./host.ts";
+import { GithubUnavailable, type Pull, UNREAD_WORKFLOW } from "./host.ts";
 import { isHeld, rulesOf } from "./merge.ts";
 import { regenerateConfig } from "./regen.ts";
 import { baseHold } from "./restack.ts";
-import { mergeDecision } from "./who_merges.ts";
+import { filesOf, mergeDecision } from "./who_merges.ts";
 
 export { BASE_IN_MS, BASE_IN };
 
@@ -46,6 +47,11 @@ export async function takeBaseIn(deps: TrainDeps, service: Service, team: string
     // A migration must be checked against the original fork point before any rebase (./regen.ts).
     const dir = (await regenerateConfig(deps, service, team, repo, pull.base.ref))?.migrations;
     if (dir && (await deps.github.addedFiles(service, team, repo, change.prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { sha };
+    // A synchronize-only job can read fleetd:next without running again on "labeled". Keep its update after labeling.
+    const workflows = await deps.github.workflowFiles(service, team, repo, pull.base.ref);
+    if (workflows.some(([, text]) => text === UNREAD_WORKFLOW || text.includes(NEXT_LABEL))) return { sha };
+    const files = await filesOf(deps, service, team, { ...change, headSha: sha });
+    if (!files || files.some((f) => f.path.startsWith(".github/workflows/"))) return { sha };
     const update = supported(await deps.github.rebase(service, team, repo, pull, merge), "bring a branch up to date");
     if (update.kind === "current") return { sha, since: now };
     if (update.kind === "rebased") {

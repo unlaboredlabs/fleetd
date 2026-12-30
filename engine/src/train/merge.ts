@@ -490,7 +490,8 @@ async function ciSinceOf(tx: Tx, change: Change, nowMs: number): Promise<number>
 }
 
 /** The Change's head enters CI now: its clock starts here, whichever head it had in CI before. */
-async function ciFrom(tx: Tx, change: Change, atMs: number, since: number): Promise<void> {
+async function ciFrom(tx: Tx, change: Change, atMs: number, since?: number): Promise<void> {
+  // Only the update made before review expires. Its replacement goes through ordinary CI once, however long it takes.
   await keepBaseIn(tx, change, { sha: change.headSha, since }, "used");
   // A refusal can send the same green head back through ready. Keep its retry so it won't post green again.
   await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${MERGE_RETRY_WAIT}
@@ -959,11 +960,14 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   }
   // Even the last host calls and a refused merge's retries count against the same deadline.
   if (service.clock.now() >= stillReady.expires) {
-    await write(async (at) => {
-      if (on) await landing.answered(at.tx, head);
-      await release(at, [head], `${BASE_MOVED}${base}`);
-    });
-    return "moved";
+    const tip = on?.sha ?? await deps.github.branchSha(service, team, head.repo, base);
+    if (!(await deps.github.contains(service, team, head.repo, tip, head.headSha))) {
+      await write(async (at) => {
+        if (on) await landing.answered(at.tx, head);
+        await release(at, [head], `${BASE_MOVED}${base}`);
+      });
+      return "moved";
+    }
   }
   let sha: string;
   try {
@@ -1545,7 +1549,6 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
   const { change, pull, rules } = goer;
   const moveTo = mover(write, clock, change);
   // Where a push drops the approval GitHub's rules ask for, the base is merged into it: a rebase would drop it.
-  const since = clock.now();
   let rebased: BranchUpdate;
   let why = `${hostOf(change.repo).name} hasn't said whether it merges into its base`;
   try {
@@ -1582,14 +1585,14 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
       (c) => ({ ...c, state: "ci", headSha: rebased.sha, ...(changed ? { patchId, lastError: patchMoved(pull.base.ref) } : {}) }),
       async (at, c) => {
         await putPatch(at.tx, c.changeId, rebased.sha, patchId, pull.base.ref);
-        await ciFrom(at.tx, c, clock.now(), since);
+        await ciFrom(at.tx, c, clock.now());
         await reviewInCi(at, c);
       },
     );
     return went ? "wait" : "moved";
   }
   const went = await moveTo((c) => ({ ...c, state: "ci" }), async (at, c) => {
-    await ciFrom(at.tx, c, clock.now(), asItIs ?? since);
+    await ciFrom(at.tx, c, clock.now(), asItIs);
     await reviewInCi(at, c);
   });
   return went ? "wait" : "moved";
