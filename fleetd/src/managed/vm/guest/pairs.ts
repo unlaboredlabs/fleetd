@@ -444,7 +444,10 @@ export function pairs(machine: Machine): Pairs {
           await until(() => !populated(cgroup), `processes of agent ${agent}`);
         },
       });
-      const start = (where: Where) => [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      const start = (where: Where) => {
+        disks.active();
+        return [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      };
       const pair: Pair = {
         agent,
         files,

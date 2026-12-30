@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, statfsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -32,6 +32,8 @@ export async function verifiedHelper(home: string) {
       const [sum, file] = line.split("  ./");
       if (!file || !sum || !/^(node\/bin\/node$|grok-host-server\.node$|host-dist\/)/.test(file)) continue;
       const data = await checkedFile(home, file, sum);
+      const { bavail, bsize } = statfsSync(target);
+      if (bavail * bsize < data.byteLength + 4 * bsize) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       await mkdir(dirname(join(target, file)), { recursive: true });
       await writeFile(join(target, file), data, { mode: file === "node/bin/node" ? 0o755 : 0o644 });
     }

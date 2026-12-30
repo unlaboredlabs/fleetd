@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, closeSync, constants, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -284,7 +284,7 @@ export class Place {
         asked.sleep = false;
         return this.#begin(asked, m);
     }
-    const op = this.#op(m.op);
+    const op = this.#state.op(m.op);
     if (!op) return this.#tell({ t: "unknown", op: m.op });
     if (m.t === "saved") return this.#saved(op);
     if (op.saved) return this.#tell({ t: "refused", why: "saved", op: m.op });
@@ -353,7 +353,7 @@ export class Place {
 
   #taken(name: string): void {
     const run = this.#runs.get(name);
-    const { input, closed, seq } = run && !this.#op(name)?.ended ? run : this.#afterEnd(name);
+    const { input, closed, seq } = run && !this.#state.op(name)?.ended ? run : this.#afterEnd(name);
     this.#tell({ t: "taken", op: name, input, closed, seq });
   }
   #afterEnd(name: string): { input: number; closed: boolean; seq: number } {
@@ -433,15 +433,6 @@ export class Place {
     return op.passed ? [Math.min(op.passed[0], out), Math.min(op.passed[1], err)] : [out, err];
   }
 
-  // If SQLite ran out of space, keep the end for the usual output, follow and saved paths.
-  // The durable begin still prevents replay if the helper itself is lost.
-  readonly #unwritten = new Map<string, End>();
-  #op(name: string): Op | undefined {
-    const op = this.#state.op(name);
-    const end = this.#unwritten.get(name);
-    return op && end ? { ...op, end, ended: true } : op;
-  }
-
   async #ended(name: string, run: Run): Promise<void> {
     const ended = await run.ended;
     // What still runs before the look may change more after it.
@@ -478,11 +469,7 @@ export class Place {
             // The output may be full while SQLite still has space for the end.
           }
         }
-        try {
-          this.#state.ended(end);
-        } catch {
-          this.#unwritten.set(name, end);
-        }
+        this.#state.ended(end);
         break;
       }
     }
@@ -491,11 +478,16 @@ export class Place {
   }
 
   #end(name: string, { result, limit }: { result: Result; limit?: End["limit"] }, left?: End["left"]): End {
+    const run = this.#runs.get(name);
     const output: Two = [...this.#passed(this.#state.op(name)!)];
-    const over = ([1, 2] as const).flatMap((fd) => {
-      const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
-      return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
-    });
+    // Never hard-link an oversized output into read-only /output when the disk is full: saved must free it.
+    const keep = !run?.diskFull && statfsSync(this.#out).bavail > 0;
+    const over = keep
+      ? ([1, 2] as const).flatMap((fd) => {
+          const size = statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size ?? 0;
+          return size > output[fd - 1]! ? [{ fd, path: this.#keepOutput(name, fd), size }] : [];
+        })
+      : [];
     const stays = this.#files.stays();
     return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
   }
@@ -505,12 +497,13 @@ export class Place {
   #sayFiles(name: string): void {
     const unread = this.#files.unread();
     const stayed = this.#files.stayed();
+    const run = this.#runs.get(name);
     const lines = [
+      ...(run?.diskFull ? ["fleetd: The disk is full. Free space before trying again."] : []),
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
       ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
     ];
     if (!lines.length) return;
-    const run = this.#runs.get(name);
     const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
     const i = sizes[1] === undefined ? 0 : 1;
     const file = this.#output(name, i ? 2 : 1);
@@ -550,11 +543,10 @@ export class Place {
 
   #saved(op: Op): void {
     if (!op.end) return;
+    for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
     this.#state.saved(op.op);
-    this.#unwritten.delete(op.op);
     this.#late.delete(op.op);
     this.#asked?.ops.delete(op.op);
-    for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
   }
 
   // ---- Files
@@ -582,7 +574,7 @@ export class Place {
     if (this.#ticking || this.#closed || this.#cutoff) return;
     this.#ticking = true;
     try {
-      const gone = [...this.#runs].filter(([op, run]) => this.#op(op)?.ended && !run.running());
+      const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
         for (const [op, run] of gone) this.#over(op, run);
@@ -654,7 +646,7 @@ export class Place {
   }
 
   async #sendOutput(asked: Asked, name: string): Promise<boolean> {
-    const op = this.#op(name);
+    const op = this.#state.op(name);
     const have = asked.ops.get(name);
     if (!op || !have) return false;
     const passed = op.end?.output ?? this.#passed(op);
@@ -676,8 +668,8 @@ export class Place {
     const { meta } = this.#state;
     if (!asked.lot) {
       if (meta.own <= asked.own) return false;
-      const running = [...this.#runs.keys()].some((op) => !this.#op(op)?.ended);
-      const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#op(op)?.end);
+      const running = [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
+      const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
       if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
       const no = this.#files.seal();
       asked.lot = { no, pieces: outgoing(this.#files, this.#tree, { no, after: asked.own, seen: meta.us }) };
@@ -697,7 +689,7 @@ export class Place {
   /** What may only be said once the rest went out. */
   #sendLast(asked: Asked): void {
     for (const [name, have] of asked.ops) {
-      const op = this.#op(name);
+      const op = this.#state.op(name);
       if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
       have.ended = true;
       void this.#say(asked.link, op.end);

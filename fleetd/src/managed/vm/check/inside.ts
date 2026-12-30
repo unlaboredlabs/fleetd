@@ -7,17 +7,20 @@
 // needs the loader, like them) and the starter (one that needs no loader). A part that brings a real program adds
 // a file like this one for it, named in ./run.ts: `stood` below is how a program is put in its box and how its
 // commands reach the command box.
-import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname } from "node:path";
+import { FakeKeeper, FakeRecord, link } from "../../../../test/fake-managed.ts";
 import { repoKeyOf } from "../../../shared/git_host.ts";
 import { programs } from "../../driver/index.ts";
+import { Place } from "../../hands/place.ts";
+import { User } from "../../hands/user.ts";
 import { Repos } from "../../repo/repos.ts";
 import { ADMIT, capacity } from "../guest/disk.ts";
 import { serveCommands } from "../guest/door.ts";
 import { CAPTURE_PORT, DATA, GROUPS, RUN, STARTER, boot } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
-import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, TOOLS_IN_BOX, WEB_URL, workInBox, type Limits, type Make, type Pair, type Program } from "../pair.ts";
+import { BOX_ENV, BOX_USER, FLEETD_IN_BOX, HOME_IN_BOX, MODEL_URL, OUTPUT_IN_BOX, TOOLS_IN_BOX, WEB_URL, workInBox, type Limits, type Make, type Pair, type Program } from "../pair.ts";
 import { COMMAND_PROGRAMS } from "../programs.ts";
 import { MUCH, standInNetwork } from "./network.ts";
 import { PROBE_FILE, type Ask, type Seen, type Started } from "./probe.ts";
@@ -663,6 +666,75 @@ await wall("a disk held longer than the first ten seconds goes in the end, while
   must(!mounting, "making a disk ran to the mount without yielding");
 });
 
+await wall("full command output still leaves room to save the end, reconnect and free space", async () => {
+  const pair = await all.make({ agent: "noisy", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 8 });
+  const { files, work, command, owner } = pair;
+  const place = await Place.open({
+    disk: "noisy", state: files.state, files: [{ path: work, dir: files.work }], owner, cgroup: command.cgroup,
+    output: { path: OUTPUT_IN_BOX, dir: files.output },
+    launch: ({ argv }, leaf) => ({ argv: command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+  });
+  const record = new FakeRecord("noisy");
+  const connect = () => {
+    const keeper = new FakeKeeper(record);
+    const [a, b] = link((head) => {
+      if (head.t === "ready") same(head.open, [], "unsaved commands");
+      return undefined;
+    });
+    place.join(a);
+    keeper.join(b);
+    return keeper;
+  };
+  const wait = async (what: string, ready: () => boolean) => {
+    for (const end = Date.now() + 15000; !ready(); await Bun.sleep(10)) must(Date.now() < end, what);
+  };
+  try {
+    const first = connect();
+    const { bavail, bsize } = statfsSync(files.home);
+    first.begin("fill", ["sh", "-c", `fallocate -l ${bavail * bsize - (2 << 20)} "$HOME/junk" && head -c 32M /dev/zero`], { cwd: work });
+    await wait("no end on a full disk", () => !!record.ops.get("fill")?.end);
+    const gate = first.gate();
+    await wait("saved closed the link", () => first.gated.has(gate));
+    must(record.ops.get("fill")!.out[0].length > 0 && record.output("fill")[1].includes("disk is full"), "no output or disk error");
+    same(readdirSync(`${files.state}/output`), [], "saved output files");
+    const next = connect();
+    next.begin("free", ["rm", `${HOME_IN_BOX}/junk`], { cwd: work });
+    await wait("could not reconnect and remove the file", () => !!record.ops.get("free")?.end);
+    same(record.ops.get("free")!.end!.result, { how: "exit", code: 0 }, "freeing space");
+    next.begin("again", ["sh", "-c", 'fallocate -l 32M "$HOME/new" && echo done'], { cwd: work });
+    await wait("no next command", () => !!record.ops.get("again")?.end);
+    same(record.output("again")[0], "done\n", "using the space again");
+    // Output past 64 MiB that fills the disk is not hard-linked into read-only /output, so saved frees it.
+    next.begin("flood", ["head", "-c", "150M", "/dev/zero"], { cwd: work });
+    await wait("no end after oversized output filled disk", () => !!record.ops.get("flood")?.end);
+    const floodGate = next.gate();
+    await wait("flood saved", () => next.gated.has(floodGate));
+    same(readdirSync(files.output), [], "oversized output pinned on a full disk");
+    same(readdirSync(`${files.state}/output`), [], "flood output files");
+    const afterFlood = statfsSync(files.home);
+    must(afterFlood.bavail * afterFlood.bsize > 64 << 20, `flood space not freed: ${afterFlood.bavail * afterFlood.bsize}`);
+    // Incoming lots write via User.as: dropping caps stops them at the user's limit, leaving root's 1% reserve.
+    const workFd = openSync(files.work, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      const user = new User(owner);
+      const chunk = Buffer.alloc(64 << 10);
+      let code: string | undefined;
+      try {
+        for (let i = 0; i < 4000; i++) user.as(() => writeFileSync(`/proc/self/fd/${workFd}/lot-${i}`, chunk));
+      } catch (e) {
+        code = (e as NodeJS.ErrnoException).code;
+      }
+      same(code, "ENOSPC", "User.as stopped at user limit");
+      writeFileSync(`${files.state}/reserve-check`, Buffer.alloc(1 << 20));
+    } finally {
+      closeSync(workFd);
+    }
+  } finally {
+    await place.close();
+    await pair.end();
+  }
+});
+
 await wall("a burst can use idle agents' space, and command output cannot refill its root reserve", async () => {
   const others: Pair[] = [];
   const free = () => statfsSync(DATA).bavail * statfsSync(DATA).bsize;
@@ -723,6 +795,14 @@ await wall("concurrent writers stop before the machine fills, the helper can sav
 await wall("nothing of an agent is left once all have ended", async () => {
   for (const agent of agents) await agent.end();
   same(all.all(), [], "pairs");
+  same(all.disks.running, false, "disk timer still running with no disks");
+  const restarted = await all.make({ agent: "restarted", program: stand, limits: { memoryMb: 128, processes: 48 }, diskGb: 1 / 8 });
+  try {
+    same(all.disks.running, true, "disk timer did not start on mount after stopping");
+  } finally {
+    await restarted.end();
+  }
+  same(all.disks.running, false, "disk timer still running after unmount");
   same(held(), before, "what the machine holds");
 });
 

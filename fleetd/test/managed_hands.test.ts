@@ -2,7 +2,6 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
-import { State } from "../src/managed/hands/state.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { type Fault, type Faults } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -30,34 +29,6 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     }
     await at.gate();
     expect(at.has("edit")).toBe("mine\n");
-  });
-
-  test("an end that cannot be recorded still follows its output once and saved frees the operation", async () => {
-    const at = await setup();
-    const messages: string[] = [];
-    at.join((head) => {
-      if (head.t === "output" || head.t === "end") messages.push(head.t);
-      if (head.t === "saved") return "drop";
-    });
-    const full = spyOn(State.prototype, "ended").mockImplementation(() => {
-      throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
-    });
-    try {
-      at.begin("1", "echo err >&2");
-      expect(await at.end("1")).toMatchObject({ result: { how: "exit", code: 1 } });
-      expect(at.record.output("1")[1]).toContain("disk is full");
-    } finally {
-      full.mockRestore();
-    }
-    await at.gate();
-    expect(messages.slice(messages.indexOf("end"))).toEqual(["end"]);
-    at.join();
-    await at.gate();
-    expect(existsSync(join(at.options.state, "output/1.2"))).toBe(false);
-    let open: unknown;
-    at.join((head) => { if (head.t === "ready") open = head.open; return undefined; });
-    await waitFor(() => !!open, 2000, "the open operations");
-    expect(open).toEqual([]);
   });
 
   test("runs a command and brings back what it wrote, before its end", async () => {

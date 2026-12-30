@@ -5,7 +5,7 @@
 // A command has ended when its first process has, though something it started may still hold the pipes open. What was
 // written by then is its output: as the process ends, a mark that nobody else knows is put into each pipe, and what
 // comes before it is the command's. The rest is read on, so that the one who writes it isn't stopped, and dropped.
-import { closeSync, fchownSync, fstatSync, openSync, readdirSync, readlinkSync, statSync, writeSync } from "node:fs";
+import { closeSync, fchownSync, fstatSync, openSync, readdirSync, readlinkSync, statfsSync, statSync, writeSync } from "node:fs";
 import { concat } from "../../shared/bytes.ts";
 import { type Command, fresh, type Result, type Two } from "../../shared/managed/operation.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
@@ -46,6 +46,7 @@ export class Run {
   input = 0;
   closed: boolean;
   seq = 0;
+  diskFull = false;
   #limit: Ended["limit"];
   #stdin: Stdin | undefined;
   #terminal: Bun.Terminal | undefined;
@@ -141,15 +142,22 @@ export class Run {
     const { sizes, passed, options } = this;
     return {
       take: (bytes) => {
-        if (!bytes.length || this.#limit === "output") return;
+        if (!bytes.length || this.#limit === "output" || this.diskFull) return;
         const room = LIMITS.outputBytes - passed[0] - passed[1];
         const some = Math.min(bytes.length, room);
         const full = some < bytes.length && sizes[0] === passed[0] && sizes[1] === passed[1];
         try {
+          // We own the file as root, but command output must stop at the user's limit. Leave the
+          // reserved blocks for recording the end, accepting saved and running a cleanup command.
+          const { bavail, bsize } = statfsSync(options.files[i]);
+          if (bavail * bsize < bytes.length + 4 * bsize) {
+            this.diskFull = true;
+            return this.#stop("output");
+          }
           if (full) options.full(i ? [passed[0], passed[1] + some] : [passed[0] + some, passed[1]]);
           for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
         } catch {
-          // The disk is full.
+          this.diskFull = true;
           this.#stop("output");
         }
         sizes[i] = fstatSync(fd).size;
