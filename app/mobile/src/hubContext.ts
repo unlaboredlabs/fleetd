@@ -143,6 +143,9 @@ export type RootParams = {
    * where it was (cache.ts OpenChat): `offset` points up from its newest end, its newest `rows` drawn from the first.
    */
   Chat: { key: Key; messageId?: string; requestId?: string; tap?: number; at?: { offset: number; rows: number } };
+  /** What waits for you in a chat (inbox.ts), over it; then one question of it on its own page (screens/inbox). */
+  Inbox: { key: Key };
+  InboxQuestion: { key: Key; id: string };
   /** A project's or agent's live screen, full screen over its chat (screens/Screen.tsx). */
   Screen: { key: Key; sessionId: string };
   /** A chat's open screens, a sheet from its strip over the composer (screens/ScreenList.tsx). */

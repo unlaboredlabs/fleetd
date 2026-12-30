@@ -76,6 +76,7 @@ export const Composer = memo(function Composer({
   onHeight,
   mentionables = [],
   placeholder = "Message",
+  fillInput = false,
 }: {
   /** The chat whose draft this is: what's written, picked and quoted, kept here so typing draws only the composer. */
   chatKey: Key;
@@ -83,7 +84,7 @@ export const Composer = memo(function Composer({
    * The words, the files the workspace has, the bubble they reply to, and chosen structured `@` mentions. Sent while
    * a file still uploads, `pending` says how many files it has and gives them all once up (`files` is then those up so
    * far), or undefined when one failed: the message is back in the box then, unless the sign-in `ended`, as the box may next be another
-   * member's.
+   * member's. Return false to keep the draft if the question closed while typing.
    */
   onSend: (
     text: string,
@@ -92,7 +93,7 @@ export const Composer = memo(function Composer({
     pending?: PendingFiles,
     mentions?: readonly DraftMention[],
     chips?: readonly DraftChip[],
-  ) => void;
+  ) => void | false;
   upload: Upload;
   ended: () => boolean;
   bottomInset: number;
@@ -103,6 +104,8 @@ export const Composer = memo(function Composer({
   /** Bots and teammates who can be mentioned with `@` in this chat. */
   mentionables?: readonly MentionOption[] | undefined;
   placeholder?: string;
+  /** Android can measure the editable area at the width of a short placeholder such as Reply. */
+  fillInput?: boolean;
 }) {
   const t = useTheme();
   const reduce = useReduceMotion();
@@ -294,7 +297,7 @@ export const Composer = memo(function Composer({
       // A file still going up doesn't hold the message: it shows as sending and goes once all are up.
       const up = sent.flatMap((f) => (f.ref === undefined ? [] : [f.ref]));
       const pending = up.length < sent.length ? { count: sent.length, files: whenUp(liveText, sent, fresh.reply, fresh.mentions, fresh.chips) } : undefined;
-      onSend(liveText, up, fresh.reply, pending, sentMentions, fresh.chips);
+      if (onSend(liveText, up, fresh.reply, pending, sentMentions, fresh.chips) === false) return;
       setJustSent((n) => n + 1);
       picker.close();
       textRef.current = "";
@@ -511,7 +514,7 @@ export const Composer = memo(function Composer({
               <View style={styles.inputRow}>
                 {NativeInput ? (
                   <NativeInput style={styles.grow} {...(outlined ? { ranges: modelChips, accent: t.accent } : {})} picking={picker.open} onPickerKey={(event) => onPickerKey(event.nativeEvent.key)}>
-                    {field}
+                    {fillInput && Platform.OS === "android" ? <View collapsable={false}>{field}</View> : field}
                   </NativeInput>
                 ) : <View style={styles.grow}>{field}</View>}
                 <Animated.View style={[styles.sendSlot, sendStyle]} pointerEvents={ready || stop || justSent > 0 ? "auto" : "none"}>

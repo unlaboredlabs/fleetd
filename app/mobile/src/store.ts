@@ -5,6 +5,7 @@
 // answers back here; a screen's frames go past it (session.ts onFrame), as they come many a second.
 import { farFailed, farJoins, farLoading, farPage, farPageFrom, openingFar, type FarWindow } from "./chatView";
 import { RESTART_FAST_MS, type HubFrame } from "./hub/client";
+import type { InboxState } from "./inbox";
 import { keyOf, refOf, type Key } from "./projectKey";
 import {
   afterCall,
@@ -128,6 +129,8 @@ export interface State {
    * messages or the person goes back to the newest.
    */
   readonly windows: Readonly<Record<Key, FarWindow>>;
+  /** The experimental inbox, on a hub that has it (inbox.ts): the switch, and while on, what waits in the bots. */
+  readonly inbox?: InboxState | undefined;
   /** Each chat's pinned messages, newest pinned first (messagePins.ts), read as it opens and again as one changes. */
   readonly messagePins: Readonly<Record<Key, readonly ChatMessagePin[]>>;
   /** The open requests (requests_list); undefined until read, or as last seen before the app was closed (cache.ts). */
@@ -251,6 +254,7 @@ export type Action =
   | { readonly t: "window_failed"; readonly key: Key; readonly anchor: string; readonly end: "around" | "older" | "newer"; readonly error: HubError }
   | { readonly t: "window_close"; readonly key: Key }
   | { readonly t: "message_pins"; readonly key: Key; readonly pins: readonly ChatMessagePin[] }
+  | { readonly t: "inbox"; readonly inbox: InboxState }
   | { readonly t: "admin"; readonly admin: boolean; readonly me?: string | undefined; readonly meName?: string | undefined; readonly meAvatar?: string | undefined; readonly meRole?: HubRole | undefined; readonly people?: number | undefined; readonly leftOut?: readonly string[] | undefined }
   | { readonly t: "send"; readonly key: Key; readonly row: ChatSend }
   | { readonly t: "sent"; readonly key: Key; readonly clientRequestId: string; readonly result: CallResult; readonly leadWaiting?: string | undefined }
@@ -543,6 +547,8 @@ export const reduce = (s: State, a: Action): State => {
       return a.key in s.windows ? withWindow(s, a.key, undefined) : s;
     case "message_pins":
       return { ...s, messagePins: { ...s.messagePins, [a.key]: a.pins } };
+    case "inbox":
+      return { ...s, inbox: a.inbox };
     case "admin": {
       const leftOut = a.leftOut ?? [];
       return s.admin === a.admin && s.me === a.me && s.meName === a.meName && s.meAvatar === a.meAvatar && s.meRole === a.meRole && s.people === a.people && s.leftOut.join() === leftOut.join()
@@ -864,6 +870,9 @@ const applyEvent = (s: State, event: HubEvent, replayed: boolean, nowMs: number)
   return withChatMessage(withLatest(base, key, [message]), key, message);
 };
 
+/** The person switched their inbox on or off, on any of their devices (one bot's list names its bot). */
+const inboxSwitched = (event: HubEvent): boolean => event.type === "inbox.changed" && (event.data as { readonly projectRef?: unknown } | undefined)?.projectRef === undefined;
+
 /**
  * What an event asks the session to read again: the open requests, the orders board when its agents moved, a whole snapshot when the projects changed (a
  * machine removed too) or a card is open in a bot that isn't among `projects` (past the list's limit, it joins the list with its card), the pinned chats, the sections or how far they read when this person changed them on another device, who the person is when the
@@ -890,7 +899,7 @@ export const effectsOf = (event: HubEvent, projects?: State["projects"]): { read
     sections: event.type === "chat.sections",
     reads: event.type === "chat.reads",
     // Who the person is: their name, role or picture may have changed.
-    info: event.type === "people.changed",
+    info: event.type === "people.changed" || inboxSwitched(event),
     ...(screen === undefined ? {} : { screens: keyOf(screen) }),
     ...(pinned === undefined ? {} : { messagePins: keyOf(pinned) }),
     ...(said?.projectRef === undefined || said.message !== undefined || said.state === "streaming" ? {} : { latest: keyOf(said.projectRef) }),

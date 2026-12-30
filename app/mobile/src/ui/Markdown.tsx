@@ -47,7 +47,7 @@ const rememberFitted = (key: string, width: number): void => {
  * `holdsBlocks` (on unless a person wrote the words): a fleetd-block fence that reaches here didn't show (`fenceView`),
  * so it never draws as its JSON; a person's own fence is code they wrote.
  */
-export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, chips, mentions, onMentionPress }: { text: string; ink: string; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; chips?: readonly DraftChip[] | undefined; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
+export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fit = false, streaming = false, holdsBlocks = true, ground, chips, mentions, onMentionPress, weight }: { text: string; ink: string; /** Its paragraphs' weight: a question on its card. */ weight?: "500"; onAccent?: boolean; fit?: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string; chips?: readonly DraftChip[] | undefined; mentions?: readonly BubbleMention[] | undefined; onMentionPress?: ((mention: BubbleMention) => void) | undefined }) {
   const t = useTheme();
   const blocks = useMemo(() => chips?.length ? [] : parseMarkdown(text), [text, chips]);
   const fits = fit && blocks.every((b) => b.t === "p" || b.t === "h");
@@ -102,18 +102,18 @@ export const Markdown = memo(function Markdown({ text, ink, onAccent = false, fi
             ) : <Inlines key={index} nodes={parseInline(run.text)} t={t} ink={ink} onAccent={onAccent} />)}
           </Text>
         ) : blocks.map((b, i) => (
-          <BlockView key={i} block={b} t={t} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} onLines={needMeasure ? measure(i) : undefined} />
+          <BlockView key={i} block={b} t={t} ink={ink} onAccent={onAccent} streaming={streaming} holdsBlocks={holdsBlocks} ground={ground} weight={weight} onLines={needMeasure ? measure(i) : undefined} />
         ))}
       </View>
     </MentionRenderContext.Provider>
   );
 });
 
-const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming = false, holdsBlocks = true, ground, onLines }: { block: Block; t: Palette; ink: string; onAccent: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string | undefined; onLines?: ((e: TextLayoutEvent) => void) | undefined }) {
+const BlockView = memo(function BlockView({ block, t, ink, onAccent, streaming = false, holdsBlocks = true, ground, weight, onLines }: { block: Block; weight?: "500" | undefined; t: Palette; ink: string; onAccent: boolean; streaming?: boolean; holdsBlocks?: boolean; ground?: string | undefined; onLines?: ((e: TextLayoutEvent) => void) | undefined }) {
   const Rich = useContext(ReportBlocks);
   const codeFill = onAccent ? "rgba(255,255,255,0.18)" : t.fillQuiet;
   // Messages' body type (../bubble.ts). No letter spacing of our own: iOS tracks the system font itself, as Messages' does.
-  const base: TextStyle = { fontSize: bubble.fontSize, lineHeight: bubble.lineHeight, color: ink };
+  const base: TextStyle = { fontSize: bubble.fontSize, lineHeight: bubble.lineHeight, color: ink, ...(weight === undefined ? {} : { fontWeight: weight }) };
   switch (block.t) {
     case "p":
       return (

@@ -62,12 +62,12 @@ const approval = (requestId: string): HumanRequest => ({
   },
 });
 
-const setup = (options: Partial<SessionOptions> = {}) => {
+const setup = (options: Partial<SessionOptions> = {}, features?: string[]) => {
   const hub = fakeHub();
   let id = 0;
   const session = new Session({ hub: "http://devbox:4790", key: "key_abc", transport: hub.transport, now: () => Date.parse(AT), newId: () => `c${String(++id)}`, ...options });
   session.start();
-  hub.ready();
+  hub.ready(features);
   hub.link.frame(snapshot);
   return { hub, session };
 };
@@ -81,6 +81,32 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("Session", () => {
+  it("follows another device’s Inbox switch and rejects a stale draft when that device answers", async () => {
+    const { session, hub } = setup({}, ["inbox"]);
+    session.openChat(KEY);
+    hub.answer("hub_info", { tools: [] });
+    await flush();
+    expect(session.state.inbox).toMatchObject({ offered: true, on: false });
+    expect(hub.sentOf("call").some((c) => c.tool === "inbox_list")).toBe(false);
+    hub.link.frame({ t: "event", seq: 2, at: AT, type: "inbox.changed", data: { personId: "sam" } });
+    hub.answer("hub_info", { tools: [], inbox: true });
+    await flush();
+    const question = { id: "m1.0", kind: "question", text: "Which price?", at: AT };
+    hub.answer("inbox_list", { items: [question] });
+    await flush();
+    expect(session.state.inbox?.bots[KEY]?.items).toEqual([question]);
+    hub.link.frame({ t: "event", seq: 3, at: AT, type: "inbox.changed", data: { personId: "sam", projectRef: REF } });
+    hub.answer("inbox_list", { items: [{ ...question, held: { clientRequestId: "desktop", until: AT, text: "€29" } }] });
+    await flush();
+    expect(session.inbox.answer(KEY, question.id, { text: "€29" })).toBe(false);
+    expect(hub.sentOf("call").some((c) => c.tool === "inbox_answer" || c.tool === "chat_send")).toBe(false);
+    hub.link.frame({ t: "event", seq: 4, at: AT, type: "inbox.changed", data: { personId: "sam" } });
+    hub.answer("hub_info", { tools: [] });
+    await flush();
+    expect(session.state.inbox?.on).toBe(false);
+    session.stop();
+  });
+
   it("keeps a fresh phone's list, title, avatar and reply in sync across live holds, retries and leaving chat", async () => {
     const { hub, session } = setup();
     hub.link.frame({ t: "event", seq: 2, at: AT, type: "chat.waiting", data: { ...snapshot.chats[0], leadWorking: true } });

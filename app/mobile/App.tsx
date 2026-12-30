@@ -13,7 +13,7 @@
 // answers it. A window with room for two (the iPhone Duo unfolded, an iPad: src/split.ts) has Chats beside the chat,
 // as Messages on an iPad: the list in a pane of its own on the left, the root stack on the right, where a chat picked
 // in the list takes the open one's place.
-import { createNavigationContainerRef, NavigationContainer, NavigationIndependentTree, useNavigation, type InitialState, type NavigationContainerRef } from "@react-navigation/native";
+import { StackActions, createNavigationContainerRef, NavigationContainer, NavigationIndependentTree, useNavigation, type InitialState, type NavigationContainerRef } from "@react-navigation/native";
 import { createNativeStackNavigator, type NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { requireOptionalNativeModule } from "expo";
 import * as SplashScreen from "expo-splash-screen";
@@ -61,6 +61,7 @@ import { Session } from "./src/session";
 import type { Key, State } from "./src/store";
 import { onHome, openChatKey, splitOf } from "./src/split";
 import { devicesStack, tapGoesNowhere, tappedStack } from "./src/tapped";
+import { intoField, refusalWords } from "./src/screens/inbox/takeBack";
 import { searchColors } from "./src/ui/searchColors";
 import { navigationTheme, type, useTheme, type Palette } from "./src/theme";
 import { appShown } from "./src/ui/beingLife";
@@ -70,7 +71,7 @@ import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered, coveredStripRoom } from "./src/ui/Covered";
 import { DrawerLayout, type DrawerHandle } from "./src/ui/Drawer";
 import { useDrawerListGround } from "./src/ui/drawerGesture";
-import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
+import { ownRoom, sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
 import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
 
@@ -430,6 +431,7 @@ const Pairing = lazyMount(() => {
   };
 });
 
+const InboxSide = lazyMount(() => (require("./src/screens/inbox/Inbox") as typeof import("./src/screens/inbox/Inbox")).InboxSide);
 const LazyNotifyAsk = lazyMount(() => (require("./src/screens/NotifyAsk") as typeof import("./src/screens/NotifyAsk")).NotifyAsk);
 
 const LazySignInAgain = lazyMount(() => {
@@ -679,6 +681,17 @@ function Hub({ paired, hubs, account, onForget, onRefused, onShow, onSignedIn, o
   // This phone's build goes to the workspace with each link, and again once fleetd.sh says it takes no more updates, so
   // the lead and agents see which build and update it runs (people_list). A workspace from before the tool has none.
   const behind = useNewBuild().newest;
+  // An inbox answer the hub didn't take: its words are back in its question's field.
+  useEffect(
+    () =>
+      session.onInboxRefused((key, what) => {
+        haptics.warning();
+        const { title, message, back } = refusalWords(what);
+        if (back !== undefined) intoField(key, back.id, back.text);
+        Alert.alert(title, message);
+      }),
+    [session],
+  );
   useEffect(() => {
     const report = () => void session.call("app_build_report", { app: thisBuild() }).catch(() => undefined);
     if (session.state.hub.phase === "live") report();
@@ -864,6 +877,7 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
   const drawerRef = useRef<DrawerHandle | null>(null);
   // If Settings or New Bot was opened from an open drawer over a chat, returning back to that chat reopens the list.
   const reopenOnReturn = useRef(false);
+  const [question, setQuestion] = useState<RootParams["InboxQuestion"]>();
   const [stackTop, setStackTop] = useState<{ readonly noChat: boolean; readonly canDrag: boolean }>(() => ({
     noChat: !initialHasChat,
     canDrag: initialHasChat,
@@ -875,6 +889,7 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
       const routes = nav.getRootState()?.routes ?? [];
       const top = routes[routes.length - 1];
       const isHome = top === undefined || top.name === "Home";
+      setQuestion(top?.name === "InboxQuestion" ? top.params as RootParams["InboxQuestion"] : undefined);
       const isDirectChat = top !== undefined && top.name === "Chat" && onHome(routes, routes.length - 1);
       setStackTop((prev) => (prev.noChat === isHome && prev.canDrag === isDirectChat ? prev : { noChat: isHome, canDrag: isDirectChat }));
       if (isDirectChat && reopenOnReturn.current) {
@@ -954,6 +969,20 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
   }, []);
 
   const chatsList = useMemo(() => <ChatsBeside />, []);
+  // On the unfolded Duo the inbox takes the list's pane, leaving the full chat pane for the question.
+  const list = useMemo(() => {
+    if (!wide || question === undefined) return chatsList;
+    return (
+      <InboxSide
+        current={question}
+        open={(id) => nav.navigate("InboxQuestion", { key: question.key, id })}
+        close={() => {
+          const routes = nav.getRootState()?.routes;
+          if (routes?.at(-1)?.name === "InboxQuestion") nav.dispatch(StackActions.pop(routes.at(-2)?.name === "Inbox" ? 2 : 1));
+        }}
+      />
+    );
+  }, [wide, question, chatsList]);
 
   return (
     <BesideContext.Provider value={beside}>
@@ -962,7 +991,7 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
           split={split}
           canDrag={stackTop.canDrag}
           noChat={stackTop.noChat}
-          list={chatsList}
+          list={list}
           onOpenChange={onDrawerOpenChange}
           handleRef={handleRef}
         >
@@ -987,6 +1016,9 @@ function Root({ initialHasChat }: { readonly initialHasChat: boolean }) {
                 ...(besideList(navigation.getState().routes, route.key) ? { animation: "none" as const, gestureEnabled: false, headerBackVisible: false } : {}),
               })}
             />
+            {/* What waits in a chat, over it, and one question of it: the chat's own bar, strip and room (screens/inbox). */}
+            <RootStack.Screen name="Inbox" getComponent={() => (require("./src/screens/inbox/Inbox") as typeof import("./src/screens/inbox/Inbox")).Inbox} layout={ownRoom} options={{ ...chatScreenOptions(t), title: "Inbox" }} />
+            <RootStack.Screen name="InboxQuestion" getComponent={() => (require("./src/screens/inbox/Question") as typeof import("./src/screens/inbox/Question")).InboxQuestion} layout={ownRoom} options={{ ...chatScreenOptions(t), title: "", ...(wide ? { headerBackVisible: false, gestureEnabled: false, animation: "none" as const } : {}) }} />
             <RootStack.Screen name="Screen" getComponent={() => (require("./src/screens/Screen") as typeof import("./src/screens/Screen")).Screen} getId={({ params }) => params.sessionId} options={{ headerShown: false, presentation: "fullScreenModal", gestureEnabled: false, contentStyle: { backgroundColor: t.dark ? "#000000" : t.grouped } }} />
             <RootStack.Screen name="ScreenList" getComponent={() => (require("./src/screens/ScreenList") as typeof import("./src/screens/ScreenList")).ScreenList} layout={sheetRoom} options={{ ...sheet(t, "Screens"), headerLargeTitleEnabled: false }} />
             <RootStack.Screen name="Phone" getComponent={() => (require("./src/screens/Phone") as typeof import("./src/screens/Phone")).Phone} layout={sheetRoom} options={{ ...sheet(t, "Phone"), headerLargeTitleEnabled: false }} />

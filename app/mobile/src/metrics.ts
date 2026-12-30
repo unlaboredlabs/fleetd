@@ -33,7 +33,7 @@ type Route = keyof RootParams | keyof ChatsParams | keyof ChatInfoParams | keyof
 
 /** Each of the app's screens by the name the desktop's has, so both count as one. */
 export const SCREENS: Readonly<Record<Route, string>> = {
-  Home: "home", Chats: "home", Chat: "project", NewProject: "projects.add",
+  Home: "home", Chats: "home", Chat: "project", Inbox: "project", InboxQuestion: "project", NewProject: "projects.add",
   Screen: "session", NewScreen: "start", ScreenList: "sessions", Phone: "phone", Computer: "screens", ComputerLog: "screens",
   BotDetails: "asked", Approvals: "asked", ApprovalDetails: "asked", ApprovedLog: "rules", Payments: "rules", WhoMerges: "rules",
   ChatInfo: "projects", Info: "projects", Icon: "projects", Photo: "accounts", Rename: "projects", Bots: "projects", Bot: "projects",

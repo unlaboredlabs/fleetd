@@ -18,6 +18,7 @@ import { farPageFrom, unmarked } from "./chatView";
 import { FIND_PINS } from "./messagePins";
 import { FOUND_LIMIT } from "./found";
 import { cachedOf, parseCached, waitingBy, withCached, type Cached, type OpenAt } from "./cache";
+import { Inbox, INBOX, inboxOf, noInbox, type InboxRefusal } from "./inbox";
 import { perfMark, perfOn } from "./openPerf";
 import { PartReads } from "./partReads";
 import { initial, keyOf, LATEST, reduce, refOf, effectsOf, type Action, type Key, type State } from "./store";
@@ -31,6 +32,8 @@ const OPEN_REQUESTS = { state: "open", limit: 100 } as const;
 const LATEST_AT_ONCE = 4;
 /** How many warm reads (Session.warm) go at once: two, leaving room for an opened chat's page. */
 const WARM_AT_ONCE = 2;
+/** How many bots' inboxes are read on connecting. */
+const INBOX_BOTS = 12;
 /** How many chats' newest pages are read at once when search opens (Session.readCorpus). */
 const CORPUS_AT_ONCE = 6;
 
@@ -128,6 +131,7 @@ const typed = (r: Read): Typed<"attachment_get"> => (r.ok ? { ok: true, output: 
 const MAX_THUMBS = 40;
 /** What goes with a new message's words. */
 interface SendExtra {
+  readonly followPrefix?: string;
   readonly attachments?: readonly AttachmentRef[];
   readonly replyTo?: ChatReplyTo | undefined;
   readonly mentions?: readonly ChatMentionInput[] | undefined;
@@ -201,6 +205,9 @@ export class Session {
   #stopped = false;
   /** The open chat, when the link dropped with its latest page shown: a replay after the drop keeps it going. */
   #resumable: Key | null = null;
+  /** What waits for the person in each bot, while they have the inbox on (inbox.ts). */
+  readonly inbox: Inbox;
+  readonly #inboxRefusedListeners = new Set<(key: Key, what: InboxRefusal) => void>();
   readonly #board = new PartReads((bot) => this.#readBoard(bot));
   readonly #status = new PartReads(() => this.#readStatus());
 
@@ -220,11 +227,29 @@ export class Session {
     const open = cached?.open;
     if (open !== undefined && this.#state.projects?.[open.key] !== undefined) this.#reopen = { key: open.key, at: { offset: open.offset, rows: open.rows, oldestSeq: open.oldestSeq } };
     this.#client = new HubClient({ hub: options.hub, key: options.key, keyId, transport: options.transport, emit: (f) => this.#onFrame(f) });
+    this.inbox = new Inbox({
+      call: (tool, input) => this.#client.call(tool, input),
+      get: () => this.#state.inbox ?? noInbox,
+      set: (inbox) => this.#stopped || this.#dispatch({ t: "inbox", inbox }),
+      live: () => !this.#stopped && this.#state.hub.phase === "live",
+      messages: (key) => this.#state.chats[key]?.messages ?? this.#state.latest[key] ?? [],
+      newId: this.#newId,
+      zone: deviceZone,
+      onRefused: (key, what) => {
+        for (const listener of this.#inboxRefusedListeners) listener(key, what);
+      },
+    });
     this.#pins = new Pins((tool, input) => this.#client.call(tool, input), options.pins ?? memoryPins(), (key) => this.#state.projects?.[key] !== undefined);
     this.#sections = new Sections((tool, input) => this.#client.call(tool, input), options.sections ?? memorySections(), (words) => {
       for (const listener of this.#sectionsRefusedListeners) listener(words);
     });
     this.#reads = new Reads((tool, input) => this.#client.call(tool, input), options.reads ?? memoryReads(), () => Object.fromEntries(Object.entries(this.#state.chatStates).map(([key, c]) => [key, c.lastSeq])), () => (this.#state.hub.phase === "live" ? this.#state.hub.features : undefined));
+  }
+
+  /** An inbox answer the hub refused, or an Undo that came too late: App.tsx says it. */
+  onInboxRefused(listener: (key: Key, what: InboxRefusal) => void): () => void {
+    this.#inboxRefusedListeners.add(listener);
+    return () => this.#inboxRefusedListeners.delete(listener);
   }
 
   get state(): State {
@@ -296,6 +321,7 @@ export class Session {
     this.#unsubscribeToken?.();
     this.#held.stop();
     this.#reads.stop();
+    this.inbox.stop();
     // Stopped for a Disconnect, or another hub: nothing more is kept (going behind kept what there was).
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
@@ -440,6 +466,7 @@ export class Session {
     else if (chat.missing.length > 0) void this.#readMissing(key);
     if (this.#state.screens[key] === undefined || this.#screensGen.get(key) !== this.#snapshotGen) void this.readScreens(key);
     if (this.#state.messagePins[key] === undefined || this.#pinsGen.get(key) !== this.#snapshotGen) void this.readMessagePins(key);
+    if (changed) void this.inbox.read(key);
   }
 
   /** The chat followed now: on screen, on top. */
@@ -571,7 +598,7 @@ export class Session {
 
   /** A new message's row, sending from now; its mentions are kept for the call and for its bubble. */
   #newRow(key: Key, text: string, extra: SendExtra): ChatSend {
-    const clientRequestId = this.#newId();
+    const clientRequestId = (extra.followPrefix ?? "") + this.#newId();
     if (extra.mentions !== undefined && extra.mentions.length > 0) this.#sendMentions.set(clientRequestId, extra.mentions);
     if (extra.optimisticMentions !== undefined && extra.optimisticMentions.length > 0) this.#optimisticMentions.set(clientRequestId, extra.optimisticMentions);
     perfMark("send", { key });
@@ -1157,6 +1184,7 @@ export class Session {
     const me = r.output.me;
     const was = this.#state.me;
     this.#dispatch({ t: "admin", admin: r.output.admin === true, me: me?.personId, meName: me?.name, meAvatar: me?.avatar, meRole: me?.role, people: r.output.people, leftOut: r.output.leftOut });
+    this.inbox.said({ on: r.output.inbox === true }, this.#open);
     // An older workspace says who a key is only now, after its snapshot: what waited for them goes.
     if (first || me?.personId !== was) this.#resendAll();
     if (r.output.admin === true && serves(r.output, "hub_update_status")) void loadRun(this.updates);
@@ -1274,6 +1302,7 @@ export class Session {
       const background = () => {
         if (this.#stopped) return;
         if (active !== null) void this.readMessagePins(active);
+        if (this.#state.inbox?.on === true) this.inbox.live(this.#inboxBots(active));
         this.#board.owe();
         this.#status.owe();
         // After the snapshot: an older build's pins go up only for this hub's own chats.
@@ -1319,6 +1348,7 @@ export class Session {
       if (effects.reads) void this.#reads.read();
       this.#reads.event(frame.event, this.#state.me);
       if (effects.info) void this.#readInfo();
+      this.inbox.event(frame.event, this.#open);
       // The open chat reads it by seq, below.
       if (effects.latest !== undefined && effects.latest !== this.#open) void this.#readLatest(effects.latest);
       if (effects.messagePins !== undefined && (effects.messagePins === this.#open || this.#state.messagePins[effects.messagePins] !== undefined)) {
@@ -1340,8 +1370,17 @@ export class Session {
 
   #onState(state: HubState, wasLive: boolean): void {
     if (!wasLive) this.#told = false;
+    if (state.phase === "live") this.inbox.said({ offered: state.features?.includes(INBOX) === true }, this.#open);
     if (state.phase === "live") void this.#readInfo();
     if (state.phase === "live" && !wasLive) for (const listener of this.#liveListeners) listener();
+  }
+
+  /** The bots whose lists are read on connecting: the open one, and those that had something waiting, most recent first. */
+  #inboxBots(active: Key | null): readonly Key[] {
+    const s = this.#state;
+    const waits = Object.keys(s.projects ?? {}).filter((key) => (s.chatStates[key]?.openItems?.length ?? 0) > 0 || inboxOf(s.inbox, key).length > 0);
+    const at = (key: Key): string => s.projects?.[key]?.lastActivityAt ?? "";
+    return [...(active === null ? [] : [active]), ...waits.sort((a, b) => at(b).localeCompare(at(a))).slice(0, INBOX_BOTS)];
   }
 
   /** Registers for notifications again, once they were allowed after the hub went live (NotifyAsk, Settings). */
@@ -1363,7 +1402,7 @@ export class Session {
     if (next === was) return;
     this.#state = next;
     if (next.chatStates !== was.chatStates) this.#reads.known();
-    if (next.sends !== was.sends) {
+    if (next.sends !== was.sends || next.inbox !== was.inbox) {
       this.#cacheDirty = true;
       this.#saveSoon(CACHE_SAVE_MS);
     } else if (next.projects !== was.projects || next.chatStates !== was.chatStates || next.latest !== was.latest || next.requests !== was.requests || next.meName !== was.meName) {
