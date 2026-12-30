@@ -2,7 +2,6 @@
 // panel's own read, asked for when the palette opens), and in every bot those its agents opened. The other bots' lists
 // aren't read here: each is a read of GitHub.
 import { QueryObserver } from "@tanstack/react-query";
-import { changeLabel } from "../../../shared/gitHost";
 import { FIRST_HUB } from "../../../shared/hubs";
 import type { HubSetStore, HubView } from "../../src/data/hubs";
 import { hubKey } from "../../src/data/react";
@@ -54,13 +53,12 @@ export const pullSource = (hubs: HubSetStore): Source => ({
       return [...listed, ...agentsPulls(state)].map((p): Command => {
         const bot = state.projects[projectKey(p.projectRef)]?.title;
         const said = p.state.charAt(0).toUpperCase() + p.state.slice(1);
-        const label = changeLabel(p.number);
         return {
           id: `pr:${hubKey(on?.id ?? FIRST_HUB, `${p.repo}#${String(p.number)}`)}`,
           title: p.title,
-          detail: [label, said, on?.label, bot].filter((w) => w !== undefined && w !== "").join(" · "),
+          detail: [`#${String(p.number)}`, said, on?.label, bot].filter((w) => w !== undefined && w !== "").join(" · "),
           group: "prs",
-          keywords: [label, p.repo, "pull request", "change", ...(p.branch === undefined ? [] : [p.branch])],
+          keywords: [`#${String(p.number)}`, p.repo, "pull request", ...(p.branch === undefined ? [] : [p.branch])],
           searchOnly: true,
           run: () => {
             window.location.hash = toHash(onHub(panelRoute(p.projectRef, { tab: "prs", pr: { repo: p.repo, number: p.number } }), on?.id));

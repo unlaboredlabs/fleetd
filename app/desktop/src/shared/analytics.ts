@@ -70,7 +70,7 @@ const bundles = new Set(`
 AddProjectScreen AdminGithub AgentCard AgentRows Agents AgentsPane Ai Approvals Ask AuditLog Billing BotItem
 BotMemory BotMenu BotRelay Boundary BrowserAddress Button Chart ChatScreen ChecklistPane Choice CloudAccount Code
 ColorPick ConnectAction ConnectionsSheet ContextMenuPanel DeleteAccountDialog DeleteTeam Devices DialogPanel Diff DiffBlock
-EmptyChat EventBody Exact FactoryScreen FactoryTabs FilterBar Find FirstRun FleetCap Gate Geist-Medium-basic Geist-Medium-latin
+EmptyChat EventBody Exact FactoryScreen FilterBar Find FirstRun FleetCap Gate Geist-Medium-basic Geist-Medium-latin
 Geist-Medium-more Geist-Regular-basic Geist-Regular-latin Geist-Regular-more Geist-SemiBold-basic
 Geist-SemiBold-latin Geist-SemiBold-more GeistMono-Regular-basic GeistMono-Regular-latin GeistMono-Regular-more
 GitHosts Github GithubMark GoogleSignIn Guide HandMarks HubPages

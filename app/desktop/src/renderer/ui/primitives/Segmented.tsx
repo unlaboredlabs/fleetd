@@ -6,8 +6,6 @@ export interface SegmentOption<T extends string> {
   readonly value: T;
   readonly label: string;
   readonly count?: ReactNode;
-  readonly disabled?: boolean;
-  readonly title?: string;
 }
 
 /** One of a few views or values, as pressed buttons: each a tab stop, the pressed one plain to see. */
@@ -27,15 +25,7 @@ export function Segmented<T extends string>({
   return (
     <div className={s.segmented} role="group" aria-label={label}>
       {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          className={s.segment}
-          aria-pressed={o.value === value}
-          disabled={disabled || o.disabled === true}
-          title={o.title}
-          onClick={() => onChange(o.value)}
-        >
+        <button key={o.value} type="button" className={s.segment} aria-pressed={o.value === value} disabled={disabled} onClick={() => onChange(o.value)}>
           {o.label}
           {o.count !== undefined ? <span className={s.segmentCount}>{o.count}</span> : null}
         </button>

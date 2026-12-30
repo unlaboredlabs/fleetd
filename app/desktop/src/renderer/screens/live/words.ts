@@ -1,7 +1,6 @@
 // The lanes' vocabulary: what an agent is doing, in words. Amber is "needs you", danger only on failure words, and
 // everything that is just working stays quiet.
 import type { Activity } from "../../../shared/contracts";
-import { changeLabel } from "../../../shared/gitHost";
 import { startWait } from "../../../shared/startWait";
 import type { AgentLane, AgentRole, LaneStatus } from "./contracts";
 import { activityWords } from "../../src/stepWords";
@@ -153,7 +152,7 @@ export const describe = (lane: AgentLane, offline = false): Line => {
       const a = parseMs(lane.startedAt);
       const b = parseMs(lane.endedAt);
       const took = a !== undefined && b !== undefined ? `done in ${fmtElapsed(b - a)}` : "done";
-      return say(lane.pr ? `${took} · ${changeLabel(lane.pr.number)}` : took);
+      return say(lane.pr ? `${took} · #${lane.pr.number}` : took);
     }
     case "starting":
     case "working": {

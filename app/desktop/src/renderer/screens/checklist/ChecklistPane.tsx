@@ -7,7 +7,6 @@
 import { Circle, CircleCheck, CircleDot, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { TodoItem, TodoState } from "../../../shared/contracts";
-import { changeLabel } from "../../../shared/gitHost";
 import { useData, useDataLayer, useNotLive, useToolQuery } from "../../src/data/react";
 import { projectKey } from "../../src/data/store";
 import { Button, ContextMenu, ContextMenuItem, ContextMenuSeparator, Dot, RefText, Text, Tooltip } from "../../ui";
@@ -222,7 +221,7 @@ const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; pro
   const menu = () => (
     <>
       {taskId !== undefined ? <ContextMenuItem onSelect={() => (window.location.hash = href(panelRoute(project, { tab: "agents", agent: taskId })))}>Open agent</ContextMenuItem> : null}
-      {pr !== null ? <ContextMenuItem onSelect={() => (window.location.hash = href(panelRoute(project, { tab: "prs", pr })))}>{`Open ${changeLabel(pr.number)}`}</ContextMenuItem> : null}
+      {pr !== null ? <ContextMenuItem onSelect={() => (window.location.hash = href(panelRoute(project, { tab: "prs", pr })))}>{`Open PR #${String(pr.number)}`}</ContextMenuItem> : null}
       {pr !== null || taskId !== undefined ? <ContextMenuSeparator /> : null}
       <ContextMenuItem icon={<Trash2 />} danger onSelect={() => onDelete(item)}>
         Delete
@@ -246,7 +245,7 @@ const Row = memo(function Row({ item, project, onDelete }: { item: TodoItem; pro
               ) : null}
               {pr !== null ? (
                 <a className={s.link} href={href(panelRoute(project, { tab: "prs", pr }))}>
-                  {changeLabel(pr.number)}
+                  PR #{pr.number}
                 </a>
               ) : null}
             </span>

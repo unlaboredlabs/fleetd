@@ -218,10 +218,10 @@ export function AgentWork({ id }: { id: string }) {
 
 const STATE_TONE = { working: "default", queued: "quiet", waiting: "warning", done: "success", failed: "danger" } as const;
 
-/** "#212 · in CI" or "C12 · in CI": the button that opens it in the panel's changes. */
+/** "PR #212 · in CI": the button that opens it in the panel's PRs. */
 const prLabel = (row: Parameters<typeof workPlace>[0]): string => {
   const place = workPlace(row);
-  return place === undefined ? "Change" : `${place.text}${place.state === undefined ? "" : ` · ${place.state}`}`;
+  return place === undefined ? "PR" : `PR ${place.text}${place.state === undefined ? "" : ` · ${place.state}`}`;
 };
 
 function Step({ item }: { item: Exclude<FeedItem, { kind: "dm" }> }) {

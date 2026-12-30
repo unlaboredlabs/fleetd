@@ -1,7 +1,7 @@
 // The Activity feed's model: which hub events it shows and in what words, what its menu narrows it to, and the
 // rows it lays them out as (days, the "since you last looked" divider, and runs of one thing folded into one row).
 // Pure, so the grouping is tested without a screen.
-import { changeLabel, hostOf, parsePrUrl, prLink, repoChangeRef } from "../../../shared/gitHost.ts";
+import { hostOf, prLink, repoText } from "../../../shared/gitHost.ts";
 import type { HubEvent, HubEventType } from "../../../shared/contracts";
 import { dayLabel } from "../chat/model";
 import { keyWords } from "../decisions/model";
@@ -180,11 +180,11 @@ const tail = (summary: string): string | undefined => {
   return at === -1 ? undefined : str(summary.slice(at + 2).trim());
 };
 
-/** "https://github.com/acme/shop/pull/31" or "fleetd://github.com/acme/shop/pull/1000000012" as a change key. */
+/** "https://github.com/acme/shop/pull/31" as a PR key. */
 export const prOfUrl = (url: string | undefined): PrKey | undefined => {
   if (url === undefined) return undefined;
   const link = url.includes("://") ? url : `https://${url}`;
-  return prLink(link.replace(/^(https:\/\/[^/]+\/(?:[^/]+\/){1,2}[^/]+)\/pulls\//u, "$1/pull/")) ?? parsePrUrl(link);
+  return prLink(link.replace(/^(https:\/\/[^/]+\/(?:[^/]+\/){1,2}[^/]+)\/pulls\//u, "$1/pull/"));
 };
 
 const prOf = (data: Readonly<Record<string, unknown>>): PrKey | undefined => {
@@ -210,7 +210,7 @@ export function describe(e: HubEvent): Line | undefined {
   const base = { seq: e.seq, at: e.at, kind, ids };
   if (legacySystem) return legacySystemLine(e, data, base);
   const pr = prOf(data);
-  const prWord = pr === undefined ? "a change" : changeLabel(pr.number);
+  const prWord = pr === undefined ? "a PR" : `#${pr.number}`;
   switch (e.type) {
     case "task.started":
       return {
@@ -241,7 +241,7 @@ export function describe(e: HubEvent): Line | undefined {
       const blocking = num(data["blocking"]);
       const notes = num(data["nonBlocking"]);
       const detail = [str(data["model"]), blocking && plural(blocking, "new blocking finding"), notes && plural(notes, "new suggestion")].filter(Boolean).join(" · ");
-      const subject = pr === undefined ? workstream : repoChangeRef(pr.repo ?? "", pr.number);
+      const subject = pr === undefined ? workstream : repoText(pr.repo ?? "", `#${pr.number}`);
       return {
         ...base,
         icon: "review",

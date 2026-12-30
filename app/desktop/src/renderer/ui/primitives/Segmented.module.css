@@ -24,7 +24,7 @@
   cursor: pointer;
   transition: color var(--dur-quick) var(--ease-snap);
 }
-.segment:hover:not(:disabled) {
+.segment:hover {
   color: var(--text);
 }
 .segmentCount {

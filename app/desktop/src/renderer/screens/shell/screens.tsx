@@ -3,11 +3,14 @@ import { memo, useState, type ReactNode } from "react";
 import { Arriving, cx, preloadable, preloadWhenIdle } from "../../ui";
 import { Boundary } from "../../src/Boundary";
 import { onWeb } from "../../src/web";
-import { toHash, type ProjectKey, type Screen } from "./routes";
+import { toHash, type Screen } from "./routes";
 import { projectPanel } from "./panel";
 import { ChatScreen } from "../chat";
 import type { ProjectRef } from "../chat/slots";
 import s from "./shell.module.css";
+// Small, and in the title row of both its tabs: not a chunk of its own.
+import { FactoryTabs } from "../factory/FactoryTabs";
+import { FactoryLoading } from "../factory/FactoryLoading";
 
 // Each screen is its own chunk, loaded when its route first opens: the app starts by parsing the shell and the one
 // screen it shows, not all of them (startup time and idle memory, perf/budgets.ts).
@@ -19,22 +22,8 @@ const SettingsScreen = preloadable(() => settings().then((m) => m.SettingsScreen
 export const SettingsSheet = preloadable(() => import("../settings/SettingsSheet").then((m) => m.SettingsSheet));
 export const MissingBot = preloadable(() => import("./MissingBot").then((m) => m.MissingBot));
 const ScreensPage = preloadable(() => import("../screensPage/ScreensPage").then((m) => m.ScreensPage));
-const FactoryScreen = preloadable(() =>
-  Promise.all([import("../factory/FactoryScreen"), import("../factory/FactoryTabs")]).then(
-    ([{ FactoryScreen: Screen }, { FactoryTabs }]) =>
-      function FactoryWithTabs(props: { readonly project: ProjectKey | null }) {
-        return <Screen {...props} tabs={<FactoryTabs tab="output" />} />;
-      },
-  ),
-);
-const TimeScreen = preloadable(() =>
-  Promise.all([import("../time/TimeScreen"), import("../factory/FactoryTabs")]).then(
-    ([{ TimeScreen: Screen }, { FactoryTabs }]) =>
-      function TimeWithTabs(props: { readonly order?: string | undefined }) {
-        return <Screen {...props} tabs={<FactoryTabs tab="time" />} />;
-      },
-  ),
-);
+const FactoryScreen = preloadable(() => import("../factory/FactoryScreen").then((m) => m.FactoryScreen));
+const TimeScreen = preloadable(() => import("../time/TimeScreen").then((m) => m.TimeScreen));
 const StartScreen = preloadable(() => import("../start/StartScreen").then((m) => m.StartScreen));
 const SetupScreen = preloadable(() => import("../setup/SetupScreen").then((m) => m.SetupScreen));
 
@@ -171,7 +160,8 @@ export const ChatPool = memo(
  */
 export const ScreenHost = memo(
   function ScreenHost({ screen }: { screen: Screen }) {
-    return <Arriving fallback={<div aria-busy="true" />}>{screenFor(screen)}</Arriving>;
+    const loading = screen.id === "factory" ? <FactoryLoading /> : <div aria-busy="true" />;
+    return <Arriving fallback={loading}>{screenFor(screen)}</Arriving>;
   },
   (a, b) => a.screen === b.screen || toHash(withoutPanel(a.screen)) === toHash(withoutPanel(b.screen)),
 );
@@ -201,9 +191,9 @@ function screenFor(screen: Screen): ReactNode {
     case "screens":
       return <ScreensPage open={screen.open} />;
     case "factory":
-      return <FactoryScreen project={screen.project} />;
+      return <FactoryScreen project={screen.project} tabs={<FactoryTabs tab="output" />} />;
     case "time":
-      return <TimeScreen order={screen.orderId ?? undefined} />;
+      return <TimeScreen order={screen.orderId ?? undefined} tabs={<FactoryTabs tab="time" />} />;
     case "projects.add":
     case "connections":
       // A modal over the screen it opened from (ProjectsHost, ConnectionsHost), which the route keeps on show (navigation.ts).

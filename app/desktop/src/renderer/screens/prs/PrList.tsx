@@ -4,7 +4,7 @@
 // under it, quietly, where it stands, its checks and reviews; its repo, number and branch in its hover. A row opens the
 // PR in the list's place; ↑ and ↓ move between rows. A row's right-click menu opens it here or on GitHub, or copies its
 // URL or branch.
-import { changeLabel, hostOf, isWebUrl, repoChangeRef } from "../../../shared/gitHost";
+import { hostOf } from "../../../shared/gitHost";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, type ComponentProps, type KeyboardEvent } from "react";
 import type { ProjectRef } from "../../../shared/contracts";
@@ -153,13 +153,12 @@ function Row({ row, project, nowMs, changes }: { row: PrRow; project: ProjectRef
   const href = useHref()(prRoute(project, row));
   const branch = row.branch;
   const fresh = useArrived(`prs:${project.machineId}/${project.projectId}`, `${row.repo}#${row.number}`);
-  const hostUrl = isWebUrl(row.hostPr?.url) ? row.hostPr.url : isWebUrl(row.url) ? row.url : undefined;
   const menu = () => (
     <>
       <ContextMenuItem onSelect={() => (window.location.hash = href)}>Open</ContextMenuItem>
-      {hostUrl !== undefined ? <ContextMenuItem onSelect={() => openExternal(hostUrl, row.repo)}>Open on {hostOf(row.repo).name}</ContextMenuItem> : null}
+      <ContextMenuItem onSelect={() => openExternal(row.url, row.repo)}>Open on {hostOf(row.repo).name}</ContextMenuItem>
       <ContextMenuSeparator />
-      {hostUrl !== undefined ? <ContextMenuCopy text={hostUrl}>Copy URL</ContextMenuCopy> : <ContextMenuCopy text={repoChangeRef(row.repo, row.number)}>Copy reference</ContextMenuCopy>}
+      <ContextMenuCopy text={row.url}>Copy URL</ContextMenuCopy>
       {branch !== undefined ? <ContextMenuCopy text={branch}>Copy branch</ContextMenuCopy> : null}
     </>
   );
@@ -192,7 +191,7 @@ function RowLink({ row, nowMs, ...rest }: { row: PrRow; nowMs: number } & Compon
         <span className={s.rowTop}>
           <span className={s.rowTitle}>
             <Truncate lines={2} expand="none" tone="inherit">
-              {row.title === "" ? changeLabel(row.number) : row.title}
+              {row.title === "" ? `#${row.number}` : row.title}
             </Truncate>
           </span>
           <span className={s.rowWhen}>

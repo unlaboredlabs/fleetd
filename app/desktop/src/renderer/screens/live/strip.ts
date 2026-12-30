@@ -8,7 +8,6 @@ import type { AgentLane, AgentRole, PrRef } from "./contracts";
 import { projectKey } from "./lanes";
 import { parseMs } from "./format";
 import { ciWaitsIn, isPrOf, mergeWords, waitWords } from "./waits";
-import { changeLabel } from "../../../shared/gitHost";
 import { sentenceCase } from "../../../shared/turnWords";
 import { atTime, describe, isChecker, isFinal, isWorking, notBegun, onOfflineMachine, type Line, waitsForComputer, withoutOldChecks } from "./words";
 
@@ -134,8 +133,8 @@ const SHORT: readonly (readonly [RegExp, string])[] = [
 export const doingWords = (l: Pick<AgentLane, "role" | "pr" | "live">, line: Line): string => {
   if (line.tone === "warning" || line.tone === "danger") return line.words;
   if (l.pr !== undefined) {
-    if (l.role === "reviewer") return `reviewing ${changeLabel(l.pr.number)}`;
-    if (l.role === "qa" || l.role === "verifier") return `testing ${changeLabel(l.pr.number)}`;
+    if (l.role === "reviewer") return `reviewing #${l.pr.number}`;
+    if (l.role === "qa" || l.role === "verifier") return `testing #${l.pr.number}`;
   }
   switch (l.live?.activity?.activity.kind) {
     case "read":
@@ -167,7 +166,7 @@ const agentOf = (l: AgentLane, machine: (machineId: string) => string | undefine
   const merge =
     one?.kind === "merge" && one.pr !== undefined
       ? mergeWords(one.pr, prs.find((p) => isPrOf(p, one)))
-      : wait !== undefined && waits.length === 0 && l.pr !== undefined && wait === `${changeLabel(l.pr.number)} to merge`
+      : wait !== undefined && waits.length === 0 && l.pr !== undefined && wait === `#${l.pr.number} to merge`
         ? mergeWords(l.pr.number, l.pr)
         : undefined;
   const waitsOn = merge?.words ?? wait;

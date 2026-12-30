@@ -53,8 +53,6 @@ const TIME_TYPES = new Set(["lead.woken", "pr.merged"]);
 // state, a review, a merge, its writer's task. Only a new head changes its files and diff, and only the queue sees one.
 const PR_PREFIXES = ["change.", "pr.", "review.", "task."];
 const PR_DIFF_PREFIXES = ["change.", "pr."];
-/** Change events that never move `headSha`: refresh `pr_list` and `pr_get`, not `pr_files` / `pr_diff`. */
-const PR_NO_DIFF_EVENTS = new Set(["change.edited", "change.thread", "change.host_pr"]);
 // The panel's Train reads the project's changes: every move on the train is a change.* or pr.* event.
 const TRAIN_PREFIXES = ["change.", "pr."];
 
@@ -132,7 +130,7 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
     out.push(forProject("pr_list"));
     if (!type.startsWith("task.")) out.push({ tool: "pr_get" });
   }
-  if (startsWithAny(type, PR_DIFF_PREFIXES) && !PR_NO_DIFF_EVENTS.has(type)) out.push({ tool: "pr_files" }, { tool: "pr_diff" });
+  if (startsWithAny(type, PR_DIFF_PREFIXES)) out.push({ tool: "pr_files" }, { tool: "pr_diff" });
   if (startsWithAny(type, TRAIN_PREFIXES)) out.push(forProject("changes_list"));
   if (STATUS_TYPES.has(type) || startsWithAny(type, STATUS_PREFIXES)) out.push({ tool: "status_get" });
   else if (shapesOrders) out.push({ tool: "status_get", ...(bots && { bots }), ...(bots && !startsWithAny(type, STATUS_OWN) && { quiet: true as const }) });
@@ -159,8 +157,8 @@ export const effectsOf = (event: HubEvent, machines: Readonly<Record<string, unk
   const projectScoped = startsWithAny(type, ["workstream.", "lead.", "thread."]) || type === "project.settings";
   if (projectScoped && pWhere !== undefined) {
     out.push({ tool: "project_get", where: pWhere });
-    // Its picture and settings (including repo landing), read again on project.settings.
-    if (type === "project.settings") out.push({ tool: "project_avatar_get", where: pWhere }, { tool: "project_settings_get", where: pWhere });
+    // Its picture, read again only when it has one (project_avatar_set).
+    if (type === "project.settings") out.push({ tool: "project_avatar_get", where: pWhere });
   }
   if (type === "prompt.changed" || type === "prompt.default_changed") {
     out.push({ tool: "prompt_get" }, { tool: "session_prompt_get" });

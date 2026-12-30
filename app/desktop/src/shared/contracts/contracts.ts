@@ -3929,7 +3929,6 @@ export type ChecksState = KnownChecksState | (string & {});
 
 export type ChecksSummary = {
   failed: number;
-  notRun?: number;
   passed: number;
   pending: number;
   state: ChecksState;
