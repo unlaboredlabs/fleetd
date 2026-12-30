@@ -44,7 +44,7 @@ import { chatStarters, isPutAway } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs, usePrefs } from "../prefsStore";
-import { listButtonLabel, otherBotDot, type OtherBotDot } from "../drawer";
+import { initialComposerHeight, listButtonLabel, otherBotDot, shouldGlideRows, type OtherBotDot } from "../drawer";
 import { useDrawerActions, useDrawerActive } from "../ui/drawerGesture";
 import { ListBarImage } from "../ui/ListBarImage";
 import type { DraftReply } from "../drafts";
@@ -436,7 +436,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [navigation, chatKey, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
-  const [composerHeight, setComposerHeight] = useState(60);
+  const [composerHeight, setComposerHeight] = useState(() => initialComposerHeight(insets.bottom));
   // What you're writing here is the composer's (its draft, drafts.ts), so a letter typed draws the composer, not the
   // thread; a bubble's Reply sets the draft's quote, and a send brings it.
   const [selecting, setSelecting] = useState<string | null>(null);
@@ -774,9 +774,33 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [joining]);
   const hold = useMemo(() => (held === undefined ? undefined : { minIndexForVisible: held }), [held]);
   // At the newest end the rows make room for a new bubble, or the reply growing, on its spring, as it rides up with
-  // them. Not while held still: the list keeps its place there, and a row moving to its new place would slide.
+  // them. Not while held still, before the first live page is in, or while the drawer sheet is closing: otherwise
+  // switching chats or reconciling cached history would slide rows vertically during the close motion.
+  const [glideSettled, setGlideSettled] = useState(false);
+  useEffect(() => {
+    if (glideSettled || !chat.loaded) return;
+    let raf = 0;
+    const arm = () => {
+      if (raf !== 0) return;
+      raf = requestAnimationFrame(() => setGlideSettled(true));
+    };
+    if (drawer === null || !drawer.isActive()) {
+      arm();
+      return () => {
+        if (raf !== 0) cancelAnimationFrame(raf);
+      };
+    }
+    const off = drawer.subscribeActive((active) => {
+      if (!active) arm();
+    });
+    return () => {
+      off();
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
+  }, [glideSettled, chat.loaded, drawer]);
   const spring = glideOf(newestFirst);
   const rowsGlide = useMemo(() => glide(spring), [spring]);
+  const glideEnabled = shouldGlideRows({ reduce, held: hold !== undefined, loaded: chat.loaded, settled: glideSettled });
 
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. A quick answer leaves the composer's banner for what you type.
@@ -1101,7 +1125,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             <Animated.FlatList
               ref={list}
               inverted
-              {...(reduce || hold !== undefined ? {} : { itemLayoutAnimation: rowsGlide })}
+              {...(glideEnabled ? { itemLayoutAnimation: rowsGlide } : {})}
               style={moving ? styles.hidden : undefined}
               onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
               onContentSizeChange={onContentSize}

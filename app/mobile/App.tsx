@@ -69,6 +69,7 @@ import { BesideContext, BesideOpenKeyContext, useBeside, useStrip, type Beside }
 import { Caught, caught } from "./src/ui/Caught";
 import { coveredRoom as covered, coveredStripRoom } from "./src/ui/Covered";
 import { DrawerLayout, type DrawerHandle } from "./src/ui/Drawer";
+import { useDrawerListGround } from "./src/ui/drawerGesture";
 import { sheetRoom, stripRoom, useStripBars } from "./src/ui/StripRoom";
 import { SwipeGroup, useSwipeGroup } from "./src/ui/SwipeRow";
 import { forgetPaired, forgetPush, loadAccount, loadHubs, loadPaired, loadPairedSync, pairWith, saveAccount, saveHubs, withShown } from "./src/vault";
@@ -1004,6 +1005,7 @@ const openBeside = (key: Key, messageId: string | undefined, session: Session): 
     ...(messageId === undefined ? {} : { messageId }),
     ...(at === undefined ? {} : { at }),
   };
+  session.openChat(key);
   const home = routes[0];
   nav.reset({ index: 1, routes: [home ?? { name: "Home" }, { name: "Chat", params }] } as Parameters<typeof nav.reset>[0]);
 };
@@ -1043,7 +1045,11 @@ function NoChatOpen() {
  */
 function ChatsBeside() {
   const t = useTheme();
-  const theme = useMemo(() => navigationTheme(t), [t]);
+  const listBg = useDrawerListGround() ?? t.bg;
+  const theme = useMemo(() => {
+    const base = navigationTheme(t);
+    return listBg === t.bg ? base : { ...base, colors: { ...base.colors, background: listBg } };
+  }, [t, listBg]);
   return (
     <NavigationIndependentTree>
       <NavigationContainer theme={theme}>
@@ -1062,6 +1068,7 @@ const SettingsStack = createNativeStackNavigator<SettingsParams>();
  */
 function ChatsHome({ beside = false }: { beside?: boolean }) {
   const t = useTheme();
+  const listBg = useDrawerListGround() ?? t.bg;
   const empty = useHubSelect((state) => state.projects !== undefined && Object.keys(state.projects).length === 0);
   const swiped = useSwipeGroup();
   return (
@@ -1069,7 +1076,7 @@ function ChatsHome({ beside = false }: { beside?: boolean }) {
       {/* A touch on the screen away from the rows closes the open one: the list's space, and the native bars' avatar,
           +, filters button and search field, which only a view around the navigator hears. */}
       <View style={styles.fill} onTouchStart={swiped.touched}>
-        <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: t.bg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: t.bg } }) }}>
+        <ChatsStack.Navigator screenLayout={stripRoom} screenOptions={{ headerTintColor: t.label, headerShadowVisible: false, contentStyle: { backgroundColor: listBg }, ...(Platform.OS === "ios" ? {} : { headerStyle: { backgroundColor: listBg } }) }}>
           <ChatsStack.Screen name="Chats" navigationKey={empty ? "empty" : "list"} component={Chats} options={beside ? { headerShown: false } : empty ? {} : { headerSearchBarOptions: { ...searchBar, ...searchColors(t) }, ...newChatOptions(t, () => nav.navigate("NewProject")) }} />
         </ChatsStack.Navigator>
       </View>

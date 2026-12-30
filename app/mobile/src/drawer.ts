@@ -70,6 +70,33 @@ export const drawerShadowOpacity = (progress: number, dark: boolean): number => 
   return p * (dark ? 0.45 : 0.18);
 };
 
+/**
+ * Translucent ground-tinted veil over the exposed chat strip as the drawer opens: softens the strip's text and bubbles
+ * on the UI thread without putting ancestor opacity on Liquid Glass controls, returning to 0 on close.
+ */
+export const drawerVeilOpacity = (progress: number, dark: boolean): number => {
+  "worklet";
+  const p = progress <= 0 ? 0 : progress >= 1 ? 1 : progress;
+  return p * (dark ? 0.4 : 0.38);
+};
+
+/**
+ * Initial height of an empty single-line composer (44 pt field + 8 pt top padding + max(bottomInset, 8 pt)), so a newly
+ * mounted chat reserves the exact composer clearance on frame 1 instead of jumping after Composer's first layout pass.
+ */
+export const initialComposerHeight = (bottomInset: number): number => 44 + 8 + Math.max(bottomInset, 8);
+
+/**
+ * Whether Chat's inverted list should attach `itemLayoutAnimation` (rowsGlide): only once the live page is loaded and
+ * initial mount/drawer-close layout has settled, so switching chats never slides rows vertically while the sheet closes.
+ */
+export const shouldGlideRows = (opts: {
+  readonly reduce: boolean;
+  readonly held: boolean;
+  readonly loaded: boolean;
+  readonly settled: boolean;
+}): boolean => !opts.reduce && !opts.held && opts.loaded && opts.settled;
+
 export type OtherBotDot = "warning" | "accent" | undefined;
 
 type DotState = Pick<State, "projects" | "chatStates" | "requests" | "blocks" | "chats" | "latest" | "me" | "admin" | "machines">;

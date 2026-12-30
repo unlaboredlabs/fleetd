@@ -16,13 +16,13 @@ import { AccessibilityInfo, BackHandler, Keyboard, Platform, StyleSheet, View } 
 import { Gesture, GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { cancelAnimation, runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { clampDrawerX, drawerRadius, drawerShadowOpacity, drawerWidth, shouldOpenDrawer } from "../drawer";
+import { clampDrawerX, drawerRadius, drawerShadowOpacity, drawerVeilOpacity, drawerWidth, shouldOpenDrawer } from "../drawer";
 import { HubStoreContext, type HubStore } from "../hubContext";
 import { sideStrip, type Split } from "../split";
 import type { State } from "../store";
 import { shape, useTheme } from "../theme";
 import { useAppShown } from "./beingLife";
-import { DrawerActionsContext, DrawerActiveContext, DrawerOpenContext, type DrawerActions } from "./drawerGesture";
+import { DrawerActionsContext, DrawerActiveContext, DrawerListGroundContext, DrawerOpenContext, type DrawerActions } from "./drawerGesture";
 import { haptics } from "./haptics";
 import { ease, useReduceMotion } from "./motion";
 import { PaneSide, PaneWidth, useWindowWidth } from "./pane";
@@ -136,6 +136,14 @@ export function DrawerLayout({
   const openRef = useRef(open);
   openRef.current = open;
   const openListeners = useRef(new Set<(next: boolean) => void>());
+  const activeRef = useRef(!wide && listVisible);
+  const activeListeners = useRef(new Set<(next: boolean) => void>());
+  useEffect(() => {
+    const next = !wide && listVisible;
+    if (activeRef.current === next) return;
+    activeRef.current = next;
+    for (const listener of activeListeners.current) listener(next);
+  }, [wide, listVisible]);
   const noChatRef = useRef(noChat);
   noChatRef.current = noChat;
   const reduceRef = useRef(reduce);
@@ -239,6 +247,12 @@ export function DrawerLayout({
     openListeners.current.add(listener);
     return () => {
       openListeners.current.delete(listener);
+    };
+  }, []);
+  const subscribeActive = useCallback((listener: (next: boolean) => void) => {
+    activeListeners.current.add(listener);
+    return () => {
+      activeListeners.current.delete(listener);
     };
   }, []);
 
@@ -397,13 +411,22 @@ export function DrawerLayout({
     const max = openX.value > 0 ? openX.value : 1;
     const progress = translateX.value / max;
     const radius = drawerRadius(progress, shape.screen);
-    // In dark mode both panes are pure black (#000): a subtle rim along the lifted rounded sheet gives crisp separation
-    // where a dark drop shadow alone would vanish into black.
+    // In dark mode the pure-black sheet sits over the quiet charcoal drawer ground; a faint rim keeps its rounded edge crisp.
     const lifted = progress > 0.01 && translateX.value < windowWidth - 1;
     return {
       borderRadius: radius,
       borderWidth: isDark.value && lifted ? StyleSheet.hairlineWidth : 0,
-      borderColor: isDark.value && lifted ? "rgba(255,255,255,0.14)" : "transparent",
+      borderColor: isDark.value && lifted ? "rgba(255,255,255,0.1)" : "transparent",
+    };
+  }, [wide, windowWidth]);
+
+  const sheetVeilStyle = useAnimatedStyle(() => {
+    if (wide) return { opacity: 0 };
+    const max = openX.value > 0 ? openX.value : 1;
+    const progress = translateX.value / max;
+    const offscreen = translateX.value >= windowWidth - 1;
+    return {
+      opacity: offscreen ? 0 : drawerVeilOpacity(progress, isDark.value),
     };
   }, [wide, windowWidth]);
 
@@ -415,10 +438,12 @@ export function DrawerLayout({
             open: () => openDrawer(false),
             close: () => closeDrawer(false),
             isOpen: () => openRef.current,
+            isActive: () => activeRef.current,
             subscribeOpen,
+            subscribeActive,
             Block: DrawerGuard,
           },
-    [wide, openDrawer, closeDrawer, subscribeOpen],
+    [wide, openDrawer, closeDrawer, subscribeOpen, subscribeActive],
   );
 
   const guardContext = useMemo<GuardContextValue | null>(
@@ -429,24 +454,29 @@ export function DrawerLayout({
   const renderedListWidth = wide ? split.list : fullWidth ? windowWidth : targetListWidth;
   const listSide = wide ? "list" : fullWidth ? undefined : "list";
   const chatSide = wide ? "chat" : undefined;
+  // Give the list behind the sliding sheet its own quiet tone from our theme; full-width and side-by-side stay on t.bg.
+  const listGround = !wide && !fullWidth ? t.surface : undefined;
+  const rootBg = listGround ?? t.bg;
 
   return (
     <BlockedTouchContext.Provider value={guardContext}>
     <DrawerActionsContext.Provider value={actions}>
       <DrawerOpenContext.Provider value={!wide && open}>
         <DrawerActiveContext.Provider value={!wide && listVisible}>
-        <View style={[styles.root, wide ? styles.row : null, { backgroundColor: t.bg }]}>
+        <View style={[styles.root, wide ? styles.row : null, { backgroundColor: rootBg }]}>
           {/* The bot list: left pane in wide mode, static background sheet in narrow drawer mode. */}
           <View
-            style={wide ? [styles.wideList, { width: split.list, borderRightColor: t.separator }] : [styles.drawerList, { width: renderedListWidth, backgroundColor: t.bg }]}
+            style={wide ? [styles.wideList, { width: split.list, borderRightColor: t.separator }] : [styles.drawerList, { width: renderedListWidth, backgroundColor: rootBg }]}
             accessibilityElementsHidden={!wide && !open}
             importantForAccessibility={!wide && !open ? "no-hide-descendants" : "auto"}
           >
-            <PaneWidth.Provider value={renderedListWidth}>
-              <PaneSide.Provider value={listSide}>
-                {wide ? list : <FrozenList visible={listVisible}>{list}</FrozenList>}
-              </PaneSide.Provider>
-            </PaneWidth.Provider>
+            <DrawerListGroundContext.Provider value={listGround}>
+              <PaneWidth.Provider value={renderedListWidth}>
+                <PaneSide.Provider value={listSide}>
+                  {wide ? list : <FrozenList visible={listVisible}>{list}</FrozenList>}
+                </PaneSide.Provider>
+              </PaneWidth.Provider>
+            </DrawerListGroundContext.Provider>
           </View>
 
           {/* The foreground chat stack: flex right pane in wide mode, animated sliding sheet in narrow drawer mode. */}
@@ -464,6 +494,9 @@ export function DrawerLayout({
                     <PaneSide.Provider value={chatSide}>{children}</PaneSide.Provider>
                   </PaneWidth.Provider>
                 </View>
+
+                {/* Subtle ground-tinted veil fading the exposed chat strip on the UI thread as the list opens. */}
+                {!wide ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: t.bg }, sheetVeilStyle]} /> : null}
 
                 {/* Exposed chat strip when the list is open: absorbs taps and swipes to close the list cleanly. */}
                 {!wide && open && !noChat ? (

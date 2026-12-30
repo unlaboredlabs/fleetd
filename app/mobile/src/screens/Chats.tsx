@@ -47,6 +47,7 @@ import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
 import { useBeside, useBesideOpenKey, useFontScale, usePaneWidth, useStrip, type SettingsAt } from "../ui/pane";
+import { useDrawerListGround } from "../ui/drawerGesture";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
@@ -996,6 +997,7 @@ const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: ty
  */
 const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row: ChatRow; open: boolean; acts: { readonly current: RowActs } }) {
   const t = useTheme();
+  const ground = useDrawerListGround() ?? t.bg;
   // Opening and pinning go through the list as it is now, which a row drawn earlier doesn't hold.
   const onPress = () => latest.current.open(row.key);
   const [read, pin, mute] = rowActions(row, (r) => latest.current.pin(r));
@@ -1008,7 +1010,7 @@ const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row
         <HoldMenu
           items={latest.current.menu(row)}
           radius={ROW_RADIUS}
-          color={t.bg}
+          color={ground}
           onPress={tap(onPress)}
           accessibilityRole="button"
           accessibilityLabel={label}
@@ -1037,6 +1039,7 @@ const rowLabel = (row: ChatRow): string => {
 
 function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   const t = useTheme();
+  const inDrawer = useDrawerListGround() !== undefined;
   const now = useNow();
   // What waits, "Working…", the status line, the newest message, its agents at work, else Idle (shared/rowLine.ts);
   // empty, its place held by `bottom`'s height, only until its newest messages are read.
@@ -1049,7 +1052,7 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   return (
     <View style={styles.row}>
       {/* Open beside the list: a faint rounded box inset from the edges, not a slab across the row. */}
-      {open ? <View pointerEvents="none" style={[styles.open, { backgroundColor: t.fillQuiet }]} /> : null}
+      {open ? <View pointerEvents="none" style={[styles.open, { backgroundColor: inDrawer ? t.accentSoft : t.fillQuiet }]} /> : null}
       <Avatar name={row.project.title} size={AVATAR} picture={row.project} bot={bot} />
       <View style={styles.body}>
         <View style={[styles.top, big && styles.topStacked]}>

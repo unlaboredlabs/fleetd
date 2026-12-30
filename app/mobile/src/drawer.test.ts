@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampDrawerX, drawerRadius, drawerShadowOpacity, drawerWidth, FLICK_VELOCITY, listButtonLabel, otherBotDot, shouldOpenDrawer } from "./drawer";
+import { clampDrawerX, drawerRadius, drawerShadowOpacity, drawerVeilOpacity, drawerWidth, FLICK_VELOCITY, initialComposerHeight, listButtonLabel, otherBotDot, shouldGlideRows, shouldOpenDrawer } from "./drawer";
 import type { ProjectChatState, ProjectSummary } from "./desktop";
 import { noPrefs, type Prefs } from "./prefs";
 import { keyOf, type State } from "./store";
@@ -97,6 +97,32 @@ describe("clampDrawerX, drawerRadius, drawerShadowOpacity", () => {
     expect(drawerShadowOpacity(0, false)).toBe(0);
     expect(drawerShadowOpacity(1, false)).toBeCloseTo(0.18, 5);
     expect(drawerShadowOpacity(1, true)).toBeCloseTo(0.45, 5);
+  });
+
+  it("ramps strip veil opacity smoothly from 0 at rest to calm tint when open", () => {
+    expect(drawerVeilOpacity(0, false)).toBe(0);
+    expect(drawerVeilOpacity(-0.2, true)).toBe(0);
+    expect(drawerVeilOpacity(0.5, false)).toBeCloseTo(0.19, 5);
+    expect(drawerVeilOpacity(1, false)).toBeCloseTo(0.38, 5);
+    expect(drawerVeilOpacity(1, true)).toBeCloseTo(0.4, 5);
+    expect(drawerVeilOpacity(1.3, true)).toBeCloseTo(0.4, 5);
+  });
+});
+
+describe("initialComposerHeight and shouldGlideRows", () => {
+  it("matches single-line composer height from frame 1 across safe area insets", () => {
+    expect(initialComposerHeight(0)).toBe(60);
+    expect(initialComposerHeight(20)).toBe(72);
+    expect(initialComposerHeight(34)).toBe(86);
+  });
+
+  it("disables row glide until the live page is loaded and initial switch layout has settled", () => {
+    expect(shouldGlideRows({ reduce: false, held: false, loaded: false, settled: false })).toBe(false);
+    expect(shouldGlideRows({ reduce: false, held: false, loaded: true, settled: false })).toBe(false);
+    expect(shouldGlideRows({ reduce: false, held: false, loaded: false, settled: true })).toBe(false);
+    expect(shouldGlideRows({ reduce: true, held: false, loaded: true, settled: true })).toBe(false);
+    expect(shouldGlideRows({ reduce: false, held: true, loaded: true, settled: true })).toBe(false);
+    expect(shouldGlideRows({ reduce: false, held: false, loaded: true, settled: true })).toBe(true);
   });
 });
 
