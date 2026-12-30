@@ -166,6 +166,10 @@ async function deliver(run: Run, due: Due): Promise<void> {
 
 async function say(call: Call, r: ProjectRef, row: Row, answer: Answer): Promise<void> {
   const replyTo = questionTarget(row.item)!;
+  // A previous release can still take a chat reply during a rolling deploy.
+  const [replied] = await call.tx`select 1 from chat_messages where machine_id = ${r.machineId} and project_id = ${r.projectId}
+    and data ? 'replyTo' and data -> 'replyTo' = ${replyTo}::jsonb and data ->> 'author' = 'human' and data -> 'history' is null limit 1`;
+  if (replied) return;
   await chatSend(
     call,
     {

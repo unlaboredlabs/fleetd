@@ -457,8 +457,8 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput, fromI
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
     }
-    await ensure(hub, r);
     attachments.check(hub, caller, ids, fromInbox);
+    await ensure(hub, r);
     // Only a lead message of this chat, or the person's own, is answered; any other names nothing, and the text goes
     // as it is. A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;

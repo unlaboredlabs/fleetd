@@ -235,7 +235,8 @@ export async function sweepJob(run: Run): Promise<void> {
   const [left] = await tx`select 1 from attachment_uploads limit 1`;
   const [oldest] = await tx<{ at: string | null }[]>`select min(created_ms) as at from attachments where workstream_id is null and project is null`;
   const at = oldest?.at;
-  const unusedDue = at === null || at === undefined ? undefined : Math.max(0, Math.ceil((Number(at) + UNUSED_TTL_MS - now) / 1000) + 1);
+  // An old upload still held for Undo is skipped above. Don't spin until its answer goes out.
+  const unusedDue = at === null || at === undefined ? undefined : Math.max(1, Math.ceil((Number(at) + UNUSED_TTL_MS - now) / 1000) + 1);
   const due = unused.more ? 0 : Math.min(left ? SWEEP_EVERY_SECONDS : Number.POSITIVE_INFINITY, unusedDue ?? Number.POSITIVE_INFINITY);
   // This run's own row is leased: only the others waiting go.
   await tx`delete from jobs where kind = ${SWEEP_JOB} and (leased_until is null or leased_until < now())`;
