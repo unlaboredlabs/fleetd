@@ -79,7 +79,9 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
     helper: helperLaunch(spec.model, endpoint, key, () => child, ending.fail),
     command(argv) {
       const command = shell(argv);
-      return command === undefined ? { by: "program" } : { command };
+      // At its start it saves what a login shell sets up, for the commands after it.
+      const own = /^dump_bash_state\(\) \{$[^]*^ builtin printf '__CURSOR_STATE_MARKER__\\n'; dump_bash_state\s*$(?![^])/m.test(argv.at(-1) ?? "");
+      return command === undefined || own ? { by: "program" } : { command };
     },
   };
 }
