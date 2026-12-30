@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS meta(
   us INTEGER NOT NULL,
   own INTEGER NOT NULL DEFAULT 0,
   got INTEGER NOT NULL DEFAULT 0,
-  also INTEGER NOT NULL DEFAULT 1
+  also INTEGER NOT NULL DEFAULT 1,
+  roots TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE TABLE IF NOT EXISTS op(
   op TEXT PRIMARY KEY,
@@ -59,10 +60,11 @@ CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
 CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
 
-/** `closed`: its place was closed, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
+/** `closed`: its place was closed or rests, and all of the disk written. `us` and `own`: the newest lot of ours it holds, and of
  * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
- * took the changes of too, a bit for each (./files.ts). A disk that was made before there was this has none. */
-type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number };
+ * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. A disk that was
+ * made before there was one of these has its default. */
+type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
 export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };
@@ -92,13 +94,17 @@ export function busy(file: string): boolean {
 export class State {
   readonly db: Database;
   #meta: Meta;
+  /** The disk is on another machine than before, or seen another way: each file has another number and time of its last
+   * change there, though nothing was done to it. Until all of it was looked at once. */
+  moved: boolean;
 
-  /** `base`: the newest lot of the keeper's that a new disk was made with. */
-  constructor(file: string, disk: string, base: number) {
+  /** `base`: the newest lot of the keeper's that a new disk was made with. `roots`: the folders, by their numbers now. */
+  constructor(file: string, disk: string, base: number, roots: string) {
     this.db = new Database(file, { create: true, strict: true });
     this.db.run("PRAGMA journal_mode = WAL");
     this.db.run("PRAGMA synchronous = FULL");
     this.db.run(SCHEMA);
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#meta = this.db.query("SELECT * FROM meta").get() as Meta;
     const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : this.#meta.kernel !== kernel() && !this.#meta.closed ? "its machine went down while it was in use" : undefined;
@@ -106,8 +112,9 @@ export class State {
       this.db.close();
       throw new Lost(why);
     }
+    this.moved = this.#meta.kernel !== kernel() || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // From here on the disk is in use, and that is written before anything is changed.
-    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel() });
+    this.set({ closed: 0, boot: this.#meta.boot + 1, kernel: kernel(), roots });
     this.db.run("PRAGMA synchronous = OFF");
   }
 
@@ -163,13 +170,19 @@ export class State {
     return rows.map(({ no, paths }) => ({ no, refused: JSON.parse(paths) as string[] }));
   }
 
-  /** `closed` only when the whole disk is written: the next machine may use it. */
+  /** Only when the whole disk is written: the next machine may use it, until this one does again. */
+  rest(): void {
+    this.db.run("PRAGMA synchronous = FULL");
+    this.set({ closed: 1 });
+    this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+  wake(): void {
+    if (this.#meta.closed) this.set({ closed: 0 });
+    this.db.run("PRAGMA synchronous = OFF");
+  }
+  /** `closed` as for `rest`. */
   close(closed = false): void {
-    if (closed) {
-      this.db.run("PRAGMA synchronous = FULL");
-      this.set({ closed: 1 });
-      this.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
-    }
+    if (closed) this.rest();
     this.db.close();
   }
 }

@@ -43,7 +43,7 @@ const QUIET_MS = 200;
 const LARGE = 4 << 20;
 const LARGE_QUIET_MS = 3_000;
 /** The time of a file's change comes in steps of a few milliseconds. */
-const YOUNG_MS = 20;
+export const YOUNG_MS = 20;
 /** This process has more to do: links to answer, output to pass on. */
 const TURN_MS = 8;
 
@@ -186,6 +186,7 @@ export class Files {
         this.notices.lost = false;
         this.notices.paths.clear();
         await this.steps(this.#walks(all, () => this.lot()));
+        this.state.moved = false;
       }
       if (all) {
         this.#ask();
@@ -283,6 +284,12 @@ export class Files {
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
     const waits = !!this.#part(path);
+    // The first time through all of it on another machine: it is the one the row speaks of. The rows were right as the machine
+    // before came to rest (./place.ts), so a change that this can't see would have to have come after that.
+    if (this.state.moved && !into && was && !was.young && kind !== "dir" && was.size === st.size && (kind === "link" || (was.mode === mode && was.mtime === st.mtimeMs))) {
+      if (was.ino !== st.ino || was.ctime !== st.ctimeMs || was.mtime !== st.mtimeMs) this.#put.run(next);
+      return false;
+    }
     if (kind === "dir") {
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
@@ -366,7 +373,7 @@ export class Files {
     const st = this.tree.peek(at);
     const kind = st && kindOf(st);
     if (!kind || !there) return !kind && !there;
-    if (there.kind !== kind || there.ino !== st.ino || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
+    if (there.kind !== kind || (there.ino !== st.ino && !this.state.moved) || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
     if (kind !== "dir") return there.size === st.size && there.mtime === st.mtimeMs;
     const names = new Set([...this.tree.list(at), ...this.#names.all(path).map(({ name }) => name)]);
     for (const name of names) {

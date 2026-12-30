@@ -298,6 +298,21 @@ test.skipIf(!process.env.GITHUB_ACTIONS || process.platform !== "linux")("in a f
   expect([out, err, code]).toEqual(["all of it\n", "", 0]);
 }, 90_000);
 
+// Mounts take a root, which on most machines anybody can be in a namespace of its own.
+const asRoot = !cgroup ? undefined : Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0 ? ["unshare", "-Urm"] : process.env.GITHUB_ACTIONS ? ["sudo", "-n", "unshare", "-m"] : undefined;
+test.skipIf(!asRoot)("a computer that slept for long goes on as it was, also as its home is mounted anew in mid-run", async () => {
+  // Not in /tmp, which is another one there.
+  const dir = realpathSync(mkdtempSync(join(homedir, "fleetd-bun-test-")));
+  const own = join(cgroup!.dir, `computer-${++computers}`);
+  const child = Bun.spawn([...asRoot!, process.execPath, join(import.meta.dir, "hands-mounts.ts"), own, dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  try {
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect([out, err, code]).toEqual(["all of it\n", "", 0]);
+  } finally {
+    Bun.spawnSync([...asRoot!, "sh", "-c", 'for g in "$1"/run/op-* "$1/op-helper"; do echo 1 > "$g/cgroup.kill"; done 2>/dev/null; sleep 0.3; rmdir "$1"/run/op-* "$1/op-helper" "$1/run" "$1" 2>/dev/null; rm -rf "$2"', "sh", own, dir]);
+  }
+}, 90_000);
+
 test("its things are on the mount of the work folder", () => {
   const mounts = ["/", "/home", "/home/a\\040b", "/home/a", "/proc"].map((at, i) => `${i} 1 0:1 / ${at} rw - ext4 /dev/x rw`).join("\n");
   expect(["/srv/w", "/home/w", "/home/a b/w", "/home/ab/w"].map((folder) => mountOf(folder, mounts))).toEqual(["/", "/home", "/home/a b", "/home"]);

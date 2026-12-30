@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import { encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
-import { Files } from "./files.ts";
+import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeQuietly, O_CLOEXEC, self } from "./libc.ts";
@@ -126,7 +126,8 @@ export class Place {
     mkdirSync(this.#out, { recursive: true });
     mkdirSync(options.output.dir, { recursive: true });
     this.#whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
-    this.#state = new State(join(state, "state.sqlite"), disk, base);
+    const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
+    this.#state = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
     const bin = join(state, "bin");
     mkdirSync(bin, { recursive: true });
     if (owner) chownSync(bin, owner.uid, owner.gid);
@@ -167,13 +168,29 @@ export class Place {
     await Promise.all(this.#ends);
     await this.#files.alone(async () => {});
     for (const run of this.#runs.values()) run.over();
-    const sync = async () => (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
-    this.#state.close(await sync());
-    await sync();
+    this.#state.close(await this.#sync());
+    await this.#sync();
     this.#in.close();
     await this.#tree.close();
     closeQuietly(this.#whole);
     this.#notices.close();
+  }
+
+  async #sync(): Promise<boolean> {
+    return (await Bun.spawn(["sync", "-f", this.options.state], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0;
+  }
+
+  /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
+   * the disk go on with another. Until somebody comes. What changed is noted before that: on the other machine a file that is as
+   * long and as old as it was can't be told from one that nobody changed. */
+  async #rest(): Promise<void> {
+    const may = () => !this.#closed && !this.#asked && this.#state.open().every(({ ended }) => ended);
+    await this.#turn;
+    // By then no file is too young for its time to say that it is as it was.
+    await Bun.sleep(YOUNG_MS + 1);
+    if (!may()) return;
+    await this.#settle();
+    if ((await this.#sync()) && may()) this.#state.rest();
   }
 
   // ---- A link
@@ -195,6 +212,8 @@ export class Place {
         const { wake } = this.#asked;
         this.#asked = undefined;
         wake();
+        // At worst its machine can't go for long without it being lost.
+        void this.#rest().catch(() => {});
       },
     });
   }
@@ -267,6 +286,7 @@ export class Place {
       void this.#say(link, { t: "refused", why: "holder" });
       return link.close();
     }
+    this.#state.wake();
     this.#state.set({ holder: m.holder });
     this.#files.also(m.also ?? []);
     const old = this.#asked;
