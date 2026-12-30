@@ -25,13 +25,21 @@ async function event(tx: Tx, service: Service, repo: string, number: number, hos
   });
 }
 
+// Called with the change row locked. Landing may already have queued the close
+// while the request was in flight. A marker alone doesn't prove there's a job.
+async function ensureClose(tx: Tx, repo: string, number: number, snapshot: string) {
+  const data = { repo, number, snapshot };
+  const [job] = await tx`select 1 from jobs where kind = ${CLOSE_DRAFT}
+    and (data = ${{ repo, number }}::jsonb or data = ${data}::jsonb) limit 1`;
+  if (!job) await addJob(tx, CLOSE_DRAFT, data);
+}
+
 async function link(tx: Tx, service: Service, change: own.OwnChange, hostPr: number) {
   const { repo, number } = change;
   const [linked] = await tx`update own_changes set host_pr = ${hostPr}
     where repo = ${repo} and number = ${number} and host_pr is null and host_marker = ${change.hostMarker!} returning landed_sha`;
   if (linked) await event(tx, service, repo, number, hostPr, false);
-  // A snapshot already has its job. A live draft may have landed while GitHub was opening it.
-  if (linked?.landed_sha && !change.landedSha) await addJob(tx, CLOSE_DRAFT, { repo, number });
+  if (linked?.landed_sha) await ensureClose(tx, repo, number, change.hostMarker!);
 }
 
 // GitHub needs two named refs. After landing, the writer's branch may belong to a newer
@@ -68,10 +76,15 @@ export async function pendingDraft(tx: Tx, service: Service, repo: string, pull:
   if (!id || isOwn(pull.number) || pull.head.repo?.full_name.toLowerCase() !== repo.toLowerCase()) return;
   const change = await own.pendingHostPr(tx, repo, id);
   if (!change) return;
-  const { branch, base } = branches(change, id);
-  if (pull.head.ref !== branch || pull.base.ref !== base || (change.landedSha && pull.head.sha !== change.landedSha)) return;
+  if (!matches(change, id, pull)) return;
   await link(tx, service, change, pull.number);
   return change.number;
+}
+
+function matches(change: own.OwnChange, id: string, pull: Pull) {
+  if (pull.head.ref === change.branch && pull.base.ref === change.base) return true;
+  const { branch, base } = branches(change, id);
+  return pull.head.ref === branch && pull.base.ref === base && pull.head.sha === change.landedSha;
 }
 
 /** A retry after losing the create response finds the same PR, including if somebody has since closed it. */
@@ -79,10 +92,15 @@ export async function recoverDraft(host: TrainGithub, service: Service, team: st
   const { repo, hostMarker } = change;
   if (!hostMarker || change.hostPr) return change;
   const { branch } = branches(change, hostMarker);
-  const pulls = await host.pullsFrom(service, team, repo, branch);
+  // The request may have started on the writer's branch just before landing.
+  let found: Pull | undefined;
+  for (const ref of new Set([branch, change.branch])) {
+    const pulls = await host.pullsFrom(service, team, repo, ref);
+    found = pulls.find((p) => !isOwn(p.number) && p.head.repo?.full_name.toLowerCase() === repo
+      && p.body?.includes(marker(hostMarker)) && matches(change, hostMarker, p));
+    if (found) break;
+  }
   return service.db.transaction(team, async (tx) => {
-    const found = pulls.find((p) => !isOwn(p.number) && p.head.repo?.full_name.toLowerCase() === repo && p.body?.includes(marker(hostMarker))
-      && (!change.landedSha || p.head.sha === change.landedSha));
     if (found) await link(tx, service, change, found.number);
     return (await own.get(tx, repo, change.number))!;
   });
@@ -92,9 +110,9 @@ export async function draftLink(host: TrainGithub, { service, team }: Omit<Call,
   if (!isOwn(number)) return { url: prUrl(repo, number) };
   const row = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
   if (!row) throw new ToolError("not_found", `No change ${changeLabel(number)} in ${repo}.`);
-  if (row.closedMs !== undefined && !row.landedSha) throw new ToolError("invalid", "This change was withdrawn.");
   const change = await recoverDraft(host, service, team, row);
   if (change.hostPr) return { url: prUrl(repo, change.hostPr) };
+  if (change.closedMs !== undefined && !change.landedSha) throw new ToolError("invalid", "This change was withdrawn. Its branch is still there.");
   return createDraft(host, service, team, change);
 }
 
@@ -103,10 +121,13 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
   const id = change.hostMarker ?? randomUUID();
   await service.db.transaction(team, async (tx) => {
     const [opened] = await tx`update own_changes set host_marker = ${id} where repo = ${repo} and number = ${number}
-      and host_pr is null and (host_marker is null or host_marker = ${id}) returning number`;
+      and host_pr is null and (host_marker is null or host_marker = ${id}) returning landed_sha`;
     if (!opened) throw new ToolError("invalid", "This change is being updated.");
     // Landed changes have no more train reads to recover a lost create response.
-    if (change.landedSha && !change.hostMarker) await addJob(tx, CLOSE_DRAFT, { repo, number, snapshot: id });
+    if (opened.landed_sha) {
+      if (!change.landedSha) change = (await own.get(tx, repo, number))!;
+      await ensureClose(tx, repo, number, id);
+    }
   });
   const status = change.landedSha ? `Landed as ${change.landedSha}.` : "It will merge in fleetd.";
   const body = `This draft follows ${changeLabel(number)}. ${status}\n\n${marker(id)}\n\n${change.body}`;
@@ -136,7 +157,8 @@ async function createDraft(host: TrainGithub, service: Service, team: string, ch
 
 /** A manual close holds once. A person can then release it in fleetd even while the draft stays closed. */
 export async function syncDraft(host: TrainGithub, service: Service, team: string, row: own.OwnChange) {
-  const change = await recoverDraft(host, service, team, row);
+  // After landing, wait for the opener's lease before deciding whether a snapshot is needed.
+  const change = row.landedSha ? row : await recoverDraft(host, service, team, row);
   const { repo, number, hostPr } = change;
   if (!hostPr) {
     // The service may have died after storing the marker but before sending the
@@ -148,6 +170,10 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
     try {
       const current = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
       if (!current || current.hostMarker !== change.hostMarker || current.hostPr || (current.closedMs !== undefined && !current.landedSha)) return current ?? change;
+      if (current.landedSha) {
+        const found = await recoverDraft(host, service, team, current);
+        if (found.hostPr) return found;
+      }
       await createDraft(host, service, team, current);
       return (await service.db.transaction(team, (tx) => own.get(tx, repo, number)))!;
     } finally {
@@ -187,8 +213,9 @@ export async function syncDraft(host: TrainGithub, service: Service, team: strin
 
 // Queued at landing, or before creating a snapshot of an already landed change.
 export const closeDraft = (host: TrainGithub) => outsideJob(async ({ service, team }, job) => {
-  const { repo, number, snapshot: id } = job.data as { repo: string; number: number; snapshot?: string };
+  const { repo, number, snapshot: requested } = job.data as { repo: string; number: number; snapshot?: string };
   let change = await service.db.transaction(team, (tx) => own.get(tx, repo, number));
+  const id = requested ?? change?.hostMarker;
   if (id && change?.hostMarker !== id) return;
   if (id && change && !change.hostPr) {
     change = await syncDraft(host, service, team, change);

@@ -235,7 +235,7 @@ export async function canStop(tx: Tx, repo: string, number: number): Promise<boo
 export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<boolean> {
   const [row] = await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs}
     where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null
-    returning host_pr is not null and not host_closed as close_draft`;
+    returning (host_pr is not null or host_marker is not null) and not host_closed as close_draft`;
   await tx`delete from train_waits where change_id = ${landKey(repo, number)} and kind like 'advance:%'`;
   return row?.close_draft === true;
 }
