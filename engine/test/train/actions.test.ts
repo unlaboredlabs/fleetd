@@ -5,7 +5,7 @@ import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import { GithubError } from "../../src/github/index.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { enqueue } from "../../src/train/changes.ts";
-import { NO_GITHUB } from "../../src/train/host.ts";
+import { GithubRateLimited, NO_GITHUB } from "../../src/train/host.ts";
 import * as own from "../../src/train/own.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import { AFTER } from "../../src/train/watch.ts";
@@ -212,6 +212,29 @@ ownTest("a person sees a direct change's failing then passing checks before allo
   expect(ready.checks).toMatchObject([{ name: "check", state: "passing" }]);
   expect(ready.record?.checks).toEqual([{ name: "check", result: "success", sha: head }]);
 });
+
+for (const moved of [true, false]) {
+  ownTest(`a delayed merge keeps the reported time and only the merged head's checks (pushed: ${moved})`, async ({ a, time }) => {
+    const h = hubOf(a);
+    pr(a, 70);
+    await reviewed(a, 70);
+    h.runs.set(sha("a", 70), [run("check", "success")]);
+    h.onMerge = () => { throw new GithubRateLimited(time.ms + 80_000); };
+    await settle(a);
+    if (moved) {
+      pushed(a, 70);
+      h.runs.set(sha("b", 70), [run("check", "failure")]);
+    }
+    const at = new Date(time.ms + 10_000).toISOString();
+    h.pulls.set(70, { ...h.pulls.get(70)!, state: "closed", merged: true, merged_at: at, merge_commit_sha: sha("c", 70) });
+    time.ms += 3_600_000;
+    await settle(a);
+    const { record } = await (await client(a)).call<PrGetOutput>("pr_get", { repo, number: 70 });
+    expect(record?.checks.some((c) => c.sha === sha("a", 70))).toBe(!moved);
+    expect(record?.landed).toEqual({ at, sha: sha("c", 70) });
+    expect(record?.history.at(-1)).toMatchObject({ what: "landed", at });
+  });
+}
 
 ownTest("a PR merged separately never inherits the rejected batch's checks", async ({ a, time }) => {
   squashes(a);

@@ -52,12 +52,12 @@ export async function saveHead(tx: Tx, c: Change, base: string, head: Head): Pro
     where train_waits.head <> excluded.head or train_waits.state <> excluded.state`;
 }
 
-export async function landed(tx: Tx, c: Change, sha: string, batchPr?: number): Promise<void> {
+export async function landed(tx: Tx, c: Change, sha: string, pull: Pick<Pull, "head" | "merged_at">, batchPr?: number): Promise<void> {
   const [last] = await tx<{ head: string; saved: Saved }[]>`delete from train_waits
     where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
-  const saved = last?.head === c.headSha ? last.saved : undefined;
+  const saved = last?.head === pull.head.sha.toLowerCase() ? last.saved : undefined;
   await remember(tx, c.repo, c.prNumber, {
-    what: "landed", at: c.updatedAt, sha, text: `Merged as ${sha.slice(0, 7)}`,
+    what: "landed", at: pull.merged_at ?? c.updatedAt, sha, text: `Merged as ${sha.slice(0, 7)}`,
     ...(saved && "checks" in saved && { base: saved.base, checks: saved.checks }),
     ...(saved && "batchPr" in saved && saved.batchPr === batchPr && { otherHeads: saved.otherHeads }),
   });
