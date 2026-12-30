@@ -13,7 +13,7 @@
 // A Change is stored `queued`, with the job that reads its patch and hands it to the review gate (./reviews.ts,
 // `train.admit`) in the same transaction. A re-enqueue of a blocked Change asks for independent confirmation of the
 // open findings; one after a merge GitHub refused by a rule tries it again.
-import { githubPrExample, HOSTS, hostOf, prUrl as pullUrl } from "fleetd/shared/git_host";
+import { changeLabel, githubPrExample, HOSTS, hostOf, isOwn, prUrl as pullUrl } from "fleetd/shared/git_host";
 import type { Change, ChangesListInput, ChangesListOutput, ChangeState, PersonRef, ProjectRef } from "fleetd/contracts";
 import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/status/sources";
 import { isoMs } from "fleetd/hub/store/time";
@@ -29,7 +29,7 @@ import { addJob, allows, type Caller, eventsFirst, isHuman, outsideJob, requireR
 import { connected } from "../hosts/index.ts";
 import { GithubRateLimited, GithubSignedOut, GithubUnavailable, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
 import { closeLabelled } from "./label.ts";
-import { canonical } from "./own.ts";
+import { canonical, openThread } from "./own.ts";
 import { pendingDraft } from "./draft.ts";
 import { written } from "./history.ts";
 import { lock } from "./locks.ts";
@@ -517,7 +517,7 @@ export const prPriority: Tool<"pr_priority"> = async ({ tx, clock, caller }, { r
  * makes. Pressed twice is pressed once: its row is locked from the look to the write.
  */
 async function askMerge(tx: Tx, clock: Clock, repo: string, number: number, by: PersonRef): Promise<void> {
-  const name = `${repo}#${number}`;
+  const name = isOwn(number) ? `${repo} ${changeLabel(number)}` : `${repo}#${number}`;
   const open = await records.openFor(tx, repo, number);
   const change = open && (await records.get(tx, open.changeId, true));
   if (!change || records.TERMINAL_STATES.includes(change.state)) throw err("not_found", `${name} isn't waiting to be merged.`, "It may have been merged or closed: reload it.");
@@ -530,6 +530,7 @@ async function askMerge(tx: Tx, clock: Clock, repo: string, number: number, by: 
     if (held === "hold") throw err("failed", `${name} is on hold.`, `Take the \`hold\` label off it on ${host} first.`);
     throw err("failed", `${name} isn't ready to merge yet.`, "The chat says when it is.");
   }
+  if (await openThread(tx, repo, number)) throw err("failed", `${name} has an open review thread.`, "Wait for the writer’s reply and resolve the thread first.");
   if (!(await records.mergeReady(tx, [change])).has(change.changeId)) throw err("failed", `${name}'s checks haven't passed yet.`, "The chat says when it is ready to merge.");
   await update(tx, clock, change.changeId, ["ready"], (c) => {
     const { lastError: _, mergeRule: _rule, ...rest } = c;
@@ -551,7 +552,7 @@ export const prMerge: Tool<"pr_merge"> = async ({ tx, clock, caller }, { repo, n
     throw new ToolError("forbidden", "Only a person may merge this PR.", "Don't merge it or ask another agent to: the person presses Merge in the chat or on the PR.");
   }
   await askMerge(tx, clock, repo, number, { personId: caller.person.personId, name: whoOf(caller) });
-  return { asked: true, next: `fleetd is merging ${repo}#${number}.` };
+  return { asked: true, next: `fleetd is merging ${repo}${isOwn(number) ? " " : ""}${changeLabel(number)}.` };
 };
 
 /** `changes_list`: newest first, each with its place in its queue, what the caller may read. */

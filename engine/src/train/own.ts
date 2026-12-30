@@ -166,6 +166,12 @@ export async function landing(tx: Tx, repo: string, number: number, baseBranch: 
   return read(row);
 }
 
+/** The same guard on the Merge button, its press, and the final write. */
+export async function openThread(tx: Tx, repo: string, number: number): Promise<boolean> {
+  return isOwn(number) && (await tx`select 1 from change_threads where repo = ${repo.toLowerCase()} and number = ${number}
+    and data #> '{comments,0,by,person}' is not null and data -> 'resolved' is null limit 1`).length > 0;
+}
+
 /**
  * Before the base is asked to move to `sha`: written down, or undefined when that is not to happen, as the change ended,
  * is a draft, carries one of the labels in `unless`, or is to land as another commit.
@@ -173,11 +179,10 @@ export async function landing(tx: Tx, repo: string, number: number, baseBranch: 
 export async function trying(tx: Tx, repo: string, number: number, sha: string, unless: string[]): Promise<OwnChange | undefined> {
   // Lock first so the next statement sees any thread that arrived during checks.
   await tx`select 1 from own_changes where repo = ${repo.toLowerCase()} and number = ${number} for update`;
+  if (await openThread(tx, repo, number)) return;
   const [row] = await tx<Row[]>`
     update own_changes set tried = case when ${sha} = any(tried) then tried else array_append(tried, ${sha}) end
     where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and not host_hold and (host_marker is null or host_pr is not null) and landing_sha = ${sha}
-      and not exists (select 1 from change_threads t where t.repo = own_changes.repo and t.number = own_changes.number
-        and t.data #> '{comments,0,by,person}' is not null and t.data -> 'resolved' is null)
       and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${JSON.stringify(unless)}::text::jsonb)))
     returning ${columns(tx)}`;
   return row && read(row);
