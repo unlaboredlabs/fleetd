@@ -305,16 +305,31 @@ test("answering a lead's open approval card after STALL_MS, an in-flight proposa
 
 const MIN = 60_000;
 
-/** A machine whose one agent runs on through its links: `deploy` moves its link to the other instance, `away` ms later. */
-async function through(name: string, items: ThreadItem[] = []) {
+/**
+ * A machine whose one agent runs on through its links: `deploy` moves its link to the other instance, `away` ms later.
+ * It says again what it last said there, and answers a follow, as fleetd's node does. `skew`: how far its clock is ahead.
+ */
+async function through(name: string, items: ThreadItem[] = [], skew = 0) {
   const t = await a(name);
   let last: SessionSummary | undefined;
   const taken: SessionCall[] = [];
   const base = agent();
+  let replays = 0;
   const node = (call: SessionCall, m: Machine): Answer => {
     if (call.op === "interrupt") taken.push(call);
-    if (call.op === "subscribe") return snapshot(1, last ? [last] : [])(call, m);
-    if (call.op === "follow" && last) return { kind: "snapshot", summary: last, messages: [], items, runs: last.latestRun ? [last.latestRun] : [], truncated: false };
+    if (call.op === "subscribe") {
+      if (call.after === undefined || !last) return snapshot(1, last ? [last] : [])(call, m);
+      replays++;
+      m.say(call.after + 1, { type: "session_updated", ...last });
+      const ended = last.status === "idle" ? 1 : 0;
+      if (ended) m.say(call.after + 2, { type: "session_updated", ...last });
+      m.say(call.after + 1 + ended, { type: "caught_up" });
+      return { kind: "done" };
+    }
+    if (call.op === "follow" && last) {
+      m.node.send({ t: "thread_event", sessionId: last.sessionId, at: isoMs(clock.at + skew), event: { type: "snapshot", summary: last, messages: [], items, runs: last.latestRun ? [last.latestRun] : [], truncated: false } });
+      return { kind: "done" };
+    }
     const said = base(call, m);
     if (said && "kind" in said && said.kind === "launched") last = said.summary;
     return said;
@@ -350,7 +365,10 @@ async function through(name: string, items: ThreadItem[] = []) {
     await until(() => views().progress(t.id, ref)?.lastFrameMs === clock.at, "its words");
   };
   const set = (to: Partial<SessionSummary>) => void (last = { ...last!, ...to });
-  return { t, sessionId, runId: runId!, deploy, quietFor, says, set, interrupted: () => taken.length, close: () => m.node.close() };
+  /** What it last did is in its records, `ago` ms old. */
+  const recorded = (ago = 0) => set({ updatedAt: isoMs(clock.at + skew - ago) });
+  recorded();
+  return { t, sessionId, runId: runId!, deploy, quietFor, says, set, recorded, replays: () => replays, interrupted: () => taken.length, close: () => m.node.close() };
 }
 
 test("a turn quiet through deploys is stopped once it was quiet for ten minutes in all, not ten from the last deploy", async () => {
@@ -360,19 +378,53 @@ test("a turn quiet through deploys is stopped once it was quiet for ten minutes 
   expect(await s.quietFor(HEARD_MS - 1000)).toEqual([]);
   expect(await s.quietFor(1000)).toEqual([`thread.failed: "Task ${s.sessionId}" on devbox stalled: no progress for 10 min outside a tool, so fleetd interrupted it`]);
   expect(s.interrupted()).toBe(1);
+  expect(s.replays()).toBe(1);
   s.close();
 });
 
-test("a turn that works through a deploy, its last words not recorded yet, isn't stopped", async () => {
+test("a turn's last words count although its records don't have them yet", async () => {
   const s = await through("works-deploy");
-  // Its words come all along, recorded only once they are whole: the record's last is of nine and a half minutes ago.
-  await s.quietFor(9.5 * MIN);
+  await s.quietFor(9 * MIN);
   await s.says();
   await s.deploy();
-  expect(await s.quietFor(1.5 * MIN)).toEqual([]);
-  await s.says();
+  expect(await s.quietFor(8 * MIN)).toEqual([]);
+  expect(await s.quietFor(2 * MIN - 1000)).toEqual([]);
+  expect(await s.quietFor(1000)).toHaveLength(1);
+  s.close();
+});
+
+test("what a turn did between two links counts, by its records", async () => {
+  const s = await through("between");
+  await s.quietFor(9 * MIN);
+  s.recorded(5000);
+  await s.deploy();
   expect(await s.quietFor(9 * MIN)).toEqual([]);
-  expect(s.interrupted()).toBe(0);
+  expect(await s.quietFor(MIN)).toHaveLength(1);
+  s.close();
+});
+
+test("a turn quiet through deploys less than two minutes apart is stopped too", async () => {
+  const s = await through("often");
+  let minutes = 0;
+  while ((await s.quietFor(1.5 * MIN)).length === 0 && minutes < 30) {
+    minutes += 1.5;
+    await s.deploy();
+  }
+  expect(minutes + 1.5).toBe(12);
+  expect(s.interrupted()).toBe(1);
+  s.close();
+});
+
+test.each([["behind", -10 * MIN], ["ahead", 10 * MIN]])("a machine whose clock is %s has its turns' quiet counted alike", async (way, skew) => {
+  const s = await through(`skew-${way}`, [], skew);
+  await s.quietFor(MIN);
+  s.recorded();
+  await s.says();
+  await s.deploy();
+  expect(await s.quietFor(8 * MIN)).toEqual([]);
+  await s.deploy();
+  expect(await s.quietFor(2 * MIN - 1000)).toEqual([]);
+  expect(await s.quietFor(1000)).toHaveLength(1);
   s.close();
 });
 
@@ -393,10 +445,12 @@ test("a deploy leaves a command its time, and an agent whose turn ended with a M
   waits.close();
 });
 
-test("the time a machine was away counts for none of its turns' quiet", async () => {
+test("the time a machine was away counts for none of its turns' quiet, nor what was before it", async () => {
   const s = await through("away");
   await s.quietFor(MIN);
   await s.deploy(60 * MIN);
+  expect(await s.quietFor(MIN)).toEqual([]);
+  await s.deploy();
   expect(await s.quietFor(9 * MIN - 1000)).toEqual([]);
   expect(await s.quietFor(1000)).toHaveLength(1);
   s.close();

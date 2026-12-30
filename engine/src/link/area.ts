@@ -7,6 +7,7 @@
 //
 // The hub's link loop (heartbeats down, a machine silent for 45 s marked offline) is a timer per socket on the
 // instance that holds it, and the `link.silence` job for a machine whose instance went away with its socket.
+import quietMigration from "../../migrations/202612300500_link_quiet.sql" with { type: "text" };
 import { addJob, type Area, type NodeHandler } from "../area.ts";
 import { links } from "./links.ts";
 import { SILENCE_JOB, silence } from "./rows.ts";
@@ -22,6 +23,7 @@ const taken: NodeHandler = () => {};
 
 export const area: Area = {
   name: "link",
+  migrations: [{ name: "202612300500_link_quiet", sql: quietMigration }],
   routes: keyless(everyBot("a computer is every bot's on it"), [{ method: "GET", path: "/node/link", auth: "team", socket }]),
   node: each(everyBot("a computer is every bot's on it"), { hello: taken, hb: taken, slept: taken }),
   sends: ["challenge", "welcome", "hb"],

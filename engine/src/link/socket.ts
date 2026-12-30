@@ -202,10 +202,12 @@ function ended(ws: AreaSocket, service: Service): Promise<void> {
     state.deflater?.close();
     state.inflater?.close();
     if (!linked) return;
+    const { machineId, linkId, lastFrameMs } = state;
+    // Before the detach, which ends its follows.
+    const quiet = executors(service).quietHere(ws.data.team, machineId as string, linkId as number);
     state.detach?.();
-    const { machineId, lastFrameMs } = state;
     try {
-      await service.db.transaction(ws.data.team, (tx) => unlink(tx, machineId as string, ws.data.connection, lastFrameMs));
+      await service.db.transaction(ws.data.team, (tx) => unlink(tx, machineId as string, ws.data.connection, lastFrameMs, quiet));
     } catch (error) {
       console.error(`node link: a link's end wasn't written: ${failure(error)}`);
     }
@@ -316,10 +318,10 @@ async function hello(ws: AreaSocket, service: Service, text: string): Promise<vo
     throw new Refused(hub.stopping ? CLOSE.RESTART : INTERNAL_ERROR, hub.stopping ? "workspace restarting" : "fleetd could not write the link; dial again");
   }
   const { machineId } = said;
-  const { linkId, awayMs, replaced } = welcomed;
+  const { linkId, quiet, replaced } = welcomed;
   if (state.phase === "closed") {
     // It hung up while the welcome was written: the row must not name a socket that is gone.
-    await service.db.transaction(team, (tx) => unlink(tx, machineId, connection, service.clock.now()));
+    await service.db.transaction(team, (tx) => unlink(tx, machineId, connection, service.clock.now(), quiet));
     return;
   }
   state.phase = "linked";
@@ -335,7 +337,7 @@ async function hello(ws: AreaSocket, service: Service, text: string): Promise<vo
   }
   const unlinked = hub.attach({ team, machineId, linkId, write: (frame) => write(ws, frame), close: (code, reason) => close(ws, service, code, reason) });
   // The machine's sessions are read off this link from here on (src/tasks/executor/index.ts).
-  const unread = executors(service).attach(team, machineId, linkId, awayMs);
+  const unread = executors(service).attach(team, machineId, linkId, quiet);
   state.detach = () => {
     unread();
     unlinked();

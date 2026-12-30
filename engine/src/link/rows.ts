@@ -52,6 +52,8 @@ type RunnerVerdict = { problem?: string; cause?: DegradedCause; loginFile?: stri
 export type RunnerInfo = { login?: string; problem?: string; loginFile?: string; installsOnUse?: boolean };
 type RunnerCheck = { info: RunnerInfo } | { problem: string };
 export type Paused = { text: string; guard: boolean; brake: boolean };
+/** How long each followed session had been quiet, in ms, by thread. */
+export type Quiet = Record<string, number>;
 type Row = {
   machine_id: string;
   connection_id: string | null;
@@ -65,10 +67,11 @@ type Row = {
   busy: NodeBusy | null;
   paused: Paused | null;
   github_down: boolean;
+  quiet: { link: number; ms: Quiet } | null;
 };
 
 async function locked(tx: Tx, machineId: string): Promise<Row | undefined> {
-  const [row] = await tx<Row[]>`select team_id, machine_id, connection_id, link_id, capabilities, node_version, seen_ms, announced, runner, load, busy, paused, github_down, live_link, live_since_ms, caught_up from machine_links where machine_id = ${machineId} for update`;
+  const [row] = await tx<Row[]>`select team_id, machine_id, connection_id, link_id, capabilities, node_version, seen_ms, announced, runner, load, busy, paused, github_down, live_link, live_since_ms, caught_up, quiet from machine_links where machine_id = ${machineId} for update`;
   return row;
 }
 
@@ -183,10 +186,11 @@ export async function anotherMac(tx: Tx, machineId: string): Promise<boolean> {
 /**
  * A node's hello passed: its socket `connection`, on `instanceId`, is the machine's link from here on. Writes the
  * machine as the hub's welcome does (degraded until the runner check answers) and says which link it replaced, and how
- * long the machine wasn't heard from before it.
+ * quiet its sessions were as its last link closed. A machine away too long for that (it slept, its network was gone), or
+ * whose last link never said, starts them anew: what they did meanwhile isn't known.
  * `forMac`: it enrolled just now, with a code an owner or admin made for the agents' Mac.
  */
-export async function welcome(tx: Tx, clock: Clock, instanceId: string, connection: string, hello: NodeHello, forMac = false): Promise<{ linkId: number; awayMs: number; replaced?: Holder }> {
+export async function welcome(tx: Tx, clock: Clock, instanceId: string, connection: string, hello: NodeHello, forMac = false): Promise<{ linkId: number; quiet: Quiet; replaced?: Holder }> {
   const { machineId } = hello;
   const linkId = await next(tx, "links");
   const before = await locked(tx, machineId);
@@ -246,12 +250,13 @@ export async function welcome(tx: Tx, clock: Clock, instanceId: string, connecti
   // One silence job per machine while it isn't offline: whoever marked it offline finished the last one.
   const [armed] = await tx`select 1 from jobs where kind = ${SILENCE_JOB} and data->>'machineId' = ${machineId} limit 1`;
   if (!armed) await addJob(tx, SILENCE_JOB, { machineId }, HEARTBEAT_TIMEOUT_SECS);
-  return { linkId, awayMs: before ? Math.max(0, now - Number(before.seen_ms)) : 0, ...(replaced ? { replaced } : {}) };
+  const closed = before && before.connection_id === null && now - Number(before.seen_ms) < HEARTBEAT_TIMEOUT_SECS * 1000 ? before.quiet : null;
+  return { linkId, quiet: closed && closed.link === Number(before?.link_id) ? closed.ms : {}, ...(replaced ? { replaced } : {}) };
 }
 
-/** The socket closed: it is the machine's link no more, unless a newer one already is. `seenMs`: its last frame. */
-export async function unlink(tx: Tx, machineId: string, connection: string, seenMs: number): Promise<void> {
-  await tx`update machine_links set connection_id = null, seen_ms = greatest(seen_ms, ${seenMs}) where machine_id = ${machineId} and connection_id = ${connection}`;
+/** The socket closed: it is the machine's link no more, unless a newer one already is. `seenMs`: its last frame. `quiet`: its sessions'. */
+export async function unlink(tx: Tx, machineId: string, connection: string, seenMs: number, quiet: Quiet = {}): Promise<void> {
+  await tx`update machine_links set connection_id = null, seen_ms = greatest(seen_ms, ${seenMs}), quiet = jsonb_build_object('link', link_id, 'ms', ${quiet}::jsonb) where machine_id = ${machineId} and connection_id = ${connection}`;
   await tx`delete from connections where connection_id = ${connection}`;
 }
 
