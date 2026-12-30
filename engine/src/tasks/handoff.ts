@@ -19,6 +19,7 @@ import { addJob, numberOf, outsideJob, type Service, type Tx } from "../area.ts"
 import { cmdCheck } from "../chat/cmd.ts";
 import { prompts } from "../leads/prompts.ts";
 import { computerRuns } from "../plugs.ts";
+import { type HandoffWork, hostedHandoff } from "../plugs/tasks.ts";
 import { executors } from "./executor/index.ts";
 import * as store from "./executor/store.ts";
 import { type PrPorts, prNow } from "./pr.ts";
@@ -99,8 +100,16 @@ export const handoffJob = (ports: PrPorts) =>
     });
   });
 
-/** What the earlier thread's node says of its work: where it is, its branch's commits and what is uncommitted; and its PR. */
-async function gathered(ports: PrPorts, service: Service, team: string, task: Task, thread: ThreadRef): Promise<{ workspace: string; commits: string; uncommitted: string; pr: string }> {
+/** A hosted writer can get its checkout details when its work reaches the new session. The PR lookup stays here. */
+async function gathered(ports: PrPorts, service: Service, team: string, task: Task, thread: ThreadRef): Promise<HandoffWork & { pr: string }> {
+  const hosted = task.kind === "write" && thread.machineId === RUNNER_ID ? hostedHandoff(thread.threadId) : undefined;
+  const work = hosted ?? await fromNode(service, team, task, thread);
+  const pr = (task.kind === "write" ? await within(HANDOFF_STEP_MS, prNow(ports, service, team, task)) : undefined) ?? "none";
+  return { ...work, pr };
+}
+
+/** What the earlier thread's node says of its work. */
+async function fromNode(service: Service, team: string, task: Task, thread: ThreadRef): Promise<HandoffWork> {
   const changes =
     task.kind === "write"
       ? await within(
@@ -129,7 +138,5 @@ async function gathered(ports: PrPorts, service: Service, team: string, task: Ta
     uncommitted = (await git(["git", "status", "--short"])) ?? unknown;
     workspace = `You work in its worktree ${path}, on its branch ${branch}.`;
   }
-  // Its branch's PR, as the lookup after a writer's end reads it.
-  const pr = (task.kind === "write" ? await within(HANDOFF_STEP_MS, prNow(ports, service, team, task)) : undefined) ?? "none";
-  return { workspace, commits, uncommitted, pr };
+  return { workspace, commits, uncommitted };
 }
