@@ -333,12 +333,15 @@ export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
     merge: (service, team, repo, n, ...rest) => (isOwn(n) ? exclusive(service, team, repo, n, () => merge(service, team, repo, n, rest[0])) : host.merge(service, team, repo, n, ...rest)),
     // What is said of a change, its reviews and people's comments, is in fleetd's own rows already.
     comment: async (service, team, repo, n, ...rest) => (isOwn(n) ? (rest[1] ?? n) : await host.comment(service, team, repo, n, ...rest)),
-    people: async (service, team, repo, numbers) => {
+    people: async (service, team, repo, numbers, options) => {
       const theirs = numbers.filter((n) => !isOwn(n));
-      if (theirs.length === numbers.length) return await host.people(service, team, repo, numbers);
+      if (theirs.length === numbers.length) {
+        if (options?.complete) return findingsOf(service, team, repo, numbers);
+        return await host.people(service, team, repo, numbers);
+      }
       const links = await rows(service, team, (tx) => own.drafts(tx, repo));
       const ids = numbers.map((n) => links.get(n) ?? n).filter((n) => !isOwn(n));
-      const findings = await findingsOf(service, team, repo, ids, theirs);
+      const findings = await findingsOf(service, team, repo, ids, options?.complete ? [] : theirs);
       return new Map(numbers.map((n) => [n, findings.get(links.get(n) ?? n) ?? []]));
     },
     reviewDecision: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.reviewDecision(service, team, repo, n)),

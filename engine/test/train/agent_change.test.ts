@@ -16,7 +16,7 @@ import { GithubRateLimited, REVIEW_TASKS } from "../../src/train/host.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import * as own from "../../src/train/own.ts";
-import { savePeople } from "../../src/train/people.ts";
+import { PEOPLE_JOB, peopleJob, savePeople, schedulePeople } from "../../src/train/people.ts";
 import { defaultThreads } from "../../src/train/threads.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
 import { database, instance, type TestDb } from "../harness.ts";
@@ -69,8 +69,8 @@ for (const draft of [true, false]) test(`view reads current review summaries on 
     const url = prUrl(repo, 1);
     const body = "Check the minimum quantity";
     const review = { databaseId: 7, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body, url };
-    const pull = { reviews: { nodes: [review] } };
-    github.people = async () => ({ repository: { p1: pull } });
+    const pull = { reviews: { nodes: [review] }, reviewThreads: { nodes: [] } };
+    git.github.people = async () => ({ repository: { p1: pull } });
     github.reviewDecision = async () => "CHANGES_REQUESTED";
     const view = { action: "view", change: "#1" };
     expect(await call(view)).toMatchObject({ draft, threads: [], people: [{ by: "sam", said: [{ by: "sam", text: body }] }] });
@@ -83,16 +83,51 @@ for (const draft of [true, false]) test(`view reads current review summaries on 
     expect(await call(view)).not.toHaveProperty("people");
   }));
 
-test("view points to a request older than the last 100 reviews", () => withWriter("older", async ({ git, github, call }) => {
+test("view reads earlier review summaries in order while the train polls once", () => withWriter("pages", async ({ git, github, call, service, team }) => {
   await git.push(branch, await git.commit(await git.tip("main"), { a: "two" }, "cart"));
   const { url } = await call(ready);
   const request = { databaseId: 1, state: "CHANGES_REQUESTED", author: { login: "sam" }, authorAssociation: "MEMBER", body: "Fix the total", url };
-  const reviews = [request, ...Array.from({ length: 100 }, (_, i) => ({ ...request, databaseId: i + 2, state: "COMMENTED", body: "Thanks" }))];
-  github.people = async () => ({ repository: { p1: { reviews: { nodes: reviews.slice(-100) } } } });
-  github.reviewDecision = async () => "CHANGES_REQUESTED";
+  const comment = { ...request, state: "COMMENTED", author: { login: "kim" }, body: "Thanks" };
+  const reviews = [request, ...Array.from({ length: 99 }, (_, i) => ({ ...comment, databaseId: i + 2 }))];
+  const reads: unknown[] = [];
+  let missing = false;
+  git.github.people = async (_s, _t, _r, numbers, before) => {
+    reads.push({ numbers, before });
+    if (missing && before?.reviews) return { repository: {} };
+    const end = Number(before?.reviews ?? reviews.length);
+    const start = Math.max(0, end - 100);
+    const pageInfo = before && { hasPreviousPage: start > 0, startCursor: String(start) };
+    return { repository: { p1: { reviews: { nodes: reviews.slice(start, end), pageInfo }, reviewThreads: { nodes: [] } } } };
+  };
   const view = { action: "view", change: "#1" };
-  expect(await call(view)).toMatchObject({ people: [], threads: [], message: `A review asking for changes is older than the last 100 reviews and can be read at ${url}.` });
-  reviews.pop();
+  const sam = { by: "sam", said: [{ text: request.body }] };
+  github.reviewDecision = async () => "CHANGES_REQUESTED";
+  expect(await call(view)).toMatchObject({ people: [sam] });
+  reviews.push({ ...comment, databaseId: 101 });
+  expect(await call(view)).toMatchObject({ people: [sam] });
+  expect(reads).toEqual([{ numbers: [1], before: {} }, { numbers: [1], before: {} }, { numbers: [1], before: { reviews: "1" } }]);
+
+  reads.length = 0;
+  const job = peopleJob({ github, host: simulated, reviewers: REVIEW_TASKS }, async () => {});
+  const jobId = await service.db.transaction(team, async tx => {
+    await tx`update changes set state = 'reviewing', data = data || '{"state":"reviewing"}'::jsonb where repo = ${repo}`;
+    await schedulePeople(tx, repo, service.clock.now());
+    return (await tx<{ head: string }[]>`select head from train_waits where kind = 'train_people'`)[0]!.head;
+  });
+  await job.outside({ service, team, clock: service.clock }, { jobId, kind: PEOPLE_JOB, data: { repo }, attempts: 1 });
+  expect(reads).toEqual([{ numbers: [1], before: undefined }]);
+
+  github.reviewDecision = async () => undefined;
+  reviews[100] = { ...request, databaseId: 101, author: { login: "lee" }, body: "Fix the tax" };
+  expect(await call(view)).toMatchObject({ people: [sam, { by: "lee" }] });
+  for (const state of ["APPROVED", "DISMISSED"]) {
+    reviews[100] = { ...request, databaseId: 101, state };
+    expect(await call(view)).toMatchObject({ people: [] });
+  }
+  missing = true;
+  await expect(call(view)).rejects.toMatchObject({ code: "failed", message: "GitHub didn't return the reviews for acme/web#1." });
+  reviews.length = 0;
+  github.reviewDecision = async () => "CHANGES_REQUESTED";
   expect(await call(view)).not.toHaveProperty("message");
 }));
 

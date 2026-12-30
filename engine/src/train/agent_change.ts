@@ -133,16 +133,14 @@ async function run(deps: TrainDeps, service: Service, team: string, caller: Lead
     if (!onGithub(repo)) return { ...result, reviews: (await (await hostClient(...args)).people(repo, [number])).get(number) };
     const reviews = (await db.transaction(team, tx => records.latestFor(tx, repo, number)))?.reviews;
     // Review summaries have no thread, and the train doesn't poll queued drafts.
-    const read = await github.people(...args, [number]);
+    const read = await github.people(...args, [number], { complete: true }).catch(() => {
+      throw new ToolError("failed", `GitHub didn't return the reviews for ${repo}#${(linked && linked.hostPr) || number}.`);
+    });
     const findings: Map<number, PersonFinding[]> = read instanceof Map ? read : readPeople(read, [number]);
     const people = findings.get(number)?.filter(f => f.kind === "changes").map(peopleFinding) ?? [];
     const discussion = await listThreads(threads, ...args, number);
     if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
-    const view = { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
-    if (view.reviewDecision === "CHANGES_REQUESTED" && !people.length && !discussion.some(t => t.path && !t.resolved)) {
-      return { ...view, message: `A review asking for changes is older than the last 100 reviews and can be read at ${url}.` };
-    }
-    return view;
+    return { ...result, reviews, people, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
   }
 
   return withChange(service, team, { repo, number }, (_, change, tx) => assigned(tx, task, change), async actionTarget => {
