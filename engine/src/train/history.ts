@@ -11,6 +11,7 @@ import type { Pull } from "./host.ts";
 type Entry = ChangeStep & {
   base?: string;
   orderedBy?: PersonRef;
+  otherHeads?: string[];
   checks?: ChangeCheck[];
   sha?: string;
   rule?: string;
@@ -45,12 +46,24 @@ export function evidence(ci: Judged, sha: string): ChangeCheck[] {
 
 // Checks are visible while someone decides whether to merge. Passing them
 // does not authorize a landing. The last policy check can still send it back.
-type Checked = { base: string; checks: ChangeCheck[] };
-export async function checked(tx: Tx, c: Change, base: string, checks: ChangeCheck[]): Promise<void> {
+type Checked = { base: string; checks: ChangeCheck[]; otherHeads?: string[] };
+export async function checked(tx: Tx, c: Change, base: string, checks: ChangeCheck[], otherHeads?: string[]): Promise<void> {
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state)
-    values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, checks })})
+    values (${c.changeId}, 'change_checks', ${c.repo}, ${c.headSha}, ${Date.parse(c.updatedAt)}, ${JSON.stringify({ base, checks, otherHeads })})
     on conflict (team_id, change_id, kind) do update set head = excluded.head, state = excluded.state, since_ms = excluded.since_ms
     where train_waits.head <> excluded.head or train_waits.state <> excluded.state`;
+}
+
+/** A PR found merged after an interruption can be ours only if the final
+ * policy check passed and we went on to request the merge at this head. */
+export async function attempting(tx: Tx, c: Change): Promise<void> {
+  await tx`update train_waits set state = (state::jsonb || '{"attempted":true}'::jsonb)::text
+    where change_id = ${c.changeId} and kind = 'change_checks' and head = ${c.headSha}`;
+}
+
+export async function attempted(tx: Tx, c: Change): Promise<boolean> {
+  return (await tx`select 1 from train_waits where change_id = ${c.changeId} and kind = 'change_checks'
+    and head = ${c.headSha} and state::jsonb ->> 'attempted' = 'true'`).length > 0;
 }
 
 async function allowed(tx: Tx, c: Change, { base, checks }: Checked): Promise<void> {
@@ -65,10 +78,12 @@ async function allowed(tx: Tx, c: Change, { base, checks }: Checked): Promise<vo
 export async function landed(tx: Tx, c: Change, sha: string, hand?: Record<string, unknown>): Promise<void> {
   const [last] = await tx<{ head: string; saved: Checked }[]>`delete from train_waits
     where change_id = ${c.changeId} and kind = 'change_checks' returning head, state::jsonb as saved`;
-  if (!hand && last?.head === c.headSha) await allowed(tx, c, last.saved);
+  const saved = !hand && last?.head === c.headSha ? last.saved : undefined;
+  if (saved) await allowed(tx, c, saved);
   const who = typeof hand?.mergedBy === "string" ? { login: hand.mergedBy } : undefined;
   await remember(tx, c.repo, c.prNumber, {
     what: "landed", at: typeof hand?.mergedAt === "string" ? hand.mergedAt : c.updatedAt,
+    ...(saved?.otherHeads && { otherHeads: saved.otherHeads }),
     sha, text: `Merged as ${sha.slice(0, 7)}`, ...(who && { who }),
   });
 }

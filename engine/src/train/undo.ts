@@ -5,7 +5,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
 import type { Change } from "fleetd/contracts";
 import { forRepo } from "../github/index.ts";
-import { BATCH_BRANCH } from "./batch_text.ts";
+import { markedBatch } from "./batch_runs.ts";
 import { type Call, requireRole, type Tx } from "../area.ts";
 import { supported } from "../github/unsupported.ts";
 import type { Action } from "./actions.ts";
@@ -32,8 +32,9 @@ async function reverse(deps: TrainDeps, git: Pick<OwnGit, "make" | "drop" | "fil
   if (!member) return make((await g.commit(...args, parent)).tree, sha);
   // Git treats identical additions as conflict-free. Inverting one would silently
   // delete the other's work. Compare the submitted heads, even after branch deletion.
-  const others = await service.db.transaction(team, (tx) => tx<{ head: string }[]>`select data ->> 'headSha' as head from changes
-    where repo = ${repo} and state = 'merged' and data ->> 'mergedSha' = ${sha} and pr_number <> ${member.prNumber}`);
+  const others = await service.db.transaction(team, async (tx) => (await entries(tx, repo, member.prNumber))
+    .findLast((e) => e.what === "landed" && e.sha === sha)?.otherHeads);
+  if (!others?.length) throw new ToolError("invalid", "The original batch members aren't known. Undo this change by hand.");
   const paths = async (head: string) => {
     const files = await git.files(...args, parent, head);
     if (!files) throw new ToolError("failed", "GitHub couldn't list all files in this batch.");
@@ -41,7 +42,7 @@ async function reverse(deps: TrainDeps, git: Pick<OwnGit, "make" | "drop" | "fil
   };
   const mine = new Set(await paths(member.headSha));
   for (const other of others) {
-    if ((await paths(other.head)).some((file) => mine.has(file))) {
+    if ((await paths(other)).some((file) => mine.has(file))) {
       throw new ToolError("invalid", "Another change in this batch touched the same files. Undo this change by hand to preserve both authors' work.");
     }
   }
@@ -71,7 +72,7 @@ async function reverse(deps: TrainDeps, git: Pick<OwnGit, "make" | "drop" | "fil
 export async function previousUndo(tx: Tx, repo: string, number: number) {
   const undo = (await entries(tx, repo, number)).findLast((e) => e.undo)?.undo;
   if (!undo) return;
-  const rows = await tx<{ state: string }[]>`select state from changes where repo = ${repo} and pr_number = ${undo}`;
+  const rows = await tx<{ state: string }[]>`select state from changes where repo = ${repo.toLowerCase()} and pr_number = ${undo}`;
   if (!rows.length) return { number: undo, queued: false };
   if (rows.some(({ state }) => state !== "abandoned" && state !== "refused")) return { number: undo, queued: true };
 }
@@ -85,7 +86,7 @@ export async function undo(deps: TrainDeps, after: AfterDeps, call: Outside, { r
   const previous = await service.db.transaction(team, (tx) => previousUndo(tx, repo, number));
   if (previous?.queued) return { repo, number: previous.number };
   const pull = await github.pull(...args, number);
-  if (pull.head.ref.endsWith(BATCH_BRANCH)) throw new ToolError("invalid", "Undo the individual changes in this batch.");
+  if (!isOwn(number) && markedBatch(pull.head.ref, pull.body)) throw new ToolError("invalid", "Undo the individual changes in this batch.");
   if (!pull.merged) {
     // A later refusal to re-enqueue the closed PR does not erase its landing.
     const [row] = await service.db.transaction(team, (tx) => tx<{ data: Change }[]>`select data from changes

@@ -41,6 +41,24 @@ ownTest("a PR whose bot came to people merging while it was in CI isn't merged a
   expect(await approvals()).toEqual([]);
 });
 
+ownTest("a person merging during the final checks is credited even when the train has entered merging", async ({ a }) => {
+  const h = hubOf(a);
+  pr(a, 72);
+  const id = await reviewed(a, 72);
+  await settle(a);
+  await peopleMerge(a);
+  h.onChecks = (head) => {
+    if (head === sha("a", 72)) h.pulls.set(72, { ...h.pulls.get(72)!, merged: true, state: "closed", merged_by: { login: "dana" } });
+  };
+  h.runs.set(sha("a", 72), [run("check", "success")]);
+  await settle(a);
+  expect(h.merges).toEqual([]);
+  expect(await change(a, id)).toMatchObject({ state: "merged", byHand: true });
+  const events = await db.admin<{ data: { what: string; who?: unknown } }[]>`select data from change_history where team_id = ${a} and number = 72 order by seq`;
+  expect(events.map((e) => e.data.what)).toEqual(["written", "landed"]);
+  expect(events.at(-1)!.data.who).toEqual({ login: "dana" });
+});
+
 ownTest("a PR held by its `hold` label or closed while it was in CI isn't merged at the end of its CI", async ({ a }) => {
   const h = hubOf(a);
   pr(a, 67);

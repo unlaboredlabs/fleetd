@@ -11,7 +11,7 @@ import { withOwn } from "../../src/train/own_host.ts";
 import { AFTER } from "../../src/train/watch.ts";
 import { bySystem, viewing } from "../../src/viewer.ts";
 import { AREAS, instance, key, mcpClient } from "../harness.ts";
-import { at, batchPr, readyTogether, squashes, change, clock, db, deps, hubOf, one, ownTest, peopleMerge, pr, reviewed, run, settle, setup, sha, two } from "./merge_kit.ts";
+import { at, batchPr, readyTogether, squashes, change, clock, db, deps, hubOf, one, ownTest, peopleMerge, pr, pushed, reviewed, run, settle, setup, sha, two } from "./merge_kit.ts";
 import { waiting } from "./standin.ts";
 
 setup();
@@ -28,7 +28,7 @@ async function client(team: string, role: "read" | "operate" = "operate", human 
 ownTest("a person's hold stops a checked PR, release clears it and withdrawal closes it", async ({ a, b }) => {
   const number = 11;
   const input = { repo, number };
-  pr(a, number);
+  pr(a, number, { head: { ref: "feature/retrain/batch", sha: sha("a", number), repo: { full_name: repo } } });
   const id = await reviewed(a, number);
   const ada = await client(a);
   const reader = await client(a, "read");
@@ -220,6 +220,9 @@ ownTest("undo of a closed batch member survives a refused enqueue but never remo
   const [first] = await readyTogether(a, [21, 22]);
   await settle(a);
   const batch = batchPr(h);
+  // The other PR moves during the squash. Its old work landed even though
+  // its train row now belongs to the new head.
+  h.onMerge = (n) => { if (n === batch) pushed(a, 22); };
   h.runs.set(h.pulls.get(batch)!.head.sha, [run("check", "success")]);
   await settle(a);
   expect((await change(a, first!)).state).toBe("merged");

@@ -759,7 +759,7 @@ export async function prGet(
     // agent's report is shown as it is: one reviewer's clean report is no approval of the PR (`commented`), and one
     // with a blocking finding, or an earlier one it says is still open, asks for changes.
     const record = await recordOf(tx, pr, detail?.baseRefName ?? "", head, detail?.held, local ? change : undefined);
-    const can = await actions(tx, call.caller, project, pr, change, !!threadsBackend.own);
+    const can = await actions(tx, call.caller, project, pr, change, !!threadsBackend.own, detail?.body);
     const agents = await verdicts(tx, pr.url);
     const reviews: PrReviewEntry[] = agents.map((v) => {
       const current = change && change.headSha === head ? join.isCurrent(change, v.taskId, v.sha) : v.sha === head;

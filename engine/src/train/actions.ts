@@ -11,7 +11,7 @@ import { type Call, type Caller, isHuman, requireRole, type Tx } from "../area.t
 import { closedQueued, mayMerge, type TrainDeps } from "./changes.ts";
 import { remember } from "./history.ts";
 import { take } from "./lease.ts";
-import { BATCH_BRANCH } from "./batch_text.ts";
+import { activeBatch, markedBatch } from "./batch_runs.ts";
 import { actionKey, lock, stopping } from "./locks.ts";
 import { backInLine, scheduleStep } from "./merge.ts";
 import { sayHeld } from "./note.ts";
@@ -23,12 +23,13 @@ type Outside = Omit<Call, "tx">;
 export type Action = { repo: string; number: number; project: ProjectRef; person: PersonRef; change?: Change };
 const busy = () => new ToolError("failed", "This change is being updated. Refresh it and try again.");
 
-export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: PrRow, change: Change | undefined, hasThreads: boolean): Promise<ChangeAct[]> {
+export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: PrRow, change: Change | undefined, hasThreads: boolean, body?: string): Promise<ChangeAct[]> {
   const { repo, number } = pr;
   if (!mayMerge(caller, change?.projectRef ?? project)) return [];
   const can: ChangeAct[] = [];
   if (isGitHubRepo(repo) && (!isOwn(number) || hasThreads)) can.push("comment");
-  if (pr.branch?.endsWith(BATCH_BRANCH) || await stopping(tx, repo, number)) return can;
+  if (await stopping(tx, repo, number)) return can;
+  if (!isOwn(number) && (markedBatch(pr.branch, body) || await activeBatch(tx, repo, number))) return can;
   if (pr.state === "merged") {
     if (isGitHubRepo(repo) && !(await previousUndo(tx, repo, number))?.queued) can.push("undo");
   } else if (pr.state !== "closed" && change?.state !== "merging") {
@@ -56,6 +57,9 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
     if (!project) throw new ToolError("not_found", "No bot of this workspace has that repository.");
     requireRole(caller, "operate", project.machineId);
     if (change?.state === "merging") throw busy();
+    if (!isOwn(number) && await activeBatch(tx, repo, number)) {
+      throw new ToolError("invalid", "Use the individual changes in this batch.");
+    }
     const lease = await take(tx, service, team, actionKey(repo, number));
     if (!lease) throw busy();
     return { lease, project, change };
@@ -77,7 +81,7 @@ export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInpu
     // A GitHub issue can have a label too. Only write after confirming this is an open PR.
     // For C numbers the host checks canStop and writes the stop together, under the landing lock.
     const pull = await github.pull(service, team, repo, number);
-    if (pull.head.ref.endsWith(BATCH_BRANCH)) throw new ToolError("invalid", "Hold or withdraw the individual changes in this batch.");
+    if (!isOwn(number) && markedBatch(pull.head.ref, pull.body)) throw new ToolError("invalid", "Hold or withdraw the individual changes in this batch.");
     if (change?.state === "merged" || pull.state !== "open") {
       throw new ToolError("invalid", "This change is no longer open.");
     }

@@ -87,7 +87,7 @@ import * as landing from "./landing.ts";
 import { type Held, LeaseLost, take as takeLease } from "./lease.ts";
 import { BATCH_BRANCH, BATCH_MAX, batchBody, batchTitle, type Member, MEMBER_LEFT, memberLines, MERGED_ABOUT, MERGED_COLOR, MERGED_LABEL, named, NOT_CLOSED, ownWhy, withTrailers } from "./batch_text.ts";
 import { batchMade, LEAD_RAN_OUT_WAIT, stopRuns } from "./batch_runs.ts";
-import { checked as saveChecks, evidence, landed as recordLanding } from "./history.ts";
+import { attempted, attempting, checked as saveChecks, evidence, landed as recordLanding } from "./history.ts";
 import { lock, stopping } from "./locks.ts";
 import { reviewed } from "./people.ts";
 import { sayHeld } from "./note.ts";
@@ -892,7 +892,11 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   if (other && !(await write(({ tx }) => landing.stillOpen(tx, head, readAt)))) return "wait";
   if (pull.merged) {
     await write(async (at) => {
-      if (await still(at.tx, head, "merging")) await finishMerged(at, head, pull.merge_commit_sha ?? head.headSha);
+      if (!await still(at.tx, head, "merging")) return;
+      if ((pull.merged_by && pull.merged_by.type !== "Bot") || !await attempted(at.tx, head)) {
+        return mergedOnGitHub(at, head, pull);
+      }
+      await finishMerged(at, head, pull.merge_commit_sha ?? head.headSha);
     });
     return "moved";
   }
@@ -983,6 +987,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
       return "moved";
     }
   }
+  if (!other) await write(({ tx }) => attempting(tx, head));
   let sha: string;
   try {
     sha = on
@@ -1024,7 +1029,7 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
     const checks = waiting && !after.merged ? await ciOf(deps, service, team, head, base).catch(() => undefined) : undefined;
     await write(async (at) => {
       if (!(await still(at.tx, head, "merging"))) return;
-      if (after.merged) return await finishMerged(at, head, after.merge_commit_sha ?? head.headSha);
+      if (after.merged) return mergedOnGitHub(at, head, after);
       // GitHub still waits on a required check or workflow for this head: the train waits too, and merges again, until CI's time
       // is up (the hub's `awaitsChecks` retry, its wait doubling). That is no refusal.
       if (waiting && await checksWait(at, head, why, expected, checks)) return;
@@ -2340,7 +2345,9 @@ async function land(deps: TrainDeps, service: Service, team: string, write: Writ
     }
     if (moved.length === batch.members.length) {
       const checks = evidence(ci, batch.sha);
-      for (const c of moved) await saveChecks(at.tx, c, base, checks);
+      // A member pushed during the squash will go back to review. Its old
+      // head still landed, so keep every head for a later member undo.
+      for (const c of moved) await saveChecks(at.tx, c, base, checks, moved.filter((m) => m !== c).map((m) => m.headSha));
       return true;
     }
     await release(at, batch.members, MEMBER_LEFT);
