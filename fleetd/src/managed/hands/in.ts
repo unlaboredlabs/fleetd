@@ -2,7 +2,7 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, rmSync, symlinkSync } from "node:fs";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Row } from "./files.ts";
@@ -23,7 +23,7 @@ export class MissingFile extends BadMessage {}
 
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
-  #aside: number | undefined;
+  readonly #aside: number;
   #lot: { no: number; next: number; initial: boolean; ready: Ready[] } | undefined;
 
   get initial(): boolean {
@@ -38,7 +38,15 @@ export class Incoming {
     /** Whose what is made there is to be. */
     readonly owner: Owner | undefined,
   ) {
-    this.drop();
+    mkdirSync(aside, { recursive: true, mode: 0o700 });
+    this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
+    try {
+      if (owner) fchownSync(this.#aside, owner.uid, owner.gid);
+      this.drop();
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   readonly known: Known = (path, at) => this.files.known(path, at);
@@ -46,11 +54,10 @@ export class Incoming {
   /** Forgets a lot that isn't whole. */
   drop(): void {
     this.#lot = undefined;
-    rmSync(this.aside, { recursive: true, force: true });
-    mkdirSync(this.aside, { mode: 0o700 });
-    if (this.owner) chownSync(this.aside, this.owner.uid, this.owner.gid);
-    closeQuietly(this.#aside);
-    this.#aside = openSync(this.aside, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+    // A restore can leave the old mount seeing the folder even after removing it. Keep the
+    // folder open and discard just its contents, including pieces left by a previous process.
+    const dir = self(this.#aside);
+    for (const name of readdirSync(dir)) rmSync(`${dir}/${name}`, { recursive: true, force: true });
   }
 
   close(): void {
@@ -79,7 +86,7 @@ export class Incoming {
 
   #keep(ready: Ready[], entry: Entry, content: Uint8Array): void {
     const { roots } = this.tree;
-    const next = `${self(this.#aside!)}/${ready.length}`;
+    const next = `${self(this.#aside)}/${ready.length}`;
     if (!under(entry.path, roots)) throw new BadMessage(`${entry.path} isn't in a folder that is kept in step`);
     if (roots.some((root) => under(root, [entry.path]))) {
       if (entry.kind !== "dir") throw new BadMessage(`${entry.path} can only be a folder`);
@@ -95,7 +102,7 @@ export class Incoming {
         before.entry = entry;
       } else ready.push({ entry, from });
       this.tree.as(() => {
-        appendFileSync(from, content, { mode: 0o600 });
+        appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" });
         if (part === parts - 1) dress(from, entry.mode!, entry.mtime!);
       });
     } else if (entry.kind === "link") {
