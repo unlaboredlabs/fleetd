@@ -1,6 +1,6 @@
 // What running agents (src/tasks), and the areas beside it, ask of the host service: where agents run, and what holds
 // or stops one on fleetd's computers. Plugs as in ../plugs.ts, by its rules.
-import type { KnownModelProvider, Task, ThreadRef } from "fleetd/contracts";
+import type { KnownModelProvider, ProjectRef, Task, ThreadRef } from "fleetd/contracts";
 import type { Limit } from "fleetd/shared/sandbox";
 import type { Service, Tx } from "../area.ts";
 import { plug } from "../plugs.ts";
@@ -39,8 +39,12 @@ export const spawnedInLine = plug(async (_service: Service, _team: string, _task
 /** Where the team's agents run: on its own computers only, on those first and then fleetd's, or on fleetd's only. */
 export type AgentsOn = "own_only" | "own_first" | "hosted_only";
 
-/** The team's pick of where its agents run. */
-export const pickOf = plug(async (_tx: Tx): Promise<AgentsOn> => "own_only");
+/** Only the lead's state asks for the default for this bot alongside the workspace pick. A host that
+ * answers just the pick leaves the line as it was. */
+export type AgentLine = { bot: ProjectRef; placement?: "own_only" | "bot_only" | "hosted_default" };
+
+/** Always returns the workspace pick. When asked, also fills in the bot's placement for its lead. */
+export const pickOf = plug(async (_tx: Tx, _line?: AgentLine): Promise<AgentsOn> => "own_only");
 
 /** Whether an agent of a bot on the team's own computer may run on fleetd's computers instead. */
 export const spills = plug(async (_tx: Tx): Promise<boolean> => false);
