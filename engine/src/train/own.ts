@@ -1,0 +1,157 @@
+// The changes that land without a pull request, as rows (`own_changes`): what a git host keeps of a pull request, kept
+// here for one that has none. The train's own row of it (`changes`, ./records.ts) is the same as a pull request's and
+// names it by its number (`ownNumber`, fleetd/shared/git_host). Every function runs in the caller's transaction as the
+// team; a repo is stored lowercased, as the train has it.
+import { changeLabel, ownNumber } from "fleetd/shared/git_host";
+import { next, type Tx } from "../area.ts";
+
+export type OwnChange = {
+  repo: string;
+  number: number;
+  branch: string;
+  base: string;
+  title: string;
+  body: string;
+  taskId?: string;
+  draft: boolean;
+  labels: string[];
+  /** The branch's newest commit seen that wasn't on the base yet. */
+  tip?: string;
+  /** The commit that would land: `tip`, the branch's, as one commit on `base`, the base branch's. */
+  landing?: { sha: string; tip: string; base: string };
+  /** Every commit the base was asked to move to. */
+  tried: string[];
+  /** Its commit on the base. */
+  landedSha?: string;
+  createdMs: number;
+  /** When it landed or was withdrawn. */
+  closedMs?: number;
+};
+type Row = {
+  repo: string; number: string; branch: string; base: string; title: string; body: string; task_id: string | null; draft: boolean; labels: string[];
+  tip: string | null; landing_sha: string | null; landing_base: string | null; tried: string[]; landed_sha: string | null; created_ms: string; closed_ms: string | null;
+};
+
+const read = (r: Row): OwnChange => ({
+  repo: r.repo,
+  number: Number(r.number),
+  branch: r.branch,
+  base: r.base,
+  title: r.title,
+  body: r.body,
+  ...(r.task_id !== null ? { taskId: r.task_id } : {}),
+  draft: r.draft,
+  labels: r.labels,
+  ...(r.tip !== null ? { tip: r.tip } : {}),
+  ...(r.landing_sha !== null ? { landing: { sha: r.landing_sha, tip: r.tip!, base: r.landing_base! } } : {}),
+  tried: r.tried,
+  ...(r.landed_sha !== null ? { landedSha: r.landed_sha } : {}),
+  createdMs: Number(r.created_ms),
+  ...(r.closed_ms !== null ? { closedMs: Number(r.closed_ms) } : {}),
+});
+
+/**
+ * Only a landing frees a branch for a new number. Handed in again, a withdrawn change reopens with its holds
+ * and previous attempts intact. Its landing branch was deleted, so the train has to prepare it again.
+ */
+export async function handIn(tx: Tx, given: Pick<OwnChange, "repo" | "branch" | "base" | "title" | "body" | "taskId" | "draft">, nowMs: number): Promise<{ change: OwnChange; made: boolean }> {
+  const repo = given.repo.toLowerCase();
+  let existing = await unlanded(tx, repo, given.branch);
+  // Two first hand-ins can race. Once we hold the counter lock we see the other's insert if it got there first.
+  if (!existing) {
+    const number = ownNumber(await next(tx, `own_changes:${repo}`));
+    existing = await unlanded(tx, repo, given.branch);
+    if (!existing) {
+      const [row] = await tx<Row[]>`
+        insert into own_changes (repo, number, branch, base, title, body, task_id, draft, created_ms)
+        values (${repo}, ${number}, ${given.branch}, ${given.base}, ${given.title}, ${given.body}, ${given.taskId ?? null}, ${given.draft}, ${nowMs}) returning *`;
+      return { change: read(row!), made: true };
+    }
+  }
+  if (existing.closedMs !== undefined) {
+    await tx`update own_changes set closed_ms = null, landing_sha = null, landing_base = null
+      where repo = ${repo} and number = ${existing.number}`;
+  }
+  return { change: await edit(tx, repo, existing.number, given), made: false };
+}
+
+export async function get(tx: Tx, repo: string, number: number): Promise<OwnChange | undefined> {
+  const [row] = await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and number = ${number}`;
+  return row && read(row);
+}
+
+/** The repo's open ones, newest first. */
+export async function open(tx: Tx, repo: string): Promise<OwnChange[]> {
+  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and closed_ms is null order by number desc`).map(read);
+}
+
+async function unlanded(tx: Tx, repo: string, branch: string): Promise<OwnChange | undefined> {
+  const [row] = await tx<Row[]>`select * from own_changes where repo = ${repo} and branch = ${branch} and landed_sha is null for update`;
+  return row && read(row);
+}
+
+/** Those from the branch, open or not, newest first. */
+export async function from(tx: Tx, repo: string, branch: string): Promise<OwnChange[]> {
+  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} and branch = ${branch} order by number desc`).map(read);
+}
+
+const found = (row: Row | undefined, repo: string, number: number): OwnChange => {
+  if (!row) throw new Error(`${repo} has no open change ${changeLabel(number)}`);
+  return read(row);
+};
+
+/** Changes what is given of an open one, and nothing of one that ended. */
+export async function edit(tx: Tx, repo: string, number: number, to: Partial<Pick<OwnChange, "title" | "body" | "base" | "draft">>): Promise<OwnChange> {
+  const [row] = await tx<Row[]>`
+    update own_changes set
+      landing_sha = case when coalesce(${to.base ?? null}, base) = base then landing_sha end,
+      landing_base = case when coalesce(${to.base ?? null}, base) = base then landing_base end,
+      title = coalesce(${to.title ?? null}, title), body = coalesce(${to.body ?? null}, body), base = coalesce(${to.base ?? null}, base), draft = coalesce(${to.draft ?? null}, draft)
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null returning *`;
+  return found(row, repo, number);
+}
+
+/** Puts the label on it, or takes it off. */
+export async function label(tx: Tx, repo: string, number: number, name: string, on: boolean): Promise<void> {
+  await tx`
+    update own_changes set labels = case when ${on} then array_append(array_remove(labels, ${name}), ${name}) else array_remove(labels, ${name}) end
+    where repo = ${repo.toLowerCase()} and number = ${number}`;
+}
+
+/** The branch has a new commit: the one made of an earlier commit no longer lands. */
+export async function pushed(tx: Tx, repo: string, number: number, tip: string): Promise<void> {
+  await tx`
+    update own_changes set tip = ${tip}, landing_sha = null, landing_base = null
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and tip is distinct from ${tip}`;
+}
+
+/** A push or a retarget while the commit was being made invalidates it. */
+export async function landing(tx: Tx, repo: string, number: number, baseBranch: string, made: NonNullable<OwnChange["landing"]>): Promise<OwnChange> {
+  const [row] = await tx<Row[]>`
+    update own_changes set landing_sha = ${made.sha}, landing_base = ${made.base}
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and base = ${baseBranch} and tip = ${made.tip} returning *`;
+  if (!row) throw new Error(`${repo} ${changeLabel(number)} changed or closed while preparing its landing`);
+  return read(row);
+}
+
+/**
+ * Before the base is asked to move to `sha`: written down, or undefined when that is not to happen, as the change ended,
+ * is a draft, carries one of the labels in `unless`, or is to land as another commit.
+ */
+export async function trying(tx: Tx, repo: string, number: number, sha: string, unless: string[]): Promise<OwnChange | undefined> {
+  const [row] = await tx<Row[]>`
+    update own_changes set tried = case when ${sha} = any(tried) then tried else array_append(tried, ${sha}) end
+    where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and landing_sha = ${sha}
+      and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${unless}::jsonb)))
+    returning *`;
+  return row && read(row);
+}
+
+/** It landed as `sha`. A second word of it changes nothing. */
+export async function landed(tx: Tx, repo: string, number: number, sha: string, nowMs: number): Promise<void> {
+  await tx`update own_changes set landed_sha = ${sha}, closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and landed_sha is null`;
+}
+
+export async function withdraw(tx: Tx, repo: string, number: number, nowMs: number): Promise<void> {
+  await tx`update own_changes set closed_ms = ${nowMs} where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null`;
+}
