@@ -172,6 +172,8 @@ test("an agent stopped for its silence waits its backoff out, whatever gets thro
 
 test("a turn through OpenAI brings the agents parked on it forward to within a minute; one through Claude leaves them; parked an hour, its lead is told once", async () => {
   const s = await setUp("overloaded-answered");
+  // No other provider available, even after the first ten minutes.
+  await db.admin`update machine_links set runner = '{"cause":"claude_login"}' where team_id = ${s.t.id}`;
   let run = s.launch.runId;
   let parked = await s.overload(run);
   // Parked long: its next retry is the ceiling away.
