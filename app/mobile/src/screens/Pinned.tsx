@@ -38,7 +38,7 @@ const pinOut = (_: ExitAnimationsValues) => {
 };
 
 /** `arrived`: the pins that weren't there when the grid was last drawn, which grow in; the ones it opens with stand still. */
-export function PinnedGrid({ rows, arrived, onOpen, menu, label }: { rows: readonly ChatRow[]; arrived: ReadonlySet<string>; onOpen: (row: ChatRow) => void; menu: (row: ChatRow) => readonly MenuItem[]; label: (row: ChatRow) => string }) {
+export function PinnedGrid({ glideSpeed, rows, arrived, onOpen, menu, label }: { glideSpeed: () => number | undefined; rows: readonly ChatRow[]; arrived: ReadonlySet<string>; onOpen: (row: ChatRow) => void; menu: (row: ChatRow) => readonly MenuItem[]; label: (row: ChatRow) => string }) {
   const t = useTheme();
   const ground = useDrawerListGround() ?? t.bg;
   const reduce = useReduceMotion();
@@ -54,6 +54,7 @@ export function PinnedGrid({ rows, arrived, onOpen, menu, label }: { rows: reado
         return (
           <Animated.View key={row.key} style={{ width: cell }} {...(arrived.has(row.key) ? { entering: pinIn(reduce) } : {})} exiting={pinOut} {...(reduce ? {} : { layout: rowMove })}>
             <PinButton
+              glideSpeed={glideSpeed}
               items={menu(row)}
               radius={CELL_RADIUS}
               color={ground}

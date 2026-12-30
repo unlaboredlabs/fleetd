@@ -1150,6 +1150,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               contentContainerStyle={[styles.list, { minWidth: threadLeast(paneWidth) }]}
               contentInsetAdjustmentBehavior="never"
               automaticallyAdjustKeyboardInsets={false}
+              // A chat mounted while the drawer slides away can keep iOS's inset for the offscreen part.
+              // The list already clears the Duo strip, and we inset the indicator for both bars below.
+              automaticallyAdjustsScrollIndicatorInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               scrollIndicatorInsets={{ top: composerHeight, bottom: top }}
