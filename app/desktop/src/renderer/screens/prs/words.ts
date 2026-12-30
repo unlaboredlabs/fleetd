@@ -251,8 +251,9 @@ const classifyRecordResult = (result: string): "passed" | "failed" | "pending" |
 };
 
 /**
- * Counts failed, running, didn't-run (skipped / not_started) and passed checks. When the individual check rows are
- * available (`liveChecks` or `recordChecks`), uses them so skipped/never-started checks are never mislabelled as failed.
+ * Counts failed, running, didn't-run (skipped / not_started) and passed checks. When individual check rows are
+ * available (`liveChecks` or `recordChecks`), reclassifies skipped/not_started rows as `didntRun` while preserving
+ * unseen counts beyond the server's per-PR check cap from `summary`.
  */
 export const countChecks = (
   summary: ChecksSummaryLike | undefined,
@@ -264,12 +265,26 @@ export const countChecks = (
     let pending = 0;
     let didntRun = 0;
     let passed = 0;
+    let rawFailed = 0;
+    let rawPending = 0;
+    let rawPassed = 0;
     for (const c of liveChecks) {
+      if (c.state === "failing") rawFailed++;
+      else if (c.state === "pending") rawPending++;
+      else if (c.state === "passing") rawPassed++;
       if (isDidntRunConclusion(c.conclusion) || c.state === "none") didntRun++;
       else if (c.state === "failing") failed++;
       else if (c.state === "pending") pending++;
       else if (c.state === "passing") passed++;
       else didntRun++;
+    }
+    if (summary !== undefined) {
+      const hasSummaryNotRun = summary.notRun !== undefined || summary.skipped !== undefined;
+      const summaryNotRun = summary.notRun ?? summary.skipped ?? 0;
+      failed += Math.max(0, summary.failed - (hasSummaryNotRun ? failed : rawFailed));
+      pending += Math.max(0, summary.pending - (hasSummaryNotRun ? pending : rawPending));
+      didntRun += Math.max(0, summaryNotRun - didntRun);
+      passed += Math.max(0, summary.passed - (hasSummaryNotRun ? passed : rawPassed));
     }
     return { failed, pending, didntRun, passed };
   }
@@ -284,6 +299,17 @@ export const countChecks = (
       else if (kind === "pending") pending++;
       else if (kind === "passed") passed++;
       else didntRun++;
+    }
+    if (summary !== undefined) {
+      const summaryNotRun = summary.notRun ?? summary.skipped ?? 0;
+      const summaryTotal = summary.failed + summary.pending + summary.passed + summaryNotRun;
+      if (summaryTotal > recordChecks.length) {
+        const hasSummaryNotRun = summary.notRun !== undefined || summary.skipped !== undefined;
+        failed += Math.max(0, summary.failed - (hasSummaryNotRun ? failed : failed + didntRun));
+        pending += Math.max(0, summary.pending - pending);
+        didntRun += Math.max(0, summaryNotRun - didntRun);
+        passed += Math.max(0, summary.passed - (hasSummaryNotRun ? passed : passed + didntRun));
+      }
     }
     return { failed, pending, didntRun, passed };
   }

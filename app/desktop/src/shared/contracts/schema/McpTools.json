@@ -6349,6 +6349,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "notRun": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "passed": {
           "maximum": 9007199254740991,
           "minimum": 0,

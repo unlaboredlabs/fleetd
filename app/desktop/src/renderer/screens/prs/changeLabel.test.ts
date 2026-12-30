@@ -13,6 +13,7 @@ import { prOf } from "../checklist/model";
 import { latestOf } from "../shell/latest";
 import { laneName, NO_NAMES } from "../time/format";
 import { effectsOf } from "../../src/data/effects";
+import { checksDetail, checksShort, checksWord } from "./words";
 
 const C12 = ownNumber(12);
 const REPO = "acme/cloud";
@@ -106,5 +107,37 @@ describe("data event invalidations", () => {
   it("refreshes project_settings_get on project.settings", () => {
     const fx = effectsOf({ seq: 2, type: "project.settings", ts: "2026-12-30T10:00:00.000Z", machineId: "devbox", projectId: "p1", data: {} } as never);
     expect(fx.invalidate.some((i) => i.tool === "project_settings_get")).toBe(true);
+  });
+});
+
+describe("check summary wording with skipped checks and capped lists", () => {
+  it("reports skipped-only checks as didn't run both before and after detail arrives", () => {
+    const summary = { state: "none" as const, passed: 0, failed: 0, pending: 0, notRun: 1 };
+    expect(checksShort(summary)).toEqual({ text: "1 didn’t run", tone: "working" });
+    expect(checksWord(summary)).toEqual({ text: "1 check didn’t run", tone: "working" });
+    expect(checksWord(summary, {}, [{ name: "job0", state: "passing", conclusion: "skipped" }])).toEqual({
+      text: "1 check didn’t run",
+      tone: "working",
+    });
+  });
+
+  it("preserves failed, pending, and didn't-run checks beyond the 60-check detail cap", () => {
+    const sixtyPassing = Array.from({ length: 60 }, (_, i) => ({
+      name: `job${String(i)}`,
+      state: "passing" as const,
+      conclusion: "success",
+    }));
+
+    const withFailure = { state: "failing" as const, passed: 60, failed: 1, pending: 0 };
+    expect(checksWord(withFailure, {}, sixtyPassing)).toEqual({ text: "1 check failed", tone: "failed" });
+    expect(checksDetail(withFailure, sixtyPassing)).toBe("60 passed · 1 failed");
+
+    const withPending = { state: "pending" as const, passed: 60, failed: 0, pending: 1 };
+    expect(checksWord(withPending, {}, sixtyPassing)).toEqual({ text: "1 check running", tone: "working" });
+    expect(checksDetail(withPending, sixtyPassing)).toBe("60 passed · 1 running");
+
+    const withNotRun = { state: "passing" as const, passed: 60, failed: 0, pending: 0, notRun: 1 };
+    expect(checksWord(withNotRun, {}, sixtyPassing)).toEqual({ text: "1 check didn’t run", tone: "working" });
+    expect(checksDetail(withNotRun, sixtyPassing)).toBe("60 passed · 1 didn’t run");
   });
 });
