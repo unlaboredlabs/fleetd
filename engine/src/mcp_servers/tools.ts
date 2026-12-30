@@ -9,7 +9,7 @@
 // `mcp_secret_forgets` for the forgets job, where the hub left it on the node unused.
 import type { McpScope, McpSealedOn, McpServer, McpServerSetInput, McpServersGetInput, McpTestResult, McpValue, McpValueSet, ProjectRef } from "fleetd/contracts";
 import { toolPolicy } from "fleetd/hub/integrations/policy";
-import { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkInput, checkScope, mayAddPlain, mayChange, mayConnect, notFound, sameTransport, signsInOnly } from "fleetd/hub/mcp_servers/rules";
+import { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkInput, checkScope, mayAddPlain, mayChange, mayConnect, notFound, optionalSignIn, sameTransport, signsInOnly } from "fleetd/hub/mcp_servers/rules";
 import { keptVaultValue, vaultProblem } from "fleetd/hub/mcp_servers/vault_values";
 import type { ItemRow } from "fleetd/hub/vault/item";
 import { isoMs } from "fleetd/hub/store/time";
@@ -534,6 +534,8 @@ export const DISCOVER_WAIT_MS = 5_000;
  * resource metadata); undefined when it asks no one to sign in, or doesn't say in time. */
 async function offered(service: Service, team: string, t: McpServer["transport"]): Promise<McpServer["oauth"]> {
   if (t.type === "stdio") return undefined;
+  const optional = optionalSignIn(t);
+  if (optional) return optional;
   const sse = t.type === "sse";
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

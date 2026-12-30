@@ -130,6 +130,10 @@ it("adds from its own page, a second Google account too, and goes back to the li
 
 it("finds what isn't connected in what can be added, by the same field", async () => {
   await render(MANY);
+  type("scrape");
+  expect(button("Connect Context.dev")).toBeDefined();
+  type("treg");
+  expect(button("Connect treg")).toBeDefined();
   type("noti");
   expect(document.querySelector("[role='status']")?.textContent).toContain("Nothing connected is called “noti”.");
   expect(button("Connect Notion")).toBeDefined();

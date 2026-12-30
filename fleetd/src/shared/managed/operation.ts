@@ -74,8 +74,9 @@ export type Signal = { t: "signal"; op: string; seq: number; name: string };
 export type Resize = { t: "resize"; op: string; seq: number; cols: number; rows: number };
 /** Its end and all output are in the record, so the place may let them go. The name stays. */
 export type Saved = { t: "saved"; op: string };
-/** Which changes are there now? Only the keeper preparing a computer for sleep may leave detached writers behind on disconnect. */
-export type Gate = { t: "gate"; n: number; sleep?: boolean };
+/** Which changes are there now? Only the keeper preparing a computer for sleep may leave detached writers behind on disconnect.
+ *  `check`: the keeper understands `Gated.incomplete` and keeps the disk when true; without it an incomplete scan closes the link. */
+export type Gate = { t: "gate"; n: number; sleep?: boolean; check?: boolean };
 
 export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved | Gate | Lot | Got;
 
@@ -142,8 +143,8 @@ export type End = Outcome & {
 export type Unknown = { t: "unknown"; op: string };
 /** Nothing that these left is there any more, and every change is in the lots up to `lot`. */
 export type Home = { t: "home"; ops: string[]; lot: number };
-/** Every change made there before gate `n` came is in the lots up to `own`. */
-export type Gated = { t: "gated"; n: number; own: number };
+/** Every change made there before gate `n` came is in the lots up to `own`, unless `incomplete` is true (scan skipped, cut short, or failed for disk room). */
+export type Gated = { t: "gated"; n: number; own: number; incomplete?: boolean };
 
 /** Not done:
  *  - "holder": a newer keeper holds the workspace. This link is over.
@@ -152,9 +153,10 @@ export type Gated = { t: "gated"; n: number; own: number };
  *  - "other": this name is another command's.
  *  - "saved": it ended, and that was saved. It never runs again.
  *  - "files": a lot of ours it needs isn't there. Nothing was begun: send that, then the begin again.
- *  - "full": LIMITS.open are open. Nothing was begun: again once one is saved. */
+ *  - "full": LIMITS.open are open. Nothing was begun: again once one is saved.
+ *  - "room": the disk ran out of space while taking a lot, or is poisoned from a failed initial restore. */
 export type Refused = { t: "refused"; why: (typeof WHY)[number]; op?: string; protocol?: number };
-const WHY = ["holder", "protocol", "disk", "other", "saved", "files", "full"] as const;
+const WHY = ["holder", "protocol", "disk", "other", "saved", "files", "full", "room"] as const;
 
 export type Keeperward = Ready | Taken | Output | End | Unknown | Home | Gated | Refused | Lot | Got;
 
@@ -226,7 +228,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
     case "saved":
       return { t: "saved", op: id(m.op, "op") };
     case "gate":
-      return { t: "gate", n: whole(m.n, "n", 1), ...maybe(m, "sleep", yes) };
+      return { t: "gate", n: whole(m.n, "n", 1), ...maybe(m, "sleep", yes), ...maybe(m, "check", yes) };
     case "lot":
       return lot(m, data);
     case "got":
@@ -297,7 +299,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "home":
       return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot") };
     case "gated":
-      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own") };
+      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes) };
     case "refused":
       return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
     case "lot":
