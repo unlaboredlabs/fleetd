@@ -9,6 +9,7 @@ import type { HubEventType, RecoveryMode, RunEnd, TaskRecovery, ThreadRef } from
 import { isoMs, parseMs } from "../store/time.ts";
 import { oneLine } from "./render.ts";
 import { endpointNameOf } from "../../shared/ai_models.ts";
+import { NOT_FORWARDED } from "../../shared/managed/driver.ts";
 
 /** Automatic recoveries per task; the death after the last one fails it. */
 export const RECOVERY_MAX = 3;
@@ -142,6 +143,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  */
 export function apiWords(klass: string, message: string, model?: string, served?: ServedBy): string | undefined {
   const who = providerOf(model, served);
+  if (message.includes(NOT_FORWARDED)) return `fleetd couldn't save its step or reach ${who}`;
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\b(?:API )?Error:? 5(?!29)\d\d\b/.test(message) ? `${who}'s API failed` : `${who} was overloaded`;
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return `${who}'s rate limit was reached`;
   if (klass === "network") return `${who} couldn't be reached`;

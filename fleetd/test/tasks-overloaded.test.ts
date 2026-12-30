@@ -14,6 +14,7 @@ import {
 } from "../src/hub/tasks/recovery.ts";
 import { codexFailure } from "../src/node/runner/host/codex_usage.ts";
 import type { Task, TaskRecovery } from "../src/shared/contracts.ts";
+import { NOT_FORWARDED } from "../src/shared/managed/driver.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 
 const NOW = 1_792_000_000_000;
@@ -44,6 +45,15 @@ describe("a provider that doesn't answer", () => {
       [failed({ class: "network", message: "stream disconnected before completion: Transport error" }), "OpenAI couldn't be reached"],
       [death("thread.failed", silent, "devbox", undefined), "no answer came from OpenAI"],
     ] as const) expect([d.kind, d.signature, d.text]).toEqual(["Overloaded", "Overloaded: OpenAI", text]);
+  });
+
+  test("a step fleetd couldn't save or forward is named as fleetd's own, and waits the same way", () => {
+    const codex = codexFailure({ message: `unexpected status 502 Bad Gateway: ${NOT_FORWARDED}` }, false, NOW);
+    expect([codex.class, codex.message.split("\n")[0]]).toEqual(["overloaded", "fleetd couldn't save this step or reach OpenAI; it runs again shortly."]);
+    for (const [error, model, who] of [[codex, MODEL, "OpenAI"], [{ class: "overloaded", message: `API Error: 502 ${NOT_FORWARDED}` }, "claude-opus-5-6", "Claude"]] as const) {
+      const d = failed(error, model);
+      expect([d.kind, d.signature, d.text]).toEqual(["Overloaded", `Overloaded: ${who}`, `fleetd couldn't save its step or reach ${who}`]);
+    }
   });
 
   test("a stall inside a tool, or as its computer started, isn't its provider's", () => {

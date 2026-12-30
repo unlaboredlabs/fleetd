@@ -13,6 +13,10 @@ import { folder } from "./files.ts";
 import { type Command, command, type Follow, type Gate, type Input, keeperward, type Outcome, outcome, type Output, placeward, type Refused, type Resize, type Saved, type Signal, type Taken, type Unknown } from "./operation.ts";
 import { LIMITS, list, maybe, noData, oneOf, protocol, string, unknownMessage, whole, yes } from "./wire.ts";
 
+/** What the program is told when its step couldn't be saved or its model call never got through us. Its error, and so the
+ * reason a person reads, holds these words: it was ours, not the model provider's. */
+export const NOT_FORWARDED = "Could not save this step or reach the model.";
+
 /** The first word on the link, and nothing else counts before its `ready`. One of another protocol is `refused`. */
 export type DriverHello = {
   t: "hello";

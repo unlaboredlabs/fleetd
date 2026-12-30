@@ -4,6 +4,7 @@ import { AI_SETTINGS } from "../../shared/settings_path.ts";
 import { CODEX_OFF } from "../../shared/tool_options.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import type { RunFailure } from "../../shared/sessions.ts";
+import { NOT_FORWARDED } from "../../shared/managed/driver.ts";
 import type { LeadOnly } from "../lead_only.ts";
 import { GATEWAY, mcpServers } from "./antigravity_spec.ts";
 import { KEY_ENV, ENDPOINT_ENV, codexModel } from "./codex_auth.ts";
@@ -185,6 +186,7 @@ export function classify(text: string): RunFailure | undefined {
   if (KEY_REFUSED.test(said)) return fail("auth", KEY_TEXT);
   if (MODEL_UNKNOWN.test(said)) return fail("invalid_request", "OpenAI doesn't offer this profile's model to the account it runs on.");
   if (RATE_LIMITED.test(said)) return fail("rate_limit", "OpenAI is limiting how fast requests go; it runs again shortly.");
+  if (said.includes(NOT_FORWARDED)) return fail("overloaded", "fleetd couldn't save this step or reach OpenAI; it runs again shortly.");
   if (SERVER.test(said)) return fail("overloaded", "OpenAI's servers are busy; it runs again shortly.");
   return undefined;
 }

@@ -1,3 +1,4 @@
+import { NOT_FORWARDED } from "../../shared/managed/driver.ts";
 import type { RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
@@ -121,6 +122,6 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       }
       return how === "saved" ? (await held).answer : denied();
     },
-    error: () => new Response("Could not save this step or reach the model.", { status: 502 }),
+    error: () => new Response(NOT_FORWARDED, { status: 502 }),
   });
 }
