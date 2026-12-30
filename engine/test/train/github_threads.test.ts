@@ -27,7 +27,7 @@ import { area as people } from "../../src/people/area.ts";
 import { area as tasks } from "../../src/tasks/area.ts";
 import { trainArea } from "../../src/train/area.ts";
 import { TRAIN } from "../../src/train/deps.ts";
-import { loadAppPersonCommentsForPrs } from "../../src/train/github_threads.ts";
+import { githubThreads, loadAppPersonCommentsForPrs } from "../../src/train/github_threads.ts";
 import { type ChangeThreads, type ChangeThreadsBackend, defaultThreads, listThreads, prComment } from "../../src/train/threads.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
 import { database, instance, key, mcpClient, personKey, project, stopWith, team, type TestDb } from "../harness.ts";
@@ -94,6 +94,7 @@ let pageSizeIssue = 100;
 let pageSizeInner = 100;
 let graphqlOverride: ((query: string, variables: Record<string, unknown>, auth: string | null) => unknown) | undefined;
 let restPostHold: (() => Promise<void>) | undefined;
+let restPostFail: number | undefined;
 let graphqlCalls: { query: string; variables: Record<string, unknown>; auth: string | null }[] = [];
 let restPosts: { path: string; body: Record<string, unknown>; auth: string | null }[] = [];
 
@@ -368,6 +369,11 @@ function installFakeGithubHandlers() {
       return json([{ filename: "src/a.ts", status: "modified", additions: 2, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new" }]);
     }
     if (path === `/repos/${REPO}/issues/${PR_NUM}/comments` && request.method === "POST") {
+      if (restPostFail !== undefined) {
+        const status = restPostFail;
+        restPostFail = undefined;
+        return json({ message: `Injected HTTP ${status}` }, status);
+      }
       const bodyObj = JSON.parse(gh.asked.at(-1)!.body) as Record<string, unknown>;
       restPosts.push({ path, body: bodyObj, auth });
       const hold = restPostHold;
@@ -517,6 +523,7 @@ beforeEach(async () => {
   pageSizeInner = 100;
   graphqlOverride = undefined;
   restPostHold = undefined;
+  restPostFail = undefined;
   graphqlCalls = [];
   restPosts = [];
   await db.admin`delete from events where team_id = ${a} and type = 'change.thread'`;
@@ -1411,4 +1418,146 @@ test("M8: valid Git paths with leading or trailing spaces are preserved verbatim
 
   const got = await ada.call<PrGetOutput>("pr_get", { repo: REPO, number: PR_NUM, threads: true });
   expect(got.threads!.find((t) => t.id === created.thread.id)!.path).toBe(spacedPath);
+});
+
+test("reconciling a connected human's retried pr_comment never claims an external GitHub user's or ghost's matching comment", async () => {
+  // An unconnected external user ("bob") and a deleted account (author: null) both posted "LGTM" seconds before Ada's attempt.
+  fakeIssueComments = [
+    {
+      id: "IC_external_bob",
+      databaseId: 910,
+      body: "LGTM",
+      createdAt: new Date(NOW - 10_000).toISOString(),
+      author: { login: "bob", __typename: "User" },
+    },
+    {
+      id: "IC_deleted_ghost",
+      databaseId: 911,
+      body: "LGTM",
+      createdAt: new Date(NOW - 5_000).toISOString(),
+      author: null,
+    },
+  ];
+  // Attempt 1 fails with a transient 502 on GitHub before posting, leaving status: "pending".
+  restPostFail = 502;
+  const failed = await ada.call<Refused>("pr_comment", { repo: REPO, number: PR_NUM, text: "LGTM", clientRequestId: "ext-collision-1" });
+  expect(failed.refused.code).toBe("failed");
+  expect(restPosts).toHaveLength(0);
+
+  // Retry must reject bob's and ghost's comments and actually post Ada's own comment.
+  const retried = await ada.call<PrCommentOutput>("pr_comment", { repo: REPO, number: PR_NUM, text: "LGTM", clientRequestId: "ext-collision-1" });
+  expect(restPosts).toHaveLength(1);
+  expect(retried.comment.id).not.toBe("IC_external_bob");
+  expect(retried.comment.id).not.toBe("IC_deleted_ghost");
+  expect(retried.comment.by).toEqual({ person: { personId: "p_234567ab", name: "Ada" } });
+});
+
+test("self-hosted GitHub CLI login (byLogin) reconciles a retried keyed pr_comment after a lost DB commit without double-posting", async () => {
+  const posted: { id: number; node_id: string; body: string; created_at: string; user: { login: string; type: string } }[] = [];
+  let insertCount = 0;
+  let injected = false;
+  const realDb = one.service.db;
+  const flakyDb: typeof realDb = {
+    ...realDb,
+    transaction: (teamId, fn) =>
+      realDb.transaction(teamId, (tx) => {
+        const wrapped = new Proxy(tx, {
+          apply(target, thisArg, args) {
+            const strings = args[0] as TemplateStringsArray | undefined;
+            if (strings && Array.isArray(strings)) {
+              const sql = strings.join("?");
+              if (sql.includes("insert into github_reads") && sql.includes("read_ms")) {
+                insertCount++;
+                if (insertCount === 2 && !injected) {
+                  injected = true;
+                  return Promise.reject(new Error("database interrupted"));
+                }
+              }
+            }
+            return Reflect.apply(target, thisArg, args);
+          },
+        });
+        return fn(wrapped);
+      }),
+  };
+  const cliGithub = {
+    rest: async (method: string, _path: string, opts?: { body?: { body?: string } }) => {
+      if (method === "GET") return { number: PR_NUM };
+      const id = 950 + posted.length;
+      const item = {
+        id,
+        node_id: `IC_cli_${id}`,
+        body: opts?.body?.body ?? "",
+        created_at: new Date(NOW).toISOString(),
+        user: { login: "selfhosted-user", type: "User" },
+      };
+      posted.push(item);
+      return item;
+    },
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          comments: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: posted.map((c) => ({
+              id: c.node_id,
+              databaseId: c.id,
+              body: c.body,
+              createdAt: c.created_at,
+              author: { login: c.user.login, __typename: "User" },
+            })),
+          },
+        },
+      },
+    }),
+  };
+  const cliThreads: ChangeThreads = {
+    github: githubThreads({
+      endpoints: appDeps.endpoints,
+      sealing,
+      login: {
+        over: async () => ({ github: cliGithub as never, auth: { bearer: "gh-cli" }, byLogin: true }),
+        missing: async () => undefined,
+        repoList: async () => ({ ok: true as const, repos: [], owners: [] }),
+        create: async () => {
+          throw new Error("unused");
+        },
+      },
+    }),
+  };
+  const caller = {
+    createdAt: new Date(NOW).toISOString(),
+    grants: [{ machines: "*" as const, role: "operate" as const }],
+    keyId: "k-cli-writer",
+    name: "Writer",
+    prefix: "fld_test",
+  };
+  const call = { team: a, caller, clock, service: { ...one.service, db: flakyDb } };
+
+  await expect(
+    prComment(cliThreads, call, { repo: REPO, number: PR_NUM, text: "Self-hosted hello", clientRequestId: "cli-retry-1" }),
+  ).rejects.toThrow("database interrupted");
+  expect(posted).toHaveLength(1);
+
+  const retried = await prComment(cliThreads, call, { repo: REPO, number: PR_NUM, text: "Self-hosted hello", clientRequestId: "cli-retry-1" });
+  expect(posted).toHaveLength(1);
+  expect(retried.comment.id).toBe("IC_cli_950");
+});
+
+test("retrying a transiently failed keyed pr_comment never claims a comment already owned by an earlier completed request", async () => {
+  // 1. First request "done-1" posts "Done" cleanly.
+  const r1 = await ada.call<PrCommentOutput>("pr_comment", { repo: REPO, number: PR_NUM, text: "Done", clientRequestId: "done-1" });
+  expect(restPosts).toHaveLength(1);
+
+  // 2. A distinct request "done-2" with the same text fails with a transient 502 before GitHub accepts it.
+  restPostFail = 502;
+  const failed = await ada.call<Refused>("pr_comment", { repo: REPO, number: PR_NUM, text: "Done", clientRequestId: "done-2" });
+  expect(failed.refused.code).toBe("failed");
+  expect(restPosts).toHaveLength(1);
+
+  // 3. Retrying "done-2" excludes r1's comment ID during reconciliation and posts a second distinct comment.
+  const r2 = await ada.call<PrCommentOutput>("pr_comment", { repo: REPO, number: PR_NUM, text: "Done", clientRequestId: "done-2" });
+  expect(restPosts).toHaveLength(2);
+  expect(r2.comment.id).not.toBe(r1.comment.id);
 });

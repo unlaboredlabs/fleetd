@@ -142,6 +142,31 @@ export async function loadAppPersonCommentsForPrs(
   return out;
 }
 
+/** Loads comment IDs already claimed by completed `pr_comment` requests on `(repo, number)` so retries never adopt another request's comment. */
+export async function loadClaimedCommentIds(service: Service, team: string, repo: string, number: number): Promise<Set<string>> {
+  const prefix = `comment:${number}:`;
+  const rows = await service.db.transaction(team, (tx) => tx<{ data: unknown }[]>`
+    select data from github_reads where repo = ${repo.toLowerCase()} and subject like ${`${prefix}%`}`);
+  const claimed = new Set<string>();
+  for (const row of rows) {
+    const raw = row.data;
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw as Record<string, unknown>;
+    const result =
+      obj.status === "done" && obj.result && typeof obj.result === "object"
+        ? (obj.result as Record<string, unknown>)
+        : obj.status === undefined && obj.comment && typeof obj.comment === "object"
+          ? obj
+          : undefined;
+    const comment = result?.comment;
+    if (comment && typeof comment === "object") {
+      const id = (comment as { id?: unknown }).id;
+      if (typeof id === "string" && id.trim() !== "") claimed.add(id.trim());
+    }
+  }
+  return claimed;
+}
+
 const notInstalled = (repo: string) =>
   `The workspace's GitHub App isn't installed on ${repo}: an admin installs it there (${settingsPath("Connections")}).`;
 
@@ -220,7 +245,7 @@ async function actorClient(
   repo: string,
   number: number,
   caller: Caller,
-): Promise<{ at: At; asPerson: boolean }> {
+): Promise<{ at: At; asPerson: boolean; personLogin?: string }> {
   assertGitHubRepo(repo);
   if (isHuman(caller) && caller.person) {
     const personId = caller.person.personId;
@@ -239,7 +264,8 @@ async function actorClient(
         throw toToolError(error, repo, number);
       }
       if (got) {
-        return { at: repoClient(service, team, repo, got.token, deps), asPerson: true };
+        const personLogin = typeof acct.login === "string" && acct.login.trim() !== "" ? acct.login.trim().toLowerCase() : undefined;
+        return { at: repoClient(service, team, repo, got.token, deps), asPerson: true, ...(personLogin ? { personLogin } : {}) };
       }
     }
   }
@@ -689,10 +715,11 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
 
     async reconcile(service, team, repo, number, caller, input, startedAtMs): Promise<CommentResult | undefined> {
       const { owner, name } = assertGitHubRepo(repo);
-      const { at, asPerson } = await actorClient(deps, service, team, repo, number, caller);
-      const [peopleByLogin, meta] = await Promise.all([
+      const { at, asPerson, personLogin } = await actorClient(deps, service, team, repo, number, caller);
+      const [peopleByLogin, meta, claimedCommentIds] = await Promise.all([
         loadPeopleByLogin(service, team),
         loadThreadsMeta(service, team, repo, number),
+        loadClaimedCommentIds(service, team, repo, number),
       ]);
       const { resolutions, appPersonComments, userCommentIds } = metaToMaps(meta);
       const options: ThreadMapOptions = {
@@ -707,17 +734,28 @@ export function githubThreads(deps: Deps = DEPS): ChangeThreadsBackend {
 
       const matchesNode = (c: GhThreadCommentNode | null | undefined): c is GhThreadCommentNode => {
         if (!c || typeof c.body !== "string" || c.body !== expectedBody) return false;
+        const nodeId = typeof c.id === "string" ? c.id.trim() : "";
+        const dbId = typeof c.databaseId === "number" && Number.isInteger(c.databaseId) ? String(c.databaseId) : "";
+        if ((nodeId !== "" && claimedCommentIds.has(nodeId)) || (dbId !== "" && claimedCommentIds.has(dbId))) return false;
         if (typeof c.createdAt === "string" && c.createdAt.trim() !== "") {
           const atMs = Date.parse(c.createdAt);
           if (Number.isFinite(atMs) && atMs < cutoff) return false;
         }
         if (asPerson) {
           if (isBot(c.author)) return false;
-          if (isHuman(caller) && caller.person) {
-            const login = typeof c.author?.login === "string" ? c.author.login.trim().toLowerCase() : "";
-            const mapped = login !== "" ? peopleByLogin.get(login) : undefined;
-            if (mapped && mapped.personId !== caller.person.personId) return false;
+          const login = typeof c.author?.login === "string" ? c.author.login.trim().toLowerCase() : "";
+          if (login === "") return false;
+          if (personLogin !== undefined) {
+            if (login !== personLogin) return false;
+          } else if (isHuman(caller) && caller.person) {
+            const mapped = peopleByLogin.get(login);
+            if (!mapped || mapped.personId !== caller.person.personId) return false;
+          } else {
+            return false;
           }
+        } else if (at.byLogin || deps.login) {
+          const login = typeof c.author?.login === "string" ? c.author.login.trim() : "";
+          if (login === "") return false;
         } else if (appSlug ? !isAppAuthor(c.author, appSlug) : !isBot(c.author)) {
           return false;
         }

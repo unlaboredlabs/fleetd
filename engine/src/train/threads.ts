@@ -19,7 +19,7 @@ import { acquireLease, type Call, isHuman, keepingLease, releaseLease, requireRo
 import type { Deps } from "../github/app.ts";
 import { DEPS } from "../github/deps.ts";
 import * as told from "../github/told.ts";
-import { githubThreads } from "./github_threads.ts";
+import { githubThreads, loadClaimedCommentIds } from "./github_threads.ts";
 import { emit } from "./note.ts";
 import * as records from "./records.ts";
 
@@ -248,7 +248,12 @@ function pendingOf(raw: unknown): Extract<IdemRecord, { status: "pending" }> | u
 }
 
 /** Fallback reconciliation using `backend.list` when a backend does not provide a dedicated `reconcile` method. */
-function matchListedComment(threads: readonly ChangeThread[], request: CommentRequest, startedAtMs: number): CommentResult | undefined {
+function matchListedComment(
+  threads: readonly ChangeThread[],
+  request: CommentRequest,
+  startedAtMs: number,
+  claimedCommentIds: ReadonlySet<string>,
+): CommentResult | undefined {
   const cutoff = startedAtMs - RECONCILE_SKEW_MS;
   for (let i = threads.length - 1; i >= 0; i--) {
     const thread = threads[i]!;
@@ -263,6 +268,7 @@ function matchListedComment(threads: readonly ChangeThread[], request: CommentRe
     }
     for (let j = thread.comments.length - 1; j >= 0; j--) {
       const comment = thread.comments[j]!;
+      if (claimedCommentIds.has(comment.id)) continue;
       const atMs = Date.parse(comment.at);
       if (Number.isFinite(atMs) && atMs < cutoff) continue;
       if (comment.text === request.text) {
@@ -292,16 +298,18 @@ export async function prComment(
 
   if (clientRequestId === undefined) {
     const result = await backend.comment(call.service, call.team, repo, number, call.caller, request);
-    await call.service.db.transaction(call.team, (tx) =>
-      emitThreadEvent(tx, call, project, {
+    const unkeyedHash = createHash("sha256").update(result.comment.id).digest("hex").slice(0, 32);
+    await call.service.db.transaction(call.team, async (tx) => {
+      await told.keep(tx, repo.toLowerCase(), `comment:${number}:u:${unkeyedHash}`, call.clock.now(), { status: "done", result } satisfies IdemRecord);
+      await emitThreadEvent(tx, call, project, {
         repo,
         prNumber: number,
         threadId: result.thread.id,
         action,
         commentId: result.comment.id,
         by: result.comment.by,
-      }),
-    );
+      });
+    });
     return { thread: result.thread, comment: result.comment, next };
   }
 
@@ -364,8 +372,11 @@ export async function prComment(
         if (backend.reconcile) {
           reconciled = await backend.reconcile(call.service, call.team, repo, number, call.caller, request, pending.startedAt);
         } else if (typeof backend.list === "function") {
-          const listed = await backend.list(call.service, call.team, repo, number);
-          reconciled = matchListedComment(listed, request, pending.startedAt);
+          const [listed, claimed] = await Promise.all([
+            backend.list(call.service, call.team, repo, number),
+            loadClaimedCommentIds(call.service, call.team, repo, number),
+          ]);
+          reconciled = matchListedComment(listed, request, pending.startedAt, claimed);
         } else {
           throw new ToolError(
             "failed",
