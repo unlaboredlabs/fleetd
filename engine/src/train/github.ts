@@ -114,7 +114,7 @@ function waitsOnLimits(github: Github): Github {
  * `GithubRateLimited` and no login to ask as `GithubSignedOut` (never a refusal of the PR: the train waits), anything
  * else its refusal.
  */
-const caller =
+export const caller =
   (open: Open) =>
   async <T>(service: Service, team: string, repo: string, work: (github: Github, auth: Auth) => Promise<T>): Promise<T> => {
     try {

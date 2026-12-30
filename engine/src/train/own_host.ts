@@ -1,0 +1,259 @@
+// The changes that land without a pull request, on the train's one git host port (`TrainGithub`): asked of one of
+// fleetd's own numbers, it is answered from fleetd's record (./own.ts) and git; asked anything else, by the repo's host as
+// ever. So the train has one queue, one review and one landing for both ways.
+//
+// How such a change lands. `rebase` makes one commit of it on the base as that is now, on a branch of the train's own
+// (`landBranch`), and that commit is the change's head from then on: it is what is reviewed and what CI runs on. `merge`
+// moves the base to exactly that commit, from exactly the commit it was made on, so what lands is what was checked. A base
+// that moved in between refuses it, and the change is made anew and checked again.
+//
+// A server that dies in between: the commit the base is asked to move to is written down first (`own.trying`), and the
+// next look at the change finds whether the base has it. The writer's branch is only ever read.
+import { changeLabel, isOwn, ownNumber } from "fleetd/shared/git_host";
+import type { MergeFile } from "fleetd/hub/train/merge_rules";
+import type { Service, Tx } from "../area.ts";
+import { GithubError } from "../github/index.ts";
+import { supported } from "../github/unsupported.ts";
+import { kept } from "../github/told.ts";
+import type { BranchUpdate, Pull, TrainGithub } from "./host.ts";
+import * as own from "./own.ts";
+import type { OwnChange } from "./own.ts";
+import type { OwnGit } from "./own_git.ts";
+
+/** A person's hold, as the label a pull request has for it (./merge.ts). */
+const HOLD_LABEL = "hold";
+const DEFAULT_BRANCH_MS = 10 * 60_000;
+/** GitHub's words for a pull request whose base moved since: the train takes the base in and checks again. */
+const BASE_MOVED = "Base branch was modified. Review and try the merge again.";
+
+/** The branch the change's commit is on until it lands: `fleetd/land/12` of C12. CI runs on it. */
+export const landBranch = (number: number) => `fleetd/land/${number - ownNumber(0)}`;
+/** Where the base and the writer's branch are merged to find that commit's files, for that moment only. */
+const scratchBranch = (number: number) => `fleetd/scratch/${changeLabel(number)}`;
+
+const TRAILERS = /^(?:[A-Za-z][A-Za-z-]*: .+\n?)+$/;
+/** The message of the change's commit: its title and text, and its number as a trailer. */
+export function commitMessage(change: Pick<OwnChange, "title" | "body" | "number">): string {
+  const label = changeLabel(change.number);
+  const body = change.body.replace(/\r\n/g, "\n").trim();
+  const last = body.slice(body.lastIndexOf("\n\n") + 1).trim();
+  return `${change.title.trim()} (${label})\n\n${body}${body === "" ? "" : TRAILERS.test(last) ? "\n" : "\n\n"}Change: ${label}\n`;
+}
+
+const missing = (error: unknown) => error instanceof GithubError && error.status === 404;
+
+export function withOwn(host: TrainGithub, git: OwnGit): TrainGithub {
+  const rows = <T>(service: Service, team: string, work: (tx: Tx) => Promise<T>) => service.db.transaction(team, work);
+  const get = async (service: Service, team: string, repo: string, n: number): Promise<OwnChange> => {
+    const change = await rows(service, team, (tx) => own.get(tx, repo, n));
+    if (!change) throw new GithubError(`${repo} has no change ${changeLabel(n)}`, 404);
+    return change;
+  };
+  const dropLand = async (service: Service, team: string, repo: string, n: number) => {
+    try {
+      if ((await git.defaultBranch(service, team, repo)) !== landBranch(n)) await host.deleteBranch(service, team, repo, landBranch(n));
+    } catch (error) {
+      console.warn(`train: ${landBranch(n)} of ${repo} not deleted: ${(error as Error).message}`);
+    }
+  };
+  const shaOf = (service: Service, team: string, repo: string, branch: string) =>
+    host.branchSha(service, team, repo, branch).then((sha) => sha.toLowerCase(), (error: unknown) => {
+      if (missing(error)) return undefined;
+      throw error;
+    });
+
+  const landed = async (service: Service, team: string, change: OwnChange, sha: string): Promise<OwnChange> => {
+    await rows(service, team, (tx) => own.landed(tx, change.repo, change.number, sha, service.clock.now()));
+    await dropLand(service, team, change.repo, change.number);
+    return await get(service, team, change.repo, change.number);
+  };
+
+  /** The change with its branches as they are now: one that landed, or whose branch went, is written down as such first. */
+  const look = async (service: Service, team: string, repo: string, n: number): Promise<{ change: OwnChange; tip?: string; base?: string }> => {
+    const change = await get(service, team, repo, n);
+    if (change.landedSha !== undefined || (change.closedMs !== undefined && change.tried.length === 0)) return { change };
+    const base = await shaOf(service, team, repo, change.base);
+    // Whether an earlier try landed is not known without its base.
+    if (base === undefined && change.tried.length > 0) throw new GithubError(`${repo} has no branch ${change.base}`, 404);
+    for (const sha of [...change.tried].reverse()) {
+      if (await host.contains(service, team, repo, sha, base!)) return { change: await landed(service, team, change, sha) };
+    }
+    if (change.closedMs !== undefined) return { change };
+    const tip = await shaOf(service, team, repo, change.branch);
+    if (tip === undefined) {
+      // As a git host closes a pull request whose branch is deleted; never because the repo itself didn't answer.
+      await host.reach(service, team, repo);
+      await rows(service, team, (tx) => own.withdraw(tx, repo, n, service.clock.now()));
+      await dropLand(service, team, repo, n);
+      return { change: await get(service, team, repo, n) };
+    }
+    if (base === undefined) return { change, tip };
+    const known = change.tip === tip;
+    if (known && change.landing?.base === base) return { change, tip, base };
+    const onBase = await host.contains(service, team, repo, tip, base);
+    // It wasn't there when it was first seen: somebody put the branch itself on the base.
+    if (known && onBase) return { change: await landed(service, team, change, tip) };
+    if (known || onBase) return { change, tip, base };
+    await rows(service, team, (tx) => own.pushed(tx, repo, n, tip));
+    return { change: await get(service, team, repo, n), tip, base };
+  };
+
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const pullOf = async (service: Service, team: string, repo: string, n: number): Promise<Pull> => {
+    const { change, tip, base } = await look(service, team, repo, n);
+    const made = change.landing !== undefined && (tip === undefined || change.landing.tip === tip) ? change.landing : undefined;
+    return {
+      number: n,
+      state: change.closedMs === undefined ? "open" : "closed",
+      merged: change.landedSha !== undefined,
+      draft: change.draft,
+      head: { ref: change.branch, sha: made?.sha ?? tip ?? change.landing?.sha ?? change.tip ?? "", repo: { full_name: repo } },
+      base: {
+        ref: change.base,
+        repo: { default_branch: (await kept(service, team, repo, "default_branch", DEFAULT_BRANCH_MS, async () => ({ name: await git.defaultBranch(service, team, repo) }), () => true)).name },
+      },
+      title: change.title,
+      body: change.body,
+      mergeable_state: base === undefined ? "unknown" : made?.base === base ? "clean" : "behind",
+      labels: change.labels.map((name) => ({ name })),
+      merge_commit_sha: change.landedSha ?? null,
+      created_at: iso(change.createdMs),
+      closed_at: change.closedMs === undefined ? null : iso(change.closedMs),
+      merged_at: change.landedSha !== undefined && change.closedMs !== undefined ? iso(change.closedMs) : null,
+    };
+  };
+
+  /** The tree of the base `base` with `tip` merged into it, or that they conflict. */
+  const treeOf = async (service: Service, team: string, change: OwnChange, base: string, tip: string): Promise<string | undefined> => {
+    const { repo } = change;
+    if (await host.contains(service, team, repo, base, tip)) return (await host.commit(service, team, repo, tip)).tree;
+    const scratch = scratchBranch(change.number);
+    await host.deleteBranch(service, team, repo, scratch);
+    supported(await host.createBranch(service, team, repo, scratch, base), "create a branch");
+    try {
+      const merged = supported(await host.mergeInto(service, team, repo, scratch, tip, `Try ${changeLabel(change.number)}`), "merge into a branch");
+      if (merged.kind === "conflict") return undefined;
+      return (await host.commit(service, team, repo, merged.kind === "merged" ? merged.sha : base)).tree;
+    } finally {
+      await host.deleteBranch(service, team, repo, scratch).catch((error: unknown) => console.warn(`train: ${scratch} of ${repo} not deleted: ${(error as Error).message}`));
+    }
+  };
+
+  const rebase = async (service: Service, team: string, repo: string, pull: Pull): Promise<BranchUpdate> => {
+    const { change, tip, base } = await look(service, team, repo, pull.number);
+    const at = pull.head.sha.toLowerCase();
+    const made = change.landing?.tip === tip ? change.landing : undefined;
+    // Ended, without its base, or pushed to since the caller read it.
+    if (change.closedMs !== undefined || tip === undefined || base === undefined || (at !== tip && at !== made?.sha)) return { kind: "unknown" };
+    const main = await git.defaultBranch(service, team, repo);
+    if ([main, change.base, change.branch].some((ref) => ref === landBranch(change.number) || ref === scratchBranch(change.number))) {
+      throw new GithubError("A temporary branch of the train is in use as a writer or base branch", 422);
+    }
+    if (made?.base === base) return at === made.sha ? { kind: "current" } : { kind: "rebased", sha: made.sha };
+    const tree = await treeOf(service, team, change, base, tip);
+    if (tree === undefined) return { kind: "conflict" };
+    if (tree === (await host.commit(service, team, repo, base)).tree) throw new GithubError(`${changeLabel(change.number)} adds nothing to ${change.base}`, 422);
+    const sha = await git.make(service, team, repo, { tree, parent: base, by: tip, message: commitMessage(change) });
+    // The branch first: written down first, a commit no branch has would wait for a CI that never starts.
+    await git.point(service, team, repo, landBranch(change.number), sha);
+    await rows(service, team, (tx) => own.landing(tx, repo, change.number, change.base, { sha, tip, base }));
+    return { kind: "rebased", sha };
+  };
+
+  const merge = async (service: Service, team: string, repo: string, n: number, rawSha: string): Promise<string> => {
+    const sha = rawSha.toLowerCase();
+    const before = await get(service, team, repo, n);
+    if (!before.landing || before.landing.sha !== sha || (await shaOf(service, team, repo, before.branch)) !== before.landing.tip) {
+      throw new GithubError("Head branch was modified. Review and try the merge again.", 409);
+    }
+    if ((await git.defaultBranch(service, team, repo)) !== before.base || (await shaOf(service, team, repo, before.base)) !== before.landing.base) throw new GithubError(BASE_MOVED, 405);
+    const change = await rows(service, team, (tx) => own.trying(tx, repo, n, sha, [HOLD_LABEL]));
+    if (!change) {
+      const now = await get(service, team, repo, n);
+      if (now.closedMs === undefined && !now.draft && !now.labels.includes(HOLD_LABEL)) throw new GithubError(BASE_MOVED, 405);
+      throw new GithubError(`${changeLabel(n)} is ${now.closedMs !== undefined ? "closed" : now.draft ? "a draft" : "held"}`, 409);
+    }
+    const from = change.landing!.base;
+    const { base } = change;
+    try {
+      await git.advance(service, team, repo, base, from, sha);
+    } catch (error) {
+      if (!(error instanceof GithubError)) throw error;
+      const at = (await host.branchSha(service, team, repo, base)).toLowerCase();
+      if (!(await host.contains(service, team, repo, sha, at))) throw at === from ? error : new GithubError(BASE_MOVED, 405);
+    }
+    await landed(service, team, change, sha);
+    return sha;
+  };
+
+  const files = async (service: Service, team: string, repo: string, n: number): Promise<MergeFile[] | undefined> => {
+    const pull = await pullOf(service, team, repo, n);
+    return await git.files(service, team, repo, pull.base.ref, pull.head.sha);
+  };
+  const openOwn = (service: Service, team: string, repo: string) => rows(service, team, (tx) => own.open(tx, repo));
+  const all = async (service: Service, team: string, repo: string, changes: OwnChange[]) => {
+    const pulls: Pull[] = [];
+    for (const { number } of changes) pulls.push(await pullOf(service, team, repo, number));
+    return pulls;
+  };
+
+  return {
+    ...host,
+    pull: (service, team, repo, n) => (isOwn(n) ? pullOf(service, team, repo, n) : host.pull(service, team, repo, n)),
+    rebase: (service, team, repo, pull, ...rest) => (isOwn(pull.number) ? rebase(service, team, repo, pull) : host.rebase(service, team, repo, pull, ...rest)),
+    merge: (service, team, repo, n, ...rest) => (isOwn(n) ? merge(service, team, repo, n, rest[0]) : host.merge(service, team, repo, n, ...rest)),
+    // What is said of a change, its reviews and people's comments, is in fleetd's own rows already.
+    comment: async (service, team, repo, n, ...rest) => (isOwn(n) ? (rest[1] ?? n) : await host.comment(service, team, repo, n, ...rest)),
+    people: async (service, team, repo, numbers) => {
+      const theirs = numbers.filter((n) => !isOwn(n));
+      if (theirs.length === numbers.length) return await host.people(service, team, repo, numbers);
+      const read = (theirs.length > 0 ? await host.people(service, team, repo, theirs) : {}) as { repository?: object };
+      const none = { reviews: { nodes: [] }, reviewThreads: { nodes: [] } };
+      return { ...read, repository: { ...read.repository, ...Object.fromEntries(numbers.filter(isOwn).map((n) => [`p${n}`, none])) } };
+    },
+    reviewDecision: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.reviewDecision(service, team, repo, n)),
+    addedFiles: async (service, team, repo, n) => {
+      if (!isOwn(n)) return await host.addedFiles(service, team, repo, n);
+      const changed = await files(service, team, repo, n);
+      if (!changed) throw new Error(`${changeLabel(n)} changes more files than GitHub lists`);
+      return changed.filter((f) => f.status === "added").map((f) => f.path);
+    },
+    pullFiles: (service, team, repo, n) => (isOwn(n) ? files(service, team, repo, n) : host.pullFiles(service, team, repo, n)),
+    close: async (service, team, repo, n, comment) => {
+      if (!isOwn(n)) return await host.close(service, team, repo, n, comment);
+      await rows(service, team, (tx) => own.withdraw(tx, repo, n, service.clock.now()));
+      await dropLand(service, team, repo, n);
+    },
+    pullEvents: async (service, team, repo, n, sinceMs) => (isOwn(n) ? [] : await host.pullEvents(service, team, repo, n, sinceMs)),
+    holdActor: async (service, team, repo, n) => (isOwn(n) ? undefined : await host.holdActor(service, team, repo, n)),
+    issueComments: async (service, team, repo, n, sinceMs) => (isOwn(n) ? [] : await host.issueComments(service, team, repo, n, sinceMs)),
+    addLabel: (service, team, repo, n, name) => (isOwn(n) ? rows(service, team, (tx) => own.label(tx, repo, n, name, true)) : host.addLabel(service, team, repo, n, name)),
+    removeLabel: (service, team, repo, n, name) => (isOwn(n) ? rows(service, team, (tx) => own.label(tx, repo, n, name, false)) : host.removeLabel(service, team, repo, n, name)),
+    labelledPulls: async (service, team, repo, name) => [
+      ...(await host.labelledPulls(service, team, repo, name)),
+      ...(await openOwn(service, team, repo)).filter((c) => c.labels.includes(name)).map((c) => c.number),
+    ],
+    openPulls: async (service, team, repo) => [
+      ...(await host.openPulls(service, team, repo)),
+      ...(await all(service, team, repo, await openOwn(service, team, repo))).filter((p) => p.state === "open"),
+    ],
+    recentPulls: async (service, team, repo) => {
+      const [listed, ours] = [await host.recentPulls(service, team, repo), await rows(service, team, (tx) => own.recent(tx, repo))];
+      if (ours.length === 0) return listed;
+      const now = service.clock.now();
+      const pulls = ours.map((c) => {
+        const head = c.landing ? { ref: landBranch(c.number), sha: c.landing.sha } : { ref: c.branch, sha: c.tip ?? "" };
+        return { number: c.number, draft: c.draft, created_at: iso(c.createdMs), updated_at: iso(c.closedMs ?? now), ...(c.closedMs !== undefined ? { closed_at: iso(c.closedMs) } : {}), head: { ...head, repo: { full_name: repo } } };
+      });
+      const recent = [...pulls.filter((p) => p.head.sha !== ""), ...listed.pulls];
+      recent.sort((a, b) => Date.parse(b.updated_at ?? "") - Date.parse(a.updated_at ?? ""));
+      return { pulls: recent.slice(0, 100), more: listed.more || ours.length >= 100 || recent.length > 100 };
+    },
+    pullsFrom: async (service, team, repo, branch) => [
+      ...(await all(service, team, repo, await rows(service, team, (tx) => own.from(tx, repo, branch)))),
+      ...(await host.pullsFrom(service, team, repo, branch)),
+    ],
+    retarget: async (service, team, repo, n, base) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { base }))) : await host.retarget(service, team, repo, n, base)),
+    editBody: async (service, team, repo, n, body) => (isOwn(n) ? void (await rows(service, team, (tx) => own.edit(tx, repo, n, { body }))) : await host.editBody(service, team, repo, n, body)),
+  };
+}

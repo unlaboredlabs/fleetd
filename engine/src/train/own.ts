@@ -88,6 +88,11 @@ export async function open(tx: Tx, repo: string): Promise<OwnChange[]> {
   return (await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo.toLowerCase()} and closed_ms is null order by number desc`).map(read);
 }
 
+/** The newest hundred that were made or ended last, open or not, the latest first. */
+export async function recent(tx: Tx, repo: string): Promise<OwnChange[]> {
+  return (await tx<Row[]>`select * from own_changes where repo = ${repo.toLowerCase()} order by coalesce(closed_ms, created_ms) desc, number desc limit 100`).map(read);
+}
+
 async function unlanded(tx: Tx, repo: string, branch: string): Promise<OwnChange | undefined> {
   const [row] = await tx<Row[]>`select ${columns(tx)} from own_changes where repo = ${repo} and branch = ${branch} and landed_sha is null for update`;
   return row && read(row);

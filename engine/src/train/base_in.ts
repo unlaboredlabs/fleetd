@@ -9,7 +9,7 @@ import { needsPrLabels } from "fleetd/hub/train/pr_workflows";
 import { rebasesWithGit } from "fleetd/hub/train/host_rules";
 import { BASE_IN_MS, WAIT_BASE_IN as BASE_IN } from "fleetd/hub/train/states";
 import type { Change } from "fleetd/contracts";
-import { hostOf } from "fleetd/shared/git_host";
+import { hostOf, isOwn } from "fleetd/shared/git_host";
 import { pullNow } from "../github/told.ts";
 import { supported } from "../github/unsupported.ts";
 import type { Service, Tx } from "../area.ts";
@@ -27,6 +27,8 @@ export type Admitted = { sha: string; since?: number };
 
 /** Unknown workflows or PR files keep the normal label-then-update order. */
 export async function labelFirst(deps: TrainDeps, service: Service, team: string, change: Change, base: string): Promise<boolean> {
+  // A push to the landing branch has no PR labels. Its commit can go to review straight away.
+  if (isOwn(change.prNumber)) return false;
   try {
     return needsPrLabels(await deps.github.workflowFiles(service, team, change.repo, base), await filesOf(deps, service, team, change), { base, head: change.branch });
   } catch {
