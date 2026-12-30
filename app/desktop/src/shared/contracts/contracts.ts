@@ -9236,6 +9236,15 @@ export type PrUndoOutput = {
   repo: GitRepo;
 };
 
+export type PrOpenOnHostInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrOpenOnHostOutput = {
+  url: GitPrUrl;
+};
+
 export type PrPriorityInput = {
   number: number;
   repo: GitRepo;
@@ -15314,6 +15323,7 @@ export interface ToolMap {
   pr_hold: { input: PrHoldInput; output: PrHoldOutput };
   pr_withdraw: { input: PrWithdrawInput; output: PrWithdrawOutput };
   pr_undo: { input: PrUndoInput; output: PrUndoOutput };
+  pr_open_on_host: { input: PrOpenOnHostInput; output: PrOpenOnHostOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };

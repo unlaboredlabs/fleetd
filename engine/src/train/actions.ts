@@ -17,6 +17,8 @@ import { backInLine, scheduleStep } from "./merge.ts";
 import { sayHeld } from "./note.ts";
 import * as records from "./records.ts";
 import type { AfterDeps } from "./watched.ts";
+import { draftLink } from "./draft.ts";
+import { canonical, openThread } from "./own.ts";
 import { previousUndo, undo } from "./undo.ts";
 
 type Outside = Omit<Call, "tx">;
@@ -30,12 +32,13 @@ export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: P
   if (isGitHubRepo(repo) && (!isOwn(number) || hasThreads)) can.push("comment");
   if (await stopping(tx, repo, number)) return can;
   if (!isOwn(number) && (markedBatch(pr.branch, body) || await activeBatch(tx, repo, number))) return can;
+  if (isGitHubRepo(repo) && change?.state !== "merging" && (!isOwn(number) || pr.hostPr || pr.state !== "merged")) can.push("open_on_host");
   if (pr.state === "merged") {
     if (isGitHubRepo(repo) && !(await previousUndo(tx, repo, number))?.queued) can.push("undo");
   } else if (pr.state !== "closed" && change?.state !== "merging") {
     if (isGitHubRepo(repo)) can.push(pr.hold ? "release" : "hold", "withdraw");
     if (change && !records.TERMINAL_STATES.includes(change.state)) {
-      if (pr.queue?.canMerge && !pr.hold) can.push("merge");
+      if (pr.queue?.canMerge && !pr.hold && !await openThread(tx, repo, number)) can.push("merge");
       const train = await records.train(tx, repo);
       if (!train || mayMerge(caller, train.projectRef)) can.push("urgent");
     }
@@ -48,10 +51,10 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
   if (!isHuman(caller) || !caller.person) throw new ToolError("forbidden", "Only a signed-in person may do that.");
   const person = { personId: caller.person.personId, name: whoOf(caller) };
   const repo = input.repo.toLowerCase();
-  const number = input.number;
   if (!isGitHubRepo(repo)) throw new ToolError("invalid", "This action needs a GitHub repository.");
-  const { lease, project, change } = await service.db.transaction(team, async (tx) => {
+  const { lease, project, change, number } = await service.db.transaction(team, async (tx) => {
     await lock(tx, `step:${repo}`);
+    const number = await canonical(tx, repo, input.number);
     const change = await records.openFor(tx, repo, number) ?? await records.latestFor(tx, repo, number);
     const project = change?.projectRef ?? (await records.train(tx, repo))?.projectRef ?? (await records.list(tx, { repo, limit: 1 }))[0]?.projectRef;
     if (!project) throw new ToolError("not_found", "No bot of this workspace has that repository.");
@@ -62,7 +65,7 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
     }
     const lease = await take(tx, service, team, actionKey(repo, number));
     if (!lease) throw busy();
-    return { lease, project, change };
+    return { lease, project, change, number };
   });
   lease.start();
   try {
@@ -70,6 +73,10 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
   } finally {
     await lease.release();
   }
+}
+
+export function openOnHost(deps: TrainDeps, call: Outside, input: PrWithdrawInput) {
+  return act(call, input, (action) => draftLink(deps.github, call, action));
 }
 
 export function stopChange(deps: TrainDeps, call: Outside, input: PrWithdrawInput, what: "held" | "released" | "withdrawn") {
