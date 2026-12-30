@@ -50,6 +50,7 @@ async function titleOf(tx: Tx, bot: ProjectRef | undefined): Promise<string | un
 }
 
 const MERGERS: Record<string, string> = { people: "a person", fleetd: "fleetd" };
+const LANDINGS: Record<string, string> = { pull_requests: "through pull requests", fleetd: "in fleetd, without pull requests" };
 const MERGE_MODES: Record<string, string> = { test_first: "Test, then merge", verify_after: "Merge, then verify" };
 /** project_settings_set's fields, as the bot's Settings names them; its look (colour, shape) isn't audited. */
 const BOT_SETTINGS: Record<string, string> = {
@@ -73,6 +74,8 @@ const botSettings: Plan = async (_tx, input) => {
   const parts: string[] = [];
   if (typeof input.merges === "string") parts.push(`who merges to ${MERGERS[input.merges] ?? input.merges}`);
   if (typeof input.mergeMode === "string") parts.push(`how it merges to ${MERGE_MODES[input.mergeMode] ?? input.mergeMode}`);
+  const landing = input.landing as { repo: string; how: string } | undefined;
+  if (landing) parts.push(`how ${landing.repo}'s changes land to ${LANDINGS[landing.how] ?? landing.how}`);
   if (typeof input.review === "string") parts.push(`review to ${input.review}`);
   if (typeof input.leadProfile === "string") parts.push(`the lead's profile to ${input.leadProfile}`);
   if (Array.isArray(input.profiles)) parts.push("its profiles");

@@ -4,6 +4,7 @@
 // merges it; the watch (./watch.ts) follows the base after a merge. `trainArea` takes what the train
 // reaches in other areas and GitHub (./host.ts, and the watch's ./watched.ts), so tests give stand-ins; `area` is the
 // service's own.
+import repoLanding from "../../migrations/202612301830_train_repo_landing.sql" with { type: "text" };
 import history from "../../migrations/202612301700_train_change_history.sql" with { type: "text" };
 import { stopChange, undoChange } from "./actions.ts";
 import ownChanges from "../../migrations/202612301245_train_own_changes.sql" with { type: "text" };
@@ -30,7 +31,11 @@ export function trainArea(deps: TrainDeps, after: AfterDeps = AFTER): Area {
   const threads = deps.threads ?? defaultThreads();
   return {
     name: "train",
-    migrations: [{ name: "202612301245_train_own_changes", sql: ownChanges }, { name: "202612301700_train_change_history", sql: history }],
+    migrations: [
+      { name: "202612301245_train_own_changes", sql: ownChanges },
+      { name: "202612301700_train_change_history", sql: history },
+      { name: "202612301830_train_repo_landing", sql: repoLanding },
+    ],
     abilities: [
       REVIEW_LIMIT_NOTICE, REVIEW_PLANS, REVIEW_MANDATES, REVIEW_FUNDING, REVIEW_PARTIAL, REVIEW_DELIVERY, REVIEW_AUTO_WAIT, REVIEW_KEY_DISPATCH,
       ...(amendmentContract ? [REVIEW_AMEND_REVISION] : []),

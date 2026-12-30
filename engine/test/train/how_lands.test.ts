@@ -1,0 +1,170 @@
+// Whether a repo's changes can land without pull requests (fleetd/hub/train/how_lands), from what GitHub answers the
+// team's App (src/train/how_lands_reads.ts) as a local stand-in gives it. A rule fleetd doesn't know, and a read that
+// fails, never count as "nothing in the way".
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { landingNotes, lookAt, otherHost } from "fleetd/hub/train/how_lands";
+import type { Service } from "../../src/area.ts";
+import { Conditional, Github, Tally } from "../../src/github/client.ts";
+import { landingReads } from "../../src/train/how_lands_reads.ts";
+
+const service = {} as Service;
+const clock = { now: () => Date.UTC(2031, 4, 6, 7, 8, 9) };
+const REPO = "acme/web";
+const PUSH = "on: [push, pull_request]\njobs:\n  test:\n    runs-on: x\n    steps: []\n";
+const PR_ONLY = "on:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: x\n    steps: []\n";
+
+type Classic = Record<string, boolean>;
+/** What the stand-in says of the repo; a number for a read is the status it is refused with. */
+let said: { archived: boolean; main: unknown[] | number; land: unknown[] | number; bypass: Record<number, string | number>; classic: Classic | null; canPush: boolean; noRef?: boolean; refusal?: string };
+let host: { files: [string, string][]; required: string[]; incomplete?: boolean; disabled?: string[] };
+const asked: string[] = [];
+let server: ReturnType<typeof Bun.serve>;
+beforeEach(() => {
+  asked.length = 0;
+  said = { archived: false, main: [], land: [], bypass: {}, classic: null, canPush: true };
+  host = { files: [[".github/workflows/ci.yml", PUSH]], required: [], disabled: [] };
+});
+beforeAll(() => {
+  const answer = (what: unknown) => (typeof what === "number" ? Response.json({ message: said.refusal ?? "Not now" }, { status: what }) : Response.json(what));
+  server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      asked.push(`${request.method} ${path}`);
+      if (path === "/graphql") return answer({ data: { repository: { ref: said.noRef ? null : { branchProtectionRule: said.classic, refUpdateRule: { viewerCanPush: said.canPush } } } } });
+      if (path === `/repos/${REPO}`) return answer({ default_branch: "main", archived: said.archived });
+      if (path === `/repos/${REPO}/rules/branches/main`) return answer(said.main);
+      if (path === `/repos/${REPO}/rules/branches/fleetd/land/1`) return answer(said.land);
+      const set = said.bypass[Number(path.split("/").at(-1))];
+      return answer(typeof set === "string" ? { current_user_can_bypass: set } : (set ?? 404));
+    },
+  });
+});
+afterAll(() => server.stop(true));
+
+const reads = landingReads(
+  {
+    workflowFiles: async () => host.files,
+    ciRules: async () => ({ workflows: false, disabled: host.disabled }),
+    required: async (_service: Service, _team: string, _repo: string, _base: string, fresh?: boolean) => ({ names: host.required, complete: fresh && !host.incomplete }),
+  } as unknown as Parameters<typeof landingReads>[0],
+  async () => ({
+    github: new Github({ api: server.url.origin, web: server.url.origin }, { clock, sleep: async () => {}, team: "t1", kept: new Conditional(), tally: new Tally(() => {}) }),
+    auth: { bearer: "ghs_one" },
+  }),
+);
+const look = async () => lookAt(REPO, await reads.facts(service, "t1", REPO));
+const why = async () => (await look()).cant?.why;
+const rule = (type: string, id = 7) => ({ type, ruleset_id: id, ruleset_source_type: "Repository", ruleset_source: REPO });
+
+test("a repo with no rule in the way can, and is only read", async () => {
+  said.main = ["deletion", "non_fast_forward", "required_status_checks", "required_linear_history"].map((t) => rule(t));
+  host.required = ["test"];
+  expect(await look()).toEqual({ prOnly: [], checks: true });
+  expect(asked.filter((a) => !a.startsWith("GET ") && a !== "POST /graphql")).toEqual([]);
+});
+
+test("a rule that only a pull request meets keeps the repo on them, with the page it is changed on", async () => {
+  said.main = [rule("pull_request")];
+  said.bypass = { 7: "never" };
+  expect((await look()).cant).toEqual({
+    why: "rule_needs_pr",
+    line: "GitHub's rules for main only accept pull requests. An admin of the repo can change that on GitHub.",
+    url: `https://github.com/${REPO}/settings/rules/7`,
+  });
+  // Around it for a pull request's merge alone is not around it for a push.
+  said.bypass = { 7: "pull_requests_only" };
+  expect(await why()).toBe("rule_needs_pr");
+  for (const around of ["always", "exempt"]) {
+    said.bypass = { 7: around };
+    expect(await why()).toBeUndefined();
+  }
+  // A set the App may not read is one it isn't let around.
+  for (const status of [403, 404]) {
+    said.bypass = { 7: status };
+    expect(await why()).toBe("rule_needs_pr");
+  }
+});
+
+test("an organization's rule links to the organization's page", async () => {
+  said.main = [{ type: "pull_request", ruleset_id: 9, ruleset_source_type: "Organization", ruleset_source: "acme" }];
+  expect((await look()).cant?.url).toBe("https://github.com/organizations/acme/settings/rules/9");
+});
+
+test("classic protection counts as the rules do", async () => {
+  said.classic = { requiresApprovingReviews: true };
+  expect((await look()).cant).toMatchObject({ why: "rule_needs_pr", url: `https://github.com/${REPO}/settings/branches` });
+  said.classic = { lockBranch: true };
+  expect(await why()).toBe("no_push");
+  said.classic = {};
+  expect(await why()).toBeUndefined();
+  said.canPush = false;
+  expect(await why()).toBe("no_push");
+  [said.canPush, said.classic] = [true, { requiresCommitSignatures: true }];
+  expect((await look()).cant).toMatchObject({ why: "other_rule", line: expect.stringContaining("Require signed commits") });
+});
+
+test("a refused push counts even without classic protection", async () => {
+  said.canPush = false;
+  expect(await why()).toBe("no_push");
+});
+
+test("a missing base, incomplete requirements or unread workflows cannot clear a repo", async () => {
+  said.noRef = true;
+  await expect(look()).rejects.toThrow();
+  said.noRef = false;
+  host.incomplete = true;
+  await expect(look()).rejects.toThrow();
+  host.incomplete = false;
+  host.disabled = undefined;
+  await expect(look()).rejects.toThrow();
+});
+
+test("a branch the app may not push, a rule fleetd doesn't know and an archived repo keep it on pull requests", async () => {
+  said.main = [rule("update")];
+  expect(await why()).toBe("no_push");
+  said.main = [rule("a_rule_of_next_year")];
+  expect((await look()).cant).toMatchObject({ why: "other_rule", line: expect.stringContaining("a_rule_of_next_year") });
+  said.main = [rule("merge_queue")];
+  expect((await look()).cant?.line).toContain("Require merge queue");
+  [said.main, said.land] = [[], [rule("creation")]];
+  expect((await look()).cant).toMatchObject({ why: "no_push", line: expect.stringContaining("fleetd/land/**: Restrict creations") });
+  said.land = [rule("a_rule_of_next_year")];
+  expect(await why()).toBe("no_push");
+  [said.land, said.archived] = [[], true];
+  expect((await look()).cant).toMatchObject({ why: "no_push", line: expect.stringContaining("archived") });
+});
+
+test("checks that start only on pull requests keep it on them, unless they are switched off", async () => {
+  host.files = [[".github/workflows/ci.yml", PR_ONLY]];
+  expect(await look()).toEqual({ cant: { why: "checks_dont_start", line: "This repo's checks start only on pull requests. They also need to start on pushes to fleetd/land/**." }, prOnly: ["ci.yml"], checks: false });
+  host.required = ["test"];
+  expect((await look()).cant?.line).toBe("test starts only on pull requests. It also needs to start on pushes to fleetd/land/**.");
+  host.files = [[".github/workflows/ci.yml", PR_ONLY.replace("branches: [main]", 'branches: [main, "fleetd/land/**"]')]];
+  expect(await look()).toEqual({ prOnly: [], checks: true });
+  // Another workflow of pull requests alone, which nothing requires, is a note.
+  host.required = [];
+  host.files = [[".github/workflows/ci.yml", PUSH], [".github/workflows/label.yml", PR_ONLY.replace("test:", "label:")]];
+  expect(landingNotes(await look(), true)).toEqual(["In this repo every change is checked before it lands.", "Only pull requests start these workflows, so they won't run here: label.yml."]);
+  // Switched off it checks nothing, and then nothing does.
+  [host.files, host.disabled] = [[[".github/workflows/ci.yml", PR_ONLY]], [".github/workflows/ci.yml"]];
+  expect(landingNotes(await look(), false)).toEqual(["fleetd found no checks in this repo, so review alone decides."]);
+});
+
+test("a read that fails is thrown, never taken for no rule; a plan without rules has none", async () => {
+  said.main = 500;
+  await expect(look()).rejects.toThrow();
+  said.main = 403;
+  await expect(look()).rejects.toThrow();
+  said.refusal = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+  expect(await why()).toBeUndefined();
+  [said.main, said.land, said.refusal] = [[], 500, undefined];
+  await expect(look()).rejects.toThrow();
+  [said.main, said.land, said.bypass] = [[rule("pull_request")], [], { 7: 500 }];
+  await expect(look()).rejects.toThrow();
+});
+
+test("a repo on another host isn't offered it", () => {
+  expect(otherHost("git.cafe/acme/web").cant).toEqual({ why: "host", line: "GitCafe: fleetd can't yet make sure that only it writes the main branch there." });
+});
