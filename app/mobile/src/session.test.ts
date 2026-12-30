@@ -815,13 +815,18 @@ describe("Session", () => {
     session.stop();
   });
 
-  it("keeps FarWindow scroll anchor across bot-switch closeWindow and preserves offset inside a tall reply without viewability rows", async () => {
+  it("preserves reading place across trims, FarWindow jumps, failed jumps, and tall final replies", async () => {
     const { hub, session } = setup();
     const msgs = (start: number, count: number) => Array.from({ length: count }, (_, i) => message(start + i, "a"));
+    const away = (s: Session, key: string) => {
+      s.openChat(SHOP_KEY);
+      s.leaveChat(key);
+      s.closeWindow(key);
+    };
 
-    // 1. FarWindow opened from search/pin: Chat unmount calls leaveChat + closeWindow after switching to another bot.
+    // 1. FarWindow opened from search/pin: unmount calls leaveChat + closeWindow after switching away -> keeps msg35.
     session.openChat(KEY);
-    hub.answer("chat_history", { ...page(msgs(151, 50)), moreBefore: true });
+    hub.answer("chat_history", { ...page(msgs(151, 50)), moreBefore: true, state: { ...snapshot.chats[0], lastSeq: 200 } });
     await flush();
     const around = session.openAround(KEY, "msg40");
     hub.answer("chat_history", { ...page(msgs(15, 50)), moreBefore: true, moreAfter: true });
@@ -830,28 +835,98 @@ describe("Session", () => {
     session.scrolledTo(KEY, { rows: 30, oldestSeq: 35, anchorId: "msg35", windowed: true, newestSeq: 200 });
     expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg35" });
 
-    session.openChat(SHOP_KEY);
-    session.leaveChat(KEY);
+    away(session, KEY);
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg35" });
+
+    // A failed jump to another pin while in FarWindow msg35 does not wipe msg35.
+    session.openChat(KEY);
+    const badJumpFromFar = session.openAround(KEY, "msg10");
+    hub.fail("chat_history", "unavailable", "busy");
+    await badJumpFromFar;
     session.closeWindow(KEY);
     expect(session.scrollPlace(KEY)).toEqual({ restoreId: "msg35" });
 
-    // Explicitly closing the window while viewing KEY (e.g. Back to newest) clears the saved FarWindow place.
-    session.openChat(KEY);
+    // Reopening FarWindow msg35 and explicitly closing it (Back to newest) clears the saved window place.
+    const reopenAround = session.openAround(KEY, "msg35");
+    hub.answer("chat_history", { ...page(msgs(15, 50)), moreBefore: true, moreAfter: true });
+    await reopenAround;
     session.closeWindow(KEY);
     expect(session.scrollPlace(KEY)).toBeUndefined();
 
-    // 2. Tall reply where no row reaches 60% viewability: oldestSeq/anchorId stay undefined, but intact messages keep { at }.
+    // A failed jump to an older pin while scrolled up in normal history preserves the reading position.
+    session.scrolledTo(KEY, { offset: 640, newestSeq: 200, windowed: false });
+    session.scrolledTo(KEY, { rows: 16, oldestSeq: 185, anchorId: "msg185", newestSeq: 200, windowed: false });
+    expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 16 } });
+    const badJump = session.openAround(KEY, "msg40");
+    hub.fail("chat_history", "unavailable", "busy");
+    await badJump;
+    session.closeWindow(KEY);
+    away(session, KEY);
+    expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 16 } });
+
+    // An in-flight jump cancelled by switching bots before chat_history answers also keeps the reading position.
+    session.openChat(KEY);
+    const inflight = session.openAround(KEY, "msg40");
+    away(session, KEY);
+    hub.answer("chat_history", { ...page(msgs(15, 50)), moreBefore: true, moreAfter: true });
+    await inflight;
+    expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 16 } });
+    session.stop();
+
+    // 2. Tall final reply across trim (121 -> 120), without viewability rows (pure offset) and with failed jump.
     const { hub: hub2, session: s2 } = setup();
     s2.openChat(KEY);
-    hub2.answer("chat_history", page([message(1, "hi"), message(2, "A long reply.\n".repeat(100))]));
-    await flush();
-    s2.scrolledTo(KEY, { offset: 500, newestSeq: 2, windowed: false });
-    s2.openChat(SHOP_KEY);
-    s2.leaveChat(KEY);
-    s2.closeWindow(KEY);
+    for (const end of [150, 100, 50]) {
+      const load = end === 150 ? undefined : s2.loadOlder(KEY);
+      hub2.answer("chat_history", { ...page(msgs(end - 49, 50)), moreBefore: end > 50, state: { ...snapshot.chats[0], lastSeq: 150 } });
+      await load;
+      await flush();
+    }
+    s2.scrolledTo(KEY, { offset: 0, newestSeq: 150 });
+    away(s2, KEY);
+    hub2.link.frame({
+      t: "event",
+      seq: 20,
+      at: AT,
+      type: "chat.message",
+      data: { projectRef: REF, message: message(151, "Long reply.\n".repeat(100)) },
+    });
+    s2.openChat(KEY);
+    expect(s2.state.chats[KEY]?.messages.length).toBe(121);
+    s2.scrolledTo(KEY, { offset: 500, newestSeq: 151, windowed: false });
+    expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 0 } });
+    // Switching away trims unrelated oldest message 31 -> 32; tall reply 151 is still intact at offset 500.
+    away(s2, KEY);
+    expect(s2.state.chats[KEY]?.messages.length).toBe(120);
+    expect(s2.state.chats[KEY]?.messages[0]?.seq).toBe(32);
     expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 0 } });
 
-    session.stop();
+    // Failed jump while scrolled into that tall final reply preserves offset 500 across the next switch.
+    s2.openChat(KEY);
+    const tallFail = s2.openAround(KEY, "msg10");
+    hub2.fail("chat_history", "unavailable", "busy");
+    await tallFail;
+    s2.closeWindow(KEY);
+    away(s2, KEY);
+    expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 0 } });
+
+    // 3. Tall final reply with viewport-coverage viewability recorded at offset 0 before scrolling to 500:
+    // survives both trim (instant { at }) and a newer reply arriving while away (fallback { restoreId: "msg151" }).
+    s2.openChat(KEY);
+    s2.scrolledTo(KEY, { offset: 0, newestSeq: 151, windowed: false });
+    s2.scrolledTo(KEY, { rows: 1, oldestSeq: 151, anchorId: "msg151", newestSeq: 151, windowed: false });
+    s2.scrolledTo(KEY, { offset: 500, newestSeq: 151, windowed: false });
+    away(s2, KEY);
+    expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 1 } });
+    hub2.link.frame({
+      t: "event",
+      seq: 21,
+      at: AT,
+      type: "chat.message",
+      data: { projectRef: REF, message: message(152, "follow-up") },
+    });
+    expect(s2.scrollPlace(KEY)).toEqual({ restoreId: "msg151" });
+
     s2.stop();
   });
 });

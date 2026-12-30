@@ -599,8 +599,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [reading, atNewest, lastSeq, chat.loaded, chatKey, session]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
   const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
-  const seen = useRef({ reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq });
-  seen.current = { reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq };
+  const seen = useRef({ reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq });
+  seen.current = { reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq };
   const readSeen = useCallback(() => {
     if (drawerOpenRef.current || session.openKey !== seen.current.chatKey) return;
     const seq = seenSeq(onScreen.current);
@@ -621,29 +621,47 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       }
     });
   }, [drawer, readSeen, session]);
-  // FlatList takes these once.
-  const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-    onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
-    // What shows, for the cache and in-session switching: the thread opens on it again after closing or switching bots.
-    const rows = viewableItems.reduce((n, v) => Math.max(n, (v.index ?? 0) + 1), 0);
-    let oldest: { seq: number; messageId: string } | undefined;
-    for (const r of onScreen.current) {
-      if (r.t === "item" && r.item.message !== undefined && (oldest === undefined || r.item.message.seq < oldest.seq)) {
-        oldest = r.item.message;
-      }
-    }
-    if (rows > 0) {
-      session.scrolledTo(seen.current.chatKey, {
-        rows,
-        oldestSeq: oldest?.seq,
-        anchorId: oldest?.messageId,
-        newestSeq: seen.current.newestSeq,
-        windowed: seen.current.windowed,
-      });
-    }
-    readSeen();
-  }).current;
-  const viewability = useRef({ itemVisiblePercentThreshold: 60, minimumViewTime: 300 }).current;
+  // FlatList takes these once. Read receipts stay on the 60% / 300ms threshold; scroll tracking uses viewport coverage
+  // (>=1%, 0ms) so tall replies (>1.67x viewport height) and quick scrolls still record their anchor message.
+  const visibleScroll = useRef<{ rows: number; oldest: { seq: number; messageId: string } | undefined } | null>(null);
+  const recordVisibleScroll = useCallback(() => {
+    const v = visibleScroll.current;
+    if (v === null || v.rows <= 0 || !seen.current.placed) return;
+    session.scrolledTo(seen.current.chatKey, {
+      rows: v.rows,
+      oldestSeq: v.oldest?.seq,
+      anchorId: v.oldest?.messageId,
+      newestSeq: seen.current.newestSeq,
+      windowed: seen.current.windowed,
+    });
+  }, [session]);
+  const viewabilityPairs = useRef([
+    {
+      viewabilityConfig: { itemVisiblePercentThreshold: 60, minimumViewTime: 300 },
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+        onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
+        readSeen();
+      },
+    },
+    {
+      viewabilityConfig: { viewAreaCoveragePercentThreshold: 1, minimumViewTime: 0 },
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+        const rows = viewableItems.reduce((n, v) => Math.max(n, (v.index ?? 0) + 1), 0);
+        let oldest: { seq: number; messageId: string } | undefined;
+        for (const v of viewableItems) {
+          const r = v.item as ThreadRow;
+          if (r.t === "item" && r.item.message !== undefined && (oldest === undefined || r.item.message.seq < oldest.seq)) {
+            oldest = r.item.message;
+          }
+        }
+        visibleScroll.current = rows > 0 ? { rows, oldest } : null;
+        recordVisibleScroll();
+      },
+    },
+  ]).current;
+  useEffect(() => {
+    if (placed) recordVisibleScroll();
+  }, [placed, recordVisibleScroll]);
   useEffect(() => {
     if (reading) readSeen();
   }, [reading, readSeen]);
@@ -1153,8 +1171,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
               onContentSizeChange={onContentSize}
               maintainVisibleContentPosition={hold}
-              onViewableItemsChanged={onViewable}
-              viewabilityConfig={viewability}
+              viewabilityConfigCallbackPairs={viewabilityPairs}
               // Upside down, iOS's own status-bar tap would go to the newest end: StatusBarTap takes it instead.
               scrollsToTop={false}
               renderScrollComponent={renderScroll}
