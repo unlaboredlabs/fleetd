@@ -191,7 +191,7 @@ const ms = (t: number) => Math.round(t);
  * restart, which takes over the task's thread and its worktree, and whose agent gets the handoff after its brief.
  * `on`: the computer its start was checked for and its slot taken on.
  */
-async function launchTask(service: Service, team: string, task: Task, holder: string, on: string, handoff?: string, steer?: HeldSteer): Promise<Launched> {
+async function launchTask(service: Service, team: string, task: Task, holder: string, on: string, handoff?: string, steer?: HeldSteer, hasBrief?: boolean): Promise<Launched> {
   const { db, clock } = service;
   const filled = seams(service);
   const r = task.projectRef;
@@ -395,7 +395,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
         ...(got.helpers ? { helpers: true } : {}),
       });
   let prompt = rendered.first;
-  if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
+  if (handoff !== undefined) prompt = hasBrief ? handoff : `${prompt}\n\n${handoff}`;
   const from = handoff !== undefined ? task.threadRef?.threadId : undefined;
   let workspace: SessionWorkspace | undefined;
   if (baseBranch !== undefined) {
@@ -589,7 +589,7 @@ export const linked = (service: Service): Machines => ({
     return waitWords(tx, task, machineId, reason);
   },
   // Its slot is taken for the workspace (`starts`); from here on it is its bot's.
-  launch: (team, task, handoff, steer, holder, on) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, on, handoff, steer))),
+  launch: (team, task, handoff, steer, holder, on, hasBrief) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, on, handoff, steer, hasBrief))),
   handoff: ready,
   since: store.liveSince,
   resume: { run: resumeRun, send: (team, task, monitor) => viewing(byBot(task.projectRef), () => reached(() => resumeTask(service, team, task, monitor))) },

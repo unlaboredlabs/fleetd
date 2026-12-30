@@ -70,6 +70,7 @@ import { FOLDER_COPY_JOB, hasGitHubRepo } from "./folders.ts";
 import { hasFallbackPlace } from "./place.ts";
 import { providedOn } from "../plugs.ts";
 import { notStartedWords } from "../plugs/leads.ts";
+import { outage, outageWait } from "../projects/outage.ts";
 import { servedBy } from "../projects/connections.ts";
 import { kept, repos } from "../projects/store.ts";
 import { resumeLater } from "../projects/intro.ts";
@@ -375,6 +376,13 @@ async function afterEnd(run: Run, event: HubEvent, own: StoredLead | undefined, 
   const thread = event.threadId ?? (event.data as { threadId?: string } | undefined)?.threadId;
   const on = own ? threadOf(own).machineId : undefined;
   if (own && event.type === "thread.failed" && await switchCapacity(run, own, event)) return;
+  // Older nodes may report an HTTP 503 as an unclassified error, which leadEnd treats as fatal.
+  if (!found && own && outage(event)) {
+    const lost = unansweredTurn(event);
+    if (lost && !await stoppedSince(tx, own.projectRef, event.seq)) {
+      return carryOn(run, own.projectRef, threadOf(own), event, lost, "The model was unavailable. Continue the interrupted turn without repeating completed actions.");
+    }
+  }
   if (own && endsRecovery(event)) await finishRecovery(tx, own.projectRef, event.type === "thread.completed" ? { thread: threadOf(own), seq: event.seq } : undefined);
   if (stop && own) return saidStopped(run, own, event, stop, over);
   if (!found) {
@@ -488,7 +496,7 @@ const stalledRun = (event: HubEvent): string | undefined => {
 const unansweredTurn = (event: HubEvent): { run: string; model?: string } | undefined => {
   const data = event.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown } } | undefined;
   const model = typeof data?.model === "string" ? data.model : undefined;
-  const failed = data?.error?.class === "overloaded" || data?.error?.class === "network";
+  const failed = data?.error?.class === "overloaded" || data?.error?.class === "network" || outage(event);
   if (typeof data?.runId !== "string" || !(failed || (data.reason === "stalled" && model !== undefined))) return undefined;
   return { run: data.runId, ...(model === undefined ? {} : { model }) };
 };
@@ -513,7 +521,7 @@ async function carries(tx: Tx, r: ProjectRef, at: ThreadRef, seq: number, lost: 
 
 /**
  * A lead whose provider doesn't answer carries on after every turn lost to it, as an agent does, however long that lasts
- * (the hub's leads/loops.ts): at once after the first, then after 1, 2, 4, 8 and each 15 minutes. The chat says so once,
+ * (the hub's leads/loops.ts). During a model outage it waits even before the first retry. The chat says so once,
  * until a turn completes.
  */
 async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef, event: HubEvent, lost: { run: string; model?: string }, text: string): Promise<void> {
@@ -526,8 +534,9 @@ async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef,
     return;
   }
   const n = (await carries(tx, r, at, event.seq, true)) ?? 1;
+  const wait = await outageWait(tx, event);
   if (n > 1) {
-    await addJob(tx, UNANSWERED_JOB, { projectRef: r, seq: event.seq, text }, unansweredWaitMs(n - 1) / 1000);
+    await addJob(tx, UNANSWERED_JOB, { projectRef: r, seq: event.seq, text }, (wait ?? unansweredWaitMs(n - 1)) / 1000);
     return;
   }
   const name = lost.model === undefined ? undefined : await servedBy(tx, lost.model);
@@ -536,7 +545,8 @@ async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef,
     : [stalledLine(true), `lead_stalled:${stalled}`];
   await recordActivity(tx, clock, r, { kind: "lead", tone: "warning", label, text: label, source });
   if (stalled !== undefined) await keepStopped(tx, clock, r, label, source);
-  await wakeLead(tx, clock, r, { kind: "line", line: "cut_off", text, fold: `cut_off:${event.seq}` });
+  if (wait !== undefined) await addJob(tx, UNANSWERED_JOB, { projectRef: r, seq: event.seq, text }, wait / 1000);
+  else await wakeLead(tx, clock, r, { kind: "line", line: "cut_off", text, fold: `cut_off:${event.seq}` });
 }
 
 export const UNANSWERED_JOB = "leads.unanswered";
