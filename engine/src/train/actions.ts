@@ -32,7 +32,7 @@ export async function actions(tx: Tx, caller: Caller, project: ProjectRef, pr: P
   if (isGitHubRepo(repo) && (!isOwn(number) || hasThreads)) can.push("comment");
   if (await stopping(tx, repo, number)) return can;
   if (!isOwn(number) && (markedBatch(pr.branch, body) || await activeBatch(tx, repo, number))) return can;
-  if (isGitHubRepo(repo) && change?.state !== "merging" && (!isOwn(number) || pr.state !== "closed" || pr.hostPr)) can.push("open_on_host");
+  if (isGitHubRepo(repo) && change?.state !== "merging" && (!isOwn(number) || pr.hostPr || pr.state === "open" || pr.state === "draft")) can.push("open_on_host");
   if (pr.state === "merged") {
     if (isGitHubRepo(repo) && !(await previousUndo(tx, repo, number))?.queued) can.push("undo");
   } else if (pr.state !== "closed" && change?.state !== "merging") {

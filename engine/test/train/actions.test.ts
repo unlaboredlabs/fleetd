@@ -538,10 +538,12 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
     // The next train read retries a request that never reached GitHub. Its
     // response is lost too, so another read finds the existing draft by marker.
     await expect(github.pull(service, a, repo, number)).rejects.toThrow("lost answer");
+    draft!.base.ref = "release"; // A retarget before the retry must not disconnect the original draft.
     const url = prUrl(repo, hostNumber);
     expect(await open()).toMatchObject({ url });
     expect(await open()).toMatchObject({ url });
     expect(opens).toBe(2);
+    draft!.base.ref = "main";
     expect((await submit(hostNumber)).changeId).toBe(direct.changeId);
     const after = [prUrl(repo, 83)];
     expect((await enqueue(train, service, a, projectRef, { workstreamId, prUrl: url, after })).after).toEqual(after);
@@ -569,26 +571,20 @@ ownTest("a lost draft response recovers the same PR, and its number, reviews and
   }
 }));
 
-ownTest("a draft merged into a different branch holds the change, and a landed change can still open a draft", async ({ a }) => viewing(bySystem("train test"), async () => {
+ownTest("a merge to a different branch holds the change, and a recovered historical draft gets a fresh close job", async ({ a }) => viewing(bySystem("train test"), async () => {
   const tip = sha("a", 3);
   const landed = sha("c", 3);
   const refs = new Map([["second", sha("e", 4)], ["main", sha("d", 5)]]);
-  let opened = 0;
+  const id = crypto.randomUUID();
+  const head = `fleetd/scratch/draft-${id}/head`, base = `fleetd/scratch/draft-${id}/base`;
+  refs.set(head, landed);
+  refs.set(base, "b".repeat(40));
+  pr(a, 39, { body: `<!-- fleetd-draft:${id} -->`, head: { ref: head, sha: landed, repo: { full_name: repo } }, base: { ref: base } });
   const github = withOwn({
     ...deps.github,
-    createBranch: async (_s, _t, _r, name, sha) => { refs.set(name, sha); },
     branchSha: async (_s, _t, _r, name) => {
       if (!refs.has(name)) throw new GithubError("Missing", 404);
       return refs.get(name)!;
-    },
-    openPull: async (_s, _t, _r, branch, base, _title, body, draft) => {
-      expect(draft).toBe(true);
-      opened++;
-      expect(body).toContain(`Landed as ${landed}`);
-      expect(refs.get(branch)).toBe(landed);
-      expect(refs.get(base)).toBe("b".repeat(40));
-      pr(a, 39, { body, head: { ref: branch, sha: landed, repo: { full_name: repo } }, base: { ref: base } });
-      throw new Error("lost answer");
     },
   }, {
     defaultBranch: async () => "main", files: async () => [], point: async () => {}, advance: async () => {}, make: async () => tip,
@@ -607,6 +603,7 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
       await tx`update own_changes set host_marker = gen_random_uuid(), host_pr = 38 where number = ${n}`;
       await own.pushed(tx, repo, m, tip);
       await own.landed(tx, repo, m, landed, clock.now());
+      await tx`update own_changes set host_marker = ${id} where number = ${m}`;
       const reused = await make("second");
       await own.pushed(tx, repo, reused, refs.get("second")!);
       return [n, m, reused] as const;
@@ -614,11 +611,14 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     expect(await github.pull(service, a, repo, first)).toMatchObject({ merged: false, labels: [{ name: "hold" }] });
     const ada = await client(a, "operate", true, [live.httpPort]);
     const input = { repo, number: second };
-    expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("open_on_host");
-    expect(await ada.call("pr_open_on_host", input)).toHaveProperty("refused");
-    refs.delete("second");
-    // The client never retries. Another instance must recover the draft and drop both refs.
+    // A worker that already read the old state is about to remove its claimed job.
+    await service.db.transaction(a, async (tx) => {
+      await tx`insert into jobs (kind, data, due_at, claim) values ('train.close_draft', ${input}::jsonb, now(), gen_random_uuid())`;
+    });
+    expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
+    await db.admin`delete from jobs where team_id = ${a} and kind = 'train.close_draft' and claim is not null`;
     expect(await db.admin`select 1 from jobs where team_id = ${a} and kind = 'train.close_draft'`).toHaveLength(1);
+    refs.delete("second");
     const worker = await instance(db, "recover", { clock, areas });
     try {
       await drain([worker]);
@@ -631,7 +631,7 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
     expect(await service.db.transaction(a, (tx) => own.get(tx, repo, second))).toMatchObject({ hostPr: 39, hostClosed: true });
     expect((await service.db.transaction(a, (tx) => own.get(tx, repo, reused)))?.hostPr).toBeUndefined();
     expect(await ada.call("pr_open_on_host", input)).toMatchObject({ url: prUrl(repo, 39) });
-    expect(opened).toBe(1);
+    expect((await ada.call<PrGetOutput>("pr_get", input)).can).toContain("open_on_host");
     expect(hubOf(a).pulls.get(39)?.state).toBe("closed");
     expect([...refs.keys()]).toEqual(["main"]);
   } finally {
@@ -639,17 +639,21 @@ ownTest("a draft merged into a different branch holds the change, and a landed c
   }
 }));
 
-for (const order of ["linked first", "lost before sending", "lost after creation", "old marker", "withdrawn"]) {
-  ownTest(`opening a direct change on GitHub, ${order}, keeps one draft`, async ({ a }) => viewing(bySystem("train test"), async () => {
+for (const order of ["linked first", "lost before sending", "lost after creation", "lost with 422", "old marker", "withdrawn"]) {
+  ownTest(`opening a direct change on GitHub, ${order}, never creates a PR after landing`, async ({ a }) => viewing(bySystem("train test"), async () => {
     const tip = sha("a", 1), base = sha("b", 1);
     const refs = new Map([["main", base], ["work", tip]]);
+    let createdRefs = 0;
     const number = await one.service.db.transaction(a, async (tx) => {
       await tx`insert into trains(repo, machine_id, project_id, watch_since_ms) values (${repo}, 'm1', 'p1', 0)`;
       const { change } = await own.handIn(tx, { repo, branch: "work", base: "main", title: "Cart", body: "", draft: false }, clock.now());
       await own.pushed(tx, repo, change.number, tip);
       if (order === "old marker") {
         await own.landed(tx, repo, change.number, tip, clock.now());
-        await tx`update own_changes set host_marker = gen_random_uuid() where number = ${change.number}`;
+        const id = crypto.randomUUID();
+        await tx`update own_changes set host_marker = ${id} where number = ${change.number}`;
+        refs.set(`fleetd/scratch/draft-${id}/head`, tip);
+        refs.set(`fleetd/scratch/draft-${id}/base`, base);
       }
       return change.number;
     });
@@ -665,11 +669,12 @@ for (const order of ["linked first", "lost before sending", "lost after creation
       },
       contains: async (_s, _t, _r, from, to) => from === to,
       commit: async () => ({ tree: tip, parents: [base] }),
-      createBranch: async (_s, _t, _r, name, at) => { refs.set(name, at); },
+      createBranch: async (_s, _t, _r, name, at) => { createdRefs++; refs.set(name, at); },
       openPull: async (_s, _t, _r, branch, target, _title, body) => {
         const racing = branch === "work" && order.startsWith("lost");
         if (racing) await land();
         if (racing && order === "lost before sending") throw new Error("offline");
+        if (racing && order === "lost with 422") throw new GithubError("No commits", 422);
         const n = 70 + hubOf(a).pulls.size;
         pr(a, n, { body, head: { ref: branch, sha: tip, repo: { full_name: repo } }, base: { ref: target } });
         if (racing) throw new Error("lost reply");
@@ -682,6 +687,17 @@ for (const order of ["linked first", "lost before sending", "lost after creation
       const open = (n = number) => ada.call<{ url: string }>("pr_open_on_host", { repo, number: n });
       const url = prUrl(repo, 70);
       if (order.startsWith("lost")) expect(await open()).toHaveProperty("refused");
+      if (["lost before sending", "old marker", "lost with 422"].includes(order)) {
+        if (order === "lost before sending") await drain([live]);
+        if (order === "lost with 422") await db.admin`update jobs set claim = gen_random_uuid() where team_id = ${a} and kind = 'train.close_draft'`;
+        expect(await open()).toMatchObject({ refused: { code: "invalid", message: "This change has already landed." } });
+        await db.admin`delete from jobs where team_id = ${a} and kind = 'train.close_draft' and claim is not null`;
+        await drain([live]);
+        expect(hubOf(a).pulls.size).toBe(0);
+        expect(createdRefs).toBe(0);
+        expect([...refs.keys()]).toEqual(["main", "work"]);
+        return;
+      }
       if (order !== "lost after creation") expect(await open()).toEqual({ url });
       if (order === "withdrawn") {
         expect(await ada.call("pr_withdraw", { repo, number })).toMatchObject({ ok: true });
@@ -703,7 +719,7 @@ for (const order of ["linked first", "lost before sending", "lost after creation
   }));
 }
 
-ownTest("a historical draft includes both commits when main fast-forwards to the writer's tip", async ({ a }) => viewing(bySystem("train test"), async () => {
+ownTest("no new draft is offered after main fast-forwards to the writer's tip", async ({ a }) => viewing(bySystem("train test"), async () => {
   const base = sha("a", 1), first = sha("b", 2), tip = sha("c", 3);
   const refs = new Map([["main", tip], ["work", tip]]);
   const github = withOwn({
@@ -714,11 +730,6 @@ ownTest("a historical draft includes both commits when main fast-forwards to the
     },
     contains: async (_s, _t, _r, from, to) => from === to,
     commit: async () => ({ tree: tip, parents: [first] }),
-    createBranch: async (_s, _t, _r, name, at) => { refs.set(name, at); },
-    openPull: async (_s, _t, _r, head, target) => {
-      expect([refs.get(target), refs.get(head)]).toEqual([base, tip]);
-      return 40;
-    },
   }, { defaultBranch: async () => "main", files: async () => [], drop: async () => {}, point: async () => {}, advance: async () => {}, make: async () => tip });
   const live = await instance(db, "fast-forward", { clock, areas: AREAS.map((area) => area.name === "train" ? trainArea({ ...deps, github }) : area) });
   try {
@@ -731,7 +742,9 @@ ownTest("a historical draft includes both commits when main fast-forwards to the
     });
     expect((await github.pull(live.service, a, repo, number)).merge_commit_sha).toBe(tip);
     const ada = await client(a, "operate", true, [live.httpPort]);
-    expect(await ada.call("pr_open_on_host", { repo, number })).toMatchObject({ url: prUrl(repo, 40) });
+    expect((await ada.call<PrGetOutput>("pr_get", { repo, number })).can).not.toContain("open_on_host");
+    expect(await ada.call("pr_open_on_host", { repo, number })).toMatchObject({ refused: { code: "invalid", message: "This change has already landed." } });
+    expect(hubOf(a).pulls.size).toBe(0);
   } finally {
     await live.stop();
   }
