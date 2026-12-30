@@ -26,7 +26,7 @@
 import type { Task, TaskFile, TaskResult, ThreadRef, WorkStep } from "fleetd/contracts";
 import { cursorOf, fitPage, stepOf, WORK_PAGE_MAX_BYTES } from "fleetd/hub/agents/paging";
 import { parts as partsOf } from "fleetd/hub/chat/parts";
-import { fullResultText, resultText, TAIL_MAX } from "fleetd/hub/tasks/render";
+import { resultText, TAIL_MAX } from "fleetd/hub/tasks/render";
 import { commitsArgv, commitsOf, filesArgv, filesOf, KEPT_FOR_MS, KEPT_STEPS, keptPage, keptSteps, pathBatches } from "fleetd/hub/tasks/kept_rules";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -36,7 +36,7 @@ import { cmdCheck } from "../chat/cmd.ts";
 import { wholeReply } from "../plugs/tasks.ts";
 import { executors } from "./executor/index.ts";
 import { within } from "./resume.ts";
-import { retold } from "./quiet_end.ts";
+import { retold, wholeResult } from "./quiet_end.ts";
 import { emit, KEEP, type Keep, keptThen, locked, type Whole, write } from "./tasks.ts";
 
 export { KEEP };
@@ -111,9 +111,9 @@ async function fill(service: Service, team: string, clock: Clock, ended: Task & 
     if (!stillEnded(now, ended.endedAt ?? "") || !now.result) return;
     // What the end made the result from: its whole when the tail was cut, else the tail itself.
     const [was] = await tx<{ full: string | null }[]>`select full_result as full from tasks where n = ${n}`;
-    if (text.length <= (was?.full ?? now.result.tail).length) return;
+    if (text.length <= (whole.before ? now.result.tail : was?.full ?? now.result.tail).length) return;
     const tail = resultText(text, TAIL_MAX);
-    const full = fullResultText(text);
+    const full = wholeResult(whole.before, text);
     const parts = await show(tx, now.projectRef, partsOf(tail));
     const { parts: _was, ...rest } = now.result;
     const result: TaskResult = { ...rest, tail, ...(parts?.some((p) => p.block !== undefined) ? { parts } : {}) };

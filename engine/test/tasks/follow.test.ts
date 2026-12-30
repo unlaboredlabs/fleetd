@@ -12,10 +12,11 @@ import * as store from "../../src/tasks/executor/store.ts";
 import { stopsSettled } from "../../src/tasks/follow.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
 import { FOLLOW } from "../../src/tasks/tasks.ts";
+import { taskList } from "../../src/tasks/calls/list.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { instance, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
-import { type Answer, LATER, type Machine, online, running, session, snapshot, settleTasks, launchAgent } from "./machine.ts";
+import { type Answer, LATER, type Machine, online, running, completed, session, snapshot, settleTasks, launchAgent } from "./machine.ts";
 
 let db: TestDb;
 let one: Instance;
@@ -65,6 +66,46 @@ const launches = (m: Machine) => m.calls.filter((call) => call.op === "launch") 
 const live = (t: TestTeam, via: Instance) => until(async () => (await via.service.db.transaction(t.id, (tx) => store.liveSince(tx, "devbox")))?.caughtUp, "the machine caught up");
 const ended = (sessionId: string, runId: string, status: "failed" | "interrupted", end: "exited" | "requested"): SessionSummary =>
   session(sessionId, { status, latestRun: { id: runId, status, ordinal: 1, endedAt: LATER, end }, latestAssistantTail: "Halfway there.", updatedAt: LATER });
+
+test.each([false, true])("a Monitor wake leaves the report and closing note for the lead once each (read early: %s)", async (early) => {
+  const t = await a(early ? "monitor-read" : "monitor-report");
+  const report = "Order report. " + "Details. ".repeat(260) + "One mismatch.";
+  const note = "Monitor finished.";
+  const node = launchAgent({
+    onCall: call => call.op === "follow" ? {
+      kind: "snapshot", summary: completed(call.sessionId, "first"), items: [], runs: [], truncated: false,
+      messages: [{ id: "report", runId: "first", role: "assistant", text: report, createdAt: LATER }],
+    } : "default",
+  });
+  const m = await online(t, 0, node.answer);
+  await live(t, two);
+  const task = await starts(two.service).create(t.id, { projectRef: t.projectRef, workstreamId: t.workstreamId, title: "Check orders", kind: "read", prompt: "Check the orders." });
+  await starts(two.service).start(t.id, task.taskId);
+  const { sessionId, runId } = launches(m)[0]!;
+  const read = () => taskList(one.service, t.id, { projectRef: t.projectRef, agent: { kind: "lead" }, by: "lead:devbox/p1" }, { taskId: task.taskId });
+  node.say(m, { ...completed(sessionId, runId), latestAssistantTail: "…" + report.slice(-1999), watchingUntil: new Date(clock.now() + 60_000).toISOString() });
+  await t.said(2);
+  await work(two);
+  expect((await read()).fullResult).toBe(report);
+  const first = await t.wakes();
+  expect(first.map(w => w.line)).toEqual(["quiet"]);
+  if (early) await db.admin`delete from lead_triggers where team_id = ${t.id}`;
+
+  clock.at++;
+  node.say(m, running(sessionId, "monitor"));
+  await t.said(3);
+  await work(one);
+  node.say(m, { ...completed(sessionId, "monitor"), latestAssistantTail: note });
+  await t.said(4);
+  await work(two);
+  m.node.close();
+  const last = await t.wakes();
+  expect(last.at(-1)?.line).toBe("task_result");
+  const lines = [...(early ? first : []), ...last].map(w => w.text).join("\n");
+  for (const text of ["Order report.", "One mismatch.", note]) expect(lines.split(text), text).toHaveLength(2);
+  expect(lines).toContain("fullResult");
+  expect((await read()).fullResult).toBe(`${report}\n\n${note}`);
+});
 
 test("a task whose run died is queued to recover, with why and when, and until then nothing tries it: no message, no launch in a new thread", async () => {
   const t = await a("dies");

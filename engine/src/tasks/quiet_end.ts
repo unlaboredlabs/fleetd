@@ -11,7 +11,7 @@
 //   sweep only while the team has quiet ends left: a team with none has no job, so idle workspaces cost nothing.
 import { isReviewer } from "../train/plan.ts";
 import type { ProjectRef, Task, TaskResult } from "fleetd/contracts";
-import { endWakesLead, FULL_RESULT_CAP, newPr, taskResultLines, taskTurnLines } from "fleetd/hub/tasks/render";
+import { endWakesLead, FULL_RESULT_CAP, fullResultText, newPr, taskResultLines } from "fleetd/hub/tasks/render";
 import type { Clock } from "fleetd/shared/clock";
 import { type JobHandler, numberOf, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
@@ -49,8 +49,31 @@ function resultLines(task: Task, result: TaskResult, escalated: boolean, waits: 
   return lines;
 }
 
-/** The lines of a task's end, folded per task: a newer one stands in for one its lead hasn't read yet. */
+/** A better copy of the same turn (fill or the quiet sweep) replaces its pending line. */
 const foldOf = (taskId: string) => `task:${taskId}`;
+
+/** A new turn must leave the previous turn's unread line in place. Keep its text for agents too,
+ * even if the lead took the quiet line while the task was waiting. */
+export async function previousReport(tx: Tx, task: Task): Promise<string | undefined> {
+  if (!task.result || task.helperOf) return;
+  const r = task.projectRef;
+  const [previous] = await tx<{ full: string | null }[]>`
+    with pending as (
+      update lead_triggers set trigger = trigger - 'fold'
+      where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${foldOf(task.taskId)}
+      returning 1
+    )
+    select full_result as full from tasks where n = ${numberOf("T", task.taskId) ?? null}
+      and (quiet_end_at is not null or exists (select 1 from pending))`;
+  return previous ? previous.full ?? task.result.tail : undefined;
+}
+
+/** Only the latest turn goes in result.tail and its wake. The per-task read keeps both turns. */
+export function wholeResult(before: string | undefined, text: string): string | undefined {
+  if (!before) return fullResultText(text);
+  const both = [before, text].filter(Boolean).join("\n\n");
+  return fullResultText(both) ?? both;
+}
 
 const resultIdentity = (task: Task, result: TaskResult) => task.kind === "read" && result.status === "done"
   ? { researchResult: `${task.workstreamId}:${task.taskId}:${result.at}` } : {};
@@ -91,7 +114,7 @@ export async function endTold(tx: Tx, clock: Clock, task: Task, result: TaskResu
     return;
   }
   await tx`update tasks set quiet_end_at = ${result.at}, quiet_pr = ${prBefore ?? null}, quiet_idle = false where n = ${n}`;
-  await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "quiet", workstreamId: task.workstreamId, text: taskTurnLines(task.taskId, task.title, result, waits), fold });
+  await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "quiet", workstreamId: task.workstreamId, text: resultLines(task, result, escalated, waits, fullResult), fold });
   await sweepDue(tx);
 }
 
@@ -105,15 +128,14 @@ export async function endsUntold(tx: Tx, r: ProjectRef): Promise<Set<string>> {
 
 /**
  * Task `task`'s result made again (`result`, its reply read whole, ./kept.ts): the line of its end still held for its
- * lead's wake says it in its place, unless that wake went already. A quiet line of a turn stays: the sweep that makes
- * it final reads the result again. `escalated`: the line said the task was not resumed.
+ * lead's wake says it in its place, unless that wake went already. `escalated`: the line said the task was not resumed.
  */
 export async function retold(tx: Tx, clock: Clock, task: Task, result: TaskResult, escalated: boolean, fullResult?: string): Promise<void> {
   const r = task.projectRef;
   // A reply's line keeps saying what the task still waits on.
   const text = resultLines(task, result, escalated, await stillWaits(tx, clock, task, result, escalated), fullResult);
   await tx`update lead_triggers set trigger = jsonb_set(trigger, '{text}', to_jsonb(${text}::text))
-    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${foldOf(task.taskId)} and trigger ->> 'line' = 'task_result'`;
+    where machine_id = ${r.machineId} and project_id = ${r.projectId} and trigger ->> 'fold' = ${foldOf(task.taskId)}`;
 }
 
 /**

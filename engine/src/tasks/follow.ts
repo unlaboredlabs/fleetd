@@ -57,7 +57,7 @@ import { decideAnnounceOnly, isAnnounceOnly } from "fleetd/hub/tasks/announce";
 import { claimsWaiting, decideUnarmedWait, isUnarmedWait } from "fleetd/hub/tasks/waiting";
 import * as recovery from "fleetd/hub/tasks/recovery";
 import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
-import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
+import { oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
 import { ASSISTANT_TAIL } from "fleetd/box/session_state";
@@ -75,7 +75,7 @@ import { BOX_AGAIN_LINE, BOX_FAILED_LINE, BOX_GAVE_UP, markBoxFailed } from "../
 import { takesBack } from "../machines/own_runners.ts";
 import { machine, machineLink } from "../link/rows.ts";
 import { failure } from "../log.ts";
-import { endTold } from "./quiet_end.ts";
+import { endTold, previousReport, wholeResult } from "./quiet_end.ts";
 import { closeEndedCommands } from "../chat/requests.ts";
 import { heldEnd, unfitStart, wakesItself, wholeReply } from "../plugs/tasks.ts";
 import * as breaker from "./breaker.ts";
@@ -562,9 +562,9 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const writer = task.kind === "write";
   const at = new Date(clock.now()).toISOString();
   const said = resultText(tail, TAIL_MAX);
-  // If we still only have a cut summary ("…" first) plus error/escalation text that pushed length past TAIL_MAX,
-  // don't store that cut string as full_result — leave full_result null until `fill` reads the whole reply.
-  const full = needsWhole && text.trim().startsWith("…") ? undefined : fullResultText(tail);
+  const before = await previousReport(tx, task);
+  // A cut summary is not the whole reply. Keep the previous report until fill can add this one.
+  const full = needsWhole && text.trim().startsWith("…") ? undefined : wholeResult(before, tail);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.
   const parts = await show(tx, task.projectRef, partsOf(said));
@@ -581,7 +581,7 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const next: Task = { ...task, state: status, result, endedAt: at };
   await write(tx, next);
   // The PR lookup is marked pending in the same write; and no run is awaited for it any more.
-  await tx`update tasks set pr_lookup = ${writer ? 1 : 0}, full_result = ${full ?? null}, continued_run = null, continued_ms = null, announce_continues = 0, wait_continues = 0
+  await tx`update tasks set pr_lookup = ${writer ? 1 : 0}, full_result = ${full ?? before ?? null}, continued_run = null, continued_ms = null, announce_continues = 0, wait_continues = 0
     where n = ${numberOf("T", task.taskId) ?? null}`;
   if (writer) await lookUpPr(tx, task.taskId, at);
   await change(tx, clock, (board) => {
@@ -596,7 +596,7 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   // Last, as on the hub: whoever waits on it finds the slot and the wake already written.
   // A non-hosted node's summary keeps only the reply's last 2000 units, "…" first: the reply is read whole off its
   // session next (./kept.ts), and the result, its whole and its lead's line not gone yet made again from it (`fill`).
-  const whole: Whole | undefined = needsWhole ? { after: [error, escalation], escalated: escalated !== undefined, ends: endsOf(summaryText) } : undefined;
+  const whole: Whole | undefined = needsWhole ? { before, after: [error, escalation], escalated: escalated !== undefined, ends: endsOf(summaryText) } : undefined;
   await emit(tx, clock, next, status === "done" ? "task.completed" : "task.failed", `${task.taskId} ${status === "done" ? "completed" : "failed"}: ${task.title}`, escalated !== undefined ? { escalated } : {}, whole);
   if (task.kind === "review" && (status !== "done" || !(await reviewContinues(tx, clock, next)))) {
     await addJob(tx, STOP, { thread, removes: task.taskId, keeps: task.taskId });
