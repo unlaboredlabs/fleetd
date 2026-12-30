@@ -305,18 +305,18 @@ const actions = of(
 );
 const options = of(
   "3way abbrev abbrev-commit abbrev-ref abort absolute-git-dir add after all allow-empty allow-empty-message allow-unrelated-histories always amend ancestry-path " +
-    "author autostash before binary bool boundary branches cached cc check cherry cherry-mark cherry-pick color color-words combined compact-summary contains continue " +
-    "count date date-order decorate delete deleted depth detach diff-algorithm diff-filter directory dirstat dirty dry-run exact-match exclude exclude-standard ff ff-only " +
-    "files-with-matches filter find-copies find-copies-harder find-renames first-parent fixed-strings fixup follow force force-if-includes force-with-lease format " +
-    "full-index full-name function-context get get-all get-regexp git-common-dir git-dir git-path graph grep hard heads histogram ignore-all-space ignore-blank-lines " +
-    "ignore-case ignore-space-at-eol ignore-space-change ignored include-untracked index invert-grep is-ancestor is-bare-repository is-inside-work-tree " +
-    "is-shallow-repository keep keep-index left-right line-number list local long mainline match max-count merge merge-base merged merges message minimal mixed modified name-only " +
+    "author autostash batch batch-check before binary bool boundary branch branches cached cc check cherry cherry-mark cherry-pick color color-words combined committer compact-summary contains continue " +
+    "count date date-order decorate delete deleted depth detach diff-algorithm diff-filter directory dirstat dirty dry-run dst-prefix error-unmatch exact-match exclude exclude-standard exit-code extended-regexp ff ff-only " +
+    "files-with-matches files-without-match filter find-copies find-copies-harder find-renames first-parent fixed-strings fixup follow force force-if-includes force-with-lease format " +
+    "full-history full-index full-name function-context get get-all get-regexp git-common-dir git-dir git-path graph grep hard heads histogram ignore-all-space ignore-blank-lines " +
+    "ignore-case ignore-cr-at-eol ignore-space-at-eol ignore-space-change ignore-submodules ignored include-untracked index inter-hunk-context invert-grep is-ancestor is-bare-repository is-inside-work-tree " +
+    "is-shallow-repository keep keep-index left-only left-right line-number line-porcelain list local long mainline match max-count merge merge-base merged merges message minimal mixed modified name-only " +
     "name-status no-abbrev no-abbrev-commit no-color no-commit no-decorate no-detach no-edit no-ext-diff no-ff no-gpg-sign no-index no-merged no-merges no-notes " +
-    "no-patch no-prefix no-rebase no-renames no-stat no-tags no-textconv no-track no-verify no-walk not notes numbered numstat oneline orphan others ours output " +
+    "no-patch no-prefix no-rebase no-relative no-renames no-show-signature no-stat no-tags no-textconv no-track no-verify no-walk not notes numbered numstat oneline only-matching orphan others ours output " +
     "parents patch patience path-format perl-regexp pickaxe-all pickaxe-regex points-to porcelain prefix pretty prune quiet raw rebase refs relative remotes " +
-    "replace-all reset-author reverse set-upstream set-upstream-to short shortstat show-current show-prefix show-toplevel signoff simplify-merges since skip soft sort " +
-    "source squash staged stage stat stdin summary symbolic symbolic-full-name symref tags text theirs topo-order track trailer type unified unset unset-upstream " +
-    "unshallow until untracked-files update verbose verify walk-reflogs word-diff word-diff-regex worktree write-tree",
+    "replace-all reset-author reverse right-only set-upstream set-upstream-to short shortstat show-current show-prefix show-stash show-toplevel signoff simplify-merges since skip soft sort " +
+    "source squash src-prefix staged stage stat stat-count stat-name-width stat-width stdin summary symbolic symbolic-full-name symref tags text theirs topo-order track trailer type unified unset unset-upstream " +
+    "unshallow until untracked-files update verbose verify walk-reflogs word-diff word-diff-regex word-regexp worktree write-tree",
 );
 
 /** Whether it writes files as another commit, a stash or a patch has them. That can bring in the first attributes of a

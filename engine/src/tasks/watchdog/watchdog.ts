@@ -7,6 +7,9 @@
 //   instance holding the machine's socket (../executor/views.ts), so it is that instance that says how long each
 //   thread has been quiet: asked directly when it is this one, else over the peer path `/tasks/watchdog`. A thread it
 //   doesn't follow yet is followed from then on, as the hub's watchdog follows a running thread with no stream.
+//   A thread quiet since before that (another instance followed it until a deploy) is counted on from where that one
+//   left it (../../link/rows.ts `welcome`), not anew; what it said between the two went unheard, so one due by then has
+//   `HEARD_MS` here to be heard, and no more than that however often its machine's socket moves.
 // - The run each thread stalled in, so nothing more happens to that run. Here a row of `task_stalls`, inserted in
 //   the transaction that logs the stall, so two instances or a restart tell it once; the interrupt goes after that
 //   transaction commits, off the look (a slow machine holds up no other thread), and until the node has taken it
@@ -48,6 +51,8 @@ export const WATCHDOG = "tasks.watchdog";
 /** The peer path the instance holding a machine's socket answers on. */
 export const WATCH_PATH = "/tasks/watchdog";
 export { STALL_MS };
+/** How much longer than its limit a thread quiet since before this follow has, to be heard on it. */
+export const HEARD_MS = 2 * 60_000;
 /** How long a lead thread stuck waiting with no open approval card sits before its prompt is re-driven once. */
 export const ORPHAN_PROMPT_RETRY_MS = 60_000;
 /** Stall wording for a lead waiting on a tool prompt with no open approval card. */
@@ -59,8 +64,9 @@ const PAGE = 100;
 /** Stalls of runs no longer running that a run clears, at most. */
 const CLEAR = 500;
 
-/** How a followed thread stands on the instance holding its machine: quiet for `idleMs`; absent, not followed yet. */
-export type Seen = { threadId: string; idleMs?: number; tool?: OpenTool };
+/** How a followed thread stands on the instance holding its machine: quiet for `idleMs`, followed there for
+ * `followedMs` (an older build says none); absent, not followed yet. */
+export type Seen = { threadId: string; idleMs?: number; followedMs?: number; tool?: OpenTool };
 
 /**
  * On the instance holding the machine's socket: how long each thread has had no frame. A thread not followed here is
@@ -78,7 +84,7 @@ export function progressHere(service: Service, team: string, machineId: string, 
       void ex.views.follow(team, r).catch(() => {});
       return { threadId };
     }
-    return { threadId, idleMs: Math.max(0, now - progress.lastFrameMs), ...(progress.tool ? { tool: progress.tool } : {}) };
+    return { threadId, idleMs: Math.max(0, now - progress.lastFrameMs), followedMs: now - progress.openedMs, ...(progress.tool ? { tool: progress.tool } : {}) };
   });
 }
 
@@ -335,7 +341,8 @@ async function check(run: { team: string; clock: Clock; service: Service }, mach
         ? Math.min(startIdle, Math.max(0, now - t.answeredAtMs))
         : startIdle;
     const retryAt = Math.min(ORPHAN_PROMPT_RETRY_MS, Math.floor(limit / 2));
-    if (t.waitingPromptId !== undefined && !t.stalled && idle >= retryAt) {
+    const followed = progress.followedMs ?? Infinity;
+    if (t.waitingPromptId !== undefined && !t.stalled && idle >= retryAt && followed >= retryAt) {
       const holdSeconds = Math.max(60, Math.ceil((STALL_MS * 2) / 1000));
       const status = await service.db.transaction(team, (tx) =>
         reconcilePrompt(tx, { machineId: t.machineId, projectId: t.projectId, threadId: t.threadId }, t.runId, t.waitingPromptId as string, holdSeconds),
@@ -346,7 +353,7 @@ async function check(run: { team: string; clock: Clock; service: Service }, mach
         continue;
       }
     }
-    if (idle < limit) continue;
+    if (idle < limit || (followed < HEARD_MS && idle < limit + HEARD_MS)) continue;
     const told = await service.db.transaction(team, (tx) => stall(tx, clock, t, idle, limit, inTool, again));
     if (told) interruptSoon(service, team, t);
   }

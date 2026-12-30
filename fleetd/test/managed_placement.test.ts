@@ -21,6 +21,19 @@ test("the entire command fits, including waits and scripts supplied as text", ()
   ]) expect(commandPlace(command, programs, none, false), command).toBe("box");
 });
 
+test("git's reads with an option that only shapes the answer wake no computer", () => {
+  for (const command of [
+    "git status --short --branch && git log -5 --oneline", "git status -b --show-stash --ignore-submodules", "git diff --exit-code --ignore-cr-at-eol",
+    "git diff --stat --stat-width=200 --stat-count=9 --stat-name-width=90 a b", "git diff --inter-hunk-context=3 --src-prefix=x/ --dst-prefix=y/ --no-relative a b",
+    "git log --full-history --no-show-signature --committer=ann -- a", "git log --left-only --oneline a...b", "git log --right-only --oneline a...b",
+    "git blame --line-porcelain a", "git ls-files --error-unmatch a", "echo HEAD | git cat-file --batch-check", "echo HEAD | git cat-file --batch",
+    "git grep --extended-regexp --word-regexp --only-matching 'a|b'", "git grep --files-without-match a",
+  ]) expect(commandPlace(command, programs, none, false), command).toBe("box");
+  // These start a program, or write where they are told to.
+  for (const command of ["git diff --ext-diff", "git diff --textconv", "git log --show-signature", "git grep --open-files-in-pager a", "echo HEAD | git cat-file --batch --filters"])
+    expect(commandPlace(command, programs, none, false), command).toBe("computer");
+});
+
 test("one missing name, script file or uncertainty sends the whole command to the computer", () => {
   for (const command of [
     "cd app && bun test unit.ts 2>&1 | tail", "python3 build.py", "./check.sh", "for x in red blue; do bun x $x; done",
