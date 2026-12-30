@@ -68,6 +68,12 @@ export function forGitHost(git: GitTools, personalComputer = false): Snapshot {
   const words = gitWords(git.host);
   const tools = all.tools.flatMap((t): ToolSpec[] => {
     if (t.name === "personal_computer") return personalComputer ? [t] : [];
+    if (t.name === "change" && git.access !== "write") {
+      if (git.access === "lead") return [];
+      const { change, job } = t.inputSchema.properties as Record<string, unknown>;
+      const properties = { action: { type: "string", enum: ["view", "log"] }, change, job };
+      return [{ ...t, description: words.view, inputSchema: { ...t.inputSchema, properties, required: ["action", "change"] } }];
+    }
     if (t.name === "pull_request") {
       if (git.access === "lead") return [];
       if (git.access === "write") return [{ ...t, description: t.description.replace("{{open}}", words.open) }];

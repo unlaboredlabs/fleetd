@@ -1,6 +1,6 @@
 // wait_ci's rules and words, with no database behind them: what a wait names, how GitHub's answer reads, the task's
 // line once it ends, and the refusals (ci_wait.ts keeps the waits and runs the passes).
-import { hostOf, parsePrUrl, HOSTS, isGitHubRepo, prUrl, runUrl } from "../../shared/git_host.ts";
+import { changeLabel, isOwn, hostOf, parsePrUrl, HOSTS, isGitHubRepo, prUrl, runUrl } from "../../shared/git_host.ts";
 import type { ChangeState, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 
@@ -84,7 +84,7 @@ export type Merge =
 
 /** The task's line for a finished wait. */
 export function summary(target: Target, read: Read): string | undefined {
-  const url = targetUrl(target);
+  const url = display(targetUrl(target));
   let line: string;
   if (read.kind === "running") return undefined;
   if (read.kind === "over") line = `${url} ${read.why}.`;
@@ -129,7 +129,11 @@ export function waitingMerge(waiting: Waiting | undefined): Merge {
 }
 
 /** An open wait as its task's lead reads it: a wait with `merged` says so. */
-export const waitLabel = (url: string, merged: boolean) => (merged ? `${url} (until it merges)` : url);
+function display(url: string) {
+  const change = parsePrUrl(url);
+  return change && isOwn(change.number) ? `${change.repo} ${changeLabel(change.number)}` : url;
+}
+export const waitLabel = (url: string, merged: boolean) => (merged ? `${display(url)} (until it merges)` : display(url));
 
 /** What `url` names, for a wait with `merged` or without; refused when it is neither a run's nor a PR's, or a run's with `merged`. */
 export function targetFor(url: string, merged: boolean): Target {
@@ -198,6 +202,11 @@ export const unreadLine = (url: string, why: string) =>
 
 /** The task's line for a merge wait's PR (`own`: the task's) that failed on the train, merged, or won't merge; undefined while pending. */
 export function mergeLine(url: string, m: Merge, own: boolean): string | undefined {
+  if (display(url) !== url) {
+    if (m.kind === "pending") return;
+    if (m.kind === "merged") return `${display(url)} has merged (wait_ci).`;
+    return `${display(url)} has not merged (wait_ci). ${m.why}. ${m.kind === "failed" ? "You still wait on it." : "Ask your lead what to build on instead."}`;
+  }
   if (m.kind === "failed" && !own) {
     return `A PR you waited on to merge (wait_ci merged) won't merge as things stand: ${url}: ${m.why}. Ask your lead who takes it on, or what to build on instead; you still wait on it, and are woken when it merges.`;
   }

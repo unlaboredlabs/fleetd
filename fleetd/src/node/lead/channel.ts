@@ -188,7 +188,7 @@ const isResult = (v: LeadCallFrame | LeadResultFrame): v is LeadResultFrame => !
 
 /** The calls a fleetd tool makes besides its own: job_run's key to seal a file to, a monitor's wake, and opt-in tools. */
 const TOOL_OF_OP: Record<string, string> = {
-  pull_request: "pull_request",
+
   personal_computer: "personal_computer",
   job_key: "job_run",
   monitor_wake: "monitor",
@@ -203,6 +203,7 @@ const listed = (only: readonly string[], name: string) => only.includes(`mcp__${
  * that lets the harness call a tool without asking gets it no further than this. */
 export function keptOut(only: readonly string[] | undefined, op: string): McpToolError | undefined {
   if (!only) return;
+  if (op === "pull_request" && listed(only, "pull_request")) return;
   const alias = TOOL_OF_OP[op];
   const tools = alias ? [alias] : BUILT_IN.tools.filter((t) => t.op === op).map((t) => t.name);
   if (tools.length === 0 || tools.some((name) => listed(only, name))) return;

@@ -5,15 +5,27 @@
 import type { Change, ProjectRef } from "fleetd/contracts";
 import { writersBranch } from "fleetd/hub/tasks/pr";
 import { ToolError } from "fleetd/shared/errors";
-import { hostOf, prUrl } from "fleetd/shared/git_host";
-import type { Service } from "../area.ts";
+import { hostOf, isOwn, prUrl } from "fleetd/shared/git_host";
+import type { Service, Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import { enqueue, type TrainDeps } from "./changes.ts";
+import { howLands } from "./how_lands.ts";
+import { latestFor } from "./records.ts";
 import * as own from "./own.ts";
 
+type Authorize = (tx: Tx) => Promise<void>;
 export type HandIn = { repo: string; branch: string; base: string; title: string; body: string; taskId: string; draft?: boolean };
 
 export async function handIn(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn): Promise<Change> {
+  return submit(deps, service, team, projectRef, given, true);
+}
+
+/** The agent's ready call. Existing and withdrawn changes keep their number across a settings change. */
+export async function ready(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, authorize?: Authorize): Promise<Change> {
+  return submit(deps, service, team, projectRef, given, false, authorize);
+}
+
+async function submit(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, direct: boolean, authorize?: Authorize): Promise<Change> {
   const { db, clock } = service;
   const { branch, base, taskId, draft = false } = given;
   const repo = given.repo.toLowerCase();
@@ -22,8 +34,8 @@ export async function handIn(deps: TrainDeps, service: Service, team: string, pr
     if (task?.kind !== "write" || task.projectRef.machineId !== projectRef.machineId || task.projectRef.projectId !== projectRef.projectId) {
       throw new ToolError("forbidden", "Only this bot's writer can hand in its branch.");
     }
-    if (hostOf(repo).id !== "github" || !(await deps.host.githubRepos(tx, projectRef)).includes(repo)) {
-      throw new ToolError("invalid", `${repo} is not a GitHub repo of this bot.`);
+    if ((direct && hostOf(repo).id !== "github") || !(await deps.host.githubRepos(tx, projectRef)).includes(repo)) {
+      throw new ToolError("invalid", `${repo} is not a ${direct ? "GitHub " : ""}repo of this bot.`);
     }
     return task;
   });
@@ -36,8 +48,41 @@ export async function handIn(deps: TrainDeps, service: Service, team: string, pr
       if (error instanceof GithubError && error.status === 404) throw new ToolError("invalid", `${repo} has no branch ${name}.`, name === branch ? "Push it first." : "Name the branch it is to land on.");
       throw error;
     });
-  const [tip, onto] = [await at(branch), await at(base)];
+  const tip = await at(branch);
+  const queue = (number: number) => enqueue(deps, service, team, projectRef, { taskId, prUrl: prUrl(repo, number), fromWriter: true }, true);
+  if (!direct) {
+    const ours = await db.transaction(team, async tx => (await own.from(tx, repo, branch)).find(c => !c.landedSha));
+    if (!ours) {
+      // A PR opened directly (including by an older agent) still counts, whichever way the repo lands now.
+      const pulls = await deps.github.pullsFrom(service, team, repo, branch);
+      const prior = pulls.find(p => !isOwn(p.number) && p.head.ref === branch && p.state === "open") ??
+        pulls.find(p => !isOwn(p.number) && p.head.ref === branch && !p.merged && !p.merged_at);
+      const previous = await db.transaction(team, async tx => {
+        await authorize?.(tx);
+        return prior && latestFor(tx, repo, prior.number);
+      });
+      if (previous && (previous.taskId !== taskId || previous.workstreamId !== writer.workstreamId)) throw notYours();
+      if (prior && (prior.state === "open" || previous)) {
+        if (prior.head.repo ? prior.head.repo.full_name.toLowerCase() !== repo : hostOf(repo).id !== "origin") throw notYours();
+        if (prior.base.ref !== base || prior.draft !== draft) throw new ToolError("invalid", "Use the existing change’s base and draft status, or edit it.");
+        if (prior.state !== "open") await deps.github.reopen(service, team, repo, prior.number, "Handed in again by its writer.");
+        return queue(prior.number);
+      }
+      if (await db.transaction(team, tx => howLands(tx, repo)) !== "fleetd") {
+        return queue(await deps.github.openPull(service, team, repo, branch, base, given.title, given.body, draft));
+      }
+    }
+  }
+  const onto = await at(base);
   if (await deps.github.contains(service, team, repo, tip, onto)) throw new ToolError("invalid", `${branch} adds nothing to ${base}.`, "Commit your work, push it, then hand it in.");
-  const { change } = await db.transaction(team, (tx) => own.handIn(tx, { repo, branch, base, title: given.title, body: given.body, taskId, draft }, clock.now()));
-  return await enqueue(deps, service, team, projectRef, { taskId, prUrl: prUrl(repo, change.number) });
+  const { change } = await db.transaction(team, async tx => {
+    await authorize?.(tx);
+    const existing = (await own.from(tx, repo, branch)).find(c => !c.landedSha);
+    const owner = existing && await latestFor(tx, repo, existing.number);
+    if (owner && (owner.taskId !== taskId || owner.workstreamId !== writer.workstreamId || owner.state === "merging")) throw notYours();
+    return own.handIn(tx, { repo, branch, base, title: given.title, body: given.body, taskId, draft }, clock.now());
+  });
+  return queue(change.number);
 }
+
+const notYours = () => new ToolError("forbidden", "That change belongs to another writer or order.");

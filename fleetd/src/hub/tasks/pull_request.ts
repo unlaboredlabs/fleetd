@@ -1,9 +1,8 @@
 // The task supplies PR text and a target. Its order, repo, writer and app connection come from the hub.
 import type { Change, ProjectRepo, Task } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { agentRepo, gitTools } from "../../shared/git_agent.ts";
-import { hostOf, parsePrUrl, prUrl, repoOfKey } from "../../shared/git_host.ts";
-import { redact } from "../../shared/redact.ts";
+import { agentRepo } from "../../shared/git_agent.ts";
+import { hostOf, isOwn, prUrl, repoOfKey } from "../../shared/git_host.ts";
 import type { LeadCaller } from "../lead_calls/types.ts";
 import { requireOrderAccount } from "../leads/order_account.ts";
 import { replyId } from "../reviews/people_rules.ts";
@@ -13,24 +12,12 @@ import { trainArea } from "../train/index.ts";
 import { sameRef } from "../train/seams.ts";
 import { Locks } from "../train/mutex.ts";
 import type { EnqueueCall } from "../train/service.ts";
-import { passed } from "./ci_rules.ts";
+import { type ChangeInput as Input, edits, failedJob, handle, handedIn, invalid, noDirectLanding, tailOf, targetForChange } from "./change.ts";
 import type { Tasks } from "./index.ts";
 import { taskHost } from "./ports.ts";
 
-type Input = {
-  action?: string;
-  url?: string;
-  branch?: string;
-  title?: string;
-  body?: string;
-  draft?: boolean;
-  base?: string;
-  replyTo?: string;
-  job?: string;
-};
-
 type PrHost = Pick<HostApi, "branchTip" | "pullsFor" | "openPullFor" | "defaultBranch" | "openPull" | "pull" | "editPull" |
-  "people" | "replyToReview" | "postReviewComment" | "checkRuns" | "jobLog" | "statuses" | "reviewDecision">;
+  "people" | "replyToReview" | "postReviewComment" | "checkRuns" | "jobLog" | "statuses" | "reviewDecision"> & Partial<Pick<HostApi, "close" | "reopen">>;
 
 type Ports = {
   host(repo: string): PrHost;
@@ -45,7 +32,6 @@ type Ports = {
 };
 
 const denied = (why: string, fix: string) => new ToolError("forbidden", why, fix);
-const invalid = (fix: string) => new ToolError("invalid", "That pull request call is incomplete.", fix);
 const pushFirst = () => denied("I couldn't match this branch to your pushed worktree.", "Check out your assigned branch or its numbered stack branch, push HEAD to that branch and retry.");
 const inBot = (repos: ProjectRepo[], repo: string) => repos.some(r => r.repoKey && repoOfKey(r.repoKey)?.toLowerCase() === repo.toLowerCase());
 
@@ -142,7 +128,7 @@ async function open(task: Task, repo: string, starter: string | undefined, input
       });
       // These hosts do not send a webhook for the app's own actions.
       ports.kick(repo);
-      return { url, number, state: change.state };
+      return input.action === "open" ? { url, number, state: change.state } : handedIn({ ...change, prNumber: number, prUrl: url }, draft);
     } catch (error) {
       if (error instanceof ToolError) throw error;
       throw new ToolError("failed", `The PR is open at ${url}, but I couldn't confirm it is on the train.`, "Retry open with the same branch. If it still fails, give your lead the PR URL.");
@@ -151,22 +137,15 @@ async function open(task: Task, repo: string, starter: string | undefined, input
 }
 
 export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter: string | undefined, input: Input, ports: Ports): Promise<Record<string, unknown>> {
-  const git = gitTools(repos, task);
-  if (!git) throw denied("This task has no GitCafe or Origin checkout.", "For a GitHub repo, use gh.");
-  const { action, url } = input;
-  if (action !== "view" && action !== "log" && git.access !== "write")
-    throw denied("Only a writer can open, edit or comment on a PR.", "Use view or log. Give any reply to the writer.");
-  const target = url && parsePrUrl(url);
-  const repo = action === "open" ? agentRepo(repos, task) : target && target.repo;
-  if (!repo || !inBot(repos, repo) || hostOf(repo).id === "github")
-    throw denied("This needs a GitCafe or Origin PR in this bot's repos.", "Use the full PR URL from agents. For GitHub use gh.");
+  const target = targetForChange(task, repos, input);
+  const { repo, url } = target;
+  const { action } = input;
   const name = hostOf(repo).name;
   try {
-    if (action === "open") return await open(task, repo, starter, input, ports);
-    if (!target || !url) throw invalid("Give the PR URL.");
-    if (task.kind === "review" && task.pr?.toLowerCase() !== url.toLowerCase())
-      throw denied("A reviewer can inspect only the assigned PR.", "Use the PR URL in your review brief.");
+    if (target.branch) return await open(task, repo, starter, input, ports);
     const n = target.number;
+    if (n && isOwn(n)) throw noDirectLanding();
+    if (!n || !url) throw invalid("Give a pull request in this workspace.");
     const authorizeWrite = () => {
       ports.authorize(repo);
       const owner = ports.assigned(repo, n);
@@ -174,20 +153,19 @@ export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter
           owner.workstreamId !== task.workstreamId || owner.taskId !== task.taskId)
         throw denied("This PR isn't assigned to you in this order.", "Use your own PR URL or ask your lead to check its train assignment.");
     };
-    if (action === "edit" || action === "comment") authorizeWrite();
+    if (action === "edit" || action === "comment" || action === "withdraw") authorizeWrite();
     const host = ports.host(repo);
     const pull = await host.pull(repo, n);
     if (pull.number !== n) throw new ToolError("failed", `${name} returned a different PR.`, "Check the PR URL and retry.");
+    if (action === "withdraw") {
+      if (!host.close || pull.state !== "open" || pull.merged) throw invalid("Choose an open change.");
+      authorizeWrite();
+      await host.close(repo, n, "Withdrawn by its writer.");
+      ports.kick(repo);
+      return { url, withdrawn: true };
+    }
     if (action === "edit") {
-      const fields: [string, string][] = [];
-      if (input.title !== undefined) fields.push(["title", input.title]);
-      if (input.base !== undefined) fields.push(["base", input.base]);
-      if (input.draft !== undefined) fields.push(["draft", String(input.draft)]);
-      if (input.body !== undefined) {
-        const attribution = pull.body?.match(/^Opened by fleetd(?: for .+)?\.\n\n/)?.[0];
-        fields.push(["body", attribution && !input.body.startsWith(attribution) ? attribution + input.body : input.body]);
-      }
-      if (!fields.length) throw invalid("Give title, body, base or draft. Set draft to false to mark it ready.");
+      const fields = edits(input, pull.body);
       authorizeWrite();
       await host.editPull(repo, n, fields);
       ports.kick(repo);
@@ -208,18 +186,14 @@ export async function agentPullRequest(task: Task, repos: ProjectRepo[], starter
       return { url, commented: true };
     }
     const checks = await host.checkRuns(repo, pull.head.sha, pull.base.ref);
-    // A check id can be the timestamp of an entire run. Only use a job id that the host gave for this head.
-    const handle = (c: typeof checks[number]) => c.job_id ?? `${c.id}:${c.name}`;
     if (action === "log") {
-      const matches = checks.filter(c => handle(c) === input.job && c.status === "completed" && c.conclusion && !passed(c.conclusion));
-      const job = matches[0];
-      if (!job || matches.length !== 1) throw invalid("Use view and give the job value of one failed check on the current head.");
+      const job = failedJob(checks, input.job);
       const link = job.html_url || url;
       const missing = { url: link, message: `${name} didn't provide a log for this check. See ${link}.` };
       if (!job.job_id && hostOf(repo).id === "gitcafe") return missing;
       try {
         const log = supported(await host.jobLog(repo, job.job_id ?? job.id), "show the log of a check");
-        const tail = redact(Bun.stripANSI(log)).trimEnd().split("\n").slice(-80).join("\n").slice(-8000);
+        const tail = tailOf(log);
         if (tail) return { url: link, tail };
       } catch (error) {
         if (!(error instanceof GhError)) throw error;

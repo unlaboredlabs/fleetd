@@ -1,0 +1,153 @@
+// The change tool keeps pull_request as its wire op. Only the authenticated session chooses a writer,
+// order and checkout. The train's host reads both kinds of change by number, even after a setting flips.
+import type { Change, ProjectRef, Task } from "fleetd/contracts";
+import type { LeadCaller } from "fleetd/hub/lead_calls/types";
+import { type ChangeInput, edits, failedJob, handle, handedIn, invalid, tailOf, targetForChange } from "fleetd/hub/tasks/change";
+import { agentRepo } from "fleetd/shared/git_agent";
+import { ToolError } from "fleetd/shared/errors";
+import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
+import type { Caller, Service, Tx } from "../area.ts";
+import { forRepo } from "../github/index.ts";
+import { changed } from "../github/told.ts";
+import { hostClient, onGithub } from "../hosts/index.ts";
+import { requireOrderAccount } from "../leads/requester.ts";
+import { workstreamGet } from "../orders/workstreams.ts";
+import { repos } from "../projects/store.ts";
+import { taskRow } from "../tasks/calls/ask.ts";
+import { withdrawByWriter, withChange } from "./actions.ts";
+import { anyAfter } from "./any_host.ts";
+import type { TrainDeps } from "./changes.ts";
+import { caller as githubCaller } from "./github.ts";
+import { ready } from "./hand_in.ts";
+import type { Pull } from "./host.ts";
+import { take } from "./lease.ts";
+import { scheduleStep } from "./merge.ts";
+import { emit } from "./note.ts";
+import * as own from "./own.ts";
+import * as records from "./records.ts";
+import { schedulePass } from "./reviews.ts";
+import { defaultThreads, listThreads, prComment } from "./threads.ts";
+
+const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
+const denied = () => new ToolError("forbidden", "Use your own change in your current order.");
+
+async function session(tx: Tx, caller: LeadCaller) {
+  const task = caller.agent.kind === "task" && await taskRow(tx, caller.agent.taskId);
+  if (!task || !task.threadRef || task.threadRef.threadId !== caller.threadId || task.state !== "running" || !same(task.projectRef, caller.projectRef)) throw denied();
+  const order = await workstreamGet(tx, task.workstreamId);
+  if (!order || order.state !== "open" || !same(order.projectRef, task.projectRef)) throw denied();
+  await requireOrderAccount(tx, order);
+  return { task, list: await repos.of(tx, caller.projectRef) };
+}
+
+function assigned(task: Task, owner?: Change) {
+  if (!owner || !same(task.projectRef, owner.projectRef) || task.workstreamId !== owner.workstreamId || task.taskId !== owner.taskId) throw denied();
+}
+
+export async function agentChange(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, input: ChangeInput) {
+  const { db, clock } = service;
+  const { task, list } = await db.transaction(team, tx => session(tx, caller));
+  const target = targetForChange(task, list, input);
+  const repo = target.repo.toLowerCase();
+  const args = [service, team, repo] as const;
+  const { github } = deps;
+  const { action } = input;
+  const authorize = async (tx: Tx) => {
+    const now = await session(tx, caller);
+    if (task.workstreamId !== now.task.workstreamId || task.kind !== now.task.kind || task.branch !== now.task.branch ||
+        agentRepo(now.list, now.task)?.toLowerCase() !== repo) throw denied();
+  };
+  if (target.branch !== undefined) {
+    const { branch, title, body } = target;
+    const base = input.base ?? await anyAfter().defaultBranch(...args);
+    const lease = await db.transaction(team, tx => take(tx, service, team, `hand-in:${repo}:${branch}`));
+    if (!lease) throw new ToolError("failed", "This branch is already being handed in. Try again shortly.");
+    lease.start();
+    try {
+      const change = await ready(deps, service, team, task.projectRef, { repo, branch, title, body, base, draft: input.draft, taskId: task.taskId }, authorize);
+      return handedIn(change, input.draft);
+    } finally {
+      await lease.release();
+    }
+  }
+
+  const number = await db.transaction(team, tx => own.canonical(tx, repo, target.number));
+  const url = prUrl(repo, number);
+  const threads = deps.threads ?? defaultThreads();
+  if (action === "view" || action === "log") {
+    const pull = await github.pull(...args, number);
+    const { runs, statuses } = await github.checks(...args, pull.head.sha, pull.base.ref);
+    if (action === "log") {
+      const job = failedJob(runs, input.job);
+      const log = await github.jobLog(...args, job.id, job.job_id);
+      const tail = typeof log === "string" && tailOf(log);
+      return { url: job.html_url || url, ...(tail ? { tail } : { message: "No log is available for this check." }) };
+    }
+    const checks = runs.map(c => ({ job: handle(c), name: c.name, status: c.status, conclusion: c.conclusion, url: c.html_url }));
+    const result = { url, title: pull.title, state: pull.merged ? "merged" : pull.state, draft: pull.draft, base: pull.base, head: pull.head, checks, statuses };
+    if (task.kind === "review") return result;
+    const change = await db.transaction(team, tx => records.latestFor(tx, repo, number));
+    if (!onGithub(repo)) return { ...result, reviews: (await (await hostClient(...args)).people(repo, [number])).get(number) };
+    const discussion = await listThreads(threads, ...args, number);
+    const linked = isOwn(number) && await db.transaction(team, tx => own.get(tx, repo, number));
+    if (linked && linked.hostPr) discussion.push(...await listThreads(threads, ...args, linked.hostPr));
+    return { ...result, reviews: change?.reviews, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
+  }
+
+  return withChange(service, team, { repo, number }, (_, change) => assigned(task, change), async actionTarget => {
+    const pull = await github.pull(...args, number);
+    if (pull.state !== "open" || pull.merged || pull.head.ref !== actionTarget.change?.branch) throw denied();
+    await db.transaction(team, async tx => {
+      await authorize(tx);
+      assigned(task, await records.openFor(tx, repo, number));
+    });
+    const agent: Caller = { keyId: task.taskId, name: task.title, prefix: "", createdAt: task.createdAt, grants: [{ role: "operate", machines: [task.projectRef.machineId] }] };
+    const call = { service, team, clock, caller: agent };
+    if (action === "withdraw") {
+      await withdrawByWriter(deps, call, actionTarget, { taskId: task.taskId, title: task.title });
+      return { url, withdrawn: true };
+    }
+    if (action === "comment") {
+      if (!input.body?.trim()) throw invalid("Give the comment in body.");
+      if (onGithub(repo)) {
+        await prComment(threads, call, { repo, number, text: input.body, replyTo: input.replyTo }, undefined, task.taskId);
+      } else {
+        const host = await hostClient(...args);
+        if (!input.replyTo) await host.postReviewComment(repo, number, input.body);
+        else {
+          const findings = (await host.people(repo, [number])).get(number);
+          if (!host.replyToReview || !findings?.some(f => (f.threadId ?? f.replyTo?.toString()) === input.replyTo)) throw invalid("Choose a thread from view.");
+          await host.replyToReview(repo, number, input.replyTo, input.body);
+        }
+      }
+      return { url, commented: true };
+    }
+    if (action !== "edit") throw denied();
+    const fields = edits(input, pull.body);
+    if (input.base === pull.head.ref) throw invalid("Choose a different base branch.");
+    if (!isOwn(number)) await editPull(service, team, repo, pull, fields);
+    await db.transaction(team, async tx => {
+      const change = await records.openFor(tx, repo, number);
+      assigned(task, change);
+      if (isOwn(number)) await own.edit(tx, repo, number, input);
+      else await changed(tx, repo, number, clock.now());
+      await emit(tx, clock, task.projectRef, "change.edited", `${changeLabel(number)} edited`, { repo, prNumber: number });
+      if (change?.state === "reviewing") await schedulePass(tx, change, clock.now(), 0);
+      await scheduleStep(tx, repo, clock.now());
+    });
+    return { url, edited: fields.map(([field]) => field) };
+  });
+}
+
+// GitHub changes draft status through GraphQL only.
+async function editPull(service: Service, team: string, repo: string, pull: Pull, fields: [string, string][]) {
+  if (!onGithub(repo)) return (await hostClient(service, team, repo)).editPull(repo, pull.number, fields);
+  await githubCaller(forRepo)(service, team, repo, async (g, auth) => {
+    const { draft, ...body } = Object.fromEntries(fields);
+    if (Object.keys(body).length) await g.rest("PATCH", `/repos/${repo}/pulls/${pull.number}`, { auth, body });
+    if (draft !== undefined && draft !== String(pull.draft)) {
+      const op = draft === "true" ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+      await g.graphql(`mutation($id:ID!){${op}(input:{pullRequestId:$id}){pullRequest{id}}}`, { id: pull.node_id }, auth);
+    }
+  });
+}

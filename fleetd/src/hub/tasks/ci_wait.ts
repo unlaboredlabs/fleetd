@@ -1,3 +1,5 @@
+import { noDirectLanding } from "./change.ts";
+import { isOwn } from "../../shared/git_host.ts";
 // `wait_ci`: a task asks to be woken when a GitHub Actions run, or the checks
 // on a PR's head, finish. Each wait is a row in `ci_waits`; every POLL_EVERY_MS the hub reads GitHub for each, and one
 // that finished continues its task's thread with one line: the outcome and the failing jobs.
@@ -95,6 +97,7 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
   const task = tasks.get(taskId);
   if (!task) throw new ToolError("not_found", `No task ${taskId}.`);
   const target = targetFor(url, merged);
+  if (target.kind === "pr" && isOwn(target.number)) throw noDirectLanding();
   const canonical = targetUrl(target);
   if ((hostOf(target.repo).id !== "github" || !ownPr(task, target)) && !tasks.reposOf(task.projectRef).some((repo) => holdsPr(repo, canonical))) throw notProjectRepo(target);
   const open = db.query<{ n: number }, [string, string]>("SELECT COUNT(*) AS n FROM ci_waits WHERE task_id = ? AND url <> ?").get(taskId, canonical)?.n ?? 0;

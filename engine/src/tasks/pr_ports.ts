@@ -15,6 +15,7 @@ import { otherReads } from "../hosts/reads.ts";
 import { type HostReads, type PullNow, readsOf, UnexpectedAnswer } from "../github/reads.ts";
 import { links } from "../link/links.ts";
 import { AlreadyMerged, enqueue, type TrainDeps } from "../train/changes.ts";
+import { from as changesFrom } from "../train/own.ts";
 import { TRAIN } from "../train/deps.ts";
 import { executors } from "./executor/index.ts";
 import type { PrPorts, UnreadHost } from "./pr.ts";
@@ -62,6 +63,14 @@ export function prPorts(open: Open = (service, team, repo) => forRepo(service, t
       const repo = other ? named : githubRepo(remote);
       // A host the team hasn't connected has no reader either.
       if (repo === undefined || (other && !(await connected(service, team, repo)))) throw { kind: "no_reader" } satisfies BranchPrError;
+      // A linked GitHub draft has a second URL but the writer's work is still the original change.
+      const direct = await service.db.transaction(team, async tx => {
+        const [row] = await tx<{ number: string }[]>`select number from own_changes where repo = ${repo.toLowerCase()} and task_id = ${taskId}
+          and closed_ms is null order by (branch = ${branch}) desc, number desc limit 1`;
+        if (row) return Number(row.number);
+        return (await changesFrom(tx, repo, branch)).find(c => c.taskId === taskId && c.landedSha)?.number;
+      });
+      if (direct) return prUrl(repo, direct);
       const list = async (ask: (host: Pick<HostReads, "pullsFor" | "openPulls">) => Promise<PullNow[]>): Promise<PullNow[]> => {
         try {
           if (other) return await ask(await otherReads(service, team, repo));
