@@ -774,7 +774,7 @@ describe("Session", () => {
     expect(session.state.chats[KEY]?.messages.length).toBe(200);
 
     // 1. Scrolled to seq 150 (within newest 120): intact & unshifted across switch -> instant { at }.
-    session.scrolledTo(KEY, { offset: 640, rows: 14, oldestSeq: 150, anchorId: "a-150", newestSeq: 200 });
+    session.scrolledTo(KEY, { offset: 640, rows: 14, oldestSeq: 150, anchorId: "a-150", edge: 42, newestSeq: 200 });
     expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 14 } });
 
     session.openChat(SHOP_KEY);
@@ -785,7 +785,7 @@ describe("Session", () => {
     expect(session.state.chats[KEY]?.messages[0]?.seq).toBe(81);
     expect(session.scrollPlace(KEY)).toEqual({ at: { offset: 640, rows: 14 } });
 
-    // 2. New message arrives in KEY while away (seq 201): pixel offset from bottom shifted -> falls back to restoreId.
+    // 2. New message arrives in KEY while away (seq 201): pixel offset from bottom shifted -> falls back to restoreId + edge.
     hub.link.frame({
       t: "event",
       seq: 20,
@@ -793,7 +793,7 @@ describe("Session", () => {
       type: "chat.message",
       data: { projectRef: REF, message: message(201, "new", { messageId: "a-201" }) },
     });
-    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-150" });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-150", edge: 42, fallbackOffset: 640 });
 
     // 3. Scrolled far back to seq 40 in a 200+ message chat, switch away (trimmed to newest 120): falls back to restoreId "a-40".
     session.openChat(KEY);
@@ -803,10 +803,30 @@ describe("Session", () => {
     hub.answer("chat_history", { ...page(makeMsgs("a", 1, 101)), moreBefore: false });
     await older2;
     await flush();
-    session.scrolledTo(KEY, { offset: 3200, rows: 160, oldestSeq: 40, anchorId: "a-40", newestSeq: 201 });
+    session.scrolledTo(KEY, { offset: 3200, rows: 160, oldestSeq: 40, anchorId: "a-40", edge: -180, newestSeq: 201 });
     session.openChat(SHOP_KEY);
     expect(session.state.chats[KEY]?.messages[0]?.seq).toBeGreaterThan(40);
-    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-40" });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-40", edge: -180, fallbackOffset: 3200 });
+
+    // 3b. Streaming reply at the newest end grows while away (same seq 202, longer text / finalized): restores by anchor + edge, not stale offset.
+    session.openChat(KEY);
+    hub.link.frame({
+      t: "event",
+      seq: 21,
+      at: AT,
+      type: "chat.message",
+      data: { projectRef: REF, message: message(202, "start", { messageId: "a-202", state: "streaming" }) },
+    });
+    session.scrolledTo(KEY, { offset: 900, rows: 18, oldestSeq: 180, anchorId: "a-180", edge: -24, newestSeq: 202 });
+    session.openChat(SHOP_KEY);
+    hub.link.frame({
+      t: "event",
+      seq: 22,
+      at: AT,
+      type: "chat.message",
+      data: { projectRef: REF, message: message(202, "grew much longer while streaming", { messageId: "a-202", state: "final" }) },
+    });
+    expect(session.scrollPlace(KEY)).toEqual({ restoreId: "a-180", edge: -24, fallbackOffset: 900 });
 
     // 4. Scrolling back to the newest end clears the saved place.
     session.openChat(KEY);
@@ -910,12 +930,10 @@ describe("Session", () => {
     away(s2, KEY);
     expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 0 } });
 
-    // 3. Tall final reply with viewport-coverage viewability recorded at offset 0 before scrolling to 500:
-    // survives both trim (instant { at }) and a newer reply arriving while away (fallback { restoreId: "msg151" }).
+    // 3. Tall final reply with geometry edge recorded when scrolled to 500:
+    // survives both trim (instant { at }) and a newer reply arriving while away (fallback { restoreId: "msg151", edge }).
     s2.openChat(KEY);
-    s2.scrolledTo(KEY, { offset: 0, newestSeq: 151, windowed: false });
-    s2.scrolledTo(KEY, { rows: 1, oldestSeq: 151, anchorId: "msg151", newestSeq: 151, windowed: false });
-    s2.scrolledTo(KEY, { offset: 500, newestSeq: 151, windowed: false });
+    s2.scrolledTo(KEY, { offset: 500, rows: 1, oldestSeq: 151, anchorId: "msg151", edge: -420, newestSeq: 151, windowed: false });
     away(s2, KEY);
     expect(s2.scrollPlace(KEY)).toEqual({ at: { offset: 500, rows: 1 } });
     hub2.link.frame({
@@ -925,7 +943,7 @@ describe("Session", () => {
       type: "chat.message",
       data: { projectRef: REF, message: message(152, "follow-up") },
     });
-    expect(s2.scrollPlace(KEY)).toEqual({ restoreId: "msg151" });
+    expect(s2.scrollPlace(KEY)).toEqual({ restoreId: "msg151", edge: -420, fallbackOffset: 500 });
 
     s2.stop();
   });

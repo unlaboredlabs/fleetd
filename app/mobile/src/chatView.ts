@@ -867,94 +867,129 @@ export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   return seq;
 };
 
-/** Viewability thresholds for scroll-place tracking: readable rows, tall-row fallback, and any visible row. */
-export const SCROLL_READABLE_VIEWABILITY = { itemVisiblePercentThreshold: 60, minimumViewTime: 0 } as const;
-export const SCROLL_FALLBACK_VIEWABILITY = { viewAreaCoveragePercentThreshold: 25, minimumViewTime: 0 } as const;
-export const SCROLL_PRESENT_VIEWABILITY = { viewAreaCoveragePercentThreshold: 0, minimumViewTime: 0 } as const;
-
-export interface VisibleScrollRow {
-  readonly index: number | null;
-  readonly item: ThreadRow;
+/** A mounted FlatList cell's vertical box in the inverted list's content coordinates (`y` = newest/bottom edge). */
+export interface CellBox {
+  readonly y: number;
+  readonly height: number;
 }
 
-export interface VisibleScroll {
+/** A mounted message row's geometry in the inverted list, used to compute the reader's place. */
+export interface ScrollCell extends CellBox {
+  readonly id: string;
+  readonly seq: number;
+  readonly index: number;
+}
+
+/** Heights of the top bar and bottom composer framing the readable area of the thread. */
+export interface ScrollBars {
+  readonly top: number;
+  readonly composer: number;
+}
+
+/**
+ * Where the reader is in an inverted thread: the message covering most of the readable area between the top bar and
+ * the composer, plus `edge` — the signed distance in px from the viewport's top edge (`offset + viewport`) down to
+ * that row's top edge (`y + height`). Saving the top-edge distance restores the exact same line at the exact same
+ * height on screen even when new rows arrive below, other rows resize, older rows trim, or this reply itself grows.
+ */
+export interface ReadingPlace {
+  readonly anchorId: string;
+  readonly oldestSeq: number;
   readonly rows: number;
-  readonly oldestSeq: number | undefined;
-  readonly anchorId: string | undefined;
+  readonly edge: number;
 }
 
-const threadRowKey = (r: ThreadRow): string | undefined => (r.t === "item" ? (r.item.message?.messageId ?? r.id) : r.id);
+/** Maps live thread rows to their mounted cell boxes (`key` = `row.id`). */
+export const threadCells = (rows: readonly ThreadRow[], boxes: ReadonlyMap<string, CellBox>): ScrollCell[] => {
+  const out: ScrollCell[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    if (row.t !== "item" || row.item.message === undefined) continue;
+    const box = boxes.get(row.id);
+    if (box === undefined) continue;
+    out.push({ id: row.item.message.messageId, seq: row.item.message.seq, index, y: box.y, height: box.height });
+  }
+  return out;
+};
 
-const visibleMessageOf = (
-  items: readonly VisibleScrollRow[],
-  pick: "oldest" | "newest",
-): { readonly rows: number; readonly message: { readonly seq: number; readonly messageId: string } | undefined } | null => {
+/**
+ * Computes the reader's current place from mounted cell geometry, scroll offset, viewport height, and bar heights.
+ * Picks the message covering most of the readable band `[offset + composer, offset + viewport - top]`, falling back
+ * to the full viewport `[offset, offset + viewport]` when bars fill the viewport or no row enters the readable band.
+ */
+export const readingPlace = (
+  cells: readonly ScrollCell[],
+  offset: number,
+  viewport: number,
+  bars: ScrollBars,
+): ReadingPlace | null => {
+  if (viewport <= 0 || cells.length === 0) return null;
+  const vpStart = offset;
+  const vpEnd = offset + viewport;
+  const bandStart = offset + Math.max(0, bars.composer);
+  const bandEnd = Math.max(bandStart, vpEnd - Math.max(0, bars.top));
+
+  let best: ScrollCell | undefined;
+  let bestBand = -1;
+  let bestVp = -1;
   let rows = 0;
-  let message: { readonly seq: number; readonly messageId: string } | undefined;
-  for (const v of items) {
-    rows = Math.max(rows, (v.index ?? 0) + 1);
-    const m = v.item.t === "item" ? v.item.item.message : undefined;
-    if (m !== undefined && (message === undefined || (pick === "oldest" ? m.seq < message.seq : m.seq > message.seq))) {
-      message = m;
+  let oldestSeq: number | undefined;
+
+  for (const c of cells) {
+    const start = c.y;
+    const end = c.y + c.height;
+    const vpOverlap = Math.max(0, Math.min(end, vpEnd) - Math.max(start, vpStart));
+    if (vpOverlap <= 0) continue;
+    rows = Math.max(rows, c.index + 1);
+    if (oldestSeq === undefined || c.seq < oldestSeq) oldestSeq = c.seq;
+    const bandOverlap = Math.max(0, Math.min(end, bandEnd) - Math.max(start, bandStart));
+    const better =
+      best === undefined ||
+      bandOverlap > bestBand ||
+      (bandOverlap === bestBand && (vpOverlap > bestVp || (vpOverlap === bestVp && c.index > best.index)));
+    if (better) {
+      best = c;
+      bestBand = bandOverlap;
+      bestVp = vpOverlap;
     }
   }
-  return rows > 0 ? { rows, message } : null;
+  if (best === undefined || oldestSeq === undefined) return null;
+  return {
+    anchorId: best.id,
+    oldestSeq,
+    rows,
+    edge: vpEnd - (best.y + best.height),
+  };
 };
 
 /**
- * Keeps only rows still present in the on-screen `present` (0% viewport coverage) set. React Native's VirtualizedList
- * resets each ViewabilityHelper's cached indices when `data` changes while keeping `_viewableItems`, so a 60% helper
- * skips its callback (`[] === []`) if no row qualifies afterwards and leaves cached rows stale. The 0% set includes
- * every row with a visible pixel, stays non-empty on any non-empty thread, and always updates as rows scroll offscreen
- * without discarding genuinely readable short rows that cover under 25% of the screen.
+ * Inverted-list scroll offset that puts `cell`'s top edge (`y + height`) back at `edge` px below the viewport's top
+ * edge (`offset + viewport`), clamped to `[0, contentHeight - viewport]` when `contentHeight` covers `cell`.
  */
-export const liveVisibleRows = (rows: readonly ThreadRow[], present?: readonly VisibleScrollRow[]): readonly ThreadRow[] => {
-  if (present === undefined) return rows;
-  if (present.length === 0) return [];
-  const onScreen = new Set<string>();
-  for (const v of present) {
-    const k = threadRowKey(v.item);
-    if (k !== undefined) onScreen.add(k);
-  }
+export const restoreOffset = (
+  cell: CellBox,
+  edge: number,
+  viewport: number,
+  contentHeight?: number,
+): number => {
+  const clamped = Math.max(0, cell.y + cell.height - viewport + edge);
+  if (contentHeight === undefined || contentHeight < cell.y + cell.height) return clamped;
+  return Math.min(clamped, Math.max(0, contentHeight - viewport));
+};
+
+/** Filters cached read-receipt rows against mounted cell geometry so a deferred flush never marks offscreen rows read. */
+export const visibleRowsIn = (
+  rows: readonly ThreadRow[],
+  boxes: ReadonlyMap<string, CellBox>,
+  offset: number,
+  viewport: number,
+): readonly ThreadRow[] => {
+  if (boxes.size === 0 || viewport <= 0) return rows;
+  const vpEnd = offset + viewport;
   return rows.filter((r) => {
-    const k = threadRowKey(r);
-    return k !== undefined && onScreen.has(k);
+    const box = boxes.get(r.id);
+    return box !== undefined && box.y + box.height > offset && box.y < vpEnd;
   });
-};
-
-/**
- * Which message represents the reader's current place on screen: prefers a readable row (>= 60% visible) so a sliver
- * of a tall reply under the top bar never hijacks scroll restore, and falls back to viewport coverage (>= 25%, newest)
- * when no readable row is on screen. Filters stale `readable` rows using only `present` (0% viewport coverage), so a
- * readable short row covering < 25% of the viewport is kept while stale offscreen rows after a `data` reset are dropped.
- */
-export const pickVisibleScroll = (
-  readable: readonly VisibleScrollRow[],
-  fallback: readonly VisibleScrollRow[],
-  present?: readonly VisibleScrollRow[],
-): VisibleScroll | null => {
-  const liveReadable =
-    present === undefined
-      ? readable
-      : present.length === 0
-        ? []
-        : (() => {
-            const onScreen = new Set<string>();
-            for (const v of present) {
-              const k = threadRowKey(v.item);
-              if (k !== undefined) onScreen.add(k);
-            }
-            return readable.filter((v) => {
-              const k = threadRowKey(v.item);
-              return k !== undefined && onScreen.has(k);
-            });
-          })();
-  const main = visibleMessageOf(liveReadable, "oldest");
-  const tall = visibleMessageOf(fallback, "newest");
-  const rows = Math.max(main?.rows ?? 0, tall?.rows ?? 0);
-  if (rows <= 0) return null;
-  const chosen = main?.message ?? tall?.message;
-  return { rows, oldestSeq: chosen?.seq, anchorId: chosen?.messageId };
 };
 
 /**

@@ -23,14 +23,14 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentRef } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, PixelRatio, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, PixelRatio, Platform, Pressable, StyleSheet, Text, TextInput, View, type FlatListProps, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, KeyboardEvents, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { dockShift } from "../ui/dockShift";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, liveVisibleRows, olderOffset, outgoing, partBubbles, pickVisibleScroll, quoteOf, replyOf, returnOffset, sameRow, SCROLL_FALLBACK_VIEWABILITY, SCROLL_PRESENT_VIEWABILITY, SCROLL_READABLE_VIEWABILITY, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow, type VisibleScrollRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, readingPlace, replyOf, restoreOffset, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, threadCells, timeLine, typedOffset, unmarked, viaNote, visibleRowsIn, type Answers, type Bubble as BubbleData, type CellBox, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -444,6 +444,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const [lit, setLit] = useState<string | null>(null);
   // The thread's height, and what of it shows between the bar over it and the composer.
   const [height, setHeight] = useState(0);
+  const heightRef = useRef(0);
+  heightRef.current = height;
   const room = height - top - composerHeight;
 
   // The keyboard covers the home indicator's inset, which the composer keeps clear when it's down: up, the composer
@@ -453,6 +455,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // The list is upside down, its newest end at 0, or under the keyboard's padding (before 0) while it's up. Android's
   // padding moves the rows itself: its newest end stays 0.
   const newestEnd = () => (Platform.OS === "android" ? 0 : -Math.max(0, -keyboard.height.value - lift));
+  const newestEndRef = useRef(newestEnd);
+  newestEndRef.current = newestEnd;
   const toNewest = () => list.current?.scrollToOffset({ offset: newestEnd(), animated: !reduce });
   // Back to the newest from anywhere: from a window far back, the chat's own newest end comes in its place, at once.
   const backToNewest = () => {
@@ -495,7 +499,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const sentUp = sentFrom !== null;
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
-  const scrolled = useRef({ y: 0, length: 0, at: 0 });
+  const scrolled = useRef({ y: reopened?.offset ?? 0, length: 0, at: 0 });
+  const cells = useRef(new Map<string, CellBox>());
+  const pendingRestore = useRef<{ readonly key: string; readonly edge: number } | null>(null);
+  const glideRef = useRef<ReturnType<typeof glide> | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
@@ -506,11 +513,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const following = useRef(false);
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     scrolled.current = { y: e.nativeEvent.contentOffset.y, length: e.nativeEvent.contentSize.height, at: Date.now() };
+    savePlaceRef.current();
     // How far from the newest end, wherever the keyboard puts it.
     const y = e.nativeEvent.contentOffset.y - newestEnd();
-    // In a window far back, the cache keeps the newest end while the session still tracks the window's anchor message.
-    const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
-    session.scrolledTo(chatKey, { offset: y < AWAY / 3 ? 0 : Math.round(y), newestSeq: chatNewestSeq, windowed: win !== undefined });
     // On its way to the newest end after a send: its own glide down is no reason to hold the rows still again, which
     // would stop it short as your message went in, under the composer.
     if (following.current) {
@@ -572,6 +577,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   holding.current = heldAt !== null;
   useEffect(() => {
     if (!focused) {
+      savePlaceRef.current();
       covered.current = true;
       return Keyboard.dismiss();
     }
@@ -585,7 +591,10 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [focused]);
   const [active, setActive] = useState(AppState.currentState === "active");
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (s) => setActive(s === "active"));
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s !== "active") savePlaceRef.current();
+      setActive(s === "active");
+    });
     return () => sub.remove();
   }, []);
   const [placed, setPlaced] = useState(reopened !== undefined);
@@ -598,110 +607,154 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
   }, [reading, atNewest, lastSeq, chat.loaded, chatKey, session]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
-  const readableScroll = useRef<readonly VisibleScrollRow[]>([]);
-  const fallbackScroll = useRef<readonly VisibleScrollRow[]>([]);
-  const presentScroll = useRef<readonly VisibleScrollRow[] | undefined>(undefined);
   const chatNewestSeq = chat.messages[chat.messages.length - 1]?.seq;
-  const seen = useRef({ reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq });
-  seen.current = { reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq };
+  const seen = useRef({ reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq, rows: newestFirst, top, composer: composerHeight, heldFrom });
+  seen.current = { reading, placed, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded, newestSeq: chatNewestSeq, rows: newestFirst, top, composer: composerHeight, heldFrom };
+  // Computes the reader's current place from mounted cell layout geometry + last scroll offset (never viewability).
+  const savePlace = useCallback(() => {
+    const s = seen.current;
+    if (!s.placed || session.openKey !== s.chatKey) return;
+    const rawY = scrolled.current.y;
+    const kbLift = -newestEndRef.current();
+    const y = rawY + kbLift;
+    const offset = y < AWAY / 3 ? 0 : Math.round(y);
+    if (offset <= 0 && !s.windowed) {
+      session.scrolledTo(s.chatKey, { offset: 0, newestSeq: s.newestSeq, windowed: false });
+      return;
+    }
+    const place = readingPlace(threadCells(s.rows, cells.current), rawY, heightRef.current, { top: s.top, composer: s.composer + kbLift });
+    session.scrolledTo(s.chatKey, {
+      offset,
+      ...(place === null ? {} : { rows: place.rows, oldestSeq: place.oldestSeq, anchorId: place.anchorId, edge: place.edge }),
+      newestSeq: s.newestSeq,
+      windowed: s.windowed,
+    });
+  }, [session]);
+  const savePlaceRef = useRef(savePlace);
+  savePlaceRef.current = savePlace;
   const readSeen = useCallback((fresh?: readonly ThreadRow[]) => {
     if (drawerOpenRef.current || session.openKey !== seen.current.chatKey) return;
-    const seq = seenSeq(fresh ?? liveVisibleRows(onScreen.current, presentScroll.current));
+    const rows = fresh ?? visibleRowsIn(onScreen.current, cells.current, scrolled.current.y, heightRef.current);
+    const seq = seenSeq(rows);
     if (seen.current.reading && seq !== undefined) dispatchPrefs({ t: "read", key: seen.current.chatKey, seq });
   }, [session]);
-  // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads only when returning to this chat
-  // (never when closing because the user switched bots, opened Settings/New Bot, or followed a notification) — without
-  // re-rendering Chat or its FlatList on drawer open/drag/close.
+  // Pause mark-as-read while the swipe-aside drawer covers this chat, snapshot the reading place on drawer open, and
+  // flush reads only when returning to this chat — without re-rendering Chat or its FlatList on drawer motion.
   useEffect(() => {
     drawerOpenRef.current = drawer?.isOpen() === true;
     if (drawer === null) return;
     return drawer.subscribeOpen((open, leaving) => {
       drawerOpenRef.current = open;
-      if (!open && !leaving && session.openKey === seen.current.chatKey) {
+      if (open) {
+        savePlace();
+      } else if (!leaving && session.openKey === seen.current.chatKey) {
         readSeen();
         const s = seen.current;
         if (s.reading && s.atNewest && s.lastSeq !== undefined && s.loaded) dispatchPrefs({ t: "read", key: s.chatKey, seq: s.lastSeq });
       }
     });
-  }, [drawer, readSeen, session]);
-  // FlatList takes these once. Read receipts stay on 60% / 300ms; scroll tracking prefers readable rows (60% / 0ms),
-  // falls back to viewport coverage (25% / 0ms) for tall replies, and uses the on-screen set (0% / 0ms) only to drop
-  // stale rows that have scrolled offscreen after a `data` reset.
-  const recordVisibleScroll = useCallback(() => {
-    const v = pickVisibleScroll(readableScroll.current, fallbackScroll.current, presentScroll.current);
-    if (v === null || !seen.current.placed) return;
-    session.scrolledTo(seen.current.chatKey, {
-      rows: v.rows,
-      oldestSeq: v.oldestSeq,
-      anchorId: v.anchorId,
-      newestSeq: seen.current.newestSeq,
-      windowed: seen.current.windowed,
-    });
-  }, [session]);
-  const viewabilityPairs = useRef([
-    {
-      viewabilityConfig: { itemVisiblePercentThreshold: 60, minimumViewTime: 300 },
-      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        const rows = viewableItems.map((v) => v.item as ThreadRow);
-        onScreen.current = rows;
-        readSeen(rows);
-      },
-    },
-    {
-      viewabilityConfig: SCROLL_PRESENT_VIEWABILITY,
-      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        presentScroll.current = viewableItems as readonly VisibleScrollRow[];
-        recordVisibleScroll();
-      },
-    },
-    {
-      viewabilityConfig: SCROLL_READABLE_VIEWABILITY,
-      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        readableScroll.current = viewableItems as readonly VisibleScrollRow[];
-        recordVisibleScroll();
-      },
-    },
-    {
-      viewabilityConfig: SCROLL_FALLBACK_VIEWABILITY,
-      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-        fallbackScroll.current = viewableItems as readonly VisibleScrollRow[];
-        recordVisibleScroll();
-      },
-    },
-  ]).current;
+  }, [drawer, readSeen, savePlace, session]);
+  // FlatList takes these once. Read receipts stay on main's 60% / 300ms threshold.
+  const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+    const rows = viewableItems.map((v) => v.item as ThreadRow);
+    onScreen.current = rows;
+    readSeen(rows);
+  }).current;
+  const viewability = useRef({ itemVisiblePercentThreshold: 60, minimumViewTime: 300 }).current;
   useEffect(() => {
-    if (placed) recordVisibleScroll();
-  }, [placed, recordVisibleScroll]);
+    if (placed) savePlace();
+  }, [placed, savePlace]);
   useEffect(() => {
     if (reading) readSeen();
   }, [reading, readSeen]);
 
+  const applyRestoredOffset = useCallback((offset: number) => {
+    scrolled.current = { ...scrolled.current, y: offset };
+    list.current?.scrollToOffset({ offset, animated: false });
+    if (offset > AT_NEWEST) setHeldAt((h) => h ?? seen.current.heldFrom);
+    if (offset > AWAY) setAwayFrom((a) => a ?? seen.current.heldFrom);
+  }, []);
   // Scrolling to a row, at `viewPosition` of what shows between the bar and the composer, or starting just under the
-  // bar if it's the hit and taller than that (chatView aimOf). A row not drawn yet is gone to roughly, then again until
-  // it is; `done` once it's there.
-  const aim = useRef<{ viewPosition: number; animated: boolean; tries: number; reached: number; done: (() => void) | undefined } | null>(null);
+  // bar if it's the hit and taller than that (chatView aimOf); for a saved reading place (`edge`), restores the exact
+  // line via `restoreOffset` once the cell is laid out. A row not drawn yet is gone to roughly, then again until it is.
+  const aim = useRef<{ viewPosition: number; animated: boolean; tries: number; reached: number; edge?: number; key?: string; done: (() => void) | undefined } | null>(null);
   const aimAt = (index: number, a: NonNullable<typeof aim.current>) => {
     const tries = a.tries;
-    const row = newestFirst[index];
+    const row = seen.current.rows[index];
+    if (a.edge !== undefined && a.key !== undefined) {
+      const box = cells.current.get(a.key);
+      if (box !== undefined && heightRef.current > 0) {
+        aim.current = null;
+        pendingRestore.current = null;
+        applyRestoredOffset(restoreOffset(box, a.edge, heightRef.current, scrolled.current.length));
+        requestAnimationFrame(() => a.done?.());
+        return;
+      }
+      pendingRestore.current = { key: a.key, edge: a.edge };
+      list.current?.scrollToIndex({ index, animated: a.animated, viewPosition: 1, viewOffset: -a.edge });
+      return;
+    }
     const length = row?.t === "item" && row.item.message?.messageId === hit.current?.id ? hit.current?.length : undefined;
-    list.current?.scrollToIndex({ index, animated: a.animated, ...aimOf(a.viewPosition, length, height, top, composerHeight) });
+    list.current?.scrollToIndex({ index, animated: a.animated, ...aimOf(a.viewPosition, length, heightRef.current, seen.current.top, seen.current.composer) });
     // It didn't fail (onScrollToIndexFailed counts a try): there.
     if (a.tries === tries) requestAnimationFrame(() => a.done?.());
   };
-  const scrollToRow = (find: (r: ThreadRow) => boolean, viewPosition: number, animated = !reduce, done?: () => void) => {
-    const at = newestFirst.findIndex(find);
+  const scrollToRow = (find: (r: ThreadRow) => boolean, viewPosition: number, animated = !reduce, done?: () => void, edge?: number) => {
+    const at = seen.current.rows.findIndex(find);
     if (at < 0) return false;
-    aim.current = { viewPosition, animated, tries: 0, reached: -1, done };
+    const key = rowId(seen.current.rows[at]!);
+    aim.current = { viewPosition, animated, tries: 0, reached: -1, ...(edge === undefined ? {} : { edge, key }), done };
     aimAt(at, aim.current);
     return true;
   };
+  // Custom CellRendererComponent preserves Reanimated row glide while recording each mounted cell's `{ y, height }`
+  // in content coordinates and applying the one-shot exact restore correction when a pending target cell lays out.
+  const CellRenderer = useMemo<NonNullable<FlatListProps<ThreadRow>["CellRendererComponent"]>>(() => {
+    const Cell: NonNullable<FlatListProps<ThreadRow>["CellRendererComponent"]> = ({ cellKey, style, onLayout, onFocusCapture, children }) => {
+      useEffect(() => () => {
+        cells.current.delete(cellKey);
+      }, [cellKey]);
+      const handleLayout = useCallback(
+        (e: LayoutChangeEvent) => {
+          const { y, height: cellHeight } = e.nativeEvent.layout;
+          const box: CellBox = { y, height: cellHeight };
+          cells.current.set(cellKey, box);
+          onLayout?.(e);
+          const pending = pendingRestore.current;
+          if (pending !== null && pending.key === cellKey && heightRef.current > 0) {
+            pendingRestore.current = null;
+            applyRestoredOffset(restoreOffset(box, pending.edge, heightRef.current, scrolled.current.length));
+            const activeAim = aim.current;
+            if (activeAim?.key === cellKey) {
+              const done = activeAim.done;
+              aim.current = null;
+              requestAnimationFrame(() => done?.());
+            }
+          }
+        },
+        [cellKey, onLayout],
+      );
+      const glide = glideRef.current;
+      return (
+        <Animated.View
+          {...(glide === undefined ? {} : { layout: glide })}
+          {...(onFocusCapture === undefined ? {} : { onFocusCapture })}
+          style={style}
+          onLayout={handleLayout}
+        >
+          {children}
+        </Animated.View>
+      );
+    };
+    return Cell;
+  }, [applyRestoredOffset]);
 
   // Opened with unread messages: land on the first of them, its bar just under the bar over the thread, rather than at
   // the very bottom. Opened at a message (a search hit) or an approval (its notification tapped, again too, while the
   // chat is open): land on it, lit, reading older pages first while the approval's card is further back than them. A
   // chat's notification tapped while it's open: its newest. The thread stays hidden for the moment it moves, so the
   // newest end doesn't show first.
-  const { messageId, restoreId, requestId, tap } = route.params;
+  const { messageId, restoreId, restoreEdge, restoreOffset: fallbackRestoreOffset, requestId, tap } = route.params;
   const targetId = messageId ?? restoreId;
   const highlightTarget = messageId !== undefined || requestId !== undefined;
   // The message it lands on, measured as it's drawn, for aimOf.
@@ -777,6 +830,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     // Unread near the bottom already: nothing to jump to. A hit is gone to wherever it is, as newer rows or its own
     // length can leave it under the bar at the newest end.
     if (at < 0 || (target === undefined && at < 6)) {
+      if (at < 0 && target === restoreId && fallbackRestoreOffset !== undefined && fallbackRestoreOffset > 0) {
+        applyRestoredOffset(fallbackRestoreOffset);
+      }
       setPlaced(true);
       return;
     }
@@ -787,12 +843,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
         setPlaced(true);
       };
       const find = (r: ThreadRow) => (target !== undefined ? r.t === "item" && r.item.message?.messageId === target : r.t === "unread");
-      if (!scrollToRow(find, target !== undefined ? 0.5 : 1, !first && !fresh && !reduce, there)) there();
+      const edge = target !== undefined && target === restoreId ? restoreEdge : undefined;
+      if (!scrollToRow(find, target !== undefined ? 0.5 : 1, !first && !fresh && !reduce, there, edge)) there();
       if (target !== undefined) {
         if (highlightTarget) setLit(target);
       } else if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
     }, 50);
-  }, [messageId, restoreId, requestId, tap, targetId, highlightTarget, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce]);
+  }, [messageId, restoreId, restoreEdge, fallbackRestoreOffset, requestId, tap, targetId, highlightTarget, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce, applyRestoredOffset]);
   // Never hidden for long, wherever it got to.
   useEffect(() => {
     if (!moving) return;
@@ -852,6 +909,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const spring = glideOf(newestFirst);
   const rowsGlide = useMemo(() => glide(spring), [spring]);
   const glideEnabled = shouldGlideRows({ reduce, held: hold !== undefined, loaded: chat.loaded, settled: glideSettled });
+  glideRef.current = glideEnabled ? rowsGlide : undefined;
 
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. A quick answer leaves the composer's banner for what you type.
@@ -1173,15 +1231,33 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           <ArtifactLinks.Provider value={openLink}>
            <ReportsList.Provider value={reportsList}>
             <Typing.Provider value={onTyping}>
-            <Animated.FlatList
+            <FlatList
               ref={list}
               inverted
-              {...(glideEnabled ? { itemLayoutAnimation: rowsGlide } : {})}
+              CellRendererComponent={CellRenderer}
               style={moving ? styles.hidden : undefined}
-              onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
+              onLayout={(e) => {
+                const h = e.nativeEvent.layout.height;
+                heightRef.current = h;
+                setHeight(h);
+                const pending = pendingRestore.current;
+                if (pending !== null && h > 0) {
+                  const box = cells.current.get(pending.key);
+                  if (box !== undefined) {
+                    pendingRestore.current = null;
+                    applyRestoredOffset(restoreOffset(box, pending.edge, h, scrolled.current.length));
+                    if (aim.current?.key === pending.key) {
+                      const done = aim.current.done;
+                      aim.current = null;
+                      requestAnimationFrame(() => done?.());
+                    }
+                  }
+                }
+              }}
               onContentSizeChange={onContentSize}
               maintainVisibleContentPosition={hold}
-              viewabilityConfigCallbackPairs={viewabilityPairs}
+              onViewableItemsChanged={onViewable}
+              viewabilityConfig={viewability}
               // Upside down, iOS's own status-bar tap would go to the newest end: StatusBarTap takes it instead.
               scrollsToTop={false}
               renderScrollComponent={renderScroll}
@@ -1204,6 +1280,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onScroll={onScroll}
               onScrollBeginDrag={() => {
                 following.current = false;
+                pendingRestore.current = null;
+                aim.current = null;
               }}
               scrollEventThrottle={64}
               onScrollToIndexFailed={(info) => {
@@ -1216,7 +1294,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
                 const more = info.highestMeasuredFrameIndex > a.reached;
                 a.reached = Math.max(a.reached, info.highestMeasuredFrameIndex);
                 if (a.tries > 3 && !more) return void a.done?.();
-                setTimeout(() => aimAt(info.index, a), 80);
+                setTimeout(() => {
+                  if (aim.current === a) aimAt(info.index, a);
+                }, 80);
               }}
               onEndReached={() => void (win === undefined ? session.loadOlder(chatKey) : session.pageWindow(chatKey, "older"))}
               // A window far back reads on towards the newest as it is scrolled down.

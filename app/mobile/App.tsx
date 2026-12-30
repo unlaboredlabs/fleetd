@@ -1023,7 +1023,15 @@ const openBeside = (key: Key, messageId: string | undefined, session: Session): 
   const params = {
     key,
     ...(messageId === undefined ? {} : { messageId, tap: ++taps }),
-    ...(place === undefined ? {} : "at" in place ? { at: place.at } : { restoreId: place.restoreId }),
+    ...(place === undefined
+      ? {}
+      : "at" in place
+        ? { at: place.at }
+        : {
+            restoreId: place.restoreId,
+            ...(place.edge === undefined ? {} : { restoreEdge: place.edge }),
+            ...(place.fallbackOffset === undefined ? {} : { restoreOffset: place.fallbackOffset }),
+          }),
   };
   session.openChat(key);
   const home = routes[0];

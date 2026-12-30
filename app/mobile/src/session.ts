@@ -5,7 +5,7 @@
 // sections.ts, reads.ts). A project's or
 // agent's live screen is watched one at a time: its frames go to the live view's listener alone (onFrame), never
 // through the state, which would draw the whole app again with each.
-import { ASK_AGAIN_MS, mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
+import { ASK_AGAIN_MS, mineOf, uploadCut, botsOf, holdSends, isBehind, isPendingRequest, loadRun, serves, PREVIEW_SIDE, readFile, readPreview, resetFlow, toResend, withBotOrders, type ApprovalDecision, type AttachmentGetOutput, type AttachmentRef, type BrowserFrame, type BrowserInput, type Chat, type ChatHistoryOutput, type ChatMention, type ChatMentionInput, type ChatMessage, type ChatReplyTo, type ChatSend, type ScreenThumb, type FlowDeps, type HubError, type HubEvent, type HubState, type ProjectRef, type Read, type ToolInput, type ToolName, type TransferCall } from "./desktop";
 import { screensOfAgents, type Navigation } from "./screen";
 import { HubClient, type HubFrame, type Transport, type Typed } from "./hub/client";
 import type { ChatChip } from "./desktop";
@@ -90,22 +90,34 @@ type SavedScroll =
       readonly rows: number;
       readonly oldestSeq?: number | undefined;
       readonly anchorId?: string | undefined;
+      readonly edge?: number | undefined;
       readonly newestSeq?: number | undefined;
+      readonly newestSig?: string | undefined;
     }
   | {
       readonly kind: "window";
       readonly anchorId: string;
+      readonly edge?: number | undefined;
     };
 
 export interface ScrollUpdate extends Partial<OpenAt> {
   readonly anchorId?: string | undefined;
+  readonly edge?: number | undefined;
   readonly newestSeq?: number | undefined;
   readonly windowed?: boolean;
 }
 
 export type ScrollPlace =
   | { readonly at: { readonly offset: number; readonly rows: number } }
-  | { readonly restoreId: string };
+  | { readonly restoreId: string; readonly edge?: number | undefined; readonly fallbackOffset?: number | undefined };
+
+const newestSigOf = (chat: Chat | undefined): string | undefined => {
+  if (chat === undefined || chat.messages.length === 0) return undefined;
+  const last = chat.messages[chat.messages.length - 1]!;
+  let streamLen = 0;
+  for (const s of Object.values(chat.streams)) streamLen += s.text.length;
+  return `${String(last.seq)}:${last.state}:${String(last.text.length)}:${String(last.parts?.length ?? 0)}:${String(streamLen)}`;
+};
 
 /**
  * How long after a change what the cache keeps is written: a message on its way soon, as iOS may end the app at any
@@ -505,8 +517,9 @@ export class Session {
         at.anchorId ??
         (prevSaved?.kind === "window" ? prevSaved.anchorId : undefined) ??
         (shownWindow(w) !== undefined ? w!.at : undefined);
-      if (anchorId !== undefined && (prevSaved?.kind !== "window" || prevSaved.anchorId !== anchorId)) {
-        this.#scrollPlaces.set(key, { kind: "window", anchorId });
+      const edge = at.edge ?? (prevSaved?.kind === "window" && (at.anchorId === undefined || at.anchorId === prevSaved.anchorId) ? prevSaved.edge : undefined);
+      if (anchorId !== undefined && (prevSaved?.kind !== "window" || prevSaved.anchorId !== anchorId || prevSaved.edge !== edge)) {
+        this.#scrollPlaces.set(key, { kind: "window", anchorId, edge });
       }
       return;
     }
@@ -523,13 +536,14 @@ export class Session {
       };
       this.#cacheDirty = true;
     }
-    // Don't let an initial viewability pass (without a scroll offset) wipe out a saved FarWindow restore anchor.
+    // Don't let an update without a scroll offset wipe out a saved FarWindow restore anchor.
     if (prevSaved?.kind === "window" && at.offset === undefined) return;
     if (this.#openAt.offset <= 0) {
       if (at.offset !== undefined) this.#scrollPlaces.delete(key);
       return;
     }
-    const msgs = this.#state.chats[key]?.messages;
+    const chat = this.#state.chats[key];
+    const msgs = chat?.messages;
     const prevThread = prevSaved?.kind === "thread" ? prevSaved : undefined;
     const oldestSeq = this.#openAt.oldestSeq;
     const anchorId =
@@ -537,23 +551,31 @@ export class Session {
       (at.oldestSeq !== undefined && at.oldestSeq !== prevThread?.oldestSeq
         ? msgs?.find((m) => m.seq === at.oldestSeq)?.messageId
         : prevThread?.anchorId ?? (oldestSeq !== undefined ? msgs?.find((m) => m.seq === oldestSeq)?.messageId : undefined));
+    const edge =
+      at.edge ??
+      (anchorId !== undefined && anchorId === prevThread?.anchorId ? prevThread.edge : undefined);
     const newestSeq =
       at.newestSeq ??
       prevThread?.newestSeq ??
       (msgs !== undefined && msgs.length > 0 ? msgs[msgs.length - 1]!.seq : undefined);
+    const newestSig = newestSigOf(chat) ?? prevThread?.newestSig;
     const nextSaved: SavedScroll = {
       kind: "thread",
       offset: this.#openAt.offset,
       rows: this.#openAt.rows,
       oldestSeq,
       anchorId,
+      edge,
       newestSeq,
+      newestSig,
     };
     if (
       prevThread === undefined ||
       openChanged ||
       nextSaved.anchorId !== prevThread.anchorId ||
-      nextSaved.newestSeq !== prevThread.newestSeq
+      nextSaved.edge !== prevThread.edge ||
+      nextSaved.newestSeq !== prevThread.newestSeq ||
+      nextSaved.newestSig !== prevThread.newestSig
     ) {
       this.#scrollPlaces.set(key, nextSaved);
     }
@@ -561,19 +583,33 @@ export class Session {
 
   /**
    * Where `key` was last scrolled to during this session: returns an instant `{ at }` when the newest end did not
-   * shift and the visible `oldestSeq` (when known) was not trimmed away; otherwise falls back to `{ restoreId }` so
-   * trimmed, updated, or FarWindow chats reopen on the message you were reading.
+   * shift or grow and the visible `oldestSeq` (when known) was not trimmed away; otherwise falls back to `{ restoreId }`
+   * (with its top-edge `edge` and plain `fallbackOffset`) so trimmed, updated, or FarWindow chats reopen on the exact line.
    */
   scrollPlace(key: Key): ScrollPlace | undefined {
     const saved = this.#scrollPlaces.get(key);
     if (saved === undefined) return undefined;
-    if (saved.kind === "window") return { restoreId: saved.anchorId };
-    const msgs = this.#state.chats[key]?.messages;
+    if (saved.kind === "window") {
+      return { restoreId: saved.anchorId, ...(saved.edge === undefined ? {} : { edge: saved.edge }) };
+    }
+    const chat = this.#state.chats[key];
+    const msgs = chat?.messages;
     const hasMsgs = msgs !== undefined && msgs.length > 0;
-    const newestUnchanged = hasMsgs && saved.newestSeq !== undefined && msgs[msgs.length - 1]!.seq === saved.newestSeq;
+    const newestUnchanged =
+      hasMsgs &&
+      saved.newestSeq !== undefined &&
+      msgs[msgs.length - 1]!.seq === saved.newestSeq &&
+      (saved.newestSig === undefined || newestSigOf(chat) === saved.newestSig);
     const startIntact = hasMsgs && (saved.oldestSeq === undefined || msgs[0]!.seq <= saved.oldestSeq);
     if (newestUnchanged && startIntact) return { at: { offset: saved.offset, rows: saved.rows } };
-    return saved.anchorId !== undefined ? { restoreId: saved.anchorId } : undefined;
+    if (saved.anchorId !== undefined) {
+      return {
+        restoreId: saved.anchorId,
+        ...(saved.edge === undefined ? {} : { edge: saved.edge }),
+        ...(saved.offset > 0 ? { fallbackOffset: saved.offset } : {}),
+      };
+    }
+    return saved.offset > 0 ? { at: { offset: saved.offset, rows: saved.rows } } : undefined;
   }
 
   async loadOlder(key: Key): Promise<void> {
