@@ -29,6 +29,8 @@ import { addJob, allows, type Caller, eventsFirst, isHuman, outsideJob, requireR
 import { connected } from "../hosts/index.ts";
 import { GithubRateLimited, GithubSignedOut, GithubUnavailable, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
 import { closeLabelled } from "./label.ts";
+import { canonical } from "./own.ts";
+import { pendingDraft } from "./draft.ts";
 import { written } from "./history.ts";
 import { lock } from "./locks.ts";
 import { queued as issueQueued } from "../github/issue_rows.ts";
@@ -239,6 +241,12 @@ async function decide(
   const parsed = records.parsePrUrl(input.prUrl)!;
   const repo = parsed.repo.toLowerCase();
   const prNumber = parsed.number;
+  const linked = (pull && await pendingDraft(tx, of.service, repo, pull)) ?? await canonical(tx, repo, prNumber);
+  if (linked !== prNumber) {
+    const change = await records.latestFor(tx, repo, linked);
+    if (change && sameRef(change.projectRef, projectRef)) return { change };
+    return { error: err("invalid", "This draft belongs to a change already in fleetd.") };
+  }
   const prUrl = pullUrl(repo, prNumber);
   const refuse = async (refusal: Refusal, row?: Change): Promise<Decided> => {
     if (row) {
@@ -484,6 +492,7 @@ export const enqueueJob = (deps: TrainDeps) =>
  * The row lock serializes toggles with each other and train writes. The next step, audit and flag commit together. */
 export const prPriority: Tool<"pr_priority"> = async ({ tx, clock, caller }, { repo, number, urgent }) => {
   if (!isHuman(caller) || !caller.person) throw new ToolError("forbidden", "Only a person may mark a PR urgent.", "Sign in to the app and change the PR's priority in the queue.");
+  number = await canonical(tx, repo, number);
   // Several bots can share a repo; its train may also have been handed on when a bot was archived.
   const train = await records.train(tx, repo);
   if (train) requireRole(caller, "operate", train.projectRef.machineId);
@@ -531,6 +540,7 @@ export const mayMerge = (caller: Caller, project: ProjectRef): boolean => isHuma
 
 /** `pr_merge`: the person's press, on the PR's own bot (several may share a repo). */
 export const prMerge: Tool<"pr_merge"> = async ({ tx, clock, caller }, { repo, number }) => {
+  number = await canonical(tx, repo, number);
   const project = (await records.openFor(tx, repo, number))?.projectRef ?? (await records.train(tx, repo))?.projectRef;
   if (!project) throw err("not_found", `No bot of this workspace lands PRs on ${repo}.`, "pr_list shows a bot's PRs.");
   requireRole(caller, "operate", project.machineId);

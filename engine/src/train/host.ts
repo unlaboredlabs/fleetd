@@ -399,7 +399,7 @@ export type TrainGithub = {
   /** Merges `sha` into `branch` on GitHub, a merge commit with `message`. */
   mergeInto(service: Service, team: string, repo: string, branch: string, sha: string, message: string): Promise<BranchMerge | Unsupported>;
   /** Opens a PR from `head` into `base`: its number. */
-  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string): Promise<number>;
+  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string, draft?: boolean): Promise<number>;
   /** Comments `comment` on the PR, and closes it. */
   close(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Re-runs Actions job `job` on its own; re-runs every job of finished workflow run `run`, as a new attempt. */

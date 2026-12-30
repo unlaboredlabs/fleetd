@@ -16,7 +16,7 @@
 //   just started, or one that nobody asked for them yet.
 // - The train's records and the review gate's verdicts in its own database. The changes and trains are the train
 //   area's (src/train/records.ts); the verdicts and what holds a Change in review are behind ./seams.ts.
-import { commitUrl, hostOf, isOwn } from "fleetd/shared/git_host";
+import { commitUrl, hostOf, isOwn, prUrl } from "fleetd/shared/git_host";
 import type { Change, ChangeThread, PrCouncil, PrDiffOutput, PrFilesOutput, PrGetOutput, PrListOutput, PrQueueStep, PrReviewEntry, ProjectRef, ChangeState } from "fleetd/contracts";
 import * as join from "fleetd/hub/prs/join";
 import { listPage, PR_FILES_PAGE, type PageReader } from "fleetd/hub/prs/page";
@@ -714,7 +714,7 @@ function ownDetail(row: own.OwnChange, latest?: Change): Read<GhDetail & { held?
       ...(closed && { closedAt: closed, ...(merged && { mergedAt: closed }) }), statusCheckRollup: [],
     },
     body: row.body, baseRefName: row.base, additions: 0, deletions: 0, changedFiles: 0, reviews: [],
-    held: row.labels.includes("hold"), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
+    held: row.hostHold || row.labels.includes("hold"), ...(row.landedSha && { mergeCommit: { oid: row.landedSha } }),
   } };
 }
 
@@ -724,14 +724,15 @@ export async function prGet(
   input: { repo: string; number: number; threads?: boolean },
   threadsBackend: ChangeThreads = defaultThreads(deps),
 ): Promise<PrGetOutput> {
-  const { repo, number } = input;
-  const { project, changes, local, version } = await inTeam(call, async (tx) => {
+  const { repo } = input;
+  const { project, changes, local, version, number } = await inTeam(call, async (tx) => {
     const project = await owner(tx, call.caller, repo);
+    const number = await own.canonical(tx, repo, input.number);
     const changes = await prChanges(tx, repo, number);
     const local = isOwn(number) ? await own.get(tx, repo, number) : undefined;
     // An action on another instance also invalidates the cached label or open state.
     const [last] = local ? [] : await tx<{ seq: string }[]>`select seq from change_history where repo = ${repo.toLowerCase()} and number = ${number} order by seq desc limit 1`;
-    return { project, changes, local, version: last?.seq };
+    return { project, changes, local, version: last?.seq, number };
   });
   const read: Read<GhDetail & { held?: boolean }> = local ? ownDetail(local, changes[0]) : isOwn(number) ? {} :
     await new PrReads(deps, call.service, call.team).detail(repo, number, version);
@@ -753,6 +754,7 @@ export async function prGet(
     const { ctx } = await rowCtx(tx, call.caller, await prTasks(tx, call.caller, project), [repo], change ? [change] : []);
     const pr = join.row(repo, detail?.pull, change, ctx);
     if (!pr) throw new ToolError("failed", `${repo}#${number} could not be read.`);
+    if (local?.hostPr) pr.hostPr = { number: local.hostPr, url: prUrl(repo, local.hostPr) };
     if (change) requireRole(call.caller, "read", change.projectRef.machineId);
     if (detail) await shipping(tx, call.clock.now(), [pr], new Map([[`${repo.toLowerCase()}#${number}`, head]]));
     // The council's one verdict, when the PR has one, stands for the agents' reviews; people's stay. Without one, each
