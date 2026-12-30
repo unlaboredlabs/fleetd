@@ -13,6 +13,7 @@ import { hostClient, onGithub } from "../hosts/index.ts";
 import { requireOrderAccount } from "../leads/requester.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { repos } from "../projects/store.ts";
+import { executors } from "../tasks/executor/index.ts";
 import { taskRow } from "../tasks/calls/ask.ts";
 import { withdrawByWriter, withChange } from "./actions.ts";
 import { anyAfter } from "./any_host.ts";
@@ -37,16 +38,16 @@ async function session(tx: Tx, caller: LeadCaller) {
   const order = await workstreamGet(tx, task.workstreamId);
   if (!order || order.state !== "open" || !same(order.projectRef, task.projectRef)) throw denied();
   await requireOrderAccount(tx, order);
-  return { task, list: await repos.of(tx, caller.projectRef) };
+  return { task, thread: task.threadRef, list: await repos.of(tx, caller.projectRef) };
 }
 
-function assigned(task: Task, owner?: Change) {
-  if (!owner || !same(task.projectRef, owner.projectRef) || task.workstreamId !== owner.workstreamId || task.taskId !== owner.taskId) throw denied();
+async function assigned(tx: Tx, task: Task, owner?: Change) {
+  if (!owner || !same(task.projectRef, owner.projectRef) || task.workstreamId !== owner.workstreamId || task.taskId !== await records.currentWriter(tx, owner)) throw denied();
 }
 
 export async function agentChange(deps: TrainDeps, service: Service, team: string, caller: LeadCaller, input: ChangeInput) {
   const { db, clock } = service;
-  const { task, list } = await db.transaction(team, tx => session(tx, caller));
+  const { task, thread, list } = await db.transaction(team, tx => session(tx, caller));
   const target = targetForChange(task, list, input);
   const repo = target.repo.toLowerCase();
   const args = [service, team, repo] as const;
@@ -63,9 +64,27 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
     const lease = await db.transaction(team, tx => take(tx, service, team, `hand-in:${repo}:${branch}`));
     if (!lease) throw new ToolError("failed", "This branch is already being handed in. Try again shortly.");
     lease.start();
+    // A direct change has no PR for the node's backup loop to detect. Pause and drain it before
+    // publishing the record. The node only backs up the assigned branch, never a stack branch.
+    let paused = false;
+    const backups = (pause: boolean) => executors(service).call(team, thread.machineId, "read", {
+      op: "changes", sessionId: thread.threadId, ...(pause ? { pushed: true } : { resumeAutoPush: branch }),
+    }, 60_000);
+    const beforeDirect = async (tip: string) => {
+      if (branch !== task.branch) return;
+      paused = true;
+      const out = await backups(true);
+      if (out.kind !== "changes" || out.pushed?.branch !== branch || out.pushed.head !== tip)
+        throw new ToolError("invalid", "I couldn't match this branch to your pushed worktree.", "Push your checked commit and retry.");
+    };
     try {
-      const change = await ready(deps, service, team, task.projectRef, { repo, branch, title, body, base, draft: input.draft, taskId: task.taskId }, authorize);
+      const change = await ready(deps, service, team, task.projectRef, { repo, branch, title, body, base, draft: input.draft, taskId: task.taskId }, { authorize, beforeDirect });
       return handedIn(change, input.draft);
+    } catch (error) {
+      // A lost enqueue reply can still leave a submitted change. Only resume a never-submitted branch.
+      if (paused && await db.transaction(team, async tx => !(await own.from(tx, repo, branch)).length))
+        await backups(false).catch(() => {});
+      throw error;
     } finally {
       await lease.release();
     }
@@ -96,12 +115,12 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
     return { ...result, reviews: change?.reviews, threads: discussion, reviewDecision: await github.reviewDecision(...args, number) };
   }
 
-  return withChange(service, team, { repo, number }, (_, change) => assigned(task, change), async actionTarget => {
+  return withChange(service, team, { repo, number }, (_, change, tx) => assigned(tx, task, change), async actionTarget => {
     const pull = await github.pull(...args, number);
     if (pull.state !== "open" || pull.merged || pull.head.ref !== actionTarget.change?.branch) throw denied();
     await db.transaction(team, async tx => {
       await authorize(tx);
-      assigned(task, await records.openFor(tx, repo, number));
+      await assigned(tx, task, await records.openFor(tx, repo, number));
     });
     const agent: Caller = { keyId: task.taskId, name: task.title, prefix: "", createdAt: task.createdAt, grants: [{ role: "operate", machines: [task.projectRef.machineId] }] };
     const call = { service, team, clock, caller: agent };
@@ -127,10 +146,16 @@ export async function agentChange(deps: TrainDeps, service: Service, team: strin
     if (action !== "edit") throw denied();
     const fields = edits(input, pull.body);
     if (input.base === pull.head.ref) throw invalid("Choose a different base branch.");
+    if (isOwn(number) && input.base && input.base !== pull.base.ref) {
+      // The public head may already be a squash. Check the writer's actual tip, just as at hand-in.
+      const tip = await github.branchSha(...args, pull.head.ref);
+      const onto = await github.branchSha(...args, input.base);
+      if (await github.contains(...args, tip, onto)) throw new ToolError("invalid", `${pull.head.ref} adds nothing to ${input.base}.`);
+    }
     if (!isOwn(number)) await editPull(service, team, repo, pull, fields);
     await db.transaction(team, async tx => {
       const change = await records.openFor(tx, repo, number);
-      assigned(task, change);
+      await assigned(tx, task, change);
       if (isOwn(number)) await own.edit(tx, repo, number, input);
       else await changed(tx, repo, number, clock.now());
       await emit(tx, clock, task.projectRef, "change.edited", `${changeLabel(number)} edited`, { repo, prNumber: number });

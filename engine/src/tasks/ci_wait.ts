@@ -76,7 +76,7 @@ import { onGithub } from "../hosts/index.ts";
 import { otherReads } from "../hosts/reads.ts";
 import { failure } from "../log.ts";
 import { repos } from "../projects/store.ts";
-import type { TrainGithub } from "../train/host.ts";
+import { GithubRateLimited, type TrainGithub } from "../train/host.ts";
 import { directCi } from "../train/own_checks.ts";
 import { canonical as changeNumber, get as storedChange } from "../train/own.ts";
 import { mainCi } from "../train/main_ci.ts";
@@ -192,7 +192,8 @@ export type Open = (service: Service, team: string, repo: string) => Promise<{ g
 export const ciGithub = perInstance((): { open: Open; train?: TrainGithub } => ({ open: (service, team, repo) => forRepo(service, team, repo) }));
 
 /** A refusal for GitHub's rate limit (the client's words for it): no failure of the wait, which reads again later. */
-const rateLimited = (error: unknown) => rateLimitedUntil(error) !== undefined;
+const retryAt = (error: unknown) => error instanceof GithubRateLimited ? error.retryAtMs : rateLimitedUntil(error);
+const rateLimited = (error: unknown) => retryAt(error) !== undefined;
 
 /** The longest a pass's rate limit puts the next pass off: the jobs' own cap on a retry time. */
 const LIMIT_WAIT_MAX_SECONDS = 3600;
@@ -206,7 +207,7 @@ export class PassLimit {
 
   /** Notes a refusal for the rate limit; any other error is left as it is. */
   note(error: unknown): void {
-    const until = rateLimitedUntil(error);
+    const until = retryAt(error);
     if (until !== undefined) this.untilMs = Math.max(this.untilMs ?? 0, until);
   }
 
@@ -267,8 +268,12 @@ async function readNow(service: Service, team: string, target: Target, limit: Pa
     const sha = change.landing.sha;
     const host = ciGithub(service).train ?? (await import("../train/deps.ts")).TRAIN.github;
     const ci = await directCi(host, service, team, repo, change.base, sha, undefined);
+    if (ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };
+    // A push can beat the train's next refresh of own_changes. Confirm both parents after reading CI.
+    if (await host.branchSha(service, team, repo, change.branch) !== change.landing.tip ||
+        await host.branchSha(service, team, repo, change.base) !== change.landing.base) return { kind: "running" };
     const latest = await current();
-    if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha || ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };
+    if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha) return { kind: "running" };
     return { kind: "finished", label: sha.slice(0, 7), failing: ci.read.kind === "red" ? ci.read.runs.map(r => r.name) : [], total: ci.reported.length };
   }
   const host = await opened(service, team, target.repo, limit, monitor);

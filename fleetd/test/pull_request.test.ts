@@ -11,7 +11,8 @@ import { hubReads, readHead, SETTLE_MS } from "../src/hub/tasks/ci_wait.ts";
 import { leadCall } from "../src/hub/tasks/calls.ts";
 import { agentPullRequest } from "../src/hub/tasks/pull_request.ts";
 import { renderTaskPrompt } from "../src/hub/tasks/render.ts";
-import { GhError, type Pull } from "../src/hub/train/github.ts";
+import { repoOf } from "../src/hub/github_app/gh.ts";
+import { GhError, type Pull, TrainGitHub } from "../src/hub/train/github.ts";
 import { type HostApi, UNSUPPORTED } from "../src/hub/train/host_api.ts";
 import { Locks } from "../src/hub/train/mutex.ts";
 import { agentTools, answerLine, type LeadSocketHooks, keptOut } from "../src/node/lead/channel.ts";
@@ -467,4 +468,21 @@ test("a writer can hand in, inspect and withdraw its GitHub PR, never somebody e
   f.ports.host = () => ({ ...f.host, reopen: async (...args) => { f.writes.push(args); f.pull.state = "open"; } });
   expect(await f.call(ready)).toMatchObject({ number: 7 });
   expect(f.writes[2]).toEqual(["acme/shop", 7, "Handed in again by its writer."]);
+});
+
+test("both draft mutations use the PR's GitHub App installation", async () => {
+  const repo = "acme/shop";
+  const calls: (string | undefined)[] = [];
+  let draft = true;
+  const github = new TrainGitHub({
+    async run(args) {
+      calls.push(repoOf(args));
+      const answer = args.includes("graphql") ? { data: {} } : { ...fixture(repo).pull, node_id: "PR_7", draft };
+      return { exitCode: 0, stdout: `HTTP/2 200 OK\r\n\r\n${JSON.stringify(answer)}`, stderr: "" };
+    },
+  }, { expect() {}, forget() {}, touch() {}, fail() {} }, Date.now, async () => {});
+  await github.editPull(repo, 7, [["draft", "false"]]);
+  draft = false;
+  await github.editPull(repo, 7, [["draft", "true"]]);
+  expect(calls).toEqual([repo, repo, repo, repo]);
 });

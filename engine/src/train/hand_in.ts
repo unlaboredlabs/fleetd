@@ -10,10 +10,13 @@ import type { Service, Tx } from "../area.ts";
 import { GithubError } from "../github/index.ts";
 import { enqueue, type TrainDeps } from "./changes.ts";
 import { howLands } from "./how_lands.ts";
-import { latestFor } from "./records.ts";
+import { currentWriter, latestFor } from "./records.ts";
 import * as own from "./own.ts";
 
-type Authorize = (tx: Tx) => Promise<void>;
+type WriterChecks = {
+  authorize(tx: Tx): Promise<void>;
+  beforeDirect(tip: string): Promise<void>;
+};
 export type HandIn = { repo: string; branch: string; base: string; title: string; body: string; taskId: string; draft?: boolean };
 
 export async function handIn(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn): Promise<Change> {
@@ -21,11 +24,11 @@ export async function handIn(deps: TrainDeps, service: Service, team: string, pr
 }
 
 /** The agent's ready call. Existing and withdrawn changes keep their number across a settings change. */
-export async function ready(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, authorize?: Authorize): Promise<Change> {
-  return submit(deps, service, team, projectRef, given, false, authorize);
+export async function ready(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, checks?: WriterChecks): Promise<Change> {
+  return submit(deps, service, team, projectRef, given, false, checks);
 }
 
-async function submit(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, direct: boolean, authorize?: Authorize): Promise<Change> {
+async function submit(deps: TrainDeps, service: Service, team: string, projectRef: ProjectRef, given: HandIn, direct: boolean, checks?: WriterChecks): Promise<Change> {
   const { db, clock } = service;
   const { branch, base, taskId, draft = false } = given;
   const repo = given.repo.toLowerCase();
@@ -58,11 +61,12 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
       const matching = pulls.filter(p => !isOwn(p.number) && p.head.ref === branch);
       const prior = matching.find(p => p.state === "open") ?? matching[0];
       const previous = await db.transaction(team, async tx => {
-        await authorize?.(tx);
-        return prior && latestFor(tx, repo, prior.number);
+        await checks?.authorize(tx);
+        const previous = prior && await latestFor(tx, repo, prior.number);
+        if (previous && previous.state !== "merged" && (previous.workstreamId !== writer.workstreamId || await currentWriter(tx, previous) !== taskId)) throw notYours();
+        return previous;
       });
       if (prior && (prior.state === "open" || (previous && previous.state !== "merged" && !prior.merged && !prior.merged_at))) {
-        if (previous && (previous.taskId !== taskId || previous.workstreamId !== writer.workstreamId)) throw notYours();
         if (prior.head.repo ? prior.head.repo.full_name.toLowerCase() !== repo : hostOf(repo).id !== "origin") throw notYours();
         if (prior.base.ref !== base || prior.draft !== draft) throw new ToolError("invalid", "Use the existing change’s base and draft status, or edit it.");
         if (prior.state !== "open") await deps.github.reopen(service, team, repo, prior.number, "Handed in again by its writer.");
@@ -75,11 +79,12 @@ async function submit(deps: TrainDeps, service: Service, team: string, projectRe
   }
   const onto = await at(base);
   if (await deps.github.contains(service, team, repo, tip, onto)) throw new ToolError("invalid", `${branch} adds nothing to ${base}.`, "Commit your work, push it, then hand it in.");
+  await checks?.beforeDirect(tip);
   const { change } = await db.transaction(team, async tx => {
-    await authorize?.(tx);
+    await checks?.authorize(tx);
     const existing = (await own.from(tx, repo, branch)).find(c => !c.landedSha);
     const owner = existing && await latestFor(tx, repo, existing.number);
-    if (owner && (owner.taskId !== taskId || owner.workstreamId !== writer.workstreamId || owner.state === "merging")) throw notYours();
+    if (owner && (await currentWriter(tx, owner) !== taskId || owner.workstreamId !== writer.workstreamId || owner.state === "merging")) throw notYours();
     return own.handIn(tx, { repo, branch, base, title: given.title, body: given.body, taskId, draft }, clock.now());
   });
   return queue(change.number);

@@ -249,6 +249,8 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
     const assigned = agentRepo(list, task);
     const review = reviewChoices ? await assignment(tx, task, m, reviewChoices) : undefined;
     return {
+      // A replacement session must keep the original hand-in's backup pause even after a settings flip.
+      submitted: assigned && task.branch && (await tx`select 1 from own_changes where repo = ${assigned.toLowerCase()} and branch = ${task.branch} limit 1`).length > 0,
       git: assigned && await howLands(tx, assigned) === "fleetd" ? "fleetd" as const : gitTools(list, task),
       personal: order?.startedBy ? order : undefined,
       checkout,
@@ -401,6 +403,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       { baseRef: baseBranch, ...(branch !== undefined ? { branch } : {}), ...(task.pr !== undefined ? { pr: task.pr } : {}), ...(from !== undefined ? { from } : {}) },
       () => got.head,
     );
+    if (got.submitted && workspace.type === "worktree") workspace.stopAutoPush = true;
   }
   if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
   let initial: Launched["initial"];

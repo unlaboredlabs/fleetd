@@ -57,7 +57,7 @@ async function act<T>(call: Outside, input: PrWithdrawInput, work: (a: Action) =
 /** Serialize a person's or the assigned writer's change with the train's final merge decision. */
 export async function withChange<T>(
   service: Outside["service"], team: string, input: PrWithdrawInput,
-  authorize: (project: ProjectRef, change?: Change) => void,
+  authorize: (project: ProjectRef, change: Change | undefined, tx: Tx) => void | Promise<void>,
   work: (a: Omit<Action, "person">) => Promise<T>,
 ): Promise<T> {
   const repo = input.repo.toLowerCase();
@@ -67,7 +67,7 @@ export async function withChange<T>(
     const change = await records.openFor(tx, repo, number) ?? await records.latestFor(tx, repo, number);
     const project = change?.projectRef ?? (await records.train(tx, repo))?.projectRef ?? (await records.list(tx, { repo, limit: 1 }))[0]?.projectRef;
     if (!project) throw new ToolError("not_found", "No bot of this workspace has that repository.");
-    authorize(project, change);
+    await authorize(project, change, tx);
     if (change?.state === "merging") throw busy();
     if (!isOwn(number) && await activeBatch(tx, repo, number)) {
       throw new ToolError("invalid", "Use the individual changes in this batch.");

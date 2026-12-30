@@ -2,12 +2,15 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChangeThread } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import { mergeLine, targetFor, waitingMerge } from "fleetd/hub/tasks/ci_rules";
 import { ownNumber, prUrl } from "fleetd/shared/git_host";
 import { ciGithub, PassLimit, read, upstream, waitCi } from "../../src/tasks/ci_wait.ts";
+import { executors } from "../../src/tasks/executor/index.ts";
+import { tasks } from "../../src/tasks/tasks.ts";
 import { prPorts } from "../../src/tasks/pr_ports.ts";
-import { REVIEW_TASKS } from "../../src/train/host.ts";
+import { GithubRateLimited, REVIEW_TASKS } from "../../src/train/host.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { withOwn } from "../../src/train/own_host.ts";
 import * as own from "../../src/train/own.ts";
@@ -29,7 +32,7 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
   const one = await instance(db, "writer");
   const { service } = one;
   try {
-    const { teamId: team, projectRef, author } = await seedTrainTeam(db, one, service.clock, direct ? "local" : "pull");
+    const { teamId: team, projectRef, author, workstreamId } = await seedTrainTeam(db, one, service.clock, direct ? "local" : "pull");
     const git = new GitStandin(root, repo, () => service.clock.now(), 0);
     await git.init({ a: "one" });
     const github = withOwn(git.github, git.own);
@@ -52,7 +55,22 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     const number = direct ? ownNumber(1) : 1;
     const change = direct ? "C1" : "#1";
     const url = prUrl(repo, number);
+    let paused = false;
+    let stale = true;
+    executors(service).call = async (_team, machine, _op, request) => {
+      if (request.op !== "changes" || request.sessionId !== caller.threadId || machine !== "m1") throw new Error("Wrong session");
+      if (request.resumeAutoPush === branch) paused = false;
+      if (request.pushed) paused = true;
+      return { kind: "changes", paths: [], pushed: { branch, head: stale ? "old" : (await git.tip(branch))! } };
+    };
+    if (direct) {
+      await expect(call(ready)).rejects.toThrow("pushed worktree");
+      expect(paused).toBeFalse();
+      expect(await service.db.transaction(team, tx => own.open(tx, repo))).toHaveLength(0);
+    }
+    stale = false;
     const answer = await call(ready);
+    expect(paused).toBe(direct);
     expect(answer).toMatchObject({ number, url, state: "queued" });
     expect(answer.next).toContain(change);
     expect((await call(ready)).number).toBe(number);
@@ -68,6 +86,8 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     await call({ action: "comment", change, body: "Done" });
     const view = await call({ action: "view", change: url });
     expect(view).toMatchObject({ title: "Updated", draft: true, threads: [{ comments: [{ by: { agent: { taskId: author } }, text: "Done" }] }] });
+    await expect(call({ action: "edit", change, base: "other" })).rejects.toThrow("adds nothing");
+    expect(await call({ action: "view", change })).toMatchObject({ state: "open", base: { ref: "main" } });
     await call({ action: "edit", change, draft: false });
     for (const merged of [false, true]) expect(await waitCi(service, team, caller, { url, merged })).toMatchObject({ url });
     const target = targetFor(url, true);
@@ -88,6 +108,16 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     github.jobLog = async () => "failed";
     await expect(call({ action: "log", change, job: "7:test" })).rejects.toThrow("incomplete");
     expect(await call({ action: "log", change, job: "8:test" })).toMatchObject({ tail: "failed" });
+    const blocked = new PassLimit();
+    const reset = service.clock.now() + 60_000;
+    github.checks = async () => { throw new GithubRateLimited(reset); };
+    await expect(read(service, team, target, blocked)).rejects.toThrow("rate limit");
+    expect(blocked.untilMs).toBe(reset);
+    expect(blocked.nextIn(service.clock.now())).toBe(60);
+    github.checks = async () => ({ runs: [{ id: 8, name: "test", conclusion: "success", status: "completed" }], statuses: [] });
+    expect(await read(service, team, target, limit)).toMatchObject({ kind: "finished", failing: [] });
+    await git.push(branch, await git.commit(tip, { a: "three" }, "fix"));
+    expect(await read(service, team, target, limit)).toMatchObject({ kind: "running" });
     const status = async () => waitingMerge(await upstream(service, team, target, limit));
     expect((await status()).kind).toBe("pending");
     await github.addLabel(service, team, repo, number, "hold");
@@ -96,7 +126,20 @@ for (const direct of [false, true]) test(`writer's change tool through ${direct 
     await db.admin`delete from repo_landing where team_id = ${team}`;
     expect(await call(ready)).toMatchObject({ number, url });
     expect((await service.db.transaction(team, tx => own.get(tx, repo, number)))?.labels).toContain("hold");
+    expect(paused).toBeTrue();
     expect(git.pulls.size).toBe(0);
+    const replacement = await tasks(service.db, service.clock).create(team, { projectRef, workstreamId, title: "Take over", kind: "write", prompt: "Fix it." });
+    const second: LeadCaller = { ...caller, agent: { kind: "task", taskId: replacement.taskId }, threadId: "second" };
+    const takeover = { ...running, pr: url, threadRef: { ...projectRef, threadId: second.threadId } };
+    await db.admin`update tasks set state = 'running', data = data || ${takeover}::jsonb where team_id = ${team} and data ->> 'taskId' = ${replacement.taskId}`;
+    for (const action of ["edit", "comment", "withdraw"]) await expect(call({ action, change, body: "bad" })).rejects.toThrow("own change");
+    await expect(call(ready)).rejects.toThrow("another writer");
+    await call({ action: "edit", change, title: "Revised" }, second);
+    await call({ action: "comment", change, body: "Fixed", replyTo: (view.threads as ChangeThread[])[0]!.id }, second);
+    const revised = await call({ action: "view", change }, second);
+    expect(revised.title).toBe("Revised");
+    expect((revised.threads as ChangeThread[])[0]!.comments[1]!.by.agent?.taskId).toBe(replacement.taskId);
+    expect(await call({ action: "withdraw", change }, second)).toMatchObject({ withdrawn: true });
     await db.admin`update changes set data = data || '{"state":"merged"}'::jsonb, state = 'merged' where team_id = ${team}`;
     expect(mergeLine(url, await status(), true)).toContain("C1 has merged");
   } finally {

@@ -1012,7 +1012,8 @@ export class TrainGitHub implements HostApi {
       const current = await this.pull(repo, n);
       if (String(current.draft) === draft) return;
       if (!current.node_id) throw GhError.failed("GitHub didn't return the pull request's id.");
-      await this.graphql(draftMutation(draft === "true"), [["id", current.node_id]]);
+      // AppGh and the rate budget select the installation from these repository fields.
+      await this.graphql(draftMutation(draft === "true"), [["owner", ownerOf(repo)], ["name", nameOf(repo)], ["id", current.node_id]]);
     }
   }
 

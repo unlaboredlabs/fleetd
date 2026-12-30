@@ -277,7 +277,7 @@ async function decide(
     if (!sameRef(existing0.projectRef, projectRef)) {
       return { error: err("invalid", `${prUrl} is already on the merge train for another bot.`, "leave it to that bot's lead; enqueue a PR of your own bot's work") };
     }
-    if (input.fromWriter && (task?.taskId !== existing0.taskId || task?.workstreamId !== existing0.workstreamId)) {
+    if (input.fromWriter && (task?.workstreamId !== existing0.workstreamId || task?.taskId !== await records.currentWriter(tx, existing0))) {
       throw new ToolError("forbidden", "That change belongs to another writer or order.");
     }
     if (result && task?.taskId !== existing0.taskId) await records.currentWriter(tx, existing0);
