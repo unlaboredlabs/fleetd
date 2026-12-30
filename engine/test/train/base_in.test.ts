@@ -35,6 +35,7 @@ type Hub = {
   files: Record<string, string>;
   /** Called as an update is asked for, before GitHub looks at the head it is asked for. */
   onUpdate?: (pull: Pull) => void;
+  afterUpdate?: () => void;
   /** How many calls of WAY GitHub has had, and the one whose answer never comes, though it did what it was asked. */
   calls: number;
   lost?: number;
@@ -70,6 +71,7 @@ const answers: TrainGithub = {
     const moved = sha("b", ++updates);
     h.log.push(`update #${pull.number}`);
     push(t, pull.number, moved, h.heads.get(pull.head.sha)!, h.main);
+    h.afterUpdate?.();
     return { kind: "rebased", sha: moved };
   },
   status: async () => {},
@@ -175,6 +177,7 @@ ownTest("a PR behind main is brought up to date before its review, so its checks
   expect(await change(a, id)).toMatchObject({ state: "reviewing", headSha: head });
   const [reviewer] = await reviewers(a, id);
   expect(reviewer!.head_sha).toBe(head);
+  expect(hubOf(a).log).toEqual(["update #1"]);
   // Main moves on twice while the reviewer works, and the checks on that head end: no new round starts.
   checked(a, head);
   hubOf(a).main += 2;
@@ -184,11 +187,14 @@ ownTest("a PR behind main is brought up to date before its review, so its checks
   await settle(a);
   expect(await change(a, id)).toMatchObject({ state: "merged" });
   expect(await reviewers(a, id)).toHaveLength(1);
+  const landed = now(hubOf(a), 1).merge_commit_sha!;
+  expect(await db.admin`select 1 from train_watches where team_id = ${a} and sha = ${landed}`).toHaveLength(1);
   expect(hubOf(a).log).toEqual(["update #1", `merge #1 at ${head}`]);
 });
 
 ownTest("a PR that has main already is reviewed as it is, and lands on its own checks though main moves meanwhile", async ({ a }) => {
   pr(a, 1, { behind: 0 });
+  hubOf(a).runs.set(sha("a", 1), [{ id: 1, name: "check", status: "in_progress", conclusion: null }]);
   const id = await joins(a, 1);
   hubOf(a).main++;
   checked(a, sha("a", 1));
@@ -299,6 +305,24 @@ ownTest("a writer's push while main is taken in wins: that head is brought up to
   expect(hubOf(a).log.at(-1)).toBe(`merge #1 at ${headOf(a, 1)}`);
 });
 
+ownTest("a writer pushing before the update answer arrives is reviewed at their new head, even after losing that answer", async ({ a, b }) => {
+  for (const t of [a, b]) {
+    const h = hubOf(t);
+    pr(t, 1);
+    const writer = sha("d", 1);
+    h.afterUpdate = () => {
+      push(t, 1, writer, 2, h.main);
+      if (t === b) throw new GithubUnavailable("lost the update answer");
+    };
+    const id = await joins(t, 1);
+    expect((await reviewers(t, id)).map((r) => r.head_sha)).toEqual([writer]);
+    checked(t, writer);
+    await verdict(t, (await reviewers(t, id))[0]!.task_id);
+    await settle(t);
+    expect(h.log).toEqual(["update #1", `merge #1 at ${writer}`]);
+  }
+});
+
 for (const when of ["its review ends", "it merges"]) {
   ownTest(`main taken in over 30 minutes before ${when} is taken in and tested once more`, async ({ a, time }) => {
     pr(a, 1);
@@ -320,6 +344,25 @@ for (const when of ["its review ends", "it merges"]) {
     expect(await reviewers(a, id)).toHaveLength(1);
   });
 }
+
+ownTest("a second update has its own 30 minutes, including time spent waiting for CI", async ({ a, time }) => {
+  pr(a, 1);
+  const id = await joins(a, 1);
+  hubOf(a).main++;
+  time.ms += BASE_IN_MS;
+  await verdict(a, (await reviewers(a, id))[0]!.task_id);
+  await settle(a);
+  const second = headOf(a, 1);
+  expect(hubOf(a).log).toEqual(["update #1", "update #1"]);
+  hubOf(a).main++;
+  time.ms += BASE_IN_MS;
+  checked(a, second);
+  await settle(a);
+  expect(hubOf(a).log).toEqual(["update #1", "update #1", "update #1"]);
+  checked(a, headOf(a, 1));
+  await settle(a);
+  expect(hubOf(a).log.at(-1)).toBe(`merge #1 at ${headOf(a, 1)}`);
+});
 
 ownTest("where main must be in a branch as it merges, one that moved is taken in again after the review", async ({ a }) => {
   hubOf(a).behind = true;

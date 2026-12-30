@@ -208,7 +208,14 @@ export class FakeGh implements GhRunner {
     return refSha(this.origin, `refs/heads/${branch}`) ?? (existsSync(join(this.origin, "reftable")) ? gitOut(this.origin, ["rev-parse", `refs/heads/${branch}`]) : undefined);
   }
 
+  private readonly behind = new Map<string, boolean>();
+
   pullJson(n: number, p: FakePull): Record<string, unknown> {
+    // A strict base tells the train when it has moved past a PR during review.
+    const head = this.headOf(p.branch);
+    const base = this.upToDate && this.headOf(p.base);
+    const pair = `${base}...${head}`;
+    if (base && head && !this.behind.has(pair)) this.behind.set(pair, gitOut(this.origin, ["merge-base", "--is-ancestor", base, head]) === undefined);
     const updated = p.updatedAt ?? p.mergedAt ?? this.activity(`refs/heads/${p.branch}`)[0]?.timestamp ?? "2026-10-16T09:00:00Z";
     return {
       number: n,
@@ -218,7 +225,7 @@ export class FakeGh implements GhRunner {
       merge_commit_sha: p.mergeSha ?? null,
       merged_at: p.mergedAt ?? null,
       body: p.body,
-      head: { ref: p.branch, sha: this.headOf(p.branch) ?? "0".repeat(40), repo: { full_name: p.headRepo ?? p.repo } },
+      head: { ref: p.branch, sha: head ?? "0".repeat(40), repo: { full_name: p.headRepo ?? p.repo } },
       base: { ref: p.base },
       labels: p.labels.map((name) => ({ name })),
       draft: p.draft,
@@ -228,7 +235,7 @@ export class FakeGh implements GhRunner {
       closed_at: p.state === "closed" ? (p.mergedAt ?? p.closedAt ?? updated) : null,
       merged_by: p.merged ? { login: "ada-lovelace", type: "User" } : null,
       mergeable: p.mergeable ?? null,
-      mergeable_state: p.mergeable === true ? "clean" : p.mergeable === false ? "dirty" : "unknown",
+      mergeable_state: p.mergeable === false ? "dirty" : this.behind.get(pair) ? "behind" : p.mergeable ? "clean" : "unknown",
       rebaseable: p.rebaseable ?? null,
     };
   }

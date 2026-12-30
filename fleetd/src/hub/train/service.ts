@@ -2117,18 +2117,6 @@ export class Train {
     await this.refresh(change.repo);
   }
 
-  /** The head of a ready Change moved: only verified unchanged rebases may carry an approval. */
-  async readyMoved(change: Change, pull: Pull): Promise<void> {
-    const [headSha, patchId] = await this.seen(change, pull);
-    const stacked = await next.stack(this, change, pull);
-    if (stacked.patchId === patchId && stacked.headSha === headSha) {
-      this.update(stacked.changeId, ["ready"], (c) => ({ ...c, headSha }));
-      return;
-    }
-    const reviewing = this.update(stacked.changeId, ["ready"], (c) => ({ ...c, headSha, patchId, state: "reviewing" }));
-    if (reviewing) await this.toGate(reviewing);
-  }
-
   /** The wait before the next read of a Change the train holds: `first`, then an eighth of the time waited so far. */
   private busyWait(sinceMs: number, first: number): number {
     const waited = Math.max(this.nowMs() - sinceMs, 0);
@@ -2204,7 +2192,7 @@ export class Train {
     this.guardBase(repo, pull.base.ref);
     if (pull.merged) return void (await this.mergedOnGitHub(change, pull));
     if (pull.state !== "open") return this.closed(change);
-    if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
+    if (pull.head.sha.toLowerCase() !== change.headSha) return this.admit(change, pull);
     if (isHeld(pull)) {
       this.update(change.changeId, ["ready"], (c) => ({ ...c, lastError: HELD }));
       return;
@@ -2219,18 +2207,18 @@ export class Train {
     if (!rebasing) return;
     const base = pull.base.ref;
     // Already tested on the base as it is now: no label, no rebase, and no second CI run on the same tree.
+    const since = this.nowMs();
     const tested = await batch.testedAlone(this, change, pull);
     let label: next.Labelled;
     if (tested) {
       console.info(`train: ${change.changeId}'s own CI already passed on the current base`);
-      this.records.endWait(change.changeId, WAIT_BASE_IN);
       label = { kind: "before" };
     } else label = await next.label(this, repo, change.prNumber, hasLabel(pull, NEXT_LABEL));
-    const asItIs = tested || (await goesAsItIs(this, change, pull));
+    const asItIs = await goesAsItIs(this, change, pull);
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
-    const update = asItIs ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
+    const update = tested || asItIs ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
     if (typeof update === "object") return this.cantRebase(rebasing, update.why);
     this.records.endWait(change.changeId, WAIT_REBASE);
     let rebased: Pull;
@@ -2248,6 +2236,10 @@ export class Train {
     if (rebased.head.sha.toLowerCase() !== change.headSha) {
       [headSha, patchId] = await this.seen(change, rebased);
       this.pushed.set(change.changeId, [headSha, this.nowMs()]);
+    }
+    if (!asItIs) {
+      this.records.endWait(change.changeId, WAIT_BASE_IN);
+      this.records.startWait(change, WAIT_BASE_IN, headSha, since, "used");
     }
     // The gate checks whether the approved diff survived the rebase unchanged, alongside CI.
     const moved = patchId !== rebasing.patchId || headSha !== rebasing.headSha;
@@ -2403,11 +2395,6 @@ export class Train {
       await turn.take();
       const checked = gone ? NOT_CHECKED : await this.baseSinceCi(merging, base);
       if (checked === MOVED) return;
-      // Where a merge isn't held to the base as it is now, one whose base was taken in too long ago goes the same way.
-      if (checked === NOT_CHECKED && baseTooOld(this, merging)) {
-        this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
-        return;
-      }
       // Where the host leaves the base's rules to the train, and where a merge that went wrong stopped the line.
       const held = provesApproval(repo) || readsMergeBack(repo) ? await person.ruled(this, merging, base, true) : undefined;
       if (held !== undefined) {
@@ -2422,6 +2409,11 @@ export class Train {
       const latest = this.records.get(merging.changeId);
       if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
         if (latest && latest.state === "merging" && latest.patchId !== undefined) this.pullBackToReview(latest.changeId, latest.patchId);
+        return;
+      }
+      // Where a merge isn't held to the base as it is now, one whose base was taken in too long ago goes the same way.
+      if (checked === NOT_CHECKED && baseTooOld(this, merging)) {
+        this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
         return;
       }
       const checkedBase = at === NOT_CHECKED ? undefined : { ref: base, sha: at };

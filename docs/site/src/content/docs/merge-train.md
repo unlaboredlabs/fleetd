@@ -113,12 +113,13 @@ offers repo admins a button to turn just that rule off.
 The train merges only into the repo's default branch. A PR that targets another branch can be reviewed, but waits
 until it targets the default branch. For a stack, the train retargets each PR once the one below it lands.
 
-1. **Update.** fleetd brings the PR up to date with its base branch, when it joins and at each push by its agent.
+1. **Update.** When a PR joins or its agent pushes a fix, fleetd brings the branch up to date if needed.
+   If a migration needs checking against the original branch point, fleetd waits until after review to update the branch.
 2. **Review and CI, side by side.** A fresh reviewer agent reads the PR while the repo's checks run on the same commit.
    Blocking problems go back to the agent that wrote it.
 3. **Checks.** It waits for the checks that still run. A failed check is re-run once, to rule out a flaky test. The PR
-   is updated and checked again first if it no longer has the base branch it must merge on: in **Test, then merge**
-   whenever that branch moved, in **Merge, then verify** after 30 minutes.
+   gets another update if main moves in **Test, then merge**, or if 30 minutes pass in **Merge, then verify**.
+   A branch rule that requires the latest main still applies in either mode.
 4. **Merge.** It posts the `fleetd/train` status and squash-merges.
 
 Conflicts and red CI go back to the agent that wrote the PR. A pushed fix goes back in line by itself.

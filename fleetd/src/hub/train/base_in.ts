@@ -11,12 +11,12 @@ import { hostApi, supported } from "./host_api.ts";
 import { rebasesWithGit } from "./host_rules.ts";
 import { defaultBase, labelGate } from "./next.ts";
 import { WAIT_BASE_IN } from "./records.ts";
-import { updateWithGit } from "./regen.ts";
+import { regenerateConfig, updateWithGit } from "./regen.ts";
+import { BASE_IN_MS } from "./states.ts";
 import type { Train } from "./service.ts";
 import { repoVerifying } from "./verify.ts";
 
-/** How old the base in a PR may be when it merges: longer, and it is brought up to date and tested again. */
-export const BASE_IN_MS = 30 * 60_000;
+export { BASE_IN_MS };
 const TRIES = 3;
 
 /** A PR as it goes to review: `since`, when its base was taken in, or none where it may be behind. */
@@ -30,26 +30,33 @@ export type Admitted = { pull: Pull; since?: number };
  */
 export async function takeBaseIn(t: Train, change: Change, pull: Pull): Promise<Admitted> {
   const { repo, prNumber } = change;
-  const base = pull.base.ref;
-  const at = (p: Pull): Change => ({ ...change, headSha: p.head.sha.toLowerCase() });
-  if (held(pull) || base !== (await defaultBase(t, repo, pull))) return { pull };
-  const since = baseIn(t, at(pull));
-  if (since !== undefined) return { pull, since };
-  const rules = await t.rules(repo, base);
-  // Where a push drops an approval the base is merged in, as a rebase would drop it: git only rebases.
-  const merge = rules.approval && rules.dismissStale;
-  if (rules.unread.length > 0 || (merge && rebasesWithGit(repo))) return { pull };
-  if ((await t.mergeDecision(at(pull))).by === "person") return { pull };
+  const host = hostApi(t, repo);
   for (let tries = 0; tries < TRIES; tries++) {
+    const base = pull.base.ref;
+    const head = { ...change, headSha: pull.head.sha.toLowerCase() };
+    if (pull.state !== "open" || pull.draft || held(pull) || base !== (await defaultBase(t, repo, pull))) return { pull };
+    const since = baseIn(t, head);
+    if (since !== undefined) return { pull, since };
+    if ((await t.mergeDecision(head)).by === "person") return { pull };
     const now = t.nowMs();
+    // An up-to-date branch needs no update request, even while its own checks are running.
+    if (await host.contains(repo, await host.branchSha(repo, base), head.headSha)) return { pull, since: now };
+    const rules = await t.rules(repo, base);
+    // Admission needs the approval policy. Read the required checks again when the PR is ready.
+    t.ciConfigs.delete(`${repo}\u0000${base}`);
+    const merge = rules.approval && rules.dismissStale;
+    if (rules.unread.length > 0 || (merge && rebasesWithGit(repo))) return { pull };
     let update: Awaited<ReturnType<typeof updateWithGit>>;
     try {
-      update = rebasesWithGit(repo) ? await updateWithGit(t, at(pull), pull) : supported(await hostApi(t, repo).updateBranch(repo, prNumber, !merge && pull.rebaseable !== false), "bring a PR's branch up to date");
+      // Regeneration compares migrations against the original fork point. Leave it intact until that check.
+      const dir = (await regenerateConfig(t, repo, base))?.migrations;
+      if (dir && (await host.addedFiles(repo, prNumber)).some((path) => path.startsWith(dir.replace(/\/?$/, "/")))) return { pull };
+      update = rebasesWithGit(repo) ? await updateWithGit(t, head, pull) : supported(await host.updateBranch(repo, prNumber, !merge && pull.rebaseable !== false), "bring a PR's branch up to date");
     } catch (error) {
       update = { why: (error as Error).message };
     }
     if (typeof update === "object") console.info(`train: ${change.changeId} goes to review as it is, not brought up to date with ${base}: ${update.why}`);
-    const seen = update === "rebased" ? await t.rebasedPull(at(pull)) : await hostApi(t, repo).pull(repo, prNumber);
+    const seen = update === "rebased" ? await t.rebasedPull(head) : await host.pull(repo, prNumber);
     if (seen.head.sha === pull.head.sha) return { pull: seen, ...(update === "current" ? { since: now } : {}) };
     if (update === "rebased") t.pushed.set(change.changeId, [seen.head.sha.toLowerCase(), t.nowMs()]);
     pull = seen;
@@ -72,7 +79,7 @@ export function keepBaseIn(t: Train, change: Change, { pull, since }: Admitted):
 /**
  * Whether the Change goes to CI on the base it took in before its review, and so on the checks that ran beside it: only
  * once, in "Merge, then verify", and not where its base requires it up to date and it is behind, it conflicts, or the
- * label is what runs some of its checks. Any other forgets it: it is brought up to date now.
+ * label is what runs some of its checks.
  */
 export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<boolean> {
   const { repo, changeId, headSha } = change;
@@ -83,14 +90,13 @@ export async function goesAsItIs(t: Train, change: Change, pull: Pull): Promise<
       return true;
     }
   }
-  t.records.endWait(changeId, WAIT_BASE_IN);
   return false;
 }
 
 /** Whether the base in the Change is too old to merge on: that goes, so it is brought up to date next. */
 export function baseTooOld(t: Train, change: Change): boolean {
   const wait = t.records.wait(change.changeId, WAIT_BASE_IN);
-  if (!wait || t.nowMs() - wait.sinceMs < BASE_IN_MS) return false;
+  if (!wait || wait.head !== change.headSha || t.nowMs() - wait.sinceMs < BASE_IN_MS) return false;
   t.records.endWait(change.changeId, WAIT_BASE_IN);
   return true;
 }

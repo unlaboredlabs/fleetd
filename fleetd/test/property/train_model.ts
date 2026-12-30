@@ -83,7 +83,7 @@ export class Model {
   private readonly watched = new Map<string, boolean>();
   /** The PRs whose reviewer is still at work. */
   private readonly atWork = new Set<number>();
-  /** Each patch a review passed, as `<pr> <patch id>`, git's own of the head it was given. */
+  /** Each patch a review passed, including whitespace, from the head it was given. */
   private readonly passed = new Set<string>();
   /** Each `change.ci_failed`, as [pr, head]. */
   readonly reds: [number, string][] = [];
@@ -278,10 +278,9 @@ export class Model {
     this.trace.push(`  #${pr} landed: ${how.slice(0, 40)}`);
   }
 
-  /** Git's patch id of what the head `sha` changes against main. */
+  /** The exact diff a reviewer would see against main at this step. */
   private patch(sha: string): string {
-    const diff = git(this.k.origin, ["diff", `main...${sha}`]);
-    return Bun.spawnSync(["git", "patch-id", "--stable"], { env: GIT_ENV, stdin: Buffer.from(`${diff}\n`) }).stdout.toString().split(" ")[0]!;
+    return git(this.k.origin, ["diff", "--binary", "--full-index", `main...${sha}`]);
   }
 
   /** Whether PR `n` changes a file under person/ (each of its heads does, or none). */

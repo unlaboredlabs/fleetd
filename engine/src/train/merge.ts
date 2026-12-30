@@ -105,7 +105,7 @@ import { ruledRuns } from "./ruled.ts";
 import { checkSpans } from "./spans.ts";
 import { conflicted, earlyMigration, REGENERATING } from "./regen.ts";
 import { BASE_HELD, baseHold, movedText, restack } from "./restack.ts";
-import { BASE_IN, baseIn, baseTooOld } from "./base_in.ts";
+import { BASE_IN, BASE_IN_MS, baseIn, keepBaseIn } from "./base_in.ts";
 import { alongside, clearReviewWaits, forgetPatches, gateReady, overdue, patchBase, putPatch, readPatch, rereviewing, schedulePass } from "./reviews.ts";
 import { fastOf, judge, type Judged, settingsOf } from "./settings.ts";
 import { notRun, stalled, stallWhy, stillNeeds } from "./stall.ts";
@@ -490,7 +490,8 @@ async function ciSinceOf(tx: Tx, change: Change, nowMs: number): Promise<number>
 }
 
 /** The Change's head enters CI now: its clock starts here, whichever head it had in CI before. */
-async function ciFrom(tx: Tx, change: Change, atMs: number): Promise<void> {
+async function ciFrom(tx: Tx, change: Change, atMs: number, since: number): Promise<void> {
+  await keepBaseIn(tx, change, { sha: change.headSha, since }, "used");
   // A refusal can send the same green head back through ready. Keep its retry so it won't post green again.
   await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${MERGE_RETRY_WAIT}
     and not exists (select 1 from train_waits where change_id = ${change.changeId} and kind = ${CI_WAIT} and head = ${change.headSha})`;
@@ -912,23 +913,24 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
   const base = pull.base.ref;
   // A base that moved since its CI passed (a person's merge, a push) sends it back to be rebased and tested again.
   const checked = await baseMoved(deps, service, team, write, head.repo, base, head.headSha, head.changeId, head.changeId);
-  // Where a merge isn't held to the base as it is now, one whose base was taken in too long ago goes the same way.
-  const again = await write(async (at) => {
-    if (checked !== MOVED && !(checked === NOT_CHECKED && (await baseTooOld(at.tx, head, service.clock.now())))) return false;
-    if (await still(at.tx, head, "merging")) await update(at.tx, service.clock, head.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(`${BASE_MOVED}${base}`) }));
-    return true;
-  });
-  if (again) return "moved";
+  if (checked === MOVED) {
+    await write(async (at) => {
+      if (await still(at.tx, head, "merging")) await update(at.tx, service.clock, head.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(`${BASE_MOVED}${base}`) }));
+    });
+    return "moved";
+  }
   // Final pre-merge guard: re-check all review council lanes on the head before posting fleetd/train or merging.
   const stillReady = await write(async (at) => {
     await gateFirst(at.tx, head);
     const now = await still(at.tx, head, "merging");
     if (!now) return false;
     if (await gateReady(at.tx, now, base)) {
-      const waits = await at.tx<{ kind: string; state: string }[]>`select kind, state from train_waits where change_id = ${head.changeId} and kind in (${MERGE_RETRY_WAIT}, ${NO_CI_WAIT})`;
+      const waits = await at.tx<{ kind: string; state: string; since_ms: string }[]>`select kind, state, since_ms from train_waits where change_id = ${head.changeId} and kind in (${MERGE_RETRY_WAIT}, ${NO_CI_WAIT}, ${BASE_IN})`;
+      const taken = waits.find((w) => w.kind === BASE_IN);
+      const expires = checked === NOT_CHECKED && taken ? Number(taken.since_ms) + BASE_IN_MS : Infinity;
       const noCi = waits.filter((w) => w.kind === NO_CI_WAIT);
-      if (waits.length > noCi.length && noCi.length === 0 && !look?.restate) return { post: undefined };
-      return { post: noCi.length > 0 ? `reviewed; ${goneOf(noCi) ?? "no CI runs on it"}` : "CI green on this head; the train merges it" };
+      if (waits.some((w) => w.kind === MERGE_RETRY_WAIT) && noCi.length === 0 && !look?.restate) return { expires, post: undefined };
+      return { expires, post: noCi.length > 0 ? `reviewed; ${goneOf(noCi) ?? "no CI runs on it"}` : "CI green on this head; the train merges it" };
     }
     await update(at.tx, service.clock, now.changeId, ["merging"], (c) => ({
       ...c,
@@ -954,6 +956,14 @@ async function merging(deps: TrainDeps, service: Service, team: string, write: W
       await write((at) => release(at, [head], hold));
       return "moved";
     }
+  }
+  // Even the last host calls and a refused merge's retries count against the same deadline.
+  if (service.clock.now() >= stillReady.expires) {
+    await write(async (at) => {
+      if (on) await landing.answered(at.tx, head);
+      await release(at, [head], `${BASE_MOVED}${base}`);
+    });
+    return "moved";
   }
   let sha: string;
   try {
@@ -1517,27 +1527,31 @@ async function leftOut(at: At, change: Change, why: string | undefined): Promise
 }
 
 /**
- * Whether the Change goes to CI on the base it took in before its review (./base_in.ts), and so on the checks that ran
- * beside it: not where its base requires it up to date and it is behind, it conflicts, or the label is what runs some of
- * its checks. While its host hasn't worked out whether it conflicts, it waits for that.
+ * When this head took in its base before review, if it can use the checks that ran alongside. A strict base,
+ * conflict or label-gated check still needs the ordinary update before CI.
  */
-async function goesAsItIs(deps: TrainDeps, service: Service, team: string, write: Write, { change, pull }: Goer): Promise<BranchUpdate | undefined> {
-  if (pull.mergeable_state === "behind" || conflicts(pull) || (await write(({ tx }) => baseIn(tx, change, service.clock.now()))) === undefined) return undefined;
+async function admittedSince(deps: TrainDeps, service: Service, team: string, write: Write, { change, pull }: Goer): Promise<number | undefined> {
+  if (pull.mergeable_state === "behind" || conflicts(pull)) return undefined;
+  const since = await write(({ tx }) => baseIn(tx, change, service.clock.now()));
+  if (since === undefined) return undefined;
   const gate = await labelGate(deps, service, team, change.repo, pull.base.ref);
   if (gate.kind !== "checks" || gate.names.length > 0) return undefined;
-  return { kind: pull.mergeable_state === "unknown" ? "unknown" : "current" };
+  return since;
 }
 
 /** The Change goes alone: its branch brought up to date with its base, unless it goes `asItIs`, it is the head in CI. */
-async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[], asItIs?: BranchUpdate): Promise<Did> {
+async function takeAlone(deps: TrainDeps, service: Service, team: string, write: Write, goer: Goer, out: ToAuthor[], asItIs?: number): Promise<Did> {
   const { clock } = service;
   const { change, pull, rules } = goer;
   const moveTo = mover(write, clock, change);
   // Where a push drops the approval GitHub's rules ask for, the base is merged into it: a rebase would drop it.
+  const since = clock.now();
   let rebased: BranchUpdate;
   let why = `${hostOf(change.repo).name} hasn't said whether it merges into its base`;
   try {
-    rebased = asItIs ?? supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
+    rebased = asItIs !== undefined
+      ? { kind: pull.mergeable_state === "unknown" ? "unknown" : "current" }
+      : supported(await deps.github.rebase(service, team, change.repo, pull, rules.approval && rules.dismissStale), "bring a branch up to date");
   } catch (error) {
     if (error instanceof LeaseLost || error instanceof GithubUnavailable) throw error;
     // GitHub refused the update: asked again next step, as an answer it didn't give, up to the limit.
@@ -1545,7 +1559,7 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
     why = (error as Error).message.replace(/^GitHub refused(?: \(\d+\))?: /, "");
   }
   if (rebased.kind === "unknown") return await updateUnknown(service, write, change, pull, rebased.why ?? why, out);
-  await write(({ tx }) => tx`delete from train_waits where change_id = ${change.changeId} and kind in (${UPDATE_WAIT}, ${asItIs ? "" : BASE_IN})`);
+  await write(({ tx }) => tx`delete from train_waits where change_id = ${change.changeId} and kind = ${UPDATE_WAIT}`);
   // Regenerated on its checkout's machine where its repo says how, keeping its place meanwhile, and the line goes on
   // at once (the hub releases it): the next take passes over it while it regenerates. Else sent back.
   if (rebased.kind === "conflict" && (await conflicted(deps, service, team, change, pull, `conflicts with ${pull.base.ref}`)) === "regenerating") return "moved";
@@ -1568,15 +1582,14 @@ async function takeAlone(deps: TrainDeps, service: Service, team: string, write:
       (c) => ({ ...c, state: "ci", headSha: rebased.sha, ...(changed ? { patchId, lastError: patchMoved(pull.base.ref) } : {}) }),
       async (at, c) => {
         await putPatch(at.tx, c.changeId, rebased.sha, patchId, pull.base.ref);
-        await ciFrom(at.tx, c, clock.now());
+        await ciFrom(at.tx, c, clock.now(), since);
         await reviewInCi(at, c);
       },
     );
     return went ? "wait" : "moved";
   }
   const went = await moveTo((c) => ({ ...c, state: "ci" }), async (at, c) => {
-    await at.tx`update train_waits set state = 'used' where change_id = ${c.changeId} and kind = ${BASE_IN}`;
-    await ciFrom(at.tx, c, clock.now());
+    await ciFrom(at.tx, c, clock.now(), asItIs ?? since);
     await reviewInCi(at, c);
   });
   return went ? "wait" : "moved";
@@ -1666,7 +1679,7 @@ async function lanes(deps: TrainDeps, service: Service, team: string, write: Wri
   });
   // `fleetd:next` on each PR in a place, before GitHub rebases one it takes, so that push's CI run sees the label.
   await relabel(deps, service, team, write, repo, taken.map((g): [number, boolean] => [g.change.prNumber, hasLabel(g.pull)]), kept);
-  for (const g of taken) did.push(await takeAlone(deps, service, team, write, g, out, await goesAsItIs(deps, service, team, write, g)));
+  for (const g of taken) did.push(await takeAlone(deps, service, team, write, g, out, await admittedSince(deps, service, team, write, g)));
   return did.includes("moved") ? "moved" : "wait";
 }
 

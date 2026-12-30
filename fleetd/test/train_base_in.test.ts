@@ -130,6 +130,8 @@ test("a PR that has main already is reviewed as it is and starts nothing", async
   const w = world();
   w.k.pr(1, "fleetd/T1-a", { "a.txt": "a\n" });
   const own = head(w, 1);
+  // Its writer's own checks are running before the train sees the PR.
+  expect(w.k.gh.runs!(own)[0]).toMatchObject({ status: "in_progress" });
   await w.k.enqueue(1);
   w.k.commitMain({ "later.txt": "l\n" });
   w.done.set(own, "success");
@@ -288,6 +290,32 @@ test("main taken in over 30 minutes before the merge is taken in and tested once
     expect(log(w)).toEqual(["rebase #1", "rebase #1", "merge #1"]);
     expect(w.reviewed).toEqual([`#1 ${first}`]);
   }
+});
+
+test("the 30-minute limit applies again after the first refresh, right up to the merge", async () => {
+  const w = world();
+  behind(w, 1);
+  await w.k.enqueue(1);
+  const first = head(w, 1);
+  w.k.commitMain({ "later.txt": "later" });
+  w.k.clock.ms += BASE_IN_MS;
+  w.reviews.set(1, "clean");
+  const runs = w.k.gh.runs!;
+  let second: string | undefined;
+  w.k.gh.runs = (sha) => {
+    if (sha !== first && sha === head(w, 1)) {
+      if (!second) {
+        second = sha;
+        w.k.commitMain({ "latest.txt": "latest" });
+        w.k.clock.ms += BASE_IN_MS;
+      }
+      w.done.set(sha, "success");
+    }
+    return runs(sha);
+  };
+  await passes(w);
+  expect(log(w)).toEqual(["rebase #1", "rebase #1", "rebase #1", "merge #1"]);
+  expect(w.k.change(1).headSha).not.toBe(second);
 });
 
 test("a held PR, one a person merges and one whose approval a push would drop are left as they are", async () => {
