@@ -64,6 +64,25 @@ test("main is asked to move only to the commit made for an open change nothing h
   expect(await trying(next)).toBeUndefined();
 });
 
+test("without prepared statements a hold still blocks landing until released", async () => {
+  const { repo, number } = (await handIn("unprepared")).change;
+  const made = { sha: "a".repeat(40), tip: "t", base: "m" };
+  const unprepared = connect(db.pooledUrl, { max: 1, prepare: false });
+  try {
+    await whole(unprepared, teamId, async (tx) => {
+      await own.pushed(tx, repo, number, made.tip);
+      await own.landing(tx, repo, number, "main", made);
+      await own.label(tx, repo, number, "hold", true);
+      expect(await own.trying(tx, repo, number, made.sha, ["wip", "hold"])).toBeUndefined();
+      await own.label(tx, repo, number, "hold", false);
+      expect((await own.trying(tx, repo, number, made.sha, ["hold"]))?.tried).toEqual([made.sha]);
+      expect((await own.trying(tx, repo, number, made.sha, []))?.tried).toEqual([made.sha]);
+    });
+  } finally {
+    await unprepared.close();
+  }
+});
+
 test("a new commit on the branch forgets the one made of the last, and the same one again changes nothing", async () => {
   const { number } = (await handIn("again")).change;
   const sha = "c".repeat(40);

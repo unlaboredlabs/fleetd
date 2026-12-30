@@ -142,7 +142,7 @@ export async function trying(tx: Tx, repo: string, number: number, sha: string, 
   const [row] = await tx<Row[]>`
     update own_changes set tried = case when ${sha} = any(tried) then tried else array_append(tried, ${sha}) end
     where repo = ${repo.toLowerCase()} and number = ${number} and closed_ms is null and not draft and landing_sha = ${sha}
-      and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${unless}::jsonb)))
+      and not exists (select 1 from unnest(labels) l where l in (select jsonb_array_elements_text(${JSON.stringify(unless)}::text::jsonb)))
     returning *`;
   return row && read(row);
 }
