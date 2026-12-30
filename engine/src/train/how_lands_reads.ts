@@ -62,11 +62,11 @@ export function landingReads(host: Pick<TrainGithub, "required" | "workflowFiles
         }
         const applies = (r: BranchRule) => r.ruleset_id === undefined || !around.has(r.ruleset_id);
         // Without admin access GitHub can hide the protection rule but still show the update rule.
-        // A review count of zero still requires a PR. Only the protection rule says whether deployments are required.
+        // Zero approvals alone says nothing about whether a PR is required.
         const { branchProtectionRule: p, refUpdateRule: update } = classic.repository.ref;
         if (p === undefined || update === undefined || (partial && !update)) throw new Error(`GitHub did not return the protection of ${repo}'s default branch`);
         const kept: ClassicRule | undefined = p || update ? {
-          needsPr: p?.requiresApprovingReviews === true || update?.requiredApprovingReviewCount != null,
+          needsPr: p?.requiresApprovingReviews ?? (update?.requiredApprovingReviewCount ?? 0) > 0,
           signed: p?.requiresCommitSignatures === true || update?.requiresSignatures === true,
           deployed: p?.requiresDeployments,
           locked: p?.lockBranch === true,

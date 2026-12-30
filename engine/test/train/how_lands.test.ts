@@ -38,7 +38,7 @@ beforeAll(() => {
         const errors = said.forbidden ? [{ type: "FORBIDDEN", message: "Resource not accessible by integration", path: ["repository", "ref", "branchProtectionRule"] }] : [];
         const refUpdateRule = said.classic || !said.canPush || said.signed !== undefined || said.reviews !== undefined ? {
           viewerCanPush: said.canPush,
-          ...(query.includes("requiredApprovingReviewCount") && { requiredApprovingReviewCount: said.reviews ?? null }),
+          ...(query.includes("requiredApprovingReviewCount") && { requiredApprovingReviewCount: said.reviews ?? 0 }),
           ...(query.includes("requiresSignatures") && { requiresSignatures: said.signed ?? false }),
         } : null;
         const branchProtectionRule = said.classic && { requiresDeployments: false, ...said.classic };
@@ -108,7 +108,7 @@ test("classic protection counts as the rules do", async () => {
   expect((await look()).cant).toMatchObject({ why: "rule_needs_pr", url: `https://github.com/${REPO}/settings/branches` });
   said.classic = { lockBranch: true };
   expect(await why()).toBe("no_push");
-  said.classic = {};
+  said.classic = { requiresApprovingReviews: false };
   expect(await why()).toBeUndefined();
   said.canPush = false;
   expect(await why()).toBe("no_push");
@@ -121,11 +121,10 @@ test("classic protection counts as the rules do", async () => {
 test("when the App cannot read classic protection, the update rule still identifies required PRs and signatures", async () => {
   said.forbidden = true;
   said.canPush = false;
-  for (const reviews of [1, 0]) {
-    said.reviews = reviews;
-    expect(await why()).toBe("rule_needs_pr");
-  }
-  said.reviews = undefined;
+  said.reviews = 1;
+  expect(await why()).toBe("rule_needs_pr");
+  said.reviews = 0;
+  expect(await why()).toBe("no_push");
   said.canPush = true;
   said.signed = true;
   expect((await look()).cant).toMatchObject({ why: "other_rule", line: expect.stringContaining("Require signed commits") });
