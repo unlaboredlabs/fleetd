@@ -250,6 +250,7 @@ const answers: TrainGithub = {
     h.branchPrs.set(head, n);
     return n;
   },
+  reopen: async () => { throw new Error("unexpected reopen"); },
   close: async (_s, t, _repo, n, comment) => {
     const h = hubOf(t);
     if (h.closeFails) throw new GithubError("GitHub refused (403): Resource not accessible by integration", 403);

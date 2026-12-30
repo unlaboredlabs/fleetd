@@ -14,7 +14,8 @@
 import type { Database } from "bun:sqlite";
 import type { ChangeState, ProjectRef, TaskId } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
-import { hostOf } from "../../shared/git_host.ts";
+import { noDirectLanding } from "./change.ts";
+import { hostOf, isOwn } from "../../shared/git_host.ts";
 import type { Hub } from "../api/hub.ts";
 import { parseMs } from "../store/time.ts";
 import { limitReset } from "../train/budget.ts";
@@ -95,6 +96,7 @@ export function waitCi(tasks: Tasks, db: Database, now: number, taskId: TaskId, 
   const task = tasks.get(taskId);
   if (!task) throw new ToolError("not_found", `No task ${taskId}.`);
   const target = targetFor(url, merged);
+  if (target.kind === "pr" && isOwn(target.number)) throw noDirectLanding();
   const canonical = targetUrl(target);
   if ((hostOf(target.repo).id !== "github" || !ownPr(task, target)) && !tasks.reposOf(task.projectRef).some((repo) => holdsPr(repo, canonical))) throw notProjectRepo(target);
   const open = db.query<{ n: number }, [string, string]>("SELECT COUNT(*) AS n FROM ci_waits WHERE task_id = ? AND url <> ?").get(taskId, canonical)?.n ?? 0;

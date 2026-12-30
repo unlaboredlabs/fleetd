@@ -3,7 +3,7 @@
 // whom, and the words that hold a PR on them.
 import type { Change, ChangeComment, ChangeState, ChangeThread, ChangeWho, PersonRef } from "../../shared/contracts.ts";
 import { gitWords } from "../../shared/git_agent.ts";
-import { hostOf } from "../../shared/git_host.ts";
+import { changeLabel, hostOf, isOwn } from "../../shared/git_host.ts";
 import { redact } from "../../shared/redact.ts";
 import { clip, TRAIN_MARK } from "../train/text.ts";
 
@@ -596,17 +596,18 @@ export const replyId = (finding: PersonFinding) => finding.threadId ?? finding.r
 /** The findings as the writer gets them: each with where it is, who said it, what they said, and how to answer. */
 export function findingsText(change: Change, findings: PersonFinding[]): string {
   const host = hostOf(change.repo);
-  const { name } = gitWords(host.id);
+  const local = isOwn(change.prNumber);
+  const name = local ? "fleetd" : gitWords(host.id).name;
   const blocks = findings.map((f) => {
     const head = `- ${where(f)}, ${f.kind === "changes" ? `@${f.by} requested changes` : `thread by @${f.by}`} (blocking) ${f.url}`;
     const lines = f.said.map((s) => `  @${s.by}: ${s.text.split("\n").join("\n    ")}`);
-    if (host.id !== "github") {
+    if (local || host.id !== "github") {
       const id = replyId(f);
-      lines.push(`  Reply with pull_request action comment, url ${change.prUrl}${id ? `, replyTo ${JSON.stringify(id)}` : ""} and body.`);
+      lines.push(`  Reply with change action comment, change ${local ? change.repo + " " + changeLabel(change.prNumber) : change.prUrl}${id ? `, replyTo ${JSON.stringify(id)}` : ""} and body.`);
     } else if (f.kind === "thread" && f.replyTo !== undefined) {
       lines.push(`  Reply: gh api repos/${change.repo}/pulls/${change.prNumber}/comments/${f.replyTo}/replies -f body='…'`);
     }
-    if (host.id === "github" && f.kind === "changes") lines.push(`  Reply: gh pr comment ${change.prNumber} --repo ${change.repo} --body '…'`);
+    if (!local && host.id === "github" && f.kind === "changes") lines.push(`  Reply: gh pr comment ${change.prNumber} --repo ${change.repo} --body '…'`);
     return [head, ...lines].join("\n");
   });
   return (

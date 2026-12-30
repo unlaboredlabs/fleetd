@@ -19,7 +19,7 @@ async function run(args: string[], env: Record<string, string> = {}, stdin?: str
   return { code, out: out.trimEnd(), err };
 }
 
-type Opened = { number: number; branch: string; base: string; title: string; body: string; labels: Set<string>; closed: boolean; closedMs?: number; mergedSha?: string; /** Its head, kept once its branch is gone. */ head: string; createdMs: number };
+type Opened = { number: number; branch: string; base: string; title: string; body: string; draft: boolean; closeNote?: string; labels: Set<string>; closed: boolean; closedMs?: number; mergedSha?: string; /** Its head, kept once its branch is gone. */ head: string; createdMs: number };
 type Check = { atMs: number; doneMs: number; result: "success" | "failure" | "skipped" };
 
 export class GitStandin {
@@ -126,7 +126,7 @@ export class GitStandin {
     const base = await this.tip(p.base);
     const clean = p.closed || (base !== undefined && (await this.merged(base, head)) !== undefined);
     return {
-      number: n, state: p.closed ? "closed" : "open", merged: p.mergedSha !== undefined, draft: false, title: p.title, body: p.body, node_id: `PR_${n}`,
+      number: n, state: p.closed ? "closed" : "open", merged: p.mergedSha !== undefined, draft: p.draft, title: p.title, body: p.body, node_id: `PR_${n}`,
       mergeable: clean, mergeable_state: !base ? "unknown" : clean ? "clean" : "dirty", labels: [...p.labels].map((name) => ({ name })), merge_commit_sha: p.mergedSha ?? null, created_at: new Date(p.createdMs).toISOString(),
       ...(p.closedMs === undefined ? {} : { closed_at: new Date(p.closedMs).toISOString() }),
       head: { ref: p.branch, sha: head, repo: { full_name: this.repo } }, base: { ref: p.base, repo: { default_branch: "main" } },
@@ -144,7 +144,11 @@ export class GitStandin {
     checks: async (_s, _t, _r, sha) => {
       const c = this.checks.get(sha);
       const done = c !== undefined && this.now() >= c.doneMs;
-      return { runs: c ? [{ id: 1, name: "check", status: done ? "completed" : "in_progress", conclusion: done ? c.result : null, started_at: new Date(c.atMs).toISOString() }] : [], statuses: [] };
+      return { runs: c ? [{
+        id: 1, name: "check", status: done ? "completed" : "in_progress", conclusion: done ? c.result : null,
+        started_at: new Date(c.atMs).toISOString(),
+        completed_at: done ? new Date(c.doneMs).toISOString() : null,
+      }] : [], statuses: [] };
     },
     required: async () => ({ names: this.requires, complete: true }),
     workflowFiles: async () => this.workflows,
@@ -208,14 +212,22 @@ export class GitStandin {
       await this.set(branch, made);
       return { kind: "merged", sha: made };
     },
-    openPull: async (_s, _t, _r, branch, base, title, body) => {
+    openPull: async (_s, _t, _r, branch, base, title, body, draft = false) => {
       const number = this.next++;
       const head = await this.at(branch);
-      this.pulls.set(number, { number, branch, base, title, body, labels: new Set(), closed: false, head, createdMs: this.now() });
+      this.pulls.set(number, { number, branch, base, title, body, draft, labels: new Set(), closed: false, head, createdMs: this.now() });
       await this.start(head);
       return number;
     },
-    close: async (_s, _t, _r, n) => void Object.assign(this.opened(n), { closed: true, closedMs: this.now() }),
+    close: async (_s, _t, _r, n, closeNote) => void Object.assign(this.opened(n), { closeNote, closed: true, closedMs: this.now() }),
+    reopen: async (_s, _t, _r, n) => {
+      const p = this.opened(n);
+      if (p.mergedSha) throw new GithubError("Already merged", 422);
+      p.head = await this.at(p.branch);
+      p.closed = false;
+      delete p.closedMs;
+      await this.start(p.head);
+    },
     retarget: async (_s, _t, _r, n, base) => void (this.opened(n).base = base),
   };
 

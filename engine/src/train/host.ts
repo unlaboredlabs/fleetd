@@ -403,6 +403,7 @@ export type TrainGithub = {
   mergeInto(service: Service, team: string, repo: string, branch: string, sha: string, message: string): Promise<BranchMerge | Unsupported>;
   /** Opens a PR from `head` into `base`: its number. */
   openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string, draft?: boolean): Promise<number>;
+  reopen(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Comments `comment` on the PR, and closes it. */
   close(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Re-runs Actions job `job` on its own; re-runs every job of finished workflow run `run`, as a new attempt. */
@@ -461,7 +462,7 @@ export type TrainGithub = {
 const unserved = async (): Promise<never> => {
   throw new Error("no GitHub client is given");
 };
-export const NO_GITHUB: TrainGithub = { pull: unserved, diff: unserved, checks: unserved, rebase: unserved, status: unserved, comment: unserved, people: unserved, required: unserved, rules: unserved, reviewDecision: unserved, branchSha: unserved, recentCommits: unserved, recentPulls: unserved, range: unserved, contains: unserved, commit: unserved, commitDiff: unserved, reach: unserved, file: unserved, addedFiles: unserved, pullFiles: unserved, fileNames: unserved, merge: unserved, createBranch: unserved, deleteBranch: unserved, mergeInto: unserved, openPull: unserved, close: unserved, rerunJob: unserved, rerunRun: unserved, cancelRun: unserved, workflowRun: unserved, jobLog: unserved, workflowFiles: unserved, ciRules: unserved, headRuns: unserved, pushes: unserved, headPush: unserved, pushedFiles: unserved, pullEvents: unserved, holdActor: unserved, issueComments: unserved, createLabel: unserved, addLabel: unserved, removeLabel: unserved, labelledPulls: unserved, openPulls: unserved, pullsFrom: unserved, retarget: unserved, editBody: unserved };
+export const NO_GITHUB: TrainGithub = { pull: unserved, diff: unserved, checks: unserved, rebase: unserved, status: unserved, comment: unserved, people: unserved, required: unserved, rules: unserved, reviewDecision: unserved, branchSha: unserved, recentCommits: unserved, recentPulls: unserved, range: unserved, contains: unserved, commit: unserved, commitDiff: unserved, reach: unserved, file: unserved, addedFiles: unserved, pullFiles: unserved, fileNames: unserved, merge: unserved, createBranch: unserved, deleteBranch: unserved, mergeInto: unserved, openPull: unserved, close: unserved, reopen: unserved, rerunJob: unserved, rerunRun: unserved, cancelRun: unserved, workflowRun: unserved, jobLog: unserved, workflowFiles: unserved, ciRules: unserved, headRuns: unserved, pushes: unserved, headPush: unserved, pushedFiles: unserved, pullEvents: unserved, holdActor: unserved, issueComments: unserved, createLabel: unserved, addLabel: unserved, removeLabel: unserved, labelledPulls: unserved, openPulls: unserved, pullsFrom: unserved, retarget: unserved, editBody: unserved };
 
 /** A review task as the gate starts it (kind "review"); `profile`, a review panel's lane's, else the default. */
 export type ReviewSpawn = {

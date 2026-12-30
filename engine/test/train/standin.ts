@@ -150,7 +150,7 @@ import type { TrainGithub } from "../../src/train/host.ts";
 /** Every review comment the stand-ins posted or edited: its PR, id and body, in order. */
 export const comments: { repo: string; number: number; id: number; body: string }[] = [];
 
-export const waiting: Pick<TrainGithub, "checks" | "rebase" | "status" | "comment" | "people" | "required" | "rules" | "reviewDecision" | "branchSha" | "recentCommits" | "recentPulls" | "range" | "contains" | "commit" | "commitDiff" | "reach" | "file" | "addedFiles" | "pullFiles" | "fileNames" | "merge" | "createBranch" | "deleteBranch" | "mergeInto" | "openPull" | "close" | "rerunJob" | "rerunRun" | "cancelRun" | "workflowRun" | "jobLog" | "workflowFiles" | "ciRules" | "headRuns" | "pushes" | "headPush" | "pushedFiles" | "pullEvents" | "holdActor" | "issueComments" | "createLabel" | "addLabel" | "removeLabel" | "labelledPulls" | "openPulls" | "pullsFrom" | "retarget" | "editBody"> = {
+export const waiting: Pick<TrainGithub, "checks" | "rebase" | "status" | "comment" | "people" | "required" | "rules" | "reviewDecision" | "branchSha" | "recentCommits" | "recentPulls" | "range" | "contains" | "commit" | "commitDiff" | "reach" | "file" | "addedFiles" | "pullFiles" | "fileNames" | "merge" | "createBranch" | "deleteBranch" | "mergeInto" | "openPull" | "reopen" | "close" | "rerunJob" | "rerunRun" | "cancelRun" | "workflowRun" | "jobLog" | "workflowFiles" | "ciRules" | "headRuns" | "pushes" | "headPush" | "pushedFiles" | "pullEvents" | "holdActor" | "issueComments" | "createLabel" | "addLabel" | "removeLabel" | "labelledPulls" | "openPulls" | "pullsFrom" | "retarget" | "editBody"> = {
   checks: async () => ({ runs: [], statuses: [] }),
   rebase: async () => ({ kind: "unknown" }),
   reach: async () => {},
@@ -196,6 +196,7 @@ export const waiting: Pick<TrainGithub, "checks" | "rebase" | "status" | "commen
   openPull: async () => {
     throw new Error("this stand-in forms no batch");
   },
+  reopen: async () => { throw new Error("unexpected reopen"); },
   close: async () => {
     throw new Error("this stand-in closes nothing");
   },
