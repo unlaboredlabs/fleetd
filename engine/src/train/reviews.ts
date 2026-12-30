@@ -10,7 +10,7 @@ import { companyOf } from "fleetd/shared/ai_models";
 import { isOwn } from "fleetd/shared/git_host";
 import { isoMs } from "fleetd/hub/store/time";
 import { prLeft, prNote } from "fleetd/hub/train/events";
-import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, timedOut } from "fleetd/hub/train/notes";
+import { BLOCKED_WAKE_MS, REVIEW_WAIT_MS, RULES_HELD, timedOut } from "fleetd/hub/train/notes";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { cachedServed, type ServedModels, servedModels } from "../projects/models.ts";
 import { FRESH_MS } from "fleetd/hub/reviews/people_rules";
@@ -40,6 +40,7 @@ import { foundMerged, HEALED_DROP, healedDrop, isHeld, scheduleStep, settleMerge
 import { proven } from "./landing.ts";
 import { reviewPatchId } from "./patch_id.ts";
 import { AlreadyOnBase, GithubUnavailable, type Pull } from "./host.ts";
+import { landingHold } from "./how_lands.ts";
 import * as own from "./own.ts";
 import { ensurePeople, openOf, peopleHold, schedulePeople } from "./people.ts";
 import { summaryText } from "./post.ts";
@@ -552,6 +553,16 @@ export const admitJob = (deps: TrainDeps, undo: RevertsGithub = anyReverts()) =>
       // Closed or turned back into a draft since it was queued: no patch or reviewer needed.
       if (pull.state === "closed" || (pull.draft && pull.state === "open")) {
         await db.transaction(team, (tx) => followQueued(tx, clock, change, pull));
+        return;
+      }
+      const hold = await landingHold(service, team, change, !change.lastError?.startsWith(RULES_HELD));
+      if (hold) {
+        await db.transaction(team, async (tx) => {
+          const now = await records.get(tx, changeId, true);
+          if (!now || now.state !== "queued" || isDraft(now)) return;
+          if (now.lastError !== hold) await noteOn(tx, clock, changeId, hold);
+          await scheduleAdmit(tx, now, ADMIT_RETRY_SECONDS);
+        });
         return;
       }
       // Based on a branch that landed: pointed at where it went before it is reviewed, its patch read against that

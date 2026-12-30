@@ -111,6 +111,9 @@ type Data = Record<string, unknown> | undefined;
  * "stream disconnected before completion: …"), a 400 that spent no tokens. */
 const BLOCKED = /\bRequest blocked\b/i;
 
+// Codex can prefix the managed driver's own 502 with "overloaded".
+const managedFailure = (message: string) => message.includes("Could not save this step or reach the model.");
+
 /** A provider out of capacity for now, in its own words or its status. */
 const CAPACITY =
   /server_is_overloaded|overloaded_error|\boverloaded\b|\bat capacity\b|experiencing high traffic|\b(?:API Error|HTTP|status(?: code)?)\W{0,3}(?:503|529)\b/i;
@@ -118,7 +121,7 @@ const CAPACITY =
 /** Whether a failure of class `klass` is its provider at capacity: an overload, or a network or unclassed failure
  * whose words say so (a node older than the words reads them as such). */
 export const capacityText = (klass: string, message: string) =>
-  (klass === "overloaded" || klass === "network" || klass === "other" || klass === "") && CAPACITY.test(message);
+  (klass === "overloaded" || klass === "network" || klass === "other" || klass === "") && !managedFailure(message) && CAPACITY.test(message);
 
 /** Who serves a model, in words; the hub's names an added endpoint too (connections `servedBy`). */
 export type ServedBy = (model: string) => string;
@@ -141,6 +144,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  * for any other failure, which keeps its own words.
  */
 export function apiWords(klass: string, message: string, model?: string, served?: ServedBy): string | undefined {
+  if (managedFailure(message)) return "fleetd couldn't save the step or reach the model";
   const who = providerOf(model, served);
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\b(?:API )?Error:? 5(?!29)\d\d\b/.test(message) ? `${who}'s API failed` : `${who} was overloaded`;
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return `${who}'s rate limit was reached`;

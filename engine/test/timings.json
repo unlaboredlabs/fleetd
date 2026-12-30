@@ -248,7 +248,7 @@
   "test/train/failed_tests.test.ts": 1202,
   "test/train/held_time.test.ts": 5527,
   "test/train/held_wake.test.ts": 1528,
-  "test/train/how_lands.test.ts": 600,
+  "test/train/how_lands.test.ts": 12500,
   "test/train/idle_wake.test.ts": 1372,
   "test/train/job_log.test.ts": 1344,
   "test/train/jobs.test.ts": 3645,

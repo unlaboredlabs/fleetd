@@ -9052,10 +9052,10 @@ export type PrGetOutput = {
   truncated?: boolean;
 };
 
-export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
+export type KnownPrHeldFor = "person" | "hold" | "approval" | "review" | "rules";
 /**
  * Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges
- * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
+ * and risk rules), its `hold` label to come off, an approval, its base's rules, or a review limit choice
  * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
 export type PrHeldFor = KnownPrHeldFor | (string & {});
@@ -9332,7 +9332,7 @@ export type PrQueue = {
   /** It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs. */
   canMerge?: true;
   changeId: ChangeId;
-  /** Set while it is ready and the train leaves it for a person: it is then out of the line, with no position. */
+  /** Set while a hold keeps the change out of the line, with no position. */
   heldFor?: PrHeldFor;
   /** PRs waiting in the same line, none that waits for a person among them. */
   length: number;
@@ -9340,10 +9340,7 @@ export type PrQueue = {
   mergeRule?: string;
   /** 0-based place in the line; absent when not waiting in it, as for a PR that waits for a person. */
   position?: number;
-  /**
-   * Why it is held or was sent back: a conflict, failing check names, or the refusal's fix. A ready PR has one only
-   * while it waits for a person (its bot's Who merges, its `hold` label, an approval its base requires).
-   */
+  /** Why the change is on hold or was sent back, including any rule preventing it from landing. */
   reason?: string;
   state: ChangeState;
 };
