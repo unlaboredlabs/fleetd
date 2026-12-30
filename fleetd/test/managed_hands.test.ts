@@ -1,8 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
-import { type Fault, type Faults } from "./fake-managed.ts";
+import { FULL_OUTPUT } from "../src/managed/hands/run.ts";
+import { State } from "../src/managed/hands/state.ts";
+import { type Fault, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, useCgroup, done, setup } from "./managed_hands_kit.ts";
 
@@ -12,6 +16,156 @@ const once = (t: string, fault: Fault): Faults => {
 };
 
 describe.skipIf(!useCgroup())("a place where commands run", () => {
+  test("a full disk during the last scan reports the failure and leaves unsaved work for the next scan", async () => {
+    const at = await setup();
+    at.join();
+    const scan = spyOn(Files.prototype, "weigh").mockImplementation(() => {
+      throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    });
+    try {
+      at.begin("1", "echo mine > edit");
+      expect(await at.end("1", 2500)).toEqual({ result: { how: "exit", code: 0 }, left: "size" });
+      expect(at.record.output("1")[1]).toContain("disk is full");
+      expect(at.read("edit")).toBe("mine\n");
+    } finally {
+      scan.mockRestore();
+    }
+    await at.gate();
+    expect(at.has("edit")).toBe("mine\n");
+  });
+
+  test("with no user blocks left, commands still run and keep 256 KiB of output without SIGTERM", async () => {
+    const at = await setup();
+    at.join();
+    at.keeper.edit({ [at.file("big.bin")]: "payload" });
+    await at.gate();
+    const orig = fs.statfsSync;
+    const stat = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(path, opts) as fs.StatsFs), bavail: 0 })) as typeof fs.statfsSync);
+    try {
+      at.begin("ls", `ls -la "${at.work}"`);
+      expect(await at.end("ls")).toEqual(OK);
+      expect(at.record.output("ls")[0]).toContain("big.bin");
+      expect(at.record.output("ls")[1]).toBe("");
+
+      at.begin("noisy", "head -c 350000 /dev/zero; echo survived > /dev/null");
+      expect(await at.end("noisy")).toEqual(OK);
+      expect(at.op("noisy").out[0].length).toBe(FULL_OUTPUT);
+      expect(at.record.output("noisy")[1]).toContain("disk is full");
+      expect(at.record.output("noisy")[1]).toContain("output was cut");
+
+      at.begin("clean", `echo cleaning && sleep 0.2 && rm "${at.file("big.bin")}"`);
+      expect(await at.end("clean")).toMatchObject({ result: { how: "exit", code: 0 } });
+      expect(at.record.output("clean")).toEqual(["cleaning\n", ""]);
+      expect(existsSync(at.file("big.bin"))).toBe(false);
+    } finally {
+      stat.mockRestore();
+    }
+    await at.gate();
+    expect(at.has("big.bin")).toBeUndefined();
+  });
+
+  test("State.ended throwing SQLITE_FULL does not end the process, delivers the end once when room returns, and saved deletes files first", async () => {
+    const at = await setup();
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    let ends = 0;
+    const readyOpen: string[][] = [];
+    const origEnded = State.prototype.ended;
+    const origSaved = State.prototype.saved;
+    let blockEnd = true;
+    let filesAtSaved: string[] | undefined;
+    const endedSpy = spyOn(State.prototype, "ended").mockImplementation(function (this: State, end) {
+      if (blockEnd) throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      return origEnded.call(this, end);
+    });
+    const savedSpy = spyOn(State.prototype, "saved").mockImplementation(function (this: State, name) {
+      filesAtSaved = fs.readdirSync(join(at.options.state, "output")).filter((f) => f.startsWith(`${name}.`));
+      return origSaved.call(this, name);
+    });
+    try {
+      at.join((head) => {
+        if (head.t === "end") ends++;
+        if (head.t === "ready") readyOpen.push(head.open as string[]);
+        return undefined;
+      });
+      at.begin("1", "echo hello");
+      await waitFor(() => at.record.output("1")[0] === "hello\n", 5_000);
+      await Bun.sleep(250);
+      expect(at.op("1").end).toBeUndefined();
+      expect(ends).toBe(0);
+      expect(rejections).toEqual([]);
+
+      blockEnd = false;
+      expect(await at.end("1", 5_000)).toEqual(OK);
+      await at.gate();
+      expect(ends).toBe(1);
+      expect(at.record.output("1")).toEqual(["hello\n", ""]);
+      expect(filesAtSaved).toEqual([]);
+
+      // Reconnect after saved is quiet: ready.open is empty and no duplicate end arrives.
+      readyOpen.length = 0;
+      at.join((head) => {
+        if (head.t === "end") ends++;
+        if (head.t === "ready") readyOpen.push(head.open as string[]);
+        return undefined;
+      });
+      await at.gate();
+      expect(readyOpen).toEqual([[]]);
+      expect(ends).toBe(1);
+      expect(rejections).toEqual([]);
+    } finally {
+      endedSpy.mockRestore();
+      savedSpy.mockRestore();
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  test("Files.steps closes its generator when stopped early for disk room, leaking no file descriptors", async () => {
+    const at = await setup();
+    await at.place.close();
+    const openFds = (needle: string) =>
+      fs.readdirSync("/proc/self/fd").flatMap((fd) => {
+        try {
+          const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+          return target.includes(needle) ? [target] : [];
+        } catch {
+          return [];
+        }
+      });
+    const state = join(at.dir, "state-fdleak");
+    const big = at.file("big.bin");
+    writeFileSync(big, Buffer.alloc(128 << 20));
+    const orig = fs.statfsSync;
+    let flip = Infinity;
+    let n = 0;
+    const spy = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => {
+      const st = orig(p, opts) as fs.StatsFs;
+      return String(p).startsWith(state) && ++n >= flip ? { ...st, bavail: 0 } : st;
+    }) as typeof fs.statfsSync);
+    try {
+      const place = await Place.open({ ...at.options, state, base: 1, rested: join(at.dir, "rested") });
+      done.push(() => place.close());
+      at.record.us = 1;
+      const [a, b] = link();
+      place.join(a);
+      at.keeper.join(b);
+      await at.gate();
+      n = 0;
+      flip = 3;
+      a.close();
+      await waitFor(() => n >= flip, 5_000, "statfs check during rest");
+      await Bun.sleep(100);
+      expect(openFds("big.bin")).toEqual([]);
+      await place.close();
+      expect(openFds("big.bin")).toEqual([]);
+      rmSync(big);
+      expect(openFds("big.bin")).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("runs a command and brings back what it wrote, before its end", async () => {
     const at = await setup();
     at.join();

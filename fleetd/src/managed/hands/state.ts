@@ -117,6 +117,7 @@ export class State {
   constructor(file: string, disk: string, base: number, private readonly roots: string) {
     this.db = new Database(file, { create: true, strict: true });
     this.db.run("PRAGMA journal_mode = WAL");
+    this.db.run("PRAGMA wal_autocheckpoint = 256");
     this.db.run("PRAGMA synchronous = FULL");
     this.db.run(SCHEMA);
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
@@ -196,6 +197,7 @@ export class State {
   }
   wake(holder: number): void {
     const rested = this.#meta.closed;
+    if (!rested && holder === this.#meta.holder) return;
     this.set({ holder, closed: 0 });
     if (rested) this.db.run("PRAGMA synchronous = OFF");
   }

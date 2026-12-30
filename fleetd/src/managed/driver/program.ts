@@ -1,3 +1,4 @@
+import { statfsSync } from "node:fs";
 import { chown, mkdir, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -114,6 +115,9 @@ export async function put(home: string, file: string, contents: string | Buffer,
     if (await realpath(dir) !== dir) throw new Error("program folder is a link");
     if (made) await chown(dir, uid, gid);
   }
+  const size = typeof contents === "string" ? Buffer.byteLength(contents) : contents.byteLength;
+  const { bavail, bsize } = statfsSync(dir);
+  if (bavail * bsize < size + 4 * bsize) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
   const temp = join(dir, crypto.randomUUID());
   await writeFile(temp, contents, { flag: "wx", mode });
   await chown(temp, uid, gid);

@@ -65,12 +65,15 @@ export interface Clock {
 }
 
 /** What the server has, as its kernel says it now. */
-export type Room = { memoryMb: number; availableMb: number; cpus: number; freeCpus: number; diskGb: number };
+export type Room = { memoryMb: number; availableMb: number; cpus: number; freeCpus: number };
 
 /** Where each part's own disk is. It outlives the machine as a cache, and is never the only copy of anything. */
 export interface Disks {
   /** The part's disk, made empty when there is none. */
-  path(part: string): Promise<string>;
+  path(part: string, busy: Set<string>): Promise<string>;
+  readonly sizeGb: number;
+  /** Uncommitted GiB including idle caches, zero when another whole disk won't fit. */
+  free(busy: Set<string>): number;
   /** Removes disks of parts that aren't in `busy`, the longest unused first, while the space is needed. */
   spare(busy: Set<string>): void;
 }
@@ -284,7 +287,10 @@ export class Server {
     // One that is being stopped, its permit long over: the report shows it going, and the service orders again.
     if (vm?.state === "ending") return;
     const more = m.memoryMb - (vm ? reserved(vm) : 0);
-    if (more > 0 && more > this.#free().memoryMb) return "room";
+    if (more > 0) {
+      const free = this.#free();
+      if (more > free.memoryMb || (!this.#parts.has(part) && !free.diskGb)) return "room";
+    }
     if (vm) {
       if (vm.wantMb !== m.memoryMb) vm.again = 0;
       vm.wantMb = m.memoryMb;
@@ -378,7 +384,7 @@ export class Server {
     this.#flush();
     let step = "files";
     try {
-      const made = Promise.all([this.#o.disks.path(part), this.#walled.then(() => this.#o.nets.up(vm.name))]);
+      const made = Promise.all([this.#o.disks.path(part, new Set(this.#parts.keys())), this.#walled.then(() => this.#o.nets.up(vm.name))]);
       made.catch(() => {});
       this.#fetching.add(vm);
       const files = await this.#ask(this.#o.files(), vm, Infinity).finally(() => this.#fetching.delete(vm));
@@ -556,7 +562,7 @@ export class Server {
     const room = this.#o.room();
     let taken = HOST_MB;
     for (const vm of this.#all()) taken += reserved(vm);
-    return { memoryMb: Math.max(0, Math.floor(Math.min(room.memoryMb - taken, room.availableMb))), cpus: room.freeCpus, diskGb: room.diskGb };
+    return { memoryMb: Math.max(0, Math.floor(Math.min(room.memoryMb - taken, room.availableMb))), cpus: room.freeCpus, diskGb: this.#o.disks.free(new Set(this.#parts.keys())) };
   }
 
   /** A machine changed: one report for all that changed in this moment. */
