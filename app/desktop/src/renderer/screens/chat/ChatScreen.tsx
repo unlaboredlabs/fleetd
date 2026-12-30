@@ -10,7 +10,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BubbleActionsContext, type BubbleActions, type ReplyTarget } from "./actions";
 import { Square } from "lucide-react";
-import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, onPhone, preloadable, preloadWhenIdle, StatusChip, Text, toast } from "../../ui";
+import { Button, ContextMenuItem, FrameTitle, IdChip, markShown, onPhone, preloadable, preloadWhenIdle, StatusChip, Text, toast, usePhone } from "../../ui";
 import { hubKey, useCloudTeam, useData, useDataLayer } from "../../src/data/react";
 import { selectCanStop, selectLeadAtWork, selectNeedsYou } from "../../src/data/selectors";
 import { seenOf } from "../../src/data/seen";
@@ -201,6 +201,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   );
   const inboxOn = useInboxOn();
   const inbox = useInboxView(key);
+  const phone = usePhone();
   const input = useMemo(
     () =>
       view === undefined
@@ -485,9 +486,10 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
     },
     [layer, project],
   );
-  const activeRef = useRef(active);
+  const chatVisible = active && inbox === undefined;
+  const activeRef = useRef(chatVisible);
   useLayoutEffect(() => {
-    activeRef.current = active;
+    activeRef.current = chatVisible;
   });
   const seen = useCallback(
     (id: string) => {
@@ -513,7 +515,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
   // IntersectionObserver: suppress lookAt while inactive (and seen already guards on activeRef.current) so unread
   // nudges are never dismissed off-screen AND warm bot switches keep BubbleActionsContext referentially stable when
   // there are no unread nudges (avoiding re-rendering every mounted bubble in both chats).
-  const activeLookAt = active && looks.length > 0 ? lookAt : EMPTY_LOOKS;
+  const activeLookAt = chatVisible && looks.length > 0 ? lookAt : EMPTY_LOOKS;
   const actions = useMemo(
     (): BubbleActions => ({
       project,
@@ -607,6 +609,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                 }
           }
           {...inbox?.head}
+          {...(phone && inbox?.run === true ? { lead: undefined, press: undefined } : {})}
         >
           {/* In the top row, which floats over the conversation: search at its end, the newest pin under the pill. */}
           {finding > 0 ? (
@@ -722,7 +725,7 @@ export const ChatScreen = memo(function ChatScreen({ project: projectProp, messa
                     onModels={view?.held === true ? undefined : fixes.onModels}
                     onAddMachine={view?.held === true ? undefined : fixes.onAddMachine}
                     onShow={showNext}
-                    looks={looks}
+                    looks={chatVisible ? looks : undefined}
                     onLook={showLook}
                     onDismiss={dismissLook}
                     onHide={question === undefined ? undefined : () => hideWait(hubKey(hub, key), question, lastSeq)}

@@ -11,7 +11,7 @@ import { prepareRows, type Row, type RowsInput } from "../chat/model";
 import { ScreenCard } from "../chat/ScreenCard";
 import { useSessions } from "../sessions/hub";
 import { Aside, Card, YES_NO, type CardState } from "./Card";
-import { askKey, type Entry, type Inbox } from "./inbox";
+import { askKey, followPrefix, type Entry, type Inbox } from "./inbox";
 import { focusBox } from "./keys";
 import type { InboxView } from "./on";
 import { useOf } from "./use";
@@ -26,17 +26,44 @@ const none = () => undefined;
  * The question's part of the chat: the messages up to it, from the last other question on that still waits (`others`),
  * which is about something else and has its own page; then yours about it and what the bot said to them.
  */
-export const about = (items: readonly ChatItem[], messageId: string, text: string, others: ReadonlySet<string>): readonly ChatItem[] => {
+export const about = (items: readonly ChatItem[], messageId: string, text: string, others: ReadonlySet<string>, part = 0, live: readonly ChatItem[] = []): readonly ChatItem[] => {
   const at = items.findIndex((i) => i.id === messageId);
-  if (at === -1) return [];
+  const before = items.slice(Math.max(0, at - BEFORE), Math.max(0, at));
+  const out = at < 0 ? [] : [...before.slice(before.findLastIndex((i) => others.has(i.id)) + 1), ...items.slice(at, at + 1)];
   const quote = quoteOf(text);
-  const before = items.slice(Math.max(0, at - BEFORE), at);
-  const out = [...before.slice(before.findLastIndex((i) => others.has(i.id)) + 1), ...items.slice(at, at + 1)];
-  let mine = false;
-  for (const i of items.slice(at + 1)) {
-    if (i.author === "human") mine = replyOf(i.text)?.quote === quote;
-    if (mine) out.push(i);
-  }
+  const prefix = followPrefix(messageId, part);
+  const mine = new Set<string>();
+  const known = live.length === 0 ? undefined : new Set(items.map((i) => i.id));
+  const recent = known === undefined ? [] : live.filter((i) => !known.has(i.id));
+  // Older clients only quoted the text. Do not assign one quote to two questions.
+  const matches = (i: ChatItem) => i.author === "lead" && i.id !== messageId && quoteOf(i.text) === quote;
+  const aboutThis = (i: ChatItem) => {
+    const target = i.message?.replyTo ?? i.replyTo;
+    if (i.message?.inbox === true) return false;
+    if (target !== undefined) return target.messageId === messageId && target.part === part;
+    if (i.clientRequestId?.startsWith("follow-") === true) return i.clientRequestId.startsWith(prefix);
+    return replyOf(i.text)?.quote === quote && (items[at]?.message?.parts?.length ?? 0) <= 1 && !items.some(matches) && !recent.some(matches);
+  };
+  const append = (rows: readonly ChatItem[]) => {
+    let following = false;
+    for (const i of rows) {
+      if (i.author === "human") {
+        following = aboutThis(i);
+        if (following) mine.add(i.id);
+      } else {
+        if (i.author !== "lead") continue;
+        const m = i.message;
+        const ids = [...(m?.addressed ?? []), ...(m?.answers ? [m.answers.messageId] : []), ...(m?.parts?.flatMap((p) => p.answers?.messageId ?? []) ?? [])];
+        if (ids.length > 0) following = ids.every((id) => mine.has(id));
+        else if (others.has(i.id)) following = false;
+      }
+      if (following) out.push(i);
+      if (i.author === "lead") following = false;
+    }
+  };
+  if (at >= 0) append(items.slice(at + 1));
+  // Keep the live tail even when the question itself is on an older page. Never carry context across the gap.
+  append(recent);
   return out;
 };
 
@@ -55,8 +82,8 @@ function Item({ inbox, entry, input, actions, active }: { inbox: Inbox; entry: E
   // As they were when it opened: answering another one meanwhile moves nothing here.
   const [others] = useState(() => new Set([...inbox.now().entries.values()].flatMap((e) => (e.state === "waiting" && e.id !== entry.id && e.item.messageId !== undefined && e.item.messageId !== messageId ? [e.item.messageId] : []))));
   const items = useMemo(
-    () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others)),
-    [here, input, page, messageId, item.text, others],
+    () => (messageId === undefined ? [] : about(here ? input.items : (page?.messages.map(pageItem) ?? []), messageId, item.text, others, item.part, here ? [] : input.items)),
+    [here, input, page, messageId, item.text, item.part, others],
   );
   const screen = useSessions(project).find((x) => x.id === item.sessionId)?.id;
   const only = askKey(messageId ?? "", item.part);

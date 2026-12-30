@@ -361,9 +361,10 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
         : (current.pendingMentions ?? []);
     const keepMentions = curMentions;
     const chips = shiftChips(current.chips ?? [], current.text.trimStart().length - current.text.length);
+    const answers = aim?.answers(checked.text);
+    if (answers === "closed") return setDraft((d) => ({ ...d, error: "This question is no longer waiting. Your answer wasn’t sent." }));
     models.close();
     setDraft(() => ({ text: "", attached: [] }));
-    const answers = aim?.answers(checked.text);
     if (answers !== undefined) {
       onSent?.(true);
       return answers({ text: checked.text, files: files.length === attached.length ? files : drafts.whenUploaded(draftKey, checked.text, attached, keepMentions, chips) });
@@ -382,10 +383,11 @@ export const ChatComposer = memo(function ChatComposer({ project, onSent, autoFo
       ...(sentMentions.length > 0 ? { mentions: sentMentions } : {}),
       ...(chips.length ? { chips: shiftChips(chips, text.length - checked.text.length) } : {}),
     };
-    if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) });
+    const followUp = aim?.followUpId();
+    if (files.length === attached.length) return void chat.send(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, followUp);
     // Some still upload: it shows as sending with the files up so far, and goes once the rest are; if one fails, it is
     // back in the box saying so.
-    const id = crypto.randomUUID();
+    const id = followUp ?? crypto.randomUUID();
     const names = text === "" ? attached.filter((a) => a.upload === undefined).map((a) => a.name) : undefined;
     chat.hold(projectKey, { ...input, ...(files.length > 0 ? { attachments: files } : {}) }, id, names);
     void drafts.whenUploaded(draftKey, checked.text, attached, keepMentions, chips).then((all) => {

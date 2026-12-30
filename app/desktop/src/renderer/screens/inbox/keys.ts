@@ -14,8 +14,7 @@ export const focusBox = (): void => boxNow()?.focus({ preventScroll: true });
 
 export function useKeys(inbox: Inbox, open: boolean): void {
   useEffect(() => {
-    if (!open) return;
-    focusBox();
+    if (open) focusBox();
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || covered()) return;
       const on = e.target instanceof Element ? e.target : null;
@@ -28,10 +27,10 @@ export function useKeys(inbox: Inbox, open: boolean): void {
       };
       const empty = box === null || box.value === "";
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
-        if (empty && inbox.undoLast()) take();
+        if ((open || inBox) && empty && inbox.undoLast()) take();
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!open || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "Escape") {
         take();
         inbox.close();
@@ -62,7 +61,7 @@ export function useKeys(inbox: Inbox, open: boolean): void {
       if (!inBox && e.key.length === 1 && e.key !== " ") box?.focus({ preventScroll: true });
     };
     const onInput = (e: Event) => {
-      if (e.target === boxNow()) inbox.stay();
+      if (open && e.target === boxNow()) inbox.stay();
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("input", onInput, true);

@@ -41,14 +41,45 @@ export const useInboxOn = (): boolean => {
 
 export const switchInbox = (layer: DataLayer, on: boolean): Promise<void> => saved.change(layer, () => on);
 
+const KEPT = "fleetd.inbox.v1";
+export const keptUnder = (layer: DataLayer, key: string, me: string): string => `${KEPT}:${layer.hub}:${key}:${me}:`;
+
+/** Retry work left by the last session even if this session opens on another bot. */
+export function useResumeInbox(): void {
+  const layer = useDataLayer();
+  const me = useData((s) => s.fresh && s.features.includes("inbox") ? s.me : undefined);
+  useEffect(() => {
+    if (me === undefined) return;
+    let pending: string[];
+    try {
+      pending = Object.keys(window.localStorage).filter((key) => key.startsWith(`${KEPT}:${layer.hub}:`));
+    } catch {
+      return;
+    }
+    if (pending.length === 0) return;
+    let cancelled = false;
+    void kit().then(({ inboxOf }) => {
+      const state = layer.store.getState();
+      if (cancelled || state.me !== me) return;
+      for (const [key, { machineId, projectId }] of Object.entries(state.projects)) {
+        if (pending.some((k) => k.startsWith(keptUnder(layer, key, me)))) inboxOf(layer, key, { machineId, projectId }).restore();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [layer, me]);
+}
+
 /** Where the chat's box writes while something of the inbox is open: words of its own, and what sending does with them. */
 export interface ComposerAim {
   /** The words are kept apart from the chat's, per question. */
   readonly draftKey: string;
   /** What a message about it quotes as its first line. */
   readonly quote: string;
+  readonly followUpId: () => string;
   /** What takes `text` as the answer; undefined: it goes to the chat as a message, `quote` above it. */
-  readonly answers: (text: string) => ((said: { readonly text: string; readonly files: Files }) => void) | undefined;
+  readonly answers: (text: string) => ((said: { readonly text: string; readonly files: Files }) => void) | "closed" | undefined;
 }
 /** Files of an answer, or their upload: "left" and undefined when it came to nothing and the words are back in the box. */
 export type Files = readonly AttachmentRef[] | Promise<readonly AttachmentRef[] | "left" | undefined>;
@@ -58,6 +89,8 @@ export interface InboxView {
   readonly inbox: Inbox;
   /** Going through what waits: the list is in place of the bots, and the next one opens by itself. Else one job alone. */
   readonly run: boolean;
+  /** On a phone the list has a page of its own. */
+  readonly list: boolean;
   /** What is open. */
   readonly id: string;
   /** The chat's title meanwhile: the job's name, else the bot's stands, and the way back. */

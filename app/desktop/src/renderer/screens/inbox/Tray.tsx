@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { inboxLabel } from "../../../shared/inbox";
 import type { ChatItem } from "../../src/data/chat";
 import { useReadOf, useToolQuery } from "../../src/data/react";
-import { Tooltip } from "../../ui";
+import { onPhone, Tooltip, usePhone } from "../../ui";
 import type { ProjectRef } from "../chat/slots";
 import type { Inbox } from "./inbox";
 import { useKeys } from "./keys";
@@ -24,7 +24,8 @@ export function Tray({ project, items }: { project: ProjectRef; items: readonly 
   const view = useInboxView(inbox.key);
   // Another chat, or the switch off: it closes with its bot's.
   useEffect(() => () => inbox.close(), [inbox]);
-  useKeys(inbox, view !== undefined);
+  const phone = usePhone();
+  useKeys(inbox, view !== undefined && !(phone && view.list));
 
   // The number of the last one stands while its answer is seen.
   const [last, setLast] = useState(count);
@@ -61,7 +62,7 @@ function Button(props: { inbox: Inbox; count: number; waiting: number; open: boo
   return (
     <div ref={wide} className={s.traySlot} data-before="" data-enter={(enters && !leaving) || undefined} data-leave={leaving || undefined}>
       <Tooltip content={label} side="bottom">
-        <button type="button" className={s.tray} data-tray="" aria-label={label} aria-pressed={open} tabIndex={leaving ? -1 : undefined} onClick={() => inbox.toggle()}>
+        <button type="button" className={s.tray} data-tray="" aria-label={label} aria-pressed={open} tabIndex={leaving ? -1 : undefined} onClick={() => inbox.toggle(onPhone())}>
           <InboxIcon aria-hidden />
           <span className={s.count}>{count}</span>
         </button>

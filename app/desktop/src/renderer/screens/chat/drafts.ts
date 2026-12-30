@@ -37,6 +37,7 @@ export interface Attached {
 }
 
 export interface Draft {
+  readonly answerClosed?: true;
   readonly text: string;
   readonly chips?: readonly DraftChip[] | undefined;
   readonly attached: readonly Attached[];

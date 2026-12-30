@@ -8,7 +8,7 @@
 // panel have no toggle icon: ⌘B, ⌥⌘B, the View menu and the palette show and hide them, and the chat's pill opens
 // the panel too. ⌘K, not a button, opens the palette. A phone shows one of the three at a time (ui/lib/touch.ts): `#/`
 // is the list there, and the sidebar's button is Back, one step up from whatever shows.
-import { useInboxRun } from "../inbox/on";
+import { useInboxRun, useResumeInbox } from "../inbox/on";
 import { projectHosts } from "../../../shared/gitHost";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { HubId } from "../../../shared/hubs";
@@ -191,6 +191,7 @@ const HubWatch = memo(function HubWatch({ open }: { open: ProjectKey | null }) {
   useEffect(() => publishRows(id, { projects, count, state }), [id, projects, count, state]);
   useEffect(() => () => dropRows(id), [id]);
   useNotifications(state.phase === "live");
+  useResumeInbox();
   return useShownYet(5_000) ? (
     <Suspense fallback={null}>
       <HandMarks open={open} />
@@ -413,7 +414,8 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
 
   // On an upright tablet the list and the panel take turns beside the chat: showing the one puts the other away.
   const run = useInboxRun(viewHub);
-  const answering = !phone && run !== undefined && run.inbox.key === chatKey;
+  const inRun = run !== undefined && run.inbox.key === chatKey;
+  const answering = !phone && inRun;
   const crowded = !phone && sidebar.alone && panel.shown;
   const toggleSidebar = useCallback(() => {
     if (answering) return run.inbox.close();
@@ -495,7 +497,7 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
   // No bots here yet: what to do first stands where they will be.
   const bare = projects !== undefined && !projects.some((p) => p.hub === route.at);
   // On a phone one thing at a time, over the list, which stays as it was under it.
-  const on = !phone || !chrome ? undefined : panel.shown && !gone ? "panel" : bare && (shown.id === "home" || shown.id === "start") ? "empty" : shown.id === "home" ? "list" : "screen";
+  const on = !phone || !chrome ? undefined : inRun && run.list ? "list" : panel.shown && !gone ? "panel" : bare && (shown.id === "home" || shown.id === "start") ? "empty" : shown.id === "home" ? "list" : "screen";
   const showSidebar = chrome && (phone || answering || (!sidebar.hidden && !crowded));
   // Its width is the frame's variable: a drag moves it on the root alone, and only its end renders the frame again.
   const root = useRef<HTMLDivElement>(null);
@@ -506,7 +508,10 @@ function Frame({ route, away, hubs, sidebar: ownSidebar, sheetHub, phone, lost }
   // The chat's pill opens and closes the panel.
   const handle = useMemo(() => ({ shown: panel.shown, toggle: panel.toggle }), [panel.shown, panel.toggle]);
   // The sidebar's own button, beside the traffic lights: the way back to a closed sidebar without the shortcut.
-  const up = useCallback(() => goBack((panel.project === null || !panel.shown ? null : panelUp(panel.project, panel.view, simple)) ?? { id: "home" }), [panel, simple]);
+  const up = useCallback(() => {
+    if (inRun && !panel.shown) return run.inbox.backToList();
+    goBack((panel.project === null || !panel.shown ? null : panelUp(panel.project, panel.view, simple)) ?? { id: "home" });
+  }, [inRun, run, panel, simple]);
   const toggle = useMemo(
     () => (phone ? { onPress: up, back: true } : { onPress: toggleSidebar, shortcut: display("sidebar.toggle", window.fleetd.platform) }),
     [phone, up, toggleSidebar],

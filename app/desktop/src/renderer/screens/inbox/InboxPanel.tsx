@@ -3,3 +3,4 @@ export { Asked } from "./Asked";
 export { ItemView } from "./ItemView";
 export { List } from "./List";
 export { Tray } from "./Tray";
+export { inboxOf } from "./inbox";

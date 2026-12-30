@@ -32,7 +32,7 @@
 // among the pins only, and keeps its section. A row's menu hides its bot (W1358): it goes to Hidden, a section of yours
 // drawn last and folded until you open it, whose dot is only for a bot that waits on you; Unhide, Move to section, or
 // a drag out of it brings it back. Dragging a chat onto Hidden's label hides it too. Hidden has no menu of its own.
-import { ArrowRight, Check, ChevronDown, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronLeft, Ellipsis, Pin, Plus, Search, Server } from "lucide-react";
 import { display } from "../../../shared/shortcuts";
 import { openPalette } from "../palette";
 import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -45,7 +45,7 @@ import type { ProjectTarget } from "../projects/actions";
 import type { RemoveTarget } from "../projects/RemoveProjectDialog";
 import { useBotLocked } from "../settings/botAdmin";
 import { InboxList, useInboxRun } from "../inbox/on";
-import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, useReorder } from "../../ui";
+import { Arriving, ContextMenu, ContextMenuItem, ContextMenuSeparator, cx, isCut, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, observeSize, preloadable, preloadOnReach, preloadWhenIdle, StateGlyph, toast, Tooltip, usePhone, useReorder } from "../../ui";
 import { ProjectAvatar } from "../projects/ProjectAvatar";
 import { useChatPrefetch, useWarmChats } from "../chat/prefetch";
 import type { BotIn } from "../../../shared/bot";
@@ -131,6 +131,21 @@ const SearchButton = () => {
  * which picks another, and at its end search and New bot, two round buttons, a plain plus for the second (W1105).
  */
 export function SidebarTop({ go, hub }: { go: (screen: Screen) => void; hub: string }) {
+  const run = useInboxRun(hub);
+  if (usePhone() && run?.list) {
+    return (
+      <div className={s.sideHead}>
+        <div className={s.hubRow}>
+          <Tooltip content="Back to chat" side="bottom">
+            <button type="button" className={s.circle} aria-label="Back to chat" onClick={() => run.inbox.close()}>
+              <ChevronLeft aria-hidden />
+            </button>
+          </Tooltip>
+          <strong>Inbox</strong>
+        </div>
+      </div>
+    );
+  }
   const newBot = onWeb() ? undefined : display("go:projects.add", window.fleetd.platform);
   return (
     <div className={s.sideHead}>

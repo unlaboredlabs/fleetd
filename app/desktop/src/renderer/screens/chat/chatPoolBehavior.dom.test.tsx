@@ -12,6 +12,7 @@ import { AppFrame, TopBar } from "../../ui/layout/Layout";
 import { TooltipProvider } from "../../ui/primitives/Tooltip";
 import { domRoot } from "../dom.test-util";
 import { commandFor } from "../palette/registry";
+import { Inbox } from "../inbox/inbox";
 import { ChatScreen } from "./ChatScreen";
 import { placesNow } from "./keptPlace";
 import { LOOK_MS } from "./looked";
@@ -170,6 +171,15 @@ it("keeps hidden pooled chats out of AttentionLine commands and prevents off-scr
       await Promise.resolve();
     });
   }
+
+  // The active chat, too, is hidden while reading an inbox question.
+  const inbox = new Inbox(layer, keyA, botA);
+  inbox.feed([{ id: "q", kind: "question", text: "Which?", at: nowIso }], 1);
+  act(() => inbox.toggle());
+  expect(commandFor("chat.showLook")?.enabled?.()).not.toBe(true);
+  act(() => { vi.advanceTimersByTime(LOOK_MS + 100); });
+  expect(calls.some(([t]) => t === "chat_nudge_clear")).toBe(false);
+  act(() => inbox.close());
 
   // Palette's chat.showLook command must run against active Bot A (NOT hidden Bot B mounted later).
   const cmd = commandFor("chat.showLook");

@@ -13,7 +13,8 @@ import { click, domRoot, fakeHub } from "../dom.test-util";
 import { General } from "../settings/General";
 import { Inbox } from "./inbox";
 import { about } from "./ItemView";
-import { inboxView, withoutReplies } from "./on";
+import { useKeys } from "./keys";
+import { inboxView, useResumeInbox, withoutReplies } from "./on";
 import { lineOf } from "./words";
 
 vi.hoisted(() =>
@@ -203,4 +204,102 @@ it("has a switch in Settings only where the hub has an inbox, and turns it on at
   await click(toggle() as HTMLElement);
   expect(toggle()?.getAttribute("aria-checked")).toBe("true");
   expect(hub.calls.filter((c) => c.tool.startsWith("inbox_"))).toEqual([{ tool: "inbox_set", input: { on: true } }]);
+});
+
+it.each(["offline", "disconnected"])("keeps a replacement when the first answer never reached the hub (%s)", async (code) => {
+  const says = [{ ok: false, error: { code, message: "" } }, later()];
+  const { inbox, sent } = await inboxOn((tool) => tool === "inbox_undo" ? { ok: false, error: { code: "invalid", reason: "sent" } } : says.shift());
+  inbox.answer("one", { text: "First" });
+  await vi.advanceTimersByTimeAsync(1);
+  inbox.undo("one");
+  inbox.answer("one", { text: "Instead", own: true });
+  await vi.advanceTimersByTimeAsync(600);
+  const answers = sent().filter(([t]) => t === "inbox_answer");
+  expect(answers).toHaveLength(2);
+  expect(answers[1]?.[1]).not.toBe(answers[0]?.[1]);
+  expect(inbox.entry("one")?.said?.text).toBe("Instead");
+});
+
+it("doesn't turn a draft answer into a chat message when another window answers first", async () => {
+  const { inbox, layer } = await inboxOn(() => later());
+  inbox.toggle();
+  const aim = inboxView.getState().view?.aim;
+  if (aim === undefined) throw new Error("Missing open question");
+  const drafts = draftsOf(layer);
+  drafts.type(aim.draftKey, "Tomorrow");
+  inbox.feed([{ ...ask("one", 2), held: later().output.held }, ask("two", 1)], 1);
+  expect(aim.answers("Tomorrow")).toBe("closed");
+  expect(drafts.get(aim.draftKey).text).toBe("Tomorrow");
+  drafts.type(aim.draftKey, "");
+  drafts.type(aim.draftKey, "A new thought");
+  expect(aim.answers("A new thought")).toBeUndefined();
+});
+
+it("resumes unsent answers at hub startup without opening their bot", async () => {
+  const before = await inboxOn(() => cut);
+  before.inbox.answer("one", { text: "Yes" });
+  await vi.advanceTimersByTimeAsync(1);
+  const hub = fakeHub(() => Promise.resolve(later()));
+  const layer = createDataLayer(hub.hub);
+  layer.start();
+  up(hub, ["inbox"]);
+  function Watch() {
+    useResumeInbox();
+    return null;
+  }
+  await dom.render(<DataProvider layer={layer}><Watch /></DataProvider>);
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(hub.calls.filter((c) => c.tool === "inbox_answer")).toMatchObject([{ input: { projectRef: project, clientRequestId: before.sent()[0]?.[1] } }]);
+});
+
+it("opens the list first on narrow screens and returns to it from a question", async () => {
+  const { inbox } = await inboxOn(() => later());
+  inbox.toggle(true);
+  expect(inboxView.getState().view?.list).toBe(true);
+  inbox.show("two", true);
+  expect(inboxView.getState().view?.list).toBe(false);
+  inbox.backToList();
+  expect(inboxView.getState().view?.list).toBe(true);
+  expect(inboxView.getState().view?.id).toBe("two");
+});
+
+it("keeps follow-ups with their exact question and part across a gap in history", () => {
+  const said = (id: string, author: "human" | "lead", text: string, more: object = {}) => ({ id, author, text, ...more }) as ChatItem;
+  const history = [
+    said("m1", "lead", "Which?"),
+    said("m2", "lead", "Which?"),
+    said("m3", "human", "> Which?\n\nCost?", { message: { replyTo: { messageId: "m2", part: 0 } } }),
+    said("m4", "lead", "Wrong job"),
+    said("legacy", "human", "> Which?\n\nAmbiguous"),
+  ];
+  const live = [
+    said("m5", "human", "> Which?\n\nCost?", { clientRequestId: "follow-m1.1-abc" }),
+    said("m6", "lead", "Right job"),
+    said("m7", "lead", "Another reply", { message: { addressed: ["m3"] } }),
+  ];
+  expect(about(history, "m1", "Which?", new Set(["m2"]), 0, live).map((i) => i.id)).toEqual(["m1"]);
+  expect(about(history, "m1", "Which?", new Set(["m2"]), 1, live).map((i) => i.id)).toEqual(["m1", "m5", "m6"]);
+});
+
+it("keeps keyboard Undo for the last dismissal after returning to chat", async () => {
+  const { inbox, sent } = await inboxOn((tool) => tool === "inbox_answer" ? later() : { ok: true, output: {} });
+  function Keys() {
+    useKeys(inbox, inbox.open);
+    return <div data-composer=""><textarea /></div>;
+  }
+  inbox.feed([{ ...ask("one", 2), kind: "failure" }], 1);
+  inbox.toggle();
+  inbox.dismiss("one");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(inbox.open).toBe(false);
+  await dom.render(<Keys />);
+  const box = dom.host.querySelector("textarea");
+  if (box === null) throw new Error("Missing composer");
+  const undo = () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+  box.value = "draft";
+  expect(undo()).toBe(true);
+  box.value = "";
+  expect(undo()).toBe(false);
+  expect(sent().at(-1)?.[0]).toBe("inbox_undo");
 });

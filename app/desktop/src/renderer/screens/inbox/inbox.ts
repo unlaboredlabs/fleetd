@@ -22,7 +22,7 @@ import { toast } from "../../ui";
 import { quoteOf } from "../chat/bubbles";
 import { draftsOf } from "../chat/drafts";
 import { headOf } from "./head";
-import { inboxView, type ComposerAim, type Files } from "./on";
+import { inboxView, keptUnder, type ComposerAim, type Files } from "./on";
 
 /** What was said to an item. */
 export interface Said {
@@ -83,9 +83,10 @@ export interface Snapshot {
   readonly over: boolean;
 }
 
-const KEPT = "fleetd.inbox.v1";
 const CUT_OFF = new Set(["disconnected", "offline", "timeout"]);
 const AGAIN_MS = 500;
+
+export const followPrefix = (messageId: string, part: number | undefined): string => `follow-${messageId}.${String(part ?? 0)}-`;
 
 export const askKey = (messageId: string, part: number | undefined): string => `${messageId}:${String(part ?? 0)}`;
 
@@ -119,14 +120,14 @@ export class Inbox {
   }
 
   /** What an earlier start left unsent, once it is known whose it is. */
-  private restore(): void {
+  restore(): void {
     if (this.owner !== undefined) return;
     this.owner = this.layer.store.getState().me;
     if (this.owner === undefined) return;
     let saved: readonly (Kept | null)[];
     try {
       const storage = window.localStorage;
-      const prefix = this.keptUnder();
+      const prefix = keptUnder(this.layer, this.key, this.owner);
       saved = Object.keys(storage).filter((key) => key.startsWith(prefix)).map((key) => JSON.parse(storage.getItem(key) ?? "null") as Kept | null);
     } catch {
       return;
@@ -231,6 +232,14 @@ export class Inbox {
     const gone = (e: Entry): Entry => (entries.has(e.id) ? e : { ...e, state: "answered", said: undefined });
     const rows = this.over ? inboxHeld(this.snap.rows, all).map(gone) : inboxList(all);
     const before = this.snap;
+    // A draft started as an answer must never silently become an ordinary chat send.
+    for (const prev of before.entries.values()) {
+      if (prev.state !== "waiting" || prev.item.kind !== "question" || entries.get(prev.id)?.state === "waiting") continue;
+      const drafts = draftsOf(this.layer);
+      const key = this.draftKey(prev.id);
+      const draft = drafts.get(key);
+      if (draft.text.trim() !== "" || draft.attached.length > 0) drafts.set(key, (d) => ({ ...d, answerClosed: true }));
+    }
     this.snap = { loaded: this.items !== undefined, entries, rows, count: inboxCount(all), over: this.over };
     clearTimeout(this.expiry);
     if (soonest !== Infinity) this.expiry = setTimeout(() => this.settle(), Math.max(0, soonest - now) + 20);
@@ -268,21 +277,28 @@ export class Inbox {
   }
 
   /** The button: the first that waits, or away with it all. */
-  toggle(): void {
-    if (this.running) return this.close();
+  toggle(list = false): void {
+    if (this.running) return list ? this.backToList() : this.close();
     const first = inboxNext(this.snap.rows, undefined);
-    if (first !== undefined) this.show(first.id, true);
+    if (first !== undefined) this.show(first.id, true, undefined, list);
+  }
+
+  backToList(): void {
+    const view = this.view;
+    if (view === undefined) return;
+    if (this.snap.count > 0) this.stay();
+    inboxView.setState({ view: { ...view, list: true } });
   }
 
   /** Opens an item. One the list doesn't have any more brings what it was. */
-  show(id: string, run: boolean, was?: InboxItem): void {
+  show(id: string, run: boolean, was?: InboxItem, list = false): void {
     if (was !== undefined && this.entry(id) === undefined) this.seen = { id, at: was.at, state: "answered", item: was };
     const entry = this.entry(id);
     if (entry === undefined) return;
     this.stay();
     if (!this.open) this.from = document.activeElement?.matches(":focus-visible") === true ? document.activeElement : null;
     this.shownAt = this.open ? performance.now() : -Infinity;
-    inboxView.setState({ view: { inbox: this, run, id, head: headOf(this, entry.item.job?.title), aim: this.aim(entry) } });
+    inboxView.setState({ view: { inbox: this, run, list, id, head: headOf(this, entry.item.job?.title), aim: this.aim(entry) } });
   }
 
   close(): void {
@@ -338,7 +354,7 @@ export class Inbox {
   /** The open one was answered elsewhere or taken back, or nothing is left. */
   private follow(before: Snapshot): void {
     const view = this.view;
-    if (view?.run !== true || this.typed) return;
+    if (view?.run !== true || this.typed || (view.list && this.snap.count > 0)) return;
     const current = this.snap.entries.get(view.id);
     if (current?.state === "waiting") return this.stay();
     if (this.advance !== undefined) return;
@@ -351,9 +367,12 @@ export class Inbox {
     return {
       draftKey: this.draftKey(id),
       quote: quoteOf(item.text),
+      // A chat replyTo would close the question. The echoed request ID keeps follow-ups with their bubble.
+      followUpId: () => item.messageId === undefined ? crypto.randomUUID() : `${followPrefix(item.messageId, item.part)}${crypto.randomUUID()}`,
       answers: (text) => {
         this.stay();
-        if (item.kind !== "question" || this.snap.entries.get(id)?.state !== "waiting" || asksBack(text)) return undefined;
+        if (item.kind !== "question" || asksBack(text)) return undefined;
+        if (this.snap.entries.get(id)?.state !== "waiting") return draftsOf(this.layer).get(this.draftKey(id)).answerClosed === true ? "closed" : undefined;
         return (said) => this.answer(id, { text: said.text, files: said.files, own: true });
       },
     };
@@ -446,7 +465,8 @@ export class Inbox {
         }
         const latest = this.ops.get(id);
         if (latest === undefined) break;
-        if (!out.ok) {
+        // A missing first request also reports "sent". Let inbox_answer decide whether a replacement can still go.
+        if (!out.ok && !(out.error.reason === "sent" && latest.want !== undefined)) {
           this.ops.delete(id);
           toast({ title: out.error.reason === "sent" ? "Already sent" : "Couldn’t undo", description: out.error.message, key: `inbox-${id}` });
           this.refresh();
@@ -480,6 +500,11 @@ export class Inbox {
       const now = this.ops.get(id);
       if (now === undefined) break;
       if (!out.ok && CUT_OFF.has(out.error.code)) {
+        // An offline first call never left this device. A retry may have reached the hub on an earlier attempt.
+        if (out.error.code === "offline" && at === undefined) {
+          now.at = undefined;
+          this.keep(id);
+        }
         await this.live();
         continue;
       }
@@ -531,16 +556,12 @@ export class Inbox {
     });
   }
 
-  private keptUnder(): string {
-    return `${KEPT}:${this.layer.hub}:${this.key}:${this.owner ?? ""}:`;
-  }
-
   /** One slot per question so a second window never clears the first one's pending answers. */
   private keep(id: string): void {
     this.restore();
     if (this.owner === undefined) return;
     const op = this.ops.get(id);
-    const key = this.keptUnder() + id;
+    const key = keptUnder(this.layer, this.key, this.owner) + id;
     try {
       if (op === undefined || op.acked || op.sent || (op.want === undefined && op.at === undefined) || op.want?.files instanceof Promise) {
         window.localStorage.removeItem(key);
