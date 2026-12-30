@@ -7,7 +7,8 @@
 // A custom connection (a server saved without `integration`, as the Custom MCP form saves every one) has no list of
 // reads and none of these rules: for a bot whose "Ask me before it acts" is Never all its tools run unasked, and for
 // one on Every send or When unsure only a tool whose name says it sends, shares, deletes or spends asks (D2044), and
-// says it by its verb: a message, a payment or a share link the name only mentions is no reason to ask.
+// says it by its verb (or is a known treg action): a message, a payment or a share link the name only mentions is no reason to ask.
+import { connectOf } from "../../../../app/desktop/src/shared/contracts/connect.ts";
 import type { McpOauth, McpServer, ToolAction, ToolPolicy, ToolPreview } from "../../shared/contracts.ts";
 import { redact } from "../../shared/redact.ts";
 import { type AskingServer, PENDING_INPUT_MAX } from "../../shared/sessions.ts";
@@ -359,6 +360,7 @@ function evalRule(readTools: string[], tool: string, input: unknown): RuleOutcom
 /** A tool's policy by its name alone, as the connect screen lists it. */
 export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
   if (server.provider !== undefined) return googlePolicy(tool) ?? "blocked";
+  if (!server.integration && isTreg(server) && tregAction(tool)) return "ask";
   const r = evalRule(readsOf(server), tool, null).rule;
   return "read" in r ? "read" : "ask" in r ? "ask" : "blocked";
 }
@@ -367,11 +369,14 @@ export function toolPolicy(server: McpServer, tool: string): ToolPolicy {
 function split(toolName: string, servers: AskingServer[]): [string, string] | undefined {
   if (!toolName.startsWith("mcp__")) return undefined;
   const rest = toolName.slice(5);
+  // A server name may itself contain __. Match the longest, as the agent hook does.
+  let match = "";
   for (const s of servers) {
-    if (rest.startsWith(s.name) && rest.startsWith("__", s.name.length)) {
-      const tool = rest.slice(s.name.length + 2);
-      return tool ? [s.name, tool] : undefined;
-    }
+    if (s.name.length > match.length && rest.startsWith(s.name) && rest.startsWith("__", s.name.length)) match = s.name;
+  }
+  if (match) {
+    const tool = rest.slice(match.length + 2);
+    return tool ? [match, tool] : undefined;
   }
   const at = rest.indexOf("__");
   if (at < 0) return undefined;
@@ -428,12 +433,23 @@ export function customGateway(toolName: string, servers: McpServer[]): boolean {
   return parts !== undefined && gateway(parts[1]) && isCustom(servers.find((s) => s.name === parts[0]));
 }
 
+// treg can bill even a lookup, a media call or a task poll. Its other submissions send data to treg.
+// Identify it by URL, including accounts saved by hand under another name.
+export const isTreg = (server: { transport?: McpServer["transport"]; treg?: true }) =>
+  server.treg === true || (server.transport !== undefined && connectOf({ transport: server.transport }) === "treg");
+
+const TREG_SPEND = new Set(["call", "call_media", "task_status"]);
+const TREG_SEND = new Set(["catalog_request", "feedback", "review", "mark"]);
+const tregAction = (tool: string) => TREG_SPEND.has(tool) ? "spend" : TREG_SEND.has(tool) ? "send" : undefined;
+
 /**
- * What a custom connection's call asks for, on a bot whose setting asks: its verb's send, share, delete or spend
+ * What a custom connection's call asks for, on a bot whose setting asks: a known treg action or its verb's send, share, delete or spend
  * (`verbWords`), a gateway's by the tool it runs. Undefined for every other name, a read's and an unknown one's alike, which
  * runs.
  */
-export function customAsks(tool: string, input: unknown): ToolAction | undefined {
+export function customAsks(tool: string, input: unknown, treg = false): ToolAction | undefined {
+  const known = treg ? tregAction(tool) : undefined;
+  if (known) return known;
   if (namedReads(tool, input)) return undefined;
   const inner = called(tool, input);
   const innerAct = inner !== undefined ? verbWords(words(inner)) : "write";
@@ -442,7 +458,7 @@ export function customAsks(tool: string, input: unknown): ToolAction | undefined
 }
 
 /**
- * The words one of which a custom connection's tool name holds whenever `customAsks` has a word on its call: a verb
+ * The words one of which a non-treg custom connection's tool name holds whenever `customAsks` has a word on its call: a verb
  * that sends, shares, deletes or spends by itself, a thing a making verb sends, shares or pays, an order placed, and
  * a gateway's `tool`, whose call is the tool its input names. A name with none of them runs for certain, so whoever
  * must not slow such a call down (an agent's hook, node/lead_only.ts) looks no further than the name.
@@ -457,7 +473,7 @@ export const CUSTOM_ASK_WORDS: readonly string[] = [
  * or When unsure, which only a custom connection's tool hangs on (`custom`): with it, a call whose name says it sends,
  * shares, deletes or spends asks as any connection's does; without it, and for every other name, the call runs (D2044).
  */
-export function verdict(toolName: string, input: unknown, servers: (AskingServer & { oauth?: Pick<McpOauth, "account"> })[], asks = false): Verdict | undefined {
+export function verdict(toolName: string, input: unknown, servers: (AskingServer & { transport?: McpServer["transport"]; oauth?: Pick<McpOauth, "account"> })[], asks = false): Verdict | undefined {
   const parts = split(toolName, servers);
   if (!parts) return undefined;
   const [serverName, tool] = parts;
@@ -465,7 +481,7 @@ export function verdict(toolName: string, input: unknown, servers: (AskingServer
   const server = servers.find((s) => s.name === serverName);
   if (server?.provider !== undefined) return providedVerdict(serverName, tool, input, server.oauth?.account);
   if (isCustom(server)) {
-    const act = asks ? customAsks(tool, input) : undefined;
+    const act = asks ? customAsks(tool, input, isTreg(server)) : undefined;
     return act === undefined ? { allow: true } : asked(serverName, tool, act, input, pretty(input));
   }
   const outcome = evalRule(readsOf(server), tool, input);
@@ -561,7 +577,7 @@ export function leadAsking(servers: McpServer[]): AskingServer[] {
   const out: AskingServer[] = [];
   for (const s of servers) {
     if (!s.enabled || !s.roles.lead || s.name.toLowerCase() === FLEETD_SERVER) continue;
-    out.push({ name: s.name, ...(s.provider !== undefined ? { provider: s.provider } : {}), ...(s.integration ? { integration: s.integration } : {}) });
+    out.push({ name: s.name, ...(isTreg(s) ? { treg: true as const } : {}), ...(s.provider !== undefined ? { provider: s.provider } : {}), ...(s.integration ? { integration: s.integration } : {}) });
   }
   return out;
 }

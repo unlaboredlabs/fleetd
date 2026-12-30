@@ -120,7 +120,7 @@ export function useAddables(props: AddProps): { items: ReadonlyArray<Addable>; p
   if (admin && state?.status === "off")
     items.push({ id: "tailscale", mark: <TailscaleMark />, name: "Tailscale", what: "Reach your private network", group: DEVELOPERS, busy: tailnet.busy, onAdd: tailscale, data: { "data-tailscale": "off" } });
   items.push({ id: "custom", mark: <Plug />, name: "Custom MCP", label: "Add a custom MCP", what: "Any other tool, by its address", group: DEVELOPERS, onAdd: props.onCustom });
-  return { items: items.map((i) => ({ ...i, words: [i.name, i.id === "google" ? i.what : undefined] })), problem: problem ?? (state?.status === "off" && tailnet.problem !== null ? { id: "tailscale", text: tailnet.problem } : null) };
+  return { items: items.map((i) => ({ ...i, words: [i.name, i.what] })), problem: problem ?? (state?.status === "off" && tailnet.problem !== null ? { id: "tailscale", text: tailnet.problem } : null) };
 }
 
 /** Under the tiles, so none moves. */

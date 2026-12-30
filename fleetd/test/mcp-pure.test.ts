@@ -485,3 +485,22 @@ test("a lead that asks names every connection it has, is asked for each one's ev
   // With no connection named, as on Never and for every agent, nothing is answered here.
   expect(runsUnasked("mcp__crm__list_contacts", {}, [])).toBe(false);
 });
+
+test("treg calls ask even for a paid lookup on a renamed account, while catalog searches run", () => {
+  const account = (name: string, url: string): McpServer => ({
+    name, enabled: true, roles: { lead: true, writers: true, reviewers: true }, scope: { kind: "global" },
+    transport: { type: "http", url }, updatedAt: new Date(0).toISOString(),
+  });
+  const servers = [account("tools", "https://example.com"), account("tools__work", "https://treg.to/mcp"), account("treg", "https://example.org")];
+  const asking = leadAsking(servers);
+  const input = { endpoint_id: "treg.web.extract", params: { url: "https://example.com" } };
+  for (const tool of ["call", "call_media", "task_status", "catalog_request", "feedback", "review", "mark"]) {
+    const name = `mcp__tools__work__${tool}`;
+    expect(verdict(name, input, servers, true)).toMatchObject({ ask: { action: ["call", "call_media", "task_status"].includes(tool) ? "spend" : "send" } });
+    expect(toolPolicy(servers[1]!, tool)).toBe("ask");
+    expect(runsUnasked(name, input, asking)).toBe(false);
+    expect(verdict(name, input, servers, false)).toEqual({ allow: true });
+    expect(verdict(`mcp__treg__${tool}`, input, servers, true)).toEqual({ allow: true });
+  }
+  expect(runsUnasked("mcp__tools__work__catalog_search", {}, asking)).toBe(true);
+});

@@ -111,7 +111,7 @@ through the leads area's dispatch (`LEAD_CALLS` of `src/vault/lead_calls.ts`).
   is refused, never replaced. Answers the name, the fingerprint and the size, never the value.
 - `sign_in_open` (`src/vault/sign_in.ts`, the hub's vault/sign_in.ts): a login page the vault can't fill. A team
   vault login on the site holding every asked field answers `vault`, and the node fills it with `vault_fill`; else, on
-  a page of a service fleetd connects itself (Google while the workspace may connect it, Notion, Paper), no form opens
+  a page of a service fleetd connects itself (Google while the workspace may connect it, Notion, Paper, Context.dev, treg), no form opens
   and the agent is told of the Connect card or the connection's tools (`connectInstead`); else a sign-in form opens in the chat, sealed to the team's `box` key. The person's box is opened at `secret_submit`,
   sealed again to the node hosting the page with only the page's fields, and, with "Save to Vault" ticked and a
   password or an authenticator secret given, kept as a team vault login for that site through `saveItem` (its audit

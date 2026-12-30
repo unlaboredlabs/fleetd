@@ -1,6 +1,6 @@
 // Connections (D653): one window over the app, opened from its button at the sidebar's foot (ConnectionsHost). The
 // window is the list of what is connected, at its full height, under what it is for: what the bots can use (the
-// workspace's GitHub, connected or not, Google's accounts, Paper, Notion, Tailscale, GitCafe and Origin where the workspace has an app there, any other MCP server,
+// workspace's GitHub, connected or not, Google's accounts, named services, Tailscale, GitCafe and Origin where the workspace has an app there, any other MCP server,
 // the team's and a bot's own) and what can message them (AgentConnector.tsx, a cloud workspace's). A row that works
 // says nothing; one that doesn't says why in its place, with the fix beside it (stand.ts). Once the list is long it has
 // a search field, which finds what there is to add too. Add, beside the title, opens everything there is to connect as
@@ -314,7 +314,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   };
   const serverEntry = (server: McpServer): Entry => {
     const { name, account } = nameOfServer(server, team);
-    return { group: USES, words: [name, account, server.name, server.provider === undefined ? undefined : GOOGLE_APPS], node: <ServerRow key={rowKey(server)} server={forRow(server)} at={at} /> };
+    return { group: USES, words: [name, account, server.name, server.provider === undefined ? namedOf(server)?.what : GOOGLE_APPS], node: <ServerRow key={rowKey(server)} server={forRow(server)} at={at} /> };
   };
   const listed: Entry[] = [
     ...googles.map(serverEntry),
@@ -359,7 +359,7 @@ export function ConnectionsSheet({ onClose, inline = false, connect }: { onClose
   // A search of the list goes on in what there is to add; what is in neither is added by its address.
   const hits = found(addables.items, typed);
   const toAdd = hits.length > 0 || shown.length > 0 ? hits : addables.items.filter((i) => i.id === "custom");
-  const tiles = typed !== "" ? toAdd : entries.length > SHORT ? [] : addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS && (i.id !== "github" || !githubRow)).slice(0, 6);
+  const tiles = typed !== "" ? toAdd : entries.length > SHORT ? [] : addables.items.filter((i) => i.again !== true && i.group !== DEVELOPERS && (i.id !== "github" || !githubRow)).slice(0, 9);
   // Settings' own page alone says where services send a sign-in back.
   const returns =
     inline && admin && signIns.state !== undefined ? (

@@ -2,7 +2,7 @@
 // chat instead of a browser takeover.
 // - `sign_in_open`, from the node hosting the session (a lead's or a task's): a team vault login on the site holding
 //   every asked field answers `vault`, and the node fills it the usual way (`vault_fill`, ./fills.ts), with no ask;
-//   else, on a page of a service fleetd connects itself (Google, Notion, Paper), none opens and the agent is told of
+//   else, on a page of a service fleetd connects itself (Google, Notion, Paper, Context.dev, treg), none opens and the agent is told of
 //   the Connect card or the connection's tools; else the form opens as a secret request with a `fill:` sink, sealed to the team's box key. Asked again for the
 //   same fields while it is open, it is the same card.
 // - the person's box (chat's `secret_submit`, through its vault seam, ./chat.ts): opened with the team's key,
