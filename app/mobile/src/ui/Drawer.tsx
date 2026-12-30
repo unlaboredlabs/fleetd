@@ -11,9 +11,9 @@
 // - Tapping or swiping the exposed chat strip closes the list; touches on the open list belong to the list's rows.
 // - When no chat is open (first launch with no last chat, empty workspace, or a deleted chat), the list fills the window
 //   until a chat opens, avoiding an empty strip.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
 import { AccessibilityInfo, BackHandler, Keyboard, Platform, StyleSheet, View } from "react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { Gesture, GestureDetector, type GestureType } from "react-native-gesture-handler";
 import Animated, { cancelAnimation, runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { clampDrawerX, drawerRadius, drawerShadowOpacity, drawerWidth, shouldOpenDrawer } from "../drawer";
@@ -22,31 +22,38 @@ import { sideStrip, type Split } from "../split";
 import type { State } from "../store";
 import { shape, useTheme } from "../theme";
 import { useAppShown } from "./beingLife";
-import { DrawerActionsContext, DrawerOpenContext, type DrawerActions } from "./drawerGesture";
+import { DrawerActionsContext, DrawerActiveContext, DrawerOpenContext, type DrawerActions } from "./drawerGesture";
 import { haptics } from "./haptics";
 import { ease, useReduceMotion } from "./motion";
 import { PaneSide, PaneWidth, useWindowWidth } from "./pane";
 
-const SPRING = { damping: 32, stiffness: 360, mass: 0.9, overshootClamping: true } as const;
+const SPRING = { damping: 32, stiffness: 360, mass: 0.9, overshootClamping: true, restDisplacementThreshold: 0.5, restSpeedThreshold: 10 } as const;
 const REDUCE_MS = 150;
 
-const BlockedTouchContext = createContext<SharedValue<number> | null>(null);
+interface GuardContextValue {
+  readonly blockedTouch: SharedValue<number>;
+  readonly openPanRef: RefObject<GestureType | undefined>;
+}
 
-function DrawerGuard({ active, children }: { active: boolean; children: ReactNode }) {
-  const blockedTouch = useContext(BlockedTouchContext);
-  const guard = useMemo(
-    () =>
-      Gesture.Manual().onTouchesDown((e, manager) => {
-        "worklet";
-        if (blockedTouch !== null && active) {
-          const id = e.changedTouches[0]?.id;
-          if (id !== undefined) blockedTouch.value = id;
-        }
-        manager.fail();
-      }),
-    [blockedTouch, active],
-  );
-  if (blockedTouch === null) return <>{children}</>;
+const BlockedTouchContext = createContext<GuardContextValue | null>(null);
+
+function DrawerGuard({ active, nativeScroll = false, children }: { active: boolean; nativeScroll?: boolean; children: ReactNode }) {
+  const ctx = useContext(BlockedTouchContext);
+  const blockedTouch = ctx?.blockedTouch;
+  const openPanRef = ctx?.openPanRef;
+  const guard = useMemo(() => {
+    const manual = Gesture.Manual().onTouchesDown((e, manager) => {
+      "worklet";
+      if (blockedTouch !== undefined && active) {
+        const id = e.changedTouches[0]?.id;
+        if (id !== undefined) blockedTouch.value = id;
+      }
+      manager.fail();
+    });
+    if (!nativeScroll || active || openPanRef === undefined) return manual;
+    return Gesture.Simultaneous(manual, Gesture.Native().simultaneousWithExternalGesture(openPanRef));
+  }, [blockedTouch, openPanRef, active, nativeScroll]);
+  if (ctx === null) return <>{children}</>;
   return <GestureDetector gesture={guard}>{children}</GestureDetector>;
 }
 
@@ -137,6 +144,8 @@ export function DrawerLayout({
   const openX = useSharedValue(wide ? 0 : noChat ? windowWidth : targetListWidth);
   const translateX = useSharedValue(wide ? 0 : noChat ? windowWidth : 0);
   const startX = useSharedValue(0);
+  const openDragging = useSharedValue(false);
+  const closeDragging = useSharedValue(false);
   const blockedTouch = useSharedValue(-1);
   const isDark = useSharedValue(t.dark);
   const reduceShared = useSharedValue(reduce);
@@ -157,6 +166,9 @@ export function DrawerLayout({
     }
     if (openRef.current) {
       translateX.value = desiredOpenX;
+    } else if (!noChatRef.current) {
+      // Coming back from wide mode with a chat open: the sheet sits closed at translateX = 0.
+      setListVisible(false);
     }
   }, [wide, desiredOpenX, openX, translateX]);
 
@@ -289,9 +301,11 @@ export function DrawerLayout({
   );
 
   // Rightward drag anywhere in the chat (except Composer and scrolled horizontal tables) slides the chat aside.
+  const openPanRef = useRef<GestureType | undefined>(undefined);
   const openPan = useMemo(
     () =>
       Gesture.Pan()
+        .withRef(openPanRef)
         .enabled(!wide && canDrag && !open)
         .activeOffsetX(14)
         .failOffsetX(-10)
@@ -303,6 +317,7 @@ export function DrawerLayout({
         })
         .onStart(() => {
           "worklet";
+          openDragging.value = true;
           startX.value = translateX.value;
           runOnJS(onDragStart)();
         })
@@ -312,15 +327,19 @@ export function DrawerLayout({
         })
         .onEnd((e) => {
           "worklet";
+          openDragging.value = false;
           const next = shouldOpenDrawer(translateX.value, e.velocityX, openX.value, false);
           settleOnUi(next, e.velocityX, false);
         })
-        .onFinalize((_, success) => {
+        .onFinalize(() => {
           "worklet";
           blockedTouch.value = -1;
-          if (!success && translateX.value > 0) settleOnUi(false, 0, false);
+          if (openDragging.value) {
+            openDragging.value = false;
+            settleOnUi(false, 0, false);
+          }
         }),
-    [wide, canDrag, open, blockedTouch, startX, translateX, onDragStart, openX, settleOnUi],
+    [wide, canDrag, open, blockedTouch, openDragging, startX, translateX, onDragStart, openX, settleOnUi],
   );
 
   // On the exposed chat strip when open: tap or drag left closes the list.
@@ -334,6 +353,7 @@ export function DrawerLayout({
       .failOffsetY([-16, 16])
       .onStart(() => {
         "worklet";
+        closeDragging.value = true;
         startX.value = translateX.value;
       })
       .onUpdate((e) => {
@@ -342,15 +362,19 @@ export function DrawerLayout({
       })
       .onEnd((e) => {
         "worklet";
+        closeDragging.value = false;
         const next = shouldOpenDrawer(translateX.value, e.velocityX, openX.value, true);
         settleOnUi(next, e.velocityX, true);
       })
-      .onFinalize((_, success) => {
+      .onFinalize(() => {
         "worklet";
-        if (!success) settleOnUi(true, 0, true);
+        if (closeDragging.value) {
+          closeDragging.value = false;
+          settleOnUi(true, 0, true);
+        }
       });
     return Gesture.Race(closePan, closeTap);
-  }, [startX, translateX, openX, settleOnUi]);
+  }, [closeDragging, startX, translateX, openX, settleOnUi]);
 
   const sheetShadowStyle = useAnimatedStyle(() => {
     if (wide) {
@@ -358,11 +382,13 @@ export function DrawerLayout({
     }
     const max = openX.value > 0 ? openX.value : 1;
     const progress = translateX.value / max;
+    // When no chat is open the sheet sits fully offscreen at windowWidth; drop its shadow so none bleeds onto the list.
+    const offscreen = translateX.value >= windowWidth - 1;
     return {
       transform: [{ translateX: translateX.value }],
-      shadowOpacity: drawerShadowOpacity(progress, isDark.value),
+      shadowOpacity: offscreen ? 0 : drawerShadowOpacity(progress, isDark.value),
     };
-  }, [wide]);
+  }, [wide, windowWidth]);
 
   const sheetClipStyle = useAnimatedStyle(() => {
     if (wide) {
@@ -373,13 +399,13 @@ export function DrawerLayout({
     const radius = drawerRadius(progress, shape.screen);
     // In dark mode both panes are pure black (#000): a subtle rim along the lifted rounded sheet gives crisp separation
     // where a dark drop shadow alone would vanish into black.
-    const lifted = progress > 0.01;
+    const lifted = progress > 0.01 && translateX.value < windowWidth - 1;
     return {
       borderRadius: radius,
       borderWidth: isDark.value && lifted ? StyleSheet.hairlineWidth : 0,
       borderColor: isDark.value && lifted ? "rgba(255,255,255,0.14)" : "transparent",
     };
-  }, [wide]);
+  }, [wide, windowWidth]);
 
   const actions = useMemo(
     (): DrawerActions | null =>
@@ -395,14 +421,20 @@ export function DrawerLayout({
     [wide, openDrawer, closeDrawer, subscribeOpen],
   );
 
+  const guardContext = useMemo<GuardContextValue | null>(
+    () => (wide ? null : { blockedTouch, openPanRef }),
+    [wide, blockedTouch],
+  );
+
   const renderedListWidth = wide ? split.list : fullWidth ? windowWidth : targetListWidth;
   const listSide = wide ? "list" : fullWidth ? undefined : "list";
   const chatSide = wide ? "chat" : undefined;
 
   return (
-    <BlockedTouchContext.Provider value={wide ? null : blockedTouch}>
+    <BlockedTouchContext.Provider value={guardContext}>
     <DrawerActionsContext.Provider value={actions}>
       <DrawerOpenContext.Provider value={!wide && open}>
+        <DrawerActiveContext.Provider value={!wide && listVisible}>
         <View style={[styles.root, wide ? styles.row : null, { backgroundColor: t.bg }]}>
           {/* The bot list: left pane in wide mode, static background sheet in narrow drawer mode. */}
           <View
@@ -452,6 +484,7 @@ export function DrawerLayout({
             </Animated.View>
           </GestureDetector>
         </View>
+        </DrawerActiveContext.Provider>
       </DrawerOpenContext.Provider>
     </DrawerActionsContext.Provider>
     </BlockedTouchContext.Provider>

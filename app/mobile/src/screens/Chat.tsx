@@ -45,7 +45,7 @@ import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
 import { dispatchPrefs, getPrefs, usePrefs } from "../prefsStore";
 import { listButtonLabel, otherBotDot, type OtherBotDot } from "../drawer";
-import { useDrawerActions } from "../ui/drawerGesture";
+import { useDrawerActions, useDrawerActive } from "../ui/drawerGesture";
 import { ListBarImage } from "../ui/ListBarImage";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
@@ -414,8 +414,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
-  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
+    navigation.setOptions(
+      inStrip
+        ? stripBar(
+            t,
+            () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />,
+            wide ? undefined : openInfo,
+            showListButton,
+          )
+        : { headerShown: false },
+    );
+  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, showListButton, titleStop]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
@@ -1233,7 +1242,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           </EdgeEffect>
         </KeyboardDock>
       </View>
-      {Platform.OS === "ios" && inStrip && showListButton ? <StripListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} /> : null}
+      {Platform.OS === "ios" && inStrip && showListButton ? <StripListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} onInfo={openInfo} /> : null}
       {Platform.OS === "android" && showListButton ? <AndroidListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} /> : null}
       {focused ? <StatusBarTap onTap={olderByAScreen} /> : null}
       <SelectText text={selecting} onClose={() => setSelecting(null)} />
@@ -1369,9 +1378,22 @@ function ListBarButton({ chatKey, onPress }: { chatKey: Key; onPress: () => void
 /**
  * Keeps the folded iPhone Duo's right-hand control strip populated with the Chats list button (above Info), using a
  * crisp SF Symbol when quiet and a synchronously decoded data: PNG when another bot's unread/waiting dot shows.
+ * Clears both right-rail items while the swipe-aside drawer is open so theme or badge updates never re-attach them
+ * over the exposed chat strip.
  */
-function StripListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"]; onPress: () => void }) {
+function StripListSync({
+  chatKey,
+  navigation,
+  onPress,
+  onInfo,
+}: {
+  chatKey: Key;
+  navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"];
+  onPress: () => void;
+  onInfo: () => void;
+}) {
   const t = useTheme();
+  const drawerActive = useDrawerActive();
   const dot = useOtherBotDot(chatKey);
   const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
   const imgKey = dotColor === undefined ? undefined : `${t.label}|${dotColor}`;
@@ -1385,6 +1407,14 @@ function StripListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigat
   );
 
   useLayoutEffect(() => {
+    if (drawerActive) {
+      navigation.setOptions({
+        headerBackVisible: false,
+        unstable_headerLeftItems: () => [],
+        unstable_headerRightItems: () => [],
+      });
+      return;
+    }
     const label = listButtonLabel(dot);
     navigation.setOptions({
       headerBackVisible: false,
@@ -1397,8 +1427,17 @@ function StripListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigat
           onPress,
         },
       ],
+      unstable_headerRightItems: () => [
+        {
+          type: "button",
+          label: "Info",
+          icon: { type: "sfSymbol", name: "info.circle" },
+          accessibilityLabel: "Info",
+          onPress: onInfo,
+        },
+      ],
     });
-  }, [navigation, dot, uri, onPress]);
+  }, [navigation, drawerActive, dot, uri, onPress, onInfo]);
 
   if (dotColor === undefined || uri !== undefined) return null;
   return <ListBarImage ink={t.label} dotColor={dotColor} onImage={onImage} />;
@@ -1418,23 +1457,39 @@ function AndroidListSync({ chatKey, navigation, onPress }: { chatKey: Key; navig
         </Pressable>
       ),
     });
+    return () => {
+      navigation.setOptions({ headerLeft: () => null });
+    };
   }, [navigation, dot, onPress, t.label, t.warning, t.accentFill]);
   return null;
 }
 
 /**
  * The chat's bar in the Duo's side-strip poses: iOS's own, see-through over the thread, the title capsule in it, its
- * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. Beside the
- * list, App.tsx hides its Back.
+ * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. When
+ * `managedByStripSync` is true (folded Duo drawer), `StripListSync` owns both left and right rail items so theme
+ * updates never re-attach them over an open drawer; otherwise we explicitly clear `unstable_headerLeftItems` so
+ * unfolding to wide mode removes the folded list button.
  */
-export const stripBar = (t: Palette, headerTitle: () => ReactNode, onInfo: (() => void) | undefined): NativeStackNavigationOptions => ({
+export const stripBar = (
+  t: Palette,
+  headerTitle: () => ReactNode,
+  onInfo: (() => void) | undefined,
+  managedByStripSync = false,
+): NativeStackNavigationOptions => ({
   headerShown: true,
   headerTransparent: true,
   headerShadowVisible: false,
   headerTintColor: t.label,
   headerBackButtonDisplayMode: "minimal",
   headerTitle,
-  unstable_headerRightItems: () => (onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }]),
+  ...(managedByStripSync
+    ? {}
+    : {
+        unstable_headerLeftItems: () => [],
+        unstable_headerRightItems: () =>
+          onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }],
+      }),
 });
 
 /** One of the bar's glass buttons. */

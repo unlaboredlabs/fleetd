@@ -101,8 +101,8 @@ export const BAR_GAP = 8;
 /** The gap between those bars and the window's edge where nothing is there (the Duo's status sits in its side strip). */
 const BAR_EDGE = 24;
 
-/** How far the list's own top bar sits from the window's top: under the status where it runs across the top, else BAR_EDGE. */
-export const topPad = (insetTop: number): number => (insetTop > 0 ? insetTop + BAR_GAP : BAR_EDGE);
+/** How far the list's own top bar sits from the window's top: aligned with ChatBar's center under the status bar, else BAR_EDGE. */
+export const topPad = (insetTop: number): number => (insetTop > 0 ? Math.max(0, insetTop - 2) : BAR_EDGE);
 /** How far its bottom bar sits from the window's bottom: over the home indicator, never closer than BAR_EDGE. */
 export const bottomPad = (insetBottom: number): number => Math.max(insetBottom, BAR_EDGE);
 

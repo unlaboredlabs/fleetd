@@ -386,7 +386,7 @@ export function Grid({
   const clear = clearOf(ground);
   return (
     <View key="laid" ref={table} style={{ marginHorizontal: -bleed }} onLayout={(e) => refit(e.nativeEvent.layout.width)}>
-      <DrawerBlock active={edges.left}>
+      <DrawerBlock active={edges.left} nativeScroll>
         <ScrollView
           horizontal
           directionalLockEnabled

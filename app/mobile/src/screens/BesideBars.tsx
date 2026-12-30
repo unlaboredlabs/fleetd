@@ -79,6 +79,7 @@ export function BesideBottom({
             returnKeyType="search"
             clearButtonMode="while-editing"
             autoCorrect={false}
+            maxFontSizeMultiplier={1.35}
             accessibilityLabel="Search"
             style={[type.body, styles.input, { color: t.label }]}
           />
@@ -106,5 +107,5 @@ const styles = StyleSheet.create({
   button: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
   hit: { flex: 1, alignItems: "center", justifyContent: "center" },
   field: { flex: 1, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2, flexDirection: "row", alignItems: "center", gap: space.sm, paddingLeft: space.md + 2, paddingRight: space.sm },
-  input: { flex: 1, height: BAR_BUTTON, paddingVertical: 0 },
+  input: { flex: 1, paddingVertical: 0 },
 });
