@@ -21,6 +21,7 @@ import { evidence, type FailureEvidence } from "./failure.ts";
 import { systemNow, type Now } from "./mapper.ts";
 import { SpanBuilder } from "./spans.ts";
 import { companyOf, shortName } from "../../../shared/ai_models.ts";
+import { NOT_FORWARDED } from "../../../shared/managed/driver.ts";
 import { redact } from "../../../shared/redact.ts";
 import { type AcpSpec, agyModel, FLEETD, GATEWAY, gatewayCall } from "../antigravity_spec.ts";
 
@@ -105,7 +106,7 @@ export function gaveUp(reply: string, last = "", own = true): { text: string; st
   const text =
     AGY_GAVE_UP.some((r) => r.test(line))
       ? line
-      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) || NO_CREDIT.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
+      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) || NO_CREDIT.test(notice) || notice.includes(NOT_FORWARDED) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
         ? notice
         : undefined;
   if (text === undefined) return undefined;

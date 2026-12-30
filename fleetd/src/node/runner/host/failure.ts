@@ -2,6 +2,7 @@
 // The limit text rules (gateway texts and reset parsing included) are shared/limit_text.ts, so the node decides once.
 import { constants } from "node:os";
 import { gatewayLimit, gatewayModel, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
+import { NOT_FORWARDED } from "../../../shared/managed/driver.ts";
 import type { FailureClass, RunFailure } from "../../../shared/sessions.ts";
 import type { ExitInfo, RateLimit } from "./events.ts";
 
@@ -127,7 +128,7 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   if (found) return [found.class, found.resetMs];
   if (limited) return ["rate_limit", resetMs(text, undefined, now)];
   const server = error === "overloaded" || error === "server_error";
-  if (error === "overloaded" || (status !== undefined && status >= 500 && status < 600) || OVERLOADED.test(text)) return ["overloaded", undefined];
+  if (error === "overloaded" || (status !== undefined && status >= 500 && status < 600) || OVERLOADED.test(text) || text.includes(NOT_FORWARDED)) return ["overloaded", undefined];
   if ((server && status === undefined) || NETWORK.test(text)) return ["network", undefined];
   if (
     error === "invalid_request" ||

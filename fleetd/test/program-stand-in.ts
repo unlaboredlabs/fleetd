@@ -157,7 +157,13 @@ for await (const raw of console) {
         await Bun.sleep(50);
         note(`again ${(await ask("agent/2")).status}`);
       }
-    } else await answer.body?.cancel();
+    } else if (answer.ok) await answer.body?.cancel();
+    else {
+      const { error } = await answer.json() as { error: { code: number; message: string } };
+      emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: thread, update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n⚠ agent executor error: Error ${error.code}, Message: ${error.message}\n` },
+      } } });
+    }
     db.close();
     emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
   }
