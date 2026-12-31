@@ -18,6 +18,7 @@ const open = () =>
     capset: { args: [pointer, pointer], returns: i32 },
     renameat2: { args: [i32, pointer, i32, pointer, u32], returns: i32 },
     mknodat: { args: [i32, pointer, u32, u64], returns: i32 },
+    statx: { args: [i32, pointer, i32, u32, pointer], returns: i32 },
     __errno_location: { args: [], returns: pointer },
     // glibc has no name for openat2 yet.
     syscall: { args: [i64, i64, pointer, pointer, u64], returns: i64 },
@@ -232,6 +233,12 @@ export function rename(from: string, to: string, how: typeof NOREPLACE | typeof 
 }
 
 const HEAD = new Uint32Array([0x20080522, 0]);
+const AT_EMPTY_PATH = 0x1000;
+const AT_STATX_DONT_SYNC = 0x4000;
+const STATX_NLINK = 0x4;
+const EMPTY_PATH = Buffer.from("\0");
+/** `struct statx` is 256 bytes with `stx_mask` at u32[0] and `stx_nlink` at u32[4]. */
+const PROBE_STATX = new Uint32Array(64);
 const S_IFCHR = 0o020000;
 const CAP_MKNOD = 1 << 27;
 /** Non-zero char device number: 0:0 is WHITEOUT_DEV, which bypasses CAP_MKNOD. */
@@ -242,8 +249,17 @@ const PROBE_NAME = Buffer.from(`${PROBE_ENTRY}\0`);
 const PROBE_CAPS = new Uint32Array(6);
 
 /** Checks whether a held directory descriptor is S_DEAD without creating anything or hitting the filesystem:
- * the kernel checks IS_DEADDIR (ENOENT) before rejecting the overlong name (ENAMETOOLONG) or missing CAP_MKNOD (EPERM). */
+ * an unlinked directory has cached stx_nlink === 0 (checked with AT_STATX_DONT_SYNC so FUSE_GETATTR is not sent);
+ * otherwise mknodat checks IS_DEADDIR (ENOENT) before rejecting the overlong name (ENAMETOOLONG) or missing CAP_MKNOD (EPERM). */
 export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "alive" {
+  PROBE_STATX[0] = 0;
+  if (
+    libc().statx(fd, ptr(EMPTY_PATH), AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_NLINK, ptr(PROBE_STATX)) === 0 &&
+    (PROBE_STATX[0]! & STATX_NLINK) !== 0 &&
+    PROBE_STATX[4] === 0
+  ) {
+    return "dead";
+  }
   if (libc().capget(ptr(HEAD), ptr(PROBE_CAPS)) !== 0) throw new Error("this process's rights can't be read");
   let saved: Uint32Array | undefined;
   if (PROBE_CAPS[0]! & CAP_MKNOD) {

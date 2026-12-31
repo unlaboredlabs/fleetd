@@ -67,7 +67,7 @@ const hold = (dir: string, kind: CallKind): number => traced("open_dir", kind, (
 const TURN_MS = 8;
 
 export class Tree {
-  readonly #roots: { path: string; fd: number; id: FdCheck }[];
+  readonly #roots: { path: string; fd: number; id: FdCheck; real: string }[];
   /** The folder used last: files come folder by folder. */
   #held: { path: string; fd: number } | undefined;
   /** Non-root folders whose closed descriptor was S_DEAD (along with their non-root ancestors). */
@@ -85,12 +85,16 @@ export class Tree {
   /** What is taken away goes to `bin` in one move, out of reach by any path, before it is removed there. Without an
    * `owner` everything is this process's own. */
   constructor(roots: readonly Root[], bin: string, owner?: Owner) {
-    const opened: { path: string; fd: number; id: FdCheck }[] = [];
+    const opened: { path: string; fd: number; id: FdCheck; real: string }[] = [];
     let binFd: number | undefined;
     try {
       for (const { path, dir } of roots) {
         const fd = hold(dir, "root");
-        opened.push({ path, fd, id: longFd(fd) });
+        let real = dir;
+        try {
+          real = readlinkSync(self(fd));
+        } catch {}
+        opened.push({ path, fd, id: longFd(fd), real });
       }
       this.#roots = opened;
       binFd = hold(bin, "bin");
@@ -131,12 +135,27 @@ export class Tree {
     if (held) this.#closeFolder(held.fd, held.path, err);
   }
 
-  #root(path: string): { path: string; fd: number; id: FdCheck } | undefined {
-    let best: { path: string; fd: number; id: FdCheck } | undefined;
+  #root(path: string): { path: string; fd: number; id: FdCheck; real: string } | undefined {
+    let best: { path: string; fd: number; id: FdCheck; real: string } | undefined;
     for (const r of this.#roots) {
       if ((path === r.path || path.startsWith(`${r.path}/`)) && (!best || r.path.length > best.path.length)) best = r;
     }
     return best;
+  }
+
+  /** Maps a held descriptor's current `/proc/self/fd` path back to a logical root path, if still under a root. */
+  #fdPath(fd: number): string | undefined {
+    let real: string;
+    try {
+      real = readlinkSync(self(fd)).replace(/ \(deleted\)$/, "");
+    } catch {
+      return undefined;
+    }
+    let best: { path: string; real: string } | undefined;
+    for (const r of this.#roots) {
+      if ((real === r.real || real.startsWith(`${r.real}/`)) && (!best || r.real.length > best.real.length)) best = r;
+    }
+    return best ? `${best.path}${real.slice(best.real.length)}` : undefined;
   }
 
   #markSuspect(path: string): void {
@@ -145,13 +164,17 @@ export class Tree {
     for (let at = path; at.length > root.path.length; at = split(at).dir) this.#suspects.add(at);
   }
 
-  /** Probes a held folder descriptor right before closing it; a dead inode queues `path` and its non-root ancestors. */
+  /** Probes a held folder descriptor right before closing it; a dead inode queues `path` and its current path plus non-root ancestors. */
   #closeFolder(fd: number, path: string, err?: unknown): void {
     if (ebadfInfo(err)?.fd === fd && isBadFd(err)) return;
     let probeErr: unknown = err;
     if (!this.#roots.some((r) => r.path === path)) {
       try {
-        if (this.#isDead(fd)) this.#markSuspect(path);
+        if (this.#isDead(fd)) {
+          this.#markSuspect(path);
+          const current = this.#fdPath(fd);
+          if (current && current !== path) this.#markSuspect(current);
+        }
       } catch (e) {
         if (ebadfInfo(e)?.fd === fd && isBadFd(e)) {
           if (err === undefined) throw e;

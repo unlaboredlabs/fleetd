@@ -31,7 +31,9 @@ enum {
     NODE_A2B = 13,
     NODE_A2B_BASE = 14,
     NODE_ASIDE = 15,
-    NODE_POOL_START = 16,
+    NODE_TMP_OUT = 16,
+    NODE_STALE = 17,
+    NODE_POOL_START = 18,
     MAX_NODE = 48,
     NODE_LOOKUPS = 1000,
 };
@@ -58,6 +60,8 @@ static const struct node_def fixed_nodes[NODE_POOL_START] = {
     [NODE_A2B] = {NODE_A2, 1, "b"},
     [NODE_A2B_BASE] = {NODE_A2B, 0, "base"},
     [NODE_ASIDE] = {NODE_ROOT, 1, "aside"},
+    [NODE_TMP_OUT] = {NODE_W, 1, "tmp_out"},
+    [NODE_STALE] = {NODE_W, 1, "stale"},
 };
 
 static struct fuse_attr attrs[MAX_NODE];
@@ -98,8 +102,9 @@ static int find_present(int parent, const char *name) {
 
 static int find_fixed_dir(int parent, const char *name) {
     if (parent == NODE_W && strcmp(name, "a") == 0) return a_moved ? NODE_A2 : NODE_A;
+    if (parent == NODE_W && (strcmp(name, "tmp_out") == 0 || strcmp(name, "out") == 0)) return NODE_TMP_OUT;
     for (int i = 2; i < NODE_POOL_START; i++) {
-        if (i == NODE_A || i == NODE_A2) continue;
+        if (i == NODE_A || i == NODE_A2 || i == NODE_TMP_OUT) continue;
         if (fixed_nodes[i].is_dir && fixed_nodes[i].parent == parent && strcmp(fixed_nodes[i].name, name) == 0) return i;
     }
     return 0;
@@ -265,7 +270,7 @@ int main(int argc, char **argv) {
             }
             if (nonempty) { out.h.error = -ENOTEMPTY; break; }
             present[child] = 0;
-            attrs[child].nlink = 0;
+            if (child != NODE_STALE) attrs[child].nlink = 0;
             break;
         }
         case FUSE_UNLINK: {
@@ -302,6 +307,9 @@ int main(int argc, char **argv) {
                 if (src == NODE_A && id == NODE_W && newdir == NODE_W && !a_moved && strcmp(newname, "a_old") == 0) {
                     a_moved = 1;
                     snprintf(cur_name[src], sizeof cur_name[src], "%s", "a_old");
+                    touch_ctime(src);
+                } else if (src == NODE_TMP_OUT && id == NODE_W && newdir == NODE_W && !dst && strcmp(newname, "out") == 0) {
+                    snprintf(cur_name[src], sizeof cur_name[src], "%s", "out");
                     touch_ctime(src);
                 } else {
                     out.h.error = -ENOSYS;

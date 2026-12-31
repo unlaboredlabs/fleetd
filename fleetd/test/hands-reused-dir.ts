@@ -716,6 +716,63 @@ assert.equal(readFileSync(ab + "/base", "utf8"), "healed-after-mv");
   assert.equal(readFileSync(ab + "/base", "utf8"), "healed-after-overflow-out");
 }
 
+// 19. M13: Unlinked directory on a default_permissions FUSE mount that returns stale nlink=2 on FUSE_GETATTR.
+// Closing the held descriptor must detect stx_nlink === 0 via statx(AT_STATX_DONT_SYNC) without calling mknodat/FUSE_GETATTR,
+// so close(fd) evicts the inode (detaching the inotify watch) and a later mkdir() is born alive.
+{
+  const stale = work + "/stale";
+  mkdirSync(stale);
+  await files.look(true); // attaches an inotify watch on `stale`
+  await files.steps(
+    (function* () {
+      assert.deepEqual(tree.names(stale), []); // holds `stale` open in Tree.#held
+      rmSync(stale, { recursive: true }); // unlinked, NOT yet recreated; FUSE_GETATTR would return stale nlink=2
+      yield;
+    })(),
+  );
+  // Zero open fds remain; recreating `stale` later must get a fresh living inode.
+  mkdirSync(stale);
+  assert.equal(probe(stale), "alive");
+  writeFileSync(stale + "/base", "alive-after-stale-nlink");
+  assert.equal(readFileSync(stale + "/base", "utf8"), "alive-after-stale-nlink");
+  // When `stale` IS remade while held (stx_nlink=2), probe falls through to mknodat and heals it.
+  await files.look(true);
+  await files.steps(
+    (function* () {
+      assert.deepEqual(tree.names(stale), ["base"]);
+      rmSync(stale, { recursive: true });
+      mkdirSync(stale);
+      assert.equal(probe(stale), "dead");
+      yield;
+    })(),
+  );
+  assert.equal(probe(stale), "alive");
+  writeFileSync(stale + "/base", "healed-stale-remade");
+  assert.equal(readFileSync(stale + "/base", "utf8"), "healed-stale-remade");
+}
+
+// 20. M14: Holding `tmp_out` while a command runs `mv tmp_out out && rmdir out && mkdir out` moves the held descriptor
+// to `out`; Tree.#closeFolder() reads /proc/self/fd/<fd> so `out` is queued and healed at slice end.
+{
+  const tmpOut = work + "/tmp_out";
+  const outDir = work + "/out";
+  mkdirSync(tmpOut);
+  await files.look(true);
+  await files.steps(
+    (function* () {
+      assert.deepEqual(tree.names(tmpOut), []); // holds `tmp_out` open in Tree.#held
+      renameSync(tmpOut, outDir);
+      rmSync(outDir, { recursive: true });
+      mkdirSync(outDir);
+      assert.equal(probe(outDir), "dead");
+      yield;
+    })(),
+  );
+  assert.equal(probe(outDir), "alive");
+  writeFileSync(outDir + "/base", "healed-after-rename");
+  assert.equal(readFileSync(outDir + "/base", "utf8"), "healed-after-rename");
+}
+
 incoming.close();
 notices.close();
 await tree.close();
