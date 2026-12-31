@@ -95,14 +95,18 @@ export class Incoming {
     have.next++;
     let at = 0;
     try {
-      // One piece can itself hold thousands of files. Yield between writes, outside tree.as.
-      let until = performance.now() + TURN_MS;
-      for (const entry of lot.entries) {
-        if (performance.now() >= until) {
-          await new Promise(setImmediate);
-          until = performance.now() + TURN_MS;
-        }
-        this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+      // One piece can itself hold thousands of files. Batch `tree.as` per slice and yield outside it.
+      let i = 0;
+      while (i < lot.entries.length) {
+        const until = performance.now() + TURN_MS;
+        this.tree.as(() => {
+          while (i < lot.entries.length) {
+            const entry = lot.entries[i++]!;
+            this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+            if (performance.now() >= until) break;
+          }
+        });
+        if (i < lot.entries.length) await new Promise(setImmediate);
       }
     } catch (e) {
       if (!isBadFd(e)) await this.drop();
@@ -137,12 +141,10 @@ export class Incoming {
         hasher.push(content);
         ready.push({ entry, from, hasher });
       } else ready.push({ entry, from, hash: hashBytes(content) });
-      this.tree.as(() => {
-        traced("append_file", "aside", () => appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" }), this.#asideId);
-        if (part === parts - 1) dress(from, entry.mode!, entry.mtime!, "aside");
-      });
+      traced("append_file", "aside", () => appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" }), this.#asideId);
+      if (part === parts - 1) dress(from, entry.mode!, entry.mtime!, "aside");
     } else if (entry.kind === "link") {
-      this.tree.as(() => traced("symlink", "aside", () => symlinkSync(Buffer.from(content), next), this.#asideId));
+      traced("symlink", "aside", () => symlinkSync(Buffer.from(content), next), this.#asideId);
       ready.push({ entry, from: next, hash: Buffer.from(content).toString("base64") });
     } else ready.push({ entry });
   }
