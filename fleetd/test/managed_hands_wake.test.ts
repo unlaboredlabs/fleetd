@@ -2039,4 +2039,224 @@ truncate -s 300000 build/b.bin`);
     expect(a.has("source")).toBe("WORLD\n");
     await alike(a);
   }, 25_000);
+
+  test.each(["delete", "add"] as const)("persisted fit flag survives Place.close() after incoming %s and defaults owed on older databases", async (dir) => {
+    const a = await setup();
+    const workMost = { bytes: 2_000_000, things: 100_000 };
+    const dbPath = join(a.options.state, "state.sqlite");
+    const staysInDb = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query<{ dir: string; name: string }, []>("SELECT dir, name FROM file WHERE held = 5 ORDER BY dir, name").all().map((r) => `${r.dir}/${r.name}`);
+      } finally {
+        db.close();
+      }
+    };
+    await a.place.close();
+    await a.open({ workMost });
+    a.join();
+
+    a.begin("init", `set -e
+git init -q
+printf 'node_modules/\\n' > .gitignore
+mkdir -p node_modules
+truncate -s 1500000 node_modules/pkg.bin
+${dir === "delete" ? "truncate -s 1000000 big.bin" : ""}`);
+    expect(await a.end("init")).toEqual(OK);
+    await a.gate();
+    expect(staysInDb()).toEqual(dir === "delete" ? [a.file("node_modules")] : []);
+
+    // Incoming edit crosses workMost without calling fitWork(); Place.close() must stay quick (no fitWork)
+    // and reopening must still run fitWork() from the persisted fit flag.
+    const beforeUs = a.record.us;
+    a.edit({ [a.file("big.bin")]: dir === "delete" ? null : "x".repeat(1_000_000) });
+    await waitFor(() => a.record.us > beforeUs && existsSync(a.file("big.bin")) === (dir === "add"), 5_000, "incoming edit applied");
+    {
+      using fitSpy = spyOn(Files.prototype, "fitWork");
+      await a.place.close();
+      expect(fitSpy).not.toHaveBeenCalled();
+    }
+    await a.open({ workMost });
+    a.join();
+    a.begin("noop", "true");
+    expect(await a.end("noop")).toEqual(OK);
+    await a.gate();
+    expect(staysInDb()).toEqual(dir === "delete" ? [] : [a.file("node_modules")]);
+    if (dir === "delete") expect(a.has("node_modules/pkg.bin")?.length).toBe(1_500_000);
+
+    // Older database without the persisted fit column must treat fit as owed on open even when closed = 1.
+    if (dir === "add") {
+      const beforeUs2 = a.record.us;
+      a.edit({ [a.file("big.bin")]: null });
+      await waitFor(() => a.record.us > beforeUs2 && !existsSync(a.file("big.bin")), 5_000, "incoming delete before legacy open");
+      await a.place.close();
+      {
+        const db = new Database(dbPath);
+        if (db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'fit'").get()) db.run("ALTER TABLE meta DROP COLUMN fit");
+        expect(db.query<{ closed: number }, []>("SELECT closed FROM meta").get()!.closed).toBe(1);
+        db.close();
+      }
+      await a.open({ workMost });
+      a.join();
+      a.begin("noop2", "true");
+      expect(await a.end("noop2")).toEqual(OK);
+      await a.gate();
+      expect(staysInDb()).toEqual([]);
+      expect(a.has("node_modules/pkg.bin")?.length).toBe(1_500_000);
+    }
+  }, 30_000);
+
+  test("restored cold wake with new directory inodes and folder mode change keeps cached waking size without re-measuring deferred rows", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    const workMost = { bytes: 1 << 30, things: 500_000 };
+    const dbPath = join(a.options.state, "state.sqlite");
+    await a.place.close();
+    await a.open({ rested, workMost });
+    const [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\n' > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+truncate -s 1500000 ${folder}/z/big.bin`);
+    expect(await a.end("install")).toEqual(OK);
+    await a.gate();
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "clean rest with workMost");
+    await a.place.close();
+
+    // Clone work with cp -a so every directory (including node_modules) receives a new inode, as on a restored mount.
+    const oldDirIno = statSync(a.file(folder)).ino;
+    renameSync(a.work, a.work + ".old");
+    expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
+    expect(statSync(a.file(folder)).ino).not.toBe(oldDirIno);
+    {
+      const db = new Database(dbPath);
+      db.run("UPDATE meta SET kernel = 'before-restored'");
+      db.close();
+    }
+
+    const fullScans: string[] = [];
+    let measureCalls = 0;
+    let outsideCalls = 0;
+    let checking = true;
+    const origQuery = Database.prototype.query;
+    using querySpy = spyOn(Database.prototype, "query").mockImplementation((function (this: Database, sql: string) {
+      const stmt = origQuery.call(this, sql);
+      if (/\bFROM\s+file\b/i.test(sql) && !/EXPLAIN/i.test(sql)) {
+        const isMeasure = /coalesce\(sum\(size\), 0\) AS bytes, count\(\*\) AS things FROM file WHERE kind != 'gone' AND \(dir = \$path/.test(sql);
+        const isOutside = /coalesce\(sum\(size\), 0\) AS bytes, count\(\*\) AS things FROM file WHERE kind != 'gone' AND \(held < 4 OR/.test(sql);
+        const obj = stmt as unknown as Record<string, unknown>;
+        for (const fn of ["all", "get", "run", "iterate"] as const) {
+          const orig = obj[fn];
+          if (typeof orig === "function") {
+            obj[fn] = (...args: unknown[]) => {
+              if (checking) {
+                if (isMeasure) measureCalls++;
+                if (isOutside) outsideCalls++;
+                const ex = this.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+                try {
+                  const plan = ex.all(...(args as [])) as { detail: string }[];
+                  if (plan.some((p) => p.detail === "SCAN file")) fullScans.push(sql.replace(/\s+/g, " ").trim());
+                } finally {
+                  ex.finalize();
+                }
+              }
+              return (orig as (...a: unknown[]) => unknown).apply(stmt, args);
+            };
+          }
+        }
+      }
+      return stmt;
+    }) as Database["query"]);
+
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    await a.open({ rested, workMost });
+    a.join();
+    expect(fullScans).toEqual([]);
+    expect(measureCalls).toBe(0);
+
+    // First command edits a source file: fitWork() must use cached #wakingSize (0 measure queries, 0 SCAN file).
+    a.begin("first", "echo hi > source");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("hi\n");
+    expect(fullScans).toEqual([]);
+    expect(outsideCalls).toBeGreaterThan(0);
+    expect(measureCalls).toBe(0);
+
+    // Changing only the deferred folder's own mode must also keep #wakingSize without re-measuring its rows.
+    const beforeChmod = outsideCalls;
+    a.begin("chmod", `chmod 750 ${folder}`);
+    expect(await a.end("chmod")).toEqual({ ...OK, left: "size" });
+    expect(fullScans).toEqual([]);
+    expect(outsideCalls).toBeGreaterThan(beforeChmod);
+    expect(measureCalls).toBe(0);
+
+    // Writing a file inside the deferred folder must drop #wakingSize so fitWork() measures it again.
+    a.begin("inside", `echo inside > ${folder}/added.txt`);
+    expect(await a.end("inside")).toEqual({ ...OK, left: "size" });
+    expect(measureCalls).toBeGreaterThan(0);
+
+    checking = false;
+    querySpy.mockRestore();
+    await a.gate();
+    await alike(a);
+  }, 25_000);
+
+  test("bringing back a /tmp file in #fit does not mark meta.deferred stale for saveDeferred", async () => {
+    const a = await setup();
+    const tmpDir = join(a.dir, "tmp-part");
+    mkdirSync(tmpDir);
+    const rested = join(a.dir, "commands-rested");
+    const workMost = { bytes: 1 << 30, things: 500_000 };
+    const files = [{ path: a.work, dir: a.work }, { path: "/tmp", dir: tmpDir }];
+    await a.place.close();
+    await a.open({ files, rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true, also: ["/tmp"] });
+    let [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(ours);
+
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\n' > .gitignore
+mkdir -p ${folder}
+echo source > source
+truncate -s 1500000 ${folder}/pkg.bin`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "first clean rest");
+    await a.place.close();
+
+    await a.open({ files, rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true, also: ["/tmp"] });
+    [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(ours);
+
+    // Create a file under /tmp (triggers #fit -> #bring("/tmp/scratch.txt")) and rest cleanly again.
+    writeFileSync(join(tmpDir, "scratch.txt"), "hello\n");
+    a.begin("noop", "true");
+    expect(await a.end("noop")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+
+    let fullCandidateScans = 0;
+    const origQuery = Database.prototype.query;
+    using querySpy = spyOn(Database.prototype, "query").mockImplementation((function (this: Database, sql: string) {
+      if (/coalesce\(sum\(size\), 0\) AS bytes, count\(\*\) AS things FROM file WHERE kind != 'gone' GROUP BY dir/.test(sql)) {
+        fullCandidateScans++;
+      }
+      return origQuery.call(this, sql);
+    }) as Database["query"]);
+
+    rmSync(rested, { force: true });
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "second clean rest");
+    querySpy.mockRestore();
+    expect(fullCandidateScans).toBe(0);
+  }, 25_000);
 });

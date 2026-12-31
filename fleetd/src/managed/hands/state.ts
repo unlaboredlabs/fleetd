@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS meta(
   got INTEGER NOT NULL DEFAULT 0,
   also INTEGER NOT NULL DEFAULT 1,
   roots TEXT NOT NULL DEFAULT '',
-  deferred TEXT NOT NULL DEFAULT ''
+  deferred TEXT NOT NULL DEFAULT '',
+  fit INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE TABLE IF NOT EXISTS op(
   op TEXT PRIMARY KEY,
@@ -72,9 +73,10 @@ CREATE INDEX IF NOT EXISTS file_gone ON file(lot) WHERE kind = 'gone' AND lot > 
 
 /** `closed`: 0 in use, 1 synced and at rest, 2 synced at the cutoff with only background writers left. `us` and `own`: the newest lot of ours it holds, and of
  * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
- * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. A disk that was
- * made before there was one of these has its default. */
-type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string; deferred: string };
+ * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. `fit`: 1 while
+ * `fitWork()` is still owed since the last change to `file` or `also`. A disk that was made before there was one of
+ * these has its default. */
+type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string; deferred: string; fit: number };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
 export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };
@@ -140,6 +142,7 @@ export class State {
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
     if (!this.db.query("SELECT 1 FROM pragma_table_info('owed') WHERE name = 'lot'").get()) this.db.run("ALTER TABLE owed ADD COLUMN lot INTEGER NOT NULL DEFAULT 0");
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'deferred'").get()) this.db.run("ALTER TABLE meta ADD COLUMN deferred TEXT NOT NULL DEFAULT ''");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'fit'").get()) this.db.run("ALTER TABLE meta ADD COLUMN fit INTEGER NOT NULL DEFAULT 1");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#readMeta = this.db.query<Meta, []>("SELECT * FROM meta");
     this.#meta = this.#readMeta.get()!;
