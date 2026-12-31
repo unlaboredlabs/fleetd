@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Masker } from "../../src/node/mask.ts";
 import { antigravity as agyRow } from "../../src/managed/driver/antigravity.ts";
 import { claude as claudeRow } from "../../src/managed/driver/claude.ts";
 import { codex as codexRow } from "../../src/managed/driver/codex.ts";
@@ -78,6 +79,38 @@ test("Claude Code's row is the real program, started as our service starts it, w
   expect(control.argv[0]).toBe(`/programs/claude/${CLAUDE}/claude`);
   expect(control.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://127.0.0.1:1", ANTHROPIC_API_KEY: SIGN_IN });
   expect(control.files.map((file) => file.path)).toEqual(["/home/.claude.json"]);
+});
+
+test("managed Claude allows a slow wake for workers and leads and keeps a chosen Bash timeout", () => {
+  const start = ROWS.find(row => row.name === "claude")!.start("/work", crypto.randomUUID());
+  const timeout = () => claudeRow.prepare(start, "", "").start(undefined, { commands: "", model: "", upstream: "" }, () => new Masker()).env.BASH_DEFAULT_TIMEOUT_MS;
+  expect(timeout()).toBe("280000");
+  start.env.FLEETD_TASK_MONITORS = "1";
+  expect(timeout()).toBe("280000");
+  start.env.BASH_DEFAULT_TIMEOUT_MS = "42000";
+  expect(timeout()).toBe("42000");
+});
+
+test("Claude's retry advice waits for confirmation and stays with that tool result", async () => {
+  const start = ROWS.find(row => row.name === "claude")!.start("/work", crypto.randomUUID());
+  const program = claudeRow.prepare(start, "", "");
+  const timeout = "Exit code 143\nCommand timed out after 1s";
+  const call = (id: string) => [
+    { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "build" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: timeout }] },
+  ];
+  const confirmed = Promise.withResolvers<boolean>();
+  program.waiting!("build", confirmed.promise);
+  const body = { messages: call("one") };
+  const told = program.explain!(body);
+  expect(JSON.stringify(body)).not.toContain("Try again");
+  confirmed.resolve(true);
+  expect(await told).toBe(true);
+  expect(JSON.stringify(body)).toContain("did not run because its computer was still waking. Try again.");
+  const next = { messages: [...call("one"), ...call("two")] };
+  program.waiting!("build", Promise.resolve(false));
+  await program.explain!(next);
+  expect(next.messages).toEqual([...body.messages, ...call("two")]);
 });
 
 test("Claude Code's row is refused anywhere but on GitHub's own runners, before anything is fetched or started", () => {

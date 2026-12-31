@@ -143,10 +143,12 @@ export const DEFAULT_ENV_WHY: Why<readonly [string, string]> = [
   [["ENABLE_TOOL_SEARCH", "true"], "Tools load when used, not on every request. fleetd's own tools always load at start."],
 ];
 
+export const WORKER_BASH_MAX_MS = "280000";
+
 /** Defaults for a task's agent, like DEFAULT_ENV_WHY; also in its settings overlay. */
 export const WORKER_ENV_WHY: Why<readonly [string, string]> = [
   [
-    ["BASH_MAX_TIMEOUT_MS", "280000"],
+    ["BASH_MAX_TIMEOUT_MS", WORKER_BASH_MAX_MS],
     "No command outlives an agent's 5-minute prompt cache, which would cost a full rewrite of its context. Long test suites are CI's job.",
   ],
 ];

@@ -479,11 +479,12 @@ export class ProgramHost {
         fallback = pending ?? this.#ran;
         ran = (this.#waitingRun ??= Promise.withResolvers()).promise;
       }
+      const explained = this.options.program.explain && await this.options.program.explain(body);
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
       const mask = relayed || !hasBody ? undefined : this.options.requestMasker();
       const masked = !mask || mask.empty ? body : mask.jsonValue(body);
-      const go = () => send.resolve(!stopped() && (masked === body || JSON.stringify(masked)));
+      const go = () => send.resolve(!stopped() && ((!explained && masked === body) || JSON.stringify(masked)));
       // The model answers meanwhile. Nothing of that reaches the program before this is through. Only OpenCode's question
       // waits: its relay takes each one it gets for read by the model, with a steering message in it.
       if (!relayed) go();
