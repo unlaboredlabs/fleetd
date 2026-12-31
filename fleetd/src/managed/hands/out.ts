@@ -172,6 +172,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
   let until = 0;
   const cut = (last: boolean): Framed<Lot> => {
     files.heal();
+    files.notices.read();
     if (hashes.length) {
       files.sentMany(hashes);
       hashes.length = 0;
@@ -231,8 +232,8 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
         add({ path, kind: "link", size: target.length }, target);
         none.add(path);
       }
-      if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
-      else if (target?.length) hashes.push({ row, hash: target.toString("base64") });
+      if (!target || attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
+      else if (target.length) hashes.push({ row, hash: target.toString("base64") });
     } else if (row.bytes <= lot.after) {
       if (needsCut(path)) yield* send();
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });

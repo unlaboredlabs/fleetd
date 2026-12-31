@@ -1,9 +1,17 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
+import { Incoming } from "../src/managed/hands/in.ts";
+import * as libc from "../src/managed/hands/libc.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
+import { hashOf, outgoing } from "../src/managed/hands/out.ts";
+import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
+import type { Entry, Lot } from "../src/shared/managed/files.ts";
+import { concat } from "../src/shared/bytes.ts";
+import type { Framed } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { alike, done, OK, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -240,4 +248,1236 @@ rm ${folder}/z/remove`);
     expect(reads.has(a.file(last))).toBe(true);
     expect(a.has(last)).toBe("LAST\n");
   }, 20_000);
+
+  test("fresh install, four short wakes cut off by sleep, then cold rest starts and ends first command without reading node_modules", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cutNext = false;
+    let [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && a.op("install")?.end && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
+        cutNext = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\nvendor/\\n' > .gitignore
+mkdir -p ${folder}/z vendor
+echo source > source
+echo tracked > vendor/tracked
+git add -f vendor/tracked source
+echo one > ${first}
+echo last > ${last}
+for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(a.op("install").end?.tools).toBe(true);
+    // Start one tool batch and cut mid-transfer so node_modules has both lot > got and held = LATER.
+    a.keeper.gate(false, true, "next");
+    await waitFor(() => cutNext, 5_000, "cut mid-transfer");
+    await waitFor(() => existsSync(rested), 10_000, "rest after fresh install");
+    await a.place.close();
+
+    const coldBoot = () => {
+      const db = new Database(join(a.options.state, "state.sqlite"));
+      db.run("UPDATE meta SET kernel = 'before'");
+      db.close();
+    };
+    const isNm = (p: string) => p.startsWith(a.file(folder) + "/");
+    const reads = new Set<string>();
+    const open = Tree.prototype.open;
+    const openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      reads.add(path);
+      return open.call(this, path);
+    });
+    done.push(() => openSpy.mockRestore());
+
+    // Four short cold wakes with no command, each cut off by sleep before the comparison ends.
+    for (let wake = 1; wake <= 4; wake++) {
+      coldBoot();
+      if (wake === 2) {
+        a.write("source", "source-asleep\n");
+        a.write(last, "ASLEEP\n");
+      }
+      reads.clear();
+      await a.open({ rested });
+      expect([...reads].filter(isNm)).toEqual([]);
+      a.keeper = new FakeKeeper(a.record, { tools: true });
+      let readyTools = false;
+      [ours, theirs] = link((head) => {
+        if (head.t === "ready") readyTools = !!head.tools;
+        return undefined;
+      });
+      a.place.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+      await waitFor(() => readyTools, 5_000, `ready on short wake ${wake}`);
+      expect(a.op("install").home).toBe(false);
+      if (wake === 3) {
+        // One partial comparison batch, then sleep before finishing.
+        const n = a.keeper.gate(false, true, "next");
+        await waitFor(() => a.keeper.gated.has(n), 5_000, "partial batch on short wake 3");
+      }
+      ours.close();
+      await waitFor(() => existsSync(rested), 10_000, `rest after short wake ${wake}`);
+      if (wake !== 3) expect([...reads].filter(isNm)).toEqual([]);
+      await a.place.close();
+    }
+
+    // Long cold rest, then wake and run the first trivial command.
+    coldBoot();
+    reads.clear();
+    await a.open({ rested });
+    expect(reads.has(a.file("source"))).toBe(true);
+    expect([...reads].filter(isNm)).toEqual([]);
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let readyTools = false;
+    a.join((head) => {
+      if (head.t === "ready") readyTools = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => readyTools, 5_000, "ready after long rest");
+    expect(a.op("install").home).toBe(false);
+
+    // Neither command start nor command end may touch files inside node_modules.
+    reads.clear();
+    const cmdTouches: string[] = [];
+    const origStat = Tree.prototype.stat;
+    const origNames = Tree.prototype.names;
+    using statSpy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) cmdTouches.push(`stat:${path}`);
+      return origStat.call(this, path);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path) || path === a.file(folder)) cmdTouches.push(`names:${path}`);
+      return origNames.call(this, path, firstFn);
+    });
+    a.begin("first", "cat source > answer");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.op("first").end?.tools).toBe(true);
+    expect(a.has("answer")).toBe("source-asleep\n");
+    expect([...reads].filter(isNm)).toEqual([]);
+    expect(cmdTouches).toEqual([]);
+    statSpy.mockRestore();
+    namesSpy.mockRestore();
+
+    // Finish comparison and transfer; no pre-sleep file or asleep edit may be lost.
+    for (let i = 0; i < 40 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.op("first").home).toBe(true);
+    expect(a.has(last)).toBe("ASLEEP\n");
+    expect(a.has(first)).toBe("one\n");
+    await alike(a);
+  }, 30_000);
+
+  async function cutSleepGate(count: number, batches: number) {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cutSleep = false;
+    let sleeping = false;
+    const [ours, theirs] = link((head, to) => {
+      if (sleeping && !to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
+        cutSleep = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo one > ${first}
+echo last > ${last}
+for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    for (let i = 0; i < batches; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
+    // Sleep gate runs state.home("install", own) before the lot is acknowledged, then link cuts.
+    sleeping = true;
+    a.keeper.gate(true, true);
+    await waitFor(() => cutSleep, 5_000, "cut on sleep-gate lot");
+    await waitFor(() => existsSync(rested), 10_000, "rest after cut sleep gate");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+    return { a, rested };
+  }
+
+  test("a sleep gate cut before its lot is acknowledged re-defers node_modules on wake without reporting home early", async () => {
+    const { a, rested } = await cutSleepGate(2500, 0);
+    const isNm = (p: string) => p.startsWith(a.file(folder) + "/");
+    const reads = new Set<string>();
+    const open = Tree.prototype.open;
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      reads.add(path);
+      return open.call(this, path);
+    });
+    await a.open({ rested });
+    expect([...reads].filter(isNm)).toEqual([]);
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let readyTools = false;
+    a.join((head) => {
+      if (head.t === "ready") readyTools = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => readyTools, 5_000, "ready after cut sleep gate");
+    expect(a.op("install").home).toBe(false);
+    a.begin("first", "cat source > answer");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect([...reads].filter(isNm)).toEqual([]);
+    for (let i = 0; i < 40 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.has(last)).toBe("last\n");
+    await alike(a);
+  }, 20_000);
+
+  test.each(["watch limit and a healed folder", "notice overflow"])("a full walk on wake after %s hands back the last cut batch", async (why) => {
+    // Two batches leave about 100 entries, small enough to release in the wake scan itself.
+    const { a, rested } = await cutSleepGate(2150, 2);
+    expect(a.record.owner()).toBe("computer");
+    expect(a.has(last)).toBeUndefined();
+    a.write(last, "changed asleep\n");
+
+    // The first full walk watches the work root after re-holding the cut batch.
+    const watch = Notices.prototype.watch;
+    using add = spyOn(libc, "watch");
+    let retry = false;
+    using watchSpy = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, path, dir) {
+      if (path === a.work) {
+        watchSpy.mockRestore();
+        if (why === "notice overflow") this.lost = true;
+        else {
+          add.mockReturnValueOnce(undefined);
+          retry = true;
+        }
+      }
+      return watch.call(this, path, dir);
+    });
+    const heal = Tree.prototype.healSuspects;
+    using healSpy = spyOn(Tree.prototype, "healSuspects").mockImplementation(function (this: Tree, healed) {
+      heal.call(this, healed);
+      if (retry && healed) {
+        retry = false;
+        healed(a.file("packages"));
+      }
+    });
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await waitFor(() => a.has(last) === "changed asleep\n", 5_000, "last batch without another gate");
+    expect(a.op("install").home).toBe(true);
+    expect(a.record.owner()).toBe("box");
+    expect(a.ran()).toEqual(["install"]);
+  }, 20_000);
+
+  test("walks drain notices along the way, and an awake notice overflow compares node_modules in the foreground", async () => {
+    const { a, rested } = await sleep();
+    await a.open({ rested });
+    a.join();
+    // Finish initial wake comparison while counting notice drains during the walk.
+    let readCallsDuringCompare = 0;
+    const origRead = Notices.prototype.read;
+    const drainSpy = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      readCallsDuringCompare++;
+      origRead.call(this);
+    });
+    await a.gate();
+    drainSpy.mockRestore();
+    // 2500+ files scanned must drain notices multiple times during the walk, not only at the end.
+    expect(readCallsDuringCompare).toBeGreaterThan(5);
+
+    const overflow = `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs"); fs.writeFileSync("o1","a"); fs.writeFileSync("o2","b"); for(let i=0;i<20000;i++) fs.utimesSync(i&1?"o1":"o2",i,i);'`;
+
+    // 1. New subdir + hard link to tracked `source` created during a real kernel IN_Q_OVERFLOW.
+    a.begin("ov1", `set -e; mkdir -p ${folder}/newpkg && ln source ${folder}/newpkg/link && ${overflow}`);
+    await a.end("ov1");
+    a.begin("w1", `echo UPDATED_NEWPKG > ${folder}/newpkg/link`);
+    await a.end("w1");
+    await a.gate();
+    expect(a.has("source")).toBe("UPDATED_NEWPKG\n");
+    expect(a.has(folder + "/newpkg/link")).toBe("UPDATED_NEWPKG\n");
+
+    // 2. Hard link in an existing watched subdir `z` created during a real kernel IN_Q_OVERFLOW.
+    a.begin("ov2", `set -e; ln source ${folder}/z/link && ${overflow}`);
+    await a.end("ov2");
+    a.begin("w2", `echo UPDATED_EXISTING > ${folder}/z/link`);
+    await a.end("w2");
+    await a.gate();
+    expect(a.has("source")).toBe("UPDATED_EXISTING\n");
+    expect(a.has(folder + "/z/link")).toBe("UPDATED_EXISTING\n");
+
+    // 3a. Nested .git checkout created during an overflowing command is brought forward at command end.
+    a.begin("ov3a", `set -e; git init -q ${folder}/z && echo important > ${folder}/z/tracked && ${overflow}`);
+    expect(await a.end("ov3a")).toEqual(OK);
+    expect(a.has(folder + "/z/tracked")).toBe("important\n");
+
+    // 3b. New subdir created during an overflowing command is watched for a nested .git made in the next command.
+    a.begin("ov3b", `set -e; mkdir -p ${folder}/newpkg2 && ${overflow}`);
+    await a.end("ov3b");
+    a.begin("git2", `set -e; git init -q ${folder}/newpkg2 && echo important2 > ${folder}/newpkg2/tracked`);
+    expect(await a.end("git2")).toEqual(OK);
+    expect(a.has(folder + "/newpkg2/tracked")).toBe("important2\n");
+    await alike(a);
+  }, 30_000);
+
+  test.each([false, true])("a refused edit in a tool folder survives a cut, cold wake (helper killed: %p), and reaches the keeper without gate", async (killHelper) => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    a.options.rested = rested;
+    await a.place.close();
+    let helper = killHelper ? await a.helper() : undefined;
+    if (!killHelper) await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo last > ${last}
+for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+
+    // Edit z/last plus enough files in node_modules so the changes stay in LATER.
+    a.begin("mod", `set -e
+echo LOCAL_VERSION > ${last}
+for i in $(seq 500); do echo "m$i" > ${folder}/f$i; done`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Rejoin with a filter that cuts the outgoing refusal lot after seal() ran (before got).
+    let cutRefusal = false;
+    let [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(last))) {
+        cutRefusal = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    (a.apart ?? a.place).join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.edit({ [a.file(last)]: "STALE_REFUSED_EDIT" });
+    await waitFor(() => cutRefusal, 5_000, "cut on outgoing refusal lot");
+
+    if (killHelper) {
+      // Kill the helper right after seal() sent the lot header (no clean close), then restart and let it rest.
+      helper!.kill("SIGKILL");
+      await helper!.exited;
+      helper = await a.helper();
+      let cutAgain = false;
+      [ours, theirs] = link((head, to) => {
+        if (!to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(last))) {
+          cutAgain = true;
+          return "cut";
+        }
+        return undefined;
+      });
+      a.apart!.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+      await waitFor(() => cutAgain, 5_000, "restarted helper retries refusal lot");
+      await waitFor(() => existsSync(rested), 10_000, "rest after helper restart");
+      helper.kill("SIGKILL");
+      await helper.exited;
+      a.apart = undefined;
+    } else {
+      await waitFor(() => existsSync(rested), 10_000, "rest after cut refusal lot");
+      await a.place.close();
+    }
+
+    // Cold boot: the refused path's promise must survive without being re-held into LATER.
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    // Immediately on reconnect (before any command or gate()), our version of the refused path reaches the keeper.
+    await waitFor(() => a.has(last) === "LOCAL_VERSION\n", 5_000, "refused path sent on reconnect");
+    await waitFor(() => {
+      const check = new Database(join(a.options.state, "state.sqlite"), { readonly: true });
+      try {
+        return check.query("SELECT path FROM owed").all().length === 0;
+      } finally {
+        check.close();
+      }
+    }, 5_000, "owed cleared after acknowledgement");
+    a.begin("after", "echo hi > source");
+    expect(await a.end("after")).toEqual({ ...OK, left: "size" });
+    expect(a.has(last)).toBe("LOCAL_VERSION\n");
+    await alike(a);
+  }, 30_000);
+
+  test("prioritize releases pre-wake held parent directories with post-wake children", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo iamfile > ${folder}/z/x
+for i in $(seq 1100); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+
+    // Replace file z/x with directory z/x/sub and touch 1100 files so everything enters LATER.
+    a.begin("replace", `set -e
+rm ${folder}/z/x
+mkdir -p ${folder}/z/x/sub
+echo old > ${folder}/z/x/old
+for i in $(seq 1100); do echo "r$i" > ${folder}/f$i; done`);
+    expect(await a.end("replace")).toEqual({ ...OK, left: "size" });
+    // Drain one 1024-entry batch so <1 MiB (including dir z/x and z/x/sub) remains in LATER.
+    const n1 = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(n1), 5_000, "first tool batch");
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+
+    // Rest and cold wake.
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest before cold wake");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    // Create a post-wake file inside the pre-wake LATER directory tree z/x/sub.
+    a.begin("post", `echo fresh > ${folder}/z/x/sub/fresh`);
+    expect(await a.end("post")).toEqual({ ...OK, left: "size" });
+    // Before gate(), z/x must already be replaced with a dir on the keeper alongside z/x/sub/fresh.
+    expect(a.has(folder + "/z/x")).toBeUndefined();
+    expect(a.has(folder + "/z/x/sub/fresh")).toBe("fresh\n");
+    expect(a.copy.tree().find(([p]) => p === `${folder}/z/x`)?.[1]).toBe("dir");
+    expect(a.copy.tree().find(([p]) => p === `${folder}/z/x/sub`)?.[1]).toBe("dir");
+    await alike(a);
+    expect(a.has(folder + "/z/x/old")).toBe("old\n");
+  }, 30_000);
+
+  test("slow git check-ignore over 1s still defers on wake, and unknown git never reads as empty", async () => {
+    const { a, rested, reads, next } = await sleep();
+    const origSpawn = Bun.spawn;
+    let delayed = false;
+    using slowGit = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, options: unknown) => {
+      if (Array.isArray(cmd) && cmd.includes("check-ignore")) {
+        delayed = true;
+        return origSpawn.call(Bun, ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "--", ...cmd.map(String)], options as Parameters<typeof Bun.spawn>[1]);
+      }
+      return origSpawn.call(Bun, cmd as Parameters<typeof Bun.spawn>[0], options as Parameters<typeof Bun.spawn>[1]);
+    }) as typeof Bun.spawn);
+    await a.open({ rested });
+    slowGit.mockRestore();
+    expect(delayed).toBe(true);
+    expect(reads.has(a.file(first))).toBe(false);
+    a.join();
+
+    // Break .git/index so git check-ignore fails (unknown); compare({ owner }) must not treat unknown as empty and walk node_modules.
+    a.begin("break", "echo broken > .git/index; echo edited > source");
+    expect(await a.end("break")).toEqual({ ...OK, left: "size" });
+    expect(reads.has(a.file(last))).toBe(false);
+    // Fixing .git/index lets the next command and background comparison recover cleanly.
+    a.begin("fix", "rm .git/index");
+    expect(await a.end("fix")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("edited\n");
+    for (let i = 0; i < 30 && !a.op("fix").home; i++) await next();
+    expect(a.op("fix").home).toBe(true);
+    await alike(a);
+  }, 25_000);
+
+  test("an acknowledged refusal in owed is cleared even when a pipelined lot advances own, so a later dir->file->dir restart never corrupts the keeper tree", async () => {
+    const a = await setup();
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+
+    let maxGot = Number.MAX_SAFE_INTEGER;
+    const heldGots: { no: number; send: () => void }[] = [];
+    const flushGots = () => {
+      for (let i = 0; i < heldGots.length; ) {
+        if (heldGots[i]!.no <= maxGot) heldGots.splice(i, 1)[0]!.send();
+        else i++;
+      }
+    };
+    let [ours, theirs] = link();
+    let zxfSends = 0;
+    const attach = () => {
+      [ours, theirs] = link();
+      const rawSend = ours.send.bind(ours);
+      ours.send = (message) => {
+        const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+        const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as { t: string; no?: number };
+        if (head.t === "got" && head.no !== undefined && head.no > maxGot) {
+          const copy = message.slice();
+          heldGots.push({ no: head.no, send: () => rawSend(copy) });
+          return;
+        }
+        return rawSend(message);
+      };
+      const rawTheirs = theirs.send.bind(theirs);
+      theirs.send = (message) => {
+        const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+        const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as { t: string; entries?: { path: string }[] };
+        if (head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(folder + "/z/x/f"))) zxfSends++;
+        return rawTheirs(message);
+      };
+      a.place.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+    };
+    attach();
+
+    // 1. Seed z/x/f (v1) and a large ignored node_modules.
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z/x
+echo source > source
+echo v1 > ${folder}/z/x/f
+truncate -s 1100000 ${folder}/big.bin`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(a.has(folder + "/z/x/f")).toBe("v1\n");
+
+    // 2. Put z/x/f (v2) in LATER, then refuse a keeper edit to z/x/f while holding back its `got` ack (two lots in flight).
+    a.begin("change", `echo v2 > ${folder}/z/x/f; truncate -s 1100000 ${folder}/big2.bin`);
+    expect(await a.end("change")).toEqual({ ...OK, left: "size" });
+    zxfSends = 0;
+    const beforeRefusalOwn = a.record.own;
+    maxGot = beforeRefusalOwn;
+    const beforeUs = a.record.us;
+    a.edit({ [a.file(folder + "/z/x/f")]: "stale\n" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "refusal answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file(folder + "/z/x/f")]);
+    await waitFor(() => a.has(folder + "/z/x/f") === "v2\n", 5_000, "refusal lot reached keeper");
+    const refusalLot = a.record.own;
+    expect(refusalLot).toBeGreaterThan(beforeRefusalOwn);
+    expect(zxfSends).toBe(1);
+
+    // 3. Before got(refusalLot) arrives, send a second unrelated lot so two lots are under way at once:
+    // z/x/f must not be sent again, and got(refusalLot) must still clear owed even while own > refusalLot.
+    a.begin("other", "echo s1 > source");
+    await a.end("other");
+    await waitFor(() => a.has("source") === "s1\n", 5_000, "second pipelined lot reached keeper");
+    expect(a.record.own).toBeGreaterThan(refusalLot);
+    expect(zxfSends).toBe(1);
+
+    maxGot = refusalLot;
+    flushGots();
+    const dbPath = join(a.options.state, "state.sqlite");
+    await waitFor(() => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        const got = db.query<{ got: number }, []>("SELECT got FROM meta").get()!.got;
+        const owed = db.query<{ path: string }, []>("SELECT path FROM owed").all();
+        return got >= refusalLot && owed.length === 0;
+      } finally {
+        db.close();
+      }
+    }, 5_000, "refusalLot acked and owed cleared while own > refusalLot");
+
+    // 4. Now replace dir z/x with file z/x (in LATER) and drain file z/x to the keeper without letting got catch up.
+    a.begin("tofile", `set -e; rm -rf ${folder}/z/x; echo iamfile > ${folder}/z/x`);
+    await a.end("tofile");
+    a.keeper.gate(false, true, "next");
+    await waitFor(() => a.has(folder + "/z/x") === "iamfile\n", 5_000, "file z/x delivered to keeper");
+    const fileLot = a.record.own;
+
+    // 5. Before got(fileLot) catches up to own, replace file z/x back with dir z/x + z/x/f (in LATER) and edit source (own > fileLot).
+    a.begin("backtodir", `set -e; rm ${folder}/z/x; mkdir -p ${folder}/z/x; echo v3 > ${folder}/z/x/f; truncate -s 1100000 ${folder}/big3.bin; echo s2 > source`);
+    expect(await a.end("backtodir")).toEqual({ ...OK, left: "size" });
+
+    // 6. Restart Place while keeper still only acknowledged up to fileLot (hello.own = fileLot < meta.own).
+    ours.close();
+    await a.place.close();
+    a.record.own = fileLot;
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    maxGot = Number.MAX_SAFE_INTEGER;
+    heldGots.length = 0;
+    attach();
+    await waitFor(() => a.record.own > fileLot, 5_000, "post-restart lot reached keeper");
+    expect(a.has("source")).toBe("s2\n");
+
+    // Keeper must never have both file z/x and child file z/x/f at once, and owed must be empty.
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+    expect(a.has(folder + "/z/x/f")).toBeUndefined();
+    const db = new Database(dbPath, { readonly: true });
+    const owed = db.query<{ path: string }, []>("SELECT path FROM owed").all();
+    db.close();
+    expect(owed).toEqual([]);
+
+    await a.gate();
+    expect(a.has(folder + "/z/x")).toBeUndefined();
+    expect(a.has(folder + "/z/x/f")).toBe("v3\n");
+    await alike(a);
+  }, 25_000);
+
+  test("opening an existing database whose owed table lacks lot migrates it cleanly and preserves unsealed rows", async () => {
+    const a = await setup();
+    await a.place.close();
+    const dbPath = join(a.options.state, "state.sqlite");
+    // Simulate a rested computer created before owed had a `lot` column, with an unsealed refusal row.
+    {
+      const db = new Database(dbPath);
+      db.run("DROP TABLE owed");
+      db.run("CREATE TABLE owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID");
+      db.run("INSERT INTO owed(path) VALUES (?)", [a.file("source")]);
+      db.close();
+    }
+    const state = new State(dbPath, a.options.disk, a.options.base ?? 0, a.options.files.map(({ path }) => path).join("\0"));
+    try {
+      const cols = state.db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('owed')").all().map((r) => r.name);
+      expect(cols).toEqual(["path", "lot"]);
+      const rows = state.db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed").all();
+      expect(rows).toEqual([{ path: a.file("source"), lot: 0 }]);
+    } finally {
+      state.close(false);
+    }
+  });
+
+  test("cold wake after a multi-piece refusal lot is cut before the refused file is hashed still delivers it without gate", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const stay = `${folder}/z/stay`;
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo v1 > ${folder}/a_big1.bin
+echo v1 > ${folder}/a_big2.bin
+echo v1 > ${last}
+echo v1 > ${stay}`);
+    expect(await a.end("install")).toEqual(OK);
+    await a.gate();
+
+    // Put two 5 MiB files (> 8 MiB together, forcing a 2-piece lot while each stays <= LIMITS.dataBytes),
+    // z/last (refused below), and z/stay (unrefused, stays LATER) into LATER.
+    a.begin("mod", `set -e
+truncate -s 5M ${folder}/a_big1.bin
+truncate -s 5M ${folder}/a_big2.bin
+truncate -s 2M ${stay}
+echo LOCAL_V1 > ${last}`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Cut the refusal lot on piece 0 (a_big1.bin) before outgoing ever reads or hashes z/last.
+    let cutPiece0 = false;
+    const [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && head.piece === 0 && !head.last && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(folder + "/a_big1.bin"))) {
+        cutPiece0 = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.edit({ [a.file(folder + "/a_big1.bin")]: "STALE_1", [a.file(folder + "/a_big2.bin")]: "STALE_2", [a.file(last)]: "STALE_REFUSED" });
+    await waitFor(() => cutPiece0, 5_000, "cut on piece 0 before z/last hashed");
+    await a.place.close();
+
+    // Confirm z/last is still unhashed with a sealed owed lot, then simulate a cold wake.
+    const dbPath = join(a.options.state, "state.sqlite");
+    {
+      const db = new Database(dbPath);
+      const row = db.query<{ hash: string | null }, [string, string]>("SELECT hash FROM file WHERE dir = ? AND name = ?").get(a.file(folder + "/z"), "last")!;
+      const owed = db.query<{ lot: number }, [string]>("SELECT lot FROM owed WHERE path = ?").get(a.file(last))!;
+      expect(row.hash).toBeNull();
+      expect(owed.lot).toBeGreaterThan(0);
+      db.run("UPDATE meta SET kernel = 'before'");
+      db.close();
+    }
+    writeFileSync(rested, "");
+
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await waitFor(() => a.has(last) === "LOCAL_V1\n", 5_000, "unhashed refused file delivered after cold wake");
+    await waitFor(() => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query("SELECT path FROM owed").all().length === 0;
+      } finally {
+        db.close();
+      }
+    }, 5_000, "owed cleared after cold wake");
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 25_000);
+
+  async function pauseRefusalPiece0() {
+    const a = await setup();
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const stay = `${folder}/z/stay`;
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo v1 > ${folder}/a_big1.bin
+echo v1 > ${folder}/a_big2.bin
+echo v1 > ${last}
+echo v1 > ${stay}`);
+    expect(await a.end("install")).toEqual(OK);
+    await a.gate();
+
+    a.begin("mod", `set -e
+truncate -s 5M ${folder}/a_big1.bin
+truncate -s 5M ${folder}/a_big2.bin
+truncate -s 2M ${stay}
+echo LOCAL_V1 > ${last}`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Pause outgoing piece 0 (after seal() stamped owed.lot, before piece 1 reads z/last or got arrives).
+    const [ours, theirs] = link();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let caught = false;
+    const rawTheirs = theirs.send.bind(theirs);
+    theirs.send = (message) => {
+      const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+      const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as { t: string; piece?: number; last?: boolean; entries?: { path: string }[] };
+      if (!caught && head.t === "lot" && head.piece === 0 && !head.last && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(folder + "/a_big1.bin"))) {
+        caught = true;
+        paused.resolve();
+        return resume.promise.then(() => rawTheirs(message));
+      }
+      return rawTheirs(message);
+    };
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    const beforeUs = a.record.us;
+    a.edit({ [a.file(folder + "/a_big1.bin")]: "STALE_1", [a.file(folder + "/a_big2.bin")]: "STALE_2", [a.file(last)]: "STALE_REFUSED" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "refusal answer reached keeper");
+    await paused.promise;
+    const dbPath = join(a.options.state, "state.sqlite");
+    const runWhilePaused = async (op: string, script: string) => {
+      a.begin(op, script);
+      await waitFor(() => {
+        const db = new Database(dbPath, { readonly: true });
+        try {
+          return !!db.query<{ end: string | null }, [string]>("SELECT end FROM op WHERE op = ?").get(op)?.end;
+        } finally {
+          db.close();
+        }
+      }, 5_000, `${op} finished look while refusal lot paused`);
+    };
+    const owedEmpty = () => waitFor(() => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query("SELECT path FROM owed").all().length === 0;
+      } finally {
+        db.close();
+      }
+    }, 5_000, "owed cleared");
+    return { a, ours, stay, dbPath, resume: () => resume.resolve(), runWhilePaused, owedEmpty };
+  }
+
+  async function pauseRefusalGot() {
+    const a = await setup();
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const stay = `${folder}/z/stay`;
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo v1 > ${last}
+echo v1 > ${stay}`);
+    expect(await a.end("install")).toEqual(OK);
+    await a.gate();
+
+    // Defer both z/last and a >1 MiB z/stay into LATER.
+    a.begin("mod", `set -e
+truncate -s 2M ${stay}
+echo LOCAL_V1 > ${last}`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Hold every got from keeper to place past baseOwn so the window between seal() and got() stays open.
+    const baseOwn = a.record.own;
+    const heldGots: { no: number; send: () => Promise<void> | void }[] = [];
+    let holdGots = true;
+    const [ours, theirs] = link();
+    const rawOurs = ours.send.bind(ours);
+    ours.send = (message) => {
+      const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+      const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as { t: string; no?: number };
+      if (holdGots && head.t === "got" && (head.no ?? 0) > baseOwn) {
+        heldGots.push({ no: head.no!, send: () => rawOurs(message) });
+        return Promise.resolve();
+      }
+      return rawOurs(message);
+    };
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.edit({ [a.file(last)]: "STALE_REFUSED" });
+    await waitFor(() => heldGots.length >= 1 && a.has(last) === "LOCAL_V1\n", 5_000, "refusal lot delivered and got held");
+    const refusalLot = heldGots[0]!.no;
+    const dbPath = join(a.options.state, "state.sqlite");
+    const readMeta = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return {
+          got: db.query<{ got: number }, []>("SELECT got FROM meta").get()!.got,
+          owed: db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed ORDER BY path").all(),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    expect(readMeta().owed).toEqual([{ path: a.file(last), lot: refusalLot }]);
+    const releaseFirstGot = async () => {
+      const first = heldGots.shift()!;
+      await first.send();
+      await waitFor(() => readMeta().got >= first.no, 5_000, `got(${first.no}) processed`);
+    };
+    const releaseAllGots = async () => {
+      holdGots = false;
+      while (heldGots.length) await heldGots.shift()!.send();
+    };
+    const owedEmpty = () => waitFor(() => readMeta().owed.length === 0, 5_000, "owed cleared");
+    return { a, stay, refusalLot, readMeta, releaseFirstGot, releaseAllGots, owedEmpty };
+  }
+
+  test("command editing a refused tool file between seal and got without restart delivers the edit and clears owed", async () => {
+    const { a, stay, refusalLot, readMeta, releaseFirstGot, releaseAllGots, owedEmpty } = await pauseRefusalGot();
+    a.begin("edit", `echo LOCAL_V2 > ${last}`);
+    expect(await a.end("edit")).toEqual({ ...OK, left: "size" });
+    // Acknowledging the earlier refusal lot must not delete owed while the edited state is still unacknowledged.
+    await releaseFirstGot();
+    const afterFirst = readMeta().owed;
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0]!.path).toBe(a.file(last));
+    expect(afterFirst[0]!.lot === 0 || afterFirst[0]!.lot > refusalLot).toBe(true);
+    await releaseAllGots();
+    await waitFor(() => a.has(last) === "LOCAL_V2\n", 5_000, "edited refused file reached keeper without gate");
+    await owedEmpty();
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 25_000);
+
+  test("command editing a refused tool file between seal and got with a warm restart delivers the edit and clears owed", async () => {
+    const { a, ours, stay, dbPath, resume, runWhilePaused, owedEmpty } = await pauseRefusalPiece0();
+    await runWhilePaused("edit", `echo LOCAL_V2 > ${last}`);
+    {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        expect(db.query<{ lot: number }, [string]>("SELECT lot FROM owed WHERE path = ?").get(a.file(last))?.lot).toBe(0);
+      } finally {
+        db.close();
+      }
+    }
+    ours.close();
+    resume();
+    await a.place.close();
+
+    // Warm restart (same kernel) before any got for the refusal lot arrived.
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await waitFor(() => a.has(last) === "LOCAL_V2\n", 5_000, "edited refused file reached keeper after warm restart");
+    await owedEmpty();
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 25_000);
+
+  test("command removing a refused tool file between seal and got removes it on the keeper without gate", async () => {
+    const { a, stay, refusalLot, readMeta, releaseFirstGot, releaseAllGots, owedEmpty } = await pauseRefusalGot();
+    a.begin("rmfile", `rm ${last}`);
+    expect(await a.end("rmfile")).toEqual({ ...OK, left: "size" });
+    await releaseFirstGot();
+    const afterFirst = readMeta().owed;
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0]!.path).toBe(a.file(last));
+    expect(afterFirst[0]!.lot === 0 || afterFirst[0]!.lot > refusalLot).toBe(true);
+    await releaseAllGots();
+    await waitFor(() => a.has(last) === undefined, 5_000, "refused file removal reached keeper without gate");
+    await owedEmpty();
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 25_000);
+
+  test("command replacing a refused tool file with a folder between seal and got updates the keeper without gate", async () => {
+    const { a, stay, refusalLot, readMeta, releaseFirstGot, releaseAllGots, owedEmpty } = await pauseRefusalGot();
+    a.begin("todir", `set -e; rm ${last}; mkdir ${last}; echo child > ${last}/child`);
+    expect(await a.end("todir")).toEqual({ ...OK, left: "size" });
+    await releaseFirstGot();
+    const afterFirst = readMeta().owed;
+    expect(afterFirst).toHaveLength(1);
+    expect(afterFirst[0]!.path).toBe(a.file(last));
+    expect(afterFirst[0]!.lot === 0 || afterFirst[0]!.lot > refusalLot).toBe(true);
+    await releaseAllGots();
+    await waitFor(() => a.has(last) === undefined && a.has(last + "/child") === "child\n", 5_000, "refused file replaced by folder reached keeper without gate");
+    expect(a.copy.tree().find(([p]) => p === last)?.[1]).toBe("dir");
+    await owedEmpty();
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 25_000);
+
+  test("randomized mix of edit, remove, replace, refusal, seal, cut, restart and got converges with empty owed", async () => {
+    const a = await setup();
+    await a.place.close();
+    const work = a.work;
+    const stateDir = a.options.state;
+    const dbPath = join(stateDir, "state.sqlite");
+    const binDir = join(stateDir, "bin");
+    const asideDir = join(stateDir, "in");
+    const root = { path: work, dir: work };
+    const rootId = (() => {
+      const st = statSync(work);
+      return `${st.dev}:${st.ino}`;
+    })();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    // Seed a git repo with an ignored tool folder (>1 MiB so cold wake exercises deferral too).
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: work }).exitCode).toBe(0);
+    writeFileSync(join(work, ".gitignore"), "node_modules/\n");
+    mkdirSync(join(work, folder, "z"), { recursive: true });
+    writeFileSync(join(work, "source"), "init-source\n");
+    writeFileSync(join(work, folder, "pad.bin"), Buffer.alloc(1_100_000));
+    writeFileSync(join(work, folder, "a_big.bin"), "init-big\n");
+    writeFileSync(join(work, folder, "z/a"), "init-a\n");
+    writeFileSync(join(work, folder, "z/b"), "init-b\n");
+
+    type KeeperNode = { kind: "dir" } | { kind: "file"; data: Uint8Array };
+    const keeperTree = new Map<string, KeeperNode>();
+    const keeperApply = (entry: Entry, data: Uint8Array) => {
+      const rel = entry.path.slice(work.length + 1);
+      if (entry.kind === "same") return;
+      if (entry.part?.[0]) {
+        const cur = keeperTree.get(rel);
+        if (cur?.kind === "file") cur.data = concat(cur.data, data);
+        return;
+      }
+      if (entry.kind !== "dir" || keeperTree.get(rel)?.kind !== "dir") {
+        const prefix = rel + "/";
+        for (const k of [...keeperTree.keys()]) if (k === rel || k.startsWith(prefix)) keeperTree.delete(k);
+      }
+      if (entry.kind === "gone") return;
+      for (let i = rel.indexOf("/"); i >= 0; i = rel.indexOf("/", i + 1)) {
+        const dir = rel.slice(0, i);
+        if (keeperTree.get(dir)?.kind !== "dir") keeperTree.set(dir, { kind: "dir" });
+      }
+      keeperTree.set(rel, entry.kind === "dir" ? { kind: "dir" } : { kind: "file", data: data.slice() });
+    };
+    const diskTree = (): [string, string][] => {
+      const out: [string, string][] = [];
+      const walk = (rel: string) => {
+        for (const e of readdirSync(join(work, rel), { withFileTypes: true })) {
+          const p = rel ? `${rel}/${e.name}` : e.name;
+          if (p === ".git" || p.startsWith(".git/")) continue;
+          if (e.isDirectory()) {
+            out.push([p, "dir"]);
+            walk(p);
+          } else {
+            out.push([p, Bun.hash(readFileSync(join(work, p))).toString()]);
+          }
+        }
+      };
+      walk("");
+      return out.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+    };
+    const keeperSnapshot = (): [string, string][] =>
+      [...keeperTree.entries()]
+        .filter(([p]) => p !== ".git" && !p.startsWith(".git/"))
+        .map(([p, v]): [string, string] => [p, v.kind === "dir" ? "dir" : Bun.hash(v.data).toString()])
+        .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+
+    let state!: State;
+    let tr!: Tree;
+    let notices!: Notices;
+    let files!: Files;
+    let incoming!: Incoming;
+    const openPlace = async (cold: boolean, first = false) => {
+      if (cold) {
+        const db = new Database(dbPath);
+        db.run("UPDATE meta SET kernel = 'before'");
+        db.close();
+      }
+      state = new State(dbPath, "d1", 1, rootId);
+      tr = new Tree([root], binDir);
+      notices = new Notices();
+      files = new Files(state, tr, notices, (p) => hashOf(tr, p), () => []);
+      files.tools = root;
+      incoming = new Incoming(files, tr, asideDir, undefined);
+      if (first) {
+        await files.first();
+      } else {
+        notices.lost = true;
+        await files.look(true, cold ? { work: root } : undefined);
+      }
+    };
+    const closePlace = async (rest: boolean) => {
+      incoming.close();
+      await tr.close();
+      notices.close();
+      state.close(rest);
+    };
+
+    // Seed initial disk into keeperTree as baseline (lot 1 already on disk).
+    rmSync(dbPath, { force: true });
+    rmSync(dbPath + "-wal", { force: true });
+    rmSync(dbPath + "-shm", { force: true });
+    await openPlace(false, true);
+    for (const [p, kind] of diskTree()) {
+      keeperTree.set(p, kind === "dir" ? { kind: "dir" } : { kind: "file", data: readFileSync(join(work, p)) });
+    }
+
+    let seed = 0x20261231;
+    const rand = (n: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % n;
+    };
+
+    let connected = true;
+    let keeperOwn = 0;
+    let keeperUs = 1;
+    let askedOwn = 0;
+    let activeLot: { no: number; pieces: Generator<Framed<Lot>, void>; collected: Framed<Lot>[] } | undefined;
+    const inFlightLots: { no: number; after: number; pieces: Framed<Lot>[] }[] = [];
+    const inFlightGots: number[] = [];
+    const refusedTokens = new Set<string>();
+    const trace: string[] = [];
+
+    const cut = () => {
+      activeLot?.pieces.return();
+      activeLot = undefined;
+      inFlightLots.length = 0;
+      inFlightGots.length = 0;
+      connected = false;
+    };
+    const reconnect = () => {
+      state.got(keeperOwn);
+      askedOwn = Math.min(keeperOwn, state.meta.own);
+      connected = true;
+    };
+    const assertInvariant = (step: number) => {
+      const owedRows = state.db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed").all();
+      for (const { path, lot } of owedRows) {
+        if (lot > 0) {
+          const row = files.get(path);
+          if (row?.held === 8) throw new Error(`step ${step}: sealed owed path ${path} (lot ${lot}) is held as LATER\ntrace:\n${trace.join("\n")}`);
+        }
+      }
+    };
+
+    const targets = [`${folder}/z/a`, `${folder}/z/b`, `${folder}/z`, `${folder}/a_big.bin`, "source"];
+    const ensureParentDir = (rel: string) => {
+      const parts = rel.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const p = join(work, ...parts.slice(0, i));
+        const st = lstatSync(p, { throwIfNoEntry: false });
+        if (st && !st.isDirectory()) rmSync(p, { force: true });
+        if (!st || !st.isDirectory()) mkdirSync(p, { recursive: true });
+      }
+    };
+
+    try {
+      for (let step = 1; step <= 180; step++) {
+        const pick = rand(12);
+        if (pick <= 2) {
+          // Local edit (file or 9 MiB a_big.bin to trigger multi-piece lots).
+          const picked = targets[rand(targets.length)]!;
+          const rel = picked === `${folder}/z` ? `${folder}/z/a` : picked;
+          ensureParentDir(rel);
+          const full = join(work, rel);
+          if (lstatSync(full, { throwIfNoEntry: false })?.isDirectory()) rmSync(full, { recursive: true, force: true });
+          if (rel === `${folder}/a_big.bin`) {
+            const buf = Buffer.alloc(9 << 20);
+            buf.write(`LOCAL_${step}\n`);
+            writeFileSync(full, buf);
+          } else {
+            writeFileSync(full, `LOCAL_${step}\n`);
+          }
+          trace.push(`${step}: edit ${rel}`);
+          await files.look(true);
+        } else if (pick === 3) {
+          // Local remove (file or folder z).
+          const rel = targets[rand(3)]!;
+          rmSync(join(work, rel), { recursive: true, force: true });
+          trace.push(`${step}: rm ${rel}`);
+          await files.look(true);
+        } else if (pick === 4) {
+          // Replace file with folder + child, or folder with file.
+          const rel = `${folder}/z/a`;
+          const full = join(work, rel);
+          if (lstatSync(full, { throwIfNoEntry: false })?.isDirectory()) {
+            rmSync(full, { recursive: true, force: true });
+            writeFileSync(full, `LOCAL_FILE_${step}\n`);
+            trace.push(`${step}: dir->file ${rel}`);
+          } else {
+            ensureParentDir(rel);
+            rmSync(full, { recursive: true, force: true });
+            mkdirSync(full, { recursive: true });
+            writeFileSync(join(full, "sub"), `LOCAL_SUB_${step}\n`);
+            trace.push(`${step}: file->dir ${rel}`);
+          }
+          await files.look(true);
+        } else if (pick === 5 || pick === 6) {
+          // Keeper sends an edit (often conflicting with a LATER or in-flight tool path).
+          const rel = targets[rand(4)]!;
+          const abs = join(work, rel);
+          const del = rand(3) === 0;
+          const token = `KEEPER_REFUSED_${step}\n`;
+          const payload = del ? new Uint8Array(0) : enc.encode(token);
+          const entry: Entry = del ? { path: abs, kind: "gone", size: 0 } : { path: abs, kind: "file", mode: 0o644, mtime: Date.now(), size: payload.length };
+          const lot: Lot = { t: "lot", no: ++keeperUs, after: keeperUs - 1, seen: keeperOwn, piece: 0, last: true, entries: [entry] };
+          keeperApply(entry, payload);
+          await incoming.add(lot, payload);
+          const refused = await incoming.apply(lot, (r) => state.took(lot.no, r));
+          if (!del && refused.includes(abs)) refusedTokens.add(token);
+          trace.push(`${step}: keeper ${del ? "rm" : "edit"} ${rel} -> refused=[${refused.map((p) => p.slice(work.length + 1)).join(",")}]`);
+        } else if (pick === 7) {
+          // Seal or step outgoing lot.
+          if (!connected) {
+            reconnect();
+            trace.push(`${step}: reconnect own=${keeperOwn}`);
+          }
+          if (!activeLot && state.meta.own > askedOwn) {
+            const no = files.seal();
+            activeLot = { no, pieces: outgoing(files, tr, { no, after: askedOwn, seen: state.meta.us }), collected: [] };
+            trace.push(`${step}: seal ${no} (after=${askedOwn})`);
+          }
+          if (activeLot) {
+            const next = activeLot.pieces.next();
+            if (next.done || !next.value) {
+              inFlightLots.push({ no: activeLot.no, after: askedOwn, pieces: activeLot.collected });
+              askedOwn = activeLot.no;
+              trace.push(`${step}: lot-done ${activeLot.no} (${activeLot.collected.length} pieces)`);
+              activeLot = undefined;
+            } else {
+              activeLot.collected.push(next.value);
+              trace.push(`${step}: lot-piece ${activeLot.no}#${next.value.message.piece} last=${next.value.message.last}`);
+            }
+          }
+        } else if (pick === 8) {
+          // Deliver next in-flight lot to keeper.
+          const lot = inFlightLots.shift();
+          if (lot && lot.after <= keeperOwn && lot.no > keeperOwn) {
+            for (const { message, data } of lot.pieces) {
+              let at = 0;
+              for (const entry of message.entries) keeperApply(entry, data.subarray(at, (at += entry.size)));
+            }
+            keeperOwn = lot.no;
+            inFlightGots.push(lot.no);
+            trace.push(`${step}: keeper-took ${lot.no}`);
+          }
+        } else if (pick === 9) {
+          // Deliver next delayed got to Place.
+          const no = inFlightGots.shift();
+          if (no !== undefined) {
+            state.got(no);
+            trace.push(`${step}: got ${no}`);
+          }
+        } else if (pick === 10) {
+          // Cut link mid-lot or mid-pipeline.
+          cut();
+          trace.push(`${step}: cut`);
+        } else {
+          // Warm restart or cold wake.
+          const cold = rand(2) === 0;
+          cut();
+          if (cold) await files.look(true);
+          await closePlace(cold);
+          await openPlace(cold);
+          trace.push(`${step}: ${cold ? "cold-wake" : "warm-restart"}`);
+        }
+        assertInvariant(step);
+      }
+
+      // Phase 1: Drain all non-LATER lots and acks (WITHOUT releasing LATER).
+      // Every refused keeper edit must be overwritten and owed must be empty.
+      const drain = async () => {
+        if (!connected) reconnect();
+        await files.look(true);
+        for (let guard = 0; guard < 100; guard++) {
+          if (!activeLot && state.meta.own > askedOwn) {
+            const no = files.seal();
+            activeLot = { no, pieces: outgoing(files, tr, { no, after: askedOwn, seen: state.meta.us }), collected: [] };
+          }
+          if (activeLot) {
+            for (;;) {
+              const next = activeLot.pieces.next();
+              if (next.done || !next.value) break;
+              activeLot.collected.push(next.value);
+            }
+            inFlightLots.push({ no: activeLot.no, after: askedOwn, pieces: activeLot.collected });
+            askedOwn = activeLot.no;
+            activeLot = undefined;
+          }
+          while (inFlightLots.length) {
+            const lot = inFlightLots.shift()!;
+            if (lot.after <= keeperOwn && lot.no > keeperOwn) {
+              for (const { message, data } of lot.pieces) {
+                let at = 0;
+                for (const entry of message.entries) keeperApply(entry, data.subarray(at, (at += entry.size)));
+              }
+              keeperOwn = lot.no;
+              inFlightGots.push(lot.no);
+            }
+          }
+          while (inFlightGots.length) state.got(inFlightGots.shift()!);
+          if (state.meta.own === askedOwn && !activeLot && !inFlightLots.length && !inFlightGots.length) break;
+        }
+      };
+
+      await drain();
+      const owedPhase1 = state.db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed").all();
+      expect(owedPhase1, `owed not empty after drain\ntrace:\n${trace.join("\n")}`).toEqual([]);
+      for (const [rel, node] of keeperTree) {
+        if (node.kind === "file" && node.data.length < 128) {
+          const text = dec.decode(node.data);
+          expect(refusedTokens.has(text), `keeper kept refused edit ${text.trim()} at ${rel}\ntrace:\n${trace.join("\n")}`).toBe(false);
+        }
+      }
+
+      // Phase 2: Release LATER, drain all remaining lots and acks; keeper copy must equal disk and owed must be empty.
+      await files.compare("all");
+      await files.look(true);
+      await files.prioritize(undefined, false);
+      await drain();
+      const owedPhase2 = state.db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed").all();
+      expect(owedPhase2).toEqual([]);
+      expect(keeperSnapshot()).toEqual(diskTree());
+    } finally {
+      activeLot?.pieces.return();
+      await closePlace(false);
+    }
+  }, 30_000);
 });
