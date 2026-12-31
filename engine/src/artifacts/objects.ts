@@ -309,14 +309,28 @@ async function moveLater(tx: Tx): Promise<void> {
   if (!waiting) await addJob(tx, OBJECTS_JOB, {}, OBJECTS_EVERY_SECONDS);
 }
 
+/** Maximum array size per bulk SQL statement in `reserve` and `putThen`. */
+const BULK_CHUNK = 500;
+
+function* chunks<T>(items: readonly T[], size = BULK_CHUNK): Generator<readonly T[]> {
+  for (let at = 0; at < items.length; at += size) yield items.slice(at, at + size);
+}
+
 /**
- * Takes back the deletes of `name` no instance is carrying out yet, and answers whether one is under way: then its
+ * Takes back the deletes of `names` no instance is carrying out yet, and answers whether any is under way: then its
  * object may vanish any moment, and nothing may be written there until it is done.
  */
+async function deletingMany(tx: Tx, names: readonly string[], now: number): Promise<boolean> {
+  for (const part of chunks(names)) {
+    await tx`delete from object_moves where kind = 'delete' and path = any (${tx.array([...part], "text")}::text[]) and (flushing_until_ms is null or flushing_until_ms < ${now})`;
+    const [under] = await tx`select 1 from object_moves where kind = 'delete' and path = any (${tx.array([...part], "text")}::text[]) and flushing_until_ms >= ${now} limit 1`;
+    if (under !== undefined) return true;
+  }
+  return false;
+}
+
 async function deleting(tx: Tx, name: string, now: number): Promise<boolean> {
-  await tx`delete from object_moves where kind = 'delete' and path = ${name} and (flushing_until_ms is null or flushing_until_ms < ${now})`;
-  const [under] = await tx`select 1 from object_moves where kind = 'delete' and path = ${name} and flushing_until_ms >= ${now} limit 1`;
-  return under !== undefined;
+  return deletingMany(tx, [name], now);
 }
 
 /** The transactions that deleted an object's row: their objects go once they commit (`putThen`), else by the job. */
@@ -480,11 +494,16 @@ export async function putThen<T>(service: Service, team: string, puts: readonly 
       const value = await commit(tx);
       if (writes.length > 0) {
         const now = service.clock.now();
-        for (const w of writes) {
-          await tx`insert into stored_objects (path, bytes, at_ms) values (${w.name}, ${w.length}, ${now})
+        // Keep the last write per path so ON CONFLICT DO UPDATE matches row-by-row upserts.
+        const latest = [...new Map(writes.map((w) => [w.name, w])).values()];
+        for (const part of chunks(latest)) {
+          await tx`insert into stored_objects (path, bytes, at_ms)
+            select p, b, ${now} from unnest(${tx.array(part.map((w) => w.name), "text")}::text[], ${tx.array(part.map((w) => w.length), "int8")}::int8[]) as t(p, b)
             on conflict (team_id, path) do update set bytes = excluded.bytes, at_ms = excluded.at_ms`;
         }
-        await tx`delete from object_moves where id = any (${tx.array(writes.map((w) => w.id), "text")}::uuid[])`;
+        for (const part of chunks(writes)) {
+          await tx`delete from object_moves where id = any (${tx.array(part.map((w) => w.id), "text")}::uuid[])`;
+        }
       }
       return { value, dropped: dropped(service).has(tx) };
     });
@@ -640,19 +659,30 @@ async function reserve(service: Service, team: string, writes: Write[]): Promise
     const now = service.clock.now();
     const ready = await service.db.transaction(team, async (tx: Tx) => {
       await lockRoom(tx);
+      const uniqueNames = [...new Set(writes.map((w) => w.name))];
+      if (await deletingMany(tx, uniqueNames, now)) return false;
+      const existing = new Map<string, number>();
+      for (const part of chunks(uniqueNames)) {
+        const rows = await tx<{ path: string; bytes: string }[]>`select path, bytes from stored_objects where path = any (${tx.array([...part], "text")}::text[])`;
+        for (const r of rows) existing.set(r.path, Number(r.bytes));
+      }
       let growth = 0;
       let recordingGrowth = 0;
       for (const w of writes) {
-        if (await deleting(tx, w.name, now)) return false;
-        const [was] = await tx<{ bytes: string }[]>`select bytes from stored_objects where path = ${w.name}`;
-        w.skip = w.same === true && was !== undefined && Number(was.bytes) === w.length;
-        w.growth = w.skip ? 0 : Math.max(0, w.length - Number(was?.bytes ?? 0));
+        const was = existing.get(w.name);
+        w.skip = w.same === true && was !== undefined && was === w.length;
+        w.growth = w.skip ? 0 : Math.max(0, w.length - (was ?? 0));
         if (counted(w.name)) growth += w.growth;
         if (counted(w.name) && isRecording(w.name)) recordingGrowth += w.growth;
       }
       await checkRoom(tx, team, growth, now, recordingGrowth);
-      for (const w of writes) {
-        await tx`insert into object_moves (id, kind, path, growth, at_ms) values (${w.id}, 'write', ${w.name}, ${w.growth}, ${now})`;
+      for (const part of chunks(writes)) {
+        await tx`insert into object_moves (id, kind, path, growth, at_ms)
+          select i, 'write', p, g, ${now} from unnest(
+            ${tx.array(part.map((w) => w.id), "text")}::uuid[],
+            ${tx.array(part.map((w) => w.name), "text")}::text[],
+            ${tx.array(part.map((w) => w.growth), "int8")}::int8[]
+          ) as t(i, p, g)`;
       }
       await moveLater(tx);
       return true;
@@ -672,10 +702,15 @@ async function undo(service: Service, team: string, writes: readonly Write[]): P
   if (writes.length === 0) return;
   try {
     await service.db.transaction(team, async (tx) => {
-      await tx`delete from object_moves where id = any (${tx.array(writes.map((w) => w.id), "text")}::uuid[])`;
+      for (const part of chunks(writes)) {
+        await tx`delete from object_moves where id = any (${tx.array(part.map((w) => w.id), "text")}::uuid[])`;
+      }
       const written = writes.filter((w) => !w.skip).map((w) => w.name);
       if (written.length > 0) {
-        await tx`insert into object_moves (kind, path, at_ms) select 'delete', p, ${service.clock.now()} from unnest(${tx.array(written, "text")}::text[]) p`;
+        const now = service.clock.now();
+        for (const part of chunks(written)) {
+          await tx`insert into object_moves (kind, path, at_ms) select 'delete', p, ${now} from unnest(${tx.array([...part], "text")}::text[]) p`;
+        }
         await moveLater(tx);
       }
     });
