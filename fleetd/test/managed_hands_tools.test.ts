@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { FakeKeeper, link } from "./fake-managed.ts";
+import { FakeKeeper, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
-import { OK, setup, useCgroup } from "./managed_hands_kit.ts";
+import { OK, alike, setup, useCgroup } from "./managed_hands_kit.ts";
 
 const install = `git init -q
 echo node_modules/ > .gitignore
@@ -12,14 +12,206 @@ for i in $(seq 2500); do echo "$i" > f$i; done
 cd ../../../..
 echo lock > package-lock.json`;
 const last = "packages/a/node_modules/pkg/f999";
+const folder = "packages/a/node_modules";
+const remove = `rm -rf ${folder}`;
+const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
+  test("the removal returns before the box takes a single folder deletion, even across a restart", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const gone: string[] = [];
+    let pending = false;
+    const watch: Faults = (head, to) => {
+      if (head.t === "ready") pending = !!head.tools;
+      if (to === 0 && head.t === "lot" && Array.isArray(head.entries)) {
+        for (const entry of head.entries) if (entry.kind === "gone") gone.push(entry.path);
+      }
+      return undefined;
+    };
+    a.join(watch);
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    expect(a.has(last)).toBe("999\n");
+    a.begin("remove", remove + "; echo done > lock");
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    expect(a.op("remove").end?.tools).toBe(true);
+    expect(a.has("lock")).toBe("done\n");
+    expect(a.has(last)).toBe("999\n");
+    expect(gone).toEqual([]);
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join(watch);
+    await waitFor(() => pending, 5_000);
+    const n = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(n), 5_000);
+    expect(gone).toEqual([a.file(folder)]);
+    expect(a.op("remove").home).toBe(true);
+    expect(a.has(last)).toBeUndefined();
+    await alike(a);
+  }, 20_000);
+
+  for (const interrupt of [false, true]) {
+    test.each(["reinstall in one command", "reinstall in two commands", "remove during install", "edit then read"])(`%s${interrupt ? " across a cut while sending deletions" : ""}`, async (order) => {
+      const a = await setup();
+      a.keeper = new FakeKeeper(a.record, { tools: true });
+      let cut = false;
+      a.join((head, to) => {
+        if (interrupt && a.op("remove")?.end && to === 0 && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.kind === "gone")) {
+          cut = true;
+          return "cut";
+        }
+        return undefined;
+      });
+      a.begin("install", install);
+      await a.end("install");
+      if (order === "remove during install") {
+        const n = a.keeper.gate(false, true, "next");
+        await waitFor(() => a.keeper.gated.has(n), 5_000);
+        expect(a.has(last)).toBeUndefined();
+      } else await a.gate();
+      expect(a.has(folder + "/pkg/f1")).toBe("1\n");
+      a.begin("remove", order === "reinstall in one command" ? remove + "; " + reinstall : remove);
+      expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+      expect(a.has(folder + "/pkg/f1")).toBe("1\n");
+      const duringCut = interrupt && order === "reinstall in two commands";
+      if (order === "reinstall in two commands") {
+        a.begin("again", duringCut ? `touch ../ready; until test -f ../go; do sleep .01; done; ${reinstall}` : reinstall);
+        if (duringCut) await waitFor(() => existsSync(a.dir + "/ready"), 5_000);
+        else await a.end("again");
+      } else if (order === "edit then read") {
+        a.edit({ [a.file("edit")]: "mine" });
+        a.begin("read", `test ! -e ${folder} && cat edit > answer`);
+        expect(await a.end("read")).toEqual({ ...OK, left: "size" });
+        expect(a.has("answer")).toBe("mine");
+      }
+      if (interrupt) {
+        a.keeper.gate(false, true, "next");
+        await waitFor(() => cut, 5_000, "cut in a removal");
+        if (duringCut) {
+          writeFileSync(a.dir + "/go", "");
+          await waitFor(() => existsSync(a.file(folder + "/new")), 5_000);
+        }
+        a.join();
+        if (duringCut) await a.end("again");
+      } else {
+        for (let i = 0; i < 3 && !a.op("remove").home; i++) {
+          const n = a.keeper.gate(false, true, "next");
+          await waitFor(() => a.keeper.gated.has(n), 5_000);
+        }
+        expect(a.op("remove").home).toBe(true);
+      }
+      await alike(a);
+      expect(a.has(folder + "/pkg/f1")).toBeUndefined();
+      expect(a.has(last)).toBe(order.startsWith("reinstall") ? "replacement\n" : undefined);
+    }, 20_000);
+  }
+
+  test("only large wholly ignored removals wait, and a sleep gate takes those too", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const immediate = ["vendor", "target", ".cache", "venv", ".gradle", ".venv"];
+    a.begin("make", `set -e
+git init -q
+printf 'node_modules/\\nvendor/*\\n!vendor/keep/\\ntarget/\\n.cache/\\n.gradle/\\n.venv/\\n' > .gitignore
+echo tracked > .venv; git add -f .venv; rm .venv
+for d in node_modules vendor target .cache venv .venv; do
+  mkdir "$d"
+  for i in $(seq 260); do echo old > "$d/f$i"; done
+done
+git add -f target/f1
+git init -q .cache/nested
+mkdir .gradle; echo old > .gradle/f1`);
+    expect(await a.end("make")).toMatchObject(OK);
+    await a.gate();
+    for (const d of immediate) expect(a.has(d + "/f1")).toBe("old\n");
+    a.begin("remove", "rm -rf node_modules " + immediate.join(" "));
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    for (const d of immediate) expect({ d, file: a.has(d + "/f1") }).toEqual({ d, file: undefined });
+    expect(a.has("node_modules/f1")).toBe("old\n");
+    const n = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(n), 5_000);
+    expect(a.has("node_modules/f1")).toBeUndefined();
+    expect(a.op("remove").home).toBe(true);
+  }, 15_000);
+
+  test.each([last, folder])("refusing a stale edit to %s sends the whole removal and allows fresh edits", async (stale) => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", remove);
+    await a.end("remove");
+    a.edit({ [a.file("elsewhere")]: "kept" });
+    a.edit({ [a.file(stale)]: "edited" });
+    await waitFor(() => a.record.refused.size > 0 && a.has(stale) === undefined, 5_000);
+    const fresh = folder + (stale === last ? "/pkg/f1" : "/pkg/brand-new");
+    a.edit({ [a.file(fresh)]: "fresh" });
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    expect([...a.record.refused.values()]).toEqual([[a.file(stale)]]);
+    expect(a.read(fresh)).toBe("fresh");
+    expect(a.read("elsewhere")).toBe("kept");
+    expect(a.has(last)).toBeUndefined();
+    await alike(a);
+  }, 15_000);
+
+  test.each([null, "file"])("a box change covering an unseen removal allows recreation after reconnect (%s)", async (replacement) => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cut = false;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "lot" && a.op("remove")) {
+        cut = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", remove);
+    await waitFor(() => cut && !existsSync(a.file(folder)), 5_000);
+    a.edit({ [a.file("packages/a")]: replacement });
+    a.join();
+    await a.end("remove");
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    a.edit({ [a.file(last)]: "recreated" });
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    expect(a.record.refused.size).toBe(0);
+    expect(a.read(last)).toBe("recreated");
+    await alike(a);
+  }, 15_000);
+
+  test.each(["rm -rf packages/a", `echo file > ${folder}`])("a pending removal goes with the change that covers it: %s", async (change) => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", remove);
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    a.begin("cover", change);
+    expect(await a.end("cover")).toEqual(OK);
+    expect(a.has(last)).toBeUndefined();
+    expect(a.op("remove").home).toBe(true);
+    await alike(a);
+  }, 15_000);
+
   test("a keeper that does not ask for it still has every file at the end", async () => {
     const a = await setup();
     a.join();
     a.begin("install", install);
     expect(await a.end("install")).toEqual(OK);
     expect(a.has(last)).toBe("999\n");
+    a.begin("remove", remove);
+    expect(await a.end("remove")).toEqual(OK);
+    expect(a.has(last)).toBeUndefined();
   });
 
   test("edits and consecutive commands pass the install, even across a new keeper and process", async () => {
@@ -126,13 +318,16 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     await a.end("work");
   });
 
-  test("a directory with ignored children and an exception is not wholly ignored", async () => {
+  test.each(["vendor/*", "vendor/*/", "vendor/**/", "*\\n!vendor/"])("visible files go with the command on install and removal under %s", async (rule) => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
-    a.begin("install", "git init -q; printf 'vendor/*\\n!vendor/keep/\\n' > .gitignore; mkdir -p vendor/keep; truncate -s 2M vendor/big; echo mine > vendor/keep/code");
+    a.begin("install", `git init -q; printf '${rule}\\n!vendor/keep/\\n!vendor/keep/code\\n' > .gitignore; mkdir -p vendor/keep vendor/cache; truncate -s 2M vendor/cache/big; echo mine > vendor/keep/code`);
     expect(await a.end("install")).toEqual(OK);
     expect(a.has("vendor/keep/code")).toBe("mine\n");
+    a.begin("remove", "rm -rf vendor");
+    expect(await a.end("remove")).toEqual(OK);
+    expect(a.has("vendor/keep/code")).toBeUndefined();
   });
 
   test("a background install announces pending files after the end and again after a restart", async () => {
