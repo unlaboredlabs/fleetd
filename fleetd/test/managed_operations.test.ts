@@ -188,13 +188,15 @@ test("a command exiting during input accepts a late EOF", async () => {
   expect((await pipe.end).result).toEqual({ how: "exit", code: 0 });
 });
 
-test("shutdown stops waiting for a command if the service disconnects during the stop", async () => {
+test("shutdown releases a pending timeout without retry advice if the service disconnects", async () => {
   const ops = new Operations();
   const service = connect(ops);
   service.send({ t: "ready", holder: 1, length: 0 });
-  ops.begin(shell, () => {});
+  const pipe = ops.begin(shell, () => {});
+  pipe.signal("SIGTERM");
   const shutdown = ops.stop(true);
   service.close();
   await shutdown;
+  expect(await pipe.cancelled).toBe(false);
   expect(service.sent.some(m => m.t === "saved")).toBe(false);
 });

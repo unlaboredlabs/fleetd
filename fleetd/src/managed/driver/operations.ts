@@ -88,6 +88,7 @@ export class Operations {
   // the service for recovery. Never fabricate an end or acknowledge a pending save.
   #abandon() {
     this.#shutdown!.resolve();
+    for (const run of this.#open.values()) run.cancelled.resolve(false);
     const error = new Error("service disconnected during shutdown");
     for (const gate of this.#gates.values()) gate.reject(error);
     this.#talk?.saved.reject(error);
