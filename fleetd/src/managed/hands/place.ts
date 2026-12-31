@@ -547,10 +547,13 @@ export class Place {
     this.#flushEnds();
     this.#files.also(m.also ?? []);
     const tools = m.tools ? this.options.files[0] : undefined;
-    if (tools !== this.#files.tools) {
+    const ignored = !!tools && !!m.ignored;
+    if (tools !== this.#files.tools || ignored !== this.#files.ignored) {
       await this.#files.alone(async () => {
+        const downgrade = this.#files.ignored && !ignored;
         this.#files.tools = tools;
-        if (!tools) await this.#look(new Set(), false);
+        this.#files.ignored = ignored;
+        if (!tools || downgrade) await this.#look(new Set(), !!tools);
       });
     }
     if (ended() || this.#closed) return link.close();
@@ -881,7 +884,9 @@ export class Place {
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     this.#files.fit(this.options.part);
-    await this.#files.prioritize(this.options.owner, later);
+    // A group of simultaneous exits must not count each other, nor their own surviving children.
+    const concurrent = this.#files.ignored && [...this.#runs].some(([op, run]) => !running.has(op) && run.running());
+    await this.#files.prioritize(owner, later, concurrent);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
@@ -901,15 +906,17 @@ export class Place {
     try {
       this.#flushEnds();
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
+      let notify = false;
       if (gone.length) {
         await this.#settle();
-        // These files may have appeared after the command already sent its end.
-        if (this.#files.pending) {
-          const { own } = this.#state.meta;
-          this.#asked?.after.push({ lot: own, message: { t: "home", ops: [], lot: own, tools: true } });
-        }
+        notify = this.#files.pending;
         for (const [op, run] of gone) this.#over(op, run);
-      } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
+      } else if (this.#runs.size) notify = await this.#files.alone(() => this.#files.stream(this.options.owner));
+      // A watcher can keep writing without another command ending to announce the copy.
+      if (notify) {
+        const { own } = this.#state.meta;
+        this.#asked?.after.push({ lot: own, message: { t: "home", ops: [], lot: own, tools: true } });
+      }
       this.#asked?.wake();
     } catch (e) {
       if (isBadFd(e)) this.#failClose(e);

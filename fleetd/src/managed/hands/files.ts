@@ -108,6 +108,9 @@ export class Files {
   /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
   readonly #waking = new Map<string, Generator<void | "entry">>();
   tools?: Root;
+  ignored = false;
+  #unchecked = false;
+
   readonly #get;
   readonly #put;
   readonly #names;
@@ -138,6 +141,17 @@ export class Files {
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${MUCH}, ${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
+  }
+
+  /** A scan can yield to the sender. Hold candidates until Git has checked them, even on a tick
+   * before the next command starts. Never hold loose files in the root or Git's own files. */
+  #candidate(dir: string): boolean {
+    const work = this.tools?.path;
+    if (!work) return false;
+    if (!this.ignored) return !!toolFolder(work, dir);
+    if (!dir.startsWith(work + "/") || (dir.slice(work.length) + "/").includes("/.git/")) return false;
+    this.#unchecked = true;
+    return true;
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -425,7 +439,7 @@ export class Files {
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
         if (waits) next.held = WAITS;
-        else if (next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+        else if (next.lot && this.#candidate(dir)) next.held = LATER;
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
       // A new folder may well get the number of the one before it.
@@ -529,7 +543,7 @@ export class Files {
       else if (unread) next.held = 0;
     }
     if (waits && next.held !== UNREAD) next.held = WAITS;
-    else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+    else if (!next.held && next.lot && this.#candidate(dir)) next.held = LATER;
     this.#put.run(next);
     return false;
   }
@@ -563,8 +577,8 @@ export class Files {
   #gone(path: string, row: Row, lot: number): void {
     const { db } = this.state;
     // Include the folder itself. During a long rm we may see its children disappear first.
-    const held = this.tools && toolFolder(this.tools.path, row.kind === "dir" ? path : row.dir) ? LATER : 0;
-    // A parent removed outside the tool folder takes its pending removals with it.
+    const held = this.#candidate(row.kind === "dir" ? path : row.dir) ? LATER : 0;
+    // A parent removal takes its pending removals with it.
     const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
     if (row.kind === "dir") db.query(`${set} ${IN_IT}`).run({ lot, path });
@@ -748,19 +762,17 @@ export class Files {
     return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
   }
 
-  /** Size of each tool folder at rest, or just of its outstanding changes. */
-  #candidates(work: Root, changes: boolean): Map<string, number> {
-    const { db } = this.state;
+  /** At rest, only known tool folders. While another command runs any ancestor below the
+   * checkout may be ignored, even when the changed files are spread among small subfolders. */
+  #candidates(work: Root, changes: boolean, concurrent = false): Map<string, number> {
     const candidates = new Map<string, number>();
-    const removed = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ? AND kind = 'gone'`);
     const rows = changes ? `held = ${LATER}` : "kind != 'gone'";
-    for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE ${rows} GROUP BY dir`).iterate()) {
-      const path = toolFolder(work.path, dir);
-      if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
-      // The parent of a removed tool folder isn't in it. Several may be siblings, even empty ones.
-      else if (changes) for (const { name } of removed.all(dir)) {
-        const root = toolFolder(work.path, `${dir}/${name}`);
-        if (root && !candidates.has(root)) candidates.set(root, 0);
+    for (const { dir, size } of this.state.db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE ${rows} GROUP BY dir`).iterate()) {
+      if (concurrent) {
+        for (let path = dir; path.startsWith(work.path + "/"); path = split(path).dir) candidates.set(path, (candidates.get(path) ?? 0) + size);
+      } else {
+        const path = toolFolder(work.path, dir);
+        if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
       }
     }
     return candidates;
@@ -854,16 +866,36 @@ export class Files {
 
   /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
    * whole directory forward. Small changes go with the command even when they are ignored. */
-  async prioritize(owner: Owner | undefined, later: boolean): Promise<void> {
+  async prioritize(owner: Owner | undefined, later: boolean, concurrent = false): Promise<void> {
+    this.#unchecked = false;
     if (!this.#later) return;
     const { db } = this.state;
     const work = this.tools;
-    const candidates = later && work ? this.#candidates(work, true) : new Map<string, number>();
+    const candidates = later && work ? this.#candidates(work, true, this.ignored && concurrent) : new Map<string, number>();
     const keep = work ? await this.#ignored(work, owner, largeFolders(candidates)) : new Set<string>();
-    db.transaction(() => {
-      if (!keep.size) db.query(RELEASE).run({ lot: this.lot() });
-      else for (const path of candidates.keys()) if (!keep.has(path)) db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.lot() });
-    })();
+    if (!keep.size) {
+      db.query(RELEASE).run({ lot: this.lot() });
+      return;
+    }
+    // Candidates can overlap. Release direct children only outside the selected trees, keeping
+    // a removed root with its descendants even though its own row belongs to its parent.
+    const release: string[] = [];
+    outer: for (const { dir } of db.query<{ dir: string }, []>(`SELECT DISTINCT dir FROM file WHERE held = ${LATER}`).iterate()) {
+      for (let path = dir; path; path = split(path).dir) if (keep.has(path)) continue outer;
+      release.push(dir);
+    }
+    if (release.length) db.query(`${RELEASE} AND dir IN (SELECT value FROM json_each($dirs))
+      AND (kind != 'gone' OR dir || '/' || name NOT IN (SELECT value FROM json_each($keep)))`).run({ lot: this.lot(), dirs: JSON.stringify(release), keep: JSON.stringify([...keep]) });
+  }
+
+  /** Keep streaming ordinary changes during a long command without polling Git on idle ticks.
+   * True when a background copy must start even if the command never ends. */
+  async stream(owner: Owner | undefined): Promise<boolean> {
+    const pending = this.ignored && this.pending;
+    await this.look(false);
+    if (!this.#unchecked) return false;
+    await this.prioritize(owner, true, true);
+    return !pending && this.pending;
   }
 
   /** One outgoing entry covers the whole removal, including when a refused edit brings it

@@ -612,7 +612,7 @@ export class FakeKeeper {
   /** Takes the workspace over from the one that had it. */
   constructor(
     readonly record: FakeRecord,
-    readonly options: { entriesAPiece?: number; also?: string[]; tools?: boolean } = {},
+    readonly options: { entriesAPiece?: number; also?: string[]; tools?: boolean; ignored?: boolean } = {},
   ) {
     this.holder = ++record.holder;
   }
@@ -642,7 +642,7 @@ export class FakeKeeper {
       },
     });
     const { disk, us, own } = this.record;
-    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own, ...(this.options.tools && { tools: true }), ...(this.options.also && { also: this.options.also }) } satisfies Placeward));
+    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own, ...(this.options.tools && { tools: true }), ...(this.options.ignored && { ignored: true }), ...(this.options.also && { also: this.options.also }) } satisfies Placeward));
   }
 
   /** The place's disk is gone and another is ordered: what had been sent there may have run, and isn't run again. */

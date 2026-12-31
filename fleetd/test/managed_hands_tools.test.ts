@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { keeperward } from "../src/shared/managed/operation.ts";
+import { Reader } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, alike, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -17,6 +19,117 @@ const remove = `rm -rf ${folder}`;
 const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
+  test("a short command passes a gigabyte of ignored test files while their writer is running", async () => {
+    const a = await setup({ returnBytes: Infinity });
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    // Stall the first piece of test data. On a keeper that pulls it later the short command never waits for it.
+    const [keeper, computer] = link();
+    const stalled = Promise.withResolvers<void>();
+    const reader = new Reader(keeperward);
+    a.place.join({
+      ...computer,
+      send(bytes) {
+        const { message } = reader.push(bytes)[0]!;
+        if (message.t === "lot" && message.entries.some((e) => e.path.endsWith(".db"))) return stalled.promise;
+        computer.send(bytes);
+      },
+    });
+    a.keeper.join(a.copy.beside(keeper, a.record));
+    a.begin("tests", `set -e
+git init -q
+echo scratch/ > .gitignore
+mkdir -p packages/a/scratch
+python3 - <<'PY'
+for n in range(1100):
+    with open('packages/a/scratch/%d.db' % n, 'wb') as f: f.truncate(1000000)
+PY
+touch ../ready
+until test -f ../go; do sleep .01; done`);
+    await waitFor(() => existsSync(a.dir + "/ready"), 10_000);
+    const start = Date.now();
+    a.begin("short", "echo new > result; git add result; git -c user.email=a@example.org -c user.name=test commit -qm result");
+    try {
+      expect(await a.end("short", 5_000)).toEqual({ ...OK, left: "size" });
+    } finally {
+      stalled.resolve();
+    }
+    expect(Date.now() - start).toBeLessThan(5_000);
+    expect(a.op("short").end?.tools).toBe(true);
+    expect(a.has("result")).toBe("new\n");
+    expect(a.has(".git/HEAD")).toBeTruthy();
+    expect(a.has("packages/a/scratch/0.db")).toBeUndefined();
+  }, 20_000);
+
+  test("a watcher lets ignored changes follow, protects edits and saves the rest at its own exit", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    a.join();
+    a.begin("watch", `set -e
+git init -q
+printf 'scratch/\\nsmall/\\ntracked/\\nnested/\\n.env\\n' > .gitignore
+mkdir -p scratch/a scratch/b small tracked nested
+git init -q nested/repo
+echo saved > tracked/file
+git add -f tracked/file
+truncate -s 600K scratch/a/one scratch/b/two
+truncate -s 2M .env tracked/db nested/db
+echo small > small/one
+echo command > scratch/version
+touch ../ready
+until test -f ../go; do sleep .01; done`);
+    await waitFor(() => existsSync(a.dir + "/ready"), 5_000);
+    a.begin("short", "mkdir -p src; echo code > src/new");
+    expect(await a.end("short")).toEqual({ ...OK, left: "size" });
+    expect(a.has("src/new")).toBe("code\n");
+    expect(a.has("small/one")).toBe("small\n");
+    for (const file of [".env", "tracked/db", "nested/db"]) expect(a.has(file)?.length).toBe(2 << 20);
+    expect(a.has("scratch/version")).toBeUndefined();
+    a.edit({ [a.file("scratch/version")]: "stale", [a.file("scratch/program")]: "mine" });
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    expect([...a.record.refused.values()]).toEqual([[a.file("scratch/version")]]);
+    expect(a.read("scratch/program")).toBe("mine");
+    expect(a.read("scratch/version")).toBe("command\n");
+    const next = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(next), 5_000);
+    expect(a.has("scratch/a/one")?.length).toBe(600 << 10);
+    a.begin("more", "truncate -s 2M scratch/last");
+    await a.end("more");
+    expect(a.has("scratch/last")).toBeUndefined();
+    writeFileSync(a.dir + "/go", "");
+    expect(await a.end("watch")).toEqual(OK);
+    expect(a.has("scratch/last")?.length).toBe(2 << 20);
+    expect(a.has("scratch/program")).toBe("mine");
+    expect(a.has("scratch/version")).toBe("command\n");
+  }, 20_000);
+
+  test("a watcher starts a background copy without any command ending", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    let pending = false;
+    a.join((head) => {
+      if (head.t === "home" && head.tools) pending = true;
+      return undefined;
+    });
+    a.begin("watch", "git init -q; echo out/ > .gitignore; mkdir out; truncate -s 2M out/db; sleep 60");
+    await waitFor(() => pending, 5_000);
+    expect(a.has("out/db")).toBeUndefined();
+    const next = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(next), 5_000);
+    expect(a.has("out/db")?.length).toBe(2 << 20);
+    expect(a.op("watch").end).toBeUndefined();
+  }, 15_000);
+
+  test("a keeper that only knows about packages waits for other ignored folders even during a build", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("build", "touch ../ready; sleep 60");
+    await waitFor(() => existsSync(a.dir + "/ready"), 5_000);
+    a.begin("other", "git init -q; echo scratch/ > .gitignore; mkdir scratch; truncate -s 2M scratch/db");
+    expect(await a.end("other")).toEqual(OK);
+    expect(a.has("scratch/db")?.length).toBe(2 << 20);
+  });
+
   test("the removal returns before the box takes a single folder deletion, even across a restart", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
