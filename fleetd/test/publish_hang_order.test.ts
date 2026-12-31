@@ -181,7 +181,7 @@ test.concurrent("a build whose release another run of its commit put out, unlist
   offers(first!, "0.9.12");
   for (const p of [first!, second!]) for (const [, url] of p.releases.edge!["latest-mac.yml"]!.matchAll(/build-0\.9\.12\/(\S+)/g)) expect(p.releases["build-0.9.12"]).toHaveProperty([url!]);
   // Listed and on edge, the other run leaves every copy alone, including nightly.
-  expect(second!.status).toBe(0);
+  expect([second!.status, second!.log]).toEqual([1, expect.stringContaining("retry with the original artifacts")]);
   expect(second!.releases).toEqual(first!.releases);
 });
 
@@ -209,6 +209,23 @@ test.concurrent("a retry finishes edge when its release.signed went up but relea
   offers(recovered!, "0.9.12");
   expect(signed(recovered!, "rollout")).toBe(signed(failed!, "rollout"));
 });
+
+for (const [name, hang] of [
+  ["edge", "before 99 api -X PATCH */releases/edge/* -f name=old-*-SHA256SUMS "],
+  ["nightly", "before 99 release upload nightly */next-*-fleetd-bun-linux-x64 "],
+] as const) {
+  test.concurrent(`a retry repairs ${name} even when both edge release files are current`, async () => {
+    const [, failed, retry] = await again(name, [["files"], ["out", hang], ["out"]]);
+    expect([failed!.status, consistent(failed!).release.build, retry!.status]).toEqual([1, "0.9.12", 0]);
+    offers(retry!, "0.9.12");
+    for (const tag of ["edge", "nightly"]) {
+      const files = retry!.releases[tag]!;
+      const sum = new Bun.CryptoHasher("sha256").update(files["fleetd-bun-linux-x64"]!).digest("hex");
+      expect(files.SHA256SUMS).toContain(`${sum}  fleetd-bun-linux-x64\n`);
+    }
+    expect(signed(retry!, "rollout")).toBe(signed(failed!, "rollout"));
+  });
+}
 
 test.concurrent("a build whose files don't all go up stays a draft, unlisted", async () => {
   const [, , out] = await again("short", [["files"], ["files", "before 99 release upload build-0.9.12 "], ["out", "before 99 release upload build-0.9.12 "]]);
