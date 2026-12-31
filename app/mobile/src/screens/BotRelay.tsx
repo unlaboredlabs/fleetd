@@ -50,6 +50,8 @@ const setRunOpen = (run: RelayRun, open: boolean) => {
   openRunsSnapshot = new Set(runsOpen);
   for (const l of runListeners) l();
 };
+/** Opens or closes a folded bot-to-bot run. */
+export const setRelayRunOpen = (run: RelayRun, open: boolean): void => setRunOpen(run, open);
 /** The currently expanded bot-to-bot runs, so the thread omits hidden rows while a run is folded. */
 export const useOpenRelayRuns = (): ReadonlySet<string> => useSyncExternalStore(onRuns, () => openRunsSnapshot);
 /** Expands a folded bot-to-bot run (for a search hit, pin or link into one of its texts). */
@@ -106,7 +108,16 @@ interface RelayProps {
  * A text with another bot, or one of a run of them (`relays`): the run's first row draws its one line, and each row its
  * text once the line is opened. `lit`: the chat went to this text (a search, a link), which opens its run.
  */
-export function BotRelayRow({ relays, lit, ...text }: RelayProps & { relays?: RelayRun | undefined; lit?: boolean | undefined }) {
+export function BotRelayRow({
+  relays,
+  lit,
+  onToggleRun,
+  ...text
+}: RelayProps & {
+  relays?: RelayRun | undefined;
+  lit?: boolean | undefined;
+  onToggleRun?: ((run: RelayRun, open: boolean) => void) | undefined;
+}) {
   const open = useRunOpen(relays);
   // Once per time it is lit: folded again while still lit, it stays folded.
   const litOnce = useRef(false);
@@ -123,14 +134,24 @@ export function BotRelayRow({ relays, lit, ...text }: RelayProps & { relays?: Re
   if (!relays.head) return open ? <RelayText {...text} afterRelay /> : null;
   return (
     <>
-      <RelayRunLine run={relays} open={open} afterRelay={text.afterRelay} />
+      <RelayRunLine run={relays} open={open} afterRelay={text.afterRelay} onToggle={onToggleRun} />
       {open ? <RelayText {...text} afterRelay /> : null}
     </>
   );
 }
 
 /** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
-function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean; afterRelay: boolean }) {
+function RelayRunLine({
+  run,
+  open,
+  afterRelay,
+  onToggle,
+}: {
+  run: RelayRun;
+  open: boolean;
+  afterRelay: boolean;
+  onToggle?: ((run: RelayRun, open: boolean) => void) | undefined;
+}) {
   const bot = useHubSelect((s) => {
     if (s.projects === undefined) return undefined;
     const bots = Object.values(s.projects);
@@ -142,7 +163,8 @@ function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean;
       <Pressable
         onPress={() => {
           haptics.tap();
-          setRunOpen(run, !open);
+          if (onToggle !== undefined) onToggle(run, !open);
+          else setRunOpen(run, !open);
         }}
         hitSlop={8}
         accessibilityRole="button"

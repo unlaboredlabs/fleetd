@@ -518,7 +518,7 @@ export const needsOlderToFill = (
   viewportHeight: number,
   chat: { readonly loaded: boolean; readonly hasOlder: boolean; readonly loadingOlder: boolean },
   blocked: boolean,
-): boolean => !blocked && chat.loaded && chat.hasOlder && !chat.loadingOlder && viewportHeight > 0 && contentHeight > 0 && contentHeight < viewportHeight;
+): boolean => !blocked && chat.loaded && chat.hasOlder && !chat.loadingOlder && viewportHeight > 0 && contentHeight > 0 && contentHeight <= viewportHeight + 1;
 
 /**
  * The rows with each given screen's card where it stands (the few asking for the person now: screen.ts chatScreens):
@@ -933,8 +933,23 @@ export const AT_NEWEST = 1;
  * reading and spring them, so a slow scroll up from the newest end kept sliding back. At the newest end, a long reply
  * streaming in (`tall`) is followed until its first line reaches the bar, then held there.
  */
-export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefined): number | undefined =>
-  away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
+export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefined, anchor?: number | undefined): number | undefined =>
+  anchor !== undefined ? anchor : away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
+
+/**
+ * Where to put an inverted thread's offset after closing an expanded bot-to-bot run: back to `newest` when the run
+ * sits at the newest end, otherwise shifted by how much the content shrank so the collapsed line and messages above
+ * stay in place even when native maintainVisibleContentPosition skips a removed anchor row.
+ */
+export const closeRelayOffset = (
+  before: { readonly y: number; readonly length: number; readonly atNewest: boolean },
+  afterLength: number,
+  newest: number,
+): number | undefined => {
+  if (before.atNewest) return newest;
+  const shrunk = before.length - afterLength;
+  return shrunk > 0.5 ? Math.max(newest, before.y - shrunk) : undefined;
+};
 
 /** The lead's messages that came in after `seq` (the button down's count), or none without one. */
 export const arrivedSince = (items: readonly ChatItem[], seq: number | null): number =>

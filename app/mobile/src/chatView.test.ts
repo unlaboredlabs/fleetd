@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, foldedRunOf, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, closeRelayOffset, foldedRunOf, holdFrom, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -196,12 +196,23 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   expect(split[0]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
   expect(split[2]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
 
-  // A page that folds shorter than the screen fetches older history while more exists.
+  // A page that folds shorter than (or equal to, under flexGrow: 1) the screen fetches older history while more exists.
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(true);
+  expect(needsOlderToFill(874, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(true);
   expect(needsOlderToFill(900, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(false);
-  expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: false, loadingOlder: false }, false)).toBe(false);
+  expect(needsOlderToFill(874, 874, { loaded: true, hasOlder: false, loadingOlder: false }, false)).toBe(false);
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: true }, false)).toBe(false);
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, true)).toBe(false);
+
+  // Expanding a folded line at the newest end anchors that row in maintainVisibleContentPosition, and closing it
+  // restores the thread offset so the collapsed line and messages above stay in view.
+  expect(holdFrom(false, false, undefined)).toBeUndefined();
+  expect(holdFrom(false, false, undefined, 0)).toBe(0);
+  expect(holdFrom(false, false, undefined, 2)).toBe(2);
+  expect(closeRelayOffset({ y: 1200, length: 6200, atNewest: true }, 4900, 0)).toBe(0);
+  expect(closeRelayOffset({ y: 3500, length: 8000, atNewest: false }, 6800, 0)).toBe(2300);
+  expect(closeRelayOffset({ y: 800, length: 8000, atNewest: false }, 6800, 0)).toBe(0);
+  expect(closeRelayOffset({ y: 3500, length: 8000, atNewest: false }, 8000, 0)).toBeUndefined();
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {
