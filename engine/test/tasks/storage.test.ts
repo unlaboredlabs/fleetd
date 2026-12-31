@@ -43,7 +43,7 @@ async function free(tx: Tx, n: number): Promise<boolean> {
   const [row] = await tx<{ version: string }[]>`select xmin::text as version from tasks where n = ${n}`;
   const [waits] = await tx`select 1 from jobs j join tasks h on h.n = substring(j.data ->> 'task' from '^T([0-9]+)$')::bigint
     where j.kind = ${HELPER_ANSWER} and j.data ->> 'at' = h.ended_at and h.data ->> 'helperOf' = ${`T${n}`}`;
-  const may = await releasable(tx, "devbox", Number(link!.link_id), { thread_id: `s${n}`, n: String(n), version: row!.version, previous: false }, new Date(NOW).toISOString());
+  const may = await releasable(tx, { n: String(n), version: row!.version }, new Date(NOW).toISOString(), { machine: "devbox", link: Number(link!.link_id) });
   expect(may).toBe(!waits);
   return may;
 }
