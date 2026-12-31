@@ -578,14 +578,15 @@ export class Tree {
   }
 
   /** Gives a file its mode and time, if it still is what it was: a command may write to it or swap it at any moment. Says what it is then. */
-  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs"> | undefined {
+  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs"> | undefined {
     const file = this.#file(path);
     if (!file) return undefined;
     try {
       const { ino, size, mtimeMs } = file.stat;
       if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtime(was.mtimeMs, mtimeMs)) return undefined;
       this.#call(() => dress(self(file.held), mode, mtime), file.held);
-      return { ino, size, mtimeMs: fstatSync(file.held).mtimeMs };
+      const after = fstatSync(file.held);
+      return { ino, size, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };
     } finally {
       closeSync(file.held);
     }

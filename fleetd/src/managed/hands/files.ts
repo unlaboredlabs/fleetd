@@ -40,9 +40,9 @@ export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; m
 
 /** What an incoming lot already put on disk, in case its SQLite row rolled back or hadn't run before an error. */
 export type Placed =
-  | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; seen: number }
+  | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; ino?: number; ctime?: number; seen: number }
   | { kind: "link"; size: number; hash: string; seen: number }
-  | { kind: "dir"; mode: number; seen: number }
+  | { kind: "dir"; mode: number; prev?: number; seen: number }
   | { kind: "gone"; seen: number };
 
 const isSqliteError = (e: unknown): boolean => {
@@ -82,6 +82,10 @@ export class Files {
   readonly #placed = new Map<string, Placed>();
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
+  /** Paths cleared from disk (with their descendants) whose `drop` hasn't committed yet. */
+  readonly #cleared = new Map<string, number>();
+  /** Cleared paths whose `drop` ran in the current `steps` transaction slice. */
+  readonly #clearedInSlice = new Set<string>();
   readonly #get;
   readonly #put;
   readonly #names;
@@ -127,12 +131,28 @@ export class Files {
 
   placed(path: string, entry: Placed): void {
     this.#placed.set(path, entry);
+    this.#inSlice.delete(path);
   }
   unplaced(path: string): void {
     this.#placed.delete(path);
   }
+  cleared(path: string, seen: number): void {
+    const prev = this.#cleared.get(path);
+    if (prev === undefined || seen > prev) this.#cleared.set(path, seen);
+    this.#clearedInSlice.delete(path);
+  }
   clearPlaced(): void {
     this.#placed.clear();
+    this.#cleared.clear();
+  }
+  #clearedSeen(path: string): number | undefined {
+    if (!this.#cleared.size) return undefined;
+    let best: number | undefined;
+    for (let at = path; at && !this.tree.roots.includes(at); at = split(at).dir) {
+      const seen = this.#cleared.get(at);
+      if (seen !== undefined && (best === undefined || seen > best)) best = seen;
+    }
+    return best;
   }
   isUnreadable(path: string): boolean {
     return unreadable(this.get(path)?.held);
@@ -148,6 +168,7 @@ export class Files {
     let hasError = false;
     const part = this.state.db.transaction((until: number): boolean => {
       this.#inSlice.clear();
+      this.#clearedInSlice.clear();
       for (let n = 0; ; n++) {
         let next: IteratorResult<void>;
         try {
@@ -172,6 +193,8 @@ export class Files {
         const done = part(performance.now() + TURN_MS);
         for (const path of this.#inSlice) this.#placed.delete(path);
         this.#inSlice.clear();
+        for (const path of this.#clearedInSlice) this.#cleared.delete(path);
+        this.#clearedInSlice.clear();
         if (hasError) {
           this.notices.lost = true;
           throw failed;
@@ -181,6 +204,7 @@ export class Files {
       }
     } catch (e) {
       this.#inSlice.clear();
+      this.#clearedInSlice.clear();
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
       throw e;
@@ -257,6 +281,7 @@ export class Files {
         this.notices.lost = false;
         this.notices.paths.clear();
         if (!(await this.steps(this.#walks(all, () => this.lot()), mode))) return false;
+        this.clearPlaced();
         this.state.walked();
       }
       if (all) {
@@ -340,11 +365,18 @@ export class Files {
     const kind = st && kindOf(st);
     const placed = this.#placed.get(path);
     if (!st || !kind) {
-      if (placed?.kind === "gone") {
+      if (placed?.kind === "gone" && (!row || !this.newer(row, placed.seen))) {
         this.drop(path, placed.seen);
         return false;
       }
       if (placed) this.#inSlice.add(path);
+      else {
+        const cleared = this.#clearedSeen(path);
+        if (cleared !== undefined && (!row || !this.newer(row, cleared))) {
+          this.drop(path, cleared);
+          return false;
+        }
+      }
       if (row && row.kind !== "gone") this.#gone(path, row, lot());
       return false;
     }
@@ -359,7 +391,7 @@ export class Files {
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
     const waits = !!this.#part(path);
     if (kind === "dir") {
-      if (placed?.kind === "dir" && (!was || was.lot === 0) && (placed.mode === mode || placed.mode === -1)) {
+      if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && (placed.mode === mode || placed.prev === mode)) {
         this.#inSlice.add(path);
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
         this.#put.run({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
@@ -420,11 +452,14 @@ export class Files {
     }
     if (
       placed &&
+      (!row || !this.newer(row, placed.seen)) &&
       ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && sameMtime(placed.mtime, st.mtimeMs)) ||
         (kind === "link" && placed.kind === "link" && placed.size === st.size))
     ) {
+      const sameIdentity =
+        kind === "file" && placed.kind === "file" && placed.ino !== undefined && placed.ino === st.ino && placed.ctime === st.ctimeMs && was?.ino === st.ino && was.size === st.size;
       const hash = st.size === 0 ? null : (yield* getHash()) ?? null;
-      if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
+      if (st.size === 0 || (placed.hash !== null && hash === placed.hash) || (placed.hash === null && sameIdentity)) {
         if (hashedContent) {
           try {
             const after = this.tree.stat(path);
@@ -435,7 +470,8 @@ export class Files {
         }
         this.#inSlice.add(path);
         if (row?.kind === "dir") this.drop(path, placed.seen);
-        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash, lot: 0, bytes: 0, held: 0, went: 0 });
+        const young = placed.hash === null && sameIdentity && now - st.ctimeMs < YOUNG_MS ? 1 : 0;
+        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young, hash, lot: 0, bytes: 0, held: 0, went: 0 });
         return false;
       }
     }
@@ -561,7 +597,8 @@ export class Files {
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
   drop(path: string, seen: number): void {
     this.state.db.query(`DELETE FROM file WHERE (kind != 'gone' OR lot <= $seen) AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, seen, ...split(path) });
-    this.#inSlice.add(path);
+    if (this.#placed.get(path)?.kind === "gone") this.#inSlice.add(path);
+    if (this.#cleared.has(path)) this.#clearedInSlice.add(path);
   }
 
   /** Stays as it is here though the keeper's lot had something else, which it has recorded: our next lot says all of it.
@@ -626,6 +663,14 @@ export class Files {
   sent(row: Row, hash: string): void {
     if (!this.#hasRoom()) return;
     this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, row.dir, row.name, row.ino, row.bytes);
+  }
+  /** Records hashes of a piece's sent entries in one transaction so small files don't commit one WAL frame each. */
+  sentMany(entries: readonly { row: Row; hash: string }[]): void {
+    if (!entries.length || !this.#hasRoom()) return;
+    const update = this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?");
+    this.state.db.transaction(() => {
+      for (const { row, hash } of entries) update.run(hash, row.dir, row.name, row.ino, row.bytes);
+    })();
   }
 
   /** What has changed in a lot past `after`; a folder comes before what is in it. */

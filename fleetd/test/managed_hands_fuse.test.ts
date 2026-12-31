@@ -962,6 +962,371 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
     expect(lstatSync(h.file("s")).mode & 0o777).toBe(0o755);
     expect(h.state.meta.own).toBe(0);
   });
+
+  test("failed lot after creating new/read-only dirs, chmodding local dir, clearing+recreating dir, or `same` with null hash leaves no phantom local changes", async () => {
+    // 1a. SQLITE_FULL after read-only dir + implicit parent dir (`#way`) -> look(true) -> superseded lot replaces `newdir` and sets `ro` to 0o555.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      const origPut = h.files.put.bind(h.files);
+      let fail = true;
+      h.files.put = (p, ...a) => {
+        if (fail && p === h.file("b")) {
+          fail = false;
+          throw errno("SQLITE_FULL");
+        }
+        return origPut(p, ...a);
+      };
+      const lot2 = [
+        { entry: { path: h.file("ro"), kind: "dir" as const, size: 0, mode: 0o555 }, bytes: new Uint8Array(0) },
+        h.entry("newdir/a", "hi"),
+        h.entry("b", "b"),
+      ];
+      await expect(h.applyLot(lot2, { no: 2, after: 1, seen: 0 })).rejects.toThrow("SQLITE_FULL");
+      await h.files.look(true);
+      expect(h.state.meta.own).toBe(0);
+      expect(h.collectOutgoing()).toEqual([]);
+
+      const lot3 = [
+        { entry: { path: h.file("ro"), kind: "dir" as const, size: 0, mode: 0o555 }, bytes: new Uint8Array(0) },
+        h.entry("newdir", "file"),
+        h.entry("b", "b"),
+      ];
+      expect(await h.applyLot(lot3, { no: 3, after: 1, seen: 0 })).toEqual([]);
+      expect(lstatSync(h.file("ro")).mode & 0o777).toBe(0o555);
+      expect(readFileSync(h.file("newdir"), "utf8")).toBe("file");
+      chmodSync(h.file("ro"), 0o755);
+    }
+
+    // 1b. EIO in tree.mode after #make created newdir -> look(true) -> superseded lot deletes newdir.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      const origMode = h.tree.mode.bind(h.tree);
+      let fail = true;
+      h.tree.mode = (p, m) => {
+        if (fail && p === h.file("newdir")) {
+          fail = false;
+          throw errno("EIO");
+        }
+        return origMode(p, m);
+      };
+      await expect(
+        h.applyLot([{ entry: { path: h.file("newdir"), kind: "dir", size: 0, mode: 0o755 }, bytes: new Uint8Array(0) }], { no: 2, after: 1, seen: 0 }),
+      ).rejects.toThrow("EIO");
+      await h.files.look(true);
+      expect(h.state.meta.own).toBe(0);
+      expect(h.collectOutgoing()).toEqual([]);
+      expect(await h.applyLot([h.entry("newdir", null)], { no: 3, after: 1, seen: 0 })).toEqual([]);
+      expect(existsSync(h.file("newdir"))).toBe(false);
+    }
+
+    // 2. Keeper chmod on previously locally-created dir (`was.lot > 0 <= seen`) + SQLITE_FULL -> look(true) -> superseded delete succeeds.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      mkdirSync(h.file("d"), { mode: 0o755 });
+      await h.files.look(true);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+      expect(h.files.get(h.file("d"))!.lot).toBe(seen);
+
+      const origPut = h.files.put.bind(h.files);
+      let fail = true;
+      h.files.put = (p, ...a) => {
+        if (fail && p === h.file("b")) {
+          fail = false;
+          throw errno("SQLITE_FULL");
+        }
+        return origPut(p, ...a);
+      };
+      await expect(
+        h.applyLot(
+          [{ entry: { path: h.file("d"), kind: "dir", size: 0, mode: 0o700 }, bytes: new Uint8Array(0) }, h.entry("b", "x")],
+          { no: 2, after: 1, seen },
+        ),
+      ).rejects.toThrow("SQLITE_FULL");
+      await h.files.look(true);
+      expect(h.state.meta.own).toBe(seen);
+      expect(h.collectOutgoing()).toEqual([]);
+      expect(await h.applyLot([h.entry("d", null)], { no: 3, after: 1, seen })).toEqual([]);
+      expect(existsSync(h.file("d"))).toBe(false);
+    }
+
+    // 3. Clearing a dir and recreating it in the same lot (`[d: gone, d/new: file]`) + SQLITE_FULL -> look(true) -> superseded restore of `d/old` succeeds,
+    //    and a real command deleting `d/new` AFTER look(true) is still detected!
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      mkdirSync(h.file("d/sub"), { recursive: true });
+      writeFileSync(h.file("d/old"), "old");
+      writeFileSync(h.file("d/sub/deep"), "deep");
+      await Bun.sleep(30);
+      await h.files.look(true);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+
+      const origPut = h.files.put.bind(h.files);
+      let fail = true;
+      h.files.put = (p, ...a) => {
+        if (fail && p === h.file("b")) {
+          fail = false;
+          throw errno("SQLITE_FULL");
+        }
+        return origPut(p, ...a);
+      };
+      await expect(
+        h.applyLot([h.entry("d", null), h.entry("d/new", "new"), h.entry("b", "b")], { no: 2, after: 1, seen }),
+      ).rejects.toThrow("SQLITE_FULL");
+      await h.files.look(true);
+      expect(h.state.meta.own).toBe(seen);
+      expect(h.collectOutgoing()).toEqual([]);
+      expect(h.files.get(h.file("d/old"))).toBeUndefined();
+      expect(h.files.get(h.file("d/sub/deep"))).toBeUndefined();
+
+      // Superseded lot restores `d/old` without refusal.
+      expect(await h.applyLot([h.entry("d/old", "restored")], { no: 3, after: 1, seen })).toEqual([]);
+      expect(readFileSync(h.file("d/old"), "utf8")).toBe("restored");
+
+      // After recovery walk cleared `#cleared`, a real command deleting `d/new` must be detected as a local deletion!
+      unlinkSync(h.file("d/new"));
+      await h.files.look(true);
+      expect(h.state.meta.own).toBeGreaterThan(seen);
+      expect(h.files.get(h.file("d/new"))?.kind).toBe("gone");
+    }
+
+    // 4. `kind: "same"` on a non-empty file whose SQLite hash is null + SQLITE_FULL -> look(true) -> retry & superseded edit succeed,
+    //    while a real command edit to the same file after rollback still wins.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      writeFileSync(h.file("s.sh"), "#!/bin/sh\necho hi\n", { mode: 0o644 });
+      writeFileSync(h.file("s2.sh"), "#!/bin/sh\necho ok\n", { mode: 0o644 });
+      await Bun.sleep(30);
+      await h.files.look(true);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+      expect(h.files.get(h.file("s.sh"))!.hash).toBeNull();
+      expect(h.files.get(h.file("s2.sh"))!.hash).toBeNull();
+
+      const origPut = h.files.put.bind(h.files);
+      let fail = true;
+      h.files.put = (p, ...a) => {
+        if (fail && p === h.file("b")) {
+          fail = false;
+          throw errno("SQLITE_FULL");
+        }
+        return origPut(p, ...a);
+      };
+      const lot2 = [
+        { entry: { path: h.file("s.sh"), kind: "same" as const, size: 0, mode: 0o755, mtime: 1_700_000_000_000 }, bytes: new Uint8Array(0) },
+        { entry: { path: h.file("s2.sh"), kind: "same" as const, size: 0, mode: 0o755, mtime: 1_700_000_000_000 }, bytes: new Uint8Array(0) },
+        h.entry("b", "b"),
+      ];
+      await expect(h.applyLot(lot2, { no: 2, after: 1, seen })).rejects.toThrow("SQLITE_FULL");
+
+      // Command edits `s2.sh` in-place with the SAME size and SAME mtime after rollback -> must still win!
+      writeFileSync(h.file("s2.sh"), "#!/bin/sh\necho NO\n");
+      utimesSync(h.file("s2.sh"), 1_700_000_000, 1_700_000_000);
+
+      await h.files.look(true);
+      expect(h.files.get(h.file("s.sh"))!.lot).toBe(0);
+      expect(h.files.get(h.file("s2.sh"))!.lot).toBeGreaterThan(seen);
+
+      // Superseded edit to `s.sh` succeeds; `s2.sh` is refused because a command genuinely changed it.
+      const refused = await h.applyLot([h.entry("s.sh", "agent-edited\n"), h.entry("s2.sh", "keeper-over-cmd\n"), h.entry("b", "b")], { no: 3, after: 1, seen });
+      expect(refused).toEqual([h.file("s2.sh")]);
+      expect(readFileSync(h.file("s.sh"), "utf8")).toBe("agent-edited\n");
+      expect(readFileSync(h.file("s2.sh"), "utf8")).toBe("#!/bin/sh\necho NO\n");
+    }
+  });
+
+  test("mixed lot broken after every single entry with SQLITE_FULL or EIO retries cleanly with nothing refused and nothing sent back", async () => {
+    const buildLot = (h: Awaited<ReturnType<typeof standalone>>) => [
+      h.entry("d", null),
+      h.entry("d/new", "in-recreated-dir"),
+      { entry: { path: h.file("newdir"), kind: "dir" as const, size: 0, mode: 0o755 }, bytes: new Uint8Array(0) },
+      { entry: { path: h.file("rodir"), kind: "dir" as const, size: 0, mode: 0o555 }, bytes: new Uint8Array(0) },
+      { entry: { path: h.file("local-dir"), kind: "dir" as const, size: 0, mode: 0o700 }, bytes: new Uint8Array(0) },
+      { entry: { path: h.file("file-to-dir"), kind: "dir" as const, size: 0, mode: 0o755 }, bytes: new Uint8Array(0) },
+      h.entry("dir-to-file", "now-a-file"),
+      { entry: { path: h.file("script.sh"), kind: "same" as const, size: 0, mode: 0o755, mtime: 1_700_000_005_000 }, bytes: new Uint8Array(0) },
+      h.entry("existing.txt", "updated-file"),
+      h.entry("new.txt", "brand-new"),
+      h.entry("existing-link", "new-target", { kind: "link" }),
+      h.entry("new-link", "brand-link", { kind: "link" }),
+      h.entry("to-remove", null),
+    ];
+
+    const seedState = async (h: Awaited<ReturnType<typeof standalone>>) => {
+      mkdirSync(h.file("d/nested"), { recursive: true });
+      writeFileSync(h.file("d/old"), "old-in-d");
+      writeFileSync(h.file("d/nested/old2"), "old-nested");
+      mkdirSync(h.file("local-dir"), { mode: 0o755 });
+      writeFileSync(h.file("file-to-dir"), "was-a-file");
+      mkdirSync(h.file("dir-to-file"), { recursive: true });
+      writeFileSync(h.file("dir-to-file/inner"), "was-inside-dir");
+      writeFileSync(h.file("script.sh"), "#!/bin/sh\necho v1\n", { mode: 0o644 });
+      writeFileSync(h.file("existing.txt"), "old-file");
+      symlinkSync("old-target", h.file("existing-link"));
+      writeFileSync(h.file("to-remove"), "remove-me");
+      await Bun.sleep(30);
+      await h.files.look(true);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+      return seen;
+    };
+
+    const assertFinal = (h: Awaited<ReturnType<typeof standalone>>, seen: number) => {
+      expect(existsSync(h.file("d/old"))).toBe(false);
+      expect(existsSync(h.file("d/nested"))).toBe(false);
+      expect(readFileSync(h.file("d/new"), "utf8")).toBe("in-recreated-dir");
+      expect(lstatSync(h.file("newdir")).isDirectory()).toBe(true);
+      expect(lstatSync(h.file("newdir")).mode & 0o777).toBe(0o755);
+      expect(lstatSync(h.file("rodir")).isDirectory()).toBe(true);
+      expect(lstatSync(h.file("rodir")).mode & 0o777).toBe(0o555);
+      expect(lstatSync(h.file("local-dir")).mode & 0o777).toBe(0o700);
+      expect(lstatSync(h.file("file-to-dir")).isDirectory()).toBe(true);
+      expect(lstatSync(h.file("file-to-dir")).mode & 0o777).toBe(0o755);
+      expect(readFileSync(h.file("dir-to-file"), "utf8")).toBe("now-a-file");
+      expect(lstatSync(h.file("script.sh")).mode & 0o777).toBe(0o755);
+      expect(readFileSync(h.file("script.sh"), "utf8")).toBe("#!/bin/sh\necho v1\n");
+      expect(readFileSync(h.file("existing.txt"), "utf8")).toBe("updated-file");
+      expect(readFileSync(h.file("new.txt"), "utf8")).toBe("brand-new");
+      expect(readlinkSync(h.file("existing-link"))).toBe("new-target");
+      expect(readlinkSync(h.file("new-link"))).toBe("brand-link");
+      expect(existsSync(h.file("to-remove"))).toBe(false);
+      expect(h.state.meta.own).toBe(seen);
+      expect(h.collectOutgoing()).toEqual([]);
+    };
+
+    const entryCount = 13;
+    // Extra breakpoints: 13 = `last` pass chmod/put on `rodir`, 14 = `#way` chmod/put on recreated `d`.
+    for (const errCode of ["SQLITE_FULL", "EIO"] as const) {
+      for (let failAt = 0; failAt < entryCount + 2; failAt++) {
+        const h = await standalone();
+        try {
+          const seen = await seedState(h);
+          const items = buildLot(h);
+          let failed = false;
+          const origPut = h.files.put.bind(h.files);
+          const origDrop = h.files.drop.bind(h.files);
+          const origMode = h.tree.mode.bind(h.tree);
+
+          if (failAt === entryCount) {
+            // `last` pass on `rodir` (2nd put / chmod 0o555).
+            if (errCode === "SQLITE_FULL") {
+              let roPuts = 0;
+              h.files.put = (p, ...a) => {
+                if (!failed && p === h.file("rodir") && ++roPuts === 2) {
+                  failed = true;
+                  throw errno("SQLITE_FULL");
+                }
+                return origPut(p, ...a);
+              };
+            } else {
+              h.tree.mode = (p, m) => {
+                if (!failed && p === h.file("rodir") && m === 0o555) {
+                  failed = true;
+                  throw errno("EIO");
+                }
+                return origMode(p, m);
+              };
+            }
+          } else if (failAt === entryCount + 1) {
+            // `#way` recreating cleared `d` before `d/new` is put.
+            if (errCode === "SQLITE_FULL") {
+              h.files.put = (p, ...a) => {
+                if (!failed && p === h.file("d")) {
+                  failed = true;
+                  throw errno("SQLITE_FULL");
+                }
+                return origPut(p, ...a);
+              };
+            } else {
+              h.tree.mode = (p, m) => {
+                if (!failed && p === h.file("d")) {
+                  failed = true;
+                  throw errno("EIO");
+                }
+                return origMode(p, m);
+              };
+            }
+          } else {
+            const targetPath = items[failAt]!.entry.path;
+            const targetKind = items[failAt]!.entry.kind;
+            if (errCode === "SQLITE_FULL") {
+              // Fail right when committing the SQLite row for entry `failAt` (after its disk mutation ran).
+              if (targetKind === "gone") {
+                h.files.drop = (p, s) => {
+                  if (!failed && p === targetPath) {
+                    failed = true;
+                    throw errno("SQLITE_FULL");
+                  }
+                  return origDrop(p, s);
+                };
+              } else {
+                h.files.put = (p, ...a) => {
+                  if (!failed && p === targetPath) {
+                    failed = true;
+                    throw errno("SQLITE_FULL");
+                  }
+                  return origPut(p, ...a);
+                };
+              }
+            } else {
+              // EIO: for dir entries with chmod, fail in `tree.mode`; otherwise fail right after disk mutation (before SQLite row).
+              if (targetKind === "dir" && (items[failAt]!.entry.mode! & 0o700) === 0o700) {
+                h.tree.mode = (p, m) => {
+                  if (!failed && p === targetPath) {
+                    failed = true;
+                    throw errno("EIO");
+                  }
+                  return origMode(p, m);
+                };
+              } else if (targetKind === "gone") {
+                h.files.drop = (p, s) => {
+                  if (!failed && p === targetPath) {
+                    failed = true;
+                    throw errno("EIO");
+                  }
+                  return origDrop(p, s);
+                };
+              } else {
+                h.files.put = (p, ...a) => {
+                  if (!failed && p === targetPath) {
+                    failed = true;
+                    throw errno("EIO");
+                  }
+                  return origPut(p, ...a);
+                };
+              }
+            }
+          }
+
+          await expect(h.applyLot(items, { no: 2, after: 1, seen })).rejects.toThrow(errCode);
+          expect(failed).toBe(true);
+
+          // Restore hooks, run full look(true) as #pump would: must produce zero local changes.
+          h.files.put = origPut;
+          h.files.drop = origDrop;
+          h.tree.mode = origMode;
+          await h.files.look(true);
+          expect(h.state.meta.own).toBe(seen);
+          expect(h.collectOutgoing()).toEqual([]);
+
+          // Re-send the exact same lot: nothing refused, nothing sent back, final disk matches completely.
+          const refused = await h.applyLot(buildLot(h), { no: 2, after: 1, seen });
+          expect(refused).toEqual([]);
+          await h.files.look(true);
+          assertFinal(h, seen);
+        } finally {
+          if (existsSync(h.file("rodir"))) chmodSync(h.file("rodir"), 0o755);
+          await h.close();
+        }
+      }
+    }
+  });
 });
 
 describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2nd-path error", () => {

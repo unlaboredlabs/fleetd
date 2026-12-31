@@ -4,7 +4,7 @@
 import { closeSync, readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
-import type { Files } from "./files.ts";
+import type { Files, Row } from "./files.ts";
 import { denied } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
@@ -112,7 +112,12 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   let head = 0;
   /** What this lot has said is no folder: that takes along what was in it. */
   const none = new Set<string>();
+  const hashes: { row: Row; hash: string }[] = [];
   const cut = (last: boolean): Framed<Lot> => {
+    if (hashes.length) {
+      files.sentMany(hashes);
+      hashes.length = 0;
+    }
     const out = { message: { t: "lot" as const, ...lot, piece: piece++, last, entries }, data: Buffer.concat(data) };
     entries = [];
     data = [];
@@ -147,7 +152,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         none.add(path);
       }
       if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
-      else if (target?.length) files.sent(row, target.toString("base64"));
+      else if (target?.length) hashes.push({ row, hash: target.toString("base64") });
     } else if (row.bytes <= lot.after) {
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
@@ -169,7 +174,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
           if (part < parts - 1) yield cut(false);
         }
         none.add(path);
-        if (keep) files.sent(row, hash.toString(16));
+        if (keep) hashes.push({ row, hash: hash.toString(16) });
       } finally {
         closeSync(file.fd);
       }

@@ -9,7 +9,7 @@ import { type Files, pathOf, type Placed, type Row } from "./files.ts";
 import { closeQuietly, denied, O_CLOEXEC, self } from "./libc.ts";
 import { NAMED } from "./notices.ts";
 import { ContentHash, hashBytes } from "./out.ts";
-import { dress, gone, type Known, split, type Tree } from "./tree.ts";
+import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
 import type { Owner } from "./user.ts";
 
 /** What the system says when a folder isn't there any more, or something else is. */
@@ -171,7 +171,8 @@ export class Incoming {
     // A folder that can't be written to gets its rights last, the innermost first.
     for (const { path, mode } of last.reverse()) {
       const dress = function* (): Generator<void, boolean> {
-        files.placed(path, { kind: "dir", mode: mode!, seen: lot.seen });
+        const prev = tree.stat(path);
+        files.placed(path, { kind: "dir", mode: mode!, ...(prev?.isDirectory() ? { prev: prev.mode & 0o777 } : {}), seen: lot.seen });
         tree.mode(path, mode!);
         files.put(path, { kind: "dir", mode });
         return true;
@@ -240,24 +241,41 @@ export class Incoming {
     if (kind === "dir") {
       const mode = entry.mode!;
       const can = (mode & 0o700) === 0o700;
-      files.placed(path, { kind: "dir", mode: can ? mode : -1, seen });
-      try {
-        if (!tree.stat(path)?.isDirectory()) yield* this.#make(path, seen);
-        if (can) tree.mode(path, mode);
-        else last.push(entry);
-      } catch (e) {
-        try {
-          if (!tree.stat(path)?.isDirectory()) files.unplaced(path);
-        } catch {}
-        throw e;
+      let made = false;
+      if (!tree.stat(path)?.isDirectory()) {
+        yield* this.#make(path, seen);
+        made = true;
       }
+      if (can) {
+        files.placed(path, { kind: "dir", mode, ...(made ? { prev: 0o700 } : {}), seen });
+        try {
+          tree.mode(path, mode);
+        } catch (e) {
+          if (!made) {
+            try {
+              const st = tree.stat(path);
+              if (!st?.isDirectory() || (st.mode & 0o777) !== mode) files.unplaced(path);
+            } catch {}
+          }
+          throw e;
+        }
+      } else last.push(entry);
       files.put(path, can ? { kind, mode } : { kind });
     } else if (kind === "same") {
       const prev = files.get(path);
       const { ino, size, mtime: mtimeMs } = prev ?? {};
+      let hash = prev?.hash ?? null;
+      if (!hash && prev && prev.size > 0) {
+        const before = tree.stat(path);
+        if (before?.isFile() && before.ino === ino && before.size === size && sameMtime(mtimeMs!, before.mtimeMs)) {
+          const got = yield* files.hashOf(path);
+          const after = tree.stat(path);
+          if (got && after?.isFile() && after.ino === ino && after.size === size && after.ctimeMs === before.ctimeMs && sameMtime(before.mtimeMs, after.mtimeMs)) hash = got;
+        }
+      }
       const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs });
-      if (now) files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash: prev?.hash ?? null, seen });
-      files.put(path, { kind: "file", ino: 0, ...now }, 1, now ? (prev?.hash ?? null) : null);
+      if (now) files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash, ino: now.ino, ctime: now.ctimeMs, seen });
+      files.put(path, now ? { kind: "file", ino: now.ino, size: now.size, mtimeMs: now.mtimeMs } : { kind: "file", ino: 0 }, 1, now ? hash : null);
     } else {
       const { ino, size, mtimeMs } = lstatSync(from!);
       const goal: Placed =
@@ -294,6 +312,7 @@ export class Incoming {
       } catch {}
       throw e;
     }
+    this.files.cleared(path, seen);
     this.files.drop(path, seen);
   }
 
@@ -301,16 +320,9 @@ export class Incoming {
   *#way(dir: string, seen: number): Generator<void> {
     if (this.tree.has(dir)) return;
     yield* this.#way(split(dir).dir, seen);
-    this.files.placed(dir, { kind: "dir", mode: 0o755, seen });
-    try {
-      yield* this.#make(dir, seen);
-      this.tree.mode(dir, 0o755);
-    } catch (e) {
-      try {
-        if (!this.tree.stat(dir)?.isDirectory()) this.files.unplaced(dir);
-      } catch {}
-      throw e;
-    }
+    yield* this.#make(dir, seen);
+    this.files.placed(dir, { kind: "dir", mode: 0o755, prev: 0o700, seen });
+    this.tree.mode(dir, 0o755);
     this.files.put(dir, { kind: "dir", mode: 0o755 });
   }
 
@@ -318,8 +330,16 @@ export class Incoming {
     const { files, tree } = this;
     // One that was here until this moment took files along that only a look finds gone.
     if (files.get(path)?.kind === "dir") throw gone(path);
-    yield* this.#clear(path, seen);
-    tree.make(path);
+    if (tree.stat(path)) yield* this.#clear(path, seen);
+    files.placed(path, { kind: "dir", mode: 0o700, seen });
+    try {
+      tree.make(path);
+    } catch (e) {
+      try {
+        if (!tree.stat(path)?.isDirectory()) files.unplaced(path);
+      } catch {}
+      throw e;
+    }
     tree.names(path, (folder) => files.notices.watch(path, folder));
   }
 

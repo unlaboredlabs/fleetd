@@ -949,12 +949,20 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     for (let i = 0; i < 650; i++) at3.write(`seed${i}.ts`, `export const s = ${i};\n`);
     await at3.gate();
     // Cross frame 256 so PASSIVE checkpoint runs and WAL wraps to frame 0 while staying ~1 MiB on disk.
-    for (let i = 0; i < 15; i++) {
+    const db3 = join(at3.options.state, "state.sqlite");
+    const wal3 = `${db3}-wal`;
+    const dbDisk3 = () => (fs.statSync(db3, { throwIfNoEntry: false })?.size ?? 0) + (fs.statSync(wal3, { throwIfNoEntry: false })?.size ?? 0);
+    for (let i = 0; i < 40 && (fs.statSync(db3, { throwIfNoEntry: false })?.size ?? 0) < 200_000; i++) {
       at3.write("seed0.ts", `export const wrap = ${i};\n`);
       await at3.gate();
     }
-    // With 800 KiB available, growing page_count by >288 KiB must stop before SAVE_KEEP (512 KiB) is breached.
-    const stat3 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: 200, bfree: 200 })) as typeof fs.statfsSync);
+    const baseDisk3 = dbDisk3();
+    // With 800 KiB available (minus any blocks SQLite allocates if PASSIVE checkpoint runs mid-scan), growing page_count by >288 KiB must stop before SAVE_KEEP (512 KiB) is breached.
+    const stat3 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => {
+      const used = Math.ceil(Math.max(0, dbDisk3() - baseDisk3) / 4096);
+      const avail = Math.max(0, 200 - used);
+      return { ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: avail, bfree: avail };
+    }) as typeof fs.statfsSync);
     try {
       for (let i = 0; i < 1500; i++) at3.write(`bulk${i}.ts`, `export const b = ${i};\n`);
       const n = at3.keeper.gate(false, true);
