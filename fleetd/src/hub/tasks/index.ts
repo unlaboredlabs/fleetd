@@ -1525,7 +1525,7 @@ export class Tasks {
         // Parked for long on a provider that doesn't answer: its lead hears so once, and needn't act.
         if (action.tell) {
           const minutes = Math.trunc((this.now() - (parseMs(action.recovery.parkedSince ?? "") ?? this.now())) / 60_000);
-          this.ports.wake(task.projectRef, "recovery", taskParkedLines(task, action.recovery.lastCauseText, recovery.parkedOn(action.recovery) ?? "its provider", minutes), undefined, task.workstreamId);
+          this.ports.wake(task.projectRef, "recovery", taskParkedLines(task, action.recovery.lastCauseText, recovery.parkedOn(action.recovery) ?? "fleetd", minutes), undefined, task.workstreamId);
         }
         break;
       }
@@ -1998,7 +1998,7 @@ export class Tasks {
       this.resumed.delete(task.taskId);
       if (!task.recovery) return;
       // A retry on a provider that didn't answer is no news to its lead.
-      if (task.recovery.signature?.startsWith(recovery.OVERLOADED_SIGNATURE)) return;
+      if (task.recovery.parkedSince !== undefined) return;
       const [doing, before] = resumed;
       const now = this.ports.recreatedFrom(threadRef);
       const rebuilt = now && !(before && before[0] === now[0] && before[1] === now[1]) ? now[0] : undefined;

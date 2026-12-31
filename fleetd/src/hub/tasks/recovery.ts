@@ -9,6 +9,9 @@ import type { HubEventType, RecoveryMode, RunEnd, TaskRecovery, ThreadRef } from
 import { isoMs, parseMs } from "../store/time.ts";
 import { oneLine } from "./render.ts";
 import { endpointNameOf } from "../../shared/ai_models.ts";
+import { managedFailure } from "../../shared/sessions.ts";
+
+export { managedFailure };
 
 /** Automatic recoveries per task; the death after the last one fails it. */
 export const RECOVERY_MAX = 3;
@@ -47,6 +50,8 @@ export type Kind =
    * own retries, or silent until the watchdog stopped it. Nothing the agent did, so it waits parked, using none of the
    * budget, until the provider answers again. (Named for the first of them, as its signature is stored.) */
   | "Overloaded"
+  /** A managed step failed inside fleetd. Same retry timing, independent of any provider. */
+  | "Managed"
   /** The conversation no longer fits: compacted, then restarted fresh. */
   | "ContextFull"
   /** The node would not resume its thread. */
@@ -111,8 +116,7 @@ type Data = Record<string, unknown> | undefined;
  * "stream disconnected before completion: …"), a 400 that spent no tokens. */
 const BLOCKED = /\bRequest blocked\b/i;
 
-// Codex can prefix the managed driver's own 502 with "overloaded".
-export const managedFailure = (message: string) => message.includes("Could not save this step or reach the model.");
+const MANAGED_CAUSE = "fleetd couldn't save the step or reach the model";
 
 /** A provider out of capacity for now, in its own words or its status. */
 const CAPACITY =
@@ -144,7 +148,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
  * for any other failure, which keeps its own words.
  */
 export function apiWords(klass: string, message: string, model?: string, served?: ServedBy): string | undefined {
-  if (managedFailure(message)) return "fleetd couldn't save the step or reach the model";
+  if (managedFailure(message, klass)) return MANAGED_CAUSE;
   const who = providerOf(model, served);
   if (klass === "overloaded" || /\bAPI Error: 529\b|overloaded_error/i.test(message)) return /\b(?:API )?Error:? 5(?!29)\d\d\b/.test(message) ? `${who}'s API failed` : `${who} was overloaded`;
   if (klass === "rate_limit" || /\bAPI Error: 429\b|rate_limit_error/i.test(message)) return `${who}'s rate limit was reached`;
@@ -164,8 +168,9 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
   const reported = runEndOf(data?.endCause);
   const stalled = str(data?.reason) === "stalled";
   const node = (how: string) => `the node on ${machine} ${how}`;
-  const byClass = (): [Kind, RunEnd] =>
-    klass === "process_exited"
+  const byClass = (): [Kind, RunEnd] => {
+    if (managedFailure(message, klass)) return ["Managed", "failed"];
+    return klass === "process_exited"
       ? ["Exited", "exited"]
       : klass === "network" || klass === "overloaded"
         ? ["Overloaded", "failed"]
@@ -178,6 +183,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
               : klass === "signed_out"
                 ? ["SignedOut", "failed"]
                 : ["Fatal", "failed"];
+  };
   // The node's own words for its stop and its restart are the node going away whatever else the event says.
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
@@ -260,7 +266,7 @@ export function death(type: HubEventType, data: Data, machine: string, lastTool:
     ...(kind === "Flagged" ? { keptTurn: data?.keptTurn === true || (typeof data?.toolCalls === "number" && data.toolCalls > 0) } : {}),
     // The same failure twice, however the box, sign-in or safety filter worded it and whatever tool ran last.
     signature:
-      kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" || kind === "Blocked"
+      kind === "NoSandbox" || kind === "SignedOut" || kind === "Flagged" || kind === "Blocked" || kind === "Managed"
         ? kind
         : kind === "Overloaded"
           ? `${OVERLOADED_SIGNATURE}${providerOf(model, served)}`
@@ -302,7 +308,7 @@ const modeOf = (r: TaskRecovery): RecoveryMode => r.mode ?? "resume";
  * did a step (a command, an edit, a tool call), "" for never; undefined where the caller doesn't look. */
 export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boolean, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
   if (d.kind === "NotDead" || stopped) return { kind: "finish" };
-  if (d.kind === "Overloaded") return overloaded(d, prior, nowMs, jitter, max, steppedAt);
+  if (d.kind === "Overloaded" || d.kind === "Managed") return backoff(d, prior, nowMs, jitter, max, steppedAt);
   const streak = prior?.signature !== undefined && prior.signature === d.signature ? prior.streak + 1 : 1;
   // A full context is compacted first; full again since (no fresh thread in between), it starts over in a new one.
   const compacted = prior !== undefined && prior.lastCause === "context_full" && modeOf(prior) !== "fresh";
@@ -386,17 +392,20 @@ export function decide(d: Death, prior: TaskRecovery | undefined, stopped: boole
   return { kind: "resume", recovery: recovery(d, prior, streak, count, max, nowMs + spread, mode) };
 }
 
+// An older host may already have queued this wait under the provider's signature.
+const waitSignature = (r: TaskRecovery) =>
+  r.signature?.startsWith(OVERLOADED_SIGNATURE) && r.lastCauseText === MANAGED_CAUSE ? "Managed" : r.signature;
+
 /**
- * Its provider doesn't answer: parked, using none of the budget and never failed, it tries again after a backoff from a
- * minute up to `OVERLOADED_CEILING_MS`, or sooner once another agent's turn gets through that provider
- * (Tasks.providerAnswered, `endsOnAnswer`). A spell runs on until the agent does a step again, however long each retry
- * took to fail (the node's own go on for an hour).
+ * A managed step or provider failure uses none of the budget. The retry waits a minute at first, up to
+ * `OVERLOADED_CEILING_MS`. Only a provider wait can end early when another agent gets an answer.
+ * A spell runs on until the agent does a step again, however long each retry took to fail.
  */
-function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
+function backoff(d: Death, prior: TaskRecovery | undefined, nowMs: number, jitter: number, max: number, steppedAt?: string): Action {
   const resumedAt = prior?.resumedAt !== undefined ? parseMs(prior.resumedAt) : undefined;
   // Where nobody looked for a step, one that ran for `PRODUCTIVE_MS` counts as having done one.
   const stepped = steppedAt === undefined ? nowMs - PRODUCTIVE_MS : (parseMs(steppedAt) ?? 0);
-  const same = prior?.signature === d.signature && (prior.nextAt !== undefined || (resumedAt !== undefined && stepped <= resumedAt));
+  const same = prior !== undefined && waitSignature(prior) === d.signature && (prior.nextAt !== undefined || (resumedAt !== undefined && stepped <= resumedAt));
   const streak = same ? prior.streak + 1 : 1;
   const since = (same && prior.parkedSince !== undefined ? parseMs(prior.parkedSince) : undefined) ?? nowMs;
   const delay = unansweredWaitMs(streak);
@@ -412,8 +421,10 @@ function overloaded(d: Death, prior: TaskRecovery | undefined, nowMs: number, ji
 }
 
 /** Whether it waits parked on a provider that doesn't answer, and which. */
-export const parkedOn = (r: TaskRecovery | undefined): string | undefined =>
-  r?.nextAt !== undefined && r.signature?.startsWith(OVERLOADED_SIGNATURE) ? r.signature.slice(OVERLOADED_SIGNATURE.length) : undefined;
+export function parkedOn(r: TaskRecovery | undefined): string | undefined {
+  const signature = r?.nextAt !== undefined ? waitSignature(r) : undefined;
+  return signature?.startsWith(OVERLOADED_SIGNATURE) ? signature.slice(OVERLOADED_SIGNATURE.length) : undefined;
+}
 
 /** Whether another agent's turn getting through its provider ends its wait. Not after a silent run: something on its own
  * computer may have hung instead, and it would hang again at once each time; it waits its backoff out. */

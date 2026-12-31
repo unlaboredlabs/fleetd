@@ -754,6 +754,8 @@ export type FailureClass =
   | "pool_exhausted"
   | "auth"
   | "overloaded"
+  /** fleetd failed to save a managed step or forward its model call. */
+  | "managed"
   | "network"
   | "invalid_request"
   | "process_exited"
@@ -768,6 +770,11 @@ export type FailureClass =
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
   | "signed_out"
   | "other";
+
+// Older drivers report the same failure as an overload, sometimes with a prefix from Codex.
+export const MANAGED_STEP = "Could not save this step or reach the model.";
+export const managedFailure = (message: unknown, klass?: unknown) =>
+  klass === "managed" || (typeof message === "string" && message.includes(MANAGED_STEP));
 
 /** What a node retry sends, with `--resume`, so the agent picks the turn back up. */
 export const RETRY_MESSAGE = "Continue where you left off.";

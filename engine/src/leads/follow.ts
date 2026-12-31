@@ -48,7 +48,7 @@
 // cancelled by a `leads.cancel_work` job once the removal commits.
 import type { HubEvent, ProjectRef, Task, ThreadRef } from "fleetd/contracts";
 import { death, DECLINED_LINE, notStartedLine, retryWaitMs, signedOutLine, unansweredLine } from "fleetd/hub/leads/cut_off";
-import { providerOf, unansweredWaitMs } from "fleetd/hub/tasks/recovery";
+import { managedFailure, providerOf, unansweredWaitMs } from "fleetd/hub/tasks/recovery";
 import { oneLine } from "fleetd/hub/tasks/render";
 import { parseMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
@@ -493,12 +493,13 @@ const stalledRun = (event: HubEvent): string | undefined => {
 
 /** The run and model of a lead's turn its provider didn't answer, as the hub reads it (its leads/loops.ts): the turn
  * failed on it, or was silent until the watchdog stopped it, which names the model only then. */
-const unansweredTurn = (event: HubEvent): { run: string; model?: string } | undefined => {
-  const data = event.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown } } | undefined;
+const unansweredTurn = (event: HubEvent): { run: string; model?: string; managed: boolean } | undefined => {
+  const data = event.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown; message?: unknown } } | undefined;
   const model = typeof data?.model === "string" ? data.model : undefined;
-  const failed = data?.error?.class === "overloaded" || data?.error?.class === "network" || outage(event);
+  const managed = managedFailure(data?.error?.message, data?.error?.class);
+  const failed = managed || data?.error?.class === "overloaded" || data?.error?.class === "network" || outage(event);
   if (typeof data?.runId !== "string" || !(failed || (data.reason === "stalled" && model !== undefined))) return undefined;
-  return { run: data.runId, ...(model === undefined ? {} : { model }) };
+  return { run: data.runId, managed, ...(model === undefined ? {} : { model }) };
 };
 
 /**
@@ -524,7 +525,7 @@ async function carries(tx: Tx, r: ProjectRef, at: ThreadRef, seq: number, lost: 
  * (the hub's leads/loops.ts). During a model outage it waits even before the first retry. The chat says so once,
  * until a turn completes.
  */
-async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef, event: HubEvent, lost: { run: string; model?: string }, text: string): Promise<void> {
+async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef, event: HubEvent, lost: { run: string; model?: string; managed: boolean }, text: string): Promise<void> {
   const stalled = stalledRun(event);
   const [told] = await tx`select 1 from lead_carried c join events e on e.seq = c.cut_seq
     where c.machine_id = ${r.machineId} and c.project_id = ${r.projectId} and e.data #>> '{data,runId}' = ${lost.run}`;
@@ -539,9 +540,9 @@ async function carryOn({ tx, clock, ...run }: Run, r: ProjectRef, at: ThreadRef,
     await addJob(tx, UNANSWERED_JOB, { projectRef: r, seq: event.seq, text }, (wait ?? unansweredWaitMs(n - 1)) / 1000);
     return;
   }
-  const name = lost.model === undefined ? undefined : await servedBy(tx, lost.model);
+  const name = lost.managed || lost.model === undefined ? undefined : await servedBy(tx, lost.model);
   const [label, source] = stalled === undefined
-    ? [unansweredLine(providerOf(lost.model, name === undefined ? undefined : () => name)), `lead_unanswered:${lost.run}`]
+    ? [unansweredLine(lost.managed ? undefined : providerOf(lost.model, name === undefined ? undefined : () => name)), `lead_unanswered:${lost.run}`]
     : [stalledLine(true), `lead_stalled:${stalled}`];
   await recordActivity(tx, clock, r, { kind: "lead", tone: "warning", label, text: label, source });
   if (stalled !== undefined) await keepStopped(tx, clock, r, label, source);
