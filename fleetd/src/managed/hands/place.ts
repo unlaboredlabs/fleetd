@@ -8,7 +8,7 @@
 //  - What it changed is found by looking (./files.ts) and goes out in lots (./out.ts); `end` goes after them.
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
-import { appendFileSync, chmodSync, chownSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
@@ -16,7 +16,7 @@ import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reade
 import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
-import { closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
+import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
 import { Notices } from "./notices.ts";
 import { hashOf, outgoing } from "./out.ts";
 import { type Launch, launchHere, Run } from "./run.ts";
@@ -199,7 +199,7 @@ export class Place {
   /** Bytes of files sent while commands ran, since none did. */
   #streamed = 0;
   #closed = false;
-  #badFd: number | undefined;
+  readonly #badFds = new Set<number>();
   #closing: Promise<void> | undefined;
 
   get closed(): boolean {
@@ -310,7 +310,8 @@ export class Place {
 
   /** Stops using this Place at once (e.g. after a closed/reused descriptor) and tears it down once the current turn ends. */
   #failClose(error?: unknown): void {
-    this.#badFd ??= ebadfInfo(error)?.fd;
+    const fd = ebadfInfo(error)?.fd;
+    if (fd !== undefined) this.#badFds.add(fd);
     if (this.#closed) return;
     this.#closed = true;
     clearInterval(this.#ticker);
@@ -342,10 +343,10 @@ export class Place {
         if (!isDiskFull(error)) throw error;
       } finally {
         await this.#sync();
-        this.#in.close();
-        await this.#tree.close(this.#badFd);
-        closeLongFd(this.#wholeId);
-        this.#notices.close();
+        this.#in.close(this.#badFds);
+        await this.#tree.close(this.#badFds);
+        closeLongFd(this.#wholeId, this.#badFds);
+        this.#notices.close(this.#badFds);
       }
     })());
   }
@@ -992,9 +993,13 @@ export class Place {
 function readAt(file: string, at: number, size: number): Uint8Array {
   const bytes = Buffer.allocUnsafe(size);
   const fd = traced("open", "output", () => openSync(file, "r"));
+  let err: unknown;
   try {
     return bytes.subarray(0, traced("read", "output", () => readSync(fd, bytes, 0, size, at), shortFd(fd)));
+  } catch (e) {
+    err = e;
+    throw e;
   } finally {
-    traced("close", "output", () => closeSync(fd), shortFd(fd));
+    closeAfter(fd, "output", err);
   }
 }

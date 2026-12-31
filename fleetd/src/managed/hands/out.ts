@@ -1,11 +1,11 @@
 // Our lots on their way out. None is kept: a lot is a number and what the index says has changed since the one the keeper
 // has, read from the disk as it goes. So a file that a command wrote ten times goes once, and after a cut link one lot
 // has all that the keeper lacks.
-import { closeSync, readSync } from "node:fs";
+import { readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
 import type { Files, Row } from "./files.ts";
-import { type CallKind, denied, shortFd, traced } from "./libc.ts";
+import { type CallKind, closeAfter, denied, shortFd, traced } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
 /** Below the messages' limits, so that other messages of the link aren't held up for long. */
@@ -81,6 +81,7 @@ function attempt<T>(work: () => T): T | undefined {
 
 function* hashFile(file: { fd: number; stat: { size: number } } | undefined, kind: CallKind): Generator<void, string | undefined> {
   if (!file) return undefined;
+  let err: unknown;
   try {
     let hash = 0n;
     for (let left = file.stat.size; left > 0; left -= PIECE_BYTES) {
@@ -88,8 +89,11 @@ function* hashFile(file: { fd: number; stat: { size: number } } | undefined, kin
       yield;
     }
     return hash.toString(16);
+  } catch (e) {
+    err = e;
+    throw e;
   } finally {
-    traced("close", kind, () => closeSync(file.fd), shortFd(file.fd));
+    closeAfter(file.fd, kind, err);
   }
 }
 
@@ -159,6 +163,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
       const file = tree.open(path);
       if (file?.stat.ino !== row.ino || file.stat.mtimeMs !== row.mtime) files.unsure(row);
       if (!file) continue;
+      let err: unknown;
       try {
         const { size, mtimeMs, mode } = file.stat;
         const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
@@ -175,8 +180,11 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         }
         none.add(path);
         if (keep) hashes.push({ row, hash: hash.toString(16) });
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        traced("close", "file", () => closeSync(file.fd), shortFd(file.fd));
+        closeAfter(file.fd, "file", err);
       }
     }
   }

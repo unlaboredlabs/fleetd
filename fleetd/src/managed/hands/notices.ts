@@ -87,9 +87,9 @@ export class Notices {
     }
   }
 
-  close(): void {
+  close(skip?: ReadonlySet<number>): void {
     if (this.#closed) return;
     this.#closed = true;
-    closeLongFd(this.#id);
+    closeLongFd(this.#id, skip);
   }
 }

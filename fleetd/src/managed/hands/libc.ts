@@ -1,7 +1,7 @@
 // The few calls of the system that Bun has no name for: a pipe of our own, the notices of changed files, and as whom this
 // process is seen when it asks for a file.
 import { dlopen, FFIType, ptr, read } from "bun:ffi";
-import { closeSync, fstatSync, openSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readlinkSync } from "node:fs";
 import { constants } from "node:os";
 
 const { i32, i64, u32, u64, ptr: pointer } = FFIType;
@@ -42,7 +42,14 @@ const F_GETFD = 1;
 export type CallKind = "root" | "dir" | "file" | "link" | "entry" | "aside" | "bin" | "note" | "inotify" | "output" | "state";
 export type CallTag = { call: string; kind: CallKind };
 export type FdLifetime = "long" | "short";
-export type FdCheck = { readonly fd: number; readonly lifetime: FdLifetime; readonly dev?: bigint; readonly ino?: bigint };
+export type FdCheck = {
+  readonly fd: number;
+  readonly lifetime: FdLifetime;
+  readonly dev?: bigint;
+  readonly ino?: bigint;
+  /** On Linux, `anon_inode:*` descriptors (inotify, eventpoll, eventfd) share one synthetic `(dev, ino)` across instances. */
+  readonly anon?: string;
+};
 export type EbadfVerdict = "wrong-errno" | "bad-fd" | "unknown";
 export type EbadfInfo = {
   readonly fd: number;
@@ -56,23 +63,46 @@ export type EbadfInfo = {
 const CALL_TAG = Symbol("fleetd.callTag");
 const EBADF_INFO = Symbol("fleetd.ebadfInfo");
 
-/** Records a long-lived descriptor's device and inode so EBADF checks and close can tell reuse from the same file. */
+const anonTarget = (fd: number): string | undefined => {
+  try {
+    const target = readlinkSync(self(fd));
+    return target.startsWith("anon_inode:") ? target : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Records a long-lived descriptor's identity so EBADF checks and close can tell reuse from the same file. */
 export function longFd(fd: number): FdCheck {
+  const anon = anonTarget(fd);
+  if (anon) return { fd, lifetime: "long", anon };
   const { dev, ino } = fstatSync(fd, { bigint: true });
   return { fd, lifetime: "long", dev, ino };
 }
 export const shortFd = (fd: number): FdCheck => ({ fd, lifetime: "short" });
 
-/** Closes a long-lived descriptor only if it still refers to the same file, never closing another owner's reused number. */
-export function closeLongFd(check: FdCheck | undefined): void {
-  if (!check) return;
+/** Closes a long-lived descriptor only if it still refers to the same file and wasn't flagged as bad, never closing another owner's reused number. */
+export function closeLongFd(check: FdCheck | undefined, skip?: ReadonlySet<number>): void {
+  if (!check || skip?.has(check.fd)) return;
   try {
-    if (check.dev !== undefined && check.ino !== undefined) {
+    if (check.anon !== undefined) {
+      if (anonTarget(check.fd) !== check.anon) return;
+    } else if (check.dev !== undefined && check.ino !== undefined) {
       const { dev, ino } = fstatSync(check.fd, { bigint: true });
       if (dev !== check.dev || ino !== check.ino) return;
     }
     closeSync(check.fd);
   } catch {}
+}
+
+/** Closes a short-lived descriptor after a `try` block without closing a flagged bad fd or masking an earlier error. */
+export function closeAfter(fd: number, kind: CallKind, error: unknown): void {
+  if (error !== undefined) {
+    if (ebadfInfo(error)?.fd === fd && isBadFd(error)) return;
+    closeQuietly(fd);
+    return;
+  }
+  traced("close", kind, () => closeSync(fd), shortFd(fd));
 }
 
 /** Attaches a call/kind tag to an error if it does not already carry one (innermost wins). */
@@ -107,7 +137,12 @@ export function inspectEbadf(call: string, kind: CallKind, check: FdCheck): Ebad
   try {
     const st = fstatSync(check.fd, { bigint: true });
     open = true;
-    sameFile = check.dev !== undefined && check.ino !== undefined ? st.dev === check.dev && st.ino === check.ino : "unknown";
+    if (check.anon !== undefined) {
+      // Linux shares one synthetic (dev, ino) across anon_inode instances, so matching the target only rules out other types.
+      sameFile = anonTarget(check.fd) === check.anon ? "unknown" : false;
+    } else {
+      sameFile = check.dev !== undefined && check.ino !== undefined ? st.dev === check.dev && st.ino === check.ino : "unknown";
+    }
   } catch {
     open = libc().fcntl(check.fd, F_GETFD) >= 0;
     sameFile = open ? "unknown" : false;

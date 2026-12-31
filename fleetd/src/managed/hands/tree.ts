@@ -7,7 +7,7 @@
 // as the user whose the files are (./user.ts).
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { type CallKind, closeLongFd, closeQuietly, denied, EXCHANGE, type FdCheck, folderBeneath, isBadFd, longFd, NOREPLACE, O_CLOEXEC, O_PATH, rename, self, shortFd, traced } from "./libc.ts";
+import { type CallKind, closeAfter, closeLongFd, closeQuietly, denied, ebadfInfo, EXCHANGE, type FdCheck, folderBeneath, isBadFd, longFd, NOREPLACE, O_CLOEXEC, O_PATH, rename, self, shortFd, traced } from "./libc.ts";
 import { type Owner, User } from "./user.ts";
 
 /** A folder as messages name it, and where it is for this process. */
@@ -98,14 +98,18 @@ export class Tree {
     }
   }
 
-  close(skipFd?: number): Promise<void> {
+  close(skip?: ReadonlySet<number>): Promise<void> {
     return (this.#closing ??= (async () => {
       this.#closed = true;
-      await this.#emptying;
-      if (skipFd !== undefined && this.#held?.fd === skipFd) this.#held = undefined;
+      const avoid = new Set(skip);
+      await this.#emptying?.catch((e) => {
+        const fd = isBadFd(e) ? ebadfInfo(e)?.fd : undefined;
+        if (fd !== undefined) avoid.add(fd);
+      });
+      if (this.#held && avoid.has(this.#held.fd)) this.#held = undefined;
       else this.forget();
-      for (const { id } of this.#roots) closeLongFd(id);
-      closeLongFd(this.#binId);
+      for (const { id } of this.#roots) closeLongFd(id, avoid);
+      closeLongFd(this.#binId, avoid);
     })());
   }
 
@@ -157,10 +161,14 @@ export class Tree {
     let at: number | undefined = fd;
     for (const name of path.split("/")) {
       const from: number = at;
+      let err: unknown;
       try {
         at = this.#call(() => folderBeneath(from, name, from === fd ? "root" : "dir", from === fd ? check : shortFd(from)), from);
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        if (from !== fd) traced("close", "dir", () => closeSync(from), shortFd(from));
+        if (from !== fd) closeAfter(from, "dir", err);
       }
       if (at === undefined) return undefined;
     }
@@ -244,7 +252,7 @@ export class Tree {
       const stat = traced("fstat", "file", () => fstatSync(held), shortFd(held));
       if (stat.isFile()) return { held, stat };
     } catch (e) {
-      traced("close", "file", () => closeSync(held), shortFd(held));
+      closeAfter(held, "file", e);
       throw e;
     }
     traced("close", "file", () => closeSync(held), shortFd(held));
@@ -256,10 +264,14 @@ export class Tree {
     try {
       const file = this.#file(path);
       if (!file) return undefined;
+      let err: unknown;
       try {
         return { fd: this.#call(() => traced("open", "file", () => openSync(self(file.held), constants.O_RDONLY | O_CLOEXEC), shortFd(file.held)), file.held), stat: file.stat };
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        traced("close", "file", () => closeSync(file.held), shortFd(file.held));
+        closeAfter(file.held, "file", err);
       }
     } catch (e) {
       if (denied(e)) return undefined;
@@ -286,12 +298,16 @@ export class Tree {
   openAt(at: string): { fd: number; stat: Stats } | undefined {
     try {
       const held = this.#call(() => traced("open_path", "bin", () => openSync(at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC), this.#binId), `${split(at).dir}/.`);
+      let err: unknown;
       try {
         const stat = traced("fstat", "bin", () => fstatSync(held), shortFd(held));
         if (!stat.isFile()) return undefined;
         return { fd: this.#call(() => traced("open", "bin", () => openSync(self(held), constants.O_RDONLY | O_CLOEXEC), shortFd(held)), held), stat };
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        traced("close", "bin", () => closeSync(held), shortFd(held));
+        closeAfter(held, "bin", err);
       }
     } catch (e) {
       if (denied(e) || isCode(e, "ENOENT", "ENOTDIR")) return undefined;
@@ -382,13 +398,17 @@ export class Tree {
 
   /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
   *#judge(note: Note, known: Known, folder?: number): Generator<void, boolean> {
+    let err: unknown;
     try {
       const all = yield* known(note.path, this.#inBin(TAKEN));
       if (all) this.#discard();
       else this.#back(note, folder);
       return all;
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      closeQuietly(folder);
+      if (folder !== undefined && !(ebadfInfo(err)?.fd === folder && isBadFd(err))) closeQuietly(folder);
     }
   }
 
@@ -537,14 +557,18 @@ export class Tree {
     if (!this.#call(() => traced("lstat", kind, () => lstatSync(at), dirCheck), dir).isDirectory()) return this.#call(() => traced("unlink", kind, () => unlinkSync(at), dirCheck), dir);
     const folder = this.#call(() => folderBeneath(dir, name, dir === this.#bin ? "bin" : "dir", dirCheck), dir);
     if (folder === undefined) throw gone(name.toString());
+    let err: unknown;
     try {
       if (!this.#user) traced("chmod", "dir", () => chmodSync(self(folder), 0o700), shortFd(folder));
       for (const one of this.#call(() => traced("readdir", "dir", () => readdirSync(`${self(folder)}/.`, "buffer"), shortFd(folder)), folder)) {
         yield* this.#remove(folder, one);
         yield;
       }
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      traced("close", "dir", () => closeSync(folder), shortFd(folder));
+      closeAfter(folder, "dir", err);
     }
     this.#call(() => traced("rmdir", kind, () => rmdirSync(at), dirCheck), dir);
   }
@@ -628,14 +652,18 @@ export class Tree {
   redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs"> | undefined {
     const file = this.#file(path);
     if (!file) return undefined;
+    let err: unknown;
     try {
       const { ino, size, mtimeMs, ctimeMs } = file.stat;
       if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtimeProof(was.mtimeMs, mtimeMs, was.ctimeMs, ctimeMs)) return undefined;
       this.#call(() => dress(self(file.held), mode, mtime, "file"), file.held);
       const after = traced("fstat", "file", () => fstatSync(file.held), shortFd(file.held));
       return { ino, size, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      traced("close", "file", () => closeSync(file.held), shortFd(file.held));
+      closeAfter(file.held, "file", err);
     }
   }
 }

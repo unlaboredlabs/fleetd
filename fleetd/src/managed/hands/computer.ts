@@ -298,7 +298,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
 }
 
 /** Hands on a connection that begins with the key. Every other one is closed, without a word. */
-function greet(socket: Socket, key: Buffer, currentPlace: () => Place | Promise<Place>): void {
+export function greet(socket: Socket, key: Buffer, currentPlace: () => Place | Promise<Place>): void {
   let head = new Uint8Array(0) as Uint8Array;
   const late = setTimeout(() => socket.destroy(), KEY_MS);
   const read = (chunk: Uint8Array) => {
@@ -314,7 +314,10 @@ function greet(socket: Socket, key: Buffer, currentPlace: () => Place | Promise<
     socket.pause();
     void ready.then(
       (place) => {
-        if (!socket.destroyed) place.join(onSocket(socket, rest));
+        if (!socket.destroyed) {
+          place.join(onSocket(socket, rest));
+          if (!rest.length) socket.resume();
+        }
       },
       () => socket.destroy(),
     );

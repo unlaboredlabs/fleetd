@@ -2,12 +2,12 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Placed, type Row } from "./files.ts";
-import { attachEbadf, closeLongFd, closeQuietly, denied, type FdCheck, inspectEbadf, isBadFd, longFd, O_CLOEXEC, self, shortFd, tagError, traced } from "./libc.ts";
+import { attachEbadf, closeAfter, closeLongFd, denied, type FdCheck, inspectEbadf, isBadFd, longFd, O_CLOEXEC, self, shortFd, tagError, traced } from "./libc.ts";
 import { NAMED } from "./notices.ts";
 import { ContentHash, hashBytes } from "./out.ts";
 import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
@@ -77,10 +77,10 @@ export class Incoming {
     }
   }
 
-  close(): void {
+  close(skip?: ReadonlySet<number>): void {
     if (this.#closed) return;
     this.#closed = true;
-    closeLongFd(this.#asideId);
+    closeLongFd(this.#asideId, skip);
   }
 
   /** One more piece. True when it was the last, and all the others are here. */
@@ -388,12 +388,16 @@ export class Incoming {
       const here = this.tree.open(pathOf(row));
       if (!here) return false;
       let there: number | undefined;
+      let err: unknown;
       try {
         there = traced("open", "aside", () => openSync(from!, "r"), this.#asideId);
         return sameBytes(here.fd, there);
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        traced("close", "file", () => closeSync(here.fd), shortFd(here.fd));
-        closeQuietly(there);
+        closeAfter(here.fd, "file", err);
+        if (there !== undefined) closeAfter(there, "aside", err);
       }
     }
     if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(traced("readlink", "aside", () => readlinkSync(from!, "buffer"), this.#asideId));
