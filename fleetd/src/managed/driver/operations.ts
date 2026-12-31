@@ -10,6 +10,9 @@ export interface Link {
   listen(on: { bytes(chunk: Uint8Array): void; closed(): void }): void;
 }
 
+// The keeper's cancellation reply. Do not turn other refusals (for instance conflicting edits) into a retry.
+const STOPPED = "Stopped before it began.";
+
 type Restore = { bytes: Buffer; notice?: string };
 
 type Write = { message: Input; data: Uint8Array; taken: () => void };
@@ -176,7 +179,7 @@ export class Operations {
       // Cancel a pending begin now. Keep the signal queued in case the command already started.
       run.interrupted = true;
       this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
-      return run.done.promise.then(({ result }) => result.how === "not run" && /^stopped before it began\.?$/i.test(result.why));
+      return run.done.promise.then(({ result }) => result.how === "not run" && result.why === STOPPED);
     }
   }
 
@@ -256,7 +259,7 @@ export class Operations {
         if (run.interrupted) {
           this.#open.delete(op);
           run.writing?.taken();
-          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: "stopped before it began" } });
+          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: STOPPED } });
           break;
         }
         run.waiting = true;

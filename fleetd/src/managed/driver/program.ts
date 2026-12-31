@@ -40,6 +40,7 @@ export interface Program {
   helper?(box: Box, ...request: Parameters<Handle>): ReturnType<Handle> | undefined;
   /** A program that reports a timeout before the shell can tell it whether the command started. */
   terminated?(command: string, neverRan: Promise<boolean>): void;
+  /** Whether the request was changed in place to include the confirmed outcome. */
   explain?(request: unknown): Promise<boolean>;
   /** Only for placement. The original argv always goes to the command helper. */
   command(argv: string[]): { command?: string; by?: "program" };

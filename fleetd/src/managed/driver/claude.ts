@@ -42,13 +42,15 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       const last = messages.at(-1)?.content;
       const calls = messages.at(-2)?.content;
       if (pending.size && Array.isArray(last) && Array.isArray(calls)) {
+        const bash = calls.filter(b => b.type === "tool_use" && b.name === "Bash");
         for (const result of last) {
           if (result.type !== "tool_result" || !/^Exit code 143\nCommand timed out after /.test(result.content)) continue;
-          const command = calls.find(b => b.type === "tool_use" && b.name === "Bash" && b.id === result.tool_use_id)?.input?.command;
+          const command = bash.find(b => b.id === result.tool_use_id)?.input?.command;
           const neverRan = pending.get(command);
           if (!neverRan) continue;
           pending.delete(command);
-          if (await neverRan) cancelled.add(result.tool_use_id);
+          // Parallel copies of the same command have no shell-side tool id to tell them apart.
+          if (bash.filter(b => b.input?.command === command).length === 1 && await neverRan) cancelled.add(result.tool_use_id);
         }
       }
       let changed = false;
@@ -108,7 +110,10 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       // The rest around the text changes with its versions: a text not found is "", which goes to the computer and is counted.
       const last = lastEval(script);
       if ((last?.before ?? script).includes("\\builtin shopt -u extglob") && />\|?\s*\/(?:[^\s'"`;&|$()<>]*\/)?claude-[0-9a-f]{4,}-cwd\s*$/.test(script)) {
-        return { command: last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "" };
+        const command = last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "";
+        // A cancelled turn may never have asked its model again. Its answer cannot apply to a retry.
+        pending.delete(command);
+        return { command };
       }
       // At its start it saves what a login shell sets up, for the commands after it.
       if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };

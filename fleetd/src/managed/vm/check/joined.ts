@@ -88,7 +88,11 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
           // Simulate a computer that wakes after the tool's limit. Only an interrupted follow cancels the start.
           if (saw.waitFor && m.command === saw.waitFor) {
             waiting = m.op;
-            setTimeout(() => { if (waiting === m.op) begin(); }, 5000).unref();
+            setTimeout(() => {
+              if (waiting !== m.op) return;
+              waiting = undefined;
+              begin();
+            }, 5000).unref();
           } else begin();
         } else if (m.t === "follow" && m.interrupted && waiting === m.op) {
           waiting = undefined;

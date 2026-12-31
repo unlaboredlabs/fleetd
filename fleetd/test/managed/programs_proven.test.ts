@@ -91,6 +91,28 @@ test("managed Claude allows a slow wake for workers and leads and keeps a chosen
   expect(timeout()).toBe("42000");
 });
 
+test("Claude's retry advice waits for confirmation and stays with that tool result", async () => {
+  const start = ROWS.find(row => row.name === "claude")!.start("/work", crypto.randomUUID());
+  const program = claudeRow.prepare(start, "", "");
+  const timeout = "Exit code 143\nCommand timed out after 1s";
+  const call = (id: string) => [
+    { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "build" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: timeout }] },
+  ];
+  const confirmed = Promise.withResolvers<boolean>();
+  program.terminated!("build", confirmed.promise);
+  const body = { messages: call("one") };
+  const told = program.explain!(body);
+  expect(JSON.stringify(body)).not.toContain("Try again");
+  confirmed.resolve(true);
+  expect(await told).toBe(true);
+  expect(JSON.stringify(body)).toContain("did not run because its computer was still waking. Try again.");
+  const next = { messages: [...call("one"), ...call("two")] };
+  program.terminated!("build", Promise.resolve(false));
+  await program.explain!(next);
+  expect(next.messages).toEqual([...body.messages, ...call("two")]);
+});
+
 test("Claude Code's row is refused anywhere but on GitHub's own runners, before anything is fetched or started", () => {
   expect(GITHUB_ONLY).toEqual(["claude"]);
   const all = ROWS.map((row) => row.name);
