@@ -136,6 +136,17 @@ export class Tree {
     return this.#user ? this.#user.as(work) : work();
   }
 
+  /** Whether `owner` may act past the rights of `thing`: it is theirs, absent, or a parent folder another user opened to them (such as `/tmp`). */
+  #may(thing: number | string, owner: Owner, parent: boolean): boolean {
+    if (typeof thing === "number") {
+      const st = traced("fstat_owner", "entry", () => fstatSync(thing), this.#fdCheck(thing));
+      if (st.uid === owner.uid) return true;
+      return parent && st.isDirectory() && (st.gid === owner.gid ? (st.mode & 0o070) === 0o070 : (st.mode & 0o007) === 0o007);
+    }
+    const st = traced("lstat_owner", "entry", () => lstatSync(thing, { throwIfNoEntry: false }));
+    return !st || st.uid === owner.uid;
+  }
+
   /** One call on something in the folders, as that user. What only the rights of `things` keep from it is done all the
    * same if they are its own: it could change them. */
   #call<T>(work: () => T, ...things: (number | string)[]): T {
@@ -144,9 +155,8 @@ export class Tree {
     } catch (e) {
       const user = this.#user;
       if (!user || !denied(e)) throw e;
-      const own = (thing: number | string) =>
-        (typeof thing === "number" ? traced("fstat_owner", "entry", () => fstatSync(thing), this.#fdCheck(thing)) : traced("lstat_owner", "entry", () => lstatSync(thing, { throwIfNoEntry: false })))?.uid === user.owner.uid;
-      if (!user.owner.sudo && !things.every(own)) throw e;
+      const parent = things.length > 1;
+      if (!user.owner.sudo && !things.every((thing) => this.#may(thing, user.owner, parent))) throw e;
       return user.as(work, true);
     }
   }
@@ -165,7 +175,7 @@ export class Tree {
       const from: number = at;
       let err: unknown;
       try {
-        at = this.#call(() => folderBeneath(from, name, from === fd ? "root" : "dir", from === fd ? check : shortFd(from)), from);
+        at = this.#call(() => folderBeneath(from, name, from === fd ? "root" : "dir", from === fd ? check : shortFd(from)), from, `${self(from)}/${name}`);
       } catch (e) {
         err = e;
         throw e;
@@ -469,7 +479,7 @@ export class Tree {
         const swaps = this.#isOurs(at, into, ours);
         if (swaps) {
           try {
-            this.#call(() => rename(taken, at, EXCHANGE, "entry", this.#binId), into, taken);
+            this.#call(() => rename(taken, at, EXCHANGE, "entry", this.#binId), into, at, taken);
             continue;
           } catch (e) {
             if (!isCode(e, ...NO_EXCHANGE)) {
