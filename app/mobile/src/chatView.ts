@@ -407,15 +407,10 @@ export type ThreadRow =
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
-   * `relays`: one of two or more texts back to back with the same bot (relayRuns), drawn as one line until opened.
    * `head`: an incoming bubble whose sender's header (avatar and name) goes over it: the sender changed (headOf).
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun; readonly head?: boolean }
-  /**
-   * The single fixed-height toggle line for a run of two or more bot-to-bot relays ("13 messages with QA"). Kept as its
-   * own row separate from the run's messages so expanding a tall first message never grows the anchored cell and pushes
-   * the toggle line offscreen.
-   */
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly head?: boolean }
+  /** A run of texts with another bot. Its messages follow as individual rows only while open. */
   | { readonly t: "relayRun"; readonly id: string; readonly run: RelayRun; readonly open: boolean; readonly afterRelay?: boolean }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
@@ -430,7 +425,7 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
   if (a.t === "item" && b.t === "item")
-    return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
+    return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameItem(a.item, b.item);
   if (a.t === "relayRun" && b.t === "relayRun")
     return a.open === b.open && a.afterRelay === b.afterRelay && sameRun(a.run, b.run);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
@@ -439,36 +434,26 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
 
 /**
  * Texts back to back with one bot, sent or received: drawn as one line, "3 messages with Shop", that opens to each.
- * `key`: the first text's row, so the run stays open as it grows; `ids`: every text's item id, to open them all with
- * it; `messageIds`: every hub message id in the run, so a jump (search hit, pin, link) finds one inside a folded run;
- * `lastSeq`: the run's newest hub seq, so seeing the folded line marks every text in it read.
+ * `key` stays stable as new texts arrive. The folded line represents the whole run for read receipts and jumps.
  */
 export interface RelayRun {
   readonly key: string;
   readonly bot: string;
   readonly ids: readonly string[];
-  readonly messageIds: readonly string[];
-  readonly lastSeq?: number | undefined;
+  readonly lastSeq: number | undefined;
 }
 
-const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.key === b.key &&
-    a.bot === b.bot &&
-    a.ids.length === b.ids.length &&
-    a.lastSeq === b.lastSeq &&
-    a.ids[a.ids.length - 1] === b.ids[b.ids.length - 1]);
+const sameRun = (a: RelayRun, b: RelayRun): boolean =>
+  a === b || (a.key === b.key && a.bot === b.bot && a.lastSeq === b.lastSeq && a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]));
 
 /** The other bot a lead-to-lead text is with, sent or received; undefined for any other message. */
 const relayWith = (item: ChatItem): string | undefined => (isBotRelay(item) ? (senderOf(item)?.name ?? "another bot") : undefined);
 
 /**
- * The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it
- * (a screen card too: withScreens marks them again, unmarking a text left alone).
+ * Group after inserting screen cards so a card still breaks a run. Returning null from one cell per hidden
+ * message would fill FlatList's render window with zero-height cells and push the visible history out of it.
  */
-const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
+const relayRuns = (rows: ThreadRow[], openRuns?: ReadonlySet<string>): ThreadRow[] => {
   const out: ThreadRow[] = [];
   let run: Array<Extract<ThreadRow, { t: "item" }>> = [];
   let bot: string | undefined;
@@ -476,21 +461,14 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
     const [head] = run;
     const other = bot;
     if (head !== undefined && other !== undefined && run.length > 1) {
-      const ids = run.map((r) => r.item.id);
-      const messageIds = run.flatMap((r) => (r.item.message?.messageId === undefined ? [] : [r.item.message.messageId]));
-      let lastSeq: number | undefined;
-      for (const r of run) {
-        const s = r.item.message?.seq;
-        if (s !== undefined && (lastSeq === undefined || s > lastSeq)) lastSeq = s;
-      }
-      const relays: RelayRun = { key: head.id, bot: other, ids, messageIds, ...(lastSeq === undefined ? {} : { lastSeq }) };
-      out.push({ t: "relayRun", id: `relays:${head.id}`, run: relays, open: false, ...(head.afterRelay === true ? { afterRelay: true } : {}) });
-      out.push(...run.map((r) => ({ ...r, relays })));
-    } else out.push(...run.map(({ relays: _, ...alone }) => alone));
+      const open = openRuns?.has(head.id) === true;
+      const relays = { key: head.id, bot: other, ids: run.map((r) => r.item.id), lastSeq: run.at(-1)?.item.message?.seq };
+      out.push({ t: "relayRun", id: `relays:${head.id}`, run: relays, open, ...(head.afterRelay === true ? { afterRelay: true } : {}) });
+      if (open) out.push(...run.map((r) => ({ ...r, afterRelay: true })));
+    } else out.push(...run);
     run = [];
   };
   for (const row of rows) {
-    if (row.t === "relayRun") continue;
     const other = row.t === "item" && row.side === "them" ? relayWith(row.item) : undefined;
     if (other === undefined || other !== bot) flush();
     bot = other;
@@ -501,27 +479,10 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
   return out;
 };
 
-/**
- * Keeps only the fixed-height toggle row of each folded bot-to-bot run: hidden texts are omitted until the run is
- * opened, so FlatList never holds zero-height cells whose unchanged frames leave VirtualizedList's cell metrics stale.
- */
-export const foldRelays = (rows: readonly ThreadRow[], openRuns?: ReadonlySet<string>): ThreadRow[] => {
-  const out: ThreadRow[] = [];
-  for (const r of rows) {
-    if (r.t === "relayRun") {
-      const open = openRuns?.has(r.run.key) === true;
-      out.push(r.open === open ? r : { ...r, open });
-    } else if (r.t !== "item" || r.relays === undefined || openRuns?.has(r.relays.key) === true) {
-      out.push(r);
-    }
-  }
-  return out;
-};
-
 /** The folded bot-to-bot run that holds `messageId`, if any: open it before scrolling to that message. */
-export const foldedRunOf = (rows: readonly ThreadRow[], messageId: string, openRuns?: ReadonlySet<string>): RelayRun | undefined => {
+export const foldedRunOf = (rows: readonly ThreadRow[], messageId: string): RelayRun | undefined => {
   for (const r of rows) {
-    if (r.t === "relayRun" && !r.open && openRuns?.has(r.run.key) !== true && r.run.messageIds.includes(messageId)) return r.run;
+    if (r.t === "relayRun" && !r.open && r.run.ids.includes(messageId)) return r.run;
   }
   return undefined;
 };
@@ -571,7 +532,7 @@ export const withScreens = (
     out.push(row);
   }
   for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
-  return relayRuns(out);
+  return out;
 };
 
 const sameItem = (a: ChatItem, b: ChatItem): boolean =>
@@ -691,7 +652,7 @@ export const threadRows = (
     });
     prev = item;
   }
-  return relayRuns(rows);
+  return rows;
 };
 
 const linksReport = (item: ChatItem) => item.author !== "human" && item.text.includes("artifact:");
@@ -721,7 +682,7 @@ export function selectThread(
       newestFirst = newestFirst.slice();
       newestFirst[index] = { ...newest, item: last };
     } else {
-      newestFirst = foldRelays(withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder), openRuns).reverse();
+      newestFirst = relayRuns(withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder), openRuns).reverse();
       openAsks = openAskParts(items);
       openWords = openWordParts(items);
       earlierReport = items.some((item, index) => index < items.length - 1 && linksReport(item));
@@ -949,32 +910,8 @@ export const AT_NEWEST = 1;
  * reading and spring them, so a slow scroll up from the newest end kept sliding back. At the newest end, a long reply
  * streaming in (`tall`) is followed until its first line reaches the bar, then held there.
  */
-export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefined, anchor?: number | undefined): number | undefined =>
-  anchor !== undefined ? anchor : away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
-
-/**
- * Where to put an inverted thread's offset while a bot-to-bot run opens or closes, from the toggle row's actual origin
- * (`afterOrigin`, distance from the newest end) rather than total content height:
- * - Opening shifts by how far the toggle row moved away from the newest end across VirtualizedList's lazy batch mounts
- *   (clamped to the scroll range), so older pages arriving above the toggle row leave its origin unchanged and never
- *   push the toggle line offscreen.
- * - Closing returns to `newest` when the run sits at the newest end, or shifts back by how far the toggle row moved
- *   toward the newest end.
- */
-export const relayToggleOffset = (
-  before: { readonly open: boolean; readonly y: number; readonly origin: number; readonly lastOrigin: number; readonly atNewest: boolean },
-  afterOrigin: number,
-  newest: number,
-  content: number,
-  visible: number,
-): number | undefined => {
-  if (!before.open && before.atNewest) return newest;
-  if (Math.abs(afterOrigin - before.lastOrigin) <= 0.5) return undefined;
-  const delta = afterOrigin - before.origin;
-  if (before.open ? delta <= 0.5 : delta >= -0.5) return undefined;
-  const max = Math.max(newest, content - visible);
-  return Math.min(max, Math.max(newest, before.y + delta));
-};
+export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefined): number | undefined =>
+  away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
 
 /** The lead's messages that came in after `seq` (the button down's count), or none without one. */
 export const arrivedSince = (items: readonly ChatItem[], seq: number | null): number =>

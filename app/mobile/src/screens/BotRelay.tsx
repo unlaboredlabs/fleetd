@@ -4,7 +4,7 @@
 // collapses it back to the label. Texts back to back with the same bot show as one line, "3 messages with [avatar] Shop",
 // that opens to every text, each one open (chatView.ts relayRuns); tapping it again folds them back to the one line.
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
@@ -30,35 +30,25 @@ const RELAY_RADIUS = shape.block;
 /** Expanded state that survives inverted-list recycling while the app runs. */
 const opened = new Set<string>();
 
-/**
- * Runs of texts open, by their first text's row: every row of the run draws by it (the run's line on its first, each
- * text on its own row), so a tap on the line shows them all.
- */
-const runsOpen = new Set<string>();
-let openRunsSnapshot: ReadonlySet<string> = new Set();
+/** The list subscribes once so it can leave folded messages out of its data. */
+let runsOpen = new Set<string>();
 const runListeners = new Set<() => void>();
 const onRuns = (l: () => void) => {
   runListeners.add(l);
   return () => void runListeners.delete(l);
 };
 const setRunOpen = (run: RelayRun, open: boolean) => {
+  if (open === runsOpen.has(run.key)) return;
+  runsOpen = new Set(runsOpen);
   if (open) {
     runsOpen.add(run.key);
     // Its texts mount open: tapped to read them, the person shouldn't tap each again.
     for (const id of run.ids) opened.add(id);
   } else runsOpen.delete(run.key);
-  openRunsSnapshot = new Set(runsOpen);
   for (const l of runListeners) l();
 };
-/** Opens or closes a folded bot-to-bot run. */
-export const setRelayRunOpen = (run: RelayRun, open: boolean): void => setRunOpen(run, open);
-/** The currently expanded bot-to-bot runs, so the thread omits hidden rows while a run is folded. */
-export const useOpenRelayRuns = (): ReadonlySet<string> => useSyncExternalStore(onRuns, () => openRunsSnapshot);
-/** Expands a folded bot-to-bot run (for a search hit, pin or link into one of its texts). */
-export const openRelayRun = (run: RelayRun): void => {
-  if (!runsOpen.has(run.key)) setRunOpen(run, true);
-};
-const useRunOpen = (run: RelayRun | undefined): boolean => useSyncExternalStore(onRuns, () => run !== undefined && runsOpen.has(run.key));
+export const useOpenRelayRuns = (): ReadonlySet<string> => useSyncExternalStore(onRuns, () => runsOpen);
+export const openRelayRun = (run: RelayRun): void => setRunOpen(run, true);
 
 /** The label's words before the bot's name; `count`, a run's: "3 messages with". */
 const relayWords = (way: "from" | "to", count?: number): string =>
@@ -104,46 +94,8 @@ interface RelayProps {
   media?: ReactNode;
 }
 
-/**
- * A text with another bot, or one of a run of them (`relays`): the run's toggle line lives in its own `RelayRunLine`
- * row, and each text renders on its own row once opened. `lit`: the chat went to this text (a search, a link).
- */
-export function BotRelayRow({
-  relays,
-  lit,
-  ...text
-}: RelayProps & {
-  relays?: RelayRun | undefined;
-  lit?: boolean | undefined;
-}) {
-  const open = useRunOpen(relays);
-  // Once per time it is lit: folded again while still lit, it stays folded.
-  const litOnce = useRef(false);
-  useEffect(() => {
-    if (lit !== true) {
-      litOnce.current = false;
-      return;
-    }
-    if (litOnce.current || relays === undefined) return;
-    litOnce.current = true;
-    if (!open) setRunOpen(relays, true);
-  }, [lit, relays, open]);
-  if (relays === undefined) return <RelayText {...text} />;
-  return open ? <RelayText {...text} afterRelay /> : null;
-}
-
-/** A run's one fixed-height toggle line: "3 messages with [avatar] Shop", opening to every text. */
-export function RelayRunLine({
-  run,
-  open,
-  afterRelay,
-  onToggle,
-}: {
-  run: RelayRun;
-  open: boolean;
-  afterRelay: boolean;
-  onToggle?: ((run: RelayRun, open: boolean) => void) | undefined;
-}) {
+/** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
+export function RelayRunLine({ run, open, afterRelay, onFold }: { run: RelayRun; open: boolean; afterRelay: boolean; onFold: (lastId: string) => void }) {
   const bot = useHubSelect((s) => {
     if (s.projects === undefined) return undefined;
     const bots = Object.values(s.projects);
@@ -155,8 +107,8 @@ export function RelayRunLine({
       <Pressable
         onPress={() => {
           haptics.tap();
-          if (onToggle !== undefined) onToggle(run, !open);
-          else setRunOpen(run, !open);
+          setRunOpen(run, !open);
+          if (open) onFold(run.ids[count - 1]!);
         }}
         hitSlop={8}
         accessibilityRole="button"
@@ -171,7 +123,7 @@ export function RelayRunLine({
   );
 }
 
-function RelayText({ item, afterRelay, more, onSelectText, onOpenArtifact, media }: RelayProps) {
+export function BotRelayRow({ item, afterRelay, more, onSelectText, onOpenArtifact, media }: RelayProps) {
   const t = useTheme();
   const now = useNow();
   const reduce = useReduceMotion();
