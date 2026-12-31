@@ -10,6 +10,8 @@ import type { End, Two } from "../../shared/managed/operation.ts";
 /** This disk isn't what it was when its place last ran, or is another's: it can't be used under this name again. */
 export class Lost extends Error {}
 
+export const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta(
   one INTEGER PRIMARY KEY CHECK(one = 1),
@@ -105,8 +107,13 @@ export function busy(file: string): boolean {
 export class State {
   readonly db: Database;
   readonly #readMeta;
+  readonly #readOwed;
+  readonly #reowe;
+  readonly #pendingOwed;
   #meta: Meta;
   #dirty = false;
+  #owed: readonly string[];
+  #owedDirty = false;
   /** The disk is on another machine than before, or seen another way: each file has another number and time of its last
    * change there, though nothing was done to it. Until all of it was looked at once. */
   get moved(): boolean {
@@ -135,6 +142,10 @@ export class State {
       this.db.close();
       throw new Lost(why);
     }
+    this.#readOwed = this.db.query<{ path: string }, []>("SELECT path FROM owed ORDER BY path");
+    this.#reowe = this.db.query<null, [string]>("UPDATE owed SET lot = 0 WHERE path = ? AND lot > 0");
+    this.#pendingOwed = this.db.query<{ path: string }, []>("SELECT path FROM owed WHERE lot = 0 ORDER BY path");
+    this.#owed = this.#readOwed.all().map(({ path }) => path);
     const moved = cold || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // Reopening a rested disk does not put it in use. Only a successful greeting does.
     // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
@@ -192,6 +203,36 @@ export class State {
       this.db.query("UPDATE op SET left = ? WHERE op = ?").run(left, name);
     }
   }
+  /** Refused paths whose present state the keeper still has to acknowledge. */
+  owed(): readonly string[] {
+    if (this.#owedDirty) {
+      this.#owed = this.#readOwed.all().map(({ path }) => path);
+      if (!this.db.inTransaction) this.#owedDirty = false;
+    }
+    return this.#owed;
+  }
+  /** Whether `path` equals, contains, or lies inside an unacknowledged owed path. */
+  isOwed(path: string): boolean {
+    const owed = this.owed();
+    return owed.length > 0 && owed.some((one) => overlaps(path, one));
+  }
+  owe(path: string): void {
+    this.db.query("INSERT OR REPLACE INTO owed(path, lot) VALUES (?, 0)").run(path);
+    this.#owedDirty = true;
+  }
+  /** Marks any overlapping owed row unsealed so the next `seal()` stamps it with the lot carrying its new state. */
+  reowe(path: string): void {
+    const owed = this.owed();
+    if (!owed.length) return;
+    for (const one of owed) if (overlaps(path, one)) this.#reowe.run(one);
+  }
+  pendingOwed(): string[] {
+    if (!this.owed().length) return [];
+    return this.#pendingOwed.all().map(({ path }) => path);
+  }
+  sealOwed(path: string, lot: number): void {
+    this.db.query("UPDATE owed SET lot = ? WHERE path = ? AND lot = 0").run(lot, path);
+  }
   /** The keeper has our lots up to `no`. */
   got(no: number): void {
     const { got, own } = this.meta;
@@ -199,7 +240,7 @@ export class State {
     if (next <= got) return;
     this.db.transaction(() => {
       this.db.query("UPDATE op SET left = 0 WHERE left < 0 AND -left <= ?").run(next);
-      this.db.query("DELETE FROM owed WHERE lot > 0 AND lot <= ?").run(next);
+      if (this.db.query("DELETE FROM owed WHERE lot > 0 AND lot <= ?").run(next).changes) this.#owedDirty = true;
       this.set({ got: next });
     })();
   }

@@ -7,7 +7,7 @@ import { type Entry, HOME, named } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { denied, isBadFd } from "./libc.ts";
 import { hashAt } from "./out.ts";
-import type { State } from "./state.ts";
+import { overlaps, type State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
 import { ignored, toolFolder } from "./tools.ts";
 import type { Owner } from "./user.ts";
@@ -42,7 +42,6 @@ const BLOCK = 4_096;
 const largeFolders = (candidates: Map<string, number>): string[] => [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
 /** A request for more tool output should leave time for command results and incoming edits. */
 const COMPARE_MS = 100;
-const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
@@ -292,15 +291,24 @@ export class Files {
   };
   /** It is being sent from now on, with what it owes. Its number. */
   seal(): number {
-    const pending = this.state.db.query<{ path: string }, []>("SELECT path FROM owed WHERE lot = 0 ORDER BY path").all();
+    const pending = this.state.pendingOwed().filter((path) => !this.#waitsOwed(path));
     if (pending.length) {
       this.state.db.transaction(() => {
         const lot = this.lot();
-        for (const { path } of pending) this.#whole(path);
-        this.state.db.query("UPDATE owed SET lot = ? WHERE lot = 0").run(lot);
+        for (const path of pending) {
+          this.#whole(path);
+          this.state.sealOwed(path, lot);
+        }
       })();
     }
     return (this.#sealed = this.state.meta.own);
+  }
+  #waitsOwed(path: string): boolean {
+    const row = this.get(path);
+    if (!row) return false;
+    if (row.held === WAITS) return true;
+    if (row.kind !== "dir") return false;
+    return !!this.state.db.query<unknown, { path: string }>(`SELECT 1 FROM file WHERE held = ${WAITS} AND ${IN_IT} LIMIT 1`).get({ path });
   }
 
   /** What is there already when a disk is new, isn't a change: it was made with it. True if this was that. */
@@ -500,9 +508,11 @@ export class Files {
       if (placed) this.#inSlice.add(path);
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
+        const owed = this.state.isOwed(path);
         if (waits) next.held = WAITS;
-        else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+        else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
         else if (work && next.lot && !next.held) next.held = WAITS;
+        if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
       // A new folder may well get the number of the one before it.
@@ -631,9 +641,11 @@ export class Files {
       // this name can still have its pre-restore inode while another already has the new one.
       if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
+    const owed = this.state.isOwed(path);
     if (waits && next.held !== UNREAD) next.held = WAITS;
-    else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+    else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
     else if (work && changed && !next.held && next.lot) next.held = WAITS;
+    if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
     this.#put.run(next);
     return false;
   }
@@ -666,12 +678,14 @@ export class Files {
 
   #gone(path: string, row: Row, lot: number): void {
     const { db } = this.state;
+    const owed = this.state.isOwed(path);
     // Include the folder itself. During a long rm we may see its children disappear first.
-    const held = this.tools && toolFolder(this.tools.path, row.kind === "dir" ? path : row.dir) ? LATER : 0;
+    const held = !owed && this.tools && toolFolder(this.tools.path, row.kind === "dir" ? path : row.dir) ? LATER : 0;
     // A parent removed outside the tool folder takes its pending removals with it.
     const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
     if (row.kind === "dir") db.query(`${set} ${IN_IT}`).run({ lot, path });
+    if (owed && lot) this.state.reowe(path);
   }
 
   /** Whether what was `path`, and is at `at` by now, out of every command's way, is what the rows say with all that is in it.
@@ -743,7 +757,9 @@ export class Files {
   /** What went out for it may not be what the row speaks of, as something else had its place in that moment, or nothing. */
   unsure(row: Row): void {
     this.state.db.query("UPDATE file SET ino = 0 WHERE dir = ? AND name = ? AND kind != 'gone'").run(row.dir, row.name);
-    this.notices.add(pathOf(row), NAMED);
+    const path = pathOf(row);
+    this.state.reowe(path);
+    this.notices.add(path, NAMED);
   }
 
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
@@ -759,7 +775,7 @@ export class Files {
   /** Stays as it is here though the keeper's lot had something else, which it has recorded: our next lot says all of it.
    * Until that is made, only what really changed there does. */
   keep(path: string): void {
-    this.state.db.query("INSERT OR REPLACE INTO owed(path, lot) VALUES (?, 0)").run(path);
+    this.state.owe(path);
     this.lot();
   }
 
@@ -904,7 +920,7 @@ export class Files {
     const keep = await this.#ignored(work, owner, paths);
     if (!keep) return false;
     if (!keep.size) return true;
-    const owed = this.state.db.query<{ path: string }, []>("SELECT path FROM owed").all().map(({ path }) => path);
+    const owed = this.state.owed();
     const dirs = this.state.db.query<{ dir: string; name: string }, { path: string }>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${IN_IT}`);
     const { closed, got, own } = this.state.meta;
     const rehold = closed !== 0 && own > got
@@ -1174,6 +1190,7 @@ export class Files {
     const lot = this.lot();
     this.#releaseGone(path, lot);
     db.query(`UPDATE file SET held = ${STAYS}, lot = $lot WHERE dir = $dir AND name = $name`).run({ lot, ...split(path) });
+    this.state.reowe(path);
     this.#stay.add(path);
   }
 
