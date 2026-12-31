@@ -10,7 +10,7 @@ import { denied } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import type { State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { sameMtime, split, type Tree } from "./tree.ts";
+import { sameMtime, sameMtimeProof, split, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
@@ -63,6 +63,16 @@ const TURN_MS = 8;
 export const pathOf = (row: { dir: string; name: string }): string => `${row.dir}/${row.name}`;
 
 const kindOf = (st: Stats): Kind | undefined => (st.isFile() ? "file" : st.isDirectory() ? "dir" : st.isSymbolicLink() ? "link" : undefined);
+/** Whether a post-hash `lstat` reflects only unchanged/hydrated metadata for the bytes just hashed. */
+const hydrated = (before: Stats, after: Stats | undefined, kind: Kind, mode: number): after is Stats =>
+  !!after &&
+  kindOf(after) === kind &&
+  after.size === before.size &&
+  (kind === "link"
+    ? after.ino === before.ino && after.ctimeMs === before.ctimeMs
+    : (after.mode & 0o777) === mode &&
+      sameMtimeProof(before.mtimeMs, after.mtimeMs, before.ctimeMs, after.ctimeMs) &&
+      (after.ctimeMs === before.ctimeMs || before.mtimeMs !== after.mtimeMs));
 /** The rows of what is in the folder `$path`, however deep. "0" is what comes after "/". */
 const IN_IT = "(dir = $path OR (dir > $path || '/' AND dir < $path || '0'))";
 const inIt = (path: string): string => IN_IT.replaceAll("$path", `'${path.replaceAll("'", "''")}'`);
@@ -284,7 +294,7 @@ export class Files {
       if (all) this.#mapped.clear();
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      if (all && !this.notices.lost && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
       if (!all || !this.notices.lost) return true;
     }
     return true;
@@ -416,13 +426,21 @@ export class Files {
     const sameBytes = touched || (!unread && was && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
     // A restore can change all the times. Even while awake, Git freshens existing objects when adding
     // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
-    if (sameBytes && (kind === "link" || (was.mode === mode && (moved || sameMtime(was.mtime, st.mtimeMs) || (!was.bytes && path.includes("/.git/objects/")))))) {
+    if (
+      sameBytes &&
+      (kind === "link" ||
+        (was!.mode === mode &&
+          (moved ||
+            (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
+            sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
+            (!was!.bytes && path.includes("/.git/objects/")))))
+    ) {
       if (hashedContent) {
         // Reading an unhydrated file on lazy-restored FUSE can hydrate it and reveal its real subsecond mtime (or new ctime/ino).
         // Re-stat so SQLite records the post-hydration metadata instead of the stale pre-read stat.
         try {
           const after = this.tree.stat(path);
-          if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) {
+          if (hydrated(st, after, kind, mode)) {
             next.ino = after.ino;
             next.mtime = after.mtimeMs;
             next.ctime = after.ctimeMs;
@@ -439,7 +457,11 @@ export class Files {
     if (
       placed &&
       (!row || !this.newer(row, placed.seen)) &&
-      ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && sameMtime(placed.mtime, st.mtimeMs)) ||
+      ((kind === "file" &&
+        placed.kind === "file" &&
+        placed.size === st.size &&
+        placed.mode === mode &&
+        (st.size > 0 ? sameMtime(placed.mtime, st.mtimeMs) : sameMtimeProof(placed.mtime, st.mtimeMs, undefined, st.ctimeMs))) ||
         (kind === "link" && placed.kind === "link" && placed.size === st.size))
     ) {
       const hash = st.size === 0 ? null : placed.hash === null ? null : (yield* getHash()) ?? null;
@@ -447,7 +469,7 @@ export class Files {
         if (hashedContent) {
           try {
             const after = this.tree.stat(path);
-            if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) st = after;
+            if (hydrated(st, after, kind, mode)) st = after;
           } catch (e) {
             if (!denied(e)) throw e;
           }
@@ -536,11 +558,11 @@ export class Files {
       if (there.size !== st.size) return false;
       if (there.ino === st.ino && there.mtime === st.mtimeMs && (there.mtime % 1000 !== 0 || !there.hash)) return true;
       if (!sameMtime(there.mtime, st.mtimeMs)) return false;
-      return there.size === 0 || (!!there.hash && (yield* hashAt(this.tree, at)) === there.hash);
+      return (there.size === 0 && sameMtimeProof(there.mtime, st.mtimeMs, there.ctime, st.ctimeMs)) || (!!there.hash && (yield* hashAt(this.tree, at)) === there.hash);
     }
     if (kind === "link") {
       if (there.size !== st.size) return false;
-      if (there.ino === st.ino && sameMtime(there.mtime, st.mtimeMs)) return true;
+      if (there.ino === st.ino && sameMtimeProof(there.mtime, st.mtimeMs, there.ctime, st.ctimeMs)) return true;
       return there.size === 0 || (!!there.hash && this.tree.linkAt(at)?.toString("base64") === there.hash);
     }
     if (there.ino !== st.ino) return false;

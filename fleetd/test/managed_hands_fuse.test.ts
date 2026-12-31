@@ -39,7 +39,7 @@ function failExchange(code: string) {
 }
 
 /** Lightweight standalone hands harness (State + Tree + Notices + Files + Incoming) without cgroup overhead. */
-async function standalone(opts: { mapped?: () => number[]; room?: (essential: boolean, extraBytes?: number) => boolean } = {}) {
+async function standalone(opts: { mapped?: () => number[]; room?: (essential: boolean, extraBytes?: number) => boolean; hashOf?: (tree: Tree, path: string) => Generator<void, string | undefined> } = {}) {
   const home = tempHome();
   const dir = home.dir;
   const work = join(dir, "work");
@@ -52,7 +52,7 @@ async function standalone(opts: { mapped?: () => number[]; room?: (essential: bo
   const state = new State(join(stateDir, "state.sqlite"), "d1", 0, `${rootStat.dev}:${rootStat.ino}`);
   const tree = new Tree([{ path: work, dir: work }], bin);
   const notices = new Notices();
-  const files = new Files(state, tree, notices, (p) => hashOf(tree, p), opts.mapped ?? (() => []), opts.room);
+  const files = new Files(state, tree, notices, (p) => (opts.hashOf ?? hashOf)(tree, p), opts.mapped ?? (() => []), opts.room);
   const incoming = new Incoming(files, tree, aside, undefined);
   await files.first();
   let nextNo = 0;
@@ -1731,6 +1731,244 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
       home.done();
     }
   });
+
+  test("dangling relative symlink failing in tree.put unplaces itself via lstatSync so local creation is not dropped", async () => {
+    const h = await standalone();
+    cleanups.push(() => h.close());
+    const lp = h.file("rel-link");
+    const origPut = h.tree.put.bind(h.tree);
+    h.tree.put = function* () {
+      throw errno("EIO");
+    };
+    await expect(h.applyLot([h.entry("rel-link", "./target.txt", { kind: "link" })], { no: 1, after: 0, seen: 0 })).rejects.toThrow("EIO");
+    h.tree.put = origPut;
+
+    // Command creates the same relative symlink locally after the lot failed; it must be detected and sent.
+    symlinkSync("./target.txt", lp);
+    await h.files.look(true);
+    expect(h.state.meta.own).toBeGreaterThan(0);
+    expect(h.files.get(lp)?.lot).toBeGreaterThan(0);
+    expect(h.files.get(lp)?.bytes).toBeGreaterThan(0);
+    expect(h.collectOutgoing()).toContainEqual({ path: lp, kind: "link", text: "./target.txt" });
+  });
+
+  test("same-second writes during kind:same and write+utimes survive an intervening look(false) tick", async () => {
+    const alignSecond = async () => {
+      const ms = Date.now() % 1000;
+      if (ms > 300) await Bun.sleep(1050 - ms);
+      return Math.floor(Date.now() / 1000);
+    };
+
+    // 1. Hashed file: immediate same-second plain write during kind:same + look(false) at 100ms.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      const sec = await alignSecond();
+      const p = h.file("h.txt");
+      await h.applyLot([h.entry("h.txt", "AAAA", { mode: 0o644, mtime: sec * 1000 })], { no: 1, after: 0, seen: 0 });
+
+      let raced = false;
+      const origCaughtUp = h.files.caughtUp.bind(h.files);
+      h.files.caughtUp = function* () {
+        yield* origCaughtUp();
+        if (!raced) {
+          raced = true;
+          writeFileSync(p, "BBBB");
+        }
+      };
+      await h.applyLot([{ entry: { path: p, kind: "same", size: 0, mode: 0o755, mtime: sec * 1000 }, bytes: new Uint8Array(0) }], { no: 2, after: 1, seen: 0 });
+      h.files.caughtUp = origCaughtUp;
+
+      await Bun.sleep(100);
+      await h.files.look(false);
+      await Bun.sleep(150);
+      await h.files.look(true);
+      expect(readFileSync(p, "utf8")).toBe("BBBB");
+      expect(lstatSync(p).mode & 0o777).toBe(0o644);
+      expect(h.state.meta.own).toBeGreaterThan(0);
+      expect(h.files.get(p)!.lot).toBeGreaterThan(0);
+      expect(h.files.get(p)!.bytes).toBeGreaterThan(0);
+      expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+    }
+
+    // 2. Unhashed file aged past YOUNG_MS: same-second plain write during kind:same + look(false) at 50ms.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      const sec = await alignSecond();
+      const p = h.file("u.txt");
+      writeFileSync(p, "AAAA", { mode: 0o644 });
+      utimesSync(p, sec, sec);
+      await Bun.sleep(30);
+      await h.files.look(true);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+
+      let raced = false;
+      const origCaughtUp = h.files.caughtUp.bind(h.files);
+      h.files.caughtUp = function* () {
+        yield* origCaughtUp();
+        if (!raced) {
+          raced = true;
+          writeFileSync(p, "BBBB");
+        }
+      };
+      await h.applyLot([{ entry: { path: p, kind: "same", size: 0, mode: 0o755, mtime: sec * 1000 }, bytes: new Uint8Array(0) }], { no: 1, after: 0, seen });
+      h.files.caughtUp = origCaughtUp;
+
+      await Bun.sleep(50);
+      await h.files.look(false);
+      await Bun.sleep(200);
+      await h.files.look(true);
+      expect(readFileSync(p, "utf8")).toBe("BBBB");
+      expect(lstatSync(p).mode & 0o777).toBe(0o644);
+      expect(h.state.meta.own).toBeGreaterThan(seen);
+      expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
+      expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
+      expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+    }
+
+    // 3. write() + utimes(origMtime) during kind:same: look(false) must not clear young while WRITTEN is deferred.
+    {
+      const h = await standalone();
+      cleanups.push(() => h.close());
+      const p = h.file("ut.txt");
+      const origMtime = 1_700_000_000.456;
+      await h.applyLot([h.entry("ut.txt", "AAAA", { mode: 0o644, mtime: origMtime * 1000 })], { no: 1, after: 0, seen: 0 });
+      utimesSync(p, origMtime, origMtime);
+      h.state.db.query("UPDATE file SET mtime = ? WHERE name = 'ut.txt'").run(lstatSync(p).mtimeMs);
+      const exactMtime = lstatSync(p).mtimeMs;
+
+      let raced = false;
+      const origCaughtUp = h.files.caughtUp.bind(h.files);
+      h.files.caughtUp = function* () {
+        yield* origCaughtUp();
+        if (!raced) {
+          raced = true;
+          writeFileSync(p, "BBBB");
+          utimesSync(p, exactMtime / 1000, exactMtime / 1000);
+        }
+      };
+      await h.applyLot([{ entry: { path: p, kind: "same", size: 0, mode: 0o755, mtime: exactMtime }, bytes: new Uint8Array(0) }], { no: 2, after: 1, seen: 0 });
+      h.files.caughtUp = origCaughtUp;
+
+      await Bun.sleep(100);
+      await h.files.look(false);
+      expect(h.files.get(p)!.young).toBe(1);
+      await Bun.sleep(150);
+      await h.files.look(true);
+      expect(h.state.meta.own).toBeGreaterThan(0);
+      expect(h.files.get(p)!.lot).toBeGreaterThan(0);
+      expect(h.files.get(p)!.bytes).toBeGreaterThan(0);
+      expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+    }
+  });
+
+  test("post-hash re-stat in Files.#one rejects concurrent same-second writes in both sameBytes and placed branches", async () => {
+    const alignSecond = async () => {
+      const ms = Date.now() % 1000;
+      if (ms > 300) await Bun.sleep(1050 - ms);
+      return Math.floor(Date.now() / 1000);
+    };
+
+    // 1. sameBytes post-hash re-stat (files.ts:425).
+    {
+      let raced = false;
+      let target = "";
+      const h = await standalone({
+        *hashOf(tree, path) {
+          const res = yield* hashOf(tree, path);
+          if (!raced && path === target) {
+            raced = true;
+            writeFileSync(target, "BBBB");
+          }
+          return res;
+        },
+      });
+      cleanups.push(() => h.close());
+      const sec = await alignSecond();
+      const p = h.file("r.txt");
+      writeFileSync(p, "AAAA", { mode: 0o644 });
+      utimesSync(p, sec, sec);
+      await Bun.sleep(30);
+      await h.files.look(true);
+      const gen = hashOf(h.tree, p);
+      let step = gen.next();
+      while (!step.done) step = gen.next();
+      const hAAAA = step.value!;
+      h.files.sent(h.files.get(p)!, hAAAA);
+      const seen = h.files.seal();
+      h.state.set({ got: seen });
+
+      // Rewrite same bytes with whole-second mtime so ctime differs and #one calls getHash().
+      writeFileSync(p, "AAAA");
+      utimesSync(p, sec, sec);
+      await Bun.sleep(30);
+      target = p;
+      await h.files.look(true);
+      target = "";
+      expect(raced).toBe(true);
+
+      await Bun.sleep(50);
+      await h.files.look(false);
+      await Bun.sleep(200);
+      await h.files.look(true);
+      expect(readFileSync(p, "utf8")).toBe("BBBB");
+      expect(h.state.meta.own).toBeGreaterThan(seen);
+      expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
+      expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
+      expect(h.files.get(p)!.hash).not.toBe(hAAAA);
+      expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+    }
+
+    // 2. placed post-hash re-stat (files.ts:450) during recovery walk after SQLITE_FULL rollback.
+    {
+      let raced = false;
+      let target = "";
+      const h = await standalone({
+        *hashOf(tree, path) {
+          const res = yield* hashOf(tree, path);
+          if (!raced && path === target) {
+            raced = true;
+            writeFileSync(target, "BBBB");
+          }
+          return res;
+        },
+      });
+      cleanups.push(() => h.close());
+      const sec = await alignSecond();
+      const p = h.file("p.txt");
+      const origPut = h.files.put.bind(h.files);
+      let fail = true;
+      h.files.put = (path, ...args) => {
+        if (fail && path === h.file("b")) {
+          fail = false;
+          throw errno("SQLITE_FULL");
+        }
+        return origPut(path, ...args);
+      };
+      await expect(
+        h.applyLot([h.entry("p.txt", "AAAA", { mode: 0o644, mtime: sec * 1000 }), h.entry("b", "b")], { no: 1, after: 0, seen: 0 }),
+      ).rejects.toThrow("SQLITE_FULL");
+      h.files.put = origPut;
+
+      await Bun.sleep(30);
+      target = p;
+      await h.files.look(true);
+      target = "";
+      expect(raced).toBe(true);
+
+      await Bun.sleep(50);
+      await h.files.look(false);
+      await Bun.sleep(200);
+      await h.files.look(true);
+      expect(readFileSync(p, "utf8")).toBe("BBBB");
+      expect(h.state.meta.own).toBeGreaterThan(0);
+      expect(h.files.get(p)!.lot).toBeGreaterThan(0);
+      expect(h.files.get(p)!.bytes).toBeGreaterThan(0);
+      expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+    }
+  });
 });
 
 describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2nd-path error", () => {
@@ -1838,5 +2076,77 @@ describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2n
     expect(await at.end("1.1")).toEqual(OK);
     expect(at.record.output("1.1")[0]).toBe(`${head2}\nv2-committed\n`);
     expect(at.record.own).toBe(0);
+  });
+
+  test("running command's same-second write during kind:same is preserved and delivered across real 100ms Place ticks", async () => {
+    const at = await setup();
+    const p = at.file("f.txt");
+    const [mine, its] = link();
+    const got: { no: number; refused: string[] }[] = [];
+    const localLots: { path: string; text: string }[] = [];
+    const reader = new Reader(keeperward);
+    let ended = false;
+    mine.listen({
+      closed() {},
+      bytes(chunk) {
+        for (const { message: m, data } of reader.push(chunk)) {
+          if (m.t === "got" && m.last) got.push({ no: m.no, refused: m.refused ?? [] });
+          if (m.t === "lot") {
+            let off = 0;
+            for (const e of m.entries) {
+              const slice = data.subarray(off, (off += e.size));
+              if (e.kind === "file") localLots.push({ path: e.path, text: Buffer.from(slice).toString("utf8") });
+            }
+          }
+          if (m.t === "end") ended = true;
+        }
+      },
+    });
+    at.place.join(its);
+    done.push(() => mine.close());
+    mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: at.record.disk, us: 0, own: 0 }));
+
+    const ms = Date.now() % 1000;
+    if (ms > 300) await Bun.sleep(1050 - ms);
+    const sec = Math.floor(Date.now() / 1000);
+    mine.send(
+      encode(
+        { t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, entries: [{ path: p, kind: "file", size: 4, mode: 0o644, mtime: sec * 1000 }] },
+        Buffer.from("AAAA"),
+      ),
+    );
+    await waitFor(() => got.some((g) => g.no === 1), 5_000, "lot 1 got");
+
+    // Start a real command so Place.#tick calls files.look(false) every 100ms.
+    mine.send(encode({ t: "begin", op: "1.1", disk: at.record.disk, argv: ["/bin/sh", "-c", "sleep 0.4"], cwd: at.work, env: {}, secrets: [], input: false, merge: false, edits: { after: 1, to: 1 } }));
+    await Bun.sleep(50);
+
+    const origRedress = Tree.prototype.redress;
+    let raced = false;
+    const redressSpy = spyOn(Tree.prototype, "redress").mockImplementation(function (this: Tree, path, mode, mt, was) {
+      if (!raced && path === p) {
+        raced = true;
+        writeFileSync(p, "BBBB");
+      }
+      return origRedress.call(this, path, mode, mt, was);
+    });
+    try {
+      mine.send(
+        encode(
+          { t: "lot", no: 2, after: 1, seen: 0, piece: 0, last: true, entries: [{ path: p, kind: "same", size: 0, mode: 0o755, mtime: sec * 1000 }] },
+          Buffer.alloc(0),
+        ),
+      );
+      await waitFor(() => got.some((g) => g.no === 2), 5_000, "lot 2 got");
+    } finally {
+      redressSpy.mockRestore();
+    }
+    await waitFor(() => ended, 3_000, "command end");
+    await waitFor(() => localLots.some((e) => e.path === p && e.text === "BBBB"), 2_500, "local lot for BBBB");
+
+    expect(raced).toBe(true);
+    expect(readFileSync(p, "utf8")).toBe("BBBB");
+    expect(lstatSync(p).mode & 0o777).toBe(0o644);
+    expect(localLots).toContainEqual({ path: p, text: "BBBB" });
   });
 });

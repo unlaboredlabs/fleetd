@@ -23,6 +23,13 @@ export const split = (path: string): { dir: string; name: string } => {
 export const sameMtime = (saved: number, actual: number): boolean =>
   saved === actual || (saved !== 0 && saved % 1000 === 0 && actual > saved && actual - saved < 1000);
 
+/** A whole-second `sameMtime` match is only proof of an unchanged file when `ctime` also matches (past the
+ * coarse-clock window) or the file is older than a second. */
+export const sameMtimeProof = (saved: number, actual: number, savedCtime: number | undefined, actualCtime: number, now = Date.now()): boolean =>
+  saved === actual ||
+  (sameMtime(saved, actual) &&
+    ((savedCtime !== undefined && actualCtime === savedCtime && now - actualCtime >= 20) || now - actual > 1000));
+
 const failure = (path: string, what: string, code: string): Error => Object.assign(new Error(`${path} ${what}`), { code });
 export const gone = (path: string): Error => failure(path, "isn't there any more", "ENOENT");
 const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as NodeJS.ErrnoException).code ?? "");
@@ -597,12 +604,12 @@ export class Tree {
   }
 
   /** Gives a file its mode and time, if it still is what it was: a command may write to it or swap it at any moment. Says what it is then. */
-  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs"> | undefined {
+  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs"> | undefined {
     const file = this.#file(path);
     if (!file) return undefined;
     try {
-      const { ino, size, mtimeMs } = file.stat;
-      if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtime(was.mtimeMs, mtimeMs)) return undefined;
+      const { ino, size, mtimeMs, ctimeMs } = file.stat;
+      if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtimeProof(was.mtimeMs, mtimeMs, was.ctimeMs, ctimeMs)) return undefined;
       this.#call(() => dress(self(file.held), mode, mtime), file.held);
       const after = fstatSync(file.held);
       return { ino, size, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };

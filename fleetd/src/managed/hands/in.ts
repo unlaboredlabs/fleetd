@@ -2,7 +2,7 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Placed, type Row } from "./files.ts";
@@ -262,7 +262,7 @@ export class Incoming {
           if (got && after?.isFile() && after.ino === ino && after.size === size && after.ctimeMs === before.ctimeMs && sameMtime(before.mtimeMs, after.mtimeMs) && !files.isMapped(ino!)) placedHash = got;
         }
       }
-      const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs });
+      const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs, ctimeMs: prev?.ctime });
       if (now && (now.size === 0 || placedHash !== null)) {
         files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash: placedHash, ...(knownHash === null && placedHash !== null ? { unhashed: true } : {}), seen });
       }
@@ -278,7 +278,7 @@ export class Incoming {
       try {
         ok = yield* tree.put(from!, path, this.known);
       } catch (e) {
-        if (existsSync(from!)) files.unplaced(path);
+        if (lstatSync(from!, { throwIfNoEntry: false })) files.unplaced(path);
         throw e;
       }
       if (!ok) {
