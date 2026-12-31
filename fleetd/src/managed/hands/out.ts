@@ -5,7 +5,7 @@ import { readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
 import type { Files, Row } from "./files.ts";
-import { type CallKind, closeAfter, denied, shortFd, traced } from "./libc.ts";
+import { type CallKind, closeAfter, denied, isBadFd, shortFd, traced } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
 /** Chunk size for file content hashes; kept fixed so hashes stay stable across piece sizes. */
@@ -15,6 +15,7 @@ const PIECE_BYTES = LIMITS.dataBytes;
 const PIECE_HEAD = LIMITS.headBytes >> 1;
 /** An entry's head but for its path. */
 const ENTRY_HEAD = 120;
+const TURN_MS = 8;
 
 const EMPTY = Buffer.alloc(0);
 
@@ -93,6 +94,7 @@ function* hashFile(file: { fd: number; stat: { size: number } } | undefined, kin
     return hash.toString(16);
   } catch (e) {
     err = e;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw e;
   } finally {
     closeAfter(file.fd, kind, err);
@@ -111,6 +113,24 @@ export function* hashAt(tree: Tree, at: string): Generator<void, string | undefi
 
 /** The pieces of a lot with everything that changed after the lot `after`. */
 export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void> {
+  let caught: unknown;
+  try {
+    yield* outgoingLot(files, tree, lot);
+  } catch (e) {
+    caught = e;
+    throw e;
+  } finally {
+    try {
+      if (!isBadFd(caught)) files.heal();
+      else tree.forget();
+    } catch (e) {
+      tree.forget();
+      if (caught === undefined) throw e;
+    }
+  }
+}
+
+function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void> {
   let piece = 0;
   let entries: Entry[] = [];
   let data: Uint8Array[] = [];
@@ -119,7 +139,9 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   /** What this lot has said is no folder: that takes along what was in it. */
   const none = new Set<string>();
   const hashes: { row: Row; hash: string }[] = [];
+  let until = 0;
   const cut = (last: boolean): Framed<Lot> => {
+    files.heal();
     if (hashes.length) {
       files.sentMany(hashes);
       hashes.length = 0;
@@ -129,6 +151,14 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
     data = [];
     bytes = head = 0;
     return out;
+  };
+  const resume = (): void => {
+    files.markSlice();
+    until = performance.now() + TURN_MS;
+  };
+  const send = function* (): Generator<Framed<Lot>, void> {
+    yield cut(false);
+    resume();
   };
   const entryHead = (path: string): number => Buffer.byteLength(JSON.stringify(path)) + ENTRY_HEAD;
   const needsCut = (path: string, contentBytes = 0): boolean =>
@@ -141,48 +171,53 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
     head += entryHead(entry.path);
   };
 
+  resume();
   for (const path of files.changes(lot.after)) {
+    if (performance.now() >= until) {
+      files.heal();
+      resume();
+    }
     // As it is by now: what changed once more comes again with its next lot.
     const row = files.get(path);
     const goes = row && files.goes(row);
     if (!goes) continue;
     if (entries.length >= LIMITS.entries || head >= PIECE_HEAD || bytes >= PIECE_BYTES) {
-      yield cut(false);
-      tree.forget();
+      yield* send();
     }
     if (goes === "gone") {
       if (!none.has(split(path).dir)) {
-        if (needsCut(path)) yield cut(false);
+        if (needsCut(path)) yield* send();
         add({ path, kind: "gone", size: 0 });
       }
       none.add(path);
     } else if (row.kind === "dir") {
-      if (needsCut(path)) yield cut(false);
+      if (needsCut(path)) yield* send();
       add({ path, kind: "dir", mode: row.mode, size: 0 });
     } else if (row.kind === "link") {
       const target = attempt(() => tree.link(path));
       if (target) {
-        if (needsCut(path, target.length)) yield cut(false);
+        if (needsCut(path, target.length)) yield* send();
         add({ path, kind: "link", size: target.length }, target);
         none.add(path);
       }
       if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
       else if (target?.length) hashes.push({ row, hash: target.toString("base64") });
     } else if (row.bytes <= lot.after) {
-      if (needsCut(path)) yield cut(false);
+      if (needsCut(path)) yield* send();
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
       const file = tree.open(path);
       if (file?.stat.ino !== row.ino || file.stat.mtimeMs !== row.mtime || file.stat.size !== row.size) files.unsure(row);
       if (!file) continue;
       let err: unknown;
+      let sentPart = false;
       try {
         const { size, mtimeMs, mode } = file.stat;
         // A running build can outgrow its share between the scan and this open. The next look weighs it again.
         if (files.work && size > row.size) continue;
         const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
         const parts = Math.max(Math.ceil(size / PIECE_BYTES), 1);
-        if (needsCut(path, size)) yield cut(false);
+        if (needsCut(path, size)) yield* send();
         const keep = files.hashed(row, size);
         let hash: string | null = null;
         if (parts === 1) {
@@ -196,7 +231,10 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
             const some = read(file.fd, Math.min(size - part * PIECE_BYTES, PIECE_BYTES), "file");
             hasher?.push(some);
             add({ ...entry, size: some.length, part: [part, parts] }, some);
-            if (part < parts - 1) yield cut(false);
+            if (part < parts - 1) {
+              sentPart = true;
+              yield* send();
+            }
           }
           hash = hasher?.finish() ?? null;
         }
@@ -204,6 +242,10 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         if (hash) hashes.push({ row, hash });
       } catch (e) {
         err = e;
+        if (!sentPart && (e as NodeJS.ErrnoException).code === "ENOENT") {
+          files.unsure(row);
+          continue;
+        }
         throw e;
       } finally {
         closeAfter(file.fd, "file", err);

@@ -1,7 +1,7 @@
 // The few calls of the system that Bun has no name for: a pipe of our own, the notices of changed files, and as whom this
 // process is seen when it asks for a file.
 import { dlopen, FFIType, ptr, read } from "bun:ffi";
-import { closeSync, fstatSync, openSync, readlinkSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readlinkSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
 
 const { i32, i64, u32, u64, ptr: pointer } = FFIType;
@@ -17,6 +17,7 @@ const open = () =>
     capget: { args: [pointer, pointer], returns: i32 },
     capset: { args: [pointer, pointer], returns: i32 },
     renameat2: { args: [i32, pointer, i32, pointer, u32], returns: i32 },
+    mknodat: { args: [i32, pointer, u32, u64], returns: i32 },
     __errno_location: { args: [], returns: pointer },
     // glibc has no name for openat2 yet.
     syscall: { args: [i64, i64, pointer, pointer, u64], returns: i64 },
@@ -227,6 +228,44 @@ export function rename(from: string, to: string, how: typeof NOREPLACE | typeof 
       else console.error(`EBADF: call=${call} lifetime=short-lived number still open: unknown, same file: unknown, kind=${kind}`);
     }
     throw why;
+  }
+}
+
+const S_IFCHR = 0o020000;
+const CAP_MKNOD = 1 << 27;
+/** Non-zero char device number: 0:0 is WHITEOUT_DEV, which bypasses CAP_MKNOD. */
+const PROBE_DEV = 259n;
+const PROBE_ENTRY = ".fleetd-dead-probe";
+const PROBE_NAME = Buffer.from(`${PROBE_ENTRY}\0`);
+
+/** Checks whether a held directory descriptor is S_DEAD without creating anything in a living directory:
+ * without CAP_MKNOD, the kernel checks IS_DEADDIR (ENOENT) before rejecting char-device creation (EPERM). */
+export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "alive" {
+  let saved: Uint32Array | undefined;
+  const caps = capabilities();
+  if (caps[0]! & CAP_MKNOD) {
+    saved = caps;
+    const without = caps.slice();
+    without[0]! &= ~CAP_MKNOD;
+    setCapabilities(without);
+  }
+  try {
+    const r = libc().mknodat(fd, ptr(PROBE_NAME), S_IFCHR | 0o600, PROBE_DEV);
+    if (r === 0) {
+      try {
+        unlinkSync(`${self(fd)}/${PROBE_ENTRY}`);
+      } catch {}
+      return "alive";
+    }
+    const err = raw.errno();
+    if (err === constants.errno.ENOENT) return "dead";
+    if (err === constants.errno.EACCES) return "denied";
+    if (err === constants.errno.EPERM || err === constants.errno.EEXIST || err === constants.errno.EROFS || err === constants.errno.ENOTDIR) return "alive";
+    const why = tagError(failed(err, PROBE_ENTRY), "mknodat", "dir");
+    if (err === constants.errno.EBADF) attachEbadf(why, inspectEbadf("mknodat", "dir", check ?? shortFd(fd)));
+    throw why;
+  } finally {
+    if (saved) setCapabilities(saved);
   }
 }
 

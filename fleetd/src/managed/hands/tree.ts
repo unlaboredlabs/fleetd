@@ -5,9 +5,9 @@
 // any moment. Every call on a file therefore goes the same way, to read, write, list or remove: its folder is held open,
 // found by the kernel below ours without following a link, the file is named from the folder held, and the call is made
 // as the user whose the files are (./user.ts).
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { type CallKind, closeAfter, closeLongFd, closeQuietly, denied, ebadfInfo, EXCHANGE, type FdCheck, folderBeneath, isBadFd, longFd, NOREPLACE, O_CLOEXEC, O_PATH, rename, self, shortFd, traced } from "./libc.ts";
+import { type CallKind, closeAfter, closeLongFd, closeQuietly, denied, ebadfInfo, EXCHANGE, type FdCheck, folderBeneath, isBadFd, longFd, NOREPLACE, O_CLOEXEC, O_PATH, probeDeadDir, rename, self, shortFd, traced } from "./libc.ts";
 import { type Owner, User } from "./user.ts";
 
 /** A folder as messages name it, and where it is for this process. */
@@ -68,6 +68,8 @@ export class Tree {
   readonly #roots: { path: string; fd: number; id: FdCheck }[];
   /** The folder used last: files come folder by folder. */
   #held: { path: string; fd: number } | undefined;
+  /** Non-root folders opened since the last `takeOpened()`. */
+  readonly #opened = new Set<string>();
   readonly #user: User | undefined;
   readonly #bin: number;
   readonly #binId: FdCheck;
@@ -127,6 +129,14 @@ export class Tree {
     closeQuietly(held?.fd);
   }
 
+  /** Non-root folders opened since the last call, clearing the set. */
+  takeOpened(): string[] {
+    if (!this.#opened.size) return [];
+    const out = [...this.#opened];
+    this.#opened.clear();
+    return out;
+  }
+
   get roots(): string[] {
     return this.#roots.map(({ path }) => path);
   }
@@ -139,9 +149,14 @@ export class Tree {
   /** Whether `owner` may act past the rights of `thing`: it is theirs, absent, or a parent folder another user opened to them (such as `/tmp`). */
   #may(thing: number | string, owner: Owner, parent: boolean): boolean {
     if (typeof thing === "number") {
-      const st = traced("fstat_owner", "entry", () => fstatSync(thing), this.#fdCheck(thing));
-      if (st.uid === owner.uid) return true;
-      return parent && st.isDirectory() && (st.gid === owner.gid ? (st.mode & 0o070) === 0o070 : (st.mode & 0o007) === 0o007);
+      try {
+        const st = traced("fstat_owner", "entry", () => fstatSync(thing), this.#fdCheck(thing));
+        if (st.uid === owner.uid) return true;
+        return parent && st.isDirectory() && (st.gid === owner.gid ? (st.mode & 0o070) === 0o070 : (st.mode & 0o007) === 0o007);
+      } catch (e) {
+        if (isCode(e, "ENOENT")) return false;
+        throw e;
+      }
     }
     const st = traced("lstat_owner", "entry", () => lstatSync(thing, { throwIfNoEntry: false }));
     return !st || st.uid === owner.uid;
@@ -150,14 +165,19 @@ export class Tree {
   /** One call on something in the folders, as that user. What only the rights of `things` keep from it is done all the
    * same if they are its own: it could change them. */
   #call<T>(work: () => T, ...things: (number | string)[]): T {
+    return this.#callAs(undefined, work, ...things);
+  }
+
+  #callAs<T>(who: Pick<Owner, "uid" | "gid"> | undefined, work: () => T, ...things: (number | string)[]): T {
+    const user = this.#user;
+    if (!user) return work();
     try {
-      return this.as(work);
+      return user.as(work, false, who);
     } catch (e) {
-      const user = this.#user;
-      if (!user || !denied(e)) throw e;
+      if (!denied(e)) throw e;
       const parent = things.length > 1;
       if (!user.owner.sudo && !things.every((thing) => this.#may(thing, user.owner, parent))) throw e;
-      return user.as(work, true);
+      return user.as(work, true, who);
     }
   }
 
@@ -196,6 +216,7 @@ export class Tree {
       if (fd === undefined) return undefined;
       this.forget();
       this.#held = { path, fd };
+      if (path !== root.path) this.#opened.add(path);
     }
     return this.#held!.fd;
   }
@@ -231,7 +252,7 @@ export class Tree {
       return there && this.#call(() => traced("readlink", "link", () => readlinkSync(there.at, "buffer")), there.folder);
     } catch (e) {
       // Nothing, or no link any more.
-      if (isCode(e, "ENOENT", "EINVAL")) return undefined;
+      if (isCode(e, "ENOENT", "EINVAL", "ENOTDIR")) return undefined;
       throw e;
     }
   }
@@ -260,7 +281,7 @@ export class Tree {
     try {
       held = this.#call(() => traced("open_path", "file", () => openSync(there.at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC)), there.folder);
     } catch (e) {
-      if (isCode(e, "ENOENT")) return undefined;
+      if (isCode(e, "ENOENT", "ENOTDIR")) return undefined;
       throw e;
     }
     try {
@@ -268,6 +289,7 @@ export class Tree {
       if (stat.isFile()) return { held, stat };
     } catch (e) {
       closeAfter(held, "file", e);
+      if (isCode(e, "ENOENT")) return undefined;
       throw e;
     }
     traced("close", "file", () => closeSync(held), shortFd(held));
@@ -289,8 +311,111 @@ export class Tree {
         closeAfter(file.held, "file", err);
       }
     } catch (e) {
-      if (denied(e)) return undefined;
+      if (denied(e) || isCode(e, "ENOENT", "ENOTDIR")) return undefined;
       throw e;
+    }
+  }
+
+  #isDead(child: number): boolean {
+    const check = shortFd(child);
+    const first = this.as(() => probeDeadDir(child, check));
+    if (first !== "denied") return first === "dead";
+    const user = this.#user;
+    if (!user || (!user.owner.sudo && !this.#may(child, user.owner, false))) return false;
+    return user.as(() => probeDeadDir(child, check), true) === "dead";
+  }
+
+  /** If `path` is a dead (S_DEAD) directory left by FUSE node-ID reuse, removes it and recreates it with the same
+   * mode and owner. Never touches a living directory or follows symlinks. Returns true if a dead directory was removed. */
+  heal(path: string): boolean {
+    const { dir, name } = split(path);
+    const root = this.#roots.find((r) => path.startsWith(`${r.path}/`));
+    if (!root) return false;
+    const rel = dir.slice(root.path.length + 1);
+    let parent: number | undefined;
+    try {
+      parent = rel ? this.#below(root.fd, rel, root.id) : root.fd;
+    } catch (e) {
+      if (denied(e)) return false;
+      throw e;
+    }
+    if (parent === undefined) return false;
+    const parentCheck = rel ? shortFd(parent) : root.id;
+    let parentErr: unknown;
+    try {
+      const at = `${self(parent)}/${name}`;
+      let child: number | undefined;
+      try {
+        child = this.#call(() => folderBeneath(parent, name, "dir", parentCheck), parent, at);
+      } catch (e) {
+        if (denied(e)) return false;
+        throw e;
+      }
+      if (child === undefined) return false;
+      let dead = false;
+      let st: Stats | undefined;
+      let childErr: unknown;
+      try {
+        dead = this.#isDead(child);
+        if (dead) {
+          st = traced("fstat", "dir", () => fstatSync(child), shortFd(child));
+          // Confirm `at` still names this exact dead inode so a normal filesystem's concurrent replace is never removed.
+          const cur = this.#call(() => traced("lstat", "dir", () => lstatSync(at, { throwIfNoEntry: false }), parentCheck), parent);
+          if (!cur?.isDirectory() || cur.ino !== st.ino) dead = false;
+        }
+      } catch (e) {
+        childErr = e;
+        if (isCode(e, "ENOENT")) return false;
+        throw e;
+      } finally {
+        closeAfter(child, "dir", childErr);
+      }
+      if (!dead || !st) return false;
+      const owner = this.#user?.owner;
+      if (owner && !owner.sudo && st.uid !== owner.uid) return false;
+      const who = owner?.sudo ? { uid: st.uid, gid: st.gid } : undefined;
+      try {
+        this.#call(() => traced("rmdir", "dir", () => rmdirSync(at), parentCheck), parent, at);
+      } catch (e) {
+        if (denied(e) || isCode(e, "ENOENT", "ENOTDIR", "ENOTEMPTY", "EEXIST", "EBUSY", "EROFS")) return false;
+        throw e;
+      }
+      const mode = st.mode & 0o7777;
+      try {
+        this.#callAs(who, () => traced("mkdir", "dir", () => mkdirSync(at, mode & 0o777), parentCheck), parent);
+      } catch (e) {
+        if (denied(e) || isCode(e, "EEXIST", "ENOENT", "ENOTDIR", "EROFS")) return true;
+        throw e;
+      }
+      const made = this.#call(() => traced("lstat", "dir", () => lstatSync(at, { throwIfNoEntry: false }), parentCheck), parent);
+      const fixOwner = !!who && !!made?.isDirectory() && (made.uid !== st.uid || made.gid !== st.gid);
+      const fixMode = !!made?.isDirectory() && (made.mode & 0o7777) !== mode;
+      if (fixOwner || fixMode) {
+        let madeFd: number | undefined;
+        try {
+          madeFd = this.#call(() => folderBeneath(parent, name, "dir", parentCheck), parent, at);
+        } catch (e) {
+          if (!denied(e)) throw e;
+        }
+        if (madeFd !== undefined) {
+          let madeErr: unknown;
+          try {
+            if (fixOwner) traced("chown", "dir", () => chownSync(self(madeFd), st.uid, st.gid), shortFd(madeFd));
+            if (fixMode) this.#callAs(who, () => traced("chmod", "dir", () => chmodSync(self(madeFd), mode), shortFd(madeFd)), madeFd);
+          } catch (e) {
+            madeErr = e;
+            if (!denied(e) && !isCode(e, "ENOENT")) throw e;
+          } finally {
+            closeAfter(madeFd, "dir", madeErr);
+          }
+        }
+      }
+      return true;
+    } catch (e) {
+      parentErr = e;
+      throw e;
+    } finally {
+      if (rel) closeAfter(parent, "dir", parentErr);
     }
   }
 
@@ -428,7 +553,11 @@ export class Tree {
       err = e;
       throw e;
     } finally {
-      if (folder !== undefined && !(ebadfInfo(err)?.fd === folder && isBadFd(err))) closeQuietly(folder);
+      if (folder !== undefined) {
+        const dir = split(note.path).dir;
+        if (!this.roots.includes(dir)) this.#opened.add(dir);
+        if (!(ebadfInfo(err)?.fd === folder && isBadFd(err))) closeQuietly(folder);
+      }
     }
   }
 
@@ -682,6 +811,7 @@ export class Tree {
       return { ino, size, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };
     } catch (e) {
       err = e;
+      if (isCode(e, "ENOENT")) return undefined;
       throw e;
     } finally {
       closeAfter(file.held, "file", err);

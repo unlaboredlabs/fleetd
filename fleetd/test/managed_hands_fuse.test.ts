@@ -152,6 +152,298 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
+const mount = process.platform === "linux" && existsSync("/dev/fuse") && Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0;
+test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node ID and generation", () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const disk = join(home.dir, "disk");
+  const work = join(home.dir, "work");
+  mkdirSync(work);
+  const build = Bun.spawnSync(["cc", join(import.meta.dir, "fixtures/reused-dir.c"), "-o", disk]);
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  const run = Bun.spawnSync(["unshare", "-Urm", disk, work, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), work, home.dir]);
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+});
+
+test("a background look leaves a remade folder and its descendants alone until quiet or command end", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const rebuild = (data: string) => {
+    rmSync(h.file("d"), { recursive: true, force: true });
+    mkdirSync(h.file("d/sub"), { recursive: true });
+    writeFileSync(h.file("d/sub/base"), data);
+  };
+  rebuild("old");
+  await h.files.look(true);
+  rebuild("new");
+  const open = spyOn(libc, "folderBeneath");
+  cleanups.push(() => open.mockRestore());
+  await h.files.look(false);
+  expect(open.mock.calls.map(([, path]) => path)).not.toContain("d");
+  expect(open.mock.calls.map(([, path]) => path)).not.toContain("d/sub");
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/sub/base"), kind: "file", text: "new" });
+
+  rebuild("quiet");
+  await h.files.look(false);
+  await Bun.sleep(250);
+  await h.files.look(false);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/sub/base"), kind: "file", text: "quiet" });
+});
+
+test("Notices defers a continuously remade folder past 3 s up to 30 s, and takes immediately at command end", () => {
+  const home = tempHome();
+  cleanups.push(home.done);
+  const root = join(home.dir, "work");
+  mkdirSync(root);
+  const notices = new Notices();
+  cleanups.push(() => notices.close());
+  notices.watch(root, root);
+
+  let now = 1_000_000;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  cleanups.push(() => clock.mockRestore());
+
+  const remake = (step: number) => {
+    rmSync(join(root, "d"), { recursive: true, force: true });
+    mkdirSync(join(root, "d/sub"), { recursive: true });
+    writeFileSync(join(root, "d/sub/base"), `v${step}`);
+    notices.read();
+  };
+
+  remake(1);
+  // Still actively changing at 5 s (past old 3 s limit) and 29.9 s: deferred by take(false).
+  now += 5_000;
+  remake(2);
+  expect(notices.take(false)).toEqual([]);
+  now += 24_900;
+  remake(3);
+  expect(notices.take(false)).toEqual([]);
+
+  // At 30 s cap, take(false) releases the deferred paths.
+  now += 100;
+  remake(4);
+  const atCap = notices.take(false).map(([p]) => p);
+  expect(atCap).toContain(join(root, "d"));
+
+  // Command end (take(true)) always takes immediately even while active.
+  now += 1_000;
+  remake(5);
+  expect(notices.take(false)).toEqual([]);
+  const atEnd = notices.take(true).map(([p]) => p);
+  expect(atEnd).toContain(join(root, "d"));
+});
+
+test("probeDeadDir and Tree.heal work safely on ext4 without creating entries, following symlinks, or removing replaced dirs", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+
+  // 1. Living empty dir: probeDeadDir returns "alive" and creates nothing visible.
+  const living = h.file("living");
+  mkdirSync(living);
+  const liveFd = openSync(living, libc.O_PATH | constants.O_DIRECTORY | libc.O_CLOEXEC);
+  try {
+    expect(libc.probeDeadDir(liveFd)).toBe("alive");
+  } finally {
+    closeSync(liveFd);
+  }
+  expect(readdirSync(living)).toEqual([]);
+
+  // 2. Living dir with an existing file named `.fleetd-dead-probe`: untouched.
+  writeFileSync(join(living, ".fleetd-dead-probe"), "keep");
+  const liveFd2 = openSync(living, libc.O_PATH | constants.O_DIRECTORY | libc.O_CLOEXEC);
+  try {
+    expect(libc.probeDeadDir(liveFd2)).toBe("alive");
+  } finally {
+    closeSync(liveFd2);
+  }
+  expect(readFileSync(join(living, ".fleetd-dead-probe"), "utf8")).toBe("keep");
+  expect(h.tree.heal(living)).toBe(false);
+  expect(readFileSync(join(living, ".fleetd-dead-probe"), "utf8")).toBe("keep");
+
+  // 3. Unlinked (S_DEAD) dir on ext4: probeDeadDir returns "dead".
+  const dead = h.file("dead");
+  mkdirSync(dead);
+  const deadFd = openSync(dead, libc.O_PATH | constants.O_DIRECTORY | libc.O_CLOEXEC);
+  try {
+    rmSync(dead, { recursive: true });
+    expect(libc.probeDeadDir(deadFd)).toBe("dead");
+  } finally {
+    closeSync(deadFd);
+  }
+
+  // 4. Symlink to a directory: Tree.heal never follows it or touches its target.
+  const target = h.file("target");
+  mkdirSync(target);
+  writeFileSync(join(target, "f"), "ok");
+  symlinkSync(target, h.file("symdir"));
+  expect(h.tree.heal(h.file("symdir"))).toBe(false);
+  expect(readlinkSync(h.file("symdir"))).toBe(target);
+  expect(readFileSync(join(target, "f"), "utf8")).toBe("ok");
+
+  // 5. Concurrent replace on ext4 (dead fd's inode differs from current lstat inode): never removes replacement.
+  const raced = h.file("raced");
+  mkdirSync(raced);
+  const realProbe = libc.probeDeadDir;
+  const probeSpy = spyOn(libc, "probeDeadDir").mockImplementation((fd, check) => {
+    rmSync(raced, { recursive: true });
+    mkdirSync(raced);
+    writeFileSync(join(raced, "fresh"), "new");
+    return realProbe(fd, check);
+  });
+  cleanups.push(() => probeSpy.mockRestore());
+  expect(h.tree.heal(raced)).toBe(false);
+  expect(readFileSync(join(raced, "fresh"), "utf8")).toBe("new");
+});
+
+test("Files.heal checks opened folders on notice overflow and when a parent lacks a watch", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  mkdirSync(h.file("a/b"), { recursive: true });
+
+  // Overflow path: takeDirEvents reports overflow -> heal() checks opened folder `a`.
+  const healed: string[] = [];
+  const healSpy = spyOn(h.tree, "heal").mockImplementation((p) => {
+    healed.push(p);
+    return false;
+  });
+  cleanups.push(() => healSpy.mockRestore());
+
+  h.files.markSlice();
+  expect(h.tree.has(h.file("a"))).toBe(true);
+  const takeSpy = spyOn(h.notices, "takeDirEvents").mockReturnValueOnce({ paths: new Set(), overflow: true });
+  cleanups.push(() => takeSpy.mockRestore());
+  h.files.heal();
+  expect(healed).toContain(h.file("a"));
+
+  // Unwatched-parent path: `a` is not watched yet -> opening `a/b` causes heal() to check `a/b`.
+  healed.length = 0;
+  expect(h.notices.watched(h.file("a"))).toBe(false);
+  h.files.markSlice();
+  expect(h.tree.has(h.file("a/b"))).toBe(true);
+  h.files.heal();
+  expect(healed).toContain(h.file("a/b"));
+});
+
+test("files vanishing or replaced during look() or outgoing() never throw and replacements are indexed", async () => {
+  // 1. Vanished mid-hash (gone): look(true) records gone without throwing or marking UNREAD.
+  {
+    const pHolder = { target: "" };
+    let unlinked = false;
+    const h = await standalone({
+      hashOf: function* (tree, path) {
+        if (!unlinked && path === pHolder.target) {
+          unlinked = true;
+          unlinkSync(path);
+        }
+        return yield* hashOf(tree, path);
+      },
+    });
+    cleanups.push(h.close);
+    pHolder.target = h.file("vanish.txt");
+    writeFileSync(pHolder.target, "v1");
+    await h.files.look(true);
+    h.collectOutgoing();
+
+    // Same size so Files.#one hashes content to compare with saved hash.
+    writeFileSync(pHolder.target, "v2");
+    await h.files.look(true);
+    expect(unlinked).toBe(true);
+    expect(h.files.isUnreadable(pHolder.target)).toBe(false);
+    expect(h.collectOutgoing()).toContainEqual({ path: pHolder.target, kind: "gone" });
+  }
+
+  // 2. Vanished and replaced mid-hash: look(true) retries via #retry and indexes the replacement.
+  {
+    const pHolder = { target: "" };
+    let replaced = false;
+    const h = await standalone({
+      hashOf: function* (tree, path) {
+        if (!replaced && path === pHolder.target) {
+          replaced = true;
+          unlinkSync(path);
+          writeFileSync(path, "v3-replacement");
+          return undefined;
+        }
+        return yield* hashOf(tree, path);
+      },
+    });
+    cleanups.push(h.close);
+    pHolder.target = h.file("replace.txt");
+    writeFileSync(pHolder.target, "v1");
+    await h.files.look(true);
+    h.collectOutgoing();
+
+    // Same size so Files.#one calls hashOf; replacement happens inside hashOf and #retry picks it up.
+    writeFileSync(pHolder.target, "v2");
+    await h.files.look(true);
+    expect(replaced).toBe(true);
+    expect(h.files.isUnreadable(pHolder.target)).toBe(false);
+    expect(h.collectOutgoing()).toContainEqual({ path: pHolder.target, kind: "file", text: "v3-replacement" });
+  }
+
+  // 3. Genuinely unreadable file (EACCES) is still marked UNREAD, not treated as vanished.
+  if (process.getuid?.() !== 0) {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const secret = h.file("secret.txt");
+    writeFileSync(secret, "hidden");
+    chmodSync(secret, 0o000);
+    cleanups.push(() => {
+      try {
+        chmodSync(secret, 0o600);
+      } catch {}
+    });
+    await h.files.look(true);
+    expect(h.files.isUnreadable(secret)).toBe(true);
+  }
+
+  // 4. ENOENT from Tree.open (e.g. /proc/self/fd/N race) and outgoing() returns undefined / marks unsure instead of throwing.
+  {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const f = h.file("race-out.txt");
+    writeFileSync(f, "initial");
+    await h.files.look(true);
+
+    // Simulate ENOENT thrown during open of /proc/self/fd/N inside Tree.open -> returns undefined.
+    const realTraced = libc.traced;
+    const tracedSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+      if (call === "open" && kind === "file") throw errno("ENOENT");
+      return realTraced(call, kind, fn, check);
+    });
+    expect(h.tree.open(f)).toBeUndefined();
+    tracedSpy.mockRestore();
+
+    // Simulate ENOENT thrown during fstat inside Tree.#file -> Tree.open returns undefined.
+    const fstatSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+      if (call === "fstat" && kind === "file") throw errno("ENOENT");
+      return realTraced(call, kind, fn, check);
+    });
+    expect(h.tree.open(f)).toBeUndefined();
+    fstatSpy.mockRestore();
+
+    // Simulate ENOENT thrown during read in outgoing() before any part is sent -> does not throw, retries next look.
+    let failedRead = false;
+    const readSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+      if (!failedRead && call === "read" && kind === "file") {
+        failedRead = true;
+        throw errno("ENOENT");
+      }
+      return realTraced(call, kind, fn, check);
+    });
+    const after = h.state.meta.got;
+    const no = h.files.seal();
+    const pieces = [...outgoing(h.files, h.tree, { no, after, seen: h.state.meta.us })];
+    readSpy.mockRestore();
+    expect(failedRead).toBe(true);
+    expect(pieces.length).toBeGreaterThanOrEqual(1);
+    expect(h.files.get(f)?.ino).toBe(0);
+    await h.files.look(true);
+    expect(h.collectOutgoing()).toContainEqual({ path: f, kind: "file", text: "initial" });
+  }
+});
+
 describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => {
   for (const code of ["EINVAL", "ENOSYS", "EOPNOTSUPP"] as const) {
     test(`replaces tracked, untracked, symlinks, dirs and deletes when RENAME_EXCHANGE returns ${code}`, async () => {
