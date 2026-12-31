@@ -171,6 +171,7 @@ type Asked = {
 
 export class Place {
   readonly #state: State;
+  readonly #rested: boolean;
   readonly #tree: Tree;
   readonly #notices = new Notices();
   readonly #files: Files;
@@ -227,6 +228,9 @@ export class Place {
     let tree: Tree | undefined;
     let incoming: Incoming | undefined;
     try {
+      // A nonempty marker names a boot that could still have writers. Consume it before doing any work.
+      const marker = options.rested && lstatSync(options.rested, { throwIfNoEntry: false });
+      this.#rested = !!marker && marker.isFile() && marker.size === 0;
       if (options.rested) rmSync(options.rested, { force: true });
       mkdirSync(state, { recursive: true, mode: 0o700 });
       this.#out = join(state, "output");
@@ -302,7 +306,10 @@ export class Place {
       if (!(await this.#files.first())) this.#notices.lost = true;
       // A replacement process may open a disk between two requests for tool output.
       if (this.#files.pending || this.#state.left().length) this.#files.tools = this.options.files[0];
-      await this.#look(new Set());
+      const { closed, own, got } = this.#state.meta;
+      // Finish any replay from before the rest before announcing the disk.
+      const wake = this.#rested && closed === 1 && !this.#files.tools && own === got;
+      await this.#look(new Set(), true, wake);
     });
     const size = this.#state.left().length > 0 || this.#files.pending;
     for (const op of this.#state.open()) {
@@ -379,6 +386,8 @@ export class Place {
     if (!may()) return;
     let incomplete = false;
     await this.#files.alone(async () => {
+      incomplete = !(await this.#files.compare("all"));
+      if (incomplete) return;
       ({ incomplete } = await this.#look(new Set()));
       if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
@@ -468,11 +477,13 @@ export class Place {
         let incomplete = false;
         try {
           await this.#files.alone(async () => {
-            if (m.tools === "next" && this.#files.tools) {
+            if (!m.sleep && m.tools === "next" && this.#files.tools) {
+              incomplete = !(await this.#files.compare("next"));
+              if (incomplete) return;
               this.#files.nextTools();
-              if (this.#files.pending) return;
+              if (this.#files.pending && !this.#notices.lost) return;
             }
-            ({ incomplete } = await this.#look(new Set(), !!m.tools));
+            ({ incomplete } = await this.#look(new Set(), !m.sleep && !!m.tools));
           });
         } catch (error) {
           if (!isDiskFull(error)) throw error;
@@ -864,9 +875,11 @@ export class Place {
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
-  async #look(running: ReadonlySet<string>, later = true): Promise<{ incomplete: boolean; held: boolean }> {
+  async #look(running: ReadonlySet<string>, later = true, wake = false): Promise<{ incomplete: boolean; held: boolean }> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
-    if (!(await this.#files.look(true))) return { incomplete: true, held: false };
+    const { owner, files } = this.options;
+    if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
+    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     this.#files.fit(this.options.part);
     await this.#files.prioritize(this.options.owner, later);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
