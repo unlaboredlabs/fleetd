@@ -2,12 +2,12 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Placed, type Row } from "./files.ts";
-import { closeQuietly, denied, O_CLOEXEC, self } from "./libc.ts";
+import { attachEbadf, closeAfter, closeLongFd, denied, type FdCheck, inspectEbadf, isBadFd, longFd, O_CLOEXEC, self, shortFd, tagError, traced } from "./libc.ts";
 import { NAMED } from "./notices.ts";
 import { ContentHash, hashBytes } from "./out.ts";
 import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
@@ -27,6 +27,7 @@ export class MissingFile extends BadMessage {}
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
   readonly #aside: number;
+  readonly #asideId: FdCheck;
   #closed = false;
   #lot: { no: number; next: number; initial: boolean; ready: Ready[] } | undefined;
 
@@ -44,6 +45,7 @@ export class Incoming {
   ) {
     mkdirSync(aside, { recursive: true, mode: 0o700 });
     this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
+    this.#asideId = longFd(this.#aside);
     try {
       if (owner) fchownSync(this.#aside, owner.uid, owner.gid);
     } catch (error) {
@@ -60,10 +62,14 @@ export class Incoming {
     // A restore can leave the old mount seeing the folder even after removing it. Keep the
     // folder open and discard just its contents, including pieces left by a previous process.
     const dir = self(this.#aside);
-    const names = await readdir(dir);
+    const names = await readdir(dir).catch((e) => {
+      tagError(e, "readdir", "aside");
+      if ((e as NodeJS.ErrnoException | undefined)?.code === "EBADF") attachEbadf(e, inspectEbadf("readdir", "aside", this.#asideId));
+      throw e;
+    });
     let until = performance.now() + TURN_MS;
     for (const name of names) {
-      rmSync(`${dir}/${name}`, { recursive: true, force: true });
+      traced("rm", "aside", () => rmSync(`${dir}/${name}`, { recursive: true, force: true }), this.#asideId);
       if (performance.now() >= until) {
         await new Promise(setImmediate);
         until = performance.now() + TURN_MS;
@@ -71,10 +77,10 @@ export class Incoming {
     }
   }
 
-  close(): void {
+  close(skip?: ReadonlySet<number>): void {
     if (this.#closed) return;
     this.#closed = true;
-    closeQuietly(this.#aside);
+    closeLongFd(this.#asideId, skip);
   }
 
   /** One more piece. True when it was the last, and all the others are here. */
@@ -99,7 +105,7 @@ export class Incoming {
         this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
       }
     } catch (e) {
-      await this.drop();
+      if (!isBadFd(e)) await this.drop();
       throw e;
     }
     return lot.last;
@@ -132,11 +138,11 @@ export class Incoming {
         ready.push({ entry, from, hasher });
       } else ready.push({ entry, from, hash: hashBytes(content) });
       this.tree.as(() => {
-        appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" });
-        if (part === parts - 1) dress(from, entry.mode!, entry.mtime!);
+        traced("append_file", "aside", () => appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" }), this.#asideId);
+        if (part === parts - 1) dress(from, entry.mode!, entry.mtime!, "aside");
       });
     } else if (entry.kind === "link") {
-      this.tree.as(() => symlinkSync(Buffer.from(content), next));
+      this.tree.as(() => traced("symlink", "aside", () => symlinkSync(Buffer.from(content), next), this.#asideId));
       ready.push({ entry, from: next, hash: Buffer.from(content).toString("base64") });
     } else ready.push({ entry });
   }
@@ -145,6 +151,7 @@ export class Incoming {
   async apply(lot: Lot, took?: (refused: string[]) => void): Promise<string[]> {
     const { files } = this;
     const { ready } = this.#lot!;
+    let badFd = false;
     try {
       if (!(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
       for (const { entry } of ready) {
@@ -162,8 +169,11 @@ export class Incoming {
       })();
       files.clearPlaced();
       return refused;
+    } catch (e) {
+      badFd = isBadFd(e);
+      throw e;
     } finally {
-      await this.drop();
+      if (!badFd) await this.drop();
     }
   }
 
@@ -232,6 +242,7 @@ export class Incoming {
       try {
         return yield* work();
       } catch (e) {
+        if (isBadFd(e)) throw e;
         // A folder on the way may have gone in this moment: then the notices have it now.
         this.tree.forget();
         if (denied(e) && this.#barred(path)) return false;
@@ -285,7 +296,7 @@ export class Incoming {
       }
       files.put(path, now ? { kind: "file", ino: now.ino, size: now.size, mtimeMs: now.mtimeMs } : { kind: "file", ino: 0 }, 1, now ? knownHash : null);
     } else {
-      const { ino, size, mtimeMs } = lstatSync(from!);
+      const { ino, size, mtimeMs } = traced("lstat", "aside", () => lstatSync(from!), this.#asideId);
       const goal: Placed =
         kind === "file"
           ? { kind: "file", size, mode: entry.mode!, mtime: mtimeMs, hash: hash ?? null, seen }
@@ -295,7 +306,7 @@ export class Incoming {
       try {
         ok = yield* tree.put(from!, path, this.known);
       } catch (e) {
-        if (lstatSync(from!, { throwIfNoEntry: false })) files.unplaced(path);
+        if (!isBadFd(e) && traced("lstat", "aside", () => lstatSync(from!, { throwIfNoEntry: false }), this.#asideId)) files.unplaced(path);
         throw e;
       }
       if (!ok) {
@@ -315,10 +326,12 @@ export class Incoming {
     try {
       yield* this.tree.clear(path, this.known);
     } catch (e) {
-      try {
-        if (this.tree.stat(path)) this.files.unplaced(path);
-        else this.files.cleared(path, seen);
-      } catch {}
+      if (!isBadFd(e)) {
+        try {
+          if (this.tree.stat(path)) this.files.unplaced(path);
+          else this.files.cleared(path, seen);
+        } catch {}
+      }
       throw e;
     }
     this.files.cleared(path, seen);
@@ -344,9 +357,11 @@ export class Incoming {
     try {
       tree.make(path);
     } catch (e) {
-      try {
-        if (!tree.stat(path)?.isDirectory()) files.unplaced(path);
-      } catch {}
+      if (!isBadFd(e)) {
+        try {
+          if (!tree.stat(path)?.isDirectory()) files.unplaced(path);
+        } catch {}
+      }
       throw e;
     }
     tree.names(path, (folder) => files.notices.watch(path, folder));
@@ -373,25 +388,29 @@ export class Incoming {
       const here = this.tree.open(pathOf(row));
       if (!here) return false;
       let there: number | undefined;
+      let err: unknown;
       try {
-        there = openSync(from!, "r");
+        there = traced("open", "aside", () => openSync(from!, "r"), this.#asideId);
         return sameBytes(here.fd, there);
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        closeSync(here.fd);
-        closeQuietly(there);
+        closeAfter(here.fd, "file", err);
+        if (there !== undefined) closeAfter(there, "aside", err);
       }
     }
-    if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(readlinkSync(from!, "buffer"));
+    if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(traced("readlink", "aside", () => readlinkSync(from!, "buffer"), this.#asideId));
     return row.kind === entry.kind && (row.kind === "gone" || row.kind === "dir");
   }
 }
 
 function sameBytes(a: number, b: number): boolean {
-  if (fstatSync(a).size !== fstatSync(b).size) return false;
+  if (traced("fstat", "file", () => fstatSync(a), shortFd(a)).size !== traced("fstat", "aside", () => fstatSync(b), shortFd(b)).size) return false;
   const [one, other] = [Buffer.allocUnsafe(256 << 10), Buffer.allocUnsafe(256 << 10)];
   for (;;) {
-    const n = readSync(a, one);
-    if (n !== readSync(b, other) || one.compare(other, 0, n, 0, n) !== 0) return false;
+    const n = traced("read", "file", () => readSync(a, one), shortFd(a));
+    if (n !== traced("read", "aside", () => readSync(b, other), shortFd(b)) || one.compare(other, 0, n, 0, n) !== 0) return false;
     if (!n) return true;
   }
 }
