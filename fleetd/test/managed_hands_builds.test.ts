@@ -193,6 +193,26 @@ mkdir target; truncate -s 25000 target/keep`);
     expect(entries).toEqual([]);
   });
 
+  test("touching a saved temporary file never makes room for a stayed build during a command", async () => {
+    const sent: string[] = [];
+    const a = await temporary((head, to) => {
+      if (!to && head.t === "lot" && Array.isArray(head.entries)) {
+        for (const e of head.entries) if (e.path.endsWith("/target/b")) sent.push(e.kind);
+      }
+      return undefined;
+    });
+    a.begin("build", `${init}
+mkdir target; truncate -s 30000 target/b
+truncate -s 15000 ../tmp/small`);
+    await a.end("build");
+    expect(a.op("build").end?.stays).toEqual([a.file("target")]);
+    expect(a.record.text("/tmp/small")).toHaveLength(15_000);
+    a.begin("touch", "touch -t 202001010000 ../tmp/small; sleep .8");
+    await a.end("touch");
+    expect(a.op("touch").end?.stays).toEqual([a.file("target")]);
+    expect(sent).toEqual([]);
+  });
+
   test("the list of stayed paths covers both work and temporary folders when full", async () => {
     const a = await temporary();
     a.begin("many", `${init}
@@ -231,6 +251,23 @@ truncate -s 50000 node_modules/a/b/c/big`);
     const checked = git.mock.calls.flatMap(([, , paths]) => paths);
     expect(checked).toContain(a.file("node_modules"));
     expect(checked.some((path) => path.startsWith(a.file("node_modules") + "/"))).toBeFalse();
+  });
+
+  test.each(["dir", "out-dir"])("a Git warning about a symlinked ignore file in sub/%s does not hold back tracked edits", async (dir) => {
+    const a = await computer();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("build", `${init}
+mkdir -p target sub/${dir} src
+echo original > src/a; git add src/a
+ln -s ../.gitignore sub/.gitignore; git add -f sub/.gitignore
+truncate -s 50000 target/big; echo hello > src/a`);
+    expect(await a.end("build")).toEqual(OK);
+    expect(a.op("build").end?.stays).toEqual([a.file("target")]);
+    expect(a.has("src/a")).toBe("hello\n");
+    const gate = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(gate), 5_000);
+    expect(a.keeper.gatedIncomplete.get(gate)).toBeFalse();
   });
 
   test("a failed Git check releases neither a stayed folder nor new output, and a later check retries", async () => {

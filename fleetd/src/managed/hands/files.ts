@@ -107,7 +107,7 @@ export class Files {
   /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
   readonly #waking = new Map<string, Generator<void | "entry">>();
   tools?: Root;
-  work?: { root: Root; most: Most };
+  work?: { root: Root; most: Most; part?: Most };
   #workChanged = true;
   readonly #get;
   readonly #put;
@@ -938,7 +938,10 @@ export class Files {
   /** Count the whole snapshot, including earlier lots and pending tool batches. Only ask Git once the total
    * is too large. A tracked child or a checkout inside a folder rules it out, as for deferred tool output. */
   async fitWork(owner: Owner | undefined): Promise<boolean> {
-    if (!this.work || !this.#workChanged) return true;
+    if (!this.work) return true;
+    // A touched /tmp or home file waits for its own limit but may still occupy space in the record.
+    this.fit(this.work.part);
+    if (!this.#workChanged) return true;
     const { root, most } = this.work;
     const { db } = this.state;
     const rows = inIt(root.path);

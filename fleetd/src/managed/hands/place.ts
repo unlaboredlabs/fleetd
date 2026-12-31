@@ -281,7 +281,7 @@ export class Place {
         lowSpacePages ??= pages;
         return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
       });
-      if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost };
+      if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
       incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
       this.#in = incoming;
     } catch (e) {
@@ -886,8 +886,8 @@ export class Place {
     const { owner, files } = this.options;
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
-    this.#files.fit(this.options.part);
-    if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
+    if (!this.#files.work) this.#files.fit(this.options.part);
+    else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     await this.#files.prioritize(this.options.owner, later);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };

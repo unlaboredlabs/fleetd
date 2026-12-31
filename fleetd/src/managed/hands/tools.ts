@@ -27,9 +27,10 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
       stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 1_000,
     });
     const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
-    if (code === 0 && !errors) return names.split("\0");
-    // No match is a successful check. A timeout or error tells us nothing about what may be sent.
-    if (args[0] === "check-ignore" && code === 1 && !errors) return [];
+    // check-ignore can warn about a symlinked .gitignore and still report matches (0) or none (1).
+    if (errors && (args[0] !== "check-ignore" || !errors.trimEnd().split("\n").every((line) => line.startsWith("warning: ")))) return;
+    if (code === 0) return names.split("\0");
+    if (args[0] === "check-ignore" && code === 1) return [];
   };
   try {
     const fields = await run(["check-ignore", "-v", "-z", "--stdin"], input);
