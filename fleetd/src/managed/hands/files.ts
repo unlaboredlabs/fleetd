@@ -35,6 +35,7 @@ const CAME = 7;
 /** Pending a check by Git, or the keeper's next request. Like WAITS these refuse conflicting incoming edits even
  * after the rest of their lot was acknowledged. A fresh lot carries their content when released. */
 const LATER = 8;
+const RELEASE = `UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${LATER}`;
 const unreadable = (held: number | undefined): boolean => held === UNREAD || held === SAID;
 /** With which rows are of what is in it, but for a folder of ours that lies inside. */
 type Kept = Part & { rows: string };
@@ -539,7 +540,10 @@ export class Files {
 
   #gone(path: string, row: Row, lot: number): void {
     const { db } = this.state;
-    const set = "UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = 0, size = 0, ino = 0 WHERE kind != 'gone' AND";
+    // Include the folder itself. During a long rm we may see its children disappear first.
+    const held = this.tools && toolFolder(this.tools.path, row.kind === "dir" ? path : row.dir) ? LATER : 0;
+    // A parent removed outside the tool folder takes its pending removals with it.
+    const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
     if (row.kind === "dir") db.query(`${set} ${IN_IT}`).run({ lot, path });
   }
@@ -653,7 +657,7 @@ export class Files {
 
   /** The keeper knows of all that went in our lots up to `lot`. */
   forgetGone(lot: number): void {
-    this.state.db.query("DELETE FROM file WHERE lot > 0 AND lot <= ? AND kind = 'gone'").run(lot);
+    this.state.db.query(`DELETE FROM file WHERE lot > 0 AND lot <= ? AND kind = 'gone' AND held != ${LATER}`).run(lot);
   }
 
   *#content(path: string, kind: Kind): Generator<void, string | undefined> {
@@ -706,8 +710,9 @@ export class Files {
   }
   /** What the other side is to have in its place: the same, nothing, or what it has, until `fit` or `weigh` says more. */
   goes(row: Row): "as it is" | "gone" | undefined {
-    if (row.kind === "gone" || row.held === STAYS) return "gone";
-    return row.held && (row.kind !== "dir" || row.held >= WAITS) ? undefined : "as it is";
+    if (row.held === STAYS) return "gone";
+    if (row.held && (row.kind !== "dir" || row.held >= WAITS)) return;
+    return row.kind === "gone" ? "gone" : "as it is";
   }
 
   get pending(): boolean {
@@ -722,38 +727,54 @@ export class Files {
     const work = this.tools;
     const candidates = new Map<string, number>();
     if (later && work) {
-      for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * 4096 AS size FROM file WHERE held = ${LATER} GROUP BY dir`).iterate()) {
-        const path = toolFolder(work.path, dir)!;
-        candidates.set(path, (candidates.get(path) ?? 0) + size);
+      const removed = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ? AND kind = 'gone'`);
+      for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER} GROUP BY dir`).iterate()) {
+        const path = toolFolder(work.path, dir);
+        if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
+        // The parent of a removed tool folder isn't in it. Several may be siblings, even empty ones.
+        else for (const { name } of removed.all(dir)) {
+          const root = toolFolder(work.path, `${dir}/${name}`);
+          if (root && !candidates.has(root)) candidates.set(root, 0);
+        }
       }
     }
-    // A nested checkout has its own index and ignore rules, and might itself contain commits.
-    const nested = db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git' AND kind != 'gone'").all().filter(({ dir }) => dir !== work?.path);
+    // A nested checkout has its own index and ignore rules, even if this command removed it too.
+    const nested = db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git'").all().filter(({ dir }) => dir !== work?.path);
     for (const { dir } of nested) {
       for (const path of candidates.keys()) if (path === dir || path.startsWith(dir + "/") || dir.startsWith(path + "/")) candidates.set(path, 0);
     }
-    const large = [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
+    // A file or link replacing the folder goes first and already removes everything inside.
+    const large = [...candidates].filter(([path, size]) => {
+      if (size < 1 << 20) return false;
+      const kind = this.get(path)?.kind;
+      return kind === "dir" || kind === "gone";
+    }).map(([path]) => path);
     const keep = work ? await ignored(work, owner, large) : new Set<string>();
     db.transaction(() => {
-      const set = `UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${LATER}`;
-      if (!keep.size) db.query(set).run({ lot: this.lot() });
-      else for (const path of candidates.keys()) if (!keep.has(path)) db.query(`${set} AND ${IN_IT}`).run({ path, lot: this.lot() });
+      if (!keep.size) db.query(RELEASE).run({ lot: this.lot() });
+      else for (const path of candidates.keys()) if (!keep.has(path)) db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.lot() });
     })();
   }
 
   /** One short lot, or one file if larger. Commit its number and rows together so a cut repeats at most this lot. */
   nextTools(): void {
     const { db } = this.state;
-    const rows = db.query<Pick<Row, "dir" | "name" | "size">, []>(`SELECT dir, name, size FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();
-    const update = db.query("UPDATE file SET held = 0, lot = ?, bytes = ? WHERE dir = ? AND name = ?");
+    const rows = db.query<Pick<Row, "dir" | "name" | "size" | "kind">, []>(`SELECT dir, name, size, kind FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();
+    const update = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
     db.transaction(() => {
       if (!rows.length) return;
       const lot = this.lot();
       let bytes = 0;
-      for (const { dir, name, size } of rows) {
+      for (const { dir, name, size, kind } of rows) {
+        if (kind === "gone") {
+          // One outgoing entry covers the whole removal. Keep its rows for replay if a cut
+          // is followed by a reinstall that puts back only some of the files.
+          if (update.run({ lot, dir, name }).changes) db.query(`${RELEASE} AND kind = 'gone' AND ${IN_IT}`).run({ lot, path: pathOf({ dir, name }) });
+          continue;
+        }
         if (bytes && bytes + size > 4 << 20) break;
         bytes += size;
-        update.run(lot, lot, dir, name);
+        update.run({ lot, dir, name });
       }
     })();
   }

@@ -16,17 +16,44 @@ export function toolFolder(work: string, dir: string): string | undefined {
 
 export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string>> {
   if (!folders.length) return new Set();
-  // Without --no-index, check-ignore first removes every pathspec matched by the index. Ask about the directory
-  // itself: a trailing slash also matches "vendor/*" even when "!vendor/keep/" makes children visible.
-  const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
+  // Without --no-index, check-ignore first removes every pathspec matched by the index. A missing directory
+  // needs the slash for "vendor/". But "vendor/*" matches that spelling too, even with "!vendor/keep/".
+  const input = folders.map((path) => {
+    const dir = "./" + path.slice(work.path.length + 1);
+    return dir + "\0" + dir + "/\0";
+  }).join("");
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
-  try {
-    const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"], {
+  const run = async (args: string[], stdin?: string) => {
+    const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
       cwd: work.dir, env: { PATH: "/usr/bin:/bin", GIT_DIR: ".git", GIT_WORK_TREE: "." },
-      stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe", timeout: 1_000,
+      stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 1_000,
     });
     const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
-    if (code === 0 && !errors) return new Set(names.split("\0").filter(Boolean).map((name) => work.path + name.slice(1)));
+    if (code === 0 && !errors) return names.split("\0");
+  };
+  try {
+    const fields = await run(["check-ignore", "-v", "-z", "--stdin"], input);
+    if (!fields) return new Set();
+    const matches = new Map<string, string>();
+    const ignored = new Set<string>();
+    const slashOnly: string[] = [];
+    // Verbose output gives source, line, pattern and path. A rule for children alone doesn't count.
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const pattern = fields[i + 2]!, name = fields[i + 3]!;
+      if (pattern.startsWith("!")) continue;
+      if (!name.endsWith("/")) matches.set(name, pattern);
+      else {
+        const dir = name.slice(0, -1);
+        if (matches.get(dir) === pattern) ignored.add(work.path + dir.slice(1));
+        else if (pattern.endsWith("/")) slashOnly.push(dir);
+      }
+    }
+    // "vendor/" rules out tracked children, but not a tracked file named "vendor".
+    if (slashOnly.length) {
+      const tracked = await run(["--literal-pathspecs", "ls-files", "-z", "--", ...slashOnly]);
+      if (tracked) for (const dir of slashOnly) if (!tracked.includes(dir.slice(2))) ignored.add(work.path + dir.slice(1));
+    }
+    return ignored;
   } catch {}
   return new Set();
 }
