@@ -896,9 +896,11 @@ const stopping = perInstance(() => new Set<Promise<void>>());
 const STOP_HOLD_SECONDS = STOP_TIMEOUT_MS / 1000 + 20;
 const ENDED = ["done", "failed", "cancelled"];
 
+export const checkoutRequests = (tx: Tx, taskId: string) => tx`select 1 from requests where state in ('open', 'approved')
+    and data #>> '{taskGated,taskId}' = ${taskId} limit 1`;
+
 async function needsCheckout(tx: Tx, taskId: string) {
-  return (await tx`select 1 from requests where state in ('open', 'approved')
-    and data #>> '{taskGated,taskId}' = ${taskId} limit 1`).length > 0;
+  return (await checkoutRequests(tx, taskId)).length > 0;
 }
 
 export async function lockEnded(tx: Tx, task: string, releasesCheckout = true): Promise<boolean> {

@@ -117,6 +117,19 @@ async function tool(...argv: string[]): Promise<string> {
   return out.trim();
 }
 
+/** Parallel starts can briefly report a busy mount after losetup. Keep the same device for all four retries. */
+export async function mountDisk(device: string, mount: string, runTool = tool): Promise<void> {
+  for (let delay = 60; ; delay *= 2) {
+    try {
+      await runTool("mount", "-t", "ext4", "-o", "nosuid,nodev,noatime,discard", device, mount);
+      return;
+    } catch (error) {
+      if (delay > 480 || !(error instanceof Error) || !error.message.includes("already mounted or mount point busy")) throw error;
+      await Bun.sleep(delay);
+    }
+  }
+}
+
 export type Pairs = {
   disks: Disks;
   /** Makes an agent's pair, with a new, empty disk. Throws when it has one, or when its `fill` throws. */
@@ -309,7 +322,7 @@ export function pairs(machine: Machine): Pairs {
       await tool("mkfs.ext4", "-q", "-F", "-m", "1", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk);
       folder(mount, 0o700);
       device = await tool("losetup", "--find", "--show", "--direct-io=on", disk);
-      await tool("mount", "-t", "ext4", "-o", "nosuid,nodev,noatime,discard", device, mount);
+      await mountDisk(device, mount);
       disks.mount(mount, disk, device);
       rmSync(`${mount}/lost+found`, { recursive: true, force: true });
       folder(mount, 0o700);
