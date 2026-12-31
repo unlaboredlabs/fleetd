@@ -30,9 +30,9 @@ export class User {
 
   /** `work` waits for nothing: who the process is for the system is said for its thread, and only until `work` returns.
    * With `past`, what the rights of a file or folder keep from that user is done all the same. */
-  as<T>(work: () => T, past = false, who: Pick<Owner, "uid" | "gid"> = this.owner): T {
-    setFsGroup(who.gid);
-    setFsUser(who.uid);
+  as<T>(work: () => T, past = false): T {
+    setFsGroup(this.owner.gid);
+    setFsUser(this.owner.uid);
     setCapabilities(past ? this.#past : this.#plain);
     try {
       return work();
