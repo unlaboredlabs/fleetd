@@ -803,6 +803,22 @@ test("claude: two Send now messages can both overtake the interrupted turns' std
   expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
 }, 15000);
 
+for (const conflict of [false, true]) test(`claude: a superseded Send now cannot ask after the next one arrives${conflict ? " with a file conflict" : ""}`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (conflict) service.refused.push("/work/a");
+  client.send({ Send: { text: "hold delayed question", run_id: "middle", mode: "now" } });
+  await until(() => seen().includes("input middle"));
+  const text = "try model last";
+  client.send({ Send: { text, run_id: "last", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "last"));
+  expect(seen()).toContain("middle 409");
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(conflict ? [text, expect.stringContaining("Read them again")] : [text]);
+  expect(events.find(e => e.RunEnded?.run_id === "last")?.RunEnded.outcome).toEqual({ Completed: { text: "done" } });
+}, 15000);
+
 for (const late of [false, true]) test(`claude: a queued boundary can ask before Send now, with the old result ${late ? "late" : "already read"}`, async () => {
   const { client, service, events } = await fixture("claude");
   service.reply = spent.claude;
@@ -861,6 +877,23 @@ for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels the waiting
   expect(events.find(e => e.RunEnded?.run_id === "waiting")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } });
   expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
   expect(models(service)).toBe(how === "Stop" ? 0 : 1);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels both messages when Joined trails the model request`, async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  client.send({ Send: { text: "join this send late join", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.SendNow?.outcome === "delivering"));
+  await Bun.sleep(30);
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { text: "finish", run_id: "final", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  const outcome = how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } };
+  for (const id of ["old", "next"]) expect(events.find(e => e.RunEnded?.run_id === id)?.RunEnded.outcome).toEqual(outcome);
+  expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(service.requests).toEqual([]);
 }, 15000);
 
 test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {

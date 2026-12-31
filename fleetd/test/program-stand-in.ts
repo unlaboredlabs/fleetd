@@ -130,7 +130,15 @@ for await (const raw of console) {
     } else if (request.subtype === "interrupt" && active) {
       if (activeText.includes("extra request")) await extraRequest();
       const end = { type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_by_user", user_message_uuid: active };
-      if (activeText.includes("reminder")) {
+      if (activeText.includes("delayed question")) {
+        // The middle turn asks only after the second interrupt. Its start is still in stdout.
+        const answer = model(JSON.parse(activeText));
+        await Bun.sleep(100);
+        emit(late.shift());
+        note("middle " + await answer);
+        late.splice(0).forEach(emit);
+        emit(end);
+      } else if (activeText.includes("reminder")) {
         note("reminder " + await model([
           { type: "tool_result", tool_use_id: "command", content: "stopped" },
           { type: "text", text: "<system-reminder>\nDo not edit generated files.\n</system-reminder>" },

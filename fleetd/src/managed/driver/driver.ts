@@ -211,8 +211,8 @@ export class ProgramHost {
     // A run given again must not stop what it runs, nor take the notice with it.
     if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
-      // Stop withdraws queued messages. Send now can still leave one ahead of it.
-      if (cmd === "Interrupt") for (const p of this.#pending) p.text = undefined;
+      // Send now supersedes earlier turns but leaves ordinary queued messages eligible.
+      for (const p of this.#pending) if (cmd === "Interrupt" || p.epoch !== undefined) p.text = undefined;
       this.#retry = undefined;
       this.#cancelWaits();
       this.#monitors?.cancel();
@@ -507,7 +507,11 @@ export class ProgramHost {
         using timer = setTimeout(() => timeout.resolve("expired"), 30_000);
         while (typeof how === "object") {
           if (await Promise.race([how.wait, timeout.promise]) === "expired" || stopped()) {
-            this.#interruptedRequests.add(how.id);
+            if (stopped()) {
+              this.#interruptedRequests.add(how.id);
+              // If Claude joined the message, its result names the active run.
+              if (this.#active) this.#interruptedRequests.add(this.#active);
+            }
             send.resolve(false);
             return "stopped" as const;
           }
