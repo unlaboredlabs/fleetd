@@ -19,7 +19,7 @@ import { HOME, keepsHome, TMP } from "../../../shared/managed/files.ts";
 import type { Begin, Begun, Make, Program as Start, Ran, Run, Secret } from "../../../shared/managed/machine.ts";
 import { maskKeyShapes } from "../../../shared/session_copy.ts";
 import { ProgramHost, programs } from "../../driver/index.ts";
-import { Place } from "../../hands/place.ts";
+import { type Options, Place } from "../../hands/place.ts";
 import { wallOf } from "../../driver/wall.ts";
 import { ensureProgram } from "../../programs.ts";
 import { Repos } from "../../repo/repos.ts";
@@ -71,7 +71,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   };
 
   // The helper: each command in a group of its own below the command box's, started through the box's own door.
-  const place = await Place.open({
+  const placeOptions: Options = {
     disk: make.disk,
     base: make.base,
     state: pair.files.state,
@@ -81,7 +81,27 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     owner: pair.owner,
     launch: ({ argv, env, cwd, tty }, leaf) => ({ argv: pair.command.command(argv, { cwd, cgroup: leaf.dir, tty }), env: { ...BOX_ENV, ...env } }),
     output: { path: OUTPUT_IN_BOX, dir: pair.files.output },
-  });
+  };
+  let place = await Place.open(placeOptions);
+  let reopening: Promise<Place> | undefined;
+  let roomClosed = false;
+  const joinHands = (near: Duplex) => {
+    const link = linked(near);
+    if (!place.closed) return place.join(link);
+    reopening ??= (async () => {
+      await place.close();
+      if (roomClosed) throw new Error("room closed");
+      const next = await Place.open(placeOptions);
+      if (roomClosed) {
+        await next.close();
+        throw new Error("room closed");
+      }
+      return (place = next);
+    })().finally(() => {
+      reopening = undefined;
+    });
+    void reopening.then((p) => (near.destroyed || near.readableEnded ? link.close() : p.join(link)), () => link.close());
+  };
 
   // fleetd's own tools in the command box reach the service through this socket: each connection one channel.
   const tools = join(pair.files.home, ".fleetd/node");
@@ -223,7 +243,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   return {
     open: (to) => {
       const [near, far] = ends();
-      if (to === "hands") place.join(linked(near));
+      if (to === "hands") joinHands(near);
       else if (to === "driver") {
         // The newest link is the one: a driver takes it in place of the one before.
         early?.close();
@@ -242,6 +262,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     tailnet: network.set,
     joined: network.joined,
     close: async () => {
+      roomClosed = true;
       node.close();
       wakes.close();
       monitor.close();
@@ -253,6 +274,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
       // waited for.
       const over = last?.started.then(({ server }) => (server.stop(), server.done.catch(() => {})), () => {});
       await Promise.race([over, Bun.sleep(LAST_MS)]);
+      await reopening?.catch(() => {});
       await place.close();
     },
   };

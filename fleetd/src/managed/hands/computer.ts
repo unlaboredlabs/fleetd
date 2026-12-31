@@ -40,7 +40,7 @@ import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
 import { BOX_ENV } from "../vm/pair.ts";
 import { CONTAINERS } from "./containers.ts";
 import { Leaf } from "./leaf.ts";
-import { Place } from "./place.ts";
+import { type Options, Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
 import { onSocket } from "./socket.ts";
 import { busy, hasRecord, Lost } from "./state.ts";
@@ -245,7 +245,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     mkdirSync(own, { recursive: true, mode: 0o700 });
     const output = join(dir, "output");
     const { uid, gid } = statSync(real);
-    const place = await Place.open({
+    const placeOptions: Options = {
       disk,
       base: BASE,
       state: join(own, "state"),
@@ -259,13 +259,32 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       returnBytes: Number.POSITIVE_INFINITY,
       launch: as(uid, gid, work, parts),
       ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),
-    });
+    };
+    let place = await Place.open(placeOptions);
+    let reopening: Promise<Place> | undefined;
+    let stopping = false;
+    const currentPlace = (): Place | Promise<Place> => {
+      if (!place.closed) return place;
+      return (reopening ??= (async () => {
+        await place.close();
+        if (stopping) throw new Error("stopping");
+        const next = await Place.open(placeOptions);
+        if (stopping) {
+          await next.close();
+          throw new Error("stopping");
+        }
+        return (place = next);
+      })().finally(() => {
+        reopening = undefined;
+      }));
+    };
     const key = Buffer.from(crypto.randomUUID());
-    const server = createServer((socket) => greet(socket, key, place));
+    const server = createServer((socket) => greet(socket, key, currentPlace));
     // The disk is good for the next one only when it is closed.
     const stop = () => {
+      stopping = true;
       server.close();
-      void place.close().finally(() => process.exit(0));
+      void (reopening?.catch(() => {}) ?? Promise.resolve()).then(() => place.close()).finally(() => process.exit(0));
     };
     process.once("SIGTERM", stop).once("SIGINT", stop);
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
@@ -279,7 +298,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
 }
 
 /** Hands on a connection that begins with the key. Every other one is closed, without a word. */
-function greet(socket: Socket, key: Buffer, place: Place): void {
+export function greet(socket: Socket, key: Buffer, currentPlace: () => Place | Promise<Place>): void {
   let head = new Uint8Array(0) as Uint8Array;
   const late = setTimeout(() => socket.destroy(), KEY_MS);
   const read = (chunk: Uint8Array) => {
@@ -289,7 +308,19 @@ function greet(socket: Socket, key: Buffer, place: Place): void {
     clearTimeout(late);
     socket.off("data", read);
     if (end !== key.length || !timingSafeEqual(head.subarray(0, end), key)) return void socket.destroy();
-    place.join(onSocket(socket, head.subarray(end + 1)));
+    const rest = head.subarray(end + 1);
+    const ready = currentPlace();
+    if (ready instanceof Place) return ready.join(onSocket(socket, rest));
+    socket.pause();
+    void ready.then(
+      (place) => {
+        if (!socket.destroyed) {
+          place.join(onSocket(socket, rest));
+          if (!rest.length) socket.resume();
+        }
+      },
+      () => socket.destroy(),
+    );
   };
   socket.setNoDelay(true);
   socket.on("error", () => {}).on("close", () => clearTimeout(late)).on("data", read);
