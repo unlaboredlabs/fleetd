@@ -3,6 +3,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Notices } from "../src/managed/hands/notices.ts";
+import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -653,4 +654,135 @@ for i in $(seq 1100); do echo "r$i" > ${folder}/f$i; done`);
     expect(a.op("fix").home).toBe(true);
     await alike(a);
   }, 25_000);
+
+  test("an acknowledged refusal in owed is cleared even when a pipelined lot advances own, so a later dir->file->dir restart never corrupts the keeper tree", async () => {
+    const a = await setup();
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+
+    let maxGot = Number.MAX_SAFE_INTEGER;
+    const heldGots: { no: number; send: () => void }[] = [];
+    const flushGots = () => {
+      for (let i = 0; i < heldGots.length; ) {
+        if (heldGots[i]!.no <= maxGot) heldGots.splice(i, 1)[0]!.send();
+        else i++;
+      }
+    };
+    let [ours, theirs] = link();
+    const attach = () => {
+      [ours, theirs] = link();
+      const rawSend = ours.send.bind(ours);
+      ours.send = (message) => {
+        const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+        const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as { t: string; no?: number };
+        if (head.t === "got" && head.no !== undefined && head.no > maxGot) {
+          const copy = message.slice();
+          heldGots.push({ no: head.no, send: () => rawSend(copy) });
+          return;
+        }
+        return rawSend(message);
+      };
+      a.place.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+    };
+    attach();
+
+    // 1. Seed z/x/f (v1) and a large ignored node_modules.
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z/x
+echo source > source
+echo v1 > ${folder}/z/x/f
+truncate -s 1100000 ${folder}/big.bin`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(a.has(folder + "/z/x/f")).toBe("v1\n");
+
+    // 2. Put z/x/f (v2) in LATER, then refuse a keeper edit to z/x/f while holding back its `got` ack (1-lot pipelined RTT lag).
+    a.begin("change", `echo v2 > ${folder}/z/x/f; truncate -s 1100000 ${folder}/big2.bin`);
+    expect(await a.end("change")).toEqual({ ...OK, left: "size" });
+    const beforeRefusalOwn = a.record.own;
+    maxGot = beforeRefusalOwn;
+    const beforeUs = a.record.us;
+    a.edit({ [a.file(folder + "/z/x/f")]: "stale\n" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "refusal answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file(folder + "/z/x/f")]);
+    await waitFor(() => a.has(folder + "/z/x/f") === "v2\n", 5_000, "refusal lot reached keeper");
+    const refusalLot = a.record.own;
+    expect(refusalLot).toBeGreaterThan(beforeRefusalOwn);
+
+    // 3. Before got(refusalLot) arrives, replace dir z/x with file z/x and edit source so own > refusalLot.
+    a.begin("tofile", `set -e; rm -rf ${folder}/z/x; echo iamfile > ${folder}/z/x; echo s1 > source`);
+    await a.end("tofile");
+    await waitFor(() => a.has("source") === "s1\n", 5_000, "pipelined lot reached keeper");
+    // Now deliver got(refusalLot) while own > refusalLot.
+    maxGot = refusalLot;
+    flushGots();
+    const dbPath = join(a.options.state, "state.sqlite");
+    await waitFor(() => {
+      const db = new Database(dbPath, { readonly: true });
+      const got = db.query<{ got: number }, []>("SELECT got FROM meta").get()!.got;
+      db.close();
+      return got >= refusalLot;
+    }, 5_000, "refusalLot acked");
+
+    // 4. Drain file z/x to the keeper via next tool batch without letting got catch up to own yet.
+    a.keeper.gate(false, true, "next");
+    await waitFor(() => a.has(folder + "/z/x") === "iamfile\n", 5_000, "file z/x delivered to keeper");
+    const fileLot = a.record.own;
+
+    // 5. Before got(fileLot) catches up to own, replace file z/x back with dir z/x + z/x/f (in LATER) and edit source (own > fileLot).
+    a.begin("backtodir", `set -e; rm ${folder}/z/x; mkdir -p ${folder}/z/x; echo v3 > ${folder}/z/x/f; truncate -s 1100000 ${folder}/big3.bin; echo s2 > source`);
+    expect(await a.end("backtodir")).toEqual({ ...OK, left: "size" });
+
+    // 6. Restart Place while keeper still only acknowledged up to fileLot (hello.own = fileLot < meta.own).
+    ours.close();
+    await a.place.close();
+    a.record.own = fileLot;
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    maxGot = Number.MAX_SAFE_INTEGER;
+    heldGots.length = 0;
+    attach();
+    await waitFor(() => a.record.own > fileLot, 5_000, "post-restart lot reached keeper");
+    expect(a.has("source")).toBe("s2\n");
+
+    // Keeper must never have both file z/x and child file z/x/f at once, and owed must be empty.
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+    expect(a.has(folder + "/z/x/f")).toBeUndefined();
+    const db = new Database(dbPath, { readonly: true });
+    const owed = db.query<{ path: string }, []>("SELECT path FROM owed").all();
+    db.close();
+    expect(owed).toEqual([]);
+
+    await a.gate();
+    expect(a.has(folder + "/z/x")).toBeUndefined();
+    expect(a.has(folder + "/z/x/f")).toBe("v3\n");
+    await alike(a);
+  }, 25_000);
+
+  test("opening an existing database whose owed table lacks lot migrates it cleanly and preserves unsealed rows", async () => {
+    const a = await setup();
+    await a.place.close();
+    const dbPath = join(a.options.state, "state.sqlite");
+    // Simulate a rested computer created before owed had a `lot` column, with an unsealed refusal row.
+    {
+      const db = new Database(dbPath);
+      db.run("DROP TABLE owed");
+      db.run("CREATE TABLE owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID");
+      db.run("INSERT INTO owed(path) VALUES (?)", [a.file("source")]);
+      db.close();
+    }
+    const state = new State(dbPath, a.options.disk, a.options.base ?? 0, a.options.files.map(({ path }) => path).join("\0"));
+    try {
+      const cols = state.db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('owed')").all().map((r) => r.name);
+      expect(cols).toEqual(["path", "lot"]);
+      const rows = state.db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed").all();
+      expect(rows).toEqual([{ path: a.file("source"), lot: 0 }]);
+    } finally {
+      state.close(false);
+    }
+  });
 });

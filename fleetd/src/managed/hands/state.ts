@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS op(
   left INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused(no INTEGER PRIMARY KEY, paths TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY, lot INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS file(
   dir TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -124,6 +124,7 @@ export class State {
     this.db.run("PRAGMA synchronous = FULL");
     this.db.run(SCHEMA);
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('owed') WHERE name = 'lot'").get()) this.db.run("ALTER TABLE owed ADD COLUMN lot INTEGER NOT NULL DEFAULT 0");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#readMeta = this.db.query<Meta, []>("SELECT * FROM meta");
     this.#meta = this.#readMeta.get()!;
@@ -198,7 +199,7 @@ export class State {
     if (next <= got) return;
     this.db.transaction(() => {
       this.db.query("UPDATE op SET left = 0 WHERE left < 0 AND -left <= ?").run(next);
-      if (next === own) this.db.run("DELETE FROM owed");
+      this.db.query("DELETE FROM owed WHERE lot > 0 AND lot <= ?").run(next);
       this.set({ got: next });
     })();
   }

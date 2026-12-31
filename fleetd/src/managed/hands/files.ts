@@ -108,8 +108,6 @@ export class Files {
   readonly #waking = new Map<string, Generator<void | "entry">>();
   /** Highest lot from before a cold wake while deferred folders are still unwalked; pre-wake `LATER` rows wait for `#waking`. */
   #wakeLot = 0;
-  /** `owed` paths already released by `seal()` in this process; rows stay in SQLite until the keeper acknowledges `own`. */
-  readonly #sealedOwed = new Set<string>();
   tools?: Root;
   work?: { root: Root; most: Most; part?: Most };
   #workChanged = true;
@@ -294,16 +292,13 @@ export class Files {
   };
   /** It is being sent from now on, with what it owes. Its number. */
   seal(): number {
-    const owed = this.state.db.query<{ path: string }, []>("SELECT path FROM owed ORDER BY path").all();
-    if (!owed.length) this.#sealedOwed.clear();
-    else {
-      const pending = owed.filter(({ path }) => !this.#sealedOwed.has(path));
-      if (pending.length) {
-        this.state.db.transaction(() => {
-          for (const { path } of pending) this.#whole(path);
-        })();
-        for (const { path } of pending) this.#sealedOwed.add(path);
-      }
+    const pending = this.state.db.query<{ path: string }, []>("SELECT path FROM owed WHERE lot = 0 ORDER BY path").all();
+    if (pending.length) {
+      this.state.db.transaction(() => {
+        const lot = this.lot();
+        for (const { path } of pending) this.#whole(path);
+        this.state.db.query("UPDATE owed SET lot = ? WHERE lot = 0").run(lot);
+      })();
     }
     return (this.#sealed = this.state.meta.own);
   }
@@ -764,8 +759,7 @@ export class Files {
   /** Stays as it is here though the keeper's lot had something else, which it has recorded: our next lot says all of it.
    * Until that is made, only what really changed there does. */
   keep(path: string): void {
-    this.state.db.query("INSERT OR IGNORE INTO owed VALUES (?)").run(path);
-    this.#sealedOwed.delete(path);
+    this.state.db.query("INSERT OR REPLACE INTO owed(path, lot) VALUES (?, 0)").run(path);
     this.lot();
   }
 
