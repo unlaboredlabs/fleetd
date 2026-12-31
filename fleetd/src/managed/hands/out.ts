@@ -30,6 +30,45 @@ function read(fd: number, size: number): Uint8Array {
 
 const hashed = (bytes: Uint8Array, seed: bigint): bigint => Bun.hash.wyhash(bytes, seed);
 
+/** The hash of a single-piece file's bytes, matching `hashOf`. Null for empty files. */
+export function hashBytes(bytes: Uint8Array): string | null {
+  if (!bytes.length) return null;
+  let hash = 0n;
+  for (let at = 0; at < bytes.length; at += PIECE_BYTES) hash = hashed(bytes.subarray(at, at + PIECE_BYTES), hash);
+  return hash.toString(16);
+}
+
+/** Computes the same `PIECE_BYTES`-chunked wyhash as `hashOf` as multi-part pieces arrive. */
+export class ContentHash {
+  #hash = 0n;
+  #size = 0;
+  #buf: Buffer = Buffer.allocUnsafe(0);
+
+  push(bytes: Uint8Array): void {
+    if (!bytes.length) return;
+    this.#size += bytes.length;
+    if (!this.#buf.length && bytes.length === PIECE_BYTES) {
+      this.#hash = hashed(bytes, this.#hash);
+      return;
+    }
+    let all: Uint8Array = this.#buf.length ? Buffer.concat([this.#buf, bytes]) : bytes;
+    while (all.length >= PIECE_BYTES) {
+      this.#hash = hashed(all.subarray(0, PIECE_BYTES), this.#hash);
+      all = all.subarray(PIECE_BYTES);
+    }
+    this.#buf = all.length ? Buffer.from(all) : Buffer.allocUnsafe(0);
+  }
+
+  finish(): string | null {
+    if (!this.#size) return null;
+    if (this.#buf.length) {
+      this.#hash = hashed(this.#buf, this.#hash);
+      this.#buf = Buffer.allocUnsafe(0);
+    }
+    return this.#hash.toString(16);
+  }
+}
+
 /** What nobody may look at is told of by the next look. */
 function attempt<T>(work: () => T): T | undefined {
   try {
@@ -100,6 +139,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         none.add(path);
       }
       if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
+      else if (target?.length) files.sent(row, target.toString("base64"));
     } else if (row.bytes <= lot.after) {
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {

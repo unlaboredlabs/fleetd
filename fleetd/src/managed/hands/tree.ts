@@ -25,10 +25,15 @@ const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as
 /** Whether what was taken from its place `path`, and is at `at` now, is what its taker knew of. It never throws. */
 export type Known = (path: string, at: string) => Generator<void, boolean>;
 
-/** The one thing in the bin that isn't to be removed: it was taken from its place, and whether it may go is still to be
- * seen. Beside it is a note of what that takes, written before, so that a process after this one can end it. */
+/** The things in the bin that aren't to be removed by background cleanup: `taken` was taken from its place and still needs
+ * to be judged; `stage` holds ours during a no-EXCHANGE replace before it moves into place; `swap` holds what was at `path`
+ * during a no-EXCHANGE put-back while we verify it is ours; `note` records what recovery needs. */
 const TAKEN = "taken";
+const STAGE = "stage";
+const SWAP = "swap";
 const NOTE = "note";
+const RESERVED = new Set([TAKEN, STAGE, SWAP, NOTE]);
+const NO_EXCHANGE = ["EINVAL", "ENOSYS", "EOPNOTSUPP"] as const;
 /** `ours`: what was put in its place, and may be found in either. */
 type Note = { path: string; ours?: Ours };
 type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
@@ -262,12 +267,49 @@ export class Tree {
     return fd;
   }
 
+  #isOurs(at: string, where: number, ours?: Ours): boolean {
+    if (!ours) return false;
+    const st = this.#call(() => lstatSync(at, { throwIfNoEntry: false }), where);
+    return !!st && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
+  }
+
   /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it.
    * It comes before anything else is looked at: what is `known` must still speak of the time it was taken. */
   *settle(known: Known): Generator<void> {
-    if (!this.peek(this.#inBin(TAKEN))) return;
+    const taken = this.#inBin(TAKEN);
+    const stage = this.#inBin(STAGE);
+    const swap = this.#inBin(SWAP);
+    const hasSwap = !!this.peek(swap);
+    const hasStage = !!this.peek(stage);
+    const hasTaken = !!this.peek(taken);
+    if (!hasSwap && !hasStage && !hasTaken) return;
     const note = JSON.parse(readFileSync(this.#inBin(NOTE), "utf8")) as Note;
-    if (!(yield* this.#judge(note, known)) && this.peek(this.#inBin(TAKEN))) this.#discard();
+    if (hasSwap) {
+      if (this.#isOurs(swap, this.#bin, note.ours)) this.as(() => unlinkSync(swap));
+      else this.#place(swap, note.path);
+    }
+    if (hasStage) {
+      if (hasTaken) {
+        // Crashed after taking the old entry out and before placing ours: put it back if the spot is still empty.
+        const there = this.#at(note.path);
+        if (there) {
+          try {
+            this.#call(() => rename(taken, there.at, NOREPLACE), there.folder, taken);
+            this.as(() => unlinkSync(stage));
+            return;
+          } catch (e) {
+            if (!isCode(e, "EEXIST", "ENOENT", "ENOTDIR")) throw e;
+          }
+        }
+      }
+      this.as(() => unlinkSync(stage));
+    }
+    if (!this.peek(taken)) return;
+    if (this.#isOurs(taken, this.#bin, note.ours)) {
+      this.#discard();
+      return;
+    }
+    if (!(yield* this.#judge(note, known)) && this.peek(taken)) this.#discard();
   }
 
   /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
@@ -288,25 +330,81 @@ export class Tree {
     else this.as(() => unlinkSync(taken));
   }
 
-  /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
-   * wherever that is by now. What stays is ours, if no command changed it, or nothing. */
-  #back({ path, ours }: Note, folder?: number): void {
+  /** Moves a command's entry from `from` (in bin) back to `path` or beside whatever is there, never overwriting. */
+  #place(from: string, path: string, folder?: number): void {
     const { dir, name } = split(path);
-    const taken = this.#inBin(TAKEN);
-    const isOurs = (at: string, where: number) => {
-      const st = this.#call(() => lstatSync(at, { throwIfNoEntry: false }), where);
-      return !!st && !!ours && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
-    };
     let to = folder;
-    for (let tries = 1, n = 0; this.peek(taken) && !isOurs(taken, this.#bin); tries++) {
+    for (let tries = 1, n = 0; this.peek(from); tries++) {
       if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
       try {
         const into = (to ??= this.#folder(this.#again(dir)));
         if (into === undefined) continue;
         const at = `${self(into)}/${beside(name, n)}`;
-        const swaps = isOurs(at, into);
         try {
-          this.#call(() => rename(taken, at, swaps ? EXCHANGE : NOREPLACE), into, taken);
+          this.#call(() => rename(from, at, NOREPLACE), into, from);
+        } catch (e) {
+          if (!isCode(e, "EEXIST")) throw e;
+          n++;
+        }
+      } catch (e) {
+        if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
+        to = undefined;
+        this.forget();
+      }
+    }
+  }
+
+  /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
+   * wherever that is by now. What stays is ours, if no command changed it, or nothing. */
+  #back({ path, ours }: Note, folder?: number): void {
+    const { dir, name } = split(path);
+    const taken = this.#inBin(TAKEN);
+    const swap = this.#inBin(SWAP);
+    let to = folder;
+    for (let tries = 1, n = 0; this.peek(taken) && !this.#isOurs(taken, this.#bin, ours); tries++) {
+      if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
+      try {
+        const into = (to ??= this.#folder(this.#again(dir)));
+        if (into === undefined) continue;
+        const target = beside(name, n);
+        const at = `${self(into)}/${target}`;
+        const swaps = this.#isOurs(at, into, ours);
+        if (swaps) {
+          try {
+            this.#call(() => rename(taken, at, EXCHANGE), into, taken);
+            continue;
+          } catch (e) {
+            if (!isCode(e, ...NO_EXCHANGE)) {
+              if (!isCode(e, "EEXIST")) throw e;
+              n++;
+              continue;
+            }
+          }
+          // Without EXCHANGE (e.g. on FUSE), move `at` out to `swap` first and verify it is still ours before placing `taken`.
+          this.#call(() => rename(at, swap, NOREPLACE), into, at);
+          if (!this.#isOurs(swap, this.#bin, ours)) {
+            this.#place(swap, `${dir}/${target}`, into);
+            n++;
+            continue;
+          }
+          try {
+            this.#call(() => rename(taken, at, NOREPLACE), into, taken);
+          } catch (e) {
+            if (isCode(e, "EEXIST")) {
+              this.as(() => unlinkSync(swap));
+              n++;
+              continue;
+            }
+            try {
+              this.as(() => unlinkSync(swap));
+            } catch {}
+            throw e;
+          }
+          this.as(() => renameSync(swap, taken));
+          continue;
+        }
+        try {
+          this.#call(() => rename(taken, at, NOREPLACE), into, taken);
         } catch (e) {
           if (!isCode(e, "EEXIST")) throw e;
           n++;
@@ -345,7 +443,7 @@ export class Tree {
     const kept = new Set<string>();
     let until = performance.now() + TURN_MS;
     for (;;) {
-      const name = readdirSync(self(this.#bin)).find((one) => one !== TAKEN && one !== NOTE && !kept.has(one));
+      const name = readdirSync(self(this.#bin)).find((one) => !RESERVED.has(one) && !kept.has(one));
       if (!name) return;
       try {
         for (const _ of this.#remove(this.#bin, Buffer.from(name))) {
@@ -389,15 +487,49 @@ export class Tree {
       if (!isCode(e, "EEXIST")) throw e;
     }
     const { ino, mtimeMs, mode } = lstatSync(from);
-    const note = { path, ours: { ino, mtimeMs, mode } };
+    const note: Note = { path, ours: { ino, mtimeMs, mode } };
     const taken = this.#inBin(TAKEN);
     this.#note(note);
     this.as(() => renameSync(from, taken));
+    let fallback = false;
     try {
       this.#call(() => rename(taken, at, EXCHANGE), folder, at, taken);
     } catch (e) {
-      this.as(() => renameSync(taken, from));
-      throw e;
+      if (!isCode(e, ...NO_EXCHANGE)) {
+        this.as(() => renameSync(taken, from));
+        throw e;
+      }
+      fallback = true;
+    }
+    if (fallback) {
+      // Without EXCHANGE (e.g. on FUSE): stage ours, move the existing entry to `taken`, then NOREPLACE ours into place.
+      const stage = this.#inBin(STAGE);
+      this.as(() => renameSync(taken, stage));
+      try {
+        this.#call(() => rename(at, taken, NOREPLACE), folder, at);
+      } catch (e) {
+        this.as(() => renameSync(stage, from));
+        throw e;
+      }
+      try {
+        this.#call(() => rename(stage, at, NOREPLACE), folder);
+      } catch (e) {
+        if (isCode(e, "EEXIST")) {
+          this.as(() => renameSync(stage, from));
+          yield* this.#judge(note, known, this.#letGo());
+          return false;
+        }
+        if (isCode(e, "ENOENT", "ENOTDIR")) {
+          this.as(() => renameSync(stage, from));
+          yield* this.#judge(note, known, this.#letGo());
+          throw e;
+        }
+        try {
+          this.#call(() => rename(taken, at, NOREPLACE), folder, taken);
+          this.as(() => renameSync(stage, from));
+        } catch {}
+        throw e;
+      }
     }
     if (yield* this.#judge(note, known, this.#letGo())) return true;
     if (!this.peek(taken)) return false;

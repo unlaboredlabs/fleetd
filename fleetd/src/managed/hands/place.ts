@@ -788,11 +788,7 @@ export class Place {
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
     try {
       if (!this.#in.add(m, data)) return;
-      const refused = await this.#files.alone(async () => {
-        const refused = await this.#in.apply(m);
-        this.#state.took(m.no, refused);
-        return refused;
-      });
+      const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
       void this.#tree.empty().catch(() => {});
       this.#answer(m, refused);
       // What it refused goes back as it is here.
