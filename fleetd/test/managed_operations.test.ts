@@ -55,41 +55,43 @@ test("a reconnect joins one operation, resumes each pipe and repeats only unconf
   expect(second.sent.at(-1)).toEqual({ t: "saved", op });
 });
 
-for (const lost of [false, true]) test(`Stop reaches a pending command before it has taken input${lost ? ", even if its begin was lost" : ""}`, async () => {
+for (const how of ["Stop", "SIGTERM", "SIGKILL"]) for (const lost of [false, true]) test(`${how} reaches a pending command before it has taken input${lost ? ", even if its begin was lost" : ""}`, async () => {
   const ops = new Operations();
   const service = connect(ops);
   service.send({ t: "ready", holder: 1, length: 0 });
-  ops.begin(shell, () => {});
+  const pipe = ops.begin(shell, () => {});
   const begin = service.sent.at(-1)!;
   if (begin.t !== "begin") throw new Error("no command");
-  const stopping = ops.stop(false);
+  const stopping = how === "Stop" ? ops.stop(false) : pipe.signal(how);
   expect(service.sent.at(-1)).toMatchObject({ t: "follow", op: begin.op, interrupted: true });
   if (lost) {
     service.close();
     const next = connect(ops);
     next.send({ t: "ready", holder: 1, length: 0 });
+    expect(next.sent.at(-1)).toEqual(service.sent.at(-1));
     next.send({ t: "unknown", op: begin.op });
     expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
-  } else service.send({ t: "end", op: begin.op, result: { how: "not run", why: "stopped" }, output: [0, 0] });
+  } else service.send({ t: "end", op: begin.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
   await stopping;
+  expect((await pipe.end).result.how).toBe("not run");
 });
 
-test("a shell killed while waiting cancels its request even across a lost link", async () => {
+test("a start that crossed the timeout still gets the signal", async () => {
   const ops = new Operations();
-  const first = connect(ops);
-  first.send({ t: "ready", holder: 1, length: 0 });
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
   const pipe = ops.begin(shell, () => {});
-  const begin = first.sent.at(-1)!;
-  if (begin.t !== "begin") throw new Error("no command");
-  pipe.signal("SIGKILL");
-  expect(first.sent.at(-1)).toMatchObject({ t: "follow", op: begin.op, interrupted: true });
-  first.close();
-  const next = connect(ops);
-  next.send({ t: "ready", holder: 1, length: 0 });
-  expect(next.sent.at(-1)).toEqual(first.sent.at(-1));
-  next.send({ t: "unknown", op: begin.op });
-  expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
-  expect((await pipe.end).result.how).toBe("not run");
+  const start = service.sent.at(-1)!;
+  if (start.t !== "begin") throw new Error("no command");
+  const { op } = start;
+  pipe.signal("SIGTERM");
+  service.send({ t: "taken", op, input: 0, closed: false, seq: 0 });
+  expect(service.sent.slice(2)).toEqual([
+    { t: "follow", op, from: [0, 0], interrupted: true },
+    { t: "signal", op, name: "SIGTERM", seq: 1 },
+  ]);
+  service.send({ t: "end", op, output: [0, 0], result: { how: "signal", signal: "SIGTERM" } });
+  expect((await pipe.end).result).toEqual({ how: "signal", signal: "SIGTERM" });
 });
 
 test("Stop marks a pending follow without waiting for taken after reconnect", async () => {

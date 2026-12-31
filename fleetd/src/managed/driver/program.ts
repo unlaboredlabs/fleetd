@@ -38,6 +38,9 @@ export interface Program {
   };
   /** A program whose own startup asks the stand-in shell for a helper. */
   helper?(box: Box, ...request: Parameters<Handle>): ReturnType<Handle> | undefined;
+  /** A program that reports a timeout before the shell can tell it whether the command started. */
+  terminated?(command: string, neverRan: Promise<boolean>): void;
+  explain?(request: unknown): Promise<boolean>;
   /** Only for placement. The original argv always goes to the command helper. */
   command(argv: string[]): { command?: string; by?: "program" };
 }

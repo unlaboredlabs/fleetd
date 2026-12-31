@@ -176,6 +176,7 @@ export class Operations {
       // Cancel a pending begin now. Keep the signal queued in case the command already started.
       run.interrupted = true;
       this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
+      return run.done.promise.then(({ result }) => result.how === "not run" && /^stopped before it began\.?$/i.test(result.why));
     }
   }
 
