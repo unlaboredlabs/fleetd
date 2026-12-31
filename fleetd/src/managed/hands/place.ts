@@ -310,12 +310,11 @@ export class Place {
       if (!(await this.#files.first())) this.#notices.lost = true;
       // A replacement process may open a disk between two requests for tool output.
       if (this.#files.pending || this.#state.left().length) this.#files.tools = this.options.files[0];
-      const { closed, own, got } = this.#state.meta;
-      // Finish any replay from before the rest before announcing the disk.
-      const wake = this.#rested && closed === 1 && !this.#files.tools && own === got;
+      const { closed } = this.#state.meta;
+      const wake = this.#rested && closed === 1;
       await this.#look(new Set(), true, wake);
     });
-    const size = this.#state.left().length > 0 || this.#files.pending;
+    const size = this.#state.left().length > 0 || this.#files.pending || this.#notices.lost;
     for (const op of this.#state.open()) {
       if (op.ended) continue;
       this.#sayFiles(op.op, true);
@@ -390,8 +389,6 @@ export class Place {
     if (!may()) return;
     let incomplete = false;
     await this.#files.alone(async () => {
-      incomplete = !(await this.#files.compare("all"));
-      if (incomplete) return;
       ({ incomplete } = await this.#look(new Set()));
       if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
@@ -482,7 +479,7 @@ export class Place {
         try {
           await this.#files.alone(async () => {
             if (!m.sleep && m.tools === "next" && this.#files.tools) {
-              incomplete = !(await this.#files.compare("next"));
+              incomplete = !(await this.#files.compare({ next: true, owner: this.options.owner }));
               if (incomplete) return;
               incomplete = !(await this.#files.fitWork(this.options.owner));
               if (incomplete) return;
@@ -881,14 +878,14 @@ export class Place {
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
-  async #look(running: ReadonlySet<string>, later = true, wake = false): Promise<{ incomplete: boolean; held: boolean }> {
+  async #look(running: ReadonlySet<string>, later = true, defer = later && !!this.#files.tools): Promise<{ incomplete: boolean; held: boolean }> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     const { owner, files } = this.options;
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
-    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
+    if (!(await this.#files.look(true, defer ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
-    await this.#files.prioritize(this.options.owner, later);
+    if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
@@ -969,8 +966,7 @@ export class Place {
 
   /** The keeper has our lots up to `no`. */
   #got(no: number): void {
-    const { got, own } = this.#state.meta;
-    if (no > got) this.#state.set({ got: Math.min(no, own) });
+    this.#state.got(no);
   }
 
   // ---- What goes out

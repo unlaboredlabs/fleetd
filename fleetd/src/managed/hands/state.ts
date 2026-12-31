@@ -182,8 +182,33 @@ export class State {
   /** What it left is gone, and what it changed is in the lots up to `lot`. An end that isn't saved yet says so. */
   home(name: string, lot: number): void {
     const { end } = this.op(name)!;
-    this.db.query("UPDATE op SET left = 0 WHERE op = ?").run(name);
-    if (end) this.ended({ ...end, left: undefined, tools: undefined, lot });
+    // Keep negative `-lot` until the keeper acknowledges `lot` so re-holding unacked files on wake can reopen it.
+    const left = lot > this.meta.got ? -lot : 0;
+    if (end) {
+      const next: End = { ...end, left: undefined, tools: undefined, lot };
+      this.db.query("UPDATE op SET end = ?, left = ? WHERE op = ?").run(JSON.stringify(next), left, name);
+    } else {
+      this.db.query("UPDATE op SET left = ? WHERE op = ?").run(left, name);
+    }
+  }
+  /** The keeper has our lots up to `no`. */
+  got(no: number): void {
+    const { got, own } = this.meta;
+    const next = Math.min(no, own);
+    if (next <= got) return;
+    this.db.transaction(() => {
+      this.db.query("UPDATE op SET left = 0 WHERE left < 0 AND -left <= ?").run(next);
+      this.set({ got: next });
+    })();
+  }
+  /** Unacknowledged files were put back in `LATER`: reopen ops that waited on lots past `got`. */
+  rehold(got: number): void {
+    this.db.transaction(() => {
+      this.db.query("UPDATE op SET left = 1 WHERE left < 0 AND -left > ?").run(got);
+      for (const one of this.open()) {
+        if (one.end && !one.end.left && one.end.lot > got) this.ended({ ...one.end, left: "size", tools: true });
+      }
+    })();
   }
 
   /** The keeper's lot `no` is in its place, but for these paths. They are kept: a command may ask for it again long after. */

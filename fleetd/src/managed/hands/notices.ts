@@ -34,11 +34,20 @@ export class Notices {
   #blind = false;
   #closed = false;
 
+  get blind(): boolean {
+    return this.#blind;
+  }
+
   /** Watches a folder, before what is in it is listed. A folder that moved keeps its watch, and gets its new path here. */
-  watch(path: string, folder: string): void {
+  watch(path: string, folder: string): boolean {
     const wd = watch(this.#fd, folder, EVERY, this.#id);
-    if (wd === undefined) this.#blind = true;
-    else this.#folders.set(wd, path);
+    if (wd === undefined) {
+      this.#blind = true;
+      this.lost = true;
+      return false;
+    }
+    this.#folders.set(wd, path);
+    return true;
   }
 
   add(path: string, change: Change): void {

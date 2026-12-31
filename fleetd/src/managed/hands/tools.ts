@@ -24,7 +24,7 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
   const run = async (args: string[], stdin?: string) => {
     const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
       cwd: work.dir, env: { PATH: "/usr/bin:/bin", GIT_DIR: ".git", GIT_WORK_TREE: "." },
-      stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 1_000,
+      stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
     });
     const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
     // check-ignore can warn about a symlinked .gitignore and still report matches (0) or none (1).
@@ -48,7 +48,8 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
     // "vendor/" rules out tracked children, but not a tracked file named "vendor".
     if (slashOnly.length) {
       const tracked = await run(["--literal-pathspecs", "ls-files", "-z", "--", ...slashOnly]);
-      if (tracked) for (const dir of slashOnly) if (!tracked.includes(dir.slice(2))) ignored.add(work.path + dir.slice(1));
+      if (!tracked) return;
+      for (const dir of slashOnly) if (!tracked.includes(dir.slice(2))) ignored.add(work.path + dir.slice(1));
     }
     return ignored;
   } catch {}

@@ -240,4 +240,272 @@ rm ${folder}/z/remove`);
     expect(reads.has(a.file(last))).toBe(true);
     expect(a.has(last)).toBe("LAST\n");
   }, 20_000);
+
+  test("fresh install, four short wakes cut off by sleep, then cold rest starts and ends first command without reading node_modules", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cutNext = false;
+    let [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && a.op("install")?.end && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
+        cutNext = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\nvendor/\\n' > .gitignore
+mkdir -p ${folder}/z vendor
+echo source > source
+echo tracked > vendor/tracked
+git add -f vendor/tracked source
+echo one > ${first}
+echo last > ${last}
+for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(a.op("install").end?.tools).toBe(true);
+    // Start one tool batch and cut mid-transfer so node_modules has both lot > got and held = LATER.
+    a.keeper.gate(false, true, "next");
+    await waitFor(() => cutNext, 5_000, "cut mid-transfer");
+    await waitFor(() => existsSync(rested), 10_000, "rest after fresh install");
+    await a.place.close();
+
+    const coldBoot = () => {
+      const db = new Database(join(a.options.state, "state.sqlite"));
+      db.run("UPDATE meta SET kernel = 'before'");
+      db.close();
+    };
+    const isNm = (p: string) => p.startsWith(a.file(folder) + "/");
+    const reads = new Set<string>();
+    const open = Tree.prototype.open;
+    const openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      reads.add(path);
+      return open.call(this, path);
+    });
+    done.push(() => openSpy.mockRestore());
+
+    // Four short cold wakes with no command, each cut off by sleep before the comparison ends.
+    for (let wake = 1; wake <= 4; wake++) {
+      coldBoot();
+      if (wake === 2) {
+        a.write("source", "source-asleep\n");
+        a.write(last, "ASLEEP\n");
+      }
+      reads.clear();
+      await a.open({ rested });
+      expect([...reads].filter(isNm)).toEqual([]);
+      a.keeper = new FakeKeeper(a.record, { tools: true });
+      let readyTools = false;
+      [ours, theirs] = link((head) => {
+        if (head.t === "ready") readyTools = !!head.tools;
+        return undefined;
+      });
+      a.place.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+      await waitFor(() => readyTools, 5_000, `ready on short wake ${wake}`);
+      expect(a.op("install").home).toBe(false);
+      if (wake === 3) {
+        // One partial comparison batch, then sleep before finishing.
+        const n = a.keeper.gate(false, true, "next");
+        await waitFor(() => a.keeper.gated.has(n), 5_000, "partial batch on short wake 3");
+      }
+      ours.close();
+      await waitFor(() => existsSync(rested), 10_000, `rest after short wake ${wake}`);
+      if (wake !== 3) expect([...reads].filter(isNm)).toEqual([]);
+      await a.place.close();
+    }
+
+    // Long cold rest, then wake and run the first trivial command.
+    coldBoot();
+    reads.clear();
+    await a.open({ rested });
+    expect(reads.has(a.file("source"))).toBe(true);
+    expect([...reads].filter(isNm)).toEqual([]);
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let readyTools = false;
+    a.join((head) => {
+      if (head.t === "ready") readyTools = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => readyTools, 5_000, "ready after long rest");
+    expect(a.op("install").home).toBe(false);
+
+    // Neither command start nor command end may touch files inside node_modules.
+    reads.clear();
+    const cmdTouches: string[] = [];
+    const origStat = Tree.prototype.stat;
+    const origNames = Tree.prototype.names;
+    using statSpy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) cmdTouches.push(`stat:${path}`);
+      return origStat.call(this, path);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path) || path === a.file(folder)) cmdTouches.push(`names:${path}`);
+      return origNames.call(this, path, firstFn);
+    });
+    a.begin("first", "cat source > answer");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.op("first").end?.tools).toBe(true);
+    expect(a.has("answer")).toBe("source-asleep\n");
+    expect([...reads].filter(isNm)).toEqual([]);
+    expect(cmdTouches).toEqual([]);
+    statSpy.mockRestore();
+    namesSpy.mockRestore();
+
+    // Finish comparison and transfer; no pre-sleep file or asleep edit may be lost.
+    for (let i = 0; i < 40 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.op("first").home).toBe(true);
+    expect(a.has(last)).toBe("ASLEEP\n");
+    expect(a.has(first)).toBe("one\n");
+    await alike(a);
+  }, 30_000);
+
+  test("a sleep gate cut before its lot is acknowledged re-defers node_modules on wake without reporting home early", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cutSleep = false;
+    const [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && a.op("install")?.end && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
+        cutSleep = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo one > ${first}
+echo last > ${last}
+for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    // Sleep gate runs state.home("install", own) before the lot is acknowledged, then link cuts.
+    a.keeper.gate(true, true);
+    await waitFor(() => cutSleep, 5_000, "cut on sleep-gate lot");
+    await waitFor(() => existsSync(rested), 10_000, "rest after cut sleep gate");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+
+    const isNm = (p: string) => p.startsWith(a.file(folder) + "/");
+    const reads = new Set<string>();
+    const open = Tree.prototype.open;
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      reads.add(path);
+      return open.call(this, path);
+    });
+    await a.open({ rested });
+    expect([...reads].filter(isNm)).toEqual([]);
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let readyTools = false;
+    a.join((head) => {
+      if (head.t === "ready") readyTools = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => readyTools, 5_000, "ready after cut sleep gate");
+    expect(a.op("install").home).toBe(false);
+    a.begin("first", "cat source > answer");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect([...reads].filter(isNm)).toEqual([]);
+    for (let i = 0; i < 40 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.has(last)).toBe("last\n");
+    await alike(a);
+  }, 20_000);
+
+  test("a real notice overflow defers node_modules at command end and walks drain notices along the way", async () => {
+    const { a, rested, reads, next } = await sleep();
+    await a.open({ rested });
+    a.join();
+    // Finish initial wake comparison so we test a fresh overflow while awake.
+    let readCallsDuringCompare = 0;
+    const origRead = Notices.prototype.read;
+    const drainSpy = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      readCallsDuringCompare++;
+      origRead.call(this);
+    });
+    await a.gate();
+    drainSpy.mockRestore();
+    // 2500+ files scanned must drain notices multiple times during the walk, not only at the end.
+    expect(readCallsDuringCompare).toBeGreaterThan(5);
+
+    reads.clear();
+    let injected = false;
+    using overflow = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      origRead.call(this);
+      if (!injected && this.paths.has(a.file("source"))) {
+        injected = true;
+        this.lost = true;
+      }
+    });
+    const nmListed: string[] = [];
+    const origNames = Tree.prototype.names;
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (path === a.file(folder) || path.startsWith(a.file(folder) + "/")) nmListed.push(path);
+      return origNames.call(this, path, firstFn);
+    });
+    a.begin("edit", `echo updated > source; echo OVERFLOW > ${last}`);
+    expect(await a.end("edit")).toEqual({ ...OK, left: "size" });
+    expect(injected).toBe(true);
+    expect(a.op("edit").end?.tools).toBe(true);
+    expect(a.has("source")).toBe("updated\n");
+    expect(nmListed).toEqual([]);
+    expect([...reads].filter((p) => p.startsWith(a.file(folder) + "/"))).toEqual([]);
+    overflow.mockRestore();
+    namesSpy.mockRestore();
+
+    for (let i = 0; i < 30 && !a.op("edit").home; i++) await next();
+    expect(a.op("edit").home).toBe(true);
+    expect(a.has(last)).toBe("OVERFLOW\n");
+    await alike(a);
+  }, 20_000);
+
+  test("slow git check-ignore over 1s still defers on wake, and unknown git never reads as empty", async () => {
+    const { a, rested, reads, next } = await sleep();
+    const origSpawn = Bun.spawn;
+    let delayed = false;
+    using slowGit = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, options: unknown) => {
+      if (Array.isArray(cmd) && cmd.includes("check-ignore")) {
+        delayed = true;
+        return origSpawn.call(Bun, ["/bin/sh", "-c", 'sleep 1.2; exec "$@"', "--", ...cmd.map(String)], options as Parameters<typeof Bun.spawn>[1]);
+      }
+      return origSpawn.call(Bun, cmd as Parameters<typeof Bun.spawn>[0], options as Parameters<typeof Bun.spawn>[1]);
+    }) as typeof Bun.spawn);
+    await a.open({ rested });
+    slowGit.mockRestore();
+    expect(delayed).toBe(true);
+    expect(reads.has(a.file(first))).toBe(false);
+    a.join();
+
+    // Break .git/index so git check-ignore fails (unknown); compare({ owner }) must not treat unknown as empty and walk node_modules.
+    a.begin("break", "echo broken > .git/index; echo edited > source");
+    expect(await a.end("break")).toEqual({ ...OK, left: "size" });
+    expect(reads.has(a.file(last))).toBe(false);
+    // Fixing .git/index lets the next command and background comparison recover cleanly.
+    a.begin("fix", "rm .git/index");
+    expect(await a.end("fix")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("edited\n");
+    for (let i = 0; i < 30 && !a.op("fix").home; i++) await next();
+    expect(a.op("fix").home).toBe(true);
+    await alike(a);
+  }, 25_000);
 });

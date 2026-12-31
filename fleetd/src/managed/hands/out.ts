@@ -172,6 +172,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
   let until = 0;
   const cut = (last: boolean): Framed<Lot> => {
     files.heal();
+    files.notices.read();
     if (hashes.length) {
       files.sentMany(hashes);
       hashes.length = 0;
