@@ -653,12 +653,15 @@ export class Files {
     // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
     const moved = this.state.moved && !into;
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
-    if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) {
+    // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
+    // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
+    const touchedOnly = change === TOUCHED && !this.#waking.size;
+    if (sameTimes && change !== MAPPED && !(was.young && !touchedOnly)) {
       if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return false;
     }
     const unread = unreadable(was?.held);
-    const touched = !moved && sameFile && change === TOUCHED && !unread;
+    const touched = !moved && touchedOnly && sameFile && !unread;
     let contentHash: string | undefined;
     let hashedContent = false;
     const getHash = function* (this: Files): Generator<void, string | undefined> {

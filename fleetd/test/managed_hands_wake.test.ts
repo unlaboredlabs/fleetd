@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
@@ -1948,6 +1948,79 @@ truncate -s 300000 build/b.bin`);
     }
     await a.gate();
     expect(a.has("source")).toBe("CONCR\n");
+    await alike(a);
+  }, 25_000);
+
+  test.each(["ephemeral", "restored_unlinked", "restored_kept"] as const)(
+    "long-running command (%s) writing same-size bytes via an unwatched deferred hard link after chmod is not lost to #tick",
+    async (kind) => {
+      const extra = kind === "ephemeral" ? `printf 'HELLO\\n' > source` : `printf 'HELLO\\n' > source; ln source ${folder}/z/hl`;
+      const { a, rested, next } = await sleep(extra);
+      if (kind !== "ephemeral") {
+        renameSync(a.work, a.work + ".old");
+        expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
+      }
+      await a.open({ rested });
+      a.join();
+      a.begin("noop", "true");
+      expect(await a.end("noop")).toEqual({ ...OK, left: "size" });
+
+      // Run past QUIET_MS (200 ms) so #tick() -> look(false) processes source's TOUCHED notice mid-command.
+      const cmd =
+        kind === "ephemeral"
+          ? `set -e; chmod 644 source; ln source ${folder}/z/hl; printf 'WORLD\\n' > ${folder}/z/hl; rm ${folder}/z/hl; sleep 0.45`
+          : kind === "restored_unlinked"
+            ? `set -e; chmod 644 source; printf 'WORLD\\n' > ${folder}/z/hl; rm ${folder}/z/hl; sleep 0.45`
+            : `set -e; chmod 644 source; printf 'WORLD\\n' > ${folder}/z/hl; sleep 0.45`;
+      a.begin("long", cmd);
+      expect(await a.end("long")).toEqual(kind === "restored_kept" ? OK : { ...OK, left: "size" });
+      expect(a.has("source")).toBe("WORLD\n");
+      if (kind !== "restored_kept") {
+        for (let i = 0; i < 30 && !a.op("long").home; i++) await next();
+        expect(a.op("long").home).toBe(true);
+      }
+      await a.gate();
+      expect(a.has("source")).toBe("WORLD\n");
+      await alike(a);
+    },
+    25_000,
+  );
+
+  test("unrelated incoming edit (caughtUp) during a same-size unwatched deferred hard-link write after chmod does not lose source", async () => {
+    const { a, rested, next } = await sleep(`printf 'HELLO\\n' > source; printf 'other\\n' > other`);
+    await a.open({ rested });
+    a.join();
+    a.begin("noop", "true");
+    expect(await a.end("noop")).toEqual({ ...OK, left: "size" });
+
+    // Trigger chmod + unwatched deferred hard-link write right before `caughtUp("other")` runs during `#moves()`,
+    // so the queued TOUCHED notice on `source` is processed by `caughtUp("other")` without `#checkSource()`.
+    let injected = false;
+    const origCaughtUp = Files.prototype.caughtUp;
+    using caughtUpSpy = spyOn(Files.prototype, "caughtUp").mockImplementation(function* (this: Files, path) {
+      if (!injected && path === a.file("other")) {
+        injected = true;
+        const src = a.file("source");
+        const hl = a.file(`${folder}/z/hl`);
+        chmodSync(src, 0o644);
+        linkSync(src, hl);
+        writeFileSync(hl, "WORLD\n");
+        unlinkSync(hl);
+        Bun.sleepSync(40);
+      }
+      yield* origCaughtUp.call(this, path);
+    });
+    a.edit({ [a.file("other")]: "UPDATED\n" });
+    await waitFor(() => readFileSync(a.file("other"), "utf8") === "UPDATED\n", 5_000, "unrelated incoming edit applied");
+    caughtUpSpy.mockRestore();
+    expect(injected).toBe(true);
+    a.begin("after", "true");
+    expect(await a.end("after")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("WORLD\n");
+    for (let i = 0; i < 30 && !a.op("after").home; i++) await next();
+    expect(a.op("after").home).toBe(true);
+    await a.gate();
+    expect(a.has("source")).toBe("WORLD\n");
     await alike(a);
   }, 25_000);
 });
