@@ -168,7 +168,7 @@ interface ThreadActions {
   readonly openBot: (key: Key, messageId?: string) => void;
   /** Stable mention tap handler passed into React.memo(Markdown) so bubbles never lose memoization. */
   readonly openMention: (mention: BubbleMention) => void;
-  readonly folded: (lastId: string) => void;
+  readonly folding: (rowId: string) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -668,6 +668,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return true;
   };
 
+  // Folding can remove the cell iOS was holding. Wait for the shorter list's layout so scrollToIndex
+  // uses the line's new position instead of estimating it from the tall messages that just disappeared.
+  const folding = useRef<string | null>(null);
+  useEffect(() => {
+    const id = folding.current;
+    if (id === null) return;
+    folding.current = null;
+    scrollToRow((row) => row.id === id, 0.5, false);
+  }, [contentHeight]);
+
   // Opened with unread messages: land on the first of them, its bar just under the bar over the thread, rather than at
   // the very bottom. Opened at a message (a search hit) or an approval (its notification tapped, again too, while the
   // chat is open): land on it, lit, reading older pages first while the approval's card is further back than them. A
@@ -880,8 +890,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
 
   // What the actions read, as of the last draw.
-  const now = useRef({ items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside });
-  now.current = { items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside };
+  const now = useRef({ items, newestFirst, height, title, send, scrollToRow, chatKey, closeWindow, beside });
+  now.current = { items, newestFirst, height, title, send, scrollToRow, chatKey, closeWindow, beside };
   // A jump to a message further back than the chat holds: made once the thread has drawn it (the
   // page around it read first, chatView.ts FarWindow). One that can't be read is said, and the thread stays where it was.
   const jumping = useRef<string | null>(null);
@@ -914,9 +924,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       },
       selectText: setSelecting,
       openImage: setImage,
-      folded: (lastId) => {
-        // Folding the newest run removes the rows we scrolled past to reach its line. It is now at the end.
-        if (now.current.items.at(-1)?.id === lastId) list.current?.scrollToOffset({ offset: now.current.newestEnd(), animated: false });
+      folding: (rowId) => {
+        if (scrolled.current.length > now.current.height) folding.current = rowId;
       },
       jumpTo: (messageId) => {
         const run = foldedRunOf(now.current.newestFirst, messageId);
@@ -1688,7 +1697,7 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
-  if (row.t === "relayRun") return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onFold={actions.folded} />;
+  if (row.t === "relayRun") return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onFold={() => actions.folding(row.id)} />;
   const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {
     const messageId = row.item.message?.messageId;

@@ -193,6 +193,14 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   expect(seenSeq([expanded[15]!, expanded[14]!])).toBe(3);
   expect(foldedRunOf(expanded, "m15")).toBeUndefined();
 
+  // Closing a run followed by a reply targets its line by the same id, even though its index changes.
+  const replied = chatItems({ ...emptyChat, messages: [...base, ...relays.slice(0, 3), msg(6, "lead", "All clear.", 5)] }, []);
+  const before = selectThread(undefined, undefined, "owner", [], false, openRuns)(replied).newestFirst;
+  const after = selectThread(undefined, undefined, "owner", [], false)(replied).newestFirst;
+  expect(before[4]).toMatchObject({ t: "relayRun", open: true });
+  expect(after.findIndex((row) => row.id === before[4]!.id)).toBe(1);
+  expect(after[1]).toMatchObject({ t: "relayRun", open: false });
+
   // A screen card in the middle of a folded run still splits it into two folded runs around the card.
   const split = selectThread(undefined, undefined, "owner", [{ id: "s1", at: "2026-12-31T15:08:30Z" }], false)(items).newestFirst;
   const screenAt = split.findIndex((r) => r.t === "screen");

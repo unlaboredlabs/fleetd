@@ -95,7 +95,7 @@ interface RelayProps {
 }
 
 /** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
-export function RelayRunLine({ run, open, afterRelay, onFold }: { run: RelayRun; open: boolean; afterRelay: boolean; onFold: (lastId: string) => void }) {
+export function RelayRunLine({ run, open, afterRelay, onFold }: { run: RelayRun; open: boolean; afterRelay: boolean; onFold: () => void }) {
   const bot = useHubSelect((s) => {
     if (s.projects === undefined) return undefined;
     const bots = Object.values(s.projects);
@@ -107,8 +107,8 @@ export function RelayRunLine({ run, open, afterRelay, onFold }: { run: RelayRun;
       <Pressable
         onPress={() => {
           haptics.tap();
+          if (open) onFold();
           setRunOpen(run, !open);
-          if (open) onFold(run.ids[count - 1]!);
         }}
         hitSlop={8}
         accessibilityRole="button"
