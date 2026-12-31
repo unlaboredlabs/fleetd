@@ -3,7 +3,7 @@
 // The notices say where to look, and only the difference between the disk and the row is a change. So our own writing is
 // none: its row is written with it.
 import type { Stats } from "node:fs";
-import { type Entry, HOME } from "../../shared/managed/files.ts";
+import { type Entry, HOME, named } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
@@ -108,6 +108,8 @@ export class Files {
   /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
   readonly #waking = new Map<string, Generator<void | "entry">>();
   tools?: Root;
+  work?: { root: Root; most: Most };
+  #workChanged = true;
   readonly #get;
   readonly #put;
   readonly #names;
@@ -262,6 +264,11 @@ export class Files {
     if (this.state.meta.own === this.#sealed) this.state.set({ own: this.#next() });
     return this.state.meta.own;
   }
+  /** A change on disk can alter what fits. Merely sending another batch of a previous change can't. */
+  readonly #changed = () => {
+    this.#workChanged = true;
+    return this.lot();
+  };
   /** It is being sent from now on, with what it owes. Its number. */
   seal(): number {
     const owed = this.state.db.query<{ path: string }, []>("SELECT path FROM owed ORDER BY path").all();
@@ -301,7 +308,7 @@ export class Files {
         // A lost notice during the comparison invalidates even the part already checked.
         this.#waking.clear();
         if (wake && !round) await this.#defer(wake.work, wake.owner);
-        if (!(await this.steps(this.#walks(all, () => this.lot()), mode))) return false;
+        if (!(await this.steps(this.#walks(all, this.#changed), mode))) return false;
         this.clearPlaced();
         if (!this.#waking.size) this.state.walked();
       }
@@ -336,7 +343,7 @@ export class Files {
     this.notices.paths.clear();
     this.tree.forget();
     for (const [path, change] of paths) {
-      yield* this.#one(path, change, all, () => this.lot());
+      yield* this.#one(path, change, all, this.#changed);
       yield;
     }
   }
@@ -413,6 +420,7 @@ export class Files {
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
     const waits = !!this.#part(path);
+    const work = this.work && (kind === "dir" ? path : dir).startsWith(this.work.root.path + "/") && !path.includes("/.git/");
     if (kind === "dir") {
       if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
         this.#inSlice.add(path);
@@ -425,7 +433,8 @@ export class Files {
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
         if (waits) next.held = WAITS;
-        else if (next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+        else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+        else if (work && next.lot && !next.held) next.held = WAITS;
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
       // A new folder may well get the number of the one before it.
@@ -512,9 +521,10 @@ export class Files {
     }
     if (placed) this.#inSlice.add(path);
     if (row?.kind === "dir") this.#gone(path, row, lot());
+    const changed = !touched || was.mode !== mode || was.mtime !== st.mtimeMs;
     if (touched) {
       // Its rights or time, or only how many names it has.
-      if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
+      if (changed) next.lot = lot();
     } else {
       if (sameTimes && sameBytes) return false;
       const number = lot();
@@ -530,6 +540,7 @@ export class Files {
     }
     if (waits && next.held !== UNREAD) next.held = WAITS;
     else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+    else if (work && changed && !next.held && next.lot) next.held = WAITS;
     this.#put.run(next);
     return false;
   }
@@ -611,6 +622,7 @@ export class Files {
   /** The keeper's lot put this there: no change of ours. Never young: whoever writes it anew gives it the time of that,
    * and this one has the time that came with it. One that only got its time set (`young`) had the same bytes until then. */
   put(path: string, like: Like, young = 0, hash: string | null = null): void {
+    this.#workChanged = true;
     const had = this.notices.paths.has(path);
     if (like.kind !== "dir") this.notices.read();
     const st = this.tree.stat(path);
@@ -643,6 +655,7 @@ export class Files {
 
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
   drop(path: string, seen: number): void {
+    this.#workChanged = true;
     this.state.db.query(`DELETE FROM file WHERE ${DROPPED}`).run({ path, seen, ...split(path) });
     const prefix = `${path}/`;
     for (const [p, entry] of this.#placed) {
@@ -791,7 +804,7 @@ export class Files {
       // from the saved directory names before letting them run. A missing directory needs the full walk.
       const watch = (dir: string) => this.tree.has(dir, (held) => this.notices.watch(dir, held));
       try {
-        if (watch(path) && dirs.all({ path }).every((row) => watch(pathOf(row)))) this.#waking.set(path, this.#scan(path, true, () => this.lot()));
+        if (watch(path) && dirs.all({ path }).every((row) => watch(pathOf(row)))) this.#waking.set(path, this.#scan(path, true, this.#changed));
       } catch (e) {
         if (!denied(e)) throw e;
       }
@@ -917,15 +930,75 @@ export class Files {
       const { also } = this.state.meta;
       if (takes.includes(path) === !!(also & bit)) continue;
       if (takes.includes(path)) this.keep(path);
+      this.#workChanged = true;
       this.state.set({ also: also ^ bit });
     }
+  }
+
+  /** Count the whole snapshot, including earlier lots and pending tool batches. Only ask Git once the total
+   * is too large. A tracked child or a checkout inside a folder rules it out, as for deferred tool output. */
+  async fitWork(owner: Owner | undefined): Promise<void> {
+    if (!this.work || !this.#workChanged) return;
+    const { root, most } = this.work;
+    const { db } = this.state;
+    const rows = inIt(root.path);
+    const total = db.query<Most, []>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file
+      WHERE kind != 'gone' AND (held < ${STAYS} OR ${rows})${this.#not(({ bit }) => !(this.state.meta.also & bit))}`).get()!;
+    const over = () => total.bytes > most.bytes || total.things > most.things;
+    const leave = new Set<string>();
+    if (over()) {
+      const folders = db.query<Pick<Row, "dir" | "name">, []>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${rows}`).all()
+        .map(pathOf).filter((path) => !path.slice(root.path.length).split("/").includes(".git"));
+      const omit = await this.#ignored(root, owner, folders);
+      const size = db.query<Most, { path: string }>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) + 1 AS things FROM file WHERE kind != 'gone' AND ${IN_IT}`);
+      const candidates = [];
+      for (const path of omit) {
+        // Only the outermost ignored folder counts, with all of its children.
+        let parent = split(path).dir;
+        while (parent !== root.path && !omit.has(parent)) parent = split(parent).dir;
+        if (parent === root.path) candidates.push({ path, ...size.get({ path })! });
+      }
+      // If only the entry count is over, drop the folders with the most entries first.
+      const byBytes = total.bytes > most.bytes;
+      for (const one of candidates.sort((a, b) => byBytes ? b.bytes - a.bytes || b.things - a.things : b.things - a.things || b.bytes - a.bytes)) {
+        if (!over()) break;
+        leave.add(one.path);
+        total.bytes -= one.bytes;
+        total.things -= one.things;
+      }
+    }
+
+    // A restart sees either the previous decision or the new one, including the lot that removes the old copy.
+    db.transaction(() => {
+      for (const path of this.#workStays()) if (!leave.has(path)) this.#bring(path);
+      for (const path of leave) this.#leave(path);
+      // A scan can yield to the sender before Git has answered. Release only the rows it can now send.
+      if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${WAITS} AND ${rows}`).run({ lot: this.#next() }).changes) this.lot();
+    })();
+    this.#workChanged = false;
+  }
+
+  #bring(path: string): void {
+    const { db } = this.state;
+    if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), path, ...split(path) }).changes) this.lot();
+  }
+
+  #leave(path: string): void {
+    const { db } = this.state;
+    const changed = db.query(`UPDATE file SET held = ${INSIDE} WHERE kind != 'gone' AND held != ${INSIDE} AND ${IN_IT}`).run({ path }).changes;
+    if (!changed && this.get(path)?.held === STAYS) return;
+    const lot = this.lot();
+    this.#releaseGone(path, lot);
+    db.query(`UPDATE file SET held = ${STAYS}, lot = $lot WHERE dir = $dir AND name = $name`).run({ lot, ...split(path) });
+    this.#stay.add(path);
   }
 
   /** Decides what of each folder kept in part goes to the other side, thing by thing, each whole or not at all: first the
    * small ones, then those that are there already, then the smallest. The rest stays here. `most`: instead of each one's limit. */
   fit(most?: Most): void {
-    if (!this.#parts.length || !this.state.db.query(`SELECT 1 FROM file WHERE held = ${WAITS} LIMIT 1`).get()) return;
+    if (!this.#parts.length || !this.state.db.query(`SELECT 1 FROM file WHERE held = ${WAITS}${this.work ? ` AND NOT ${inIt(this.work.root.path)}` : ""} LIMIT 1`).get()) return;
     for (const part of this.#parts) this.#fit(part, most);
+    this.#workChanged = true;
   }
   #fit({ rows, thing, small, most }: Kept, set?: Most): void {
     const { db } = this.state;
@@ -946,30 +1019,37 @@ export class Files {
     const left = new Map<Most, Most>();
     db.transaction(() => {
       for (const one of things.sort((a, b) => Number(b.small) - Number(a.small) || Number(b.there) - Number(a.there) || a.bytes - b.bytes)) {
-        const at = { path: one.path, ...split(one.path) };
-        const inside = `kind != 'gone' AND ${IN_IT}`;
         const its = set ?? most(one.path);
         const free = left.get(its) ?? its;
         if (one.way || (one.bytes <= free.bytes && one.things <= free.things)) {
           left.set(its, { bytes: free.bytes - one.bytes, things: free.things - one.things });
-          if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), ...at }).changes) this.lot();
-        } else if (one.there || one.waits) {
-          db.query(`UPDATE file SET held = ${INSIDE} WHERE ${inside}`).run({ path: one.path });
-          db.query(`UPDATE file SET held = ${STAYS}, lot = ? WHERE dir = ? AND name = ?`).run(this.lot(), at.dir, at.name);
-          this.#stay.add(one.path);
-        }
+          this.#bring(one.path);
+        } else if (one.there || one.waits) this.#leave(one.path);
       }
     })();
   }
+  #workStays(): string[] {
+    if (!this.work) return [];
+    return this.state.db.query<Pick<Row, "dir" | "name">, []>(`SELECT dir, name FROM file WHERE held = ${STAYS} AND ${inIt(this.work.root.path)} ORDER BY dir, name`).all().map(pathOf);
+  }
+
   /** What stays here of the folders kept in part, if the keeper takes the rest. */
   stays(): string[] {
     const heard = this.#parts.filter(({ bit }) => this.state.meta.also & bit).map(({ rows }) => rows);
-    if (!heard.length) return [];
-    return this.state.db.query<{ dir: string; name: string }, []>(`SELECT dir, name FROM file WHERE held = ${STAYS} AND (${heard.join(" OR ")}) ORDER BY kind, dir, name LIMIT ${LIMITS.names}`).all().map(pathOf);
+    const paths = named(this.#workStays());
+    if (!heard.length) return paths;
+    const rest = this.state.db.query<Pick<Row, "dir" | "name">, []>(`SELECT dir, name FROM file WHERE held = ${STAYS} AND (${heard.join(" OR ")}) ORDER BY kind, dir, name LIMIT ${LIMITS.names}`).all().map(pathOf);
+    return [...paths, ...rest].slice(0, LIMITS.names);
   }
   /** Those of them that changed, once each time, by the folder they are in. */
-  stayed(): { folder: string; paths: string[] }[] {
+  stayed(interrupted = false): { folder: string; paths: string[] }[] {
+    // The helper may have died after committing the removal and before telling the interrupted command.
+    if (interrupted) for (const path of this.#workStays()) this.#stay.add(path);
     const all = this.#parts.filter(({ bit }) => this.state.meta.also & bit).map(({ path: folder }) => ({ folder, paths: [...this.#stay].filter((path) => this.#part(path)?.path === folder && this.get(path)?.held === STAYS).sort() }));
+    if (this.work) {
+      const folder = this.work.root.path;
+      all.push({ folder, paths: [...this.#stay].filter((path) => path.startsWith(folder + "/") && this.get(path)?.held === STAYS).sort() });
+    }
     this.#stay.clear();
     return all.filter(({ paths }) => paths.length);
   }
