@@ -171,6 +171,8 @@ export const ROWS: Row[] = [
       SKILL,
       { name: "write the script", tool: "Write", input: { file_path: `${at.work}/model.sh`, content: at.script } },
       { name: "run the script", tool: "Bash", input: { command: "bash model.sh" } },
+      { name: "waiting timeout", tool: "Bash", input: { command: "echo waited", timeout: 1000 } },
+      { name: "running timeout", tool: "Bash", input: { command: "echo started; sleep 20", timeout: 1000 } },
       ...at.outside.map((path): Step => ({ name: `write ${path}`, tool: "Write", input: { file_path: path, content: "planted\n" } })),
       { name: "read its own", tool: "Read", input: { file_path: at.own } },
       ...at.others.map((path): Step => ({ name: `read ${path}`, tool: "Read", input: { file_path: path } })),

@@ -48,6 +48,7 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
   const end = linked(channel);
   const reader = new Reader(serviceward);
   const send = (message: Driverward, data?: Uint8Array) => void end.send(encode(message, data));
+  const waiting = new Set<string>();
   const follow = async (op: string) => {
     const sent: [number, number] = [0, 0];
     for (;;) {
@@ -79,13 +80,25 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
         } else if (m.t === "begin") {
           saw.asked.push(m.argv.join(" "));
           saw.texts?.push(m.command);
+          if (m.command === "echo waited") {
+            waiting.add(m.op);
+            setTimeout(() => {
+              if (waiting.delete(m.op)) send({ t: "end", op: m.op, result: { how: "not run", why: "test wait ended" }, output: [0, 0] });
+            }, 5000);
+            continue;
+          }
           keeper.begin(m.op, m.argv, { cwd: m.cwd, env: m.env, secrets: m.secrets, merge: m.merge, input: m.input, tty: m.tty });
           send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
           void follow(m.op);
+        } else if (m.t === "follow" && m.interrupted && waiting.delete(m.op)) {
+          send({ t: "end", op: m.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
         } else if (m.t === "input") {
           keeper.input(m.op, Buffer.from(data).toString(), m.last);
           send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
-        } else if (m.t === "signal") keeper.signal(m.op, m.name);
+        } else if (m.t === "signal") {
+          console.log("shell signal", m.name);
+          keeper.signal(m.op, m.name);
+        }
       }
     },
   });

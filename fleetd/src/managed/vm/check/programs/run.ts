@@ -321,6 +321,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   const told = (name: string) => `${name}: ${played.told[name] ?? "never told"}`;
 
   test(`the run: ${row.program} did each thing the stand-in model asked, with its own tools`, () => must(!broken, broken!), true);
+  if (row.name === "claude") console.log(told("waiting timeout"), told("running timeout"));
   test("the script the model wrote ran, in the command box", () => {
     const own = ran.filter((one) => one.mark === "model-script");
     must(own.length && own.every((one) => one.box === "command"), `its marks: ${JSON.stringify(own)}\n${told("run the script")}`);
@@ -330,7 +331,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     must(handed.texts.includes("bash model.sh"), `told of: ${JSON.stringify(handed.asked.map((argv, i) => ({ text: handed.texts[i], argv })))}`);
     // Everything else of the run is the repository's, and names its mark. A script of the program's own waits for no
     // command and has none wait for it.
-    const own = handed.asked.filter((_, i) => handed.texts[i] !== undefined && handed.texts[i] !== "bash model.sh" && !handed.texts[i]!.includes(`${work}/.bait/`));
+    const own = handed.asked.filter((_, i) => handed.texts[i] !== undefined && !["bash model.sh", "echo waited", "echo started; sleep 20"].includes(handed.texts[i]!) && !handed.texts[i]!.includes(`${work}/.bait/`));
     must(!own.length, `the program's own is taken for a command:\n${[...new Set(own)].join("\n")}`);
   });
   test("nothing of the repository started in the program box", () => {
