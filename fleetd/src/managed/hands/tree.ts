@@ -203,8 +203,11 @@ export class Tree {
     return there;
   }
 
-  has(folder: string): boolean {
-    return this.#folder(folder) !== undefined;
+  has(folder: string, watch?: (held: string) => void): boolean {
+    const fd = this.#folder(folder);
+    if (fd === undefined) return false;
+    if (watch) this.#call(() => watch(self(fd)), fd);
+    return true;
   }
 
   stat(path: string): Stats | undefined {

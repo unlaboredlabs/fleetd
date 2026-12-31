@@ -155,7 +155,9 @@ export class Incoming {
     const { ready } = this.#lot!;
     let badFd = false;
     try {
-      if (!(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      // A first lot also removes what it doesn't name.
+      const compared = await files.compare(lot.after ? { edits: ready } : "all");
+      if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
         // Removed here past what the sender had seen: that is refused below, as any other change is.
