@@ -20,7 +20,7 @@ export type Part = {
 /** It goes along with every command, and every byte of it is kept in the record. */
 export const PART_MOST: Most = { bytes: 128 << 20, things: 10_000 };
 /** The bot's other repositories, which it works in as in its own: a whole clone of each, with what is built there. */
-const CHECKOUTS_MOST: Most = { bytes: 4 * 2 ** 30, things: 200_000 };
+export const CHECKOUTS_MOST: Most = { bytes: 4 * 2 ** 30, things: 200_000 };
 
 const below = (folder: string, ...names: string[]): RegExp => new RegExp(`^${folder}/(${names.join("|")})`);
 export const PARTS: Part[] = [
