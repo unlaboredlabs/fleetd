@@ -2,12 +2,14 @@ import { Database } from "bun:sqlite";
 import { expect, jest, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { threadStatus } from "../../src/hub/executor/shell_mapper.ts";
+import { classifyLimit } from "../../src/hub/usage/classify.ts";
 import { processPlace } from "../../src/node/place/process.ts";
-import { classify } from "../../src/node/runner/host/failure.ts";
+import { codexFailure } from "../../src/node/runner/host/codex_usage.ts";
+import { classify, evidence } from "../../src/node/runner/host/failure.ts";
 import { StreamMapper } from "../../src/node/runner/host/mapper.ts";
 import { claudeDriver } from "../../src/node/runner/host/session.ts";
 import { HostLink, PROTOCOL, shutdown, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
-import { MAX_RUN_RETRIES, RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
+import { MAX_RUN_RETRIES, RETRY_MESSAGE, retryDelayMs, SessionService } from "../../src/node/sessions/index.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
 
@@ -20,9 +22,9 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   gitRepo(repo);
   const commands: SessionCommand[] = [];
   let retry = Promise.withResolvers<string>();
-  const fireRetry = () => {
+  const fireRetry = (waitMs = delay) => {
     retry = Promise.withResolvers<string>();
-    jest.advanceTimersByTime(delay);
+    jest.advanceTimersByTime(waitMs);
     return retry.promise;
   };
   const unacked = new Map<number, Uint8Array>();
@@ -159,6 +161,32 @@ async function lead(legacy = false, retryScheduleMs = [delay, delay], leadGroup?
   const stored = async (table: "items" | "messages") => (await service.store.disk.read("newest", table, sessionId, 100)).map((json) => JSON.parse(json).id as string);
   return { ok, service: () => service, fillDisk, fillFile, holdDatabase, another, store, started, hangUp, file, kept, stored, unacked, settle, commands, row, runs, items, send, stop, emit, begin, fail, restart, fireRetry, crashBeforeAck, close };
 }
+
+test.each(["Codex", "Claude"])("%s retries the proxy's upstream timeout without pausing the login", async (runner) => {
+  const message = "503 auth_unavailable: no auth available (providers=codex, model=gpt-6.3-astra; last upstream error: upstream connect error or disconnect/reset before headers. reset reason: connection timeout)";
+  const failure = runner === "Codex"
+    ? codexFailure({ message }, true, Date.now())
+    : classify(evidence({ isError: true, apiErrorStatus: 503, text: message }))!;
+  expect(failure.class).toBe("network");
+  expect(classifyLimit({ errorClass: failure.class, message, at: new Date().toISOString() })).toBeUndefined();
+  // Two minutes down. With no jitter the fourth retry is the first one that can get through.
+  const waits = [1, 2, 3, 4].map(attempt => retryDelayMs(attempt, 0.5)!);
+  expect(waits).toEqual([15_000, 30_000, 60_000, 120_000]);
+  const session = await lead(false, waits);
+  try {
+    let run_id = "first";
+    for (const [i, delayMs] of waits.entries()) {
+      await session.emit({ RunEnded: { run_id, outcome: { Failed: failure }, usage: null } });
+      expect(session.items()[i]?.kind).toMatchObject({ type: "node_retry", attempt: i + 1, delayMs, reason: failure });
+      run_id = await session.fireRetry(delayMs);
+      await session.begin(run_id);
+    }
+    await session.emit({ RunEnded: { run_id, outcome: { Completed: { text: "Answered" } }, usage: null } });
+    expect(session.runs()).toMatchObject([{ id: "first", status: "completed" }]);
+  } finally {
+    await session.close();
+  }
+});
 
 test.each(["completed", "failed", "interrupted"])("a Claude 503 with four joined inputs has one retry: %s", async (status) => {
   const session = await lead(false, [delay]);
