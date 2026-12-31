@@ -107,14 +107,14 @@ test("a growing log sends the bytes counted at each scan and catches up when wri
     for (let i = 0; i < 2; i++) {
       await files.look(true);
       await files.fitWork(undefined);
-      const size = files.get(path)!.size;
+      const { size, ino } = files.get(path)!;
       await Bun.sleep(30);
       const now = readFileSync(log);
       expect(now.length).toBeGreaterThan(size);
       const sent = send();
       expect(sent.length).toBe(size);
       expect(sent.equals(now.subarray(0, size))).toBeTrue();
-      expect(files.get(path)).toMatchObject({ size, ino: 0, hash: null });
+      expect(files.get(path)).toMatchObject({ size, ino: -ino, hash: null });
     }
   } finally {
     clearInterval(writer);
@@ -132,6 +132,7 @@ test("a rewritten growing file stays dirty and a replacement or shorter file wai
   for (const name of ["growing", "replaced", "shorter"]) writeFileSync(join(work, name), "old");
   await files.look(true);
   const no = files.seal();
+  const { ino } = files.get("/work/growing")!;
   // The first send cached hashes, but the link closed before the keeper acknowledged it.
   Array.from(outgoing(files, tree, { no, after: 0, seen: 0 }));
   expect(files.get("/work/growing")?.hash).toBe(hashBytes(Buffer.from("old")));
@@ -139,10 +140,12 @@ test("a rewritten growing file stays dirty and a replacement or shorter file wai
   writeFileSync(join(work, "other"), "new");
   renameSync(join(work, "other"), join(work, "replaced"));
   writeFileSync(join(work, "shorter"), "x");
-  const [piece] = outgoing(files, tree, { no, after: 0, seen: 0 });
-  expect(piece!.message.entries.map((e) => [e.path, e.size])).toEqual([["/work/growing", 3]]);
-  expect(Buffer.from(piece!.data).toString()).toBe("new");
-  expect(files.get("/work/growing")).toMatchObject({ size: 3, ino: 0, hash: null });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [piece] = outgoing(files, tree, { no, after: 0, seen: 0 });
+    expect(piece!.message.entries.map((e) => [e.path, e.size])).toEqual([["/work/growing", 3]]);
+    expect(Buffer.from(piece!.data).toString()).toBe("new");
+    expect(files.get("/work/growing")).toMatchObject({ size: 3, ino: -ino, hash: null });
+  }
   state.got(no);
   await files.look(true);
   const [next] = outgoing(files, tree, { no: files.seal(), after: no, seen: 0 });

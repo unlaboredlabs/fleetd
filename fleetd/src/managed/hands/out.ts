@@ -243,7 +243,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       if (first?.stat.ino !== row.ino || first.stat.mtimeMs !== row.mtime || first.stat.size !== row.size) files.unsure(row);
       if (!first) continue;
       const { ino, mtimeMs, mode } = first.stat;
-      if (files.work && (ino !== row.ino || first.stat.size < row.size)) {
+      if (files.work && (ino !== Math.abs(row.ino) || first.stat.size < row.size)) {
         closeAfter(first.fd, "file", undefined);
         continue;
       }
@@ -258,7 +258,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       }
       const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
       if (needsCut(path, size)) yield* send();
-      const keep = size === first.stat.size && files.hashed(row, size);
+      const keep = row.ino > 0 && size === first.stat.size && files.hashed(row, size);
       let changed = got0.bytes.length < want0;
       if (changed) files.unsure(row);
       let hash: string | null = null;
