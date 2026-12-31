@@ -169,6 +169,7 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
+  #applying = false;
   #turn: Promise<void> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
@@ -260,6 +261,7 @@ export class Place {
   }
 
   async #open(): Promise<void> {
+    await this.#in.drop();
     for (const leaf of Leaf.left(this.options.cgroup)) {
       leaf.signal("SIGKILL");
       if (!(await leaf.empty(10_000))) throw new Error(`what ran in ${leaf.dir} can't be stopped`);
@@ -353,7 +355,7 @@ export class Place {
           if (this.#closed || ended) return;
           try {
             for (const m of reader.read(chunk)) {
-              await this.#take(link, m);
+              await this.#take(link, m, () => ended);
               if (m.message.t === "lot") await new Promise(setImmediate);
               if (this.#closed || ended) return;
             }
@@ -393,8 +395,8 @@ export class Place {
     if (this.#asked) this.#fire(this.#asked.link, message);
   }
 
-  async #take(link: Link, { message: m, data }: Framed<Placeward>): Promise<void> {
-    if (m.t === "hello") return this.#hello(link, m);
+  async #take(link: Link, { message: m, data }: Framed<Placeward>, ended: () => boolean): Promise<void> {
+    if (m.t === "hello") return this.#hello(link, m, ended);
     // Nothing counts before hello, nor on a link that another has taken the place of.
     const asked = this.#asked;
     if (asked?.link !== link) return;
@@ -456,9 +458,8 @@ export class Place {
     this.#taken(m.op);
   }
 
-  async #hello(link: Link, m: Extract<Placeward, { t: "hello" }>): Promise<void> {
-    const { meta } = this.#state;
-    if (m.holder < meta.holder) {
+  async #hello(link: Link, m: Extract<Placeward, { t: "hello" }>, ended: () => boolean): Promise<void> {
+    if (m.holder < this.#state.meta.holder) {
       this.#fire(link, { t: "refused", why: "holder" });
       return disconnect(link, "older holder");
     }
@@ -468,7 +469,10 @@ export class Place {
     }
     // Prepare the reply before marking the disk in use. If the restored mount fails here,
     // a new machine can still take the last completed save.
-    this.#in.drop();
+    await this.#in.drop();
+    if (ended()) return;
+    if (this.#closed) return link.close();
+    const { meta } = this.#state;
     this.#flushEnds();
     this.#files.also(m.also ?? []);
     const mine = m.disk === meta.disk;
@@ -805,6 +809,7 @@ export class Place {
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
     try {
       if (!(await this.#in.add(m, data))) return;
+      this.#applying = true;
       const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
       void this.#tree.empty().catch(() => {});
       this.#answer(m, refused);
@@ -819,11 +824,13 @@ export class Place {
         throw error;
       }
       try {
-        this.#in.drop();
+        await this.#in.drop();
       } catch {}
       void this.#tree.empty().catch(() => {});
       if (initial) this.#poisoned = true;
       await this.#say(link, { t: "refused", why: "room" });
+    } finally {
+      this.#applying = false;
     }
   }
 
@@ -892,7 +899,8 @@ export class Place {
   async #sendFiles(asked: Asked): Promise<boolean> {
     const { meta } = this.#state;
     if (!asked.lot) {
-      if (meta.own <= asked.own) return false;
+      // Cleanup can yield after the commit. The answer must precede any new lot reporting its refusals.
+      if (this.#applying || meta.own <= asked.own) return false;
       const running = [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
       const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
       if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;

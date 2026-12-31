@@ -75,7 +75,7 @@ async function machine() {
     other.write("ping");
     return Promise.all([pairs.promise, echo.promise]);
   };
-  return { work, place, sender, mux, ping, got: got.promise };
+  return { work, place, sender, mux, channel, ping, got: got.promise };
 }
 
 function pieces(count: number, size: number, noise = 0) {
@@ -168,4 +168,47 @@ for (const stop of ["link", "place"]) {
     expect(waiting).toBe(true);
     expect(fs.readFileSync(file, "utf8")).toBe("old");
   }, 10_000);
+}
+
+for (const cause of ["disk full", "reconnect"]) {
+  linux(`control and other channels keep moving while a partial copy is discarded on ${cause}`, async () => {
+    const at = await machine();
+    const full = cause === "disk full";
+    const staged = Promise.withResolvers<void>();
+    const append = fs.appendFileSync;
+    let writes = 0;
+    const write = spyOn(fs, "appendFileSync").mockImplementation((...args) => {
+      if (++writes === 33) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      append(...args);
+      if (writes === 32) staged.resolve();
+    });
+    cleanup.push(() => write.mockRestore());
+
+    // Slow deletions make a small lot exercise several turns even on a fast disk.
+    let removed = 0;
+    const atReply = Promise.withResolvers<number>();
+    const remove = fs.rmSync;
+    const drop = spyOn(fs, "rmSync").mockImplementation((path, options) => {
+      if (++removed === 1) setImmediate(() => void at.ping().then(() => atReply.resolve(removed)));
+      Bun.sleepSync(2);
+      remove(path, options);
+    });
+    cleanup.push(() => drop.mockRestore());
+
+    const reply = full ? at.sender : at.channel("hands", 2);
+    const reader = new Reader(operations.keeperward);
+    const done = Promise.withResolvers<number>();
+    reply.on("data", (chunk) => {
+      for (const { message } of reader.push(chunk)) {
+        if (full ? message.t === "refused" && message.why === "room" : message.t === "ready") done.resolve(removed);
+      }
+    });
+    const entries = Array.from({ length: full ? 33 : 32 }, (_, i) => ({ path: `/work/${i}`, kind: "file", mode: 0o644, mtime: 1, size: 0 }));
+    at.sender.write(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: false, entries }));
+    await staged.promise;
+    if (!full) reply.write(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "d", us: 0, own: 0 }));
+    expect(await done.promise).toBe(32);
+    expect(await atReply.promise).toBeLessThan(32);
+    expect(fs.readdirSync(at.work)).toEqual([]);
+  });
 }

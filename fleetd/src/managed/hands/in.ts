@@ -2,7 +2,8 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
 import { type Files, pathOf, type Placed, type Row } from "./files.ts";
@@ -45,7 +46,6 @@ export class Incoming {
     this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
     try {
       if (owner) fchownSync(this.#aside, owner.uid, owner.gid);
-      this.drop();
     } catch (error) {
       this.close();
       throw error;
@@ -55,12 +55,20 @@ export class Incoming {
   readonly known: Known = (path, at) => this.files.known(path, at);
 
   /** Forgets a lot that isn't whole. */
-  drop(): void {
+  async drop(): Promise<void> {
     this.#lot = undefined;
     // A restore can leave the old mount seeing the folder even after removing it. Keep the
     // folder open and discard just its contents, including pieces left by a previous process.
     const dir = self(this.#aside);
-    for (const name of readdirSync(dir)) rmSync(`${dir}/${name}`, { recursive: true, force: true });
+    const names = await readdir(dir);
+    let until = performance.now() + TURN_MS;
+    for (const name of names) {
+      rmSync(`${dir}/${name}`, { recursive: true, force: true });
+      if (performance.now() >= until) {
+        await new Promise(setImmediate);
+        until = performance.now() + TURN_MS;
+      }
+    }
   }
 
   close(): void {
@@ -72,7 +80,7 @@ export class Incoming {
   /** One more piece. True when it was the last, and all the others are here. */
   async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
-      this.drop();
+      await this.drop();
       this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [] };
     }
     const have = this.#lot;
@@ -91,7 +99,7 @@ export class Incoming {
         this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
       }
     } catch (e) {
-      this.drop();
+      await this.drop();
       throw e;
     }
     return lot.last;
@@ -155,7 +163,7 @@ export class Incoming {
       files.clearPlaced();
       return refused;
     } finally {
-      this.drop();
+      await this.drop();
     }
   }
 
