@@ -879,7 +879,9 @@ export class Place {
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
   async #look(running: ReadonlySet<string>, later = true, wake = false): Promise<{ incomplete: boolean; held: boolean }> {
-    const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
+    // A writer that stops during the look needs another one. At boot there are no writers,
+    // and the look itself can reopen a command and finish its last batch.
+    const stopped = wake ? undefined : this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     const { owner, files } = this.options;
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
@@ -887,6 +889,7 @@ export class Place {
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
+    const waiting = stopped ?? this.#state.left();
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
     for (const op of waiting) this.#state.home(op, own);

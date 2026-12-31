@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
+import * as libc from "../src/managed/hands/libc.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
 import { hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
@@ -376,15 +377,16 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     await alike(a);
   }, 30_000);
 
-  test("a sleep gate cut before its lot is acknowledged re-defers node_modules on wake without reporting home early", async () => {
+  async function cutSleepGate(count: number, batches: number) {
     const a = await setup();
     const rested = join(a.dir, "commands-rested");
     await a.place.close();
     await a.open({ rested });
     a.keeper = new FakeKeeper(a.record, { tools: true });
     let cutSleep = false;
+    let sleeping = false;
     const [ours, theirs] = link((head, to) => {
-      if (!to && head.t === "lot" && a.op("install")?.end && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
+      if (sleeping && !to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path.startsWith(a.file(folder)))) {
         cutSleep = true;
         return "cut";
       }
@@ -399,9 +401,14 @@ mkdir -p ${folder}/z
 echo source > source
 echo one > ${first}
 echo last > ${last}
-for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
     expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    for (let i = 0; i < batches; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
+    }
     // Sleep gate runs state.home("install", own) before the lot is acknowledged, then link cuts.
+    sleeping = true;
     a.keeper.gate(true, true);
     await waitFor(() => cutSleep, 5_000, "cut on sleep-gate lot");
     await waitFor(() => existsSync(rested), 10_000, "rest after cut sleep gate");
@@ -409,7 +416,11 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     const db = new Database(join(a.options.state, "state.sqlite"));
     db.run("UPDATE meta SET kernel = 'before'");
     db.close();
+    return { a, rested };
+  }
 
+  test("a sleep gate cut before its lot is acknowledged re-defers node_modules on wake without reporting home early", async () => {
+    const { a, rested } = await cutSleepGate(2500, 0);
     const isNm = (p: string) => p.startsWith(a.file(folder) + "/");
     const reads = new Set<string>();
     const open = Tree.prototype.open;
@@ -437,6 +448,45 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     expect(a.op("install").home).toBe(true);
     expect(a.has(last)).toBe("last\n");
     await alike(a);
+  }, 20_000);
+
+  test.each(["watch limit and a healed folder", "notice overflow"])("a full walk on wake after %s hands back the last cut batch", async (why) => {
+    // Two batches leave about 100 entries, small enough to release in the wake scan itself.
+    const { a, rested } = await cutSleepGate(2150, 2);
+    expect(a.record.owner()).toBe("computer");
+    expect(a.has(last)).toBeUndefined();
+    a.write(last, "changed asleep\n");
+
+    // The first full walk watches the work root after re-holding the cut batch.
+    const watch = Notices.prototype.watch;
+    using add = spyOn(libc, "watch");
+    let retry = false;
+    using watchSpy = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, path, dir) {
+      if (path === a.work) {
+        watchSpy.mockRestore();
+        if (why === "notice overflow") this.lost = true;
+        else {
+          add.mockReturnValueOnce(undefined);
+          retry = true;
+        }
+      }
+      return watch.call(this, path, dir);
+    });
+    const heal = Tree.prototype.healSuspects;
+    using healSpy = spyOn(Tree.prototype, "healSuspects").mockImplementation(function (this: Tree, healed) {
+      heal.call(this, healed);
+      if (retry && healed) {
+        retry = false;
+        healed(a.file("packages"));
+      }
+    });
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await waitFor(() => a.has(last) === "changed asleep\n", 5_000, "last batch without another gate");
+    expect(a.op("install").home).toBe(true);
+    expect(a.record.owner()).toBe("box");
+    expect(a.ran()).toEqual(["install"]);
   }, 20_000);
 
   test("walks drain notices along the way, and an awake notice overflow compares node_modules in the foreground", async () => {
