@@ -5,7 +5,7 @@ import { closeSync, readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
 import type { Files, Row } from "./files.ts";
-import { denied } from "./libc.ts";
+import { type CallKind, denied, shortFd, traced } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
 /** Below the messages' limits, so that other messages of the link aren't held up for long. */
@@ -17,11 +17,11 @@ const ENTRY_HEAD = 120;
 const EMPTY = Buffer.alloc(0);
 
 /** Up to `size` bytes from where the file is. */
-function read(fd: number, size: number): Uint8Array {
+function read(fd: number, size: number, kind: CallKind): Uint8Array {
   const bytes = Buffer.allocUnsafe(size);
   let n = 0;
   while (n < size) {
-    const more = readSync(fd, bytes, n, size - n, null);
+    const more = traced("read", kind, () => readSync(fd, bytes, n, size - n, null), shortFd(fd));
     if (!more) break;
     n += more;
   }
@@ -79,28 +79,28 @@ function attempt<T>(work: () => T): T | undefined {
   }
 }
 
-function* hashFile(file: { fd: number; stat: { size: number } } | undefined): Generator<void, string | undefined> {
+function* hashFile(file: { fd: number; stat: { size: number } } | undefined, kind: CallKind): Generator<void, string | undefined> {
   if (!file) return undefined;
   try {
     let hash = 0n;
     for (let left = file.stat.size; left > 0; left -= PIECE_BYTES) {
-      hash = hashed(read(file.fd, Math.min(left, PIECE_BYTES)), hash);
+      hash = hashed(read(file.fd, Math.min(left, PIECE_BYTES), kind), hash);
       yield;
     }
     return hash.toString(16);
   } finally {
-    closeSync(file.fd);
+    traced("close", kind, () => closeSync(file.fd), shortFd(file.fd));
   }
 }
 
 /** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
 export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
-  return yield* hashFile(tree.open(path));
+  return yield* hashFile(tree.open(path), "file");
 }
 
 /** The same for a file already moved out of the watched folders (e.g. in `bin`). */
 export function* hashAt(tree: Tree, at: string): Generator<void, string | undefined> {
-  return yield* hashFile(tree.openAt(at));
+  return yield* hashFile(tree.openAt(at), "bin");
 }
 
 /** The pieces of a lot with everything that changed after the lot `after`. */
@@ -168,7 +168,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         let hash = 0n;
         for (let part = 0; part < parts; part++) {
           // One that shrinks meanwhile has emptier parts, and comes again.
-          const some = read(file.fd, Math.min(size - part * PIECE_BYTES, PIECE_BYTES));
+          const some = read(file.fd, Math.min(size - part * PIECE_BYTES, PIECE_BYTES), "file");
           if (keep) hash = hashed(some, hash);
           add({ ...entry, size: some.length, ...(parts > 1 ? { part: [part, parts] } : {}) }, some);
           if (part < parts - 1) yield cut(false);
@@ -176,7 +176,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         none.add(path);
         if (keep) hashes.push({ row, hash: hash.toString(16) });
       } finally {
-        closeSync(file.fd);
+        traced("close", "file", () => closeSync(file.fd), shortFd(file.fd));
       }
     }
   }

@@ -16,7 +16,7 @@ import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reade
 import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
-import { closeQuietly, O_CLOEXEC, self } from "./libc.ts";
+import { closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
 import { Notices } from "./notices.ts";
 import { hashOf, outgoing } from "./out.ts";
 import { type Launch, launchHere, Run } from "./run.ts";
@@ -31,11 +31,29 @@ export interface Link {
   listen(on: { bytes: (chunk: Uint8Array) => void | Promise<void>; closed: () => void }): void;
 }
 
-/** Errors may contain paths or command data. Keep the operation and error code in the helper log. */
+const SAFE_CODE = /^(E|SQLITE_)[A-Z0-9_]{1,48}$/;
+const SAFE_PART = /^[a-z][a-z0-9_]{0,23}$/;
+
+/** Safe, path-free diagnostic summary for logs and `refused.detail`: `<CODE>` or `<CODE>.<call>.<kind>[.<state>]`. */
+export function errorDetail(error: unknown, fallback = ""): string {
+  const err = error as NodeJS.ErrnoException | undefined;
+  const code = typeof err?.code === "string" && SAFE_CODE.test(err.code) ? err.code : undefined;
+  if (!code) return fallback || (error instanceof Error ? error.name : "");
+  const tag = errorTag(error);
+  const call = tag?.call ?? (typeof err?.syscall === "string" ? err.syscall : undefined);
+  const kind = tag?.kind ?? (call ? "unknown" : undefined);
+  if (call && kind && SAFE_PART.test(call) && SAFE_PART.test(kind)) {
+    const info = ebadfInfo(error);
+    const state = info ? (!info.open ? "closed" : info.sameFile === false ? "reused" : info.sameFile === true ? "same" : "open") : undefined;
+    const detail = state ? `${code}.${call}.${kind}.${state}` : `${code}.${call}.${kind}`;
+    if (detail.length <= 100) return detail;
+  }
+  return code;
+}
+
+/** Errors may contain paths or command data. Keep the operation, error code, call and path kind in the helper log. */
 function disconnect(link: Link, why: string, error?: unknown): void {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  const detail = code && /^(E|SQLITE_)[A-Z0-9_]{1,48}$/.test(code) ? code : error instanceof Error ? error.name : "";
-  console.error("Command connection closed:", why, detail);
+  console.error("Command connection closed:", why, errorDetail(error));
   link.close();
 }
 
@@ -160,6 +178,7 @@ export class Place {
   readonly #out: string;
   /** The folder for whole outputs, held open: commands see it. */
   readonly #whole: number;
+  readonly #wholeId: FdCheck;
   /** Those that run, or left something that does. */
   readonly #runs = new Map<string, Run>();
   /** Those that end by and by. */
@@ -180,6 +199,12 @@ export class Place {
   /** Bytes of files sent while commands ran, since none did. */
   #streamed = 0;
   #closed = false;
+  #badFd: number | undefined;
+  #closing: Promise<void> | undefined;
+
+  get closed(): boolean {
+    return this.#closed;
+  }
 
   /** Opens the disk, whoever used it before. Throws `Lost` if it isn't what it was. */
   static async open(options: Options): Promise<Place> {
@@ -207,6 +232,7 @@ export class Place {
       mkdirSync(options.output.dir, { recursive: true });
       whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
       this.#whole = whole;
+      this.#wholeId = longFd(whole);
       const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
       st = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
       this.#state = st;
@@ -221,7 +247,7 @@ export class Place {
       const reservePath = ext4ReservePath(state);
       let lowSpacePages: number | undefined;
       this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
-        const { bavail, bfree, bsize } = statfsSync(state);
+        const { bavail, bfree, bsize } = traced("statfs", "state", () => statfsSync(state));
         const block = bsize || 4096;
         const userFree = bavail * block;
         if (userFree >= INDEX_KEEP) {
@@ -282,29 +308,46 @@ export class Place {
     }
   }
 
-  /** Stops what runs and writes everything down. The disk can be opened again, on another machine too. */
-  async close(): Promise<void> {
+  /** Stops using this Place at once (e.g. after a closed/reused descriptor) and tears it down once the current turn ends. */
+  #failClose(error?: unknown): void {
+    this.#badFd ??= ebadfInfo(error)?.fd;
     if (this.#closed) return;
     this.#closed = true;
     clearInterval(this.#ticker);
+    this.#ticker = undefined;
     this.#asked?.link.close();
-    await this.#turn;
-    await Promise.all([...this.#runs.values()].map((run) => run.kill()));
-    await Promise.all(this.#ends);
-    this.#flushEnds();
-    await this.#files.alone(async () => {});
-    for (const run of this.#runs.values()) run.over();
-    try {
-      this.#state.close(await this.#sync());
-    } catch (error) {
-      if (!isDiskFull(error)) throw error;
-    } finally {
-      await this.#sync();
-      this.#in.close();
-      await this.#tree.close();
-      closeQuietly(this.#whole);
-      this.#notices.close();
-    }
+    void this.#closeOnce();
+  }
+
+  /** Stops what runs and writes everything down. The disk can be opened again, on another machine too. */
+  close(): Promise<void> {
+    this.#closed = true;
+    clearInterval(this.#ticker);
+    this.#ticker = undefined;
+    this.#asked?.link.close();
+    return this.#closeOnce();
+  }
+
+  #closeOnce(): Promise<void> {
+    return (this.#closing ??= (async () => {
+      await this.#turn;
+      await Promise.all([...this.#runs.values()].map((run) => run.kill()));
+      await Promise.all(this.#ends);
+      this.#flushEnds();
+      await this.#files.alone(async () => {});
+      for (const run of this.#runs.values()) run.over();
+      try {
+        this.#state.close(await this.#sync());
+      } catch (error) {
+        if (!isDiskFull(error)) throw error;
+      } finally {
+        await this.#sync();
+        this.#in.close();
+        await this.#tree.close(this.#badFd);
+        closeLongFd(this.#wholeId);
+        this.#notices.close();
+      }
+    })());
   }
 
   async #sync(): Promise<boolean> {
@@ -314,7 +357,12 @@ export class Place {
   /** Nobody is there and nothing has still to end: the machine may go for good now, as it does when it sleeps for long, and
    * the disk go on with another. A new link, even one that has already gone again, needs a fresh look and sync. */
   #idle(): void {
-    if (!this.#closed && !this.#asked && !this.#poisoned && (!this.#runs.size || this.#cutoff) && this.options.rested) void this.#rest(this.options.rested).catch((e) => console.error("Could not prepare for sleep", e));
+    if (!this.#closed && !this.#asked && !this.#poisoned && (!this.#runs.size || this.#cutoff) && this.options.rested) {
+      void this.#rest(this.options.rested).catch((e) => {
+        if (isBadFd(e)) this.#failClose(e);
+        console.error("Could not prepare for sleep", e);
+      });
+    }
   }
 
   async #rest(rested: string): Promise<void> {
@@ -346,6 +394,7 @@ export class Place {
   // ---- A link
 
   join(link: Link): void {
+    if (this.#closed) return link.close();
     const reader = new Reader(placeward);
     let ended = false;
     link.listen({
@@ -362,6 +411,7 @@ export class Place {
           } catch (e) {
             // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
             if (e instanceof OtherProtocol) this.#fire(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
+            if (isBadFd(e)) this.#failClose(e);
             disconnect(link, "handling a message", e);
           }
         });
@@ -617,6 +667,10 @@ export class Place {
         break;
       } catch (error) {
         if (!isDiskFull(error)) {
+          if (isBadFd(error)) {
+            this.#failClose(error);
+            return;
+          }
           if (this.#closed) return;
           await Bun.sleep(1_000);
           continue;
@@ -794,7 +848,8 @@ export class Place {
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
       this.#asked?.wake();
-    } catch {
+    } catch (e) {
+      if (isBadFd(e)) this.#failClose(e);
       // The next one looks again.
     } finally {
       this.#ticking = false;
@@ -811,16 +866,18 @@ export class Place {
       if (!(await this.#in.add(m, data))) return;
       this.#applying = true;
       const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
-      void this.#tree.empty().catch(() => {});
+      void this.#tree.empty().catch((e) => {
+        if (isBadFd(e)) this.#failClose(e);
+      });
       this.#answer(m, refused);
       // What it refused goes back as it is here.
       this.#asked?.wake();
     } catch (error) {
       if (!isDiskFull(error)) {
         // Never send an exception's text: it can include a private path.
-        const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        const detail = error instanceof MissingFile ? "missing-file" : error instanceof BadMessage ? "invalid-lot" : code && /^(E|SQLITE_)[A-Z0-9_]{1,48}$/.test(code) ? code : "apply-failed";
+        const detail = error instanceof MissingFile ? "missing-file" : error instanceof BadMessage ? "invalid-lot" : errorDetail(error, "apply-failed");
         await this.#say(link, { t: "refused", why: "files", detail });
+        if (isBadFd(error)) this.#failClose(error);
         throw error;
       }
       try {
@@ -870,6 +927,7 @@ export class Place {
         asked.wake = next.resolve;
       }
     } catch (e) {
+      if (isBadFd(e)) this.#failClose(e);
       disconnect(asked.link, "sending files or output", e);
     } finally {
       // It may have a file open.
@@ -933,10 +991,10 @@ export class Place {
 
 function readAt(file: string, at: number, size: number): Uint8Array {
   const bytes = Buffer.allocUnsafe(size);
-  const fd = openSync(file, "r");
+  const fd = traced("open", "output", () => openSync(file, "r"));
   try {
-    return bytes.subarray(0, readSync(fd, bytes, 0, size, at));
+    return bytes.subarray(0, traced("read", "output", () => readSync(fd, bytes, 0, size, at), shortFd(fd)));
   } finally {
-    closeSync(fd);
+    traced("close", "output", () => closeSync(fd), shortFd(fd));
   }
 }
