@@ -173,11 +173,13 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
       const file = tree.open(path);
-      if (file?.stat.ino !== row.ino || file.stat.mtimeMs !== row.mtime) files.unsure(row);
+      if (file?.stat.ino !== row.ino || file.stat.mtimeMs !== row.mtime || file.stat.size !== row.size) files.unsure(row);
       if (!file) continue;
       let err: unknown;
       try {
         const { size, mtimeMs, mode } = file.stat;
+        // A running build can outgrow its share between the scan and this open. The next look weighs it again.
+        if (files.work && size > row.size) continue;
         const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
         const parts = Math.max(Math.ceil(size / PIECE_BYTES), 1);
         if (needsCut(path, size)) yield cut(false);
