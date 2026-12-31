@@ -199,8 +199,12 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     const over = tmp ? ["/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-c", OVER_TMP, tmpOf(own), BOX_DIR, varTmpOf(own)] : [];
     const log = openSync(join(dir, "log"), "w", 0o600);
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
-    const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
-    closeSync(log);
+    let child: Bun.Subprocess<"ignore", "pipe", number>;
+    try {
+      child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
+    } finally {
+      closeSync(log);
+    }
     const started = await new Response(child.stdout).text();
     // Only now: this process waits for nothing that is let go of, and would end here without a word.
     child.unref();
@@ -222,7 +226,11 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     renameSync(`${file}.new`, file);
   };
   // One that a call started and didn't live to see may still be on its way in: the first of two stays.
-  if (!tryLock(openSync(join(dir, "running"), "a", 0o600))) return 0;
+  const running = openSync(join(dir, "running"), "a", 0o600);
+  if (!tryLock(running)) {
+    closeSync(running);
+    return 0;
+  }
   try {
     const commands = join(parts.cgroup, "run");
     mkdirSync(commands, { recursive: true });

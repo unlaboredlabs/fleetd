@@ -29,6 +29,7 @@ export class Notices {
   /** Some notices were lost, or a folder has no watch: only a look at everything finds what changed. */
   lost = false;
   #blind = false;
+  #closed = false;
 
   /** Watches a folder, before what is in it is listed. A folder that moved keeps its watch, and gets its new path here. */
   watch(path: string, folder: string): void {
@@ -84,6 +85,8 @@ export class Notices {
   }
 
   close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
     closeQuietly(this.#fd);
   }
 }

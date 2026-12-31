@@ -24,10 +24,11 @@ let symbols: ReturnType<typeof open> | undefined;
 /** Loaded at the first use, so that a program that only imports this starts anywhere. */
 const libc = () => (symbols ??= open());
 
-/** Why the last call failed, as Node says it. Asked for at once: any other call may change it. */
-function failed(what: string): NodeJS.ErrnoException {
-  const errno = read.i32(libc().__errno_location()!, 0);
-  const code = Object.entries(constants.errno).find(([, n]) => n === errno)?.[0] ?? `E${errno}`;
+/** Read thread-local errno directly after a failing libc call, before any allocation or string work. */
+const errno = (): number => read.i32(libc().__errno_location()!, 0);
+/** Why the last call failed, as Node says it. */
+function failed(num: number, what: string): NodeJS.ErrnoException {
+  const code = Object.entries(constants.errno).find(([, n]) => n === num)?.[0] ?? `E${num}`;
   return Object.assign(new Error(`${code}: ${what}`), { code });
 }
 export const denied = (e: unknown): boolean => ["EACCES", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "");
@@ -47,21 +48,31 @@ const AT_FDCWD = -100;
 export const NOREPLACE = 1;
 export const EXCHANGE = 2;
 
+/** Errnos from openat2 that genuinely mean no folder is at `path` below `fd` (never ESTALE/EIO/ENOTCONN). */
+const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EXDEV", "ENAMETOOLONG"]);
+/** Errnos from inotify_add_watch that mean watches are full or the folder is already gone. */
+const UNWATCHED = new Set(["ENOSPC", "ENOMEM", "ENOENT", "ENOTDIR"]);
+
 /** Holds the folder `path` below the folder `fd`, "." for itself. Undefined when it isn't there, isn't a folder or a link
  * is on the way: whoever works in these folders can put one there at any moment, also between a check and its use. Throws
- * when the rights of one on the way forbid it. */
+ * on permission or filesystem errors (such as EACCES, ESTALE, EIO). */
 export function folderBeneath(fd: number, path: string | Buffer): number | undefined {
+  const raw = Buffer.concat([Buffer.from(path), Buffer.alloc(1)]);
   const how = new BigUint64Array([BigInt(O_PATH | O_DIRECTORY | O_CLOEXEC), 0n, BigInt(RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH)]);
-  const got = Number(libc().syscall(OPENAT2, fd, ptr(Buffer.concat([Buffer.from(path), Buffer.alloc(1)])), ptr(how), how.byteLength));
+  const got = Number(libc().syscall(OPENAT2, fd, ptr(raw), ptr(how), how.byteLength));
   if (got >= 0) return got;
-  const why = failed(path.toString());
-  if (denied(why)) throw why;
-  return undefined;
+  const err = errno();
+  const why = failed(err, raw.subarray(0, -1).toString());
+  if (ABSENT.has(why.code ?? "")) return undefined;
+  throw why;
 }
 
 /** Moves what is at `from` to `to`, only if nothing is there (NOREPLACE), or each to the other's place (EXCHANGE). */
 export function rename(from: string, to: string, how: typeof NOREPLACE | typeof EXCHANGE): void {
-  if (libc().renameat2(AT_FDCWD, text(from), AT_FDCWD, text(to), how) !== 0) throw failed(`${from} to ${to}`);
+  if (libc().renameat2(AT_FDCWD, text(from), AT_FDCWD, text(to), how) !== 0) {
+    const err = errno();
+    throw failed(err, `${from} to ${to}`);
+  }
 }
 
 /** Whose this thread's calls on files are, the one before returned; -1 changes nothing. One that isn't root's any more
@@ -135,7 +146,8 @@ export function inotify(): number {
 export function watch(fd: number, dir: string, mask: number): number | undefined {
   const wd = libc().inotify_add_watch(fd, text(dir), mask);
   if (wd >= 0) return wd;
-  const why = failed(dir);
-  if (denied(why)) throw why;
-  return undefined;
+  const err = errno();
+  const why = failed(err, dir);
+  if (UNWATCHED.has(why.code ?? "")) return undefined;
+  throw why;
 }
