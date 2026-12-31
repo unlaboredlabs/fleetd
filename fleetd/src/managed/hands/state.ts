@@ -57,6 +57,7 @@ CREATE INDEX IF NOT EXISTS file_changed ON file(lot, dir, name) WHERE lot > 0;
 CREATE INDEX IF NOT EXISTS file_young ON file(young) WHERE young = 1;
 CREATE INDEX IF NOT EXISTS file_held ON file(held) WHERE held = 1;
 CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
+CREATE INDEX IF NOT EXISTS file_later ON file(dir, name) WHERE held = 8;
 CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
 
@@ -182,7 +183,7 @@ export class State {
   home(name: string, lot: number): void {
     const { end } = this.op(name)!;
     this.db.query("UPDATE op SET left = 0 WHERE op = ?").run(name);
-    if (end) this.ended({ ...end, left: undefined, lot });
+    if (end) this.ended({ ...end, left: undefined, tools: undefined, lot });
   }
 
   /** The keeper's lot `no` is in its place, but for these paths. They are kept: a command may ask for it again long after. */

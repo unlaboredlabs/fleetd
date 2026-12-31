@@ -10,7 +10,9 @@ import { denied } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import type { State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { sameMtime, sameMtimeProof, split, type Tree } from "./tree.ts";
+import { ignored, toolFolder } from "./tools.ts";
+import type { Owner } from "./user.ts";
+import { sameMtime, sameMtimeProof, split, type Root, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
@@ -30,6 +32,9 @@ const WAITS = 4;
 const STAYS = 5;
 const INSIDE = 6;
 const CAME = 7;
+/** Pending a check by Git, or the keeper's next request. Like WAITS these refuse conflicting incoming edits even
+ * after the rest of their lot was acknowledged. A fresh lot carries their content when released. */
+const LATER = 8;
 const unreadable = (held: number | undefined): boolean => held === UNREAD || held === SAID;
 /** With which rows are of what is in it, but for a folder of ours that lies inside. */
 type Kept = Part & { rows: string };
@@ -92,6 +97,7 @@ export class Files {
   readonly #placed = new Map<string, Placed>();
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
+  tools?: Root;
   readonly #get;
   readonly #put;
   readonly #names;
@@ -120,7 +126,7 @@ export class Files {
       "INSERT OR REPLACE INTO file(dir, name, kind, ino, size, mode, mtime, ctime, young, hash, lot, bytes, held, went) VALUES ($dir, $name, $kind, $ino, $size, $mode, $mtime, $ctime, $young, $hash, $lot, $bytes, $held, $went)",
     );
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
-    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
+    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
   }
 
@@ -230,7 +236,7 @@ export class Files {
 
   /** Whether the row is of a change that who has our lots up to `seen` hasn't heard of. */
   newer(row: Row, seen: number): boolean {
-    return row.lot > seen || row.held === UNREAD || row.held === WAITS;
+    return row.lot > seen || row.held === UNREAD || row.held === WAITS || row.held === LATER;
   }
 
   /** One thing in the folder `path` that is there and is that. */
@@ -398,6 +404,7 @@ export class Files {
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
         if (waits) next.held = WAITS;
+        else if (next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
       // A new folder may well get the number of the one before it.
@@ -499,6 +506,7 @@ export class Files {
       else if (unread) next.held = 0;
     }
     if (waits && next.held !== UNREAD) next.held = WAITS;
+    else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
     this.#put.run(next);
     return false;
   }
@@ -624,11 +632,11 @@ export class Files {
     for (let at = path; !this.tree.roots.includes(at) && !this.#around(at); at = split(at).dir) {
       const row = this.get(at);
       if (row?.kind === "dir") break;
-      if (row && row.kind !== "gone") this.#put.run({ ...row, hash: null, lot, bytes: lot, held: row.held === CAME ? 0 : row.held });
+      if (row && row.kind !== "gone") this.#put.run({ ...row, hash: null, lot, bytes: lot, held: row.held === CAME || row.held === LATER ? 0 : row.held });
       else this.#put.run({ ...split(at), kind: "gone", ino: 0, size: 0, mode: 0, mtime: 0, ctime: 0, young: 0, hash: null, lot, bytes: lot, held: 0, went: 0 });
     }
     const rows = this.#parts.find((part) => part.path === path)?.rows ?? inIt(path);
-    this.state.db.query(`UPDATE file SET lot = $lot, bytes = $lot, hash = NULL WHERE held != ${CAME} AND ((dir = $dir AND name = $name) OR ${rows})`).run({ lot, ...split(path) });
+    this.state.db.query(`UPDATE file SET lot = $lot, bytes = $lot, hash = NULL, held = CASE WHEN held = ${LATER} THEN 0 ELSE held END WHERE held != ${CAME} AND ((dir = $dir AND name = $name) OR ${rows})`).run({ lot, ...split(path) });
   }
 
   /** Those that are there and that `names` doesn't have. */
@@ -649,7 +657,7 @@ export class Files {
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
    * Don't attach bytes to an old row if something changed after the last look. */
   *remember(): Generator<void> {
-    const rows = this.state.db.query<Row, []>("SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0").all();
+    const rows = this.state.db.query<Row, []>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held != ${LATER}`).all();
     for (const row of rows) {
       if (row.young || this.isMapped(row.ino)) continue;
       const path = pathOf(row);
@@ -694,6 +702,54 @@ export class Files {
   goes(row: Row): "as it is" | "gone" | undefined {
     if (row.kind === "gone" || row.held === STAYS) return "gone";
     return row.held && (row.kind !== "dir" || row.held >= WAITS) ? undefined : "as it is";
+  }
+
+  get pending(): boolean {
+    return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
+  }
+
+  /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
+   * whole directory forward. Small changes go with the command even when they are ignored. */
+  async prioritize(owner: Owner | undefined, later: boolean): Promise<void> {
+    if (!this.pending) return;
+    const { db } = this.state;
+    const work = this.tools;
+    const candidates = new Map<string, number>();
+    if (later && work) {
+      for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * 4096 AS size FROM file WHERE held = ${LATER} GROUP BY dir`).iterate()) {
+        const path = toolFolder(work.path, dir)!;
+        candidates.set(path, (candidates.get(path) ?? 0) + size);
+      }
+    }
+    // A nested checkout has its own index and ignore rules, and might itself contain commits.
+    const nested = db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git' AND kind != 'gone'").all().filter(({ dir }) => dir !== work?.path);
+    for (const { dir } of nested) {
+      for (const path of candidates.keys()) if (path === dir || path.startsWith(dir + "/") || dir.startsWith(path + "/")) candidates.set(path, 0);
+    }
+    const large = [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
+    const keep = work ? await ignored(work, owner, large) : new Set<string>();
+    db.transaction(() => {
+      const set = `UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${LATER}`;
+      if (!keep.size) db.query(set).run({ lot: this.lot() });
+      else for (const path of candidates.keys()) if (!keep.has(path)) db.query(`${set} AND ${IN_IT}`).run({ path, lot: this.lot() });
+    })();
+  }
+
+  /** One short lot, or one file if larger. Commit its number and rows together so a cut repeats at most this lot. */
+  nextTools(): void {
+    const { db } = this.state;
+    const rows = db.query<Pick<Row, "dir" | "name" | "size">, []>(`SELECT dir, name, size FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();
+    const update = db.query("UPDATE file SET held = 0, lot = ?, bytes = ? WHERE dir = ? AND name = ?");
+    db.transaction(() => {
+      if (!rows.length) return;
+      const lot = this.lot();
+      let bytes = 0;
+      for (const { dir, name, size } of rows) {
+        if (bytes && bytes + size > 4 << 20) break;
+        bytes += size;
+        update.run(lot, lot, dir, name);
+      }
+    })();
   }
 
   /** The folder kept in part that `path` is in. */
