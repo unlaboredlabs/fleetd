@@ -1,15 +1,17 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
+import { closeQuietly, folderBeneath, O_CLOEXEC } from "../src/managed/hands/libc.ts";
 import { Place } from "../src/managed/hands/place.ts";
-import { FULL_OUTPUT } from "../src/managed/hands/run.ts";
+import { FULL_OUTPUT, Run } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { keeperward, placeward } from "../src/shared/managed/operation.ts";
 import { BadMessage, encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, type Fault, type Faults, link } from "./fake-managed.ts";
-import { waitFor } from "./helpers.ts";
+import { tempHome, waitFor } from "./helpers.ts";
 import { OK, useCgroup, done, setup } from "./managed_hands_kit.ts";
 
 const once = (t: string, fault: Fault): Faults => {
@@ -942,28 +944,117 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       stat2.mockRestore();
     }
 
-    // 3. Pending DB growth sitting in an already-allocated WAL stops before checkpointing into SAVE_KEEP.
-    const at3 = await setup({}, "d3");
-    at3.join();
-    await at3.gate();
-    for (let i = 0; i < 650; i++) at3.write(`seed${i}.ts`, `export const s = ${i};\n`);
-    await at3.gate();
-    // Cross frame 256 so PASSIVE checkpoint runs and WAL wraps to frame 0 while staying ~1 MiB on disk.
-    for (let i = 0; i < 15; i++) {
-      at3.write("seed0.ts", `export const wrap = ${i};\n`);
+    // 3. Pending DB growth stops before exhausting disk space, regardless of path length or checkpoint timing.
+    // main's low-disk guard checks every 64 steps and doesn't pre-reserve uncommitted WAL frames, so a slice plus
+    // checkpoint can dip ~200 KiB under SAVE_KEEP (512 KiB) while still stopping well above zero.
+    const SAVE_KEEP = 512 << 10;
+    const MAIN_OVERSHOOT = 256 << 10;
+    for (const checkpoint of ["before", "during", "after"] as const) {
+      // Short virtual root path so DB row size never depends on $TMPDIR length (e.g. /tmp on CI).
+      const at3 = await setup({}, `d3-${checkpoint}`, "/w");
+      at3.join();
       await at3.gate();
+      for (let i = 0; i < 650; i++) at3.write(`seed${i}.ts`, `export const s = ${i};\n`);
+      await at3.gate();
+      const db3 = join(at3.options.state, "state.sqlite");
+      const wal3 = `${db3}-wal`;
+      const dbDisk3 = () => (fs.statSync(db3, { throwIfNoEntry: false })?.size ?? 0) + (fs.statSync(wal3, { throwIfNoEntry: false })?.size ?? 0);
+      for (let i = 0; i < 40 && (fs.statSync(db3, { throwIfNoEntry: false })?.size ?? 0) < 200_000; i++) {
+        at3.write("seed0.ts", `export const wrap = ${i};\n`);
+        await at3.gate();
+      }
+      if (checkpoint === "before") {
+        const ck = new Database(db3);
+        ck.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+        ck.close();
+      }
+      const baseDisk3 = dbDisk3();
+      const availBytes3 = () => Math.max(0, 200 - Math.ceil(Math.max(0, dbDisk3() - baseDisk3) / 4096)) * 4096;
+      let minAvail3 = Infinity;
+      let statCalls3 = 0;
+      let midCheckpointed = false;
+      const stat3 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => {
+        const availBytes = availBytes3();
+        if (availBytes < minAvail3) minAvail3 = availBytes;
+        statCalls3++;
+        if (checkpoint === "during" && !midCheckpointed && statCalls3 > 8) {
+          midCheckpointed = true;
+          try {
+            const ck = new Database(db3);
+            ck.query("PRAGMA busy_timeout = 10").run();
+            ck.query("PRAGMA wal_checkpoint(PASSIVE)").get();
+            ck.close();
+          } catch {}
+          const postMid = availBytes3();
+          if (postMid < minAvail3) minAvail3 = postMid;
+        }
+        const avail = Math.floor(availBytes / 4096);
+        return { ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: avail, bfree: avail };
+      }) as typeof fs.statfsSync);
+      try {
+        // 3,000 long-named files exceed the 288 KiB headroom several times over regardless of free pages or checkpoint timing.
+        for (let i = 0; i < 3000; i++) at3.write(`bulk-entry-with-long-name-to-exceed-headroom-${String(i).padStart(4, "0")}.ts`, `export const b = ${i};\n`);
+        const n = at3.keeper.gate(false, true);
+        await waitFor(() => at3.keeper.gated.has(n), 15_000, `pendingDb overshoot gate (${checkpoint})`);
+        expect(at3.keeper.gatedIncomplete.get(n)).toBe(true);
+        const postGate = availBytes3();
+        if (postGate < minAvail3) minAvail3 = postGate;
+        const ck = new Database(db3);
+        ck.query("PRAGMA busy_timeout = 1000").run();
+        ck.query("PRAGMA wal_checkpoint(PASSIVE)").get();
+        ck.close();
+        const postCk = availBytes3();
+        if (postCk < minAvail3) minAvail3 = postCk;
+        expect(minAvail3).toBeGreaterThanOrEqual(SAVE_KEEP - MAIN_OVERSHOOT);
+      } finally {
+        stat3.mockRestore();
+      }
+      // Once disk space returns, the next checked gate completes cleanly and syncs every file.
+      const n2 = at3.keeper.gate(false, true);
+      await waitFor(() => at3.keeper.gated.has(n2), 15_000, `recovery gate (${checkpoint})`);
+      expect(at3.keeper.gatedIncomplete.get(n2)).toBe(false);
+      expect(at3.record.text("/w/bulk-entry-with-long-name-to-exceed-headroom-2999.ts")).toBe("export const b = 2999;\n");
     }
-    // With 800 KiB available, growing page_count by >288 KiB must stop before SAVE_KEEP (512 KiB) is breached.
-    const stat3 = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({ ...(orig(p, opts) as fs.StatsFs), bsize: 4096, bavail: 200, bfree: 200 })) as typeof fs.statfsSync);
+  }, 45_000);
+
+  test("deleting a folder out of 10,000 files with 3 MiB free still saves edits and receives incoming lots", async () => {
+    const root = "/home/agent/work/repo";
+    const at = await setup({}, "d-del", root);
+    at.join();
+    await at.gate();
+    for (let i = 0; i < 9800; i++) {
+      const dir = at.file(`node_modules/@pkg-${Math.floor(i / 50)}/dist/esm`);
+      if (i % 50 === 0) mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `module-${i}.js`), "x");
+    }
+    mkdirSync(at.file("dist"), { recursive: true });
+    for (let i = 0; i < 200; i++) writeFileSync(at.file(`dist/c-${i}.js`), "x");
+    await at.gate();
+
+    const orig = fs.statfsSync;
+    const stat = spyOn(fs, "statfsSync").mockImplementation(((p: fs.PathLike, opts?: fs.StatFsOptions) => ({
+      ...(orig(p, opts) as fs.StatsFs),
+      bsize: 4096,
+      bavail: 768, // 3 MiB free
+      bfree: 768,
+    })) as typeof fs.statfsSync);
     try {
-      for (let i = 0; i < 1500; i++) at3.write(`bulk${i}.ts`, `export const b = ${i};\n`);
-      const n = at3.keeper.gate(false, true);
-      await waitFor(() => at3.keeper.gated.has(n), 5_000, "pendingDb overshoot gate");
-      expect(at3.keeper.gatedIncomplete.get(n)).toBe(true);
+      at.begin("del", "rm -rf dist && printf 'X\\n' > e.ts");
+      expect(await at.end("del")).toEqual(OK);
+      const n = at.keeper.gate(false, true);
+      await waitFor(() => at.keeper.gated.has(n), 10_000, "delete + edit gate");
+      expect(at.keeper.gatedIncomplete.get(n)).toBe(false);
+      expect(at.record.text(`${root}/e.ts`)).toBe("X\n");
+
+      at.edit({ [`${root}/in.ts`]: "incoming\n" });
+      await waitFor(() => existsSync(at.file("in.ts")), 5_000, "incoming edit arrives");
+      expect(at.read("in.ts")).toBe("incoming\n");
+      expect(at.keeper.refusals).toEqual([]);
+      expect(at.record.refused.size).toBe(0);
     } finally {
-      stat3.mockRestore();
+      stat.mockRestore();
     }
-  });
+  }, 30_000);
 
   test("rolled-back SQLite transactions keep State.meta in sync with SQLite on disk full", async () => {
     // 1. Files.steps rolls back meta.own on SQLITE_FULL: no phantom empty lot is sent, and post-reopen edits are not lost.
@@ -1039,5 +1130,106 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     }
     expect(await at.end("1.1")).toMatchObject(OK);
     expect(at.record.output("1.1")[0].trim()).toBe(String(4 << 20));
+  });
+});
+
+describe("Run descriptor ownership", () => {
+  test.each([false, true])("opening the second output file failing does not double-close a reused descriptor (input=%p)", async (input) => {
+    const home = tempHome();
+    const held: number[] = [];
+    try {
+      const cg = join(home.dir, "cg");
+      const out0 = join(home.dir, "out0");
+      const out1Dir = join(home.dir, "out1");
+      mkdirSync(cg);
+      mkdirSync(out1Dir);
+
+      // Probe the lowest free descriptor number right before Run allocates its pipes.
+      const probe = fs.openSync(home.dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | O_CLOEXEC);
+      fs.closeSync(probe);
+
+      expect(
+        () =>
+          new Run(
+            { op: "fail-second-sink", argv: ["/bin/sh", "-c", "sleep 0.05"], cwd: home.dir, env: { PATH: process.env.PATH ?? "/bin:/usr/bin" }, secrets: [], input, merge: false },
+            {
+              cgroup: cg,
+              launch: ({ argv, env, cwd }) => ({ argv, env, cwd }),
+              files: [out0, out1Dir],
+              outputBytes: 1 << 20,
+              more: () => {},
+              room: () => {},
+              full: () => {},
+            },
+          ),
+      ).toThrow();
+
+      // Immediately open fresh descriptors that reuse the freed descriptor numbers (including `probe`,
+      // which was Run's first pipe read fd `mine[0]`, plus `ends[0]` / `write`).
+      for (let i = 0; i < 8; i++) {
+        held.push(fs.openSync(home.dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | O_CLOEXEC));
+      }
+      expect(held).toContain(probe);
+
+      // Wait long enough for any leaked child / Cut.read / putMark cleanup to run.
+      await Bun.sleep(250);
+
+      // Every descriptor we opened must still be open and owned by us (no EBADF).
+      for (const fd of held) {
+        expect(fs.fstatSync(fd).isDirectory()).toBe(true);
+        const sub = folderBeneath(fd, ".");
+        expect(sub).toBeDefined();
+        fs.closeSync(sub!);
+      }
+      // Closing our own descriptors must succeed (none was already closed behind our back).
+      for (const fd of held.splice(0)) fs.closeSync(fd);
+    } finally {
+      for (const fd of held) closeQuietly(fd);
+      home.done();
+    }
+  });
+
+  test("launch failing with input=true closes all pipes and sinks without leaking or double-closing", async () => {
+    const home = tempHome();
+    const held: number[] = [];
+    try {
+      const cg = join(home.dir, "cg");
+      mkdirSync(cg);
+      const before = readdirSync("/proc/self/fd").length;
+      const probe = fs.openSync(home.dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | O_CLOEXEC);
+      fs.closeSync(probe);
+
+      expect(
+        () =>
+          new Run(
+            { op: "fail-launch", argv: ["/bin/true"], cwd: home.dir, env: {}, secrets: [], input: true, merge: false },
+            {
+              cgroup: cg,
+              launch: () => {
+                throw new Error("launch failed");
+              },
+              files: [join(home.dir, "out0"), join(home.dir, "out1")],
+              outputBytes: 1 << 20,
+              more: () => {},
+              room: () => {},
+              full: () => {},
+            },
+          ),
+      ).toThrow("launch failed");
+
+      expect(readdirSync("/proc/self/fd").length).toBe(before);
+      for (let i = 0; i < 8; i++) {
+        held.push(fs.openSync(home.dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | O_CLOEXEC));
+      }
+      expect(held).toContain(probe);
+      await Bun.sleep(50);
+      for (const fd of held.splice(0)) {
+        expect(fs.fstatSync(fd).isDirectory()).toBe(true);
+        fs.closeSync(fd);
+      }
+    } finally {
+      for (const fd of held) closeQuietly(fd);
+      home.done();
+    }
   });
 });

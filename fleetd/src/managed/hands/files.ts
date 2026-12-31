@@ -7,9 +7,10 @@ import { HOME } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
+import { hashAt } from "./out.ts";
 import type { State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { split, type Tree } from "./tree.ts";
+import { sameMtime, split, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
@@ -37,6 +38,18 @@ const BLOCK = 4_096;
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
 
+/** What an incoming lot already put on disk, in case its SQLite row rolled back or hadn't run before an error. */
+export type Placed =
+  | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; unhashed?: true; seen: number }
+  | { kind: "link"; size: number; hash: string; seen: number }
+  | { kind: "dir"; mode: number; seen: number }
+  | { kind: "gone"; seen: number };
+
+const isSqliteError = (e: unknown): boolean => {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code ?? "";
+  return code.startsWith("SQLITE_") || /database or disk is full/.test(String(e));
+};
+
 /** A file is brought back while a command runs once it was left alone for this long: a large one costs more if it comes
  * twice, as a program does that is linked in several goes. */
 const QUIET_MS = 200;
@@ -48,7 +61,6 @@ export const YOUNG_MS = 20;
 const TURN_MS = 8;
 
 export const pathOf = (row: { dir: string; name: string }): string => `${row.dir}/${row.name}`;
-const HASHED_FROM = 64 << 10;
 
 const kindOf = (st: Stats): Kind | undefined => (st.isFile() ? "file" : st.isDirectory() ? "dir" : st.isSymbolicLink() ? "link" : undefined);
 /** The rows of what is in the folder `$path`, however deep. "0" is what comes after "/". */
@@ -62,12 +74,14 @@ export class Files {
   /** The files that commands may have written to through a memory map since the last look at everything. That comes with no
    * notice, and often with no new time either, so only their bytes say whether they changed. */
   readonly #mapped = new Set<number>();
-  /** All that ever were in there. */
-  readonly #maps = new Set<number>();
   /** Those of the folders that are kept in part. */
   readonly #parts: Kept[];
   /** What stays there that the agent hasn't heard of. */
   readonly #stay = new Set<string>();
+  /** Incoming entries already placed on disk whose SQLite rows haven't committed yet. */
+  readonly #placed = new Map<string, Placed>();
+  /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
+  readonly #inSlice = new Set<string>();
   readonly #get;
   readonly #put;
   readonly #names;
@@ -111,17 +125,59 @@ export class Files {
     return !this.room || this.room(essential);
   }
 
-  /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room. */
-  async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false): Promise<boolean> {
+  isMapped(ino: number): boolean {
+    this.#ask();
+    return this.#mapped.has(ino);
+  }
+
+  placed(path: string, entry: Placed): void {
+    this.#placed.set(path, entry);
+    this.#inSlice.delete(path);
+  }
+  unplaced(path: string): void {
+    this.#placed.delete(path);
+  }
+  /** Records the exact paths removed by `tree.clear(path)` so a rollback drops only those rows and never a later file. */
+  cleared(path: string, seen: number): void {
+    const rows = this.state.db
+      .query<{ dir: string; name: string }, { path: string; seen: number; dir: string; name: string }>(
+        `SELECT dir, name FROM file WHERE (kind != 'gone' OR lot <= $seen) AND ((dir = $dir AND name = $name) OR ${IN_IT})`,
+      )
+      .all({ path, seen, ...split(path) });
+    this.placed(path, { kind: "gone", seen });
+    for (const row of rows) this.placed(pathOf(row), { kind: "gone", seen });
+  }
+  clearPlaced(): void {
+    this.#placed.clear();
+  }
+  isUnreadable(path: string): boolean {
+    return unreadable(this.get(path)?.held);
+  }
+
+  /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room.
+   * With `keepOnError`, non-SQLite failures still commit the rows of disk mutations that already completed in the slice. */
+  async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false, keepOnError = false): Promise<boolean> {
     const all = this.#settled(work);
     const essential = bounded === "essential";
     let room = true;
+    let failed: unknown;
+    let hasError = false;
     const part = this.state.db.transaction((until: number): boolean => {
-      for (let n = 0; !all.next().done; n++) {
+      this.#inSlice.clear();
+      for (let n = 0; ; n++) {
+        let next: IteratorResult<void>;
+        try {
+          next = all.next();
+        } catch (e) {
+          if (!keepOnError || isSqliteError(e)) throw e;
+          failed = e;
+          hasError = true;
+          return true;
+        }
+        if (next.done) return true;
         if ((n & 63) === 63 && bounded && !this.#hasRoom(essential)) return !(room = false);
         if (performance.now() >= until) return false;
       }
-      return true;
     });
     try {
       for (;;) {
@@ -129,10 +185,18 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        if (part(performance.now() + TURN_MS)) break;
+        const done = part(performance.now() + TURN_MS);
+        for (const path of this.#inSlice) this.#placed.delete(path);
+        this.#inSlice.clear();
+        if (hasError) {
+          this.notices.lost = true;
+          throw failed;
+        }
+        if (done) break;
         await new Promise(setImmediate);
       }
     } catch (e) {
+      this.#inSlice.clear();
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
       throw e;
@@ -209,6 +273,7 @@ export class Files {
         this.notices.lost = false;
         this.notices.paths.clear();
         if (!(await this.steps(this.#walks(all, () => this.lot()), mode))) return false;
+        this.clearPlaced();
         this.state.walked();
       }
       if (all) {
@@ -226,10 +291,7 @@ export class Files {
   }
 
   #ask(): void {
-    for (const ino of this.mapped()) {
-      this.#mapped.add(ino);
-      this.#maps.add(ino);
-    }
+    for (const ino of this.mapped()) this.#mapped.add(ino);
   }
 
   /** Looks at once at what the notices name: between two moves of a lot on its way in. */
@@ -293,22 +355,36 @@ export class Files {
       return false;
     }
     const kind = st && kindOf(st);
+    const placed = this.#placed.get(path);
     if (!st || !kind) {
+      if (placed?.kind === "gone" && (!row || !this.newer(row, placed.seen))) {
+        this.drop(path, placed.seen);
+        return false;
+      }
+      if (placed) this.#inSlice.add(path);
       if (row && row.kind !== "gone") this.#gone(path, row, lot());
       return false;
     }
-    if (row?.kind === "dir" && kind !== "dir") this.#gone(path, row, lot());
     const now = Date.now();
     if (kind === "file" && !all && now - st.ctimeMs < (st.size > LARGE ? LARGE_QUIET_MS : QUIET_MS)) {
       this.notices.add(path, change);
       return false;
     }
-    const was = row?.kind === kind ? row : undefined;
+    const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
+    const was = gonePlaced ? undefined : row?.kind === kind ? row : undefined;
     const sameFile = was?.ino === st.ino && was.size === st.size;
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
     const waits = !!this.#part(path);
     if (kind === "dir") {
+      if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
+        this.#inSlice.add(path);
+        const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
+        this.#put.run({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
+        if (into) yield* this.#walk(path, all, lot);
+        return true;
+      }
+      if (placed) this.#inSlice.add(path);
       if (was?.mode !== mode) {
         next.lot = next.bytes = lot();
         if (waits) next.held = WAITS;
@@ -322,16 +398,69 @@ export class Files {
     // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
     const moved = this.state.moved && !into;
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
-    if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) return false;
+    if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) {
+      if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
+      return false;
+    }
     const unread = unreadable(was?.held);
     const touched = !moved && sameFile && change === TOUCHED && !unread;
-    const sameBytes = touched || (!unread && was && was.size === st.size && ((moved && st.size === 0) || (!!was.hash && (yield* this.#content(path, kind)) === was.hash)));
+    let contentHash: string | undefined;
+    let hashedContent = false;
+    const getHash = function* (this: Files): Generator<void, string | undefined> {
+      if (!hashedContent) {
+        hashedContent = true;
+        contentHash = yield* this.#content(path, kind);
+      }
+      return contentHash;
+    }.bind(this);
+    const sameBytes = touched || (!unread && was && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
     // A restore can change all the times. Even while awake, Git freshens existing objects when adding
-    // the same content again. Each clone has its own packs until we actually send one.
-    if (sameBytes && (kind === "link" || was.mode === mode) && (moved || (!was.bytes && path.includes("/.git/objects/")))) {
+    // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
+    if (sameBytes && (kind === "link" || (was.mode === mode && (moved || sameMtime(was.mtime, st.mtimeMs) || (!was.bytes && path.includes("/.git/objects/")))))) {
+      if (hashedContent) {
+        // Reading an unhydrated file on lazy-restored FUSE can hydrate it and reveal its real subsecond mtime (or new ctime/ino).
+        // Re-stat so SQLite records the post-hydration metadata instead of the stale pre-read stat.
+        try {
+          const after = this.tree.stat(path);
+          if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) {
+            next.ino = after.ino;
+            next.mtime = after.mtimeMs;
+            next.ctime = after.ctimeMs;
+            next.young = now - after.ctimeMs < YOUNG_MS ? 1 : 0;
+          }
+        } catch (e) {
+          if (!denied(e)) throw e;
+        }
+      }
+      if (placed) this.#inSlice.add(path);
       this.#put.run(next);
       return false;
     }
+    if (
+      placed &&
+      (!row || !this.newer(row, placed.seen)) &&
+      ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && sameMtime(placed.mtime, st.mtimeMs)) ||
+        (kind === "link" && placed.kind === "link" && placed.size === st.size))
+    ) {
+      const hash = st.size === 0 ? null : placed.hash === null ? null : (yield* getHash()) ?? null;
+      if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
+        if (hashedContent) {
+          try {
+            const after = this.tree.stat(path);
+            if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) st = after;
+          } catch (e) {
+            if (!denied(e)) throw e;
+          }
+        }
+        this.#inSlice.add(path);
+        if (row?.kind === "dir") this.drop(path, placed.seen);
+        const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
+        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
+        return false;
+      }
+    }
+    if (placed) this.#inSlice.add(path);
+    if (row?.kind === "dir") this.#gone(path, row, lot());
     if (touched) {
       // Its rights or time, or only how many names it has.
       if (was.mode !== mode || was.mtime !== st.mtimeMs) next.lot = lot();
@@ -390,8 +519,9 @@ export class Files {
   *known(path: string, at: string): Generator<void, boolean> {
     try {
       return yield* this.#same(path, at);
-    } catch {
-      return false;
+    } catch (e) {
+      if (denied(e) || ["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return false;
+      throw e;
     }
   }
   *#same(path: string, at: string): Generator<void, boolean> {
@@ -401,8 +531,19 @@ export class Files {
     const st = this.tree.peek(at);
     const kind = st && kindOf(st);
     if (!kind || !there) return !kind && !there;
-    if (there.kind !== kind || there.ino !== st.ino || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
-    if (kind !== "dir") return there.size === st.size && there.mtime === st.mtimeMs;
+    if (there.kind !== kind || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
+    if (kind === "file") {
+      if (there.size !== st.size) return false;
+      if (there.ino === st.ino && there.mtime === st.mtimeMs && (there.mtime % 1000 !== 0 || !there.hash)) return true;
+      if (!sameMtime(there.mtime, st.mtimeMs)) return false;
+      return there.size === 0 || (!!there.hash && (yield* hashAt(this.tree, at)) === there.hash);
+    }
+    if (kind === "link") {
+      if (there.size !== st.size) return false;
+      if (there.ino === st.ino && sameMtime(there.mtime, st.mtimeMs)) return true;
+      return there.size === 0 || (!!there.hash && this.tree.linkAt(at)?.toString("base64") === there.hash);
+    }
+    if (there.ino !== st.ino) return false;
     const names = new Set([...this.tree.list(at), ...this.#names.all(path).map(({ name }) => name)]);
     for (const name of names) {
       yield;
@@ -413,16 +554,22 @@ export class Files {
 
   /** The keeper's lot put this there: no change of ours. Never young: whoever writes it anew gives it the time of that,
    * and this one has the time that came with it. One that only got its time set (`young`) had the same bytes until then. */
-  put(path: string, like: Like, young = 0): void {
+  put(path: string, like: Like, young = 0, hash: string | null = null): void {
     const st = this.tree.stat(path);
     const is = st && kindOf(st) === like.kind && (Object.keys(like) as (keyof Like)[]).every((key) => key === "kind" || like[key] === (key === "mode" ? st.mode & 0o777 : st[key]));
     // A folder that stays here takes the keeper's file, and stays.
     const was = like.kind === "dir" ? this.get(path)?.held : undefined;
     const held = was === STAYS || was === INSIDE ? was : 0;
-    const row = { ...split(path), kind: like.kind, hash: null, lot: 0, bytes: 0, held, went: 0 };
-    if (is) return void this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
+    const row = { ...split(path), kind: like.kind, hash: is ? hash : null, lot: 0, bytes: 0, held, went: 0 };
+    if (is) {
+      this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
+      const placed = this.#placed.get(path);
+      if (!(young && !hash && placed?.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
+      return;
+    }
     // Something else was done to it in this moment, and the keeper has what we put there.
     this.#put.run({ ...row, ino: 0, size: 0, mode: like.mode ?? 0, mtime: 0, ctime: 0, young: 0 });
+    this.#inSlice.add(path);
     this.notices.add(path, NAMED);
   }
 
@@ -435,6 +582,10 @@ export class Files {
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
   drop(path: string, seen: number): void {
     this.state.db.query(`DELETE FROM file WHERE (kind != 'gone' OR lot <= $seen) AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, seen, ...split(path) });
+    const prefix = `${path}/`;
+    for (const [p, entry] of this.#placed) {
+      if (entry.kind === "gone" && (p === path || p.startsWith(prefix))) this.#inSlice.add(p);
+    }
   }
 
   /** Stays as it is here though the keeper's lot had something else, which it has recorded: our next lot says all of it.
@@ -478,23 +629,38 @@ export class Files {
   *remember(): Generator<void> {
     const rows = this.state.db.query<Row, []>("SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0").all();
     for (const row of rows) {
+      if (row.young || this.isMapped(row.ino)) continue;
       const path = pathOf(row);
+      const before = this.tree.stat(path);
+      if (!before || kindOf(before) !== row.kind || before.ino !== row.ino || before.size !== row.size || before.ctimeMs !== row.ctime || before.mtimeMs !== row.mtime) continue;
       const hash = yield* this.#content(path, row.kind);
       if (!hash) continue;
       const st = this.tree.stat(path);
-      if (st?.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime && st.size === row.size) this.sent(row, hash);
+      if (!st || kindOf(st) !== row.kind || st.size !== row.size || this.isMapped(row.ino)) continue;
+      if (st.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime) this.sent(row, hash);
+      else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && row.mtime % 1000 === 0 && st.mtimeMs % 1000 !== 0 && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
+        this.state.db.query("UPDATE file SET hash = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, st.mtimeMs, st.ctimeMs, row.dir, row.name, row.ino, row.bytes);
+      }
       yield;
     }
   }
 
   /** Whether the hash of what is sent for it is worth keeping: it saves sending the same again. */
-  hashed(row: Row, size: number): boolean {
-    return size >= HASHED_FROM || this.#maps.has(row.ino);
+  hashed(_row: Row, size: number): boolean {
+    return size > 0;
   }
   /** The hash of what was sent, if that is still what the row speaks of. */
   sent(row: Row, hash: string): void {
     if (!this.#hasRoom()) return;
     this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, row.dir, row.name, row.ino, row.bytes);
+  }
+  /** Records hashes of a piece's sent entries in one transaction so small files don't commit one WAL frame each. */
+  sentMany(entries: readonly { row: Row; hash: string }[]): void {
+    if (!entries.length || !this.#hasRoom()) return;
+    const update = this.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?");
+    this.state.db.transaction(() => {
+      for (const { row, hash } of entries) update.run(hash, row.dir, row.name, row.ino, row.bytes);
+    })();
   }
 
   /** What has changed in a lot past `after`; a folder comes before what is in it. */

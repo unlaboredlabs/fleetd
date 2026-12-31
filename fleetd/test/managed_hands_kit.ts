@@ -45,7 +45,7 @@ export async function setup(more: Partial<Options> = {}, disk = "d1", path?: str
     work,
     options,
     record: new FakeRecord(disk),
-    copy: new Copy(work),
+    copy: new Copy(path ?? work),
     keeper: undefined as unknown as FakeKeeper,
     place: undefined as unknown as Place,
     /** The place in a process of its own, if it is in one. */

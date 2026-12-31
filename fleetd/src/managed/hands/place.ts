@@ -194,50 +194,69 @@ export class Place {
 
   private constructor(readonly options: Options) {
     const { state, disk, base = 0, files, owner } = options;
-    if (options.rested) rmSync(options.rested, { force: true });
-    mkdirSync(state, { recursive: true, mode: 0o700 });
-    this.#out = join(state, "output");
-    mkdirSync(this.#out, { recursive: true });
-    mkdirSync(options.output.dir, { recursive: true });
-    this.#whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
-    const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
-    this.#state = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
-    const bin = join(state, "bin");
-    mkdirSync(bin, { recursive: true });
-    if (owner) chownSync(bin, owner.uid, owner.gid);
-    this.#tree = new Tree(files, bin, owner);
-    const dbPath = join(state, "state.sqlite");
-    const pageSize = this.#state.db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
-    const pageCount = this.#state.db.query<{ page_count: number }, []>("PRAGMA page_count");
-    const reservePath = ext4ReservePath(state);
-    let lowSpacePages: number | undefined;
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
-      const { bavail, bfree, bsize } = statfsSync(state);
-      const block = bsize || 4096;
-      const userFree = bavail * block;
-      if (userFree >= INDEX_KEEP) {
-        lowSpacePages = undefined;
-        return true;
-      }
-      if (!essential) return false;
-      let avail = userFree;
-      if (process.geteuid?.() === 0) {
-        let reserved = 0;
-        if (reservePath) {
-          try {
-            reserved = Number(readFileSync(reservePath, "utf8")) || 0;
-          } catch {}
+    let whole: number | undefined;
+    let st: State | undefined;
+    let tree: Tree | undefined;
+    let incoming: Incoming | undefined;
+    try {
+      if (options.rested) rmSync(options.rested, { force: true });
+      mkdirSync(state, { recursive: true, mode: 0o700 });
+      this.#out = join(state, "output");
+      mkdirSync(this.#out, { recursive: true });
+      mkdirSync(options.output.dir, { recursive: true });
+      whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
+      this.#whole = whole;
+      const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
+      st = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
+      this.#state = st;
+      const bin = join(state, "bin");
+      mkdirSync(bin, { recursive: true });
+      if (owner) chownSync(bin, owner.uid, owner.gid);
+      tree = new Tree(files, bin, owner);
+      this.#tree = tree;
+      const dbPath = join(state, "state.sqlite");
+      const pageSize = this.#state.db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
+      const pageCount = this.#state.db.query<{ page_count: number }, []>("PRAGMA page_count");
+      const reservePath = ext4ReservePath(state);
+      let lowSpacePages: number | undefined;
+      this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
+        const { bavail, bfree, bsize } = statfsSync(state);
+        const block = bsize || 4096;
+        const userFree = bavail * block;
+        if (userFree >= INDEX_KEEP) {
+          lowSpacePages = undefined;
+          return true;
         }
-        avail = Math.max(0, bfree - reserved) * block;
-      }
-      const pages = pageCount.get()?.page_count ?? 0;
-      const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
-      const pendingDb = Math.max(0, pages * pageSize - diskDb);
-      if (avail - pendingDb < SAVE_KEEP) return false;
-      lowSpacePages ??= pages;
-      return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
-    });
-    this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
+        if (!essential) return false;
+        let avail = userFree;
+        if (process.geteuid?.() === 0) {
+          let reserved = 0;
+          if (reservePath) {
+            try {
+              reserved = Number(readFileSync(reservePath, "utf8")) || 0;
+            } catch {}
+          }
+          avail = Math.max(0, bfree - reserved) * block;
+        }
+        const pages = pageCount.get()?.page_count ?? 0;
+        const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
+        const pendingDb = Math.max(0, pages * pageSize - diskDb);
+        if (avail - pendingDb < SAVE_KEEP) return false;
+        lowSpacePages ??= pages;
+        return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
+      });
+      incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
+      this.#in = incoming;
+    } catch (e) {
+      incoming?.close();
+      void tree?.close();
+      try {
+        st?.close(false);
+      } catch {}
+      closeQuietly(whole);
+      this.#notices.close();
+      throw e;
+    }
   }
 
   async #open(): Promise<void> {
@@ -306,7 +325,7 @@ export class Place {
     let incomplete = false;
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
-      if (!incomplete && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
@@ -788,11 +807,7 @@ export class Place {
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
     try {
       if (!this.#in.add(m, data)) return;
-      const refused = await this.#files.alone(async () => {
-        const refused = await this.#in.apply(m);
-        this.#state.took(m.no, refused);
-        return refused;
-      });
+      const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
       void this.#tree.empty().catch(() => {});
       this.#answer(m, refused);
       // What it refused goes back as it is here.
