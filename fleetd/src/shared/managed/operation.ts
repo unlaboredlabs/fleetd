@@ -38,6 +38,8 @@ export type Hello = {
   own: number;
   /** The folders whose changes it takes, besides the working folder. */
   also?: string[];
+  /** A computer may leave large ignored tool folders for the keeper to request in small lots. */
+  tools?: boolean;
 };
 
 /** What a command is, whoever asks for it. */
@@ -76,7 +78,7 @@ export type Resize = { t: "resize"; op: string; seq: number; cols: number; rows:
 export type Saved = { t: "saved"; op: string };
 /** Which changes are there now? Only the keeper preparing a computer for sleep may leave detached writers behind on disconnect.
  *  `check`: the keeper understands `Gated.incomplete` and keeps the disk when true; without it an incomplete scan closes the link. */
-export type Gate = { t: "gate"; n: number; sleep?: boolean; check?: boolean };
+export type Gate = { t: "gate"; n: number; sleep?: boolean; check?: boolean; tools?: "later" | "next" };
 
 export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved | Gate | Lot | Got;
 
@@ -96,6 +98,8 @@ export type Ready = {
   /** Ended ones that left something here. One missing from it that the record holds as left is home,
    * with every lot up to `own`. */
   left: string[];
+  /** Ignored tool files await a request, possibly from a background writer after its command ended. */
+  tools?: boolean;
   /** The folders whose changes it takes, besides the working folder. The same for as long as its disk lives. */
   also?: string[];
 };
@@ -130,21 +134,26 @@ export type Outcome = {
 };
 const LIMIT = ["time", "memory", "output"] as const;
 
-/** Sent once all its output and every lot up to `lot` were, which hold all its changes. Sent again on `begin` and
+/** Sent once all its output and every lot up to `lot` were, which hold its changes except for what is left. Sent again on `begin` and
  * `follow` until `saved`. */
 export type End = Outcome & {
   t: "end";
   lot: number;
   /** What stays there of the folders in `also`, as all of it is too much to pass on: LIMITS.names of them at most. */
   stays?: string[];
+  /** Some of what was left is ignored tool output. The keeper asks for it, one gate at a time. */
+  tools?: boolean;
 };
 
 /** This disk never heard of it. */
 export type Unknown = { t: "unknown"; op: string };
-/** Nothing that these left is there any more, and every change is in the lots up to `lot`. */
-export type Home = { t: "home"; ops: string[]; lot: number };
-/** Every change made there before gate `n` came is in the lots up to `own`, unless `incomplete` is true (scan skipped, cut short, or failed for disk room). */
-export type Gated = { t: "gated"; n: number; own: number; incomplete?: boolean };
+/** Nothing that these left is there any more, and every change is in the lots up to `lot`.
+ * With empty `ops` and `tools`, a background writer left tool files for the keeper to request before it is home. */
+export type Home = { t: "home"; ops: string[]; lot: number; tools?: boolean };
+/** Every change made there before gate `n` came is in the lots up to `own`, unless the scan was incomplete for disk room.
+ * A gate with tools=later saves everything else. tools=next asks for one lot of these files. Without either
+ * it waits for everything as before. The answer says whether more are pending. */
+export type Gated = { t: "gated"; n: number; own: number; incomplete?: boolean; tools?: boolean };
 
 /** Not done:
  *  - "holder": a newer keeper holds the workspace. This link is over.
@@ -215,7 +224,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
   if (m.t !== "input" && m.t !== "lot") noData(String(m.t), data);
   switch (m.t as Placeward["t"]) {
     case "hello":
-      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own"), ...maybe(m, "also", paths) };
+      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own"), ...maybe(m, "also", paths), ...maybe(m, "tools", yes) };
     case "begin":
       return begin(m);
     case "follow":
@@ -229,7 +238,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
     case "saved":
       return { t: "saved", op: id(m.op, "op") };
     case "gate":
-      return { t: "gate", n: whole(m.n, "n", 1), ...maybe(m, "sleep", yes), ...maybe(m, "check", yes) };
+      return { t: "gate", n: whole(m.n, "n", 1), ...maybe(m, "sleep", yes), ...maybe(m, "check", yes), ...maybe(m, "tools", (v, what) => oneOf(v, ["later", "next"], what)) };
     case "lot":
       return lot(m, data);
     case "got":
@@ -287,6 +296,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         own: whole(m.own, "own"),
         open: ids(m.open, "open"),
         left: ids(m.left, "left"),
+        ...maybe(m, "tools", yes),
         ...maybe(m, "also", paths),
       };
     case "taken":
@@ -294,13 +304,13 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "output":
       return { t: "output", op: id(m.op, "op"), fd: stream(m.fd, "fd"), at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
     case "end":
-      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths) };
+      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...maybe(m, "tools", yes) };
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":
-      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot") };
+      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot"), ...maybe(m, "tools", yes) };
     case "gated":
-      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes) };
+      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...maybe(m, "tools", yes) };
     case "refused":
       return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "detail", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
     case "lot":

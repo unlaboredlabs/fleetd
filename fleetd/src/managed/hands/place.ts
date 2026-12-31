@@ -298,9 +298,11 @@ export class Place {
       await this.#files.steps([]);
       await this.#tree.empty();
       if (!(await this.#files.first())) this.#notices.lost = true;
+      // A replacement process may open a disk between two requests for tool output.
+      if (this.#files.pending || this.#state.left().length) this.#files.tools = this.options.files[0];
       await this.#look(new Set());
     });
-    const size = this.#state.left().length > 0;
+    const size = this.#state.left().length > 0 || this.#files.pending;
     for (const op of this.#state.open()) {
       if (op.ended) continue;
       this.#sayFiles(op.op);
@@ -463,7 +465,13 @@ export class Place {
         }
         let incomplete = false;
         try {
-          ({ incomplete } = await this.#settle());
+          await this.#files.alone(async () => {
+            if (m.tools === "next" && this.#files.tools) {
+              this.#files.nextTools();
+              if (this.#files.pending) return;
+            }
+            ({ incomplete } = await this.#look(new Set(), !!m.tools));
+          });
         } catch (error) {
           if (!isDiskFull(error)) throw error;
           this.#notices.lost = true;
@@ -475,7 +483,7 @@ export class Place {
         } else {
           asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
         }
-        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete } });
+        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...(this.#files.pending && { tools: true }) } });
         return asked.wake();
       }
       case "begin":
@@ -523,9 +531,17 @@ export class Place {
     await this.#in.drop();
     if (ended()) return;
     if (this.#closed) return link.close();
-    const { meta } = this.#state;
     this.#flushEnds();
     this.#files.also(m.also ?? []);
+    const tools = m.tools ? this.options.files[0] : undefined;
+    if (tools !== this.#files.tools) {
+      await this.#files.alone(async () => {
+        this.#files.tools = tools;
+        if (!tools) await this.#look(new Set(), false);
+      });
+    }
+    if (ended() || this.#closed) return link.close();
+    const { meta } = this.#state;
     const mine = m.disk === meta.disk;
     const open = this.#state.open().map(({ op }) => op);
     const left = this.#state.left();
@@ -550,6 +566,7 @@ export class Place {
       own: meta.own,
       open,
       left,
+      ...(m.tools && this.#files.pending && { tools: true }),
       ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
@@ -748,7 +765,7 @@ export class Place {
         })
       : [];
     const stays = this.#files.stays();
-    return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}) };
+    return { t: "end", op: name, result, ...(limit ? { limit } : {}), output, ...(over.length ? { over } : {}), ...(left ? { left } : {}), lot: this.#state.meta.own, ...(stays.length ? { stays } : {}), ...(this.#files.pending && { tools: true }) };
   }
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
@@ -821,11 +838,12 @@ export class Place {
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
-  async #look(running: ReadonlySet<string>): Promise<{ incomplete: boolean; held: boolean }> {
+  async #look(running: ReadonlySet<string>, later = true): Promise<{ incomplete: boolean; held: boolean }> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     if (!(await this.#files.look(true))) return { incomplete: true, held: false };
     this.#files.fit(this.options.part);
-    const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES);
+    await this.#files.prioritize(this.options.owner, later);
+    const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
     for (const op of waiting) this.#state.home(op, own);
@@ -846,6 +864,11 @@ export class Place {
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
+        // These files may have appeared after the command already sent its end.
+        if (this.#files.pending) {
+          const { own } = this.#state.meta;
+          this.#asked?.after.push({ lot: own, message: { t: "home", ops: [], lot: own, tools: true } });
+        }
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
       this.#asked?.wake();
