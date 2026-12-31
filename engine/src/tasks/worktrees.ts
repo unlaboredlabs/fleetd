@@ -15,7 +15,7 @@
 //   `removed`. One the machine didn't take stays as it is, for the nightly sweep.
 //
 // The nightly sweep (the hub's hub/tasks/worktrees.ts; its rules are the hub's own, hub/tasks/worktree_rules,
-// imported): around 04:00 the machines are asked to remove the worktree of every task that ended over
+// imported): around 04:00 the machines are asked to remove the worktree of each task that no longer waits and ended over
 // `policy.worktree_days` (3) days ago, through the node's safe removal. One holding work that exists only there is
 // kept and the person is told once; one the node couldn't remove is tried again the next night, up to MAX_TRIES
 // times, then given up on with one line to the person. Each sweep first cancels the tasks still queued under an
@@ -27,6 +27,8 @@
 // - One pass over every ended task, in the hub's memory. Here pages, each a run of the job: it holds no transaction
 //   while a machine answers and works each task in short transactions of its own, so one that fails is logged and
 //   passed over.
+// - Each removal checks the same waits as a storage report, under the task lock. A wait or a failed read leaves
+//   the task for a later sweep without counting a failed removal.
 // - Only the hub's one process asks a machine for a removal. Here a task that ended may go on again through another
 //   instance meanwhile, so a removal is asked as a stop is (./follow.ts `whileEnded`): only while the task is still
 //   ended, holding the lease its start waits for.
@@ -57,6 +59,7 @@ import { cancel } from "./cancel.ts";
 import { backgroundRunning, recordRemoval, stopThread, whileEnded } from "./follow.ts";
 import { waitsOn } from "./message_wake.ts";
 import { globalValues } from "./reads/notify.ts";
+import { releasable } from "./storage.ts";
 import * as every from "./sweep/every.ts";
 import { locked, STOP } from "./tasks.ts";
 
@@ -90,7 +93,7 @@ export const WORKTREES = "tasks.worktrees";
 const PAGE = 25;
 
 type Run = { readonly team: string; readonly clock: Clock; readonly service: Service };
-type Ended = { task: Task; flagged: boolean };
+type Ended = { task: Task; flagged: boolean; n: string; version: string };
 /** What its machine made of an ended task's worktree. */
 type Seen = "removed" | { kept: KeptWorktree } | { failed: string };
 
@@ -141,16 +144,16 @@ async function endedPage(tx: Tx, clock: Clock, after: string | undefined): Promi
   const before = clock.now() - (Number.isInteger(set) && set > 0 ? set : WORKTREE_DAYS) * DAY_MS;
   // More days than there have been: nothing is that old.
   if (before < 0) return [];
-  const rows = await tx<{ data: Task; worktree: string | null }[]>`
-    select data, worktree from tasks
+  return tx<Ended[]>`
+    select data as task, worktree is not null as flagged, n, xmin::text as version from tasks
     where state in ('done', 'failed', 'cancelled') and thread_id is not null and (worktree is null or worktree = 'flagged')
       and ended_at < ${isoMs(before)} and n > ${Number(after ?? 0)}
     order by n limit ${PAGE}`;
-  return rows.map((row) => ({ task: row.data, flagged: row.worktree !== null }));
 }
 
 /** Has the task's machine remove its worktree, unless the task goes on again by now (undefined); a removal is written at once. */
-function remove({ team, service }: Run, job: Job, task: Task, thread: ThreadRef): Promise<Seen | undefined> {
+function remove({ team, service, clock }: Run, job: Job, ended: Ended, thread: ThreadRef): Promise<Seen | undefined> {
+  const { task } = ended;
   return whileEnded(service, team, task.taskId, job.jobId, async (): Promise<Seen> => {
     try {
       await stopThread(service, team, thread, true);
@@ -160,7 +163,7 @@ function remove({ team, service }: Run, job: Job, task: Task, thread: ThreadRef)
     }
     if (!await recordRemoval(service, team, task.taskId)) console.warn(`worktree sweep: outcome not recorded (${task.taskId})`);
     return "removed";
-  });
+  }, true, tx => releasable(tx, ended, isoMs(clock.now())));
 }
 
 /** Counts a failed try at the task's worktree; true once it is given up on. */
@@ -199,11 +202,12 @@ async function worktrees(run: Run, job: Job, page: readonly Ended[]): Promise<vo
   const { team, clock, service } = run;
   const kept: [ProjectRef, [number, KeptWorktree][]][] = [];
   const givenUp: [ProjectRef, [number, string][]][] = [];
-  for (const { task, flagged } of page) {
+  for (const ended of page) {
+    const { task, flagged } = ended;
     const thread = task.threadRef;
     if (!thread) continue;
     try {
-      const seen = await remove(run, job, task, thread);
+      const seen = await remove(run, job, ended, thread);
       if (seen === undefined || seen === "removed") continue;
       if ("kept" in seen) {
         if (!flagged) into(kept, task.projectRef, [nOf(task), seen.kept]);
