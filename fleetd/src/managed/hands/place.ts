@@ -183,6 +183,8 @@ export class Place {
   readonly #runs = new Map<string, Run>();
   /** Those that end by and by. */
   readonly #ends = new Set<Promise<void>>();
+  #queued: { running?: string; finish: (started: number, held: boolean) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
+  readonly #times = new Map<string, { exited: number; queued: number; started: number; ready: number }>();
   /** What came for operations that are over: it does nothing, but the keeper wants to hear that it came. */
   readonly #late = new Map<string, { input: number; closed: boolean; seq: number }>();
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
@@ -666,22 +668,45 @@ export class Place {
     return op.passed ? [Math.min(op.passed[0], out), Math.min(op.passed[1], err)] : [out, err];
   }
 
+  /** Ends waiting for the same look can share it. Close the group before looking at even the first path:
+   * anything ending after that must have a new look. Record each result while the files are still ours. */
+  #afterLook(running: string | undefined, finish: (started: number, held: boolean) => boolean): Promise<boolean> {
+    const group = this.#queued;
+    const answer = Promise.withResolvers<boolean>();
+    group.push({ running, finish, answer });
+    if (group.length === 1) void this.#files.alone(async () => {
+      this.#queued = [];
+      const started = Math.round(performance.now());
+      const { incomplete, held } = await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])));
+      for (const one of group) {
+        try {
+          one.answer.resolve(one.finish(started, incomplete || held));
+        } catch (error) {
+          one.answer.reject(error);
+        }
+      }
+    }).catch((error) => {
+      for (const one of group) one.answer.reject(error);
+    });
+    return answer.promise;
+  }
+
   async #ended(name: string, run: Run): Promise<void> {
     const ended = await run.ended;
     // What still runs before the look may change more after it.
     const left = await run.left();
     let recorded = false;
-    const over = () =>
-      this.#files.alone(async () => {
-        const { incomplete, held } = await this.#look(new Set(left ? [name] : []));
-        this.#sayFiles(name);
-        recorded = this.#recordEnd(name, this.#end(name, ended, left ? "running" : incomplete || held ? "size" : undefined), left);
-      });
+    const queued = Math.round(performance.now());
     // A later scan can bring these changes back, as for files too big to send. Don't keep the agent
     // waiting for space that only it can free. The helper can still write in the disk's root reserve.
     for (;;) {
       try {
-        await over();
+        recorded = await this.#afterLook(left ? name : undefined, (started, held) => {
+          this.#sayFiles(name);
+          const saved = this.#recordEnd(name, this.#end(name, ended, left ? "running" : held ? "size" : undefined), left);
+          if (this.#files.tools) this.#times.set(name, { exited: ended.exited, queued, started, ready: Math.round(performance.now()) });
+          return saved;
+        });
         break;
       } catch (error) {
         if (!isDiskFull(error)) {
@@ -829,6 +854,7 @@ export class Place {
     if (!op.end) return;
     for (const fd of [1, 2] as const) rmSync(this.#output(op.op, fd), { force: true });
     this.#state.saved(op.op);
+    this.#times.delete(op.op);
     this.#late.delete(op.op);
     this.#asked?.ops.delete(op.op);
     this.#flushEnds();
@@ -1007,7 +1033,13 @@ export class Place {
       const op = this.#state.op(name);
       if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
       have.ended = true;
-      this.#fire(asked.link, op.end);
+      const time = this.#times.get(name);
+      if (!time) this.#fire(asked.link, op.end);
+      else {
+        const { exited, queued, started, ready } = time;
+        const timing = { closing: queued - exited, waiting: started - queued, looking: ready - started, sending: Math.round(performance.now()) - ready };
+        this.#fire(asked.link, { ...op.end, timing });
+      }
     }
     while (asked.after[0] && asked.after[0].lot <= asked.own) this.#fire(asked.link, asked.after.shift()!.message);
   }

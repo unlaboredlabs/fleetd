@@ -35,7 +35,7 @@ const END_OF_INPUT = 4;
 /** Fixed output budget per command when user space is full, both streams together. */
 export const FULL_OUTPUT = 256 << 10;
 
-export type Ended = { result: Result; limit?: "time" | "memory" | "output" };
+export type Ended = { result: Result; limit?: "time" | "memory" | "output"; exited: number };
 
 export class Run {
   readonly leaf: Leaf;
@@ -283,13 +283,14 @@ export class Run {
 
   async #end(child: Bun.Subprocess, marks: Promise<void>[]): Promise<Ended> {
     await child.exited;
+    const exited = Math.round(performance.now());
     clearTimeout(this.#timer);
     this.#stdin?.close();
     if (this.leaf.outOfMemory()) this.#limit ??= "memory";
     if (this.#limit) await this.kill();
     await Promise.all(marks);
     const { signalCode, exitCode } = child;
-    return { result: signalCode ? { how: "signal", signal: typeof signalCode === "number" ? `SIG${signalCode}` : signalCode } : { how: "exit", code: exitCode ?? 255 }, ...(this.#limit ? { limit: this.#limit } : {}) };
+    return { exited, result: signalCode ? { how: "signal", signal: typeof signalCode === "number" ? `SIG${signalCode}` : signalCode } : { how: "exit", code: exitCode ?? 255 }, ...(this.#limit ? { limit: this.#limit } : {}) };
   }
 
   /** Whether something it started is still there, a moment after its end. */
