@@ -22,7 +22,7 @@ export class Notices {
   readonly #fd = inotify();
   readonly #id = longFd(this.#fd);
   readonly #folders = new Map<number, string>();
-  readonly #watched = new Map<string, number>();
+  readonly #watched = new Map<string, Set<number>>();
   readonly #buffer = Buffer.alloc(256 << 10);
   /** Paths to look at. */
   readonly paths = new Map<string, Change>();
@@ -44,18 +44,30 @@ export class Notices {
     if (wd === undefined) this.#blind = true;
     else {
       const prev = this.#folders.get(wd);
-      if (prev !== path) {
-        if (prev !== undefined) this.#unwatchPath(prev);
-        this.#folders.set(wd, path);
-        this.#watched.set(path, (this.#watched.get(path) ?? 0) + 1);
-      }
+      if (prev !== undefined && prev !== path) this.#unwatchPath(wd, prev);
+      this.#folders.set(wd, path);
+      this.#watchPath(wd, path);
     }
   }
 
-  #unwatchPath(path: string): void {
-    const n = (this.#watched.get(path) ?? 0) - 1;
-    if (n > 0) this.#watched.set(path, n);
-    else this.#watched.delete(path);
+  #watchPath(wd: number, path: string): void {
+    let set = this.#watched.get(path);
+    if (!set) this.#watched.set(path, (set = new Set()));
+    set.add(wd);
+  }
+
+  #unwatchPath(wd: number, path: string): void {
+    const set = this.#watched.get(path);
+    if (!set) return;
+    set.delete(wd);
+    if (!set.size) this.#watched.delete(path);
+  }
+
+  #dropWatched(path: string): void {
+    const prefix = `${path}/`;
+    for (const p of [...this.#watched.keys()]) {
+      if (p === path || p.startsWith(prefix)) this.#watched.delete(p);
+    }
   }
 
   get blind(): boolean {
@@ -63,7 +75,7 @@ export class Notices {
   }
 
   watched(dir: string): boolean {
-    return (this.#watched.get(dir) ?? 0) > 0;
+    return (this.#watched.get(dir)?.size ?? 0) > 0;
   }
 
   add(path: string, change: Change): void {
@@ -135,7 +147,7 @@ export class Notices {
           const old = this.#folders.get(wd);
           if (old !== undefined) {
             this.#folders.delete(wd);
-            this.#unwatchPath(old);
+            this.#unwatchPath(wd, old);
           }
         } else {
           const folder = this.#folders.get(wd);
@@ -148,6 +160,7 @@ export class Notices {
             if (mask & IN.ISDIR && mask & (IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO)) {
               this.#foldersChanged.set(path, { first: this.#foldersChanged.get(path)?.first ?? now, last: now });
               this.#dirEvents.add(path);
+              if (mask & (IN.MOVED_FROM | IN.DELETE)) this.#dropWatched(path);
             }
             this.add(path, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
           }

@@ -157,11 +157,11 @@ test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node
   const home = tempHome();
   cleanups.push(home.done);
   const disk = join(home.dir, "disk");
-  const work = join(home.dir, "work");
-  mkdirSync(work);
+  const mnt = join(home.dir, "mnt");
+  mkdirSync(mnt);
   const build = Bun.spawnSync(["cc", join(import.meta.dir, "fixtures/reused-dir.c"), "-o", disk]);
   expect(build.exitCode, build.stderr.toString()).toBe(0);
-  const run = Bun.spawnSync(["unshare", "-Urm", disk, work, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), work, home.dir]);
+  const run = Bun.spawnSync(["unshare", "-Urm", disk, mnt, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), mnt]);
   expect(run.exitCode, run.stderr.toString()).toBe(0);
 });
 
@@ -441,6 +441,257 @@ test("files vanishing or replaced during look() or outgoing() never throw and re
     expect(h.files.get(f)?.ino).toBe(0);
     await h.files.look(true);
     expect(h.collectOutgoing()).toContainEqual({ path: f, kind: "file", text: "initial" });
+  }
+});
+
+test("Files.#one never marks a replaced file gone on a background tick or the last round of look(true)", async () => {
+  // 1. Background tick (look(false)) mid-hash replace: no `gone` recorded or emitted; queued for retry.
+  {
+    const target = { path: "" };
+    let replaced = false;
+    const h = await standalone({
+      hashOf: function* (tree, path) {
+        if (!replaced && path === target.path) {
+          replaced = true;
+          unlinkSync(path);
+          writeFileSync(path, "v3-live");
+          return undefined;
+        }
+        return yield* hashOf(tree, path);
+      },
+    });
+    cleanups.push(h.close);
+    target.path = h.file("tick-hash.txt");
+    writeFileSync(target.path, "v1");
+    await h.files.look(true);
+    h.collectOutgoing();
+    h.state.set({ got: h.files.seal() });
+
+    // Same size so #one calls hashOf; backdate clock delta so look(false) inspects immediately.
+    writeFileSync(target.path, "v2");
+    const future = Date.now() + 10_000;
+    const clock = spyOn(Date, "now").mockReturnValue(future);
+    try {
+      await h.files.look(false);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(replaced).toBe(true);
+    expect(h.files.get(target.path)?.kind).toBe("file");
+    expect(h.notices.paths.has(target.path)).toBe(true);
+    expect(h.collectOutgoing()).toEqual([]);
+
+    await h.files.look(true);
+    expect(h.collectOutgoing()).toContainEqual({ path: target.path, kind: "file", text: "v3-live" });
+  }
+
+  // 2. Background tick (look(false)) mid-readability replace: no `gone` or UNREAD; queued for retry.
+  {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const f = h.file("tick-read.txt");
+    writeFileSync(f, "r1");
+    await h.files.look(true);
+    h.collectOutgoing();
+    h.state.set({ got: h.files.seal() });
+
+    // Different size so #one skips hashOf and hits tree.readable().
+    writeFileSync(f, "r2-longer");
+    const realReadable = h.tree.readable.bind(h.tree);
+    let replaced = false;
+    const readSpy = spyOn(h.tree, "readable").mockImplementation((path, st) => {
+      if (!replaced && path === f) {
+        replaced = true;
+        unlinkSync(f);
+        writeFileSync(f, "r3-live");
+        return false;
+      }
+      return realReadable(path, st);
+    });
+    const future = Date.now() + 10_000;
+    const clock = spyOn(Date, "now").mockReturnValue(future);
+    try {
+      await h.files.look(false);
+    } finally {
+      clock.mockRestore();
+      readSpy.mockRestore();
+    }
+    expect(replaced).toBe(true);
+    expect(h.files.get(f)?.kind).toBe("file");
+    expect(h.files.isUnreadable(f)).toBe(false);
+    expect(h.notices.paths.has(f)).toBe(true);
+    expect(h.collectOutgoing()).toEqual([]);
+
+    await h.files.look(true);
+    expect(h.collectOutgoing()).toContainEqual({ path: f, kind: "file", text: "r3-live" });
+  }
+
+  // 3. look(true) round 1 mid-hash replace: loops to round 2 before returning, delivering both live files with zero `gone`.
+  {
+    const targets = { first: "", second: "" };
+    let r0 = false;
+    let r1 = false;
+    const h = await standalone({
+      hashOf: function* (tree, path) {
+        if (!r0 && path === targets.first) {
+          r0 = true;
+          unlinkSync(targets.first);
+          writeFileSync(targets.first, "a3-r0");
+          // Modify second.txt with same size so round 1 hashes it and triggers a round-1 retry.
+          writeFileSync(targets.second, "b2");
+          return undefined;
+        }
+        if (r0 && !r1 && path === targets.second) {
+          r1 = true;
+          unlinkSync(targets.second);
+          writeFileSync(targets.second, "b3-r1");
+          return undefined;
+        }
+        return yield* hashOf(tree, path);
+      },
+    });
+    cleanups.push(h.close);
+    targets.first = h.file("first.txt");
+    targets.second = h.file("second.txt");
+    writeFileSync(targets.first, "a1");
+    writeFileSync(targets.second, "b1");
+    await h.files.look(true);
+    h.collectOutgoing();
+    h.state.set({ got: h.files.seal() });
+
+    writeFileSync(targets.first, "a2");
+    await h.files.look(true);
+    expect(r0).toBe(true);
+    expect(r1).toBe(true);
+    expect(h.files.get(targets.first)?.kind).toBe("file");
+    expect(h.files.get(targets.second)?.kind).toBe("file");
+    const out = h.collectOutgoing();
+    expect(out.some((e) => e.kind === "gone")).toBe(false);
+    expect(out).toContainEqual({ path: targets.first, kind: "file", text: "a3-r0" });
+    expect(out).toContainEqual({ path: targets.second, kind: "file", text: "b3-r1" });
+  }
+});
+
+test("multi-part outgoing() detects mid-transfer replacement, keeps valid part framing for Incoming, and re-sends", async () => {
+  const sender = await standalone();
+  cleanups.push(sender.close);
+  const receiver = await standalone();
+  cleanups.push(receiver.close);
+
+  const big = sender.file("big.bin");
+  const payload = Buffer.alloc(9 << 20, 0x5a);
+  writeFileSync(big, payload);
+  await sender.files.look(true);
+
+  const after = sender.state.meta.got;
+  const no = sender.files.seal();
+  const gen = outgoing(sender.files, sender.tree, { no, after, seen: 0 });
+
+  const p0 = gen.next();
+  expect(p0.done).toBe(false);
+  const e0 = p0.value!.message.entries.find((e) => e.path === big);
+  expect(e0?.part).toEqual([0, 2]);
+  expect(e0?.size).toBe(8 << 20);
+
+  // Replace the file between part 0 and part 1 (nothing is open at yield).
+  writeFileSync(big, "replaced-small");
+
+  const p1 = gen.next();
+  expect(p1.done).toBe(false);
+  const e1 = p1.value!.message.entries.find((e) => e.path === big);
+  expect(e1?.part).toEqual([1, 2]);
+  expect(e1?.size).toBe(0);
+  expect(p1.value!.message.last).toBe(true);
+  expect(gen.next().done).toBe(true);
+
+  // Receiver Incoming.add() accepts both parts cleanly without framing errors (`false` until `last`, then `true`).
+  const remap = (lot: Lot): Lot => ({
+    ...lot,
+    entries: lot.entries.map((e) => ({ ...e, path: receiver.file(e.path.slice(sender.work.length + 1)) })),
+  });
+  expect(await receiver.incoming.add(remap(p0.value!.message), p0.value!.data)).toBe(false);
+  expect(await receiver.incoming.add(remap(p1.value!.message), p1.value!.data)).toBe(true);
+
+  // Sender marked the file unsure (ino = 0) and did not store a stale hash.
+  expect(sender.files.get(big)?.ino).toBe(0);
+  expect(sender.files.get(big)?.hash).toBeNull();
+
+  // Follow-up look delivers the replacement.
+  await sender.files.look(true);
+  expect(sender.collectOutgoing()).toContainEqual({ path: big, kind: "file", text: "replaced-small" });
+});
+
+test("Notices clears watched() for moved-away directories (including out of the place) and keeps watches on recreated paths", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const outside = join(h.dir, "outside");
+  mkdirSync(outside);
+  mkdirSync(h.file("a/sub"), { recursive: true });
+  await h.files.look(true);
+  expect(h.notices.watched(h.file("a"))).toBe(true);
+  expect(h.notices.watched(h.file("a/sub"))).toBe(true);
+
+  // Move `a` -> `a_old` inside work and recreate `a/sub`: `a` and `a/sub` stop counting as watched.
+  renameSync(h.file("a"), h.file("a_old"));
+  mkdirSync(h.file("a/sub"), { recursive: true });
+  h.notices.read();
+  expect(h.notices.watched(h.file("a"))).toBe(false);
+  expect(h.notices.watched(h.file("a/sub"))).toBe(false);
+
+  // Re-watching new `a` survives later deletion (IN_IGNORED) of `a_old`.
+  h.notices.watch(h.file("a"), h.file("a"));
+  expect(h.notices.watched(h.file("a"))).toBe(true);
+  rmSync(h.file("a_old"), { recursive: true });
+  h.notices.read();
+  expect(h.notices.watched(h.file("a"))).toBe(true);
+
+  // Moving `a` completely out of the watched place also clears `watched(a)` and descendants.
+  h.notices.watch(h.file("a/sub"), h.file("a/sub"));
+  expect(h.notices.watched(h.file("a/sub"))).toBe(true);
+  renameSync(h.file("a"), join(outside, "a"));
+  h.notices.read();
+  expect(h.notices.watched(h.file("a"))).toBe(false);
+  expect(h.notices.watched(h.file("a/sub"))).toBe(false);
+});
+
+test("Tree.heal does not throw when lstatSync fails with EACCES or EPERM", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const d = h.file("denied-heal");
+  mkdirSync(d);
+
+  // 1. EACCES/EPERM during pre-rmdir lstat check -> returns false instead of throwing.
+  for (const code of ["EACCES", "EPERM"] as const) {
+    const probeSpy = spyOn(libc, "probeDeadDir").mockReturnValueOnce("dead");
+    const realTraced = libc.traced;
+    const tracedSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+      if (call === "lstat" && kind === "dir") throw errno(code);
+      return realTraced(call, kind, fn, check);
+    });
+    try {
+      expect(h.tree.heal(d)).toBe(false);
+    } finally {
+      tracedSpy.mockRestore();
+      probeSpy.mockRestore();
+    }
+  }
+
+  // 2. EACCES during post-mkdir lstat check -> returns true (rmdir+mkdir already succeeded) instead of throwing.
+  {
+    const probeSpy = spyOn(libc, "probeDeadDir").mockReturnValueOnce("dead");
+    const realTraced = libc.traced;
+    let lstats = 0;
+    const tracedSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+      if (call === "lstat" && kind === "dir" && ++lstats === 2) throw errno("EACCES");
+      return realTraced(call, kind, fn, check);
+    });
+    try {
+      expect(h.tree.heal(d)).toBe(true);
+    } finally {
+      tracedSpy.mockRestore();
+      probeSpy.mockRestore();
+    }
+    expect(existsSync(d)).toBe(true);
   }
 });
 

@@ -191,49 +191,81 @@ export class Files {
     this.notices.takeDirEvents();
   }
 
-  /** Releases any held folder and heals any folder opened since `markSlice()` that was removed or made meanwhile. */
+  /** Releases any held folder and heals any folder (or ancestor) opened since `markSlice()` whose name changed. */
   heal(): void {
     this.tree.forget();
     const opened = this.tree.takeOpened();
     if (!opened.length) return;
-    const match = (paths: string[], changed: Set<string>, overflow: boolean, checkUnwatched: boolean): string[] => {
-      if (overflow) return paths;
-      const blind = this.notices.blind;
-      return paths.filter((p) => {
-        if (checkUnwatched && !blind && !this.notices.watched(split(p).dir)) return true;
-        if (!changed.size) return false;
-        for (let at = p; at; at = at.slice(0, at.lastIndexOf("/"))) if (changed.has(at)) return true;
-        return false;
-      });
+    const blind = this.notices.blind;
+    const match = (paths: Iterable<string>, changed: Set<string>, overflow: boolean): string[] => {
+      const list = [...paths];
+      if (overflow) return list.sort((a, b) => a.length - b.length);
+      return list
+        .filter((p) => {
+          if (!blind && !this.notices.watched(split(p).dir)) return true;
+          if (!changed.size) return false;
+          for (let at = p; at; at = at.slice(0, at.lastIndexOf("/"))) if (changed.has(at)) return true;
+          return false;
+        })
+        .sort((a, b) => a.length - b.length);
     };
-    let check: string[] = opened;
-    for (let pass = 0; pass < 2; pass++) {
+    const addAncestors = (set: Set<string>, path: string): void => {
+      const root = this.tree.roots.find((r) => path.startsWith(`${r}/`));
+      if (!root) return;
+      for (let at = path; at.length > root.length; at = split(at).dir) set.add(at);
+    };
+    this.notices.read();
+    const { paths: changed, overflow } = this.notices.takeDirEvents();
+    const targets = match(opened, changed, overflow);
+    if (!targets.length) return;
+    const settled: string[] = [];
+    const reopened = new Set<string>();
+    const extraChanged = new Set<string>();
+    let extraOverflow = false;
+    const drainOther = (selfPath: string): void => {
       this.notices.read();
-      const { paths: changed, overflow } = this.notices.takeDirEvents();
-      const targets = match(check, changed, overflow, pass === 0).sort((a, b) => a.length - b.length);
-      if (!targets.length) break;
-      const retry = new Set<string>();
-      let healed = false;
-      for (const path of targets) {
-        if (this.tree.heal(path)) {
-          this.notices.add(path, NAMED);
-          this.#retry = true;
-          healed = true;
-        } else retry.add(path);
-        if (pass === 0) {
-          const parent = split(path).dir;
-          if (!this.tree.roots.includes(parent)) retry.add(parent);
+      const ev = this.notices.takeDirEvents();
+      ev.paths.delete(selfPath);
+      for (const p of ev.paths) extraChanged.add(p);
+      if (ev.overflow) extraOverflow = true;
+    };
+    for (const path of targets) {
+      if (settled.some((top) => path.startsWith(`${top}/`))) continue;
+      let usedFd = false;
+      if (
+        this.tree.heal(path, () => {
+          usedFd = true;
+          drainOther(path);
+        })
+      ) {
+        settled.push(path);
+        this.notices.add(path, NAMED);
+        this.#retry = true;
+        if (usedFd) addAncestors(reopened, path);
+        else {
+          drainOther(path);
+          addAncestors(reopened, split(path).dir);
         }
       }
-      if (pass === 0 && retry.size) {
-        check = [...retry];
-        continue;
+    }
+    if (reopened.size) {
+      this.notices.read();
+      const after = this.notices.takeDirEvents();
+      for (const p of after.paths) extraChanged.add(p);
+      const retry = match(reopened, extraChanged, extraOverflow || after.overflow);
+      const retrySettled: string[] = [];
+      for (const path of retry) {
+        if (retrySettled.some((top) => path.startsWith(`${top}/`))) continue;
+        if (this.tree.heal(path)) {
+          retrySettled.push(path);
+          this.notices.add(path, NAMED);
+          this.#retry = true;
+        }
       }
-      if (healed) {
+      if (retrySettled.length) {
         this.notices.read();
         this.notices.takeDirEvents();
       }
-      break;
     }
     this.tree.takeOpened();
   }
@@ -364,13 +396,13 @@ export class Files {
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room. */
   async look(all: boolean, wake?: { work: Root; owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
-    // A second round only if the first found a reason to: that is rare, and what changes meanwhile needn't be in it.
-    for (let round = 0; round < 2; round++) {
+    // A second full round only if the first found a reason to; further noticed-only rounds if the last still retried a replaced file or healed dir.
+    for (let round = 0; round < 8; round++) {
       this.#retry = false;
       const at = Date.now();
       this.notices.read();
       for (const path of this.notices.open()) this.notices.add(path, NAMED);
-      if (this.notices.lost && all) {
+      if (this.notices.lost && all && round < 2) {
         this.notices.lost = false;
         this.notices.take(true);
         // A lost notice during the comparison invalidates even the part already checked.
@@ -388,8 +420,8 @@ export class Files {
       if (all) this.#mapped.clear();
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (all && !this.notices.lost && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
-      if (!all || (!this.notices.lost && !this.#retry)) return true;
+      if (all && !this.notices.lost && !this.#retry && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      if (!all || (!this.#retry && (!this.notices.lost || round >= 1))) return true;
     }
     return true;
   }
@@ -603,6 +635,7 @@ export class Files {
         if (after && kindOf(after)) {
           this.notices.add(path, WRITTEN);
           this.#retry = true;
+          return false;
         }
         return vanish();
       }
@@ -636,6 +669,7 @@ export class Files {
           if (after && kindOf(after)) {
             this.notices.add(path, WRITTEN);
             this.#retry = true;
+            return false;
           }
           return vanish();
         }
