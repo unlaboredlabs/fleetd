@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
-import { Notices, WRITTEN } from "../src/managed/hands/notices.ts";
+import { NAMED, Notices, WRITTEN } from "../src/managed/hands/notices.ts";
 import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -178,8 +178,8 @@ test.each(["missing", "file"])("a watch on a folder now %s leaves other watches 
   expect(h.notices.paths.has(h.file("source"))).toBe(true);
 });
 
-async function deferredPackages() {
-  const h = await standalone();
+async function deferredPackages(opts: { room?: (essential: boolean, extraBytes?: number) => boolean } = {}) {
+  const h = await standalone(opts);
   cleanups.push(h.close);
   expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
   writeFileSync(h.file(".gitignore"), "node_modules/\n");
@@ -192,6 +192,69 @@ async function deferredPackages() {
   expect(h.files.pending).toBe(true);
   return h;
 }
+
+test("a folder replaced while the scan runs is scanned again and its live children are never marked gone", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const d = h.file("d");
+  mkdirSync(d);
+  writeFileSync(join(d, "base"), "v1");
+  await h.files.look(true);
+  h.state.set({ got: h.files.seal() });
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let replaced = false;
+  h.notices.watch = (path, folder) => {
+    if (!replaced && path === d) {
+      replaced = true;
+      rmSync(d, { recursive: true, force: true });
+      mkdirSync(d);
+      writeFileSync(join(d, "base"), "v3");
+      writeFileSync(join(d, "fresh"), "new");
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  h.notices.add(d, NAMED);
+  expect(await h.files.look(true)).toBe(true);
+  expect(replaced).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(d)).toBe(false);
+  expect(h.files.get(join(d, "base"))?.kind).toBe("file");
+  expect(h.files.get(join(d, "fresh"))?.kind).toBe("file");
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: join(d, "base"), kind: "file", text: "v3" });
+  expect(out).toContainEqual({ path: join(d, "fresh"), kind: "file", text: "new" });
+  expect(out.filter((e) => e.kind === "gone")).toEqual([]);
+});
+
+test("after lost notices, a package batch runs the full walk before clearing moved state", async () => {
+  let room = true;
+  const h = await deferredPackages({ room: () => room });
+  const oldHash = hashBytes(Buffer.from("package"));
+  h.state.db.query("UPDATE file SET hash = ?, lot = 0, bytes = 0, young = 0 WHERE dir = ?").run(oldHash, h.file("node_modules"));
+  const tgt = h.file("node_modules/f2048");
+  writeFileSync(tgt, "edited!");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, h.file("node_modules"), "f2048");
+
+  room = false;
+  expect(await h.files.compare({ next: true })).toBe(false);
+  expect(h.notices.lost).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  room = true;
+  expect(await h.files.compare({ next: true })).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  h.files.nextTools();
+  expect(h.files.pending).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "edited!" });
+});
 
 test("a vanished watch keeps the package comparison deferred at command end", async () => {
   const h = await deferredPackages();

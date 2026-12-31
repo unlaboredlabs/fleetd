@@ -440,7 +440,7 @@ export class Files {
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size) {
+    if (!this.#waking.size && (!this.notices.lost || this.notices.blind)) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -583,7 +583,15 @@ export class Files {
   *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }): Generator<void | "entry"> {
     if (defer && this.#waking.has(path)) return;
     // First the watch, then the list: what comes in between is in both.
-    const list = this.tree.names(path, (folder) => this.notices.watch(path, folder));
+    let watched: boolean | undefined;
+    const list = this.tree.names(path, (folder) => {
+      watched = this.notices.watch(path, folder);
+    });
+    if (watched === false && !this.notices.blind) {
+      this.tree.forget();
+      this.#retry = true;
+      return;
+    }
     const held = this.get(path)?.held ?? 0;
     // Nothing new is known of one that was so before.
     if (!list) return unreadable(held) ? undefined : this.#unread(path, lot());
@@ -1246,6 +1254,7 @@ export class Files {
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
     }
+    this.notices.read();
     this.#doneWaking();
   }
 
@@ -1256,7 +1265,8 @@ export class Files {
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
-    if (!batch && !(await this.look(true))) return false;
+    this.notices.read();
+    if ((!batch || this.notices.lost) && !(await this.look(true))) return false;
     for (const [path, walk] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
