@@ -172,6 +172,11 @@ export class Operations {
     if (!this.#open.has(message.op)) return;
     run.pending.push(message);
     if (!run.waiting) this.#send(message);
+    else if (message.t === "signal" && (message.name === "SIGTERM" || message.name === "SIGKILL") && !this.#shutdown) {
+      // Cancel a pending begin now. Keep the signal queued in case the command already started.
+      run.interrupted = true;
+      this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
+    }
   }
 
   epoch = 0;
@@ -191,11 +196,7 @@ export class Operations {
     const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
-      if (!shutdown) {
-        run.interrupted = true;
-        // A command waiting for files may not have begun yet. Stop it before it can take signals.
-        if (run.waiting) this.#send({ t: "follow", op: run.begin.op, from: run.from, interrupted: true });
-      }
+      if (!shutdown) run.interrupted = true;
       this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
     }));

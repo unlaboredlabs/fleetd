@@ -81,6 +81,7 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
           saw.asked.push(m.argv.join(" "));
           saw.texts?.push(m.command);
           if (m.command === "echo waited") {
+            console.log("waiting for wake");
             waiting.add(m.op);
             setTimeout(() => {
               if (waiting.delete(m.op)) send({ t: "end", op: m.op, result: { how: "not run", why: "test wait ended" }, output: [0, 0] });
@@ -91,6 +92,7 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
           send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
           void follow(m.op);
         } else if (m.t === "follow" && m.interrupted && waiting.delete(m.op)) {
+          console.log("cancelled before wake");
           send({ t: "end", op: m.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
         } else if (m.t === "input") {
           keeper.input(m.op, Buffer.from(data).toString(), m.last);

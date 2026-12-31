@@ -1,4 +1,5 @@
 import { TESTED } from "../../node/runner/claude_pins.ts";
+import { WORKER_BASH_MAX_MS } from "../../node/runner/claude/explained.ts";
 import { join } from "node:path";
 import { withoutSavedRequest } from "../../node/sessions/saved_request.ts";
 import { sessionFileAt } from "../../shared/session_copy.ts";
@@ -60,7 +61,8 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
         return out;
       };
       return {
-        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
+        // Bash's clock includes waking the computer, for a lead as well as a worker.
+        args, env: { BASH_DEFAULT_TIMEOUT_MS: WORKER_BASH_MAX_MS, ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
         // With an account Claude also sets beta headers the API requires. Never switch it to key mode.
         signIn: env.CLAUDE_CODE_OAUTH_TOKEN
           ? { header: "authorization", value: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}` }

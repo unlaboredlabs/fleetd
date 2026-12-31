@@ -74,6 +74,24 @@ for (const lost of [false, true]) test(`Stop reaches a pending command before it
   await stopping;
 });
 
+test("a shell killed while waiting cancels its request even across a lost link", async () => {
+  const ops = new Operations();
+  const first = connect(ops);
+  first.send({ t: "ready", holder: 1, length: 0 });
+  const pipe = ops.begin(shell, () => {});
+  const begin = first.sent.at(-1)!;
+  if (begin.t !== "begin") throw new Error("no command");
+  pipe.signal("SIGKILL");
+  expect(first.sent.at(-1)).toMatchObject({ t: "follow", op: begin.op, interrupted: true });
+  first.close();
+  const next = connect(ops);
+  next.send({ t: "ready", holder: 1, length: 0 });
+  expect(next.sent.at(-1)).toEqual(first.sent.at(-1));
+  next.send({ t: "unknown", op: begin.op });
+  expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
+  expect((await pipe.end).result.how).toBe("not run");
+});
+
 test("Stop marks a pending follow without waiting for taken after reconnect", async () => {
   const ops = new Operations();
   const first = connect(ops);

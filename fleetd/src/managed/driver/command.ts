@@ -138,6 +138,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
     const origin = program.command(argv);
     const epoch = ops.epoch;
     let closed = false;
+    let timedOut = false;
     const start = async () => {
       const hooked = await differs(box, cwd, origin.command);
       if (closed || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
@@ -164,7 +165,10 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       if (!pipe) return;
       const end = await pipe.end;
       if (end.result.how === "not run") refused(end.refused ?? []);
-      if (!closed) finish(answer, end, program.refusalMark);
+      if (!closed && timedOut && end.result.how === "not run" && /^stopped before it began\.?$/i.test(end.result.why)) {
+        answer.err(Buffer.from("The command did not run because its computer was still waking. Try again.\n"));
+        answer.exit(125);
+      } else if (!closed) finish(answer, end, program.refusalMark);
     });
     // EOF can arrive while a hook lookup or the last input acknowledgement is pending.
     let writes = Promise.resolve();
@@ -178,6 +182,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       async signal(number) {
         const name = Object.entries(constants.signals).find(([, n]) => n === number)?.[0];
         const pipe = await begun;
+        if (name === "SIGTERM") timedOut = true;
         if (name && pipe) pipe.signal(name);
       },
       async resize(rows, cols) { const pipe = await begun; if (pipe) pipe.resize(cols, rows); },
