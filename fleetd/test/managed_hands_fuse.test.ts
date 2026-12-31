@@ -39,7 +39,7 @@ function failExchange(code: string) {
 }
 
 /** Lightweight standalone hands harness (State + Tree + Notices + Files + Incoming) without cgroup overhead. */
-async function standalone() {
+async function standalone(opts: { mapped?: () => number[]; room?: (essential: boolean, extraBytes?: number) => boolean } = {}) {
   const home = tempHome();
   const dir = home.dir;
   const work = join(dir, "work");
@@ -52,7 +52,7 @@ async function standalone() {
   const state = new State(join(stateDir, "state.sqlite"), "d1", 0, `${rootStat.dev}:${rootStat.ino}`);
   const tree = new Tree([{ path: work, dir: work }], bin);
   const notices = new Notices();
-  const files = new Files(state, tree, notices, (p) => hashOf(tree, p), () => []);
+  const files = new Files(state, tree, notices, (p) => hashOf(tree, p), opts.mapped ?? (() => []), opts.room);
   const incoming = new Incoming(files, tree, aside, undefined);
   await files.first();
   let nextNo = 0;
@@ -1324,6 +1324,330 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
           if (existsSync(h.file("rodir"))) chmodSync(h.file("rodir"), 0o755);
           await h.close();
         }
+      }
+    }
+  });
+
+  test("kind:same never stores a live-disk hash and preserves writes across whole-second write, write+utimes, live mmap, and mmap+SQLITE_FULL", async () => {
+    // 1. Plain write() in the same whole second on an unhashed file between caughtUp() and kind:"same" (after=1).
+    {
+      const h = await standalone();
+      try {
+        const p = h.file("plain.txt");
+        writeFileSync(p, "AAAA", { mode: 0o644 });
+        const sec = Math.floor(Date.now() / 1000);
+        utimesSync(p, sec, sec);
+        await Bun.sleep(30);
+        await h.files.look(true);
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+        expect(h.files.get(p)!.hash).toBeNull();
+
+        let raced = false;
+        const origCaughtUp = h.files.caughtUp.bind(h.files);
+        h.files.caughtUp = function* () {
+          yield* origCaughtUp();
+          if (!raced) {
+            raced = true;
+            // Same-size plain write in the same whole second (no utimes, no mmap).
+            writeFileSync(p, "BBBB");
+          }
+        };
+        await h.applyLot([{ entry: { path: p, kind: "same", size: 0, mode: 0o755, mtime: sec * 1000 }, bytes: new Uint8Array(0) }], { no: 1, after: 0, seen });
+        h.files.caughtUp = origCaughtUp;
+        expect(h.files.get(p)!.hash).toBeNull();
+
+        await h.files.look(true);
+        expect(h.state.meta.own).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+      } finally {
+        await h.close();
+      }
+    }
+
+    // 2. write() + utimes() preserving subsecond mtime on an unhashed file between caughtUp() and kind:"same" (after=1).
+    {
+      const h = await standalone();
+      try {
+        const p = h.file("utimes.txt");
+        writeFileSync(p, "AAAA", { mode: 0o644 });
+        const origMtime = 1_700_000_000.456;
+        utimesSync(p, origMtime, origMtime);
+        await Bun.sleep(30);
+        await h.files.look(true);
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+        expect(h.files.get(p)!.hash).toBeNull();
+
+        let raced = false;
+        const origCaughtUp = h.files.caughtUp.bind(h.files);
+        h.files.caughtUp = function* () {
+          yield* origCaughtUp();
+          if (!raced) {
+            raced = true;
+            writeFileSync(p, "BBBB");
+            utimesSync(p, origMtime, origMtime);
+          }
+        };
+        await h.applyLot([{ entry: { path: p, kind: "same", size: 0, mode: 0o755, mtime: origMtime * 1000 }, bytes: new Uint8Array(0) }], { no: 1, after: 0, seen });
+        h.files.caughtUp = origCaughtUp;
+        expect(h.files.get(p)!.hash).toBeNull();
+
+        await h.files.look(true);
+        expect(h.state.meta.own).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+      } finally {
+        await h.close();
+      }
+    }
+
+    // 3. Real live mmap(MAP_SHARED, PROT_WRITE) on an already-dirtied page (no mtime/ctime change, no inotify) during initial/resync kind:"same" (after=0).
+    // 4. Same real live mmap write + SQLITE_FULL rollback during kind:"same".
+    for (const withFull of [false, true]) {
+      const mappedInos: number[] = [];
+      const h = await standalone({ mapped: () => [...mappedInos] });
+      try {
+        h.state.wake(1);
+        const p = h.file("mapped.txt");
+        writeFileSync(p, "AAAA", { mode: 0o644 });
+        const view = Bun.mmap(p, { shared: true });
+        // Dirty the page once before indexing so the second mmap write leaves mtime and ctime untouched.
+        view[0] = 65; // 'A'
+        const st0 = lstatSync(p);
+        await h.files.look(true);
+        // Age the row without sleeping across ext4's background page writeback so prev.young === 0 while the page stays dirty.
+        h.state.db.run("UPDATE file SET young = 0");
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+        expect(h.files.get(p)!.hash).toBeNull();
+        expect(h.files.get(p)!.young).toBe(0);
+
+        mappedInos.push(st0.ino);
+        // Write "BBBB" directly into the mapped page — neither mtime nor ctime changes and no inotify fires.
+        view.set(Buffer.from("BBBB"));
+        const stAfterMmap = lstatSync(p);
+        expect(stAfterMmap.mtimeMs).toBe(st0.mtimeMs);
+        expect(stAfterMmap.ctimeMs).toBe(st0.ctimeMs);
+
+        const items = [{ entry: { path: p, kind: "same" as const, size: 0, mode: 0o755, mtime: st0.mtimeMs }, bytes: new Uint8Array(0) }];
+        if (withFull) {
+          const origPut = h.files.put.bind(h.files);
+          let threw = false;
+          h.files.put = (path, ...args) => {
+            if (!threw && path === p) {
+              threw = true;
+              throw errno("SQLITE_FULL");
+            }
+            return origPut(path, ...args);
+          };
+          await expect(h.applyLot(items, { no: 1, after: 0, seen })).rejects.toThrow("SQLITE_FULL");
+          h.files.put = origPut;
+        } else {
+          await h.applyLot(items, { no: 1, after: 0, seen });
+          expect(h.files.get(p)!.hash).toBeNull();
+        }
+
+        await h.files.look(true);
+        expect(h.state.meta.own).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
+        expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: p, kind: "file", text: "BBBB" });
+      } finally {
+        await h.close();
+      }
+    }
+
+    // 5. Files.remember() never attaches a live-disk hash to a mapped, young, or write+utimes-drifted unhashed file.
+    {
+      const mappedInos: number[] = [];
+      const h = await standalone({ mapped: () => [...mappedInos] });
+      try {
+        const pMap = h.file("rem-map.txt");
+        const pMod = h.file("rem-mod.txt");
+        writeFileSync(pMap, "AAAA");
+        writeFileSync(pMod, "AAAA");
+        const view = Bun.mmap(pMap, { shared: true });
+        view[0] = 65;
+        const mtimeMod = 1_700_000_000;
+        utimesSync(pMod, mtimeMod, mtimeMod);
+        await Bun.sleep(30);
+        await h.files.look(true);
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+
+        mappedInos.push(lstatSync(pMap).ino);
+        view.set(Buffer.from("BBBB"));
+        writeFileSync(pMod, "CCCC");
+        utimesSync(pMod, mtimeMod + 0.25, mtimeMod + 0.25);
+
+        await h.files.steps(h.files.remember(), "optional");
+        expect(h.files.get(pMap)!.hash).toBeNull();
+        expect(h.files.get(pMod)!.hash).toBeNull();
+
+        await h.files.look(true);
+        expect(h.collectOutgoing()).toEqual(
+          expect.arrayContaining([
+            { path: pMap, kind: "file", text: "BBBB" },
+            { path: pMod, kind: "file", text: "CCCC" },
+          ]),
+        );
+      } finally {
+        await h.close();
+      }
+    }
+  });
+
+  test("cleared dir tracks exact removed paths so files deleted after look(false) or partial look(true) never revive", async () => {
+    // 1. look(false) while notices.lost stays true (clearPlaced hasn't run): deleting `d/new` MUST record gone, not drop.
+    for (const errCode of ["SQLITE_FULL", "EIO"] as const) {
+      const h = await standalone();
+      try {
+        mkdirSync(h.file("d"), { recursive: true });
+        writeFileSync(h.file("d/old"), "old");
+        await Bun.sleep(30);
+        await h.files.look(true);
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+
+        const origPut = h.files.put.bind(h.files);
+        let threw = false;
+        h.files.put = (p, ...args) => {
+          if (!threw && p === h.file("z")) {
+            threw = true;
+            throw errno(errCode);
+          }
+          return origPut(p, ...args);
+        };
+        await expect(h.applyLot([h.entry("d", null), h.entry("d/new", "from-lot"), h.entry("z", "boom")], { no: 2, after: 1, seen })).rejects.toThrow(errCode);
+        h.files.put = origPut;
+        expect(h.notices.lost).toBe(true);
+
+        // Trigger a notice on `d/new` (same mode) and wait past QUIET_MS so look(false) commits `d/new` without running #walks or clearPlaced().
+        chmodSync(h.file("d/new"), 0o644);
+        await Bun.sleep(550);
+        await h.files.look(false);
+        expect(h.notices.lost).toBe(true);
+        expect(h.files.get(h.file("d/new"))?.kind).toBe("file");
+        expect(h.files.get(h.file("d/new"))!.lot).toBe(0);
+
+        // Command deletes `d/new` while notices.lost is still true; look(true) must record gone and send the delete.
+        unlinkSync(h.file("d/new"));
+        await h.files.look(true);
+        expect(h.files.get(h.file("d/new"))?.kind).toBe("gone");
+        expect(h.files.get(h.file("d/new"))!.lot).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/new"), kind: "gone" });
+      } finally {
+        await h.close();
+      }
+    }
+
+    // 2. Partial look(true) stopping early for disk room after `d/new` commits (before clearPlaced runs):
+    // deleting `d/new` before room returns MUST record gone and send the delete, never reviving `d/new`.
+    {
+      let stopAfterDNew = false;
+      let stopped = false;
+      let h!: Awaited<ReturnType<typeof standalone>>;
+      h = await standalone({
+        room: () => {
+          if (stopAfterDNew && !h.state.db.inTransaction && h.files.get(h.file("d/new"))?.kind === "file") {
+            stopped = true;
+            return false;
+          }
+          return !stopped;
+        },
+      });
+      try {
+        mkdirSync(h.file("d"), { recursive: true });
+        writeFileSync(h.file("d/old"), "old");
+        await Bun.sleep(30);
+        await h.files.look(true);
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+
+        const origPut = h.files.put.bind(h.files);
+        let threw = false;
+        h.files.put = (p, ...args) => {
+          if (!threw && p === h.file("z")) {
+            threw = true;
+            throw errno("SQLITE_FULL");
+          }
+          return origPut(p, ...args);
+        };
+        // `#walk` visits files in `d` (`d/new`) before recursing into child folders (`d/sub/tail`), independent of readdir order.
+        await expect(h.applyLot([h.entry("d", null), h.entry("d/new", "from-lot"), h.entry("d/sub/tail", "tail"), h.entry("z", "boom")], { no: 2, after: 1, seen })).rejects.toThrow("SQLITE_FULL");
+        h.files.put = origPut;
+
+        // Force a slice boundary right after `d/new` is written so it commits while `d/sub/tail` remains, then stop before clearPlaced().
+        stopAfterDNew = true;
+        const origNow = performance.now.bind(performance);
+        let fakeBoost = 0;
+        const nowSpy = spyOn(performance, "now").mockImplementation(() => origNow() + fakeBoost);
+        const origStat = h.tree.stat.bind(h.tree);
+        h.tree.stat = (p) => {
+          if (h.files.get(h.file("d/new"))?.kind === "file") fakeBoost += 50;
+          return origStat(p);
+        };
+        const finished = await h.files.look(true);
+        nowSpy.mockRestore();
+        h.tree.stat = origStat;
+        expect(finished).toBe(false);
+        expect(stopped).toBe(true);
+        expect(h.files.get(h.file("d/new"))?.kind).toBe("file");
+
+        // Command deletes `d/new` before disk space recovers.
+        unlinkSync(h.file("d/new"));
+        stopAfterDNew = false;
+        stopped = false;
+        expect(await h.files.look(true)).toBe(true);
+        expect(h.files.get(h.file("d/new"))?.kind).toBe("gone");
+        expect(h.files.get(h.file("d/new"))!.lot).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/new"), kind: "gone" });
+      } finally {
+        await h.close();
+      }
+    }
+
+    // 3. Command recreates previously cleared `d/old` with matching pre-clear metadata after SQLITE_FULL rolled back `drop(d)`:
+    // must NOT match the pre-clear SQLite row; must be recorded as a new local file.
+    {
+      const h = await standalone();
+      try {
+        mkdirSync(h.file("d"), { recursive: true });
+        writeFileSync(h.file("d/old"), "same-bytes", { mode: 0o644 });
+        const mtime = 1_700_000_000;
+        utimesSync(h.file("d/old"), mtime, mtime);
+        await Bun.sleep(30);
+        await h.files.look(true);
+        await h.files.steps(h.files.remember(), "optional");
+        const seen = h.files.seal();
+        h.state.set({ got: seen });
+
+        const origDrop = h.files.drop.bind(h.files);
+        let threw = false;
+        h.files.drop = (p, s) => {
+          if (!threw && p === h.file("d")) {
+            threw = true;
+            throw errno("SQLITE_FULL");
+          }
+          return origDrop(p, s);
+        };
+        await expect(h.applyLot([h.entry("d", null)], { no: 2, after: 1, seen })).rejects.toThrow("SQLITE_FULL");
+        h.files.drop = origDrop;
+
+        // Command recreates `d/old` with identical content, mode, and mtime (e.g. cp -p / tar extract).
+        mkdirSync(h.file("d"), { recursive: true });
+        writeFileSync(h.file("d/old"), "same-bytes", { mode: 0o644 });
+        utimesSync(h.file("d/old"), mtime, mtime);
+
+        await h.files.look(true);
+        expect(h.files.get(h.file("d/old"))!.lot).toBeGreaterThan(seen);
+        expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/old"), kind: "file", text: "same-bytes" });
+      } finally {
+        await h.close();
       }
     }
   });

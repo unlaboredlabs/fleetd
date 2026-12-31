@@ -84,6 +84,8 @@ const OUTPUTS_KEPT = 4;
 const INDEX_KEEP = 2 << 20;
 /** Minimum free space (in root's saving reserve when running as root, else user space) kept below essential saving scans. */
 const SAVE_KEEP = 512 << 10;
+/** WAL headroom kept above SAVE_KEEP so post-scan metadata writes (#got, #ended, walked) cannot breach it. */
+const POST_SCAN_WAL = 24 << 10;
 /** Maximum SQLite growth allowed into root's saving reserve while user space is below INDEX_KEEP.
  *  Plus one WAL autocheckpoint (256 pages = 1 MiB), this stays under 1.5 MiB so a 2 GiB disk keeps its root headroom. */
 const SAVE_INDEX_BUDGET = 512 << 10;
@@ -211,11 +213,15 @@ export class Place {
     const pageCount = this.#state.db.query<{ page_count: number }, []>("PRAGMA page_count");
     const reservePath = ext4ReservePath(state);
     let lowSpacePages: number | undefined;
-    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential) => {
+    this.#files = new Files(this.#state, this.#tree, this.#notices, (path) => hashOf(this.#tree, path), () => [...this.#runs.values()].flatMap((run) => run.leaf.mapped()), (essential, extraBytes = 0) => {
       const { bavail, bfree, bsize } = statfsSync(state);
       const block = bsize || 4096;
       const userFree = bavail * block;
-      if (userFree >= INDEX_KEEP) {
+      const pages = pageCount.get()?.page_count ?? 0;
+      const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
+      const pendingDb = Math.max(0, pages * pageSize - diskDb);
+      const need = pendingDb + extraBytes;
+      if (userFree - need >= INDEX_KEEP) {
         lowSpacePages = undefined;
         return true;
       }
@@ -230,11 +236,8 @@ export class Place {
         }
         avail = Math.max(0, bfree - reserved) * block;
       }
-      const pages = pageCount.get()?.page_count ?? 0;
-      const diskDb = statSync(dbPath, { throwIfNoEntry: false })?.size ?? 0;
-      const pendingDb = Math.max(0, pages * pageSize - diskDb);
-      if (avail - pendingDb < SAVE_KEEP) return false;
-      lowSpacePages ??= pages;
+      if (avail - need - POST_SCAN_WAL < SAVE_KEEP) return false;
+      lowSpacePages = lowSpacePages === undefined ? pages : Math.min(lowSpacePages, pages);
       return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
     });
     this.#in = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
@@ -306,7 +309,7 @@ export class Place {
     let incomplete = false;
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
-      if (!incomplete && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.

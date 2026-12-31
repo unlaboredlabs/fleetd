@@ -40,10 +40,14 @@ export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; m
 
 /** What an incoming lot already put on disk, in case its SQLite row rolled back or hadn't run before an error. */
 export type Placed =
-  | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; ino?: number; ctime?: number; seen: number }
+  | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; unhashed?: true; seen: number }
   | { kind: "link"; size: number; hash: string; seen: number }
-  | { kind: "dir"; mode: number; prev?: number; seen: number }
+  | { kind: "dir"; mode: number; seen: number }
   | { kind: "gone"; seen: number };
+
+const NO_ROOM = Symbol("no-room");
+/** Max row mutations per SQLite commit when free space is near or below INDEX_KEEP. */
+const LOW_SLICE_CHANGES = 8;
 
 const isSqliteError = (e: unknown): boolean => {
   const code = (e as NodeJS.ErrnoException | undefined)?.code ?? "";
@@ -82,15 +86,15 @@ export class Files {
   readonly #placed = new Map<string, Placed>();
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
-  /** Paths cleared from disk (with their descendants) whose `drop` hasn't committed yet. */
-  readonly #cleared = new Map<string, number>();
-  /** Cleared paths whose `drop` ran in the current `steps` transaction slice. */
-  readonly #clearedInSlice = new Set<string>();
   readonly #get;
   readonly #put;
   readonly #names;
   readonly #inIt;
   readonly #byIno;
+  readonly #pageSize: number;
+  readonly #pageCount;
+  readonly #freelistCount;
+  readonly #totalChanges;
 
   constructor(
     readonly state: State,
@@ -101,7 +105,7 @@ export class Files {
     /** The numbers of the files that commands may have written to through a memory map since this was asked last. */
     readonly mapped: () => number[],
     /** Whether disk space has margin for index writes (`essential`: saving edits may use root's reserve). */
-    readonly room?: (essential: boolean) => boolean,
+    readonly room?: (essential: boolean, extraBytes?: number) => boolean,
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
@@ -116,6 +120,10 @@ export class Files {
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
+    this.#pageSize = db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
+    this.#pageCount = db.query<{ page_count: number }, []>("PRAGMA page_count");
+    this.#freelistCount = db.query<{ freelist_count: number }, []>("PRAGMA freelist_count");
+    this.#totalChanges = db.query<{ c: number }, []>("SELECT total_changes() AS c");
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -125,8 +133,21 @@ export class Files {
     return next;
   }
 
-  #hasRoom(essential = false): boolean {
-    return !this.room || this.room(essential);
+  #hasRoom(essential = false, extraBytes = 0): boolean {
+    return !this.room || this.room(essential, extraBytes);
+  }
+
+  /** Conservative upper bound on WAL bytes a transaction with `changes` row edits and `allocPages` page allocations/frees can append on COMMIT. */
+  #walReserve(changes: number, allocPages: number, pages: number): number {
+    if (changes <= 0) return 0;
+    const cap = pages <= 400 ? pages : pages * 2;
+    const frames = Math.min(cap, changes * 7 + allocPages * 3 + 4);
+    return Math.ceil((32 + frames * (this.#pageSize + 24)) / this.#pageSize) * this.#pageSize;
+  }
+
+  isMapped(ino: number): boolean {
+    this.#ask();
+    return this.#mapped.has(ino);
   }
 
   placed(path: string, entry: Placed): void {
@@ -136,23 +157,18 @@ export class Files {
   unplaced(path: string): void {
     this.#placed.delete(path);
   }
+  /** Records the exact paths removed by `tree.clear(path)` so a rollback drops only those rows and never a later file. */
   cleared(path: string, seen: number): void {
-    const prev = this.#cleared.get(path);
-    if (prev === undefined || seen > prev) this.#cleared.set(path, seen);
-    this.#clearedInSlice.delete(path);
+    const rows = this.state.db
+      .query<{ dir: string; name: string }, { path: string; seen: number; dir: string; name: string }>(
+        `SELECT dir, name FROM file WHERE (kind != 'gone' OR lot <= $seen) AND ((dir = $dir AND name = $name) OR ${IN_IT})`,
+      )
+      .all({ path, seen, ...split(path) });
+    this.placed(path, { kind: "gone", seen });
+    for (const row of rows) this.placed(pathOf(row), { kind: "gone", seen });
   }
   clearPlaced(): void {
     this.#placed.clear();
-    this.#cleared.clear();
-  }
-  #clearedSeen(path: string): number | undefined {
-    if (!this.#cleared.size) return undefined;
-    let best: number | undefined;
-    for (let at = path; at && !this.tree.roots.includes(at); at = split(at).dir) {
-      const seen = this.#cleared.get(at);
-      if (seen !== undefined && (best === undefined || seen > best)) best = seen;
-    }
-    return best;
   }
   isUnreadable(path: string): boolean {
     return unreadable(this.get(path)?.held);
@@ -163,12 +179,21 @@ export class Files {
   async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false, keepOnError = false): Promise<boolean> {
     const all = this.#settled(work);
     const essential = bounded === "essential";
-    let room = true;
     let failed: unknown;
     let hasError = false;
-    const part = this.state.db.transaction((until: number): boolean => {
+    const checkFit = (changes: number, allocPages: number, pages: number): boolean => this.#hasRoom(essential, this.#walReserve(changes, allocPages, pages));
+    const part = this.state.db.transaction((until: number, careful: boolean): boolean => {
       this.#inSlice.clear();
-      this.#clearedInSlice.clear();
+      const changes0 = bounded ? this.#totalChanges.get()!.c : 0;
+      const pages0 = bounded ? this.#pageCount.get()!.page_count : 0;
+      const free0 = bounded ? this.#freelistCount.get()!.freelist_count : 0;
+      let prevChanges = 0;
+      const delta = () => {
+        const changes = this.#totalChanges.get()!.c - changes0;
+        const pages = this.#pageCount.get()!.page_count;
+        const free = this.#freelistCount.get()!.freelist_count;
+        return { changes, allocPages: Math.max(0, pages - pages0) + Math.abs(free - free0), pages };
+      };
       for (let n = 0; ; n++) {
         let next: IteratorResult<void>;
         try {
@@ -179,9 +204,32 @@ export class Files {
           hasError = true;
           return true;
         }
-        if (next.done) return true;
-        if ((n & 63) === 63 && bounded && !this.#hasRoom(essential)) return !(room = false);
-        if (performance.now() >= until) return false;
+        if (next.done) {
+          if (bounded) {
+            const { changes, allocPages, pages } = delta();
+            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
+          }
+          return true;
+        }
+        if (careful) {
+          const { changes, allocPages, pages } = delta();
+          if (changes > prevChanges) {
+            prevChanges = changes;
+            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
+            if (changes >= LOW_SLICE_CHANGES || !checkFit(changes + 1, allocPages + 1, pages + 1)) return false;
+          } else if ((n & 63) === 63 && !checkFit(changes, allocPages, pages)) throw NO_ROOM;
+        } else if ((n & 63) === 63 && bounded) {
+          const { changes, allocPages, pages } = delta();
+          if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
+          if (changes > 0 && !this.#hasRoom(false, this.#walReserve(changes + 64, allocPages + 16, pages + 16))) return false;
+        }
+        if (performance.now() >= until) {
+          if (bounded) {
+            const { changes, allocPages, pages } = delta();
+            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
+          }
+          return false;
+        }
       }
     });
     try {
@@ -190,11 +238,10 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        const done = part(performance.now() + TURN_MS);
+        const careful = bounded !== false && !this.#hasRoom(false, 2 << 20);
+        const done = part(performance.now() + TURN_MS, careful);
         for (const path of this.#inSlice) this.#placed.delete(path);
         this.#inSlice.clear();
-        for (const path of this.#clearedInSlice) this.#cleared.delete(path);
-        this.#clearedInSlice.clear();
         if (hasError) {
           this.notices.lost = true;
           throw failed;
@@ -204,15 +251,14 @@ export class Files {
       }
     } catch (e) {
       this.#inSlice.clear();
-      this.#clearedInSlice.clear();
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
+      if (e === NO_ROOM) return false;
       throw e;
     } finally {
       all.return(undefined);
     }
-    if (!room) this.notices.lost = true;
-    return room;
+    return true;
   }
 
   /** Does `work` once what was begun and not ended is: the rows still speak of what was taken from its place for that. */
@@ -370,13 +416,6 @@ export class Files {
         return false;
       }
       if (placed) this.#inSlice.add(path);
-      else {
-        const cleared = this.#clearedSeen(path);
-        if (cleared !== undefined && (!row || !this.newer(row, cleared))) {
-          this.drop(path, cleared);
-          return false;
-        }
-      }
       if (row && row.kind !== "gone") this.#gone(path, row, lot());
       return false;
     }
@@ -385,13 +424,14 @@ export class Files {
       this.notices.add(path, change);
       return false;
     }
-    const was = row?.kind === kind ? row : undefined;
+    const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
+    const was = gonePlaced ? undefined : row?.kind === kind ? row : undefined;
     const sameFile = was?.ino === st.ino && was.size === st.size;
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
     const waits = !!this.#part(path);
     if (kind === "dir") {
-      if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && (placed.mode === mode || placed.prev === mode)) {
+      if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
         this.#inSlice.add(path);
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
         this.#put.run({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
@@ -413,7 +453,7 @@ export class Files {
     const moved = this.state.moved && !into;
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     if (sameTimes && change !== MAPPED && !(was.young && change !== TOUCHED)) {
-      if (placed) this.#inSlice.add(path);
+      if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return false;
     }
     const unread = unreadable(was?.held);
@@ -456,10 +496,8 @@ export class Files {
       ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && sameMtime(placed.mtime, st.mtimeMs)) ||
         (kind === "link" && placed.kind === "link" && placed.size === st.size))
     ) {
-      const sameIdentity =
-        kind === "file" && placed.kind === "file" && placed.ino !== undefined && placed.ino === st.ino && placed.ctime === st.ctimeMs && was?.ino === st.ino && was.size === st.size;
-      const hash = st.size === 0 ? null : (yield* getHash()) ?? null;
-      if (st.size === 0 || (placed.hash !== null && hash === placed.hash) || (placed.hash === null && sameIdentity)) {
+      const hash = st.size === 0 ? null : placed.hash === null ? null : (yield* getHash()) ?? null;
+      if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
         if (hashedContent) {
           try {
             const after = this.tree.stat(path);
@@ -470,8 +508,8 @@ export class Files {
         }
         this.#inSlice.add(path);
         if (row?.kind === "dir") this.drop(path, placed.seen);
-        const young = placed.hash === null && sameIdentity && now - st.ctimeMs < YOUNG_MS ? 1 : 0;
-        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young, hash, lot: 0, bytes: 0, held: 0, went: 0 });
+        const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
+        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
         return false;
       }
     }
@@ -579,7 +617,8 @@ export class Files {
     const row = { ...split(path), kind: like.kind, hash: is ? hash : null, lot: 0, bytes: 0, held, went: 0 };
     if (is) {
       this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
-      this.#inSlice.add(path);
+      const placed = this.#placed.get(path);
+      if (!(young && !hash && placed?.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return;
     }
     // Something else was done to it in this moment, and the keeper has what we put there.
@@ -597,8 +636,10 @@ export class Files {
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
   drop(path: string, seen: number): void {
     this.state.db.query(`DELETE FROM file WHERE (kind != 'gone' OR lot <= $seen) AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, seen, ...split(path) });
-    if (this.#placed.get(path)?.kind === "gone") this.#inSlice.add(path);
-    if (this.#cleared.has(path)) this.#clearedInSlice.add(path);
+    const prefix = `${path}/`;
+    for (const [p, entry] of this.#placed) {
+      if (entry.kind === "gone" && (p === path || p.startsWith(prefix))) this.#inSlice.add(p);
+    }
   }
 
   /** Stays as it is here though the keeper's lot had something else, which it has recorded: our next lot says all of it.
@@ -642,13 +683,16 @@ export class Files {
   *remember(): Generator<void> {
     const rows = this.state.db.query<Row, []>("SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0").all();
     for (const row of rows) {
+      if (row.young || this.isMapped(row.ino)) continue;
       const path = pathOf(row);
+      const before = this.tree.stat(path);
+      if (!before || kindOf(before) !== row.kind || before.ino !== row.ino || before.size !== row.size || before.ctimeMs !== row.ctime || before.mtimeMs !== row.mtime) continue;
       const hash = yield* this.#content(path, row.kind);
       if (!hash) continue;
       const st = this.tree.stat(path);
-      if (!st || kindOf(st) !== row.kind || st.size !== row.size) continue;
+      if (!st || kindOf(st) !== row.kind || st.size !== row.size || this.isMapped(row.ino)) continue;
       if (st.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime) this.sent(row, hash);
-      else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
+      else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && row.mtime % 1000 === 0 && st.mtimeMs % 1000 !== 0 && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
         this.state.db.query("UPDATE file SET hash = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, st.mtimeMs, st.ctimeMs, row.dir, row.name, row.ino, row.bytes);
       }
       yield;

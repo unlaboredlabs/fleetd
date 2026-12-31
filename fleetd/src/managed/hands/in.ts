@@ -171,9 +171,8 @@ export class Incoming {
     // A folder that can't be written to gets its rights last, the innermost first.
     for (const { path, mode } of last.reverse()) {
       const dress = function* (): Generator<void, boolean> {
-        const prev = tree.stat(path);
-        files.placed(path, { kind: "dir", mode: mode!, ...(prev?.isDirectory() ? { prev: prev.mode & 0o777 } : {}), seen: lot.seen });
         tree.mode(path, mode!);
+        files.placed(path, { kind: "dir", mode: mode!, seen: lot.seen });
         files.put(path, { kind: "dir", mode });
         return true;
       };
@@ -241,41 +240,30 @@ export class Incoming {
     if (kind === "dir") {
       const mode = entry.mode!;
       const can = (mode & 0o700) === 0o700;
-      let made = false;
-      if (!tree.stat(path)?.isDirectory()) {
-        yield* this.#make(path, seen);
-        made = true;
-      }
+      if (!tree.stat(path)?.isDirectory()) yield* this.#make(path, seen);
       if (can) {
-        files.placed(path, { kind: "dir", mode, ...(made ? { prev: 0o700 } : {}), seen });
-        try {
-          tree.mode(path, mode);
-        } catch (e) {
-          if (!made) {
-            try {
-              const st = tree.stat(path);
-              if (!st?.isDirectory() || (st.mode & 0o777) !== mode) files.unplaced(path);
-            } catch {}
-          }
-          throw e;
-        }
+        tree.mode(path, mode);
+        files.placed(path, { kind: "dir", mode, seen });
       } else last.push(entry);
       files.put(path, can ? { kind, mode } : { kind });
     } else if (kind === "same") {
       const prev = files.get(path);
       const { ino, size, mtime: mtimeMs } = prev ?? {};
-      let hash = prev?.hash ?? null;
-      if (!hash && prev && prev.size > 0) {
+      const knownHash = prev?.hash ?? null;
+      let placedHash = knownHash;
+      if (!placedHash && prev && prev.size > 0 && !prev.young && !files.isMapped(ino!)) {
         const before = tree.stat(path);
-        if (before?.isFile() && before.ino === ino && before.size === size && sameMtime(mtimeMs!, before.mtimeMs)) {
+        if (before?.isFile() && before.ino === ino && before.size === size && before.ctimeMs === prev.ctime && sameMtime(mtimeMs!, before.mtimeMs)) {
           const got = yield* files.hashOf(path);
           const after = tree.stat(path);
-          if (got && after?.isFile() && after.ino === ino && after.size === size && after.ctimeMs === before.ctimeMs && sameMtime(before.mtimeMs, after.mtimeMs)) hash = got;
+          if (got && after?.isFile() && after.ino === ino && after.size === size && after.ctimeMs === before.ctimeMs && sameMtime(before.mtimeMs, after.mtimeMs) && !files.isMapped(ino!)) placedHash = got;
         }
       }
       const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs });
-      if (now) files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash, ino: now.ino, ctime: now.ctimeMs, seen });
-      files.put(path, now ? { kind: "file", ino: now.ino, size: now.size, mtimeMs: now.mtimeMs } : { kind: "file", ino: 0 }, 1, now ? hash : null);
+      if (now && (now.size === 0 || placedHash !== null)) {
+        files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash: placedHash, ...(knownHash === null && placedHash !== null ? { unhashed: true } : {}), seen });
+      }
+      files.put(path, now ? { kind: "file", ino: now.ino, size: now.size, mtimeMs: now.mtimeMs } : { kind: "file", ino: 0 }, 1, now ? knownHash : null);
     } else {
       const { ino, size, mtimeMs } = lstatSync(from!);
       const goal: Placed =
@@ -309,6 +297,7 @@ export class Incoming {
     } catch (e) {
       try {
         if (this.tree.stat(path)) this.files.unplaced(path);
+        else this.files.cleared(path, seen);
       } catch {}
       throw e;
     }
@@ -321,8 +310,8 @@ export class Incoming {
     if (this.tree.has(dir)) return;
     yield* this.#way(split(dir).dir, seen);
     yield* this.#make(dir, seen);
-    this.files.placed(dir, { kind: "dir", mode: 0o755, prev: 0o700, seen });
     this.tree.mode(dir, 0o755);
+    this.files.placed(dir, { kind: "dir", mode: 0o755, seen });
     this.files.put(dir, { kind: "dir", mode: 0o755 });
   }
 
