@@ -878,11 +878,11 @@ export class Place {
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
-  async #look(running: ReadonlySet<string>, later = true, defer = later && !!this.#files.tools): Promise<{ incomplete: boolean; held: boolean }> {
+  async #look(running: ReadonlySet<string>, later = true, wake = false): Promise<{ incomplete: boolean; held: boolean }> {
     const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     const { owner, files } = this.options;
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
-    if (!(await this.#files.look(true, defer ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
+    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };

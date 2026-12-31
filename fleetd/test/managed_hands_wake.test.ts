@@ -432,11 +432,11 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     await alike(a);
   }, 20_000);
 
-  test("a real notice overflow defers node_modules at command end and walks drain notices along the way", async () => {
-    const { a, rested, reads, next } = await sleep();
+  test("walks drain notices along the way, and an awake notice overflow compares node_modules in the foreground", async () => {
+    const { a, rested } = await sleep();
     await a.open({ rested });
     a.join();
-    // Finish initial wake comparison so we test a fresh overflow while awake.
+    // Finish initial wake comparison while counting notice drains during the walk.
     let readCallsDuringCompare = 0;
     const origRead = Notices.prototype.read;
     const drainSpy = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
@@ -448,36 +448,181 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     // 2500+ files scanned must drain notices multiple times during the walk, not only at the end.
     expect(readCallsDuringCompare).toBeGreaterThan(5);
 
-    reads.clear();
-    let injected = false;
-    using overflow = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
-      origRead.call(this);
-      if (!injected && this.paths.has(a.file("source"))) {
-        injected = true;
-        this.lost = true;
-      }
-    });
-    const nmListed: string[] = [];
-    const origNames = Tree.prototype.names;
-    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
-      if (path === a.file(folder) || path.startsWith(a.file(folder) + "/")) nmListed.push(path);
-      return origNames.call(this, path, firstFn);
-    });
-    a.begin("edit", `echo updated > source; echo OVERFLOW > ${last}`);
-    expect(await a.end("edit")).toEqual({ ...OK, left: "size" });
-    expect(injected).toBe(true);
-    expect(a.op("edit").end?.tools).toBe(true);
-    expect(a.has("source")).toBe("updated\n");
-    expect(nmListed).toEqual([]);
-    expect([...reads].filter((p) => p.startsWith(a.file(folder) + "/"))).toEqual([]);
-    overflow.mockRestore();
-    namesSpy.mockRestore();
+    const overflow = `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs"); fs.writeFileSync("o1","a"); fs.writeFileSync("o2","b"); for(let i=0;i<20000;i++) fs.utimesSync(i&1?"o1":"o2",i,i);'`;
 
-    for (let i = 0; i < 30 && !a.op("edit").home; i++) await next();
-    expect(a.op("edit").home).toBe(true);
-    expect(a.has(last)).toBe("OVERFLOW\n");
+    // 1. New subdir + hard link to tracked `source` created during a real kernel IN_Q_OVERFLOW.
+    a.begin("ov1", `set -e; mkdir -p ${folder}/newpkg && ln source ${folder}/newpkg/link && ${overflow}`);
+    await a.end("ov1");
+    a.begin("w1", `echo UPDATED_NEWPKG > ${folder}/newpkg/link`);
+    await a.end("w1");
+    await a.gate();
+    expect(a.has("source")).toBe("UPDATED_NEWPKG\n");
+    expect(a.has(folder + "/newpkg/link")).toBe("UPDATED_NEWPKG\n");
+
+    // 2. Hard link in an existing watched subdir `z` created during a real kernel IN_Q_OVERFLOW.
+    a.begin("ov2", `set -e; ln source ${folder}/z/link && ${overflow}`);
+    await a.end("ov2");
+    a.begin("w2", `echo UPDATED_EXISTING > ${folder}/z/link`);
+    await a.end("w2");
+    await a.gate();
+    expect(a.has("source")).toBe("UPDATED_EXISTING\n");
+    expect(a.has(folder + "/z/link")).toBe("UPDATED_EXISTING\n");
+
+    // 3a. Nested .git checkout created during an overflowing command is brought forward at command end.
+    a.begin("ov3a", `set -e; git init -q ${folder}/z && echo important > ${folder}/z/tracked && ${overflow}`);
+    expect(await a.end("ov3a")).toEqual(OK);
+    expect(a.has(folder + "/z/tracked")).toBe("important\n");
+
+    // 3b. New subdir created during an overflowing command is watched for a nested .git made in the next command.
+    a.begin("ov3b", `set -e; mkdir -p ${folder}/newpkg2 && ${overflow}`);
+    await a.end("ov3b");
+    a.begin("git2", `set -e; git init -q ${folder}/newpkg2 && echo important2 > ${folder}/newpkg2/tracked`);
+    expect(await a.end("git2")).toEqual(OK);
+    expect(a.has(folder + "/newpkg2/tracked")).toBe("important2\n");
     await alike(a);
-  }, 20_000);
+  }, 30_000);
+
+  test.each([false, true])("a refused edit in a tool folder survives a cut, cold wake (helper killed: %p), and reaches the keeper without gate", async (killHelper) => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    a.options.rested = rested;
+    await a.place.close();
+    let helper = killHelper ? await a.helper() : undefined;
+    if (!killHelper) await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo last > ${last}
+for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+
+    // Edit z/last plus enough files in node_modules so the changes stay in LATER.
+    a.begin("mod", `set -e
+echo LOCAL_VERSION > ${last}
+for i in $(seq 500); do echo "m$i" > ${folder}/f$i; done`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Rejoin with a filter that cuts the outgoing refusal lot after seal() ran (before got).
+    let cutRefusal = false;
+    let [ours, theirs] = link((head, to) => {
+      if (!to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(last))) {
+        cutRefusal = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    (a.apart ?? a.place).join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.edit({ [a.file(last)]: "STALE_REFUSED_EDIT" });
+    await waitFor(() => cutRefusal, 5_000, "cut on outgoing refusal lot");
+
+    if (killHelper) {
+      // Kill the helper right after seal() sent the lot header (no clean close), then restart and let it rest.
+      helper!.kill("SIGKILL");
+      await helper!.exited;
+      helper = await a.helper();
+      let cutAgain = false;
+      [ours, theirs] = link((head, to) => {
+        if (!to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(last))) {
+          cutAgain = true;
+          return "cut";
+        }
+        return undefined;
+      });
+      a.apart!.join(theirs);
+      a.keeper.join(a.copy.beside(ours, a.record));
+      await waitFor(() => cutAgain, 5_000, "restarted helper retries refusal lot");
+      await waitFor(() => existsSync(rested), 10_000, "rest after helper restart");
+      helper.kill("SIGKILL");
+      await helper.exited;
+      a.apart = undefined;
+    } else {
+      await waitFor(() => existsSync(rested), 10_000, "rest after cut refusal lot");
+      await a.place.close();
+    }
+
+    // Cold boot: the refused path's promise must survive without being re-held into LATER.
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    // Immediately on reconnect (before any command or gate()), our version of the refused path reaches the keeper.
+    await waitFor(() => a.has(last) === "LOCAL_VERSION\n", 5_000, "refused path sent on reconnect");
+    await waitFor(() => {
+      const check = new Database(join(a.options.state, "state.sqlite"), { readonly: true });
+      try {
+        return check.query("SELECT path FROM owed").all().length === 0;
+      } finally {
+        check.close();
+      }
+    }, 5_000, "owed cleared after acknowledgement");
+    a.begin("after", "echo hi > source");
+    expect(await a.end("after")).toEqual({ ...OK, left: "size" });
+    expect(a.has(last)).toBe("LOCAL_VERSION\n");
+    await alike(a);
+  }, 30_000);
+
+  test("prioritize releases pre-wake held parent directories with post-wake children", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo iamfile > ${folder}/z/x
+for i in $(seq 1100); do echo "$i" > ${folder}/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+
+    // Replace file z/x with directory z/x/sub and touch 1100 files so everything enters LATER.
+    a.begin("replace", `set -e
+rm ${folder}/z/x
+mkdir -p ${folder}/z/x/sub
+echo old > ${folder}/z/x/old
+for i in $(seq 1100); do echo "r$i" > ${folder}/f$i; done`);
+    expect(await a.end("replace")).toEqual({ ...OK, left: "size" });
+    // Drain one 1024-entry batch so <1 MiB (including dir z/x and z/x/sub) remains in LATER.
+    const n1 = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(n1), 5_000, "first tool batch");
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+
+    // Rest and cold wake.
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest before cold wake");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    // Create a post-wake file inside the pre-wake LATER directory tree z/x/sub.
+    a.begin("post", `echo fresh > ${folder}/z/x/sub/fresh`);
+    expect(await a.end("post")).toEqual({ ...OK, left: "size" });
+    // Before gate(), z/x must already be replaced with a dir on the keeper alongside z/x/sub/fresh.
+    expect(a.has(folder + "/z/x")).toBeUndefined();
+    expect(a.has(folder + "/z/x/sub/fresh")).toBe("fresh\n");
+    expect(a.copy.tree().find(([p]) => p === `${folder}/z/x`)?.[1]).toBe("dir");
+    expect(a.copy.tree().find(([p]) => p === `${folder}/z/x/sub`)?.[1]).toBe("dir");
+    await alike(a);
+    expect(a.has(folder + "/z/x/old")).toBe("old\n");
+  }, 30_000);
 
   test("slow git check-ignore over 1s still defers on wake, and unknown git never reads as empty", async () => {
     const { a, rested, reads, next } = await sleep();

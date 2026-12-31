@@ -198,6 +198,7 @@ export class State {
     if (next <= got) return;
     this.db.transaction(() => {
       this.db.query("UPDATE op SET left = 0 WHERE left < 0 AND -left <= ?").run(next);
+      if (next === own) this.db.run("DELETE FROM owed");
       this.set({ got: next });
     })();
   }

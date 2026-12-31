@@ -108,6 +108,8 @@ export class Files {
   readonly #waking = new Map<string, Generator<void | "entry">>();
   /** Highest lot from before a cold wake while deferred folders are still unwalked; pre-wake `LATER` rows wait for `#waking`. */
   #wakeLot = 0;
+  /** `owed` paths already released by `seal()` in this process; rows stay in SQLite until the keeper acknowledges `own`. */
+  readonly #sealedOwed = new Set<string>();
   tools?: Root;
   work?: { root: Root; most: Most; part?: Most };
   #workChanged = true;
@@ -293,11 +295,15 @@ export class Files {
   /** It is being sent from now on, with what it owes. Its number. */
   seal(): number {
     const owed = this.state.db.query<{ path: string }, []>("SELECT path FROM owed ORDER BY path").all();
-    if (owed.length) {
-      this.state.db.transaction(() => {
-        for (const { path } of owed) this.#whole(path);
-        this.state.db.run("DELETE FROM owed");
-      })();
+    if (!owed.length) this.#sealedOwed.clear();
+    else {
+      const pending = owed.filter(({ path }) => !this.#sealedOwed.has(path));
+      if (pending.length) {
+        this.state.db.transaction(() => {
+          for (const { path } of pending) this.#whole(path);
+        })();
+        for (const { path } of pending) this.#sealedOwed.add(path);
+      }
     }
     return (this.#sealed = this.state.meta.own);
   }
@@ -335,7 +341,7 @@ export class Files {
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
-  async look(all: boolean, defer?: { work: Root; owner?: Owner }): Promise<boolean> {
+  async look(all: boolean, wake?: { work: Root; owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
     // A second full round only if the first found a reason to; further noticed-only rounds if the last still retried a replaced file or healed dir.
     for (let round = 0; round < 8; round++) {
@@ -348,7 +354,7 @@ export class Files {
         this.notices.take(true);
         // A lost notice during the comparison invalidates even the part already checked.
         this.#clearWaking();
-        if (defer && !this.notices.blind && !(await this.#defer(defer.work, defer.owner))) {
+        if (wake && !round && !this.notices.blind && !(await this.#defer(wake.work, wake.owner))) {
           this.notices.lost = true;
           return false;
         }
@@ -357,7 +363,7 @@ export class Files {
         // Drain our own walk's open/close notices before they can overflow on the next command.
         this.notices.read();
         if (git.changed && this.#waking.size) {
-          const keep = await this.#ignored(defer!.work, defer!.owner, [...this.#waking.keys()]);
+          const keep = await this.#ignored(wake!.work, wake!.owner, [...this.#waking.keys()]);
           if (!keep) {
             this.notices.lost = true;
             return false;
@@ -759,6 +765,7 @@ export class Files {
    * Until that is made, only what really changed there does. */
   keep(path: string): void {
     this.state.db.query("INSERT OR IGNORE INTO owed VALUES (?)").run(path);
+    this.#sealedOwed.delete(path);
     this.lot();
   }
 
@@ -896,7 +903,7 @@ export class Files {
     return ignored(work, owner, folders);
   }
 
-  /** Defer large, wholly ignored folders per folder so wake and overflow recovery don't block the command.
+  /** Defer large, wholly ignored folders per folder on a cold wake so the command doesn't wait.
    * Keep the disk marked as moving until the last comparison, even across a helper crash or short rest. */
   async #defer(work: Root, owner: Owner | undefined): Promise<boolean> {
     const paths = largeFolders(this.#candidates(work, false));
@@ -971,9 +978,8 @@ export class Files {
    * Other edits, gates and command ends can pass between requests for the next batch. */
   async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
     if (!this.#waking.size) return true;
-    const defer = when !== "all" && !("edits" in when) ? { work: this.tools!, owner: when.owner } : undefined;
     // Process changes to the folder and any nested checkouts before consulting the index or resuming a walk.
-    if (!(await this.look(true, defer))) return false;
+    if (!(await this.look(true))) return false;
     for (const [path, walk] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
@@ -1021,10 +1027,28 @@ export class Files {
     db.transaction(() => {
       if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
       else {
+        const postWake = db.query<{ dir: string; name: string }, { path: string; dir: string; name: string; wake: number }>(
+          `SELECT dir, name FROM file WHERE held = ${LATER} AND lot > $wake AND ((dir = $dir AND name = $name) OR ${IN_IT})`,
+        );
+        const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
         for (const path of candidates.keys()) {
           if (keep.has(path)) continue;
-          const only = this.#waking.has(path) ? ` AND lot > ${this.#wakeLot}` : "";
-          if (db.query(`${RELEASE}${only} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.#next() }).changes) this.lot();
+          if (this.#waking.has(path)) {
+            const rows = postWake.all({ path, ...split(path), wake: this.#wakeLot });
+            if (!rows.length) continue;
+            const parents = new Set<string>();
+            for (const { dir } of rows) {
+              for (let d = dir; d === path || d.startsWith(path + "/"); d = split(d).dir) {
+                if (parents.has(d)) break;
+                parents.add(d);
+              }
+            }
+            const lot = this.lot();
+            for (const dir of parents) releaseDir.run({ lot, ...split(dir) });
+            db.query(`${RELEASE} AND lot > $wake AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), wake: this.#wakeLot, lot });
+          } else if (db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.#next() }).changes) {
+            this.lot();
+          }
         }
       }
     })();
