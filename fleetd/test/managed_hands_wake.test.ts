@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Notices } from "../src/managed/hands/notices.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -12,7 +13,7 @@ const first = folder + "/one";
 const last = folder + "/z/last";
 
 /** A real sleep, then a different boot with all the old inode numbers still plausible. */
-async function sleep() {
+async function sleep(extra = "") {
   const a = await setup();
   const rested = join(a.dir, "commands-rested");
   await a.place.close();
@@ -32,6 +33,7 @@ echo one > ${first}
 echo last > ${last}
 echo remove > ${folder}/z/remove
 echo unchanged > ${folder}/z/unchanged
+${extra}
 for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
   expect(await a.end("install")).toEqual(OK);
   await a.gate();
@@ -57,9 +59,15 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
 }
 
 describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
-  async function duringWalk() {
-    const wake = await sleep();
+  async function duringWalk(restoreLink = false) {
+    const wake = await sleep(restoreLink ? `ln source ${last}2` : "");
     const { a, rested, next, reads } = wake;
+    if (restoreLink) {
+      // Preserve the link but give both names a new inode, as on a restored mount.
+      renameSync(a.work, a.work + ".old");
+      expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
+      expect(statSync(a.file("source")).ino).toBe(statSync(a.file(last + "2")).ino);
+    }
     await a.open({ rested });
     let pending = false;
     a.join((head) => {
@@ -72,10 +80,12 @@ describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
     return wake;
   }
 
-  test("a write through a new hard link also updates the tracked source", async () => {
-    const { a, next } = await duringWalk();
-    a.begin("link", `ln source ${last}2`);
-    await a.end("link");
+  test.each(["new", "restored"])("a write through a %s hard link also updates the tracked source", async (kind) => {
+    const { a, next } = await duringWalk(kind === "restored");
+    if (kind === "new") {
+      a.begin("link", `ln source ${last}2`);
+      await a.end("link");
+    }
     a.begin("write", `echo EDITED > ${last}2`);
     await a.end("write");
     for (let i = 0; i < 20 && !a.op("write").home; i++) await next();
@@ -84,13 +94,20 @@ describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
     expect(a.has(last + "2")).toBe("EDITED\n");
   }, 20_000);
 
-  test("a touch before comparison is saved with the new time", async () => {
+  test.each(["intact", "lost"])("a touch before comparison is saved with notices %s", async (notices) => {
     const { a, next } = await duringWalk();
-    a.begin("touch", `touch -d @1600000000 ${last}`);
+    const read = Notices.prototype.read;
+    using loss = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      read.call(this);
+      // Force the same fallback as an inotify overflow, independent of the kernel's queue size.
+      if (notices === "lost" && this.paths.has(a.file(last))) this.lost = true;
+    });
+    a.begin("touch", `touch -d @1600000000 source ${last}`);
     await a.end("touch");
     for (let i = 0; i < 20 && !a.op("touch").home; i++) await next();
     await a.gate();
-    expect(a.copy.tree().find(([path]) => path === last)?.[3]).toBe(statSync(a.file(last)).mtimeMs);
+    const saved = a.copy.tree();
+    for (const name of ["source", last]) expect(saved.find(([path]) => path === name)?.[3]).toBe(statSync(a.file(name)).mtimeMs);
   }, 20_000);
 
   test.each([folder + "/z", "packages/a"])("a new checkout in %s brings its files forward at command end", async (dir) => {

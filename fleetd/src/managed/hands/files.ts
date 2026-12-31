@@ -458,8 +458,8 @@ export class Files {
       sameBytes &&
       (kind === "link" ||
         (was!.mode === mode &&
-          // Once a command can touch an entry mid-comparison, only allow rounding within the same second.
-          ((moved && (!this.#waking.size || this.state.meta.closed === 1 || sameMtime(st.mtimeMs, was!.mtime))) ||
+          // After hello even a full walk following lost notices must preserve a command's timestamp changes.
+          ((moved && (this.state.meta.closed !== 0 || sameMtime(st.mtimeMs, was!.mtime))) ||
             (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
             sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
             (!was!.bytes && path.includes("/.git/objects/")))))
@@ -520,8 +520,9 @@ export class Files {
       const number = lot();
       next.lot = number;
       if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
-      // Its other names have the new bytes too, and no notice says so.
-      if (kind === "file" && st.nlink > 1 && was?.ino === st.ino && was.mtime !== st.mtimeMs) this.notices.lost = true;
+      // Its other names have the new bytes too, and no notice says so. During a deferred walk
+      // this name can still have its pre-restore inode while another already has the new one.
+      if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
     if (kind === "file" && next.bytes > this.state.meta.got) {
       if (!this.tree.readable(path, st)) next.held = UNREAD;
