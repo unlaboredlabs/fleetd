@@ -210,19 +210,28 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: true }, false)).toBe(false);
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, true)).toBe(false);
 
-  // Expanding a folded line anchors its fixed-height toggle row and shifts offset by the exact growth below it across
-  // every VirtualizedList batch (including a tall first relay), and closing restores the thread offset cleanly.
+  // Expanding a folded line tracks the toggle row's own origin (distance from the newest end) across VirtualizedList
+  // batches and clamps to the scroll range, ignoring older pages arriving above the toggle; closing restores offset.
   expect(holdFrom(false, false, undefined)).toBeUndefined();
   expect(holdFrom(false, false, undefined, 0)).toBe(0);
   expect(holdFrom(false, false, undefined, 2)).toBe(2);
-  expect(relayToggleOffset({ open: true, y: 0, length: 3200, atNewest: false }, 4110, 0)).toBe(910);
-  expect(relayToggleOffset({ open: true, y: 0, length: 3200, atNewest: false }, 7190, 0)).toBe(3990);
-  expect(relayToggleOffset({ open: true, y: 0, length: 874, atNewest: false }, 4954, 0)).toBe(4080);
-  expect(relayToggleOffset({ open: true, y: 0, length: 874, atNewest: false }, 874, 0)).toBeUndefined();
-  expect(relayToggleOffset({ open: false, y: 4080, length: 4954, atNewest: true }, 874, 0)).toBe(0);
-  expect(relayToggleOffset({ open: false, y: 3500, length: 8000, atNewest: false }, 6800, 0)).toBe(2300);
-  expect(relayToggleOffset({ open: false, y: 800, length: 8000, atNewest: false }, 6800, 0)).toBe(0);
-  expect(relayToggleOffset({ open: false, y: 3500, length: 8000, atNewest: false }, 8000, 0)).toBeUndefined();
+  const opening = { open: true, y: 0, origin: 100, lastOrigin: 100, atNewest: false };
+  // Batch 0 spacer + batch 1 tall relay below the toggle: shifts by the toggle's own origin delta, clamped to max.
+  expect(relayToggleOffset(opening, 1010, 0, 4110, 874)).toBe(910);
+  expect(relayToggleOffset({ ...opening, lastOrigin: 1010 }, 4090, 0, 7190, 874)).toBe(3990);
+  // Short chat: clamped to content - visible so the toggle and older messages stay at the top of the screen.
+  expect(relayToggleOffset(opening, 1166, 0, 1502, 874)).toBe(628);
+  // An older 60-paragraph page arriving above the toggle grows content from 1502 to 2822 without moving the toggle's
+  // origin (1166): no scroll happens, and even on the same frame as expansion it excludes the older page's height.
+  expect(relayToggleOffset({ ...opening, lastOrigin: 1166 }, 1166, 0, 2822, 874)).toBeUndefined();
+  expect(relayToggleOffset({ ...opening, lastOrigin: 1010 }, 1166, 0, 2822, 874)).toBe(1066);
+  // Expanding a short 2-message run that still fits in the viewport never overscrolls past maxOffset = 0.
+  expect(relayToggleOffset(opening, 260, 0, 874, 874)).toBe(0);
+  // Closing at the newest end returns to 0; closing in the middle shifts back by the toggle's origin drop.
+  expect(relayToggleOffset({ open: false, y: 4080, origin: 4610, lastOrigin: 4610, atNewest: true }, 100, 0, 874, 874)).toBe(0);
+  expect(relayToggleOffset({ open: false, y: 3500, origin: 3600, lastOrigin: 3600, atNewest: false }, 2400, 0, 6800, 874)).toBe(2300);
+  expect(relayToggleOffset({ open: false, y: 800, origin: 2000, lastOrigin: 2000, atNewest: false }, 800, 0, 6800, 874)).toBe(0);
+  expect(relayToggleOffset({ open: false, y: 3500, origin: 3600, lastOrigin: 3600, atNewest: false }, 3600, 0, 8000, 874)).toBeUndefined();
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {

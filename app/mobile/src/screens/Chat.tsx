@@ -170,6 +170,7 @@ interface ThreadActions {
   readonly openMention: (mention: BubbleMention) => void;
   /** Opens or closes a folded bot-to-bot run while keeping the tapped line anchored in view. */
   readonly toggleRelayRun: (run: RelayRun, open: boolean) => void;
+  readonly markRelayRun: (key: string, node: HostInstance | null) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -499,7 +500,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
-  const relayShift = useRef<{ open: boolean; y: number; length: number; atNewest: boolean; until: number } | null>(null);
+  const relayRows = useRef(new Map<string, HostInstance>());
+  const relayShift = useRef<{ key: string; open: boolean; y: number; origin: number; lastOrigin: number; atNewest: boolean; until: number } | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   const filledFrom = useRef<string | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
@@ -509,9 +511,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     const shift = relayShift.current;
     if (shift !== null) {
       if (Date.now() > shift.until) relayShift.current = null;
-      else {
-        const to = relayToggleOffset(shift, length, newestEnd());
-        if (to !== undefined) list.current?.scrollToOffset({ offset: to, animated: false });
+      else if (!shift.open && shift.atNewest) {
+        list.current?.scrollToOffset({ offset: newestEnd(), animated: false });
+      } else {
+        const node = relayRows.current.get(shift.key);
+        const place = node === undefined ? undefined : placeOf(node);
+        if (place !== undefined) {
+          const to = relayToggleOffset(shift, place.y, newestEnd(), place.content, place.visible);
+          shift.lastOrigin = place.y;
+          if (to !== undefined) list.current?.scrollToOffset({ offset: to, animated: false });
+        }
       }
     }
     if (newestFirst.length > 0) markFirstScreenPainted();
@@ -1033,14 +1042,23 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           else navigation.navigate("Chat", { key: mention.chatKey });
         }
       },
+      markRelayRun: (key, node) => {
+        if (node === null) relayRows.current.delete(key);
+        else relayRows.current.set(key, node);
+      },
       toggleRelayRun: (run, open) => {
         cancelAnimationFrame(relayToggle.current.frame);
         cancelAnimationFrame(relayToggle.current.clear);
         const at = now.current.newestFirst.findIndex((r) => r.t === "relayRun" && r.run.key === run.key);
+        const node = relayRows.current.get(run.key);
+        const place = node === undefined ? undefined : placeOf(node);
         if (!open) {
           setRelayHold(null);
           const atNewestRow = at >= 0 && now.current.newestFirst[0]?.id === run.ids[run.ids.length - 1];
-          relayShift.current = { open: false, y: scrolled.current.y, length: scrolled.current.length, atNewest: atNewestRow, until: Date.now() + 400 };
+          relayShift.current =
+            atNewestRow || place !== undefined
+              ? { key: run.key, open: false, y: scrolled.current.y, origin: place?.y ?? 0, lastOrigin: place?.y ?? 0, atNewest: atNewestRow, until: Date.now() + 400 }
+              : null;
           if (atNewestRow) {
             setHeldAt(null);
             setAwayFrom(null);
@@ -1056,9 +1074,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           setRelayRunOpen(run, true);
           return;
         }
-        // Snapshot the pre-open offset and content length so every batch of expanded rows (including tall relays
-        // mounted after VirtualizedList's initial spacer) shifts offset by the exact growth below the toggle line.
-        relayShift.current = { open: true, y: scrolled.current.y, length: scrolled.current.length, atNewest: false, until: Date.now() + 1000 };
+        // Snapshot the toggle row's pre-open origin (distance from the newest end) so every batch of expanded rows
+        // below it shifts offset by the toggle row's actual move, ignoring older pages arriving above the toggle.
+        relayShift.current =
+          place === undefined
+            ? null
+            : { key: run.key, open: true, y: scrolled.current.y, origin: place.y, lastOrigin: place.y, atNewest: false, until: Date.now() + 1000 };
         // Arm maintainVisibleContentPosition on the fixed-height toggle row for one frame before expanding so its
         // first layout pass also holds the toggle line without a frame of drift.
         setRelayHold(at);
@@ -1712,6 +1733,28 @@ interface RowProps {
 const sameProps = (a: RowProps, b: RowProps): boolean =>
   a.chatKey === b.chatKey && a.title === b.title && a.project === b.project && a.simple === b.simple && a.me === b.me && a.canAnswer === b.canAnswer && a.asks === b.asks && a.actions === b.actions && a.lit === b.lit && a.pinned === b.pinned && a.enter === b.enter && a.reduce === b.reduce && a.onLayout === b.onLayout && a.mark === b.mark && sameRow(a.row, b.row);
 
+/** Fixed-height folded-run toggle row wrapped in a host view so placeOf can track its distance from the newest end. */
+function RelayRunRow({
+  run,
+  open,
+  afterRelay,
+  onToggle,
+  onMark,
+}: {
+  run: RelayRun;
+  open: boolean;
+  afterRelay: boolean;
+  onToggle: ThreadActions["toggleRelayRun"];
+  onMark: ThreadActions["markRelayRun"];
+}) {
+  const ref = useCallback((node: HostInstance | null) => onMark(run.key, node), [onMark, run.key]);
+  return (
+    <View ref={ref} collapsable={false}>
+      <RelayRunLine run={run} open={open} afterRelay={afterRelay} onToggle={onToggle} />
+    </View>
+  );
+}
+
 /** Time header row: the only row that subscribes to the minute clock ("Today" -> "Yesterday"). */
 function TimeRow({ at }: { at: string }) {
   const t = useTheme();
@@ -1740,7 +1783,7 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
   if (row.t === "relayRun") {
-    return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onToggle={actions.toggleRelayRun} />;
+    return <RelayRunRow run={row.run} open={row.open} afterRelay={row.afterRelay === true} onToggle={actions.toggleRelayRun} onMark={actions.markRelayRun} />;
   }
   const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {

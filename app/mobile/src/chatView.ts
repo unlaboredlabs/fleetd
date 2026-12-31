@@ -953,24 +953,27 @@ export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefi
   anchor !== undefined ? anchor : away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
 
 /**
- * Where to put an inverted thread's offset while a bot-to-bot run opens or closes:
- * - Opening shifts by how much content grew below the fixed-height toggle line (including across VirtualizedList's
- *   lazy batch mounts when a tall first relay replaces an initial spacer), keeping the toggle line and older messages
- *   in place.
- * - Closing returns to `newest` when the run sits at the newest end, or shifts back by how much content shrank.
+ * Where to put an inverted thread's offset while a bot-to-bot run opens or closes, from the toggle row's actual origin
+ * (`afterOrigin`, distance from the newest end) rather than total content height:
+ * - Opening shifts by how far the toggle row moved away from the newest end across VirtualizedList's lazy batch mounts
+ *   (clamped to the scroll range), so older pages arriving above the toggle row leave its origin unchanged and never
+ *   push the toggle line offscreen.
+ * - Closing returns to `newest` when the run sits at the newest end, or shifts back by how far the toggle row moved
+ *   toward the newest end.
  */
 export const relayToggleOffset = (
-  before: { readonly open: boolean; readonly y: number; readonly length: number; readonly atNewest: boolean },
-  afterLength: number,
+  before: { readonly open: boolean; readonly y: number; readonly origin: number; readonly lastOrigin: number; readonly atNewest: boolean },
+  afterOrigin: number,
   newest: number,
+  content: number,
+  visible: number,
 ): number | undefined => {
-  if (before.open) {
-    const grew = afterLength - before.length;
-    return grew > 0.5 ? Math.max(newest, before.y + grew) : undefined;
-  }
-  if (before.atNewest) return newest;
-  const shrunk = before.length - afterLength;
-  return shrunk > 0.5 ? Math.max(newest, before.y - shrunk) : undefined;
+  if (!before.open && before.atNewest) return newest;
+  if (Math.abs(afterOrigin - before.lastOrigin) <= 0.5) return undefined;
+  const delta = afterOrigin - before.origin;
+  if (before.open ? delta <= 0.5 : delta >= -0.5) return undefined;
+  const max = Math.max(newest, content - visible);
+  return Math.min(max, Math.max(newest, before.y + delta));
 };
 
 /** The lead's messages that came in after `seq` (the button down's count), or none without one. */
