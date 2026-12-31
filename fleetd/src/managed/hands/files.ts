@@ -203,7 +203,12 @@ export class Files {
   #touch(path: string, dir?: string): void {
     const work = this.tree.roots[0];
     if (!work) return;
-    const folder = toolFolder(work, dir ?? split(path).dir) ?? toolFolder(work, path);
+    let folder = toolFolder(work, dir ?? split(path).dir) ?? toolFolder(work, path);
+    // toolFolder skips Git metadata, but fitWork counts it inside a waiting folder.
+    if (!folder && this.#waking.size) {
+      const git = path.indexOf("/.git/", work.length);
+      if (git > work.length) folder = toolFolder(work, path.slice(0, git));
+    }
     if (folder) {
       this.#dirtyTools.add(folder);
       this.#wakingSize.delete(folder);

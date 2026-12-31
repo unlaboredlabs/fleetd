@@ -1684,6 +1684,22 @@ while [ ! -f ${releaseFlag} ]; do sleep 0.02; done`);
     await alike(a);
   }, 25_000);
 
+  test("a growing nested .git counts toward the work limit while its tool folder is still waiting", async () => {
+    const { a, rested } = await sleep("echo build/ >> .gitignore; mkdir build; truncate -s 512K build/out");
+    using fit = spyOn(Files.prototype, "fitWork");
+    await a.open({ rested, workMost: { bytes: 2 << 20, things: 100_000 } });
+    const files = fit.mock.contexts[0] as Files;
+    // Measure once with the new checkout, then again before the deferred comparison resumes.
+    mkdirSync(a.file(folder + "/.git"));
+    await files.look(true);
+    await files.fitWork(undefined);
+    expect(files.stays()).toEqual([]);
+    writeFileSync(a.file(folder + "/.git/pack"), Buffer.alloc(1 << 20));
+    await files.look(true);
+    await files.fitWork(undefined);
+    expect(files.stays()).toEqual([a.file("build")]);
+  });
+
   test.each(["grow", "shrink"])("awake notice loss after tool-folder %s does not use stale meta.deferred in fitWork", async (mode) => {
     const a = await setup();
     const rested = join(a.dir, "commands-rested");
