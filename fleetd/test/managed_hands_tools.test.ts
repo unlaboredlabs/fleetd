@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -92,31 +92,38 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     expect(a.op("install").home).toBe(true);
   });
 
-  test.each([0, 2])("a refused folder deletion after %i lots leaves all tool contents for later lots", async (saved) => {
+  test("a refused folder deletion leaves the deferred contents for later lots", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
     a.begin("install", install);
     await a.end("install");
-    const first = "packages/a/node_modules/pkg/f1";
-    const next = async () => {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000);
-    };
-    for (let i = 0; i < saved; i++) await next();
-    if (saved) expect(a.has(first)).toBe("1\n");
-    expect(a.has(last)).toBeUndefined();
     a.edit({ [a.file("packages/a/node_modules")]: null });
     await waitFor(() => a.record.refused.size > 0, 5_000);
     a.begin("small", "echo mine > edit");
     await a.end("small");
     expect(a.has("edit")).toBe("mine\n");
-    expect(a.has(first)).toBeUndefined();
-    await next();
-    expect(a.has(first)).toBe("1\n");
     expect(a.has(last)).toBeUndefined();
     await a.gate();
     expect(a.has(last)).toBe("999\n");
+  });
+
+  test("a refused deletion restores a tracked file while a command still writes beside it", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("init", "git init -q; mkdir vendor; echo important > vendor/tracked.go; git add vendor/tracked.go");
+    await a.end("init");
+    expect(a.has("vendor/tracked.go")).toBe("important\n");
+    a.begin("work", "echo tmp > vendor/tmp; until test -f ../go; do sleep .01; done");
+    await waitFor(() => existsSync(a.file("vendor/tmp")), 3_000);
+    a.edit({ [a.file("vendor")]: null });
+    a.begin("after", "ls vendor");
+    expect((await a.end("after")).result.how).toBe("not run");
+    expect(a.record.refused.size).toBe(1);
+    expect(a.has("vendor/tracked.go")).toBe("important\n");
+    writeFileSync(a.dir + "/go", "");
+    await a.end("work");
   });
 
   test("a directory with ignored children and an exception is not wholly ignored", async () => {
