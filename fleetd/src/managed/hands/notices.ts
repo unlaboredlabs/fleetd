@@ -25,6 +25,8 @@ export class Notices {
   readonly #buffer = Buffer.alloc(256 << 10);
   /** Paths to look at. */
   readonly paths = new Map<string, Change>();
+  /** A replacement can give a directory the same FUSE node ID, even while the old one is open. */
+  readonly #foldersChanged = new Map<string, { first: number; last: number }>();
   /** Files opened that weren't closed since, by their folder's watch and their name. */
   readonly #open = new Set<string>();
   /** Some notices were lost, or a folder has no watch: only a look at everything finds what changed. */
@@ -43,6 +45,25 @@ export class Notices {
     this.paths.set(path, Math.max(change, this.paths.get(path) ?? 0) as Change);
   }
 
+  /** Keep notices for the entire subtree while its name is changing. At command end take everything. */
+  take(all: boolean): [string, Change][] {
+    const now = Date.now();
+    for (const [path, { first, last }] of this.#foldersChanged) {
+      if (all || now - last >= 200 || now - first >= 30_000) this.#foldersChanged.delete(path);
+    }
+    const ready: [string, Change][] = [];
+    next: for (const [path, change] of this.paths) {
+      if (this.#foldersChanged.size) {
+        for (let at = path; at; at = at.slice(0, at.lastIndexOf("/"))) {
+          if (this.#foldersChanged.has(at)) continue next;
+        }
+      }
+      ready.push([path, change]);
+      this.paths.delete(path);
+    }
+    return ready;
+  }
+
   /** The files that nobody closed since they were opened. One more may have them open: two notices in a row that say the
    * same come as one, so they can't be counted. */
   *open(): Iterable<string> {
@@ -55,6 +76,7 @@ export class Notices {
   }
 
   read(): void {
+    const now = Date.now();
     if (this.#blind) this.lost = true;
     for (;;) {
       let n: number;
@@ -80,7 +102,13 @@ export class Notices {
           // Without a name it is of the watched folder itself, and its own folder says the same.
           if (mask & IN.OPEN && size && !(mask & IN.ISDIR)) this.#open.add(`${wd}/${name}`);
           else if (mask & LET_GO) this.#open.delete(`${wd}/${name}`);
-          if (folder !== undefined && size && mask & CHANGED) this.add(`${folder}/${name}`, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
+          if (folder !== undefined && size && mask & CHANGED) {
+            const path = `${folder}/${name}`;
+            if (mask & IN.ISDIR && mask & (IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO)) {
+              this.#foldersChanged.set(path, { first: this.#foldersChanged.get(path)?.first ?? now, last: now });
+            }
+            this.add(path, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
+          }
         }
         at += HEAD + size;
       }
