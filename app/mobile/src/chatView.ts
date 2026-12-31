@@ -510,6 +510,17 @@ export const foldedRunOf = (rows: readonly ThreadRow[], messageId: string, openR
 };
 
 /**
+ * Whether a thread whose loaded page folded shorter than its viewport should read an older page on its own, so a long
+ * folded bot-to-bot run never leaves blank space above it while older history exists.
+ */
+export const needsOlderToFill = (
+  contentHeight: number,
+  viewportHeight: number,
+  chat: { readonly loaded: boolean; readonly hasOlder: boolean; readonly loadingOlder: boolean },
+  blocked: boolean,
+): boolean => !blocked && chat.loaded && chat.hasOlder && !chat.loadingOlder && viewportHeight > 0 && contentHeight > 0 && contentHeight < viewportHeight;
+
+/**
  * The rows with each given screen's card where it stands (the few asking for the person now: screen.ts chatScreens):
  * after the last message before it, the newest after the newest message. One before the oldest message
  * read waits for its page, unless there are no older ones. Nothing pins a screen over the composer: the thread scrolls

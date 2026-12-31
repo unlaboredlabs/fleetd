@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, isBotRelay, needsOlderToFill, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -497,12 +497,26 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
+  const [contentHeight, setContentHeight] = useState(0);
+  const filledFrom = useRef<string | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
+    setContentHeight((prev) => (Math.abs(prev - length) < 1 ? prev : length));
     if (newestFirst.length > 0) markFirstScreenPainted();
     if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length, sends?.length ?? 0);
   };
+  // If the loaded page folds shorter than the screen (e.g. mostly folded bot-to-bot runs) while older messages exist,
+  // FlatList's onEndReached may not fire on its own; fetch older pages until the viewport is filled.
+  const oldestSeq = chat.messages[0]?.seq;
+  useEffect(() => {
+    if (oldestSeq === undefined) return;
+    const mark = `${chatKey}:${String(oldestSeq)}`;
+    if (filledFrom.current === mark) return;
+    if (!needsOlderToFill(contentHeight, height, chat, win !== undefined || olderError !== undefined)) return;
+    filledFrom.current = mark;
+    void session.loadOlder(chatKey);
+  }, [contentHeight, height, chat.loaded, chat.hasOlder, chat.loadingOlder, win, olderError, oldestSeq, session, chatKey]);
   // Set by a send until the thread reaches the newest end, or the reader takes it with a drag.
   const following = useRef(false);
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
