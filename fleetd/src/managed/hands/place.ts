@@ -161,6 +161,7 @@ type Asked = {
   sleep?: boolean;
   /** The newest of our lots it has, and the one on its way. */
   own: number;
+  large?: { path: string; lot: number };
   lot?: { no: number; pieces: Generator<Framed<Lot>, void> };
   /** Operations it follows, up to where. */
   ops: Map<string, { sent: Two; ended: boolean }>;
@@ -191,6 +192,7 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
+  readonly #interrupted = new Map<string, number>();
   #applying = false;
   #turn: Promise<void> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
@@ -480,8 +482,8 @@ export class Place {
             if (!m.sleep && m.tools === "next" && this.#files.tools) {
               incomplete = !(await this.#files.compare("next"));
               if (incomplete) return;
-              this.#files.nextTools();
-              if (this.#files.pending && !this.#notices.lost) return;
+              asked.large = this.#files.nextTools();
+              if ((asked.large || this.#files.pending) && !this.#notices.lost) return;
             }
             ({ incomplete } = await this.#look(new Set(), !m.sleep && !!m.tools));
           });
@@ -496,7 +498,7 @@ export class Place {
         } else {
           asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
         }
-        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...(this.#files.pending && { tools: true }) } });
+        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...((asked.large || this.#files.pending) && { tools: true }) } });
         return asked.wake();
       }
       case "begin":
@@ -886,7 +888,23 @@ export class Place {
     this.#files.fit(this.options.part);
     // A group of simultaneous exits must not count each other, nor their own surviving children.
     const concurrent = this.#files.ignored && [...this.#runs].some(([op, run]) => !running.has(op) && run.running());
+    // A new piece zero replaces an unfinished lot. Recheck Git below before promising the
+    // result. Even a growing file gets an uninterrupted turn a minute after its first restart.
+    const asked = this.#asked;
+    if (asked?.large) {
+      const file = asked.large;
+      asked.large = undefined;
+      const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
+      if (later && concurrent && now - since < 60_000 && this.#files.rehold(file)) {
+        this.#interrupted.set(file.path, since);
+        if (asked.lot && asked.lot.no >= file.lot) {
+          asked.lot.pieces.return();
+          asked.lot = undefined;
+        }
+      } else this.#interrupted.delete(file.path);
+    }
     await this.#files.prioritize(owner, later, concurrent);
+    if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
@@ -1041,6 +1059,11 @@ export class Place {
       asked.own = asked.lot.no;
       asked.lot = undefined;
       return true;
+    }
+    // Once the last piece goes on the wire the keeper may already have committed this lot.
+    if (value.message.last && asked.large && asked.lot.no >= asked.large.lot) {
+      this.#interrupted.delete(asked.large.path);
+      asked.large = undefined;
     }
     if (this.#runs.size) this.#streamed += value.data.length;
     await this.#say(asked.link, value.message, value.data);

@@ -543,7 +543,7 @@ export class Files {
       else if (unread) next.held = 0;
     }
     if (waits && next.held !== UNREAD) next.held = WAITS;
-    else if (!next.held && next.lot && this.#candidate(dir)) next.held = LATER;
+    else if (!next.held && !sameBytes && next.lot && this.#candidate(dir)) next.held = LATER;
     this.#put.run(next);
     return false;
   }
@@ -866,13 +866,16 @@ export class Files {
 
   /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
    * whole directory forward. Small changes go with the command even when they are ignored. */
-  async prioritize(owner: Owner | undefined, later: boolean, concurrent = false): Promise<void> {
+  async prioritize(owner: Owner | undefined, later: boolean, concurrent: boolean | "stream" = false): Promise<void> {
     this.#unchecked = false;
     if (!this.#later) return;
     const { db } = this.state;
     const work = this.tools;
-    const candidates = later && work ? this.#candidates(work, true, this.ignored && concurrent) : new Map<string, number>();
-    const keep = work ? await this.#ignored(work, owner, largeFolders(candidates)) : new Set<string>();
+    const candidates = later && work ? this.#candidates(work, true, this.ignored && !!concurrent) : new Map<string, number>();
+    // A series of small writes may grow into a large folder across many ticks. Only apply the
+    // size threshold at an end, when small changes must travel with the command.
+    const paths = concurrent === "stream" ? [...candidates.keys()] : largeFolders(candidates);
+    const keep = work ? await this.#ignored(work, owner, paths) : new Set<string>();
     if (!keep.size) {
       db.query(RELEASE).run({ lot: this.lot() });
       return;
@@ -891,11 +894,10 @@ export class Files {
   /** Keep streaming ordinary changes during a long command without polling Git on idle ticks.
    * True when a background copy must start even if the command never ends. */
   async stream(owner: Owner | undefined): Promise<boolean> {
-    const pending = this.ignored && this.pending;
     await this.look(false);
     if (!this.#unchecked) return false;
-    await this.prioritize(owner, true, true);
-    return !pending && this.pending;
+    await this.prioritize(owner, true, "stream");
+    return this.pending;
   }
 
   /** One outgoing entry covers the whole removal, including when a refused edit brings it
@@ -905,11 +907,11 @@ export class Files {
   }
 
   /** One short lot, or one file if larger. Commit its number and rows together so a cut repeats at most this lot. */
-  nextTools(): void {
+  nextTools(): { path: string; lot: number } | undefined {
     const { db } = this.state;
     const rows = db.query<Pick<Row, "dir" | "name" | "size" | "kind">, []>(`SELECT dir, name, size, kind FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();
     const update = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
-    db.transaction(() => {
+    return db.transaction(() => {
       if (!rows.length) return;
       const lot = this.lot();
       let bytes = 0;
@@ -921,8 +923,15 @@ export class Files {
         if (bytes && bytes + size > 4 << 20) break;
         bytes += size;
         update.run({ lot, dir, name });
+        if (this.ignored && kind === "file" && size > LIMITS.dataBytes) return { path: pathOf({ dir, name }), lot };
       }
     })();
+  }
+
+  /** Only the file just released for background copying, or its newer, still pending version. */
+  rehold({ path, lot }: { path: string; lot: number }): boolean {
+    return !!this.state.db.query(`UPDATE file SET held = ${LATER} WHERE dir = $dir AND name = $name
+      AND kind = 'file' AND ((held = 0 AND lot = $lot) OR held = ${LATER})`).run({ ...split(path), lot }).changes;
   }
 
   /** The folder kept in part that `path` is in. */
