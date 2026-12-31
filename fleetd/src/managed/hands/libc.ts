@@ -77,6 +77,11 @@ export const setFsGroup = (gid: number): number => libc().setfsgid(gid);
 export function setGroups(): void {
   if (libc().setgroups(0, null) !== 0) throw new Error("the groups can't be changed");
 }
+const SETGROUPS = process.arch === "x64" ? 116 : process.arch === "arm64" ? 159 : -1;
+/** Leaves this thread in no supplementary group, directly through the kernel so glibc never signals other threads. */
+export function clearGroups(): void {
+  if (SETGROUPS < 0 || Number(libc().syscall(SETGROUPS, 0, null, null, 0)) !== 0) throw new Error("the groups can't be changed");
+}
 
 /** This thread's rights: those it uses, may use and hands on, 32 of them to a number, and then the same of the rest. */
 const HEAD = new Uint32Array([0x20080522, 0]);

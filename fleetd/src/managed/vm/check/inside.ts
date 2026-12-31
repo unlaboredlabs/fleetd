@@ -1215,6 +1215,62 @@ await wall("small edits save on a nearly full disk, a completely full disk repor
   }
 });
 
+await wall("a second agent starting while the first works as its owner leaves both alive", async () => {
+  const wait = async (what: string, ready: () => boolean, ms = 15_000) => {
+    for (const end = Date.now() + ms; !ready(); await Bun.sleep(10)) must(Date.now() < end, what);
+  };
+  const openPlace = async (pair: Pair) => {
+    const place = await Place.open({
+      disk: pair.agent, state: pair.files.state, files: [{ path: pair.work, dir: pair.files.work }], owner: pair.owner,
+      cgroup: pair.command.cgroup, output: { path: OUTPUT_IN_BOX, dir: pair.files.output },
+      launch: ({ argv }, leaf) => ({ argv: pair.command.command(argv, { cgroup: leaf.dir }), env: BOX_ENV }),
+    });
+    const record = new FakeRecord(pair.agent);
+    const keeper = new FakeKeeper(record);
+    const [a, b] = link();
+    place.join(a);
+    keeper.join(b);
+    return { place, record, keeper };
+  };
+  const one = await openPlace(agents[0]!.pair);
+  let two: Awaited<ReturnType<typeof openPlace>> | undefined;
+  try {
+    // Agent one works as its owner, driving JIT and GC inside User.as() so engine threads inherit empty caps.
+    one.keeper.edit({ [`${agents[0]!.pair.work}/from-one`]: "first\n" });
+    await wait("agent one first edit", () => one.record.us === one.record.lot);
+    const user = new User(agents[0]!.pair.owner);
+    user.as(() => {
+      const hot = (n: number) => {
+        let s = 0;
+        for (let i = 0; i < n; i++) s = (s + i * 3) | 0;
+        return s;
+      };
+      let acc = 0;
+      for (let k = 0; k < 2000; k++) acc += hot(1000);
+      const objs: unknown[] = [];
+      for (let i = 0; i < 100_000; i++) objs.push({ i, pair: [i, acc] });
+      Bun.gc(true);
+      if (acc === -1) console.error(objs.length);
+    });
+    // Agent two starts its Place (new Tree -> new User) while agent one is live.
+    two = await openPlace(agents[1]!.pair);
+    two.keeper.edit({ [`${agents[1]!.pair.work}/from-two`]: "second\n" });
+    await wait("agent two edit", () => two!.record.us === two!.record.lot);
+    two.keeper.begin("read-two", ["cat", "from-two"], { cwd: agents[1]!.pair.work });
+    await wait("agent two read", () => !!two!.record.ops.get("read-two")?.end);
+    same(two.record.output("read-two")[0], "second\n", "agent two output");
+    // Agent one goes on cleanly.
+    one.keeper.edit({ [`${agents[0]!.pair.work}/from-one`]: "still-going\n" });
+    await wait("agent one second edit", () => one.record.us === one.record.lot);
+    one.keeper.begin("read-one", ["cat", "from-one"], { cwd: agents[0]!.pair.work });
+    await wait("agent one read", () => !!one.record.ops.get("read-one")?.end);
+    same(one.record.output("read-one")[0], "still-going\n", "agent one output");
+  } finally {
+    await two?.place.close();
+    await one.place.close();
+  }
+});
+
 await wall("nothing of an agent is left once all have ended", async () => {
   for (const agent of agents) await agent.end();
   same(all.all(), [], "pairs");
