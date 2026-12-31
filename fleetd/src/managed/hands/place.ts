@@ -352,7 +352,18 @@ export class Place {
       await this.#files.alone(async () => {});
       for (const run of this.#runs.values()) run.over();
       try {
-        this.#state.close(await this.#sync());
+        let saved = false;
+        try {
+          if (!this.#badFds.size && !this.#poisoned) this.#files.saveDeferred(this.options.files[0]!);
+          else this.#state.set({ deferred: "" });
+          saved = true;
+        } catch (error) {
+          if (!isDiskFull(error)) {
+            this.#state.close(false);
+            throw error;
+          }
+        }
+        this.#state.close(saved && (await this.#sync()));
       } catch (error) {
         if (!isDiskFull(error)) throw error;
       } finally {
@@ -391,6 +402,19 @@ export class Place {
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
       if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete) {
+        try {
+          this.#state.ensureIndexes();
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+        }
+        try {
+          this.#files.saveDeferred(this.options.files[0]!);
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+          incomplete = true;
+        }
+      }
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.

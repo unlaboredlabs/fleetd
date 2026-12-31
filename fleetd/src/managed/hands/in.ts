@@ -244,7 +244,7 @@ export class Incoming {
     for (let tries = 1; ; tries++) {
       yield;
       // Whatever runs here may have changed something since the last one.
-      yield* this.files.caughtUp();
+      yield* this.files.caughtUp(path);
       try {
         return yield* work();
       } catch (e) {
