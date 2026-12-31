@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, foldedRunOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -146,6 +146,55 @@ it("puts a chat come back to at its newest end only where it was there, and neve
   // Up the thread: left there, unless the keyboard that made the room under it is gone.
   expect(returnOffset(900, 0, true)).toBeUndefined();
   expect(returnOffset(-150, 0, true)).toBe(0);
+});
+
+it("collapses a folded bot-to-bot relay run to one row so older messages stay in view", () => {
+  const ref = { machineId: "devbox", projectId: "shop" };
+  const msg = (seq: number, author: "human" | "lead" | "agent", text: string, minute: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    messageId: `m${String(seq)}`,
+    projectRef: ref,
+    seq,
+    author,
+    text,
+    state: "final",
+    createdAt: `2026-12-31T15:${String(minute).padStart(2, "0")}:00Z`,
+    ...extra,
+  });
+  const relay = (seq: number, minute: number, incoming: boolean): ChatMessage =>
+    msg(seq, "agent", `Relay ${String(seq)}`, minute, incoming ? { by: "QA", lead: { handle: "qa" } } : { by: "Shop", lead: { handle: "shop", to: "QA" } });
+  const base = [msg(1, "human", "How is the release?", 0), msg(2, "lead", "Ready to ship.", 1)];
+  const relays = Array.from({ length: 15 }, (_, i) => relay(3 + i, 2 + i, i % 2 === 0));
+  const items = chatItems({ ...emptyChat, messages: [...base, ...relays] }, []);
+
+  // Folded: all 15 relays become one row, right beside the lead's answer (no hidden zero-height rows).
+  const folded = selectThread(undefined, undefined, "owner", [], false)(items).newestFirst;
+  expect(folded.filter((r) => r.t === "item" && r.relays?.head === false)).toEqual([]);
+  expect(folded[0]).toMatchObject({ t: "item", item: { id: "m3" }, relays: { key: "m3", bot: "QA", head: true, lastSeq: 17 } });
+  expect(folded[0]?.t === "item" ? folded[0].relays?.ids.length : 0).toBe(15);
+  expect(folded[1]).toMatchObject({ t: "item", item: { id: "m2" } });
+  // Seeing the folded line marks every message in the run read.
+  expect(seenSeq([folded[0]!])).toBe(17);
+  // Jumping to any message inside the folded run finds the run to open first.
+  const run = foldedRunOf(folded, "m15");
+  expect(run).toMatchObject({ key: "m3", bot: "QA", head: true });
+  expect(foldedRunOf(folded, "m2")).toBeUndefined();
+
+  // Expanded: all 15 rows appear, and closing folds them back to 1.
+  const openRuns = new Set([run!.key]);
+  const expanded = selectThread(undefined, undefined, "owner", [], false, openRuns)(items).newestFirst;
+  expect(expanded.filter((r) => r.t === "item" && r.relays?.key === "m3")).toHaveLength(15);
+  expect(expanded[0]).toMatchObject({ t: "item", item: { id: "m17" }, relays: { key: "m3", head: false } });
+  expect(expanded[14]).toMatchObject({ t: "item", item: { id: "m3" }, relays: { key: "m3", head: true } });
+  expect(expanded[15]).toMatchObject({ t: "item", item: { id: "m2" } });
+  expect(foldedRunOf(expanded, "m15", openRuns)).toBeUndefined();
+
+  // A screen card in the middle of a folded run still splits it into two folded runs around the card.
+  const split = selectThread(undefined, undefined, "owner", [{ id: "s1", at: "2026-12-31T15:08:30Z" }], false)(items).newestFirst;
+  expect(split.filter((r) => r.t === "item" && r.relays?.head === false)).toEqual([]);
+  const screenAt = split.findIndex((r) => r.t === "screen");
+  expect(screenAt).toBe(1);
+  expect(split[0]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
+  expect(split[2]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {

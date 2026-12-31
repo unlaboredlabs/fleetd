@@ -35,6 +35,7 @@ const opened = new Set<string>();
  * text on its own row), so a tap on the line shows them all.
  */
 const runsOpen = new Set<string>();
+let openRunsSnapshot: ReadonlySet<string> = new Set();
 const runListeners = new Set<() => void>();
 const onRuns = (l: () => void) => {
   runListeners.add(l);
@@ -46,7 +47,14 @@ const setRunOpen = (run: RelayRun, open: boolean) => {
     // Its texts mount open: tapped to read them, the person shouldn't tap each again.
     for (const id of run.ids) opened.add(id);
   } else runsOpen.delete(run.key);
+  openRunsSnapshot = new Set(runsOpen);
   for (const l of runListeners) l();
+};
+/** The currently expanded bot-to-bot runs, so the thread omits hidden rows while a run is folded. */
+export const useOpenRelayRuns = (): ReadonlySet<string> => useSyncExternalStore(onRuns, () => openRunsSnapshot);
+/** Expands a folded bot-to-bot run (for a search hit, pin or link into one of its texts). */
+export const openRelayRun = (run: RelayRun): void => {
+  if (!runsOpen.has(run.key)) setRunOpen(run, true);
 };
 const useRunOpen = (run: RelayRun | undefined): boolean => useSyncExternalStore(onRuns, () => run !== undefined && runsOpen.has(run.key));
 

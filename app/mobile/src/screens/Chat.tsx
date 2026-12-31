@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -89,7 +89,7 @@ import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { BotCard } from "./BotCard";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
-import { BotRelayRow } from "./BotRelay";
+import { BotRelayRow, openRelayRun, useOpenRelayRuns } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { oneWait, Typing, type TypedCard } from "../ui/typing";
@@ -323,7 +323,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const asking = screens?.filter((s) => inChat(s) && !asked.has(askOf(s))) ?? [];
   if (asking.length > 0) setAsked(new Set([...asked, ...asking.map(askOf)]));
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
-  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
+  const openRuns = useOpenRelayRuns();
+  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns), [worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns]);
   const { newestFirst, openAsks, openWords, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
   const deletedBy = slice?.deletedBy;
@@ -717,9 +718,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
     // Landed on in a window just read: drawn there at once, as the thread around it is new.
     const fresh = found !== undefined && win?.at === found;
+    const target = found;
+    if (target !== undefined) {
+      const run = foldedRunOf(newestFirst, target, openRuns);
+      if (run !== undefined) {
+        openRelayRun(run);
+        return;
+      }
+    }
     const first = landed.current === null;
     landed.current = wanted;
-    const target = found;
     if (target === undefined && !first) {
       setAwayFrom(null);
       toNewest();
@@ -743,7 +751,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       if (target !== undefined) setLit(target);
       else if (unreadFrom !== undefined) setAwayFrom(unreadFrom);
     }, 50);
-  }, [messageId, requestId, tap, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce]);
+  }, [messageId, requestId, tap, unreadFrom, chat.loaded, opening, newestFirst, items, top, composerHeight, chat.hasOlder, chat.error, olderError, chat.loadingOlder, session, chatKey, win?.at, reduce, openRuns]);
   // Never hidden for long, wherever it got to.
   useEffect(() => {
     if (!moving) return;
@@ -857,8 +865,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
 
   // What the actions read, as of the last draw.
-  const now = useRef({ items, title, send, scrollToRow, chatKey, closeWindow, beside });
-  now.current = { items, title, send, scrollToRow, chatKey, closeWindow, beside };
+  const now = useRef({ items, newestFirst, openRuns, title, send, scrollToRow, chatKey, closeWindow, beside });
+  now.current = { items, newestFirst, openRuns, title, send, scrollToRow, chatKey, closeWindow, beside };
   // A jump to a message further back than the chat holds: made once the thread has drawn it (the
   // page around it read first, chatView.ts FarWindow). One that can't be read is said, and the thread stays where it was.
   const jumping = useRef<string | null>(null);
@@ -867,6 +875,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (to === null) return;
     const far = opening?.at === to;
     if (far && farOpening(opening)) return;
+    const run = foldedRunOf(newestFirst, to, openRuns);
+    if (run !== undefined) {
+      openRelayRun(run);
+      return;
+    }
     jumping.current = null;
     const there = () => setMoving(false);
     if (scrollToRow((r) => r.t === "item" && r.item.message?.messageId === to, 0.5, !far && !reduce, far ? there : undefined)) return void setLit(to);
@@ -875,7 +888,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     closeWindow();
     haptics.warning();
     Alert.alert("The message didn't open", farFailure(opening));
-  }, [opening, newestFirst, reduce, closeWindow]);
+  }, [opening, newestFirst, openRuns, reduce, closeWindow]);
 
   const actions = useMemo(
     (): ThreadActions => ({
@@ -887,6 +900,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       selectText: setSelecting,
       openImage: setImage,
       jumpTo: (messageId) => {
+        const run = foldedRunOf(now.current.newestFirst, messageId, now.current.openRuns);
+        if (run !== undefined) {
+          jumping.current = messageId;
+          openRelayRun(run);
+          return;
+        }
         if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === messageId, 0.5)) return setLit(messageId);
         const key = now.current.chatKey;
         const chat = session.state.chats[key];
@@ -951,6 +970,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       openBot: (targetKey, targetMessageId) => {
         if (targetKey === now.current.chatKey) {
           if (targetMessageId !== undefined) {
+            const run = foldedRunOf(now.current.newestFirst, targetMessageId, now.current.openRuns);
+            if (run !== undefined) {
+              jumping.current = targetMessageId;
+              openRelayRun(run);
+              return;
+            }
             if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === targetMessageId, 0.5)) return setLit(targetMessageId);
             const chatNow = session.state.chats[targetKey];
             jumping.current = targetMessageId;
