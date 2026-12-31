@@ -98,6 +98,8 @@ export type Ready = {
   /** Ended ones that left something here. One missing from it that the record holds as left is home,
    * with every lot up to `own`. */
   left: string[];
+  /** Ignored tool files await a request, possibly from a background writer after its command ended. */
+  tools?: boolean;
   /** The folders whose changes it takes, besides the working folder. The same for as long as its disk lives. */
   also?: string[];
 };
@@ -145,8 +147,9 @@ export type End = Outcome & {
 
 /** This disk never heard of it. */
 export type Unknown = { t: "unknown"; op: string };
-/** Nothing that these left is there any more, and every change is in the lots up to `lot`. */
-export type Home = { t: "home"; ops: string[]; lot: number };
+/** Nothing that these left is there any more, and every change is in the lots up to `lot`.
+ * With empty `ops` and `tools`, a background writer left tool files for the keeper to request before it is home. */
+export type Home = { t: "home"; ops: string[]; lot: number; tools?: boolean };
 /** Every change made there before gate `n` came is in the lots up to `own`, unless the scan was incomplete for disk room.
  * A gate with tools=later saves everything else. tools=next asks for one lot of these files. Without either
  * it waits for everything as before. The answer says whether more are pending. */
@@ -293,6 +296,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         own: whole(m.own, "own"),
         open: ids(m.open, "open"),
         left: ids(m.left, "left"),
+        ...maybe(m, "tools", yes),
         ...maybe(m, "also", paths),
       };
     case "taken":
@@ -304,7 +308,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":
-      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot") };
+      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot"), ...maybe(m, "tools", yes) };
     case "gated":
       return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...maybe(m, "tools", yes) };
     case "refused":

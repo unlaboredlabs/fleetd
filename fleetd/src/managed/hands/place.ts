@@ -273,7 +273,7 @@ export class Place {
       await this.#tree.empty();
       if (!(await this.#files.first())) this.#notices.lost = true;
       // A replacement process may open a disk between two requests for tool output.
-      if (this.#files.pending) this.#files.tools = this.options.files[0];
+      if (this.#files.pending || this.#state.left().length) this.#files.tools = this.options.files[0];
       await this.#look(new Set());
     });
     const size = this.#state.left().length > 0 || this.#files.pending;
@@ -515,6 +515,7 @@ export class Place {
       own: meta.own,
       open,
       left,
+      ...(m.tools && this.#files.pending && { tools: true }),
       ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
@@ -808,6 +809,8 @@ export class Place {
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
+        // These files may have appeared after the command already sent its end.
+        if (this.#files.pending) this.#tell({ t: "home", ops: [], lot: this.#state.meta.own, tools: true });
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
       this.#asked?.wake();

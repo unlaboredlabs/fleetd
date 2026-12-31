@@ -16,9 +16,9 @@ export function toolFolder(work: string, dir: string): string | undefined {
 
 export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string>> {
   if (!folders.length) return new Set();
-  // Without --no-index, check-ignore first removes every pathspec matched by the index. A literal directory
-  // with a trailing slash matches everything under it, including a force-added file several levels down.
-  const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "/\0").join("");
+  // Without --no-index, check-ignore first removes every pathspec matched by the index. Ask about the directory
+  // itself: a trailing slash also matches "vendor/*" even when "!vendor/keep/" makes children visible.
+  const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
   try {
     const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"], {
@@ -26,7 +26,7 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
       stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe", timeout: 1_000,
     });
     const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
-    if (code === 0 && !errors) return new Set(names.split("\0").filter(Boolean).map((name) => work.path + name.slice(1, -1)));
+    if (code === 0 && !errors) return new Set(names.split("\0").filter(Boolean).map((name) => work.path + name.slice(1)));
   } catch {}
   return new Set();
 }

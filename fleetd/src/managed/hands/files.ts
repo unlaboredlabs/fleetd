@@ -126,7 +126,7 @@ export class Files {
       "INSERT OR REPLACE INTO file(dir, name, kind, ino, size, mode, mtime, ctime, young, hash, lot, bytes, held, went) VALUES ($dir, $name, $kind, $ino, $size, $mode, $mtime, $ctime, $young, $hash, $lot, $bytes, $held, $went)",
     );
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
-    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
+    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${MUCH}, ${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
   }
 
@@ -236,7 +236,7 @@ export class Files {
 
   /** Whether the row is of a change that who has our lots up to `seen` hasn't heard of. */
   newer(row: Row, seen: number): boolean {
-    return row.lot > seen || row.held === UNREAD || row.held === WAITS || row.held === LATER;
+    return row.lot > seen || row.held === MUCH || row.held === UNREAD || row.held === WAITS || row.held === LATER;
   }
 
   /** One thing in the folder `path` that is there and is that. */
@@ -625,8 +625,8 @@ export class Files {
     this.lot();
   }
 
-  /** All of it is in our next lot. With a file the keeper has recorded the folders to it: those that aren't here are gone
-   * too, or are what is here. */
+  /** A refused edit needs the file itself now. On a refused directory deletion the keeper gets the directory
+   * and the contents it could already see. Unsent descendants still come in their own short lots. */
   #whole(path: string): void {
     const lot = this.lot();
     for (let at = path; !this.tree.roots.includes(at) && !this.#around(at); at = split(at).dir) {
@@ -636,7 +636,7 @@ export class Files {
       else this.#put.run({ ...split(at), kind: "gone", ino: 0, size: 0, mode: 0, mtime: 0, ctime: 0, young: 0, hash: null, lot, bytes: lot, held: 0, went: 0 });
     }
     const rows = this.#parts.find((part) => part.path === path)?.rows ?? inIt(path);
-    this.state.db.query(`UPDATE file SET lot = $lot, bytes = $lot, hash = NULL, held = CASE WHEN held = ${LATER} THEN 0 ELSE held END WHERE held != ${CAME} AND ((dir = $dir AND name = $name) OR ${rows})`).run({ lot, ...split(path) });
+    this.state.db.query(`UPDATE file SET lot = $lot, bytes = $lot, hash = NULL, held = CASE WHEN held = ${LATER} THEN 0 ELSE held END WHERE held != ${CAME} AND ((dir = $dir AND name = $name) OR (held != ${LATER} AND ${rows}))`).run({ lot, ...split(path) });
   }
 
   /** Those that are there and that `names` doesn't have. */
