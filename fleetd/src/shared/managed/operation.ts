@@ -143,6 +143,8 @@ export type End = Outcome & {
   stays?: string[];
   /** Some of what was left is ignored tool output. The keeper asks for it, one gate at a time. */
   tools?: boolean;
+  /** Milliseconds from process exit to sending this end. Absent after a helper restart. */
+  timing?: { closing: number; waiting: number; looking: number; sending: number };
 };
 
 /** This disk never heard of it. */
@@ -304,7 +306,13 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "output":
       return { t: "output", op: id(m.op, "op"), fd: stream(m.fd, "fd"), at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
     case "end":
-      return { t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...maybe(m, "tools", yes) };
+      return {
+        t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...maybe(m, "tools", yes),
+        ...maybe(m, "timing", (v, what) => {
+          const t = record(v, what);
+          return { closing: whole(t.closing, "closing"), waiting: whole(t.waiting, "waiting"), looking: whole(t.looking, "looking"), sending: whole(t.sending, "sending") };
+        }),
+      };
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":

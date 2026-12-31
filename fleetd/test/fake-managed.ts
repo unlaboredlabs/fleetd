@@ -566,7 +566,7 @@ export type RecordedOp = {
   input: Uint8Array;
   closed: boolean;
   signals: string[];
-  end?: Pick<End, "result" | "limit" | "over" | "left" | "stays" | "tools">;
+  end?: Pick<End, "result" | "limit" | "over" | "left" | "stays" | "tools" | "timing">;
   /** Nothing of it is left on the place. */
   home: boolean;
 };
