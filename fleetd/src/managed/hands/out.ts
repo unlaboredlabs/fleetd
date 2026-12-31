@@ -4,7 +4,7 @@
 import { closeSync, readSync } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
-import type { Files, Row } from "./files.ts";
+import type { Files } from "./files.ts";
 import { denied } from "./libc.ts";
 import { split, type Tree } from "./tree.ts";
 
@@ -30,45 +30,6 @@ function read(fd: number, size: number): Uint8Array {
 
 const hashed = (bytes: Uint8Array, seed: bigint): bigint => Bun.hash.wyhash(bytes, seed);
 
-/** The hash of a single-piece file's bytes, matching `hashOf`. Null for empty files. */
-export function hashBytes(bytes: Uint8Array): string | null {
-  if (!bytes.length) return null;
-  let hash = 0n;
-  for (let at = 0; at < bytes.length; at += PIECE_BYTES) hash = hashed(bytes.subarray(at, at + PIECE_BYTES), hash);
-  return hash.toString(16);
-}
-
-/** Computes the same `PIECE_BYTES`-chunked wyhash as `hashOf` as multi-part pieces arrive. */
-export class ContentHash {
-  #hash = 0n;
-  #size = 0;
-  #buf: Buffer = Buffer.allocUnsafe(0);
-
-  push(bytes: Uint8Array): void {
-    if (!bytes.length) return;
-    this.#size += bytes.length;
-    if (!this.#buf.length && bytes.length === PIECE_BYTES) {
-      this.#hash = hashed(bytes, this.#hash);
-      return;
-    }
-    let all: Uint8Array = this.#buf.length ? Buffer.concat([this.#buf, bytes]) : bytes;
-    while (all.length >= PIECE_BYTES) {
-      this.#hash = hashed(all.subarray(0, PIECE_BYTES), this.#hash);
-      all = all.subarray(PIECE_BYTES);
-    }
-    this.#buf = all.length ? Buffer.from(all) : Buffer.allocUnsafe(0);
-  }
-
-  finish(): string | null {
-    if (!this.#size) return null;
-    if (this.#buf.length) {
-      this.#hash = hashed(this.#buf, this.#hash);
-      this.#buf = Buffer.allocUnsafe(0);
-    }
-    return this.#hash.toString(16);
-  }
-}
-
 /** What nobody may look at is told of by the next look. */
 function attempt<T>(work: () => T): T | undefined {
   try {
@@ -79,7 +40,9 @@ function attempt<T>(work: () => T): T | undefined {
   }
 }
 
-function* hashFile(file: { fd: number; stat: { size: number } } | undefined): Generator<void, string | undefined> {
+/** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
+export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
+  const file = tree.open(path);
   if (!file) return undefined;
   try {
     let hash = 0n;
@@ -93,16 +56,6 @@ function* hashFile(file: { fd: number; stat: { size: number } } | undefined): Ge
   }
 }
 
-/** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
-export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
-  return yield* hashFile(tree.open(path));
-}
-
-/** The same for a file already moved out of the watched folders (e.g. in `bin`). */
-export function* hashAt(tree: Tree, at: string): Generator<void, string | undefined> {
-  return yield* hashFile(tree.openAt(at));
-}
-
 /** The pieces of a lot with everything that changed after the lot `after`. */
 export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void> {
   let piece = 0;
@@ -112,12 +65,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   let head = 0;
   /** What this lot has said is no folder: that takes along what was in it. */
   const none = new Set<string>();
-  const hashes: { row: Row; hash: string }[] = [];
   const cut = (last: boolean): Framed<Lot> => {
-    if (hashes.length) {
-      files.sentMany(hashes);
-      hashes.length = 0;
-    }
     const out = { message: { t: "lot" as const, ...lot, piece: piece++, last, entries }, data: Buffer.concat(data) };
     entries = [];
     data = [];
@@ -152,7 +100,6 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
         none.add(path);
       }
       if (attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
-      else if (target?.length) hashes.push({ row, hash: target.toString("base64") });
     } else if (row.bytes <= lot.after) {
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
@@ -174,7 +121,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
           if (part < parts - 1) yield cut(false);
         }
         none.add(path);
-        if (keep) hashes.push({ row, hash: hash.toString(16) });
+        if (keep) files.sent(row, hash.toString(16));
       } finally {
         closeSync(file.fd);
       }
