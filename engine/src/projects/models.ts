@@ -15,7 +15,7 @@
 // What the hub keeps in memory per hub is kept here per instance and team: a droppable cache. Another instance asks
 // for itself. It is read with no transaction open: the tools that offer models read them before theirs.
 import type { AiCompany, ProfileModel } from "fleetd/contracts";
-import { COMPANIES, GOOGLE_KEY_ONLY, type ServedModels } from "fleetd/shared/ai_models";
+import { COMPANIES, GEMINI_KEY, type ServedModels } from "fleetd/shared/ai_models";
 import { CAP_CLAUDE_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { ApiModel } from "fleetd/shared/sessions";
 import { isoMs } from "fleetd/hub/store/time";
@@ -194,7 +194,6 @@ const CAPABILITY: Record<AiCompany, string> = {
 // it first went missing; `failed`: the last ask listed nothing, so it is asked again sooner.
 type ServedCache = {
   key: string;
-  googleKeyOnly?: boolean;
   at?: number;
   models?: Set<string>;
   chat?: Set<string>;
@@ -228,8 +227,7 @@ export function cachedServed(service: Service, team: string): ServedModels {
   if (!map || map.size === 0) return {};
   const out: ServedModels = {};
   for (const [provider, cache] of map) if (cache.models !== undefined) out[provider] = cache.models;
-  const google = map.get("google");
-  if (google) out[GOOGLE_KEY_ONLY] = google.googleKeyOnly;
+  if (map.has("google")) out[GEMINI_KEY] = true;
   return out;
 }
 
@@ -247,7 +245,7 @@ function providerHost(provider: AiCompany, endpoint: string | undefined): string
   }
 }
 
-type KeyOn = { key: string; endpoint?: string; machine?: string; googleKeyOnly?: boolean };
+type KeyOn = { key: string; endpoint?: string; machine?: string };
 
 /**
  * Each of `providers`' workspace key and the linked machine that asks with it, read in one transaction: a person's
@@ -256,9 +254,8 @@ type KeyOn = { key: string; endpoint?: string; machine?: string; googleKeyOnly?:
  */
 async function providerMachines(service: Service, team: string, providers: readonly AiCompany[]): Promise<Map<AiCompany, KeyOn>> {
   return await service.db.transaction(team, async (tx) => {
-    const [linkMap, googleSignIns, ...apis] = await together(
+    const [linkMap, ...apis] = await together(
       machineLinks(tx),
-      providers.includes("google") ? tx`select 1 from model_accounts where provider = 'google' limit 1` : Promise.resolve([]),
       ...providers.map((p) => (p === "google" ? geminiKey(tx) : p === "openai" ? openaiKey(tx) : p === "xai" ? xaiKey(tx) : hubApi(tx))),
     );
     const out = new Map<AiCompany, KeyOn>();
@@ -274,12 +271,7 @@ async function providerMachines(service: Service, team: string, providers: reado
           break;
         }
       }
-      out.set(provider, {
-        key: JSON.stringify(api),
-        ...(provider === "google" ? { googleKeyOnly: googleSignIns.length === 0 } : {}),
-        ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}),
-        ...(machine !== undefined ? { machine } : {}),
-      });
+      out.set(provider, { key: JSON.stringify(api), ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}), ...(machine !== undefined ? { machine } : {}) });
     });
     return out;
   });
@@ -355,7 +347,6 @@ async function servedForProvider(
   let c = map.get(provider);
   if (c?.key !== info.key) map.set(provider, (c = { key: info.key }));
   const cache = c;
-  cache.googleKeyOnly = info.googleKeyOnly;
   if (info.machine === undefined) return cache.models;
   const age = service.clock.now() - (cache.at ?? Number.NaN);
   if (cache.at !== undefined && age >= 0 && age < freshFor(cache)) return cache.models;
@@ -435,7 +426,6 @@ export async function servedModels(
   const entries = await Promise.all(providers.map(async (p) => [p, await servedForProvider(service, team, p, keys.get(p), waitMs, opts?.checked === true)] as const));
   const out: ServedModels = {};
   for (const [p, set] of entries) if (set !== undefined) out[p] = set;
-  const google = keys.get("google");
-  if (google) out[GOOGLE_KEY_ONLY] = google.googleKeyOnly;
+  if (keys.has("google")) out[GEMINI_KEY] = true;
   return out;
 }

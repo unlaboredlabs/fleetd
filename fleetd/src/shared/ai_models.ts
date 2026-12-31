@@ -275,16 +275,17 @@ export function shortName(model: string, speed?: Speed | boolean): string {
 }
 
 /** Kept separate from the provider IDs, which can be any string. A key may have no live list. */
-export const GOOGLE_KEY_ONLY = Symbol("googleKeyOnly");
+export const GEMINI_KEY = Symbol("geminiKey");
 
 /** What models each company's workspace endpoint actually serves, by id (omitted when not checked or unknown). */
-export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>> & { [GOOGLE_KEY_ONLY]?: boolean };
+export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>> & { [GEMINI_KEY]?: true };
 
-/** Antigravity 1.6.7 offers Helium only on a Google sign-in, even when the key's Models API lists it. */
+/** Antigravity 1.6.7 offers Helium only on a Google sign-in. Workspace picks can run on the key even when
+ * someone has signed in, and even when the key's Models API lists Helium. */
 export function antigravityRefusal(model: string, served?: ServedModels): string | undefined {
   if (model !== "gemini-helium" && model !== "antigravity/gemini-helium") return undefined;
-  const keyOnly = served?.[GOOGLE_KEY_ONLY] ?? (served?.google !== undefined);
-  return keyOnly ? "Gemini Helium needs a Google sign-in in Antigravity" : undefined;
+  if (served?.[GEMINI_KEY] || served?.google !== undefined) return "Gemini Helium needs a Google sign-in and cannot run on the workspace's Gemini API key";
+  return undefined;
 }
 
 /** Thinking levels a Gemini proxy may append as suffixes (`gemini-4-neon-high`), matching `gemini_relay`. */

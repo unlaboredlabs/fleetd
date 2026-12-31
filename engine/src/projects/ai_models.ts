@@ -319,7 +319,7 @@ export async function aiModelAdd(out: Outside, input: AiModelAddInput, served?: 
     const why = validModelId(company, model);
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");
     const refused = antigravityRefusal(model, served);
-    if (refused) throw new ToolError("invalid", `${refused}.`, "Sign in with Google or choose another model.");
+    if (refused) throw new ToolError("invalid", `${refused}.`, "Choose another model.");
     const s = await switchesOf(call.tx);
     const listed = allModels(served, s.custom).find((m) => m.id === model);
     if (listed !== undefined && listed.custom !== true) {

@@ -6,7 +6,7 @@
 // model that drops out of an answer stays served until it has been missing for SERVED_GONE_MS: a proxy such as
 // CLIProxyAPI hides every model of an account it is briefly cooling down, and one such answer must not refuse spawns.
 import type { AiCompany } from "../../shared/contracts.ts";
-import { COMPANIES, GOOGLE_KEY_ONLY, type ServedModels } from "../../shared/ai_models.ts";
+import { COMPANIES, GEMINI_KEY, type ServedModels } from "../../shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
 import type { ApiModel } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -142,10 +142,7 @@ async function ask(hub: Hub, provider: AiCompany, machine: string, host: string,
 export function cachedServed(hub: Hub): ServedModels {
   const map = caches.get(hub);
   const out: ServedModels = {};
-  // The key still determines how Antigravity runs when its models list is unavailable.
-  if (hub.db.conn.query("SELECT 1 FROM claude_accounts WHERE account = 'gemini'").get()) {
-    out[GOOGLE_KEY_ONLY] = !hub.db.conn.query("SELECT 1 FROM model_accounts WHERE provider = 'google' LIMIT 1").get();
-  }
+  if (hub.db.conn.query("SELECT 1 FROM claude_accounts WHERE account = 'gemini'").get()) out[GEMINI_KEY] = true;
   if (!map || map.size === 0) return out;
   for (const provider of COMPANIES) {
     const cache = map.get(provider);

@@ -142,8 +142,12 @@ test("Helium needs a Google sign-in even when the Gemini key lists it as a chat 
   expect((await owner.call<AiModelsGetOutput>("ai_models_get")).companies.find((c) => c.company === "google")?.models).toEqual([]);
   expect(m.tested).toEqual([]);
 
-  // The key's list is still cached when the owner connects a Google sign-in.
+  // A member's sign-in cannot make Helium runnable on the owner's workspace key.
   const signin = { connectedAt: new Date(NOW).toISOString(), plan: "Google AI Pro", sealedOn: [{ machineId: "devbox", fingerprint: "ab12" }] };
+  await db.admin`insert into model_accounts (team_id, provider, account, data) values (${x.t.id}, 'google', 'p-member', ${signin}::jsonb)`;
+  expect((await owner.call<Refused>("ai_model_set", { model, enabled: true })).refused?.code).toBe("invalid");
+  expect((await owner.call<Refused>("ai_model_add", { company: "google", model })).refused?.message).toContain("Google sign-in");
+  await db.admin`delete from claude_accounts where team_id = ${x.t.id} and account = 'gemini'`;
   await db.admin`insert into model_accounts (team_id, provider, account, data) values (${x.t.id}, 'google', 'p-owner', ${signin}::jsonb)`;
   expect(on(await owner.call<AiModelsGetOutput>("ai_model_set", { model, enabled: true }), "google")).toContain(model);
 });

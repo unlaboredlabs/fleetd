@@ -353,7 +353,7 @@ export function register(tools: Registry): void {
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");
     const served = await refreshServed(hub);
     const refused = antigravityRefusal(model, served);
-    if (refused) throw new ToolError("invalid", `${refused}.`, "Sign in with Google or choose another model.");
+    if (refused) throw new ToolError("invalid", `${refused}.`, "Choose another model.");
     const listed = allModels(hub, served).find((m) => m.id === model);
     if (listed !== undefined && listed.custom !== true) {
       switches(hub).set(model, true);

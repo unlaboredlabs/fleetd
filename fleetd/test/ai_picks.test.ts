@@ -212,9 +212,16 @@ test("a Gemini key cannot offer Helium or move Auto off Astra, even if its API l
   await expect(t.call("ai_model_set", { model, enabled: true })).rejects.toThrow();
   await expect(t.call("ai_model_add", { company: "google", model })).rejects.toThrow("Google sign-in");
   await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).rejects.toThrow();
-  new ModelAccountStore(t.hub.db, providerFor("google")!).putSubscription("p-own", {
-    connectedAt: key.updatedAt, plan: "Google AI Pro", sealedOn: [],
-  });
+
+  // Another person's sign-in doesn't change the account the workspace's lead runs on.
+  const google = new ModelAccountStore(t.hub.db, providerFor("google")!);
+  const signin = { connectedAt: key.updatedAt, plan: "Google AI Pro", sealedOn: [] };
+  google.putSubscription("p-mem", signin);
+  expect(runsOn(t.hub, undefined, "leads", { ...cachedServed(t.hub), ...served }).model).toBe("gpt-6.3-astra");
+  await expect(t.call("ai_model_set", { model, enabled: true })).rejects.toThrow();
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).rejects.toThrow();
+  google.putSubscription("p-own", signin);
+  accounts.removeGeminiKey();
   expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.some((m) => m.id === model)).toBe(true);
 });
 
