@@ -625,8 +625,8 @@ export class Files {
     this.lot();
   }
 
-  /** A refused edit needs the file itself now. On a refused directory deletion the keeper gets the directory
-   * and the contents it could already see. Unsent descendants still come in their own short lots. */
+  /** A refused edit needs the file itself now. A refused directory deletion also needs its contents again.
+   * For a tool folder still on its way, even the part already delivered goes back in short lots. */
   #whole(path: string): void {
     const lot = this.lot();
     for (let at = path; !this.tree.roots.includes(at) && !this.#around(at); at = split(at).dir) {
@@ -634,6 +634,18 @@ export class Files {
       if (row?.kind === "dir") break;
       if (row && row.kind !== "gone") this.#put.run({ ...row, hash: null, lot, bytes: lot, held: row.held === CAME || row.held === LATER ? 0 : row.held });
       else this.#put.run({ ...split(at), kind: "gone", ino: 0, size: 0, mode: 0, mtime: 0, ctime: 0, young: 0, hash: null, lot, bytes: lot, held: 0, went: 0 });
+    }
+    if (this.tools) {
+      const { db } = this.state;
+      const folders = new Set<string>();
+      for (const { dir } of db.query<{ dir: string }, { path: string }>(`SELECT DISTINCT dir FROM file WHERE held = ${LATER} AND ${IN_IT}`).iterate({ path })) {
+        const root = toolFolder(this.tools.path, dir);
+        if (root) folders.add(path.startsWith(root + "/") ? path : root);
+      }
+      for (const folder of folders) {
+        if (db.query(`SELECT 1 FROM file WHERE name = '.git' AND kind != 'gone' AND ${IN_IT} LIMIT 1`).get({ path: folder })) continue;
+        db.query(`UPDATE file SET held = ${LATER} WHERE held = 0 AND kind != 'gone' AND lot <= $got AND ${IN_IT}`).run({ path: folder, got: this.state.meta.got });
+      }
     }
     const rows = this.#parts.find((part) => part.path === path)?.rows ?? inIt(path);
     this.state.db.query(`UPDATE file SET lot = $lot, bytes = $lot, hash = NULL, held = CASE WHEN held = ${LATER} THEN 0 ELSE held END WHERE held != ${CAME} AND ((dir = $dir AND name = $name) OR (held != ${LATER} AND ${rows}))`).run({ lot, ...split(path) });

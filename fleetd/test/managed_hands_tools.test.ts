@@ -92,17 +92,28 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     expect(a.op("install").home).toBe(true);
   });
 
-  test("a refused folder deletion leaves the deferred contents for later lots", async () => {
+  test.each([0, 2])("a refused folder deletion after %i lots leaves all tool contents for later lots", async (saved) => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
     a.begin("install", install);
     await a.end("install");
+    const first = "packages/a/node_modules/pkg/f1";
+    const next = async () => {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000);
+    };
+    for (let i = 0; i < saved; i++) await next();
+    if (saved) expect(a.has(first)).toBe("1\n");
+    expect(a.has(last)).toBeUndefined();
     a.edit({ [a.file("packages/a/node_modules")]: null });
     await waitFor(() => a.record.refused.size > 0, 5_000);
     a.begin("small", "echo mine > edit");
     await a.end("small");
     expect(a.has("edit")).toBe("mine\n");
+    expect(a.has(first)).toBeUndefined();
+    await next();
+    expect(a.has(first)).toBe("1\n");
     expect(a.has(last)).toBeUndefined();
     await a.gate();
     expect(a.has(last)).toBe("999\n");
@@ -120,16 +131,17 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
   test("a background install announces pending files after the end and again after a restart", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
-    let announced = false;
+    let announced: boolean | undefined;
     a.join((head) => {
-      if (head.t === "home" && head.tools) announced = true;
+      if (head.t === "home" && head.tools) announced = a.record.own >= Number(head.lot);
       return undefined;
     });
-    a.begin("bg", "git init -q; echo node_modules/ > .gitignore; (until test -f ../go; do sleep .01; done; mkdir node_modules; truncate -s 2M node_modules/big) &");
+    a.begin("bg", "git init -q; echo node_modules/ > .gitignore; (until test -f ../go; do sleep .01; done; mkdir node_modules; truncate -s 2M node_modules/big; echo lock > lock) &");
     expect(await a.end("bg")).toEqual({ ...OK, left: "running" });
     expect(a.op("bg").end?.tools).toBeUndefined();
     writeFileSync(a.dir + "/go", "");
-    await waitFor(() => announced, 4_000, "the background install");
+    await waitFor(() => announced !== undefined, 4_000, "the background install");
+    expect(announced).toBe(true);
     expect(a.op("bg").home).toBe(false);
     await a.place.close();
     await a.open();

@@ -865,7 +865,10 @@ export class Place {
       if (gone.length) {
         await this.#settle();
         // These files may have appeared after the command already sent its end.
-        if (this.#files.pending) this.#tell({ t: "home", ops: [], lot: this.#state.meta.own, tools: true });
+        if (this.#files.pending) {
+          const { own } = this.#state.meta;
+          this.#asked?.after.push({ lot: own, message: { t: "home", ops: [], lot: own, tools: true } });
+        }
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
       this.#asked?.wake();
