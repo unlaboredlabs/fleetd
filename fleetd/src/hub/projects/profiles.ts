@@ -22,7 +22,7 @@ import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { columnSpeed, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
+import { columnSpeed, isModelServed, unservedReason, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
 import { refreshServed } from "./served.ts";
 
 export type { Chosen } from "./chosen.ts";
@@ -333,7 +333,7 @@ const builtinModels = (): Listed => [BUILTIN_MODELS.map(([id, name]) => ({ id, d
 /** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's (filtered by what their endpoints serve). */
 export async function models(hub: Hub): Promise<Listed> {
   const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai", "xai"] })]);
-  const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
+  const google = antigravityModels().filter((m) => unservedReason(m.id, served) === undefined);
   const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
   const grok = ["grok-4.7", "grok-4.6"].filter((id) => !served.xai || isModelServed("xai", id, served.xai))
     .map((id) => ({ id, displayName: `Grok ${id.slice(5)} (Grok Build)`, fast: false }));

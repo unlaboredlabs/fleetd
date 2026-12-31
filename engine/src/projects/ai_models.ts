@@ -12,7 +12,7 @@
 // and the test call runs with no transaction open.
 import type { AiCompany, AiModelAddInput, AiModelRemoveInput, AiModelsEntry, AiModelSetInput, AiModelsGetOutput, AiPickPart } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
-import { aiModel, type AiCatalogModel, catalogOf, COMPANIES, companyOf, enabledOf, modelKey, type PickUse, shortName, testRefusal, testRefusalOf, unlisted, usedBy, validModelId } from "fleetd/shared/ai_models";
+import { aiModel, type AiCatalogModel, antigravityRefusal, catalogs, COMPANIES, companyOf, enabledOf, modelKey, type PickUse, shortName, testRefusal, testRefusalOf, unlisted, usedBy, validModelId } from "fleetd/shared/ai_models";
 import type { Clock } from "fleetd/shared/clock";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { ToolError } from "fleetd/shared/errors";
@@ -51,10 +51,7 @@ export async function switchesOf(tx: Tx): Promise<Switches> {
 
 /** Every company's whole list now: what its live list serves, else fleetd's own, and the IDs a person added. */
 export function allModels(served: ServedModels | undefined, custom: readonly string[]): AiCatalogModel[] {
-  return COMPANIES.flatMap((c) => {
-    const set = served?.[c];
-    return catalogOf(c, set === undefined ? undefined : [...set], custom);
-  });
+  return catalogs(COMPANIES, served, custom);
 }
 
 /** What the pickers, the lead's Models list and Auto may use now: the keys (`modelKey`) of the models that are on, and
@@ -321,6 +318,8 @@ export async function aiModelAdd(out: Outside, input: AiModelAddInput, served?: 
     if (!COMPANIES.includes(company)) throw new ToolError("invalid", `${String(company)} is not a company fleetd runs.`, `Use one of: ${COMPANIES.join(", ")}.`);
     const why = validModelId(company, model);
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");
+    const refused = antigravityRefusal(model, served);
+    if (refused) throw new ToolError("invalid", `${refused}.`, "Sign in with Google or choose another model.");
     const s = await switchesOf(call.tx);
     const listed = allModels(served, s.custom).find((m) => m.id === model);
     if (listed !== undefined && listed.custom !== true) {

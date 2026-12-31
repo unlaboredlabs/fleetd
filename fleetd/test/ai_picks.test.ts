@@ -197,6 +197,27 @@ test("the migration: a changed default with no lead mark pins Leads too, as lead
   expect(rows(conn)).toEqual(["workspace/- agents: claude-opus-5-5 medium", "workspace/- leads: claude-opus-5-5 medium"]);
 });
 
+test("a Gemini key cannot offer Helium or move Auto off Astra, even if its API lists Helium", async () => {
+  const t = hub([]);
+  const model = "gemini-helium";
+  const key = { sealedOn: [], updatedAt: "2026-12-31T10:00:00.000Z", updatedBy: { personId: "p-own", name: "Own" } };
+  const accounts = new ClaudeAccountStore(t.hub.db);
+  accounts.putGeminiKey(key);
+  accounts.putOpenaiKey(key);
+  const served = { claude: new Set<string>(), google: new Set([model]) };
+  expect(runsOn(t.hub, undefined, "leads", served).model).toBe("gpt-6.3-astra");
+  switches(t.hub).add(model);
+  expect(offering(t.hub, served).models.some((m) => m.id === model)).toBe(false);
+  // A key without a live list still runs Antigravity in key mode.
+  await expect(t.call("ai_model_set", { model, enabled: true })).rejects.toThrow();
+  await expect(t.call("ai_model_add", { company: "google", model })).rejects.toThrow("Google sign-in");
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).rejects.toThrow();
+  new ModelAccountStore(t.hub.db, providerFor("google")!).putSubscription("p-own", {
+    connectedAt: key.updatedAt, plan: "Google AI Pro", sealedOn: [],
+  });
+  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.some((m) => m.id === model)).toBe(true);
+});
+
 test("OpenAI's speeds: Fast on a sign-in or a key, Ultrafast only on the workspace's key, an Ultrafast pin without one runs in Fast", async () => {
   const t = hub(["gpt-6.2-sol", "gpt-6.3-astra"]);
   // Someone's own ChatGPT sign-in connects OpenAI.

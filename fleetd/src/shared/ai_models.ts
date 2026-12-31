@@ -274,8 +274,18 @@ export function shortName(model: string, speed?: Speed | boolean): string {
   return s === undefined ? name : `${name} ${SPEED_WORD[s]}`;
 }
 
+/** Kept separate from the provider IDs, which can be any string. A key may have no live list. */
+export const GOOGLE_KEY_ONLY = Symbol("googleKeyOnly");
+
 /** What models each company's workspace endpoint actually serves, by id (omitted when not checked or unknown). */
-export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>>;
+export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>> & { [GOOGLE_KEY_ONLY]?: boolean };
+
+/** Antigravity 1.6.7 offers Helium only on a Google sign-in, even when the key's Models API lists it. */
+export function antigravityRefusal(model: string, served?: ServedModels): string | undefined {
+  if (model !== "gemini-helium" && model !== "antigravity/gemini-helium") return undefined;
+  const keyOnly = served?.[GOOGLE_KEY_ONLY] ?? (served?.google !== undefined);
+  return keyOnly ? "Gemini Helium needs a Google sign-in in Antigravity" : undefined;
+}
 
 /** Thinking levels a Gemini proxy may append as suffixes (`gemini-4-neon-high`), matching `gemini_relay`. */
 const GEMINI_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -315,6 +325,8 @@ export function isModelServed(company: AiCompany, model: string, served: Readonl
 
 /** Why `model` is not served by its company's workspace endpoint; undefined when served or unchecked. */
 export function unservedReason(model: string, served?: ServedModels): string | undefined {
+  const refused = antigravityRefusal(model, served);
+  if (refused) return refused;
   const company = companyOf(model);
   const set = served?.[company];
   if (set === undefined || isModelServed(company, model, set)) return undefined;
@@ -474,7 +486,7 @@ export function servedWithCustom(served: ServedModels, custom: readonly string[]
 export function catalogs(companies: readonly AiCompany[], served?: ServedModels, custom: readonly string[] = []): AiCatalogModel[] {
   return COMPANIES.filter((c) => companies.includes(c)).flatMap((c) => {
     const set = served?.[c];
-    return catalogOf(c, set === undefined ? undefined : [...set], custom);
+    return catalogOf(c, set === undefined ? undefined : [...set], custom).filter((m) => !antigravityRefusal(m.id, served));
   });
 }
 
