@@ -1,5 +1,6 @@
 // Only the computer, and only for a keeper that asks. Folder names narrow the candidates. Git decides, again at
 // each command's end. An ignored directory can still have tracked files, in which case all of it goes first.
+import { basename } from "node:path";
 import type { Root } from "./tree.ts";
 import type { Owner } from "./user.ts";
 
@@ -14,14 +15,11 @@ export function toolFolder(work: string, dir: string): string | undefined {
   return dir.slice(0, work.length + match.index + match[0].length);
 }
 
+/** Only removed folders have a trailing slash. Git needs it to recognize rules like "node_modules/"
+ * once the folder is gone. For existing folders ask about the directory itself, never a child. */
 export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string>> {
   if (!folders.length) return new Set();
-  // Without --no-index, check-ignore first removes every pathspec matched by the index. A missing directory
-  // needs the slash for "vendor/". But "vendor/*" matches that spelling too, even with "!vendor/keep/".
-  const input = folders.map((path) => {
-    const dir = "./" + path.slice(work.path.length + 1);
-    return dir + "\0" + dir + "/\0";
-  }).join("");
+  const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
   const run = async (args: string[], stdin?: string) => {
     const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
@@ -34,19 +32,15 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
   try {
     const fields = await run(["check-ignore", "-v", "-z", "--stdin"], input);
     if (!fields) return new Set();
-    const matches = new Map<string, string>();
     const ignored = new Set<string>();
     const slashOnly: string[] = [];
-    // Verbose output gives source, line, pattern and path. A rule for children alone doesn't count.
+    // Verbose output gives source, line, pattern and path. A missing "vendor/" can match a
+    // child rule, even "*" after "!vendor/". Only trust rules naming the folder literally.
     for (let i = 0; i + 3 < fields.length; i += 4) {
       const pattern = fields[i + 2]!, name = fields[i + 3]!;
       if (pattern.startsWith("!")) continue;
-      if (!name.endsWith("/")) matches.set(name, pattern);
-      else {
-        const dir = name.slice(0, -1);
-        if (matches.get(dir) === pattern) ignored.add(work.path + dir.slice(1));
-        else if (pattern.endsWith("/")) slashOnly.push(dir);
-      }
+      if (!name.endsWith("/")) ignored.add(work.path + name.slice(1));
+      else if (basename(pattern) === basename(name)) slashOnly.push(name.slice(0, -1));
     }
     // "vendor/" rules out tracked children, but not a tracked file named "vendor".
     if (slashOnly.length) {

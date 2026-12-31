@@ -138,7 +138,7 @@ mkdir .gradle; echo old > .gradle/f1`);
     expect(a.op("remove").home).toBe(true);
   }, 15_000);
 
-  test("a conflicting edit in the box is refused even after a later unrelated edit was saved", async () => {
+  test.each([last, folder])("refusing a stale edit to %s sends the whole removal and allows fresh edits", async (stale) => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
@@ -148,11 +148,43 @@ mkdir .gradle; echo old > .gradle/f1`);
     a.begin("remove", remove);
     await a.end("remove");
     a.edit({ [a.file("elsewhere")]: "kept" });
-    a.edit({ [a.file(last)]: "edited" });
-    await alike(a);
-    expect([...a.record.refused.values()]).toEqual([[a.file(last)]]);
+    a.edit({ [a.file(stale)]: "edited" });
+    await waitFor(() => a.record.refused.size > 0 && a.has(stale) === undefined, 5_000);
+    const fresh = folder + (stale === last ? "/pkg/f1" : "/pkg/brand-new");
+    a.edit({ [a.file(fresh)]: "fresh" });
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    expect([...a.record.refused.values()]).toEqual([[a.file(stale)]]);
+    expect(a.read(fresh)).toBe("fresh");
     expect(a.read("elsewhere")).toBe("kept");
     expect(a.has(last)).toBeUndefined();
+    await alike(a);
+  }, 15_000);
+
+  test.each([null, "file"])("a box change covering an unseen removal allows recreation after reconnect (%s)", async (replacement) => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let cut = false;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "lot" && a.op("remove")) {
+        cut = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", remove);
+    await waitFor(() => cut && !existsSync(a.file(folder)), 5_000);
+    a.edit({ [a.file("packages/a")]: replacement });
+    a.join();
+    await a.end("remove");
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    a.edit({ [a.file(last)]: "recreated" });
+    await waitFor(() => a.record.us === a.record.lot, 5_000);
+    expect(a.record.refused.size).toBe(0);
+    expect(a.read(last)).toBe("recreated");
+    await alike(a);
   }, 15_000);
 
   test.each(["rm -rf packages/a", `echo file > ${folder}`])("a pending removal goes with the change that covers it: %s", async (change) => {
@@ -286,13 +318,16 @@ mkdir .gradle; echo old > .gradle/f1`);
     await a.end("work");
   });
 
-  test("a directory with ignored children and an exception is not wholly ignored", async () => {
+  test.each(["vendor/*", "vendor/*/", "vendor/**/", "*\\n!vendor/"])("visible files go with the command on install and removal under %s", async (rule) => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
-    a.begin("install", "git init -q; printf 'vendor/*\\n!vendor/keep/\\n' > .gitignore; mkdir -p vendor/keep; truncate -s 2M vendor/big; echo mine > vendor/keep/code");
+    a.begin("install", `git init -q; printf '${rule}\\n!vendor/keep/\\n!vendor/keep/code\\n' > .gitignore; mkdir -p vendor/keep vendor/cache; truncate -s 2M vendor/cache/big; echo mine > vendor/keep/code`);
     expect(await a.end("install")).toEqual(OK);
     expect(a.has("vendor/keep/code")).toBe("mine\n");
+    a.begin("remove", "rm -rf vendor");
+    expect(await a.end("remove")).toEqual(OK);
+    expect(a.has("vendor/keep/code")).toBeUndefined();
   });
 
   test("a background install announces pending files after the end and again after a restart", async () => {
