@@ -826,34 +826,54 @@ await wall("a squeezed peer still reads and runs git status, and 150,000 files o
     await hog.end();
   }
   // 2. 150,000 small files on the smallest disk that holds 150,000 inodes (2.5 GiB: 163,840 inodes, 25.6 MiB 1% reserve < ~37 MiB index) and then full.
-  const many = await all.make({ agent: "many", program: stand, limits: { memoryMb: 256, processes: 48 }, diskGb: 2.5 });
+  const diskGb = 2.5;
+  const many = await all.make({ agent: "many", program: stand, limits: { memoryMb: 256, processes: 48 }, diskGb });
   const manyPlace = await openPlace(many);
   try {
+    // ENOSPC can just mean this agent spent its current share. As the guard grants more, extend the pad
+    // until only mkfs -m 1 and ext4's normal 4096 reserved clusters are withheld on this disk.
     manyPlace.keeper.begin("crowd", [
-      "python3", "-c",
-      'import os, subprocess\n'
-      + 'def fill(name, leave):\n'
-      + ' st = os.statvfs(os.environ["HOME"])\n'
-      + ' n = max(0, st.f_bavail * st.f_frsize - leave)\n'
-      + ' if n: subprocess.run(["fallocate", "-l", str(n), f"{os.environ[\'HOME\']}/{name}"], check=True)\n'
-      + 'fill("pad1", 12 << 20)\n'
-      + 'for d in range(130):\n'
-      + ' p = f"many/{d}"\n'
-      + ' os.makedirs(p, exist_ok=True)\n'
-      + ' for i in range(1000):\n'
-      + '  open(f"{p}/{i}", "w").close()\n'
-      + 'fill("pad2", 1536 << 10)\n'
-      + 'for d in range(130, 150):\n'
-      + ' p = f"many/{d}"\n'
-      + ' os.makedirs(p, exist_ok=True)\n'
-      + ' for i in range(1000):\n'
-      + '  open(f"{p}/{i}", "w").close()\n'
-      + 'subprocess.run(["sh", "-c", \'dd if=/dev/zero of="$HOME/full" bs=1M 2>/dev/null; dd if=/dev/zero of="$HOME/full2" bs=4096 2>/dev/null; true\'], check=False)',
+      "python3", "-c", `
+import os, subprocess, time
+home = os.environ["HOME"]
+
+def fill(leave):
+    with open(home + "/pad", "ab") as pad:
+        fd = pad.fileno()
+        while True:
+            st = os.fstatvfs(fd)
+            n = st.f_bavail * st.f_frsize - leave
+            if n > 0:
+                os.posix_fallocate(fd, os.fstat(fd).st_size, n)
+            reserve = ${diskGb * 2 ** 30} // st.f_frsize // 100 + 4096
+            if st.f_bfree - st.f_bavail <= reserve:
+                return
+            time.sleep(0.01)
+
+fill(12 << 20)
+for d in range(150):
+    if d == 130:
+        fill(1536 << 10)
+    p = f"many/{d}"
+    os.makedirs(p, exist_ok=True)
+    for i in range(1000):
+        open(f"{p}/{i}", "w").close()
+subprocess.run(["dd", "if=/dev/zero", "of=" + home + "/full", "bs=4096"])
+`,
     ], { cwd: many.work });
-    await wait("150k files + full disk end", () => !!manyPlace.record.ops.get("crowd")?.end, 60_000);
-    same(statfsSync(many.files.work).bavail, 0, "150k disk not full");
-    same(manyPlace.record.ops.get("crowd")!.end!.result, { how: "exit", code: 0 }, "150k exit");
-    same(manyPlace.record.ops.get("crowd")!.end!.left, "size", "150k left size");
+    const crowd = manyPlace.record.ops.get("crowd")!;
+    try {
+      await wait("150k files + full disk end", () => !!crowd.end, 60_000);
+      same(crowd.end!.result, { how: "exit", code: 0 }, "150k exit");
+      same(statfsSync(many.files.work).bavail, 0, "150k disk not full");
+      same(crowd.end!.left, "size", "150k left size");
+    } catch (error) {
+      const detail = {
+        end: crowd.end ?? "still waiting", output: manyPlace.record.output("crowd"),
+        agent: statfsSync(many.files.work), shared: statfsSync(DATA),
+      };
+      throw new Error(`${error}: ${JSON.stringify(detail)}`);
+    }
     // The peer agent on the same machine lives on.
     same((await shell(agents[0]!.pair, "echo alive")).out, "alive", "other agent alive after 150k full disk");
   } finally {
