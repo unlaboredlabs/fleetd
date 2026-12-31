@@ -484,7 +484,8 @@ export class Place {
             if (!m.sleep && m.tools === "next" && this.#files.tools) {
               incomplete = !(await this.#files.compare("next"));
               if (incomplete) return;
-              await this.#files.fitWork(this.options.owner);
+              incomplete = !(await this.#files.fitWork(this.options.owner));
+              if (incomplete) return;
               this.#files.nextTools();
               if (this.#files.pending && !this.#notices.lost) return;
             }
@@ -886,7 +887,7 @@ export class Place {
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     this.#files.fit(this.options.part);
-    await this.#files.fitWork(owner);
+    if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     await this.#files.prioritize(this.options.owner, later);
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     if (held || !waiting.length) return { incomplete: false, held };

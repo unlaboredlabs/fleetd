@@ -17,7 +17,7 @@ export function toolFolder(work: string, dir: string): string | undefined {
 
 /** Only removed folders have a trailing slash. Git needs it to recognize rules like "node_modules/"
  * once the folder is gone. For existing folders ask about the directory itself, never a child. */
-export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string>> {
+export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string> | undefined> {
   if (!folders.length) return new Set();
   const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
@@ -28,10 +28,12 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
     });
     const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
     if (code === 0 && !errors) return names.split("\0");
+    // No match is a successful check. A timeout or error tells us nothing about what may be sent.
+    if (args[0] === "check-ignore" && code === 1 && !errors) return [];
   };
   try {
     const fields = await run(["check-ignore", "-v", "-z", "--stdin"], input);
-    if (!fields) return new Set();
+    if (!fields) return;
     const ignored = new Set<string>();
     const slashOnly: string[] = [];
     // Verbose output gives source, line, pattern and path. A missing "vendor/" can match a
@@ -49,5 +51,4 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
     }
     return ignored;
   } catch {}
-  return new Set();
 }

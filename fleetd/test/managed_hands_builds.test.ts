@@ -1,6 +1,8 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, truncateSync } from "node:fs";
+import { existsSync, mkdirSync, truncateSync } from "node:fs";
 import { COMPUTER_STAYS } from "../src/managed/hands/computer.ts";
+import * as tools from "../src/managed/hands/tools.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -160,16 +162,48 @@ mkdir target; echo a > target/file`);
     expect(a.has("target/file")).toBeUndefined();
   });
 
-  test("what goes along of /tmp counts against the same total, what stays there doesn't", async () => {
+  async function temporary(faults?: Parameters<typeof link>[0]) {
     const a = await computer();
     await a.place.close();
     const tmp = a.dir + "/tmp";
     mkdirSync(tmp);
     await a.open({ state: a.dir + "/other", files: [{ path: a.work, dir: a.work }, { path: "/tmp", dir: tmp }], part: small });
     a.keeper = new FakeKeeper(a.record, { also: ["/tmp"] });
-    const [keeper, place] = link();
+    const [keeper, place] = link(faults);
     a.place.join(place);
     a.keeper.join(keeper);
+    return a;
+  }
+
+  test("temporary files still waiting for their own limit never evict a saved install during a command", async () => {
+    const entries: string[] = [];
+    const a = await temporary((head, to) => {
+      if (!to && head.t === "lot" && Array.isArray(head.entries)) {
+        for (const e of head.entries) if (e.path.endsWith("/target")) entries.push(e.kind);
+      }
+      return undefined;
+    });
+    a.begin("install", `${init}
+mkdir target; truncate -s 25000 target/keep`);
+    await a.end("install");
+    entries.length = 0;
+    a.begin("tmp", "truncate -s 50000 ../tmp/big; sleep .8");
+    await a.end("tmp");
+    expect(a.op("tmp").end?.stays).toEqual(["/tmp/big"]);
+    expect(entries).toEqual([]);
+  });
+
+  test("the list of stayed paths covers both work and temporary folders when full", async () => {
+    const a = await temporary();
+    a.begin("many", `${init}
+for i in $(seq 50); do mkdir out$i; truncate -s 50000 out$i/b; done
+truncate -s 50000 ../tmp/big`);
+    await a.end("many");
+    expect(a.op("many").end?.stays).toEqual([a.work, "/tmp/big"]);
+  });
+
+  test("what goes along of /tmp counts against the same total, what stays there doesn't", async () => {
+    const a = await temporary();
     a.begin("two", `${init}
 mkdir target; truncate -s 30000 target/b
 truncate -s 15000 ../tmp/small
@@ -183,6 +217,111 @@ truncate -s 50000 ../tmp/big`);
     expect(a.has("target/b")).toHaveLength(30_000);
     expect(a.op("less").end?.stays).toEqual(["/tmp/big"]);
   });
+
+  test("Git never has to check every directory inside an ignored install", async () => {
+    const a = await computer();
+    using git = spyOn(tools, "ignored");
+    a.join();
+    a.begin("make", `${init}
+mkdir -p src node_modules/a/b/c node_modules/d/e
+echo tracked > src/a; git add src/a
+truncate -s 50000 node_modules/a/b/c/big`);
+    await a.end("make");
+    expect(a.op("make").end?.stays).toEqual([a.file("node_modules")]);
+    const checked = git.mock.calls.flatMap(([, , paths]) => paths);
+    expect(checked).toContain(a.file("node_modules"));
+    expect(checked.some((path) => path.startsWith(a.file("node_modules") + "/"))).toBeFalse();
+  });
+
+  test("a failed Git check releases neither a stayed folder nor new output, and a later check retries", async () => {
+    const a = await computer();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("build", `${init}
+mkdir out; truncate -s 50000 out/a`);
+    await a.end("build");
+    expect(a.op("build").end?.stays).toEqual([a.file("out")]);
+    a.begin("fail", "echo broken > .git/index; mkdir target src; truncate -s 50000 target/b; echo mine > src/c");
+    await a.end("fail");
+    expect(a.has("out/a")).toBeUndefined();
+    expect(a.has("target/b")).toBeUndefined();
+    expect(a.op("fail").end?.left).toBe("size");
+    a.begin("again", "rm .git/index");
+    await a.end("again");
+    await a.gate();
+    expect(a.op("again").end?.stays).toEqual(["out", "target"].map(a.file));
+    expect(a.has("src/c")).toBe("mine\n");
+    expect(a.has("target/b")).toBeUndefined();
+  });
+
+  test("a skipped file restored to its original empty size and time still sends its bytes", async () => {
+    const a = await computer();
+    const open = Tree.prototype.open;
+    const paths = ["empty", ".git/empty", "src/empty"];
+    const grow = new Set(paths.map(a.file));
+    using spy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (grow.delete(path)) truncateSync(path, 100);
+      return open.call(this, path);
+    });
+    a.join();
+    const empty = "truncate -s 0 empty .git/empty src/empty; touch -t 202001010000 empty .git/empty src/empty";
+    a.begin("create", `${init}
+mkdir src; ${empty}`);
+    await a.end("create");
+    expect(grow.size).toBe(0);
+    a.begin("reset", empty);
+    await a.end("reset");
+    for (const path of paths) expect(a.has(path)).toBe("");
+  });
+
+  test("a refused edit immediately returns the computer's subdirectory file even while idle", async () => {
+    const a = await computer();
+    a.join();
+    a.edit({ [a.file("src/a")]: "initial" });
+    await a.gate();
+    const before = a.record.own;
+    a.write("src/a", "computer");
+    a.edit({ [a.file("src/a")]: "box" });
+    await waitFor(() => a.record.refused.size > 0 && a.record.own > before, 5_000);
+    expect(a.has("src/a")).toBe("computer");
+  });
+
+  test("stayed folders need neither hashes before sleep nor content reads or tool batches after a cold wake", async () => {
+    const a = await computer();
+    const rested = a.dir + "/commands-rested";
+    await a.place.close();
+    await a.open({ rested });
+    const [keeper, place] = link();
+    a.place.join(place);
+    a.keeper.join(keeper);
+    a.begin("make", `${init}
+mkdir out target; echo sent > out/first`);
+    await a.end("make");
+    a.begin("grow", "truncate -s 1100000 target/big out/big");
+    await a.end("grow");
+    await a.gate();
+    const open = Tree.prototype.open;
+    const reads: string[] = [];
+    using spy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (path.startsWith(a.file("out") + "/") || path.startsWith(a.file("target") + "/")) reads.push(path);
+      return open.call(this, path);
+    });
+    keeper.close();
+    await waitFor(() => existsSync(rested), 10_000);
+    await a.place.close();
+    const db = new Database(a.options.state + "/state.sqlite");
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let pending = false;
+    a.join((head) => {
+      if (head.t === "ready") pending = !!head.tools;
+      return undefined;
+    });
+    await a.gate();
+    expect({ reads, pending }).toEqual({ reads: [], pending: false });
+  }, 20_000);
 
   test("a kill as the removal crosses the link replays it and keeps the computer's files", async () => {
     const a = await computer();
