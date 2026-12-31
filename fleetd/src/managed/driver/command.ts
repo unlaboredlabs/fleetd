@@ -157,8 +157,10 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
           env[GATEWAY_ENV] = shell.env[GATEWAY_ENV];
         }
       }
-      return ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
+      const pipe = ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
+      if (origin.command) program.waiting?.(origin.command, pipe.cancelled);
+      return pipe;
     };
     const begun = start().catch(() => { if (!closed) answer.exit(125); });
     void begun.then(async pipe => {
@@ -180,9 +182,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
         const name = Object.entries(constants.signals).find(([, n]) => n === number)?.[0];
         if (name === "SIGTERM") terminated = true;
         const pipe = await begun;
-        if (!name || !pipe) return;
-        const cancelled = pipe.signal(name);
-        if (cancelled && name === "SIGTERM" && origin.command) program.terminated?.(origin.command, cancelled);
+        if (name && pipe) pipe.signal(name);
       },
       async resize(rows, cols) { const pipe = await begun; if (pipe) pipe.resize(cols, rows); },
       async closed() {

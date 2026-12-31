@@ -23,6 +23,7 @@ type Running = {
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
   waiting: boolean;
+  cancelled: PromiseWithResolvers<boolean>;
   interrupted?: true;
   sent: number;
   writing?: Write;
@@ -143,7 +144,7 @@ export class Operations {
     const op = crypto.randomUUID();
     const run: Running = {
       begin: { ...request, t: "begin", op }, output, done: Promise.withResolvers(), from: [0, 0],
-      waiting: true, sent: 0, seq: 0, pending: [],
+      waiting: true, cancelled: Promise.withResolvers(), sent: 0, seq: 0, pending: [],
     };
     // Encode before registering it: a command too large for the wire must not be joined later.
     const begin = encode(run.begin);
@@ -152,6 +153,7 @@ export class Operations {
     if (this.#online) this.#link?.send(begin);
     return {
       end: run.done.promise,
+      cancelled: run.cancelled.promise,
       signal: (name: string) => this.#control(run, { t: "signal", op, name, seq: ++run.seq }),
       resize: (cols: number, rows: number) => this.#control(run, { t: "resize", op, cols, rows, seq: ++run.seq }),
       // The reader of stdin waits on each write, even during a disconnect.
@@ -179,7 +181,6 @@ export class Operations {
       // Cancel a pending begin now. Keep the signal queued in case the command already started.
       run.interrupted = true;
       this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
-      return run.done.promise.then(({ result }) => result.how === "not run" && result.why === STOPPED);
     }
   }
 
@@ -259,6 +260,7 @@ export class Operations {
         if (run.interrupted) {
           this.#open.delete(op);
           run.writing?.taken();
+          run.cancelled.resolve(true);
           run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: STOPPED } });
           break;
         }
@@ -266,6 +268,7 @@ export class Operations {
         this.#send(run.begin);
         break;
       case "taken": {
+        run.cancelled.resolve(false);
         run.pending = run.pending.filter((event) => event.seq > m.seq);
         const write = run.writing;
         if (write && m.input >= run.sent && (!write.message.last || m.closed)) {
@@ -299,6 +302,7 @@ export class Operations {
         const write = run.writing;
         run.writing = undefined;
         write?.taken();
+        run.cancelled.resolve(m.result.how === "not run" && m.result.why === STOPPED);
         run.done.resolve(m);
     }
   }

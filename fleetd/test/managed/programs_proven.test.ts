@@ -100,7 +100,7 @@ test("Claude's retry advice waits for confirmation and stays with that tool resu
     { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: timeout }] },
   ];
   const confirmed = Promise.withResolvers<boolean>();
-  program.terminated!("build", confirmed.promise);
+  program.waiting!("build", confirmed.promise);
   const body = { messages: call("one") };
   const told = program.explain!(body);
   expect(JSON.stringify(body)).not.toContain("Try again");
@@ -108,7 +108,7 @@ test("Claude's retry advice waits for confirmation and stays with that tool resu
   expect(await told).toBe(true);
   expect(JSON.stringify(body)).toContain("did not run because its computer was still waking. Try again.");
   const next = { messages: [...call("one"), ...call("two")] };
-  program.terminated!("build", Promise.resolve(false));
+  program.waiting!("build", Promise.resolve(false));
   await program.explain!(next);
   expect(next.messages).toEqual([...body.messages, ...call("two")]);
 });

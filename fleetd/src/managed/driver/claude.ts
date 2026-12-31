@@ -35,7 +35,12 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
   const pending = new Map<string, Promise<boolean>>();
   const cancelled = new Set<string>();
   return {
-    terminated(command, neverRan) { pending.set(command, neverRan); },
+    waiting(command, neverRan) {
+      pending.set(command, neverRan);
+      void neverRan.then(before => {
+        if (!before && pending.get(command) === neverRan) pending.delete(command);
+      });
+    },
     async explain(body: any) {
       const messages = body?.messages;
       if ((!pending.size && !cancelled.size) || !Array.isArray(messages)) return false;
@@ -110,10 +115,7 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
       // The rest around the text changes with its versions: a text not found is "", which goes to the computer and is counted.
       const last = lastEval(script);
       if ((last?.before ?? script).includes("\\builtin shopt -u extglob") && />\|?\s*\/(?:[^\s'"`;&|$()<>]*\/)?claude-[0-9a-f]{4,}-cwd\s*$/.test(script)) {
-        const command = last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "";
-        // A cancelled turn may never have asked its model again. Its answer cannot apply to a retry.
-        pending.delete(command);
-        return { command };
+        return { command: last && /^\s*(?:<\s*[^\s'"`;&|$()<>]+\s*)?&&\s*(?:\\?builtin\s+)?pwd(?:\s+-\w+)*\s*>\|?\s*[^\s'"`;&|$()<>]+\s*$/.test(last.then) ? last.runs ?? "" : "" };
       }
       // At its start it saves what a login shell sets up, for the commands after it.
       if (/^\s*SNAPSHOT_FILE=\S*\.claude\/shell-snapshots\//m.test(script)) return { by: "program" };

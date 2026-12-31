@@ -323,6 +323,8 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   test(`the run: ${row.program} did each thing the stand-in model asked, with its own tools`, () => must(!broken, broken!), true);
   if (row.name === "claude") {
     test("a Bash timeout while waking cancels the command and tells the model it can try again", () => {
+      const request = played.asked.find(text => text.includes("Command timed out after"));
+      if (request) console.log("timeout blocks", JSON.stringify(JSON.parse(request).messages?.slice(-2).flatMap((m: any) => m.content).filter((b: any) => b.type === "tool_result" || b.name === "Bash")).slice(0, 500));
       must(![...record.ops.values()].some(op => op.begin.argv.join(" ").includes("echo waited")), "the waiting command began");
       must(played.told["waiting timeout"]?.includes("did not run because its computer was still waking. Try again."), told("waiting timeout"));
     });
