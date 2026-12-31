@@ -164,7 +164,6 @@ type Asked = {
   sleep?: boolean;
   /** The newest of our lots it has, and the one on its way. */
   own: number;
-  large?: { path: string; lot: number };
   lot?: { no: number; pieces: Generator<Framed<Lot>, void> };
   /** Operations it follows, up to where. */
   ops: Map<string, { sent: Two; ended: boolean }>;
@@ -195,6 +194,8 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
+  /** A released background file belongs to the disk until acknowledged, even across a new link. */
+  #large?: { path: string; lot: number; sent?: boolean };
   readonly #interrupted = new Map<string, number>();
   #applying = false;
   #turn: Promise<void> = Promise.resolve();
@@ -488,8 +489,8 @@ export class Place {
               if (incomplete) return;
               incomplete = !(await this.#files.fitWork(this.options.owner));
               if (incomplete) return;
-              asked.large = this.#files.nextTools();
-              if ((asked.large || this.#files.pending) && !this.#notices.lost) return;
+              this.#large ??= this.#files.nextTools();
+              if ((this.#large || this.#files.pending) && !this.#notices.lost) return;
             }
             ({ incomplete } = await this.#look(new Set(), !m.sleep && !!m.tools));
           });
@@ -504,7 +505,7 @@ export class Place {
         } else {
           asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
         }
-        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...((asked.large || this.#files.pending) && { tools: true }) } });
+        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...((this.#large || this.#files.pending) && { tools: true }) } });
         return asked.wake();
       }
       case "begin":
@@ -570,7 +571,10 @@ export class Place {
     const open = this.#state.open().map(({ op }) => op);
     const left = this.#state.left();
     const refusedLots = mine ? this.#state.refused(m.us) : [];
-    if (mine) this.#got(m.own);
+    if (mine) {
+      this.#got(m.own);
+      if (this.#large) this.#large.sent = false;
+    }
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
     this.#cutoff = false;
@@ -590,7 +594,7 @@ export class Place {
       own: meta.own,
       open,
       left,
-      ...(m.tools && this.#files.pending && { tools: true }),
+      ...(m.tools && (this.#large || this.#files.pending) && { tools: true }),
       ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
@@ -898,13 +902,13 @@ export class Place {
     // A new piece zero replaces an unfinished lot. Recheck Git below before promising the
     // result. Even a growing file gets an uninterrupted turn a minute after its first restart.
     const asked = this.#asked;
-    if (asked?.large) {
-      const file = asked.large;
-      asked.large = undefined;
+    if (this.#large && !this.#large.sent) {
+      const file = this.#large;
+      this.#large = undefined;
       const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
       if (later && concurrent && now - since < 60_000 && this.#files.rehold(file)) {
         this.#interrupted.set(file.path, since);
-        if (asked.lot && asked.lot.no >= file.lot) {
+        if (asked?.lot && asked.lot.no >= file.lot) {
           asked.lot.pieces.return();
           asked.lot = undefined;
         }
@@ -994,6 +998,10 @@ export class Place {
   #got(no: number): void {
     const { got, own } = this.#state.meta;
     if (no > got) this.#state.set({ got: Math.min(no, own) });
+    if (this.#large && no >= this.#large.lot) {
+      this.#interrupted.delete(this.#large.path);
+      this.#large = undefined;
+    }
   }
 
   // ---- What goes out
@@ -1068,10 +1076,7 @@ export class Place {
       return true;
     }
     // Once the last piece goes on the wire the keeper may already have committed this lot.
-    if (value.message.last && asked.large && asked.lot.no >= asked.large.lot) {
-      this.#interrupted.delete(asked.large.path);
-      asked.large = undefined;
-    }
+    if (value.message.last && this.#large && asked.lot.no >= this.#large.lot) this.#large.sent = true;
     if (this.#runs.size) this.#streamed += value.data.length;
     await this.#say(asked.link, value.message, value.data);
     return true;

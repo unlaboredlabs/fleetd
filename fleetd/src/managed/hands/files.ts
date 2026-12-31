@@ -946,7 +946,7 @@ export class Files {
   /** Only the file just released for background copying, or its newer, still pending version. */
   rehold({ path, lot }: { path: string; lot: number }): boolean {
     return !!this.state.db.query(`UPDATE file SET held = ${LATER} WHERE dir = $dir AND name = $name
-      AND kind = 'file' AND ((held = 0 AND lot = $lot) OR held = ${LATER})`).run({ ...split(path), lot }).changes;
+      AND ((kind = 'file' AND held = 0 AND lot = $lot) OR held = ${LATER})`).run({ ...split(path), lot }).changes;
   }
 
   /** The folder kept in part that `path` is in. */

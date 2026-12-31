@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { State } from "../src/managed/hands/state.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
@@ -21,27 +21,31 @@ const remove = `rm -rf ${folder}`;
 const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
-  test("a short command passes a gigabyte of ignored test files while their writer is running", async () => {
+  test.each(["copy", "reconnect", "deletion"])("a short command passes a gigabyte of ignored test files during %s", async (during) => {
     const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
-    const [keeper, computer] = link();
     const stalled = Promise.withResolvers<void>();
-    const reader = new Reader(keeperward);
     let pending = false, pieces = 0;
-    a.place.join({
-      ...computer,
-      async send(bytes) {
-        const { message } = reader.push(bytes)[0]!;
-        if (message.t === "home" && message.tools) pending = true;
-        if (message.t === "lot" && message.entries.some((e) => e.path.endsWith(".db"))) {
-          // A slow first piece, then a link that cannot take a second one before the deadline.
-          if (++pieces > 1) return stalled.promise;
-          await Bun.sleep(400);
-        }
-        computer.send(bytes);
-      },
-    });
-    a.keeper.join(keeper);
+    function join() {
+      const [keeper, computer] = link();
+      const reader = new Reader(keeperward);
+      a.place.join({
+        ...computer,
+        async send(bytes) {
+          const { message } = reader.push(bytes)[0]!;
+          if (message.t === "home" && message.tools) pending = true;
+          if (message.t === "lot" && message.entries.some((e) => e.kind === "file" && e.path.endsWith(".db"))) {
+            // A slow first piece, then a link that cannot take a second one before the deadline.
+            if (++pieces > 1) return stalled.promise;
+            await Bun.sleep(400);
+          }
+          computer.send(bytes);
+        },
+      });
+      a.keeper.join(keeper);
+      return computer;
+    }
+    let computer = join();
     a.begin("tests", `set -e
 git init -q
 echo scratch/ > .gitignore
@@ -53,6 +57,13 @@ sleep 60`);
     await waitFor(() => pending, 10_000);
     a.keeper.gate(false, true, "next");
     await waitFor(() => pieces > 0, 5_000);
+    if (during === "reconnect") {
+      computer.close();
+      pieces = 0;
+      computer = join();
+      await waitFor(() => pieces > 0, 5_000, "the replay");
+    }
+    if (during === "deletion") unlinkSync(a.file("packages/a/scratch/1.db"));
     const start = Date.now();
     a.begin("short", "echo edited > tracked; echo new > result; git add result tracked; git -c user.email=a@example.org -c user.name=test commit -qm result");
     try {
