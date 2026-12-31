@@ -158,7 +158,7 @@ export class Files {
   readonly #wakingSize = new Map<string, Most>();
   /** Outermost tool folders whose rows changed since `saveDeferred`; refreshed incrementally before sleep. */
   readonly #dirtyTools = new Set<string>();
-  #deferredStale = false;
+  #deferredStale: boolean;
   /** Highest lot from before a cold wake while deferred folders are still unwalked; pre-wake `LATER` rows wait for `#waking`. */
   #wakeLot = 0;
   tools?: Root;
@@ -196,6 +196,7 @@ export class Files {
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${MUCH}, ${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
+    this.#deferredStale = state.meta.closed !== 1;
     this.#workChanged = state.meta.closed === 0 || !!db.query(`SELECT 1 FROM file WHERE held = ${WAITS} LIMIT 1`).get();
   }
 
@@ -428,7 +429,7 @@ export class Files {
 
   #checkFile(row: Pick<Row, "dir" | "name" | "ino" | "size" | "mode" | "mtime" | "ctime" | "young">): void {
     const path = pathOf(row);
-    if (this.notices.paths.has(path)) return;
+    if ((this.notices.paths.get(path) ?? -1) >= WRITTEN) return;
     let st: Stats | undefined;
     try {
       st = this.tree.stat(path);
@@ -444,7 +445,7 @@ export class Files {
 
   /** Checks a single non-deferred file against disk in case a command wrote to it through a hard link in an unwatched deferred folder. */
   #checkOne(path: string): void {
-    if (this.notices.paths.has(path) || this.#isDeferred(path)) return;
+    if ((this.notices.paths.get(path) ?? -1) >= WRITTEN || this.#isDeferred(path)) return;
     const row = this.get(path);
     if (!row || row.kind !== "file" || row.held === INSIDE) return;
     this.tree.forget();
@@ -1124,7 +1125,7 @@ export class Files {
   /** Defer large, wholly ignored folders per folder on a cold wake so the command doesn't wait.
    * Keep the disk marked as moving until the last comparison, even across a helper crash or short rest. */
   async #defer(work: Root, owner: Owner | undefined): Promise<boolean> {
-    const cached = this.#cachedDeferred();
+    const cached = !this.#deferredStale && !this.#dirtyTools.size ? this.#cachedDeferred() : undefined;
     const sizes = new Map<string, Most>();
     const paths: string[] = [];
     if (cached) {

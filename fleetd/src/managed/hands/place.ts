@@ -352,8 +352,18 @@ export class Place {
       await this.#files.alone(async () => {});
       for (const run of this.#runs.values()) run.over();
       try {
-        if (!this.#badFds.size && !this.#poisoned) this.#files.saveDeferred(this.options.files[0]!);
-        this.#state.close(await this.#sync());
+        let saved = false;
+        try {
+          if (!this.#badFds.size && !this.#poisoned) this.#files.saveDeferred(this.options.files[0]!);
+          else this.#state.set({ deferred: "" });
+          saved = true;
+        } catch (error) {
+          if (!isDiskFull(error)) {
+            this.#state.close(false);
+            throw error;
+          }
+        }
+        this.#state.close(saved && (await this.#sync()));
       } catch (error) {
         if (!isDiskFull(error)) throw error;
       } finally {
@@ -395,9 +405,14 @@ export class Place {
       if (!incomplete) {
         try {
           this.#state.ensureIndexes();
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+        }
+        try {
           this.#files.saveDeferred(this.options.files[0]!);
         } catch (e) {
           if (!isDiskFull(e)) throw e;
+          incomplete = true;
         }
       }
     });

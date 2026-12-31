@@ -1683,4 +1683,271 @@ while [ ! -f ${releaseFlag} ]; do sleep 0.02; done`);
     expect(a.op("second").home).toBe(true);
     await alike(a);
   }, 25_000);
+
+  test.each(["grow", "shrink"])("awake notice loss after tool-folder %s does not use stale meta.deferred in fitWork", async (mode) => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    const workMost = { bytes: 3_000_000, things: 500_000 };
+    await a.place.close();
+    await a.open({ rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+
+    const startSize = mode === "grow" ? 1_200_000 : 2_500_000;
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\nbuild/\\n' > .gitignore
+mkdir -p ${folder} build
+echo source > source
+ln source source.hl
+truncate -s ${startSize} ${folder}/a.bin`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "clean rest");
+    await a.place.close();
+    const dbPath = join(a.options.state, "state.sqlite");
+    {
+      const db = new Database(dbPath);
+      db.run("UPDATE meta SET kernel = 'before'");
+      db.close();
+    }
+
+    await a.open({ rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await a.gate();
+
+    // Mutate node_modules while awake (recorded only in #dirtyTools, not yet in meta.deferred).
+    if (mode === "grow") {
+      a.begin("mutate", `truncate -s 1300000 ${folder}/extra.bin`);
+    } else {
+      a.begin("mutate", `truncate -s 1024 ${folder}/a.bin`);
+    }
+    await a.end("mutate");
+    await a.gate();
+
+    // Add 1 MB ignored build/out.bin and write through source.hl to trigger native notices.lost = true -> fitWork().
+    a.begin("trigger", `set -e
+truncate -s 1000000 build/out.bin
+echo CHANGED > source.hl`);
+    await a.end("trigger");
+    await a.gate();
+
+    const db = new Database(dbPath, { readonly: true });
+    const stays = db.query<{ dir: string; name: string }, []>("SELECT dir, name FROM file WHERE held = 5").all();
+    db.close();
+    if (mode === "grow") {
+      // Actual total ~3.5 MB > 3.0 MB workMost: node_modules must be left on the computer (held = 5).
+      expect(stays.map((r) => `${r.dir}/${r.name}`)).toEqual([a.file(folder)]);
+    } else {
+      // Actual total ~1.0 MB <= 3.0 MB workMost: build/ must NOT be falsely evicted.
+      expect(stays).toEqual([]);
+      expect(a.has("build/out.bin")).toBeDefined();
+    }
+  }, 25_000);
+
+  test("meta.deferred is refreshed after a same-kernel crash and never marked closed with stale counts on disk-full rest or close", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    const workMost = { bytes: 2_000_000, things: 500_000 };
+    a.options.rested = rested;
+    a.options.workMost = workMost;
+    await a.place.close();
+
+    // 1. Clean rest with node_modules = 1.2 MB and build = 300 KB.
+    let helper = await a.helper();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let [ours, theirs] = link();
+    a.apart!.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\nbuild/\\n' > .gitignore
+mkdir -p ${folder} build
+echo source > source
+truncate -s 1200000 ${folder}/a.bin
+truncate -s 300000 build/b.bin`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "initial clean rest");
+    helper.kill("SIGKILL");
+    await helper.exited;
+    a.apart = undefined;
+
+    // 2. Reopen on the SAME kernel, grow node_modules by 400 KB (now 1.6 MB), let young=0 commit, then SIGKILL while closed=0.
+    helper = await a.helper();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    [ours, theirs] = link();
+    a.apart!.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("grow", `truncate -s 400000 ${folder}/extra.bin`);
+    await a.end("grow");
+    await a.gate();
+    await Bun.sleep(50);
+    a.begin("age", "true");
+    await a.end("age");
+    await a.gate();
+    helper.kill("SIGKILL");
+    await helper.exited;
+    a.apart = undefined;
+
+    const dbPath = join(a.options.state, "state.sqlite");
+    {
+      const db = new Database(dbPath, { readonly: true });
+      const meta = db.query<{ closed: number; deferred: string }, []>("SELECT closed, deferred FROM meta").get()!;
+      db.close();
+      expect(meta.closed).toBe(0);
+      expect(JSON.parse(meta.deferred)[0].bytes).toBe(1_200_000);
+    }
+
+    // 3. Reopen on same kernel, run a noop command, rest cleanly: meta.deferred must refresh to 1.6 MB.
+    await a.open({ rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("noop", "true");
+    await a.end("noop");
+    await a.gate();
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "clean rest after crash");
+    await a.place.close();
+    {
+      const db = new Database(dbPath);
+      const meta = db.query<{ closed: number; deferred: string }, []>("SELECT closed, deferred FROM meta").get()!;
+      expect(meta.closed).toBe(1);
+      expect(JSON.parse(meta.deferred)[0].bytes).toBe(1_600_000);
+      db.run("UPDATE meta SET kernel = 'before-cold'");
+      db.close();
+    }
+
+    // 4. Cold wake and add 300 KB to build/more.bin (actual total ~2.2 MB > 2.0 MB): fitWork must evict node_modules.
+    await a.open({ rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("over", "truncate -s 300000 build/more.bin");
+    await a.end("over");
+    await a.gate();
+    {
+      const db = new Database(dbPath, { readonly: true });
+      const stays = db.query<{ dir: string; name: string }, []>("SELECT dir, name FROM file WHERE held = 5").all();
+      db.close();
+      expect(stays.map((r) => `${r.dir}/${r.name}`)).toEqual([a.file(folder)]);
+    }
+
+    // 5. Disk-full during #rest(): SQLITE_FULL in ensureIndexes must still let saveDeferred update meta.deferred,
+    // and SQLITE_FULL in saveDeferred must prevent writing `rested` or marking closed = 1 (same for Place.close).
+    a.begin("grow2", `rm -rf build && truncate -s 200000 ${folder}/extra2.bin`);
+    await a.end("grow2");
+    await a.gate();
+    const fullErr = () => Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    {
+      using _saveSpy = spyOn(Files.prototype, "saveDeferred").mockImplementation(() => {
+        throw fullErr();
+      });
+      rmSync(rested, { force: true });
+      ours.close();
+      await Bun.sleep(150);
+      expect(existsSync(rested)).toBe(false);
+      await a.place.close();
+      const db = new Database(dbPath, { readonly: true });
+      const closed = db.query<{ closed: number }, []>("SELECT closed FROM meta").get()!.closed;
+      db.close();
+      expect(closed).toBe(0);
+    }
+    await a.open({ rested, workMost });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("grow3", `truncate -s 100000 ${folder}/extra3.bin`);
+    await a.end("grow3");
+    await a.gate();
+    {
+      using _idxSpy = spyOn(State.prototype, "ensureIndexes").mockImplementation(() => {
+        throw fullErr();
+      });
+      rmSync(rested, { force: true });
+      ours.close();
+      await waitFor(() => existsSync(rested), 10_000, "rest updates meta.deferred despite ensureIndexes SQLITE_FULL");
+      await a.place.close();
+      const db = new Database(dbPath, { readonly: true });
+      const meta = db.query<{ closed: number; deferred: string }, []>("SELECT closed, deferred FROM meta").get()!;
+      db.close();
+      expect(meta.closed).toBe(1);
+      expect(JSON.parse(meta.deferred)[0].bytes).toBe(1_900_000);
+    }
+  }, 30_000);
+
+  test.each(["restored", "ephemeral"])("same-size write through a %s hard link in an unwatched deferred subfolder paired with chmod on source is not lost", async (kind) => {
+    const extra = kind === "restored" ? `printf 'HELLO\\n' > source; ln source ${folder}/z/hl` : `printf 'HELLO\\n' > source`;
+    const { a, rested, next } = await sleep(extra);
+    if (kind === "restored") {
+      renameSync(a.work, a.work + ".old");
+      expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
+    }
+    await a.open({ rested });
+    a.join();
+    // Run a first command so non-deferred walk is done while node_modules stays deferred in #waking.
+    a.begin("noop", "true");
+    expect(await a.end("noop")).toEqual({ ...OK, left: "size" });
+
+    // Trigger IN_ATTRIB (TOUCHED) on source + same-size write via unwatched deferred hard link + >YOUNG_MS sleep.
+    const cmd =
+      kind === "restored"
+        ? `set -e; chmod 644 source; printf 'WORLD\\n' > ${folder}/z/hl; sleep 0.04`
+        : `set -e; chmod 644 source; ln source ${folder}/z/hl; printf 'WORLD\\n' > ${folder}/z/hl; rm ${folder}/z/hl; sleep 0.04`;
+    a.begin("edit", cmd);
+    expect(await a.end("edit")).toEqual(kind === "restored" ? OK : { ...OK, left: "size" });
+    expect(a.has("source")).toBe("WORLD\n");
+    if (kind === "ephemeral") {
+      for (let i = 0; i < 30 && !a.op("edit").home; i++) await next();
+      expect(a.op("edit").home).toBe(true);
+    }
+    await a.gate();
+    expect(a.has("source")).toBe("WORLD\n");
+    await alike(a);
+  }, 25_000);
+
+  test.each(["restored", "ephemeral"])("concurrent same-size write through a %s hard link in an unwatched deferred subfolder paired with chmod on source refuses stale incoming edits", async (kind) => {
+    const extra = kind === "restored" ? `printf 'HELLO\\n' > source; ln source ${folder}/z/hl` : `printf 'HELLO\\n' > source`;
+    const { a, rested, next } = await sleep(extra);
+    if (kind === "restored") {
+      renameSync(a.work, a.work + ".old");
+      expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
+    }
+    await a.open({ rested });
+    a.join();
+    a.begin("noop", "true");
+    expect(await a.end("noop")).toEqual({ ...OK, left: "size" });
+
+    const readyFlag = join(a.dir, "touch-hl-ready");
+    const releaseFlag = join(a.dir, "touch-hl-release");
+    const conc =
+      kind === "restored"
+        ? `set -e; chmod 644 source; printf 'CONCR\\n' > ${folder}/z/hl; touch ${JSON.stringify(readyFlag)}; while [ ! -f ${JSON.stringify(releaseFlag)} ]; do sleep 0.02; done`
+        : `set -e; chmod 644 source; ln source ${folder}/z/hl; printf 'CONCR\\n' > ${folder}/z/hl; rm ${folder}/z/hl; touch ${JSON.stringify(readyFlag)}; while [ ! -f ${JSON.stringify(releaseFlag)} ]; do sleep 0.02; done`;
+    a.begin("concurrent", conc);
+    await waitFor(() => existsSync(readyFlag), 5_000, "concurrent chmod+hardlink write");
+    const beforeUs = a.record.us;
+    a.edit({ [a.file("source")]: "STALE\n" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "incoming edit answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file("source")]);
+    writeFileSync(releaseFlag, "");
+    expect(await a.end("concurrent")).toEqual(kind === "restored" ? OK : { ...OK, left: "size" });
+    expect(a.has("source")).toBe("CONCR\n");
+    if (kind === "ephemeral") {
+      for (let i = 0; i < 30 && !a.op("concurrent").home; i++) await next();
+      expect(a.op("concurrent").home).toBe(true);
+    }
+    await a.gate();
+    expect(a.has("source")).toBe("CONCR\n");
+    await alike(a);
+  }, 25_000);
 });
