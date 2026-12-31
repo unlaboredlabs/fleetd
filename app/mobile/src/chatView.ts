@@ -407,10 +407,11 @@ export type ThreadRow =
   /**
    * `worked`: the reply a turn ended with, how long the turn took ("4m 12s"), shown with its time (ui/Reveal.tsx).
    * `afterRelay`: the row right before this one was also a bot-to-bot relay, so consecutive relays stack tightly.
-   * `relays`: one of two or more texts back to back with the same bot (relayRuns), drawn as one line until opened.
    * `head`: an incoming bubble whose sender's header (avatar and name) goes over it: the sender changed (headOf).
    */
-  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun; readonly head?: boolean }
+  | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly head?: boolean }
+  /** A run of texts with another bot. Its messages follow as individual rows only while open. */
+  | { readonly t: "relayRun"; readonly id: string; readonly run: RelayRun; readonly open: boolean; readonly afterRelay?: boolean }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -424,34 +425,35 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a === b) return true;
   if (a.t !== b.t || a.id !== b.id) return false;
   if (a.t === "item" && b.t === "item")
-    return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
+    return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameItem(a.item, b.item);
+  if (a.t === "relayRun" && b.t === "relayRun")
+    return a.open === b.open && a.afterRelay === b.afterRelay && sameRun(a.run, b.run);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
 };
 
 /**
  * Texts back to back with one bot, sent or received: drawn as one line, "3 messages with Shop", that opens to each.
- * `key`: the first text's row, so the run stays open as it grows; `head`: this row is that first one, which draws the
- * line; `ids`: every text's message, to open them all with it.
+ * `key` stays stable as new texts arrive. The folded line represents the whole run for read receipts and jumps.
  */
 export interface RelayRun {
   readonly key: string;
   readonly bot: string;
-  readonly head: boolean;
   readonly ids: readonly string[];
+  readonly lastSeq: number | undefined;
 }
 
-const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
-  a === b || (a !== undefined && b !== undefined && a.key === b.key && a.bot === b.bot && a.head === b.head && a.ids.length === b.ids.length);
+const sameRun = (a: RelayRun, b: RelayRun): boolean =>
+  a === b || (a.key === b.key && a.bot === b.bot && a.lastSeq === b.lastSeq && a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]));
 
 /** The other bot a lead-to-lead text is with, sent or received; undefined for any other message. */
 const relayWith = (item: ChatItem): string | undefined => (isBotRelay(item) ? (senderOf(item)?.name ?? "another bot") : undefined);
 
 /**
- * The rows with each run of two or more texts back to back with the same bot marked as one; any row between breaks it
- * (a screen card too: withScreens marks them again, unmarking a text left alone).
+ * Group after inserting screen cards so a card still breaks a run. Returning null from one cell per hidden
+ * message would fill FlatList's render window with zero-height cells and push the visible history out of it.
  */
-const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
+const relayRuns = (rows: ThreadRow[], openRuns?: ReadonlySet<string>): ThreadRow[] => {
   const out: ThreadRow[] = [];
   let run: Array<Extract<ThreadRow, { t: "item" }>> = [];
   let bot: string | undefined;
@@ -459,9 +461,11 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
     const [head] = run;
     const other = bot;
     if (head !== undefined && other !== undefined && run.length > 1) {
-      const ids = run.map((r) => r.item.id);
-      out.push(...run.map((r, n) => ({ ...r, relays: { key: head.id, bot: other, head: n === 0, ids } })));
-    } else out.push(...run.map(({ relays: _, ...alone }) => alone));
+      const open = openRuns?.has(head.id) === true;
+      const relays = { key: head.id, bot: other, ids: run.map((r) => r.item.id), lastSeq: run.at(-1)?.item.message?.seq };
+      out.push({ t: "relayRun", id: `relays:${head.id}`, run: relays, open, ...(head.afterRelay === true ? { afterRelay: true } : {}) });
+      if (open) out.push(...run.map((r) => ({ ...r, afterRelay: true })));
+    } else out.push(...run);
     run = [];
   };
   for (const row of rows) {
@@ -474,6 +478,25 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
   flush();
   return out;
 };
+
+/** The folded bot-to-bot run that holds `messageId`, if any: open it before scrolling to that message. */
+export const foldedRunOf = (rows: readonly ThreadRow[], messageId: string): RelayRun | undefined => {
+  for (const r of rows) {
+    if (r.t === "relayRun" && !r.open && r.run.ids.includes(messageId)) return r.run;
+  }
+  return undefined;
+};
+
+/**
+ * Whether a thread whose loaded page folded shorter than its viewport should read an older page on its own, so a long
+ * folded bot-to-bot run never leaves blank space above it while older history exists.
+ */
+export const needsOlderToFill = (
+  contentHeight: number,
+  viewportHeight: number,
+  chat: { readonly loaded: boolean; readonly hasOlder: boolean; readonly loadingOlder: boolean },
+  blocked: boolean,
+): boolean => !blocked && chat.loaded && chat.hasOlder && !chat.loadingOlder && viewportHeight > 0 && contentHeight > 0 && contentHeight <= viewportHeight + 1;
 
 /**
  * The rows with each given screen's card where it stands (the few asking for the person now: screen.ts chatScreens):
@@ -509,7 +532,7 @@ export const withScreens = (
     out.push(row);
   }
   for (const s of byTime.slice(next)) out.push({ t: "screen", id: `screen:${s.id}`, sessionId: s.id });
-  return relayRuns(out);
+  return out;
 };
 
 const sameItem = (a: ChatItem, b: ChatItem): boolean =>
@@ -629,7 +652,7 @@ export const threadRows = (
     });
     prev = item;
   }
-  return relayRuns(rows);
+  return rows;
 };
 
 const linksReport = (item: ChatItem) => item.author !== "human" && item.text.includes("artifact:");
@@ -640,6 +663,7 @@ export function selectThread(
   me: string | undefined,
   screens: Parameters<typeof withScreens>[1],
   hasOlder: boolean,
+  openRuns?: ReadonlySet<string>,
 ) {
   let arrivalItems: readonly ChatItem[] = [];
   let earlierReport = false;
@@ -658,7 +682,7 @@ export function selectThread(
       newestFirst = newestFirst.slice();
       newestFirst[index] = { ...newest, item: last };
     } else {
-      newestFirst = withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder).reverse();
+      newestFirst = relayRuns(withScreens(threadRows(items, worked, readSeq, {}, me), screens, hasOlder), openRuns).reverse();
       openAsks = openAskParts(items);
       openWords = openWordParts(items);
       earlierReport = items.some((item, index) => index < items.length - 1 && linksReport(item));
@@ -861,7 +885,7 @@ export const returnOffset = (y: number, newest: number, held: boolean): number |
 export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   let seq: number | undefined;
   for (const r of rows) {
-    const s = r.t === "item" ? r.item.message?.seq : undefined;
+    const s = r.t === "item" ? r.item.message?.seq : r.t === "relayRun" && !r.open ? r.run.lastSeq : undefined;
     if (s !== undefined && (seq === undefined || s > seq)) seq = s;
   }
   return seq;
@@ -878,6 +902,9 @@ export const streamingAt = (newestFirst: readonly ThreadRow[]): number | undefin
 
 /** Further than this from the newest end, px, the reader has scrolled away from it. */
 export const AT_NEWEST = 1;
+
+/** Keep the newest end and iOS's keyboard inset undisturbed. Only jump for a reader further up the thread. */
+export const foldScrollTarget = (rowId: string, y: number, newest: number): string | null => y >= 0 && y - newest > AT_NEWEST ? rowId : null;
 
 /**
  * The first row, newest first, that keeps its place as rows come in and grow (maintainVisibleContentPosition's

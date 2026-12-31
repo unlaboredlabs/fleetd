@@ -1,7 +1,7 @@
 // Classifies a failed run from what claude said, structured fields first and text second.
 // The limit text rules (gateway texts and reset parsing included) are shared/limit_text.ts, so the node decides once.
 import { constants } from "node:os";
-import { gatewayLimit, gatewayModel, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
+import { gatewayLimit, gatewayModel, NETWORK, OVERLOADED, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
 import type { FailureClass, RunFailure } from "../../../shared/sessions.ts";
 import type { ExitInfo, RateLimit } from "./events.ts";
 
@@ -63,11 +63,6 @@ const UNRECOGNIZED_MODEL = "[claude-code:unrecognized_model]";
 
 // The API's model_not_found, as claude shows it: "There's an issue with the selected model (x)."
 const SELECTED_MODEL = /issue with the selected model \(([^)\s]+)\)/i;
-// Antigravity's "Our servers are experiencing high traffic right now" and "There was a network issue connecting to the
-// server" (./acp.ts `gaveUp`) too, claude's words for a 200 with half an answer, and Grok's for one cut off or gone
-// silent partway each time.
-const OVERLOADED = /\boverloaded\b|\bapi error:? 5\d\d\b|experiencing high traffic/i;
-const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network (?:error|issue)|empty or malformed response|repeated resume attempts made no progress|internal error: terminated/i;
 const CONTEXT_FULL = /prompt is too long|context (?:window|length)|maximum context|exceeds? the model's context/i;
 
 /** Undefined when the evidence shows no failure: a clean result, or an interrupt (`aborted_*`), which the runner
@@ -111,7 +106,7 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   if (limit) {
     // claude tags every model name it doesn't know, gateway aliases and models newer than the pin included, so the
     // tag alone decides nothing. It only turns the gateway's "unknown provider for model X" from a drained pool into
-    // a bad model name, which neither claude nor the gateway knows; a cooldown or auth_unavailable stays a limit.
+    // a bad model name, which neither claude nor the gateway knows; the tag has no bearing on other gateway errors.
     if (limit.class === "pool_exhausted" && gatewayModel(text) !== undefined && stderr.includes(UNRECOGNIZED_MODEL)) return ["invalid_request", undefined];
     return [limit.class, limit.resetMs, limit.model];
   }

@@ -1,10 +1,15 @@
-// The text rules for a usage, rate or pool limit in claude's or a gateway's words, and the reset they name. Pure: the
-// node classes a failed run with them (node/runner/host/failure.ts).
+// The node uses these text rules to classify limits and provider faults (node/runner/host/failure.ts).
 import type { FailureClass } from "./sessions.ts";
+
+// The same faults can come directly from a runner or inside a gateway's last upstream error.
+export const OVERLOADED = /\boverloaded\b|\bapi error:? 5\d\d\b|experiencing high traffic/i;
+export const NETWORK = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|connection (?:refused|reset|error)|socket hang up|request timed out|network (?:error|issue)|empty or malformed response|repeated resume attempts made no progress|internal error: terminated/i;
 
 // CLIProxyAPI: a model no enabled credential offers, or every credential signed out.
 const UNKNOWN_PROVIDER = /unknown provider for model\s+["']?([^\s"'\\,}]+)/i;
 const NO_ACCOUNT = /no available account|no auth available|auth_unavailable/i;
+const UPSTREAM_5XX = /(?:^|\b(?:http|status(?: code)?|error)\W{0,3}|\[)5\d\d\b/i;
+const UPSTREAM_NETWORK = /upstream connect error|connection (?:timeout|timed out)|i\/o timeout|context deadline exceeded/i;
 // CLIProxyAPI's auth_unavailable carries the model in "(providers=claude, model=claude-opus-5-5; …)".
 const NO_ACCOUNT_MODEL = /\bmodel=["']?([^\s"'\\,;)]+)/i;
 // CLIProxyAPI: every credential for the model is cooling down; it says when in reset_seconds.
@@ -25,9 +30,8 @@ export const LONG_COOLDOWN_MS = 60 * 60_000;
 // The CLI's plan-limit suffix, "· resets 4pm (UTC)" or "resets 4:30am (Europe/Berlin)"; only read with a zone.
 const RESETS_CLOCK = /\bresets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i;
 
-/** A limit the text rules found. */
+/** A limit or the upstream failure a gateway reported in its place. */
 export type TextLimit = {
-  /** usage_limit, rate_limit or pool_exhausted. */
   class: FailureClass;
   /** Epoch ms to continue at; absent when the text says none. */
   resetMs?: number;
@@ -67,6 +71,12 @@ export function gatewayLimit(text: string, atMs: number): TextLimit | undefined 
     // when every credential hit an upstream rate or usage limit; classify it as that limit, not a missing account.
     const upstream = textLimit(text, atMs);
     if (upstream) return some<TextLimit>({ ...upstream, model: NO_ACCOUNT_MODEL.exec(text)?.[1] });
+    // The outer 503 alone says nothing about the provider. Retry only a fault the proxy names upstream.
+    const cause = /\blast upstream error:\s*(.+)/i.exec(text)?.[1];
+    if (cause) {
+      if (OVERLOADED.test(cause) || UPSTREAM_5XX.test(cause)) return { class: "overloaded" };
+      if (NETWORK.test(cause) || UPSTREAM_NETWORK.test(cause)) return { class: "network" };
+    }
     // Keep `model` unset on plain auth_unavailable pool_exhausted: only "unknown provider for model X" names a
     // model the gateway refuses to serve.
     return some<TextLimit>({ class: "pool_exhausted", resetMs: resetMs(text, undefined, atMs) });

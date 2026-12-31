@@ -1,10 +1,21 @@
-import { expect, test } from "bun:test";
-import { chrome, driver, rig, THREAD } from "./browser_rig.ts";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chrome, driver, type Rig, rig, THREAD } from "./browser_rig.ts";
 
 const binary = chrome ?? Bun.which("google-chrome") ?? undefined;
+let browser: Rig;
+let cdp: string;
+
+// A cold Chrome can spend the whole test timeout in session_start on a busy runner.
+// Give startup its own clock so it can't eat into the time for the clicks.
+beforeEach(async () => {
+  browser = await rig([], {}, binary);
+  const start = await browser.call("session_start");
+  expect(start.error).toBeUndefined();
+  cdp = String(start.result!.cdp);
+}, 60_000);
+afterEach(() => browser.done(), 30_000);
 
 test.skipIf(!binary)("a passkey request leaves other sign-in options clickable for the agent and during takeover", async () => {
-  const browser = await rig([], {}, binary);
   const site = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch: () => new Response(`<button style="position:fixed;inset:0" onclick="document.title += ':clicked'">Try another way</button>
@@ -25,8 +36,7 @@ test.skipIf(!binary)("a passkey request leaves other sign-in options clickable f
       </script>`, { headers: { "content-type": "text/html" } }),
   });
   try {
-    const start = await browser.call("session_start");
-    const client = await driver(String(start.result!.cdp));
+    const client = await driver(cdp);
     const page = await client.page();
     const url = `http://localhost:${site.port}/`;
     await client.ok("Page.navigate", { url }, page);
@@ -61,6 +71,5 @@ test.skipIf(!binary)("a passkey request leaves other sign-in options clickable f
     client.close();
   } finally {
     site.stop(true);
-    await browser.done();
   }
 }, 30_000);
