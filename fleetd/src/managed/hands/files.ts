@@ -45,10 +45,6 @@ export type Placed =
   | { kind: "dir"; mode: number; seen: number }
   | { kind: "gone"; seen: number };
 
-const NO_ROOM = Symbol("no-room");
-/** Max row mutations per SQLite commit when free space is near or below INDEX_KEEP. */
-const LOW_SLICE_CHANGES = 8;
-
 const isSqliteError = (e: unknown): boolean => {
   const code = (e as NodeJS.ErrnoException | undefined)?.code ?? "";
   return code.startsWith("SQLITE_") || /database or disk is full/.test(String(e));
@@ -91,10 +87,6 @@ export class Files {
   readonly #names;
   readonly #inIt;
   readonly #byIno;
-  readonly #pageSize: number;
-  readonly #pageCount;
-  readonly #freelistCount;
-  readonly #totalChanges;
 
   constructor(
     readonly state: State,
@@ -105,7 +97,7 @@ export class Files {
     /** The numbers of the files that commands may have written to through a memory map since this was asked last. */
     readonly mapped: () => number[],
     /** Whether disk space has margin for index writes (`essential`: saving edits may use root's reserve). */
-    readonly room?: (essential: boolean, extraBytes?: number) => boolean,
+    readonly room?: (essential: boolean) => boolean,
   ) {
     const { db } = state;
     this.#sealed = state.meta.own;
@@ -120,10 +112,6 @@ export class Files {
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
-    this.#pageSize = db.query<{ page_size: number }, []>("PRAGMA page_size").get()?.page_size || 4096;
-    this.#pageCount = db.query<{ page_count: number }, []>("PRAGMA page_count");
-    this.#freelistCount = db.query<{ freelist_count: number }, []>("PRAGMA freelist_count");
-    this.#totalChanges = db.query<{ c: number }, []>("SELECT total_changes() AS c");
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -133,16 +121,8 @@ export class Files {
     return next;
   }
 
-  #hasRoom(essential = false, extraBytes = 0): boolean {
-    return !this.room || this.room(essential, extraBytes);
-  }
-
-  /** Conservative upper bound on WAL bytes a transaction with `changes` row edits and `allocPages` page allocations/frees can append on COMMIT. */
-  #walReserve(changes: number, allocPages: number, pages: number): number {
-    if (changes <= 0) return 0;
-    const cap = pages <= 400 ? pages : pages * 2;
-    const frames = Math.min(cap, changes * 7 + allocPages * 3 + 4);
-    return Math.ceil((32 + frames * (this.#pageSize + 24)) / this.#pageSize) * this.#pageSize;
+  #hasRoom(essential = false): boolean {
+    return !this.room || this.room(essential);
   }
 
   isMapped(ino: number): boolean {
@@ -179,21 +159,11 @@ export class Files {
   async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false, keepOnError = false): Promise<boolean> {
     const all = this.#settled(work);
     const essential = bounded === "essential";
+    let room = true;
     let failed: unknown;
     let hasError = false;
-    const checkFit = (changes: number, allocPages: number, pages: number): boolean => this.#hasRoom(essential, this.#walReserve(changes, allocPages, pages));
-    const part = this.state.db.transaction((until: number, careful: boolean): boolean => {
+    const part = this.state.db.transaction((until: number): boolean => {
       this.#inSlice.clear();
-      const changes0 = bounded ? this.#totalChanges.get()!.c : 0;
-      const pages0 = bounded ? this.#pageCount.get()!.page_count : 0;
-      const free0 = bounded ? this.#freelistCount.get()!.freelist_count : 0;
-      let prevChanges = 0;
-      const delta = () => {
-        const changes = this.#totalChanges.get()!.c - changes0;
-        const pages = this.#pageCount.get()!.page_count;
-        const free = this.#freelistCount.get()!.freelist_count;
-        return { changes, allocPages: Math.max(0, pages - pages0) + Math.abs(free - free0), pages };
-      };
       for (let n = 0; ; n++) {
         let next: IteratorResult<void>;
         try {
@@ -204,32 +174,9 @@ export class Files {
           hasError = true;
           return true;
         }
-        if (next.done) {
-          if (bounded) {
-            const { changes, allocPages, pages } = delta();
-            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
-          }
-          return true;
-        }
-        if (careful) {
-          const { changes, allocPages, pages } = delta();
-          if (changes > prevChanges) {
-            prevChanges = changes;
-            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
-            if (changes >= LOW_SLICE_CHANGES || !checkFit(changes + 1, allocPages + 1, pages + 1)) return false;
-          } else if ((n & 63) === 63 && !checkFit(changes, allocPages, pages)) throw NO_ROOM;
-        } else if ((n & 63) === 63 && bounded) {
-          const { changes, allocPages, pages } = delta();
-          if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
-          if (changes > 0 && !this.#hasRoom(false, this.#walReserve(changes + 64, allocPages + 16, pages + 16))) return false;
-        }
-        if (performance.now() >= until) {
-          if (bounded) {
-            const { changes, allocPages, pages } = delta();
-            if (!checkFit(changes, allocPages, pages)) throw NO_ROOM;
-          }
-          return false;
-        }
+        if (next.done) return true;
+        if ((n & 63) === 63 && bounded && !this.#hasRoom(essential)) return !(room = false);
+        if (performance.now() >= until) return false;
       }
     });
     try {
@@ -238,8 +185,7 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        const careful = bounded !== false && !this.#hasRoom(false, 2 << 20);
-        const done = part(performance.now() + TURN_MS, careful);
+        const done = part(performance.now() + TURN_MS);
         for (const path of this.#inSlice) this.#placed.delete(path);
         this.#inSlice.clear();
         if (hasError) {
@@ -253,12 +199,12 @@ export class Files {
       this.#inSlice.clear();
       // What was looked at in the part that failed isn't in the rows: everything is looked at again.
       this.notices.lost = true;
-      if (e === NO_ROOM) return false;
       throw e;
     } finally {
       all.return(undefined);
     }
-    return true;
+    if (!room) this.notices.lost = true;
+    return room;
   }
 
   /** Does `work` once what was begun and not ended is: the rows still speak of what was taken from its place for that. */
