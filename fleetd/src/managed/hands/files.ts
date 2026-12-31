@@ -173,7 +173,7 @@ export class Files {
   /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room.
    * With `keepOnError`, non-SQLite failures still commit the rows of disk mutations that already completed in the slice. */
   async steps(work: Iterable<void>, bounded: false | "optional" | "essential" = false, keepOnError = false): Promise<boolean> {
-    const all = this.#settled(work);
+    const all = this.#settled(work, true);
     const essential = bounded === "essential";
     let room = true;
     let failed: unknown;
@@ -224,8 +224,8 @@ export class Files {
   }
 
   /** Does `work` once what was begun and not ended is: the rows still speak of what was taken from its place for that. */
-  *#settled(work: Iterable<void> = []): Generator<void> {
-    yield* this.tree.settle((path, at) => this.known(path, at));
+  *#settled(work: Iterable<void> = [], force = false): Generator<void> {
+    yield* this.tree.settle((path, at) => this.known(path, at), force);
     yield* work;
   }
 
@@ -585,6 +585,8 @@ export class Files {
   /** The keeper's lot put this there: no change of ours. Never young: whoever writes it anew gives it the time of that,
    * and this one has the time that came with it. One that only got its time set (`young`) had the same bytes until then. */
   put(path: string, like: Like, young = 0, hash: string | null = null): void {
+    const had = this.notices.paths.has(path);
+    if (like.kind !== "dir") this.notices.read();
     const st = this.tree.stat(path);
     const is = st && kindOf(st) === like.kind && (Object.keys(like) as (keyof Like)[]).every((key) => key === "kind" || like[key] === (key === "mode" ? st.mode & 0o777 : st[key]));
     // A folder that stays here takes the keeper's file, and stays.
@@ -592,6 +594,10 @@ export class Files {
     const held = was === STAYS || was === INSIDE ? was : 0;
     const row = { ...split(path), kind: like.kind, hash: is ? hash : null, lot: 0, bytes: 0, held, went: 0 };
     if (is) {
+      if (like.kind !== "dir" && !had) {
+        const change = this.notices.paths.get(path);
+        if (change !== undefined && change <= (young ? TOUCHED : NAMED)) this.notices.paths.delete(path);
+      }
       this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
       const placed = this.#placed.get(path);
       if (!(young && !hash && placed?.kind === "file" && placed.unhashed)) this.#inSlice.add(path);

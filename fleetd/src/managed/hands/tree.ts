@@ -71,6 +71,8 @@ export class Tree {
   readonly #user: User | undefined;
   readonly #bin: number;
   readonly #binId: FdCheck;
+  /** Starts true so a restarted process always inspects `bin` before skipping `settle()`. */
+  #binDirty = true;
   #binned = 0;
   #emptying: Promise<void> | undefined;
   #closed = false;
@@ -327,6 +329,7 @@ export class Tree {
   *clear(path: string, known: Known): Generator<void> {
     const { folder, at } = this.#at(path) ?? {};
     if (folder === undefined || at === undefined) return;
+    this.#binDirty = true;
     this.#note({ path });
     try {
       this.#call(() => traced("rename", "entry", () => renameSync(at, this.#inBin(TAKEN)), this.#binId), folder, at);
@@ -359,14 +362,18 @@ export class Tree {
 
   /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it.
    * It comes before anything else is looked at: what is `known` must still speak of the time it was taken. */
-  *settle(known: Known): Generator<void> {
+  *settle(known: Known, force = false): Generator<void> {
+    if (!force && !this.#binDirty) return;
     const taken = this.#inBin(TAKEN);
     const stage = this.#inBin(STAGE);
     const swap = this.#inBin(SWAP);
     const hasSwap = !!this.peek(swap);
     const hasStage = !!this.peek(stage);
     const hasTaken = !!this.peek(taken);
-    if (!hasSwap && !hasStage && !hasTaken) return;
+    if (!hasSwap && !hasStage && !hasTaken) {
+      this.#binDirty = false;
+      return;
+    }
     const note = JSON.parse(traced("read_file", "note", () => readFileSync(this.#inBin(NOTE), "utf8"), this.#binId)) as Note;
     if (hasSwap) {
       if (this.#isOurs(swap, this.#bin, note.ours)) this.as(() => traced("unlink", "bin", () => unlinkSync(swap), this.#binId));
@@ -586,6 +593,7 @@ export class Tree {
     const { ino, mtimeMs, mode } = traced("lstat", "aside", () => lstatSync(from));
     const note: Note = { path, ours: { ino, mtimeMs, mode } };
     const taken = this.#inBin(TAKEN);
+    this.#binDirty = true;
     this.#note(note);
     this.as(() => traced("rename", "aside", () => renameSync(from, taken), this.#binId));
     let fallback = false;
