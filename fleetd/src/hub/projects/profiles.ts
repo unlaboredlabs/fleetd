@@ -50,6 +50,7 @@ export const BUILTIN_MODELS: [string, string][] = [
 export const ANTIGRAVITY_MODELS: [string, string][] = [
   ["gemini-4-neon", "Gemini 4 Neon (Antigravity)"],
   ["gemini-4-argon", "Gemini 4 Argon (Antigravity)"],
+  ["gemini-helium", "Gemini Helium (Antigravity)"],
   ["gemini-4-hydrogen", "Gemini 4 Hydrogen (Antigravity)"],
   ["gemini-4-carbon", "Gemini 4 Carbon (Antigravity)"],
   ["gemini-3.8-flash", "Gemini 3.8 Flash (Antigravity)"],

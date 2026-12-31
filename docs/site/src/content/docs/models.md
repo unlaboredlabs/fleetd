@@ -84,6 +84,8 @@ routing variants aren't listed; add any of them by ID (below). Each model has a 
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
 
+Gemini Helium needs a Google sign-in that offers it. Antigravity 1.6.7 does not offer Helium with a Gemini API key.
+
 To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
 workspace's key has a models list that names the ID as a chat model, fleetd adds it at once, with no paid call: Google's
 list says which models are chat models, and so does Anthropic's own. Otherwise (an image or embedding model, OpenAI's

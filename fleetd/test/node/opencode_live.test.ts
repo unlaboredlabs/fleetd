@@ -471,6 +471,11 @@ function oldConversation(home: string, dir: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
   db.run(readFileSync(join(import.meta.dir, "opencode-1.19.6.sql"), "utf8").replaceAll("{DIR}", dir));
+  // OpenCode imports in descending id order, in the background. Give it work ahead of OLD so that
+  // session/resume can arrive before OLD has reached session_v2, even on a fast machine.
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 200)
+    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
+    SELECT printf('ses_f%025d', i), project_id, slug, directory, title, version, i, i FROM session, n`);
   db.close();
 }
 
