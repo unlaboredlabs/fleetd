@@ -79,9 +79,7 @@ function attempt<T>(work: () => T): T | undefined {
   }
 }
 
-/** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
-export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
-  const file = tree.open(path);
+function* hashFile(file: { fd: number; stat: { size: number } } | undefined): Generator<void, string | undefined> {
   if (!file) return undefined;
   try {
     let hash = 0n;
@@ -93,6 +91,16 @@ export function* hashOf(tree: Tree, path: string): Generator<void, string | unde
   } finally {
     closeSync(file.fd);
   }
+}
+
+/** The hash of a file's bytes, as `outgoing` makes it, a piece at a time. */
+export function* hashOf(tree: Tree, path: string): Generator<void, string | undefined> {
+  return yield* hashFile(tree.open(path));
+}
+
+/** The same for a file already moved out of the watched folders (e.g. in `bin`). */
+export function* hashAt(tree: Tree, at: string): Generator<void, string | undefined> {
+  return yield* hashFile(tree.openAt(at));
 }
 
 /** The pieces of a lot with everything that changed after the lot `after`. */

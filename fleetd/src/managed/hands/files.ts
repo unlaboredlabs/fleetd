@@ -7,9 +7,10 @@ import { HOME } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
+import { hashAt } from "./out.ts";
 import type { State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { split, type Tree } from "./tree.ts";
+import { sameMtime, split, type Tree } from "./tree.ts";
 
 export type Kind = "dir" | "file" | "link" | "gone";
 /** `young`: it had changed only just before it was looked at, so one more change may have left the same time. `hash`: of
@@ -396,19 +397,42 @@ export class Files {
     }.bind(this);
     const sameBytes = touched || (!unread && was && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
     // A restore can change all the times. Even while awake, Git freshens existing objects when adding
-    // the same content again, and FUSE or a failed attempt can drift inode/ctime without changing bytes, mode or mtime.
-    if (sameBytes && (kind === "link" || (was.mode === mode && (moved || was.mtime === st.mtimeMs || (!was.bytes && path.includes("/.git/objects/")))))) {
+    // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
+    if (sameBytes && (kind === "link" || (was.mode === mode && (moved || sameMtime(was.mtime, st.mtimeMs) || (!was.bytes && path.includes("/.git/objects/")))))) {
+      if (hashedContent) {
+        // Reading an unhydrated file on lazy-restored FUSE can hydrate it and reveal its real subsecond mtime (or new ctime/ino).
+        // Re-stat so SQLite records the post-hydration metadata instead of the stale pre-read stat.
+        try {
+          const after = this.tree.stat(path);
+          if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) {
+            next.ino = after.ino;
+            next.mtime = after.mtimeMs;
+            next.ctime = after.ctimeMs;
+            next.young = now - after.ctimeMs < YOUNG_MS ? 1 : 0;
+          }
+        } catch (e) {
+          if (!denied(e)) throw e;
+        }
+      }
       if (placed) this.#inSlice.add(path);
       this.#put.run(next);
       return false;
     }
     if (
       placed &&
-      ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && placed.mtime === st.mtimeMs) ||
+      ((kind === "file" && placed.kind === "file" && placed.size === st.size && placed.mode === mode && sameMtime(placed.mtime, st.mtimeMs)) ||
         (kind === "link" && placed.kind === "link" && placed.size === st.size))
     ) {
       const hash = st.size === 0 ? null : (yield* getHash()) ?? null;
       if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
+        if (hashedContent) {
+          try {
+            const after = this.tree.stat(path);
+            if (after && kindOf(after) === kind && after.size === st.size && (kind === "link" || ((after.mode & 0o777) === mode && sameMtime(st.mtimeMs, after.mtimeMs)))) st = after;
+          } catch (e) {
+            if (!denied(e)) throw e;
+          }
+        }
         this.#inSlice.add(path);
         if (row?.kind === "dir") this.drop(path, placed.seen);
         this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash, lot: 0, bytes: 0, held: 0, went: 0 });
@@ -487,8 +511,19 @@ export class Files {
     const st = this.tree.peek(at);
     const kind = st && kindOf(st);
     if (!kind || !there) return !kind && !there;
-    if (there.kind !== kind || there.ino !== st.ino || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
-    if (kind !== "dir") return there.size === st.size && there.mtime === st.mtimeMs;
+    if (there.kind !== kind || (kind !== "link" && there.mode !== (st.mode & 0o777))) return false;
+    if (kind === "file") {
+      if (there.size !== st.size) return false;
+      if (there.ino === st.ino && there.mtime === st.mtimeMs && (there.mtime % 1000 !== 0 || !there.hash)) return true;
+      if (!sameMtime(there.mtime, st.mtimeMs)) return false;
+      return there.size === 0 || (!!there.hash && (yield* hashAt(this.tree, at)) === there.hash);
+    }
+    if (kind === "link") {
+      if (there.size !== st.size) return false;
+      if (there.ino === st.ino && sameMtime(there.mtime, st.mtimeMs)) return true;
+      return there.size === 0 || (!!there.hash && this.tree.linkAt(at)?.toString("base64") === there.hash);
+    }
+    if (there.ino !== st.ino) return false;
     const names = new Set([...this.tree.list(at), ...this.#names.all(path).map(({ name }) => name)]);
     for (const name of names) {
       yield;
@@ -574,7 +609,11 @@ export class Files {
       const hash = yield* this.#content(path, row.kind);
       if (!hash) continue;
       const st = this.tree.stat(path);
-      if (st?.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime && st.size === row.size) this.sent(row, hash);
+      if (!st || kindOf(st) !== row.kind || st.size !== row.size) continue;
+      if (st.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime) this.sent(row, hash);
+      else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
+        this.state.db.query("UPDATE file SET hash = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, st.mtimeMs, st.ctimeMs, row.dir, row.name, row.ino, row.bytes);
+      }
       yield;
     }
   }

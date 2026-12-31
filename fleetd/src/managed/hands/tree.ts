@@ -18,6 +18,11 @@ export const split = (path: string): { dir: string; name: string } => {
   return { dir: path.slice(0, at), name: path.slice(at + 1) };
 };
 
+/** On lazy-restored FUSE mounts, an unhydrated file's `lstat` reports a whole-second mtime until opened or hydrated,
+ * when the underlying subsecond mtime appears within the same second. */
+export const sameMtime = (saved: number, actual: number): boolean =>
+  saved === actual || (saved !== 0 && saved % 1000 === 0 && actual > saved && actual - saved < 1000);
+
 const failure = (path: string, what: string, code: string): Error => Object.assign(new Error(`${path} ${what}`), { code });
 export const gone = (path: string): Error => failure(path, "isn't there any more", "ENOENT");
 const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as NodeJS.ErrnoException).code ?? "");
@@ -238,6 +243,29 @@ export class Tree {
   }
   list(at: string): string[] {
     return this.#call(() => readdirSync(`${at}/.`), at);
+  }
+  openAt(at: string): { fd: number; stat: Stats } | undefined {
+    try {
+      const held = this.#call(() => openSync(at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC), `${split(at).dir}/.`);
+      try {
+        const stat = fstatSync(held);
+        if (!stat.isFile()) return undefined;
+        return { fd: this.#call(() => openSync(self(held), constants.O_RDONLY | O_CLOEXEC), held), stat };
+      } finally {
+        closeSync(held);
+      }
+    } catch (e) {
+      if (denied(e) || isCode(e, "ENOENT", "ENOTDIR")) return undefined;
+      throw e;
+    }
+  }
+  linkAt(at: string): Buffer | undefined {
+    try {
+      return this.#call(() => readlinkSync(at, "buffer"), `${split(at).dir}/.`);
+    } catch (e) {
+      if (denied(e) || isCode(e, "ENOENT", "EINVAL", "ENOTDIR")) return undefined;
+      throw e;
+    }
   }
 
   /** Takes away what is named `path`, with all that is in it, if that is all `known`. */
@@ -555,7 +583,7 @@ export class Tree {
     if (!file) return undefined;
     try {
       const { ino, size, mtimeMs } = file.stat;
-      if (ino !== was.ino || size !== was.size || mtimeMs !== was.mtimeMs) return undefined;
+      if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtime(was.mtimeMs, mtimeMs)) return undefined;
       this.#call(() => dress(self(file.held), mode, mtime), file.held);
       return { ino, size, mtimeMs: fstatSync(file.held).mtimeMs };
     } finally {

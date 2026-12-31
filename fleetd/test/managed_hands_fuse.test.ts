@@ -807,6 +807,161 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
       libc.closeQuietly(rootFd);
     }
   });
+
+  test("lazy-restored FUSE hydration snapping mtime from whole-second to subsecond during read or put never causes a false refusal", async () => {
+    const h = await standalone();
+    cleanups.push(() => h.close());
+    // Seed a file with whole-second mtime (as unhydrated lazyfs reports before hydration),
+    // with its real subsecond mtime 148ms later within the exact same second.
+    const wholeSec = 1_700_000_000_000;
+    const realMs = 1_700_000_000_148;
+    await h.applyLot([h.entry("a", "old-a", { mtime: wholeSec }), h.entry("b", "old-b", { mtime: wholeSec })]);
+    utimesSync(h.file("a"), wholeSec / 1000, wholeSec / 1000);
+    utimesSync(h.file("b"), wholeSec / 1000, wholeSec / 1000);
+    // Sync SQLite to the pre-hydration whole-second mtime + known hash.
+    h.state.db.query("UPDATE file SET mtime = ? WHERE name IN ('a', 'b')").run(wholeSec);
+
+    // Case 1: hydration reveals subsecond mtime between initial scan and `tree.put` -> `files.known` (no EXCHANGE).
+    const fx = failExchange("EINVAL");
+    cleanups.push(() => fx.spy.mockRestore());
+    utimesSync(h.file("a"), realMs / 1000, realMs / 1000);
+    // Also simulate delayed hydration on `b` only after `files.look(true)` completes (inside `tree.put`, right before `known`).
+    const origPeek = Tree.prototype.peek;
+    const peekSpy = spyOn(Tree.prototype, "peek").mockImplementation(function (this: Tree, at) {
+      const st = origPeek.call(this, at);
+      if (st && at.endsWith("/taken")) {
+        // Hydrate `b` in-place to its real subsecond mtime as FUSE does on rename/read.
+        utimesSync(at, realMs / 1000, realMs / 1000);
+        return origPeek.call(this, at);
+      }
+      return st;
+    });
+    try {
+      const refused = await h.applyLot([h.entry("a", "new-a"), h.entry("b", "new-b")], { no: 2, after: 1, seen: 0 });
+      expect(refused).toEqual([]);
+      expect(h.state.meta.own).toBe(0);
+      expect(readFileSync(h.file("a"), "utf8")).toBe("new-a");
+      expect(readFileSync(h.file("b"), "utf8")).toBe("new-b");
+    } finally {
+      peekSpy.mockRestore();
+    }
+  });
+
+  test("lazy-restored FUSE hydration during moved-walk read records post-hydration stat in SQLite", async () => {
+    const h = await standalone();
+    cleanups.push(() => h.close());
+    const wholeSec = 1_700_000_000_000;
+    const realMs = 1_700_000_000_250;
+    await h.applyLot([h.entry("a", "pre-sleep", { mtime: wholeSec })]);
+    utimesSync(h.file("a"), wholeSec / 1000, wholeSec / 1000);
+    // Simulate a cold wake (`moved = true`): first lstat sees whole-second, opening/reading hydrates to subsecond.
+    h.state.set({ roots: "moving" });
+    h.notices.lost = true;
+    const origOpen = Tree.prototype.open;
+    const openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      const res = origOpen.call(this, path);
+      if (res && path === h.file("a")) utimesSync(h.file("a"), realMs / 1000, realMs / 1000);
+      return res;
+    });
+    try {
+      await h.files.look(true);
+      expect(h.state.meta.own).toBe(0);
+      expect(Math.round(h.files.get(h.file("a"))!.mtime)).toBe(realMs);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  test("lazy-restored FUSE hydration still detects a genuine command edit or mtime touch", async () => {
+    const h = await standalone();
+    cleanups.push(() => h.close());
+    const wholeSec = 1_700_000_000_000;
+    const realMs = 1_700_000_000_200;
+    const nextSec = 1_700_000_001_000;
+    await h.applyLot([
+      h.entry("edited", "old-1", { mtime: wholeSec }),
+      h.entry("same-sec-exact", "old-4", { mtime: wholeSec }),
+      h.entry("same-sec-race", "old-5", { mtime: wholeSec }),
+      h.entry("touched", "old-2", { mtime: wholeSec }),
+      h.entry("subsec", "old-3", { mtime: realMs }),
+    ]);
+    for (const name of ["edited", "same-sec-exact", "same-sec-race", "touched"]) {
+      utimesSync(h.file(name), wholeSec / 1000, wholeSec / 1000);
+    }
+    utimesSync(h.file("subsec"), realMs / 1000, realMs / 1000);
+    h.state.db.query("UPDATE file SET mtime = ? WHERE name IN ('edited', 'same-sec-exact', 'same-sec-race', 'touched')").run(wholeSec);
+    h.state.db.query("UPDATE file SET mtime = ? WHERE name = 'subsec'").run(realMs);
+
+    // 1. Different bytes of the SAME size even with subsecond mtime inside the same second -> MUST be refused!
+    writeFileSync(h.file("edited"), "NEW-1");
+    utimesSync(h.file("edited"), realMs / 1000, realMs / 1000);
+    // 2. Different bytes of the SAME size keeping the EXACT same whole-second mtime -> MUST be refused (ctime/hash catches it)!
+    writeFileSync(h.file("same-sec-exact"), "NEW-4");
+    utimesSync(h.file("same-sec-exact"), wholeSec / 1000, wholeSec / 1000);
+    // 3. Same bytes touched to a different second -> MUST be refused!
+    utimesSync(h.file("touched"), nextSec / 1000, nextSec / 1000);
+    // 4. File that already had non-zero subsecond mtime touched 300ms later in the same second -> MUST be refused!
+    utimesSync(h.file("subsec"), (realMs + 300) / 1000, (realMs + 300) / 1000);
+
+    // 5. Same-size write keeping the EXACT same whole-second mtime in the race window AFTER caughtUp() and BEFORE rename(at, taken) ->
+    //    `Files.#same` still hashes `taken` because `there.mtime % 1000 === 0`, so the command's write is restored and refused!
+    const origRename = libc.rename;
+    let raced = false;
+    const raceSpy = spyOn(libc, "rename").mockImplementation((from, to, flags) => {
+      if (!raced && flags === libc.NOREPLACE && from.endsWith("/same-sec-race") && to.endsWith("/taken")) {
+        raced = true;
+        writeFileSync(h.file("same-sec-race"), "NEW-5");
+        utimesSync(h.file("same-sec-race"), wholeSec / 1000, wholeSec / 1000);
+      }
+      if (flags === libc.EXCHANGE) throw errno("EINVAL");
+      return origRename(from, to, flags);
+    });
+    try {
+      const refused = await h.applyLot(
+        [
+          h.entry("edited", "keeper-1"),
+          h.entry("same-sec-exact", "keeper-4"),
+          h.entry("same-sec-race", "keeper-5"),
+          h.entry("touched", "keeper-2"),
+          h.entry("subsec", "keeper-3"),
+        ],
+        { no: 2, after: 1, seen: 0 },
+      );
+      expect(raced).toBe(true);
+      expect(refused.sort()).toEqual([
+        h.file("edited"),
+        h.file("same-sec-exact"),
+        h.file("same-sec-race"),
+        h.file("subsec"),
+        h.file("touched"),
+      ]);
+      expect(readFileSync(h.file("edited"), "utf8")).toBe("NEW-1");
+      expect(readFileSync(h.file("same-sec-exact"), "utf8")).toBe("NEW-4");
+      expect(readFileSync(h.file("same-sec-race"), "utf8")).toBe("NEW-5");
+    } finally {
+      raceSpy.mockRestore();
+    }
+  });
+
+  test("redress (`same` entry) succeeds when an unhydrated FUSE file snaps to subsecond mtime", async () => {
+    const h = await standalone();
+    cleanups.push(() => h.close());
+    const wholeSec = 1_700_000_000_000;
+    const realMs = 1_700_000_000_333;
+    await h.applyLot([h.entry("s", "script", { mode: 0o644, mtime: wholeSec })]);
+    utimesSync(h.file("s"), wholeSec / 1000, wholeSec / 1000);
+    h.state.db.query("UPDATE file SET mtime = ? WHERE name = 's'").run(wholeSec);
+    // Hydrate `s` to its real subsecond mtime before the keeper sends a `same` (chmod +x) lot.
+    utimesSync(h.file("s"), realMs / 1000, realMs / 1000);
+
+    const refused = await h.applyLot(
+      [{ entry: { path: h.file("s"), kind: "same", mode: 0o755, mtime: wholeSec + 5_000, size: 0 }, bytes: Buffer.alloc(0) }],
+      { no: 2, after: 1, seen: 0 },
+    );
+    expect(refused).toEqual([]);
+    expect(lstatSync(h.file("s")).mode & 0o777).toBe(0o755);
+    expect(h.state.meta.own).toBe(0);
+  });
 });
 
 describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2nd-path error", () => {
