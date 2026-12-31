@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, foldedRunOf, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, foldedRunOf, foldScrollTarget, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -207,6 +207,28 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   expect(screenAt).toBe(1);
   expect(split[0]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
   expect(split[2]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
+});
+
+it.each([
+  { device: "iPhone", height: 874, top: 113, composer: 86, keyboard: 300, reply: 0 },
+  { device: "Duo", height: 678, top: 80, composer: 86, keyboard: 240, reply: 0 },
+  { device: "iPhone", height: 874, top: 113, composer: 86, keyboard: 0, reply: 390 },
+  { device: "Duo", height: 678, top: 80, composer: 86, keyboard: 0, reply: 230 },
+  { device: "Android", height: 820, top: 0, composer: 60, keyboard: 0, reply: 390 },
+])("keeps the newest end when folding on $device (keyboard $keyboard, newer reply $reply)", ({ height, top, composer, keyboard, reply }) => {
+  // The line, two expanded messages and any newer reply fit above the composer at the time of the tap.
+  const newest = -keyboard;
+  const line = composer + 28 + reply + 200;
+  expect(line + 44 - newest).toBeLessThanOrEqual(height - top);
+  expect(foldScrollTarget("relays:m3", newest, newest)).toBeNull();
+  expect(foldScrollTarget("relays:m3", newest + 1, newest)).toBeNull();
+  expect(foldScrollTarget("relays:m3", 2, newest)).toBe("relays:m3");
+});
+
+it("leaves a reader who scrolled back a little inside the iOS keyboard inset in place on fold", () => {
+  expect(foldScrollTarget("relays:m3", -282, -300)).toBeNull();
+  expect(foldScrollTarget("relays:m3", -1, -300)).toBeNull();
+  expect(foldScrollTarget("relays:m3", 1476, -300)).toBe("relays:m3");
 });
 
 it("loads older history when folding leaves a page no taller than the viewport", () => {

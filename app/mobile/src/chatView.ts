@@ -903,6 +903,9 @@ export const streamingAt = (newestFirst: readonly ThreadRow[]): number | undefin
 /** Further than this from the newest end, px, the reader has scrolled away from it. */
 export const AT_NEWEST = 1;
 
+/** Keep the newest end and iOS's keyboard inset undisturbed. Only jump for a reader further up the thread. */
+export const foldScrollTarget = (rowId: string, y: number, newest: number): string | null => y >= 0 && y - newest > AT_NEWEST ? rowId : null;
+
 /**
  * The first row, newest first, that keeps its place as rows come in and grow (maintainVisibleContentPosition's
  * minIndexForVisible), or none, when the thread rides with the newest end. Scrolled away from it (`away`), however
