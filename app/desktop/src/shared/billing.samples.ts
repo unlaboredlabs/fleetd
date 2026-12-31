@@ -9,10 +9,10 @@ const TOPUPS = [
   { key: "100", priceCents: 100_00, creditsCents: 100_00 },
 ];
 const RATES = [
-  { cpu: 2, memGb: 4, centsPerHour: 4 },
-  { cpu: 4, memGb: 8, centsPerHour: 8 },
-  { cpu: 8, memGb: 16, centsPerHour: 16 },
-  { cpu: 16, memGb: 32, centsPerHour: 40 },
+  { cpu: 2, memGb: 4, centsPerHour: 3 },
+  { cpu: 4, memGb: 8, centsPerHour: 6 },
+  { cpu: 8, memGb: 16, centsPerHour: 12 },
+  { cpu: 16, memGb: 32, centsPerHour: 30 },
 ];
 
 const base = {
@@ -83,10 +83,10 @@ export const BILLING_SAMPLES = {
     usage: {
       ...period,
       seconds: 41 * 3600 + 6.5 * 3600,
-      cents: 164 + 52,
+      cents: 123 + 39,
       bySize: [
-        { cpu: 2, memGb: 4, seconds: 41 * 3600, cents: 164 },
-        { cpu: 4, memGb: 8, seconds: 6.5 * 3600, cents: 52 },
+        { cpu: 2, memGb: 4, seconds: 41 * 3600, cents: 123 },
+        { cpu: 4, memGb: 8, seconds: 6.5 * 3600, cents: 39 },
       ],
     },
     limits: SAMPLE_LIMITS,
@@ -97,7 +97,7 @@ export const BILLING_SAMPLES = {
     ...base,
     plan: team(),
     credits: { leftCents: 21_60, capCents: 100_00, capSpentCents: 82_40, expiring: null },
-    usage: { ...period, seconds: 515 * 3600, cents: 82_40, bySize: [{ cpu: 8, memGb: 16, seconds: 515 * 3600, cents: 82_40 }] },
+    usage: { ...period, seconds: 686 * 3600 + 40 * 60, cents: 82_40, bySize: [{ cpu: 8, memGb: 16, seconds: 686 * 3600 + 40 * 60, cents: 82_40 }] },
     warned: { kind: "cap", percent: 80 },
     recordingsKeptDays: 90,
     notice: { message: "This workspace has used 80% of its $100 spend cap this month.", fix: "Raise the cap, or wait for next month." },
@@ -108,7 +108,7 @@ export const BILLING_SAMPLES = {
     ...base,
     plan: team({ status: "past_due", renews: false }),
     credits: { leftCents: 18_40, capCents: null, capSpentCents: 41_60, expiring: null },
-    usage: { ...period, seconds: 12 * 3600, cents: 48, bySize: [{ cpu: 2, memGb: 4, seconds: 12 * 3600, cents: 48 }] },
+    usage: { ...period, seconds: 12 * 3600, cents: 36, bySize: [{ cpu: 2, memGb: 4, seconds: 12 * 3600, cents: 36 }] },
     notice: { message: "The card for the Team plan was declined. Update it by Nov 12, 2026, or the plan ends then.", fix: "Open Manage billing and update the card.", action: "portal" },
   },
   /** The spend cap the team set reached this month: bots on fleetd's computers wait. */
@@ -120,11 +120,11 @@ export const BILLING_SAMPLES = {
       from: "2026-10-04T00:00:00.000Z",
       to: month.to,
       seconds: (110 + 60 + 48) * 3600,
-      cents: 33_20,
+      cents: 24_90,
       bySize: [
-        { cpu: 2, memGb: 4, seconds: 110 * 3600, cents: 4_40 },
-        { cpu: 8, memGb: 16, seconds: 60 * 3600, cents: 9_60 },
-        { cpu: 16, memGb: 32, seconds: 48 * 3600, cents: 19_20 },
+        { cpu: 2, memGb: 4, seconds: 110 * 3600, cents: 3_30 },
+        { cpu: 8, memGb: 16, seconds: 60 * 3600, cents: 7_20 },
+        { cpu: 16, memGb: 32, seconds: 48 * 3600, cents: 14_40 },
       ],
     },
     held: "cap",

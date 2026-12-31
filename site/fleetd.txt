@@ -144,9 +144,9 @@ whole workspace.
 
   Free     $0 a month    your own machines run the agents
                          $1 of our computers to start, no card
-  Solo    $20 a month      750 hours of computer time     25 agents at once
-  Team    $50 a month    1,500 hours of computer time    100 agents at once
-  Scale  $200 a month    6,500 hours of computer time    300 agents at once
+  Solo    $20 a month    1,000 hours of computer time     25 agents at once
+  Team    $50 a month    2,000 hours of computer time    100 agents at once
+  Scale  $200 a month    8,600 hours of computer time    300 agents at once
 
 Hours are for the smallest computer. Unused time doesn't roll over. Prices are
 in US dollars, plus VAT where it applies, shown at checkout. Sold by Unlabored
@@ -154,10 +154,10 @@ Labs, Inc. Billing details: https://fleetd.sh/docs/billing
 
 Pay as you go, for extra time beyond a plan or no plan at all. Billed by the
 second, only while a computer is running, with nothing rounded up (a month is
-730 hours; a second of the smallest size is $0.0000111):
-  2 CPU, 4 GB    $0.04 an hour
-  4 CPU, 8 GB    $0.08 an hour
-  8 CPU, 16 GB   $0.16 an hour
+730 hours; a second of the smallest size is $0.00000833):
+  2 CPU, 4 GB    $0.03 an hour
+  4 CPU, 8 GB    $0.06 an hour
+  8 CPU, 16 GB   $0.12 an hour
 Credits: prepaid computer time, from $10, valid for 12 months. Without a plan,
 credits run up to 25 agents at once.
 
@@ -165,8 +165,8 @@ Estimate a month on https://fleetd.sh/pricing: pick a computer size, how many
 agents run at once, the hours each works a day and the days a month. Agents
 sleep when they're idle, so a computer is billed only while its agent works.
 For example, 25 agents at once on 2 CPU, 4 GB, 3 hours a day for 22 days, is
-1,650 hours ($66) of computer time: the Solo plan, $20 a month, runs it, with
-$36 past the $30 it includes paid from credits ($56 in all).
+1,650 hours ($49.50) of computer time: the Solo plan, $20 a month, runs it, with
+$19.50 past the $30 it includes paid from credits ($39.50 in all).
 
 
 SELF-HOSTED OR CLOUD
