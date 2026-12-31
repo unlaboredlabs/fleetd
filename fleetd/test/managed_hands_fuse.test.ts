@@ -166,6 +166,61 @@ test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node
   expect(run.exitCode, run.stderr.toString()).toBe(0);
 });
 
+test.each(["missing", "file"])("a watch on a folder now %s leaves other watches working", async (kind) => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const path = h.file("d");
+  if (kind === "file") writeFileSync(path, "replacement");
+  h.notices.watch(path, path);
+  writeFileSync(h.file("source"), "changed");
+  h.notices.read();
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(h.file("source"))).toBe(true);
+});
+
+async function deferredPackages() {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  mkdirSync(h.file("node_modules"));
+  for (let i = 0; i < 2049; i++) writeFileSync(h.file(`node_modules/f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  return h;
+}
+
+test("a vanished watch keeps the package comparison deferred at command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  h.notices.watch(h.file("d"), h.file("d"));
+  mkdirSync(h.file("d"));
+  writeFileSync(h.file("d/base"), "new");
+  await h.files.look(true);
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(0);
+  expect(h.files.pending).toBe(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "new" });
+});
+
+test("package batches never list a folder being remade and leave its last contents for command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  for (let i = 0; i < 3; i++) {
+    rmSync(h.file("d"), { recursive: true, force: true });
+    mkdirSync(h.file("d"));
+    writeFileSync(h.file("d/base"), String(i));
+    await h.files.look(false);
+    await h.files.compare({ next: true });
+  }
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(1);
+  expect(names.mock.calls.filter(([path]) => path === h.file("d"))).toHaveLength(0);
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "2" });
+});
+
 test("a background look leaves a remade folder and its descendants alone until quiet or command end", async () => {
   const h = await standalone();
   cleanups.push(h.close);

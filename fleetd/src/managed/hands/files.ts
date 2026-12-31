@@ -1240,6 +1240,9 @@ export class Files {
         if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
         yield;
       }
+      // An unwatched package could have had a hard link to source. Check once before the
+      // last batch drops the guard that makes a foreground look verify those files.
+      if (batch && this.#waking.size === 1) yield* this.#checkSource();
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
     }
@@ -1250,18 +1253,21 @@ export class Files {
    * Other edits, gates and command ends can pass between requests for the next batch. */
   async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
     if (!this.#waking.size) return true;
-    // Process changes to the folder and any nested checkouts before consulting the index or resuming a walk.
-    if (!(await this.look(true))) return false;
+    // A background batch drains notices below. Leave changes outside the walk queued for the
+    // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
+    const batch = typeof when !== "string" && "next" in when;
+    if (!batch && !(await this.look(true))) return false;
     for (const [path, walk] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
+      // A batch still visits the finished iterator below, including the final source check.
+      if (batch) continue;
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
       this.#doneWaking();
     }
     if (!this.#waking.size) return true;
     let paths = [...this.#waking.keys()];
-    const batch = typeof when !== "string" && "next" in when;
     if (typeof when !== "string" && !batch) {
       if ("edits" in when) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
       else {

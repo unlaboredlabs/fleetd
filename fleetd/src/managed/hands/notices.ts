@@ -41,6 +41,11 @@ export class Notices {
   /** Watches a folder, before what is in it is listed. A folder that moved keeps its watch, and gets its new path here. */
   watch(path: string, folder: string): boolean {
     const wd = watch(this.#fd, folder, EVERY, this.#id);
+    if (wd === "gone") {
+      // Recheck just this name in case a replacement arrived before the watch.
+      this.add(path, NAMED);
+      return false;
+    }
     if (wd === undefined) {
       this.#blind = true;
       this.lost = true;

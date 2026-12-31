@@ -188,8 +188,6 @@ export const EXCHANGE = 2;
 
 /** Errnos from openat2 that genuinely mean no folder is at `path` below `fd` (never ESTALE/EIO/ENOTCONN). */
 const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EXDEV", "ENAMETOOLONG"]);
-/** Errnos from inotify_add_watch that mean watches are full or the folder is already gone. */
-const UNWATCHED = new Set(["ENOSPC", "ENOMEM", "ENOENT", "ENOTDIR"]);
 
 /** Holds the folder `path` below the folder `fd`, "." for itself. Undefined when it isn't there, isn't a folder or a link
  * is on the way: whoever works in these folders can put one there at any moment, also between a check and its use. Throws
@@ -356,8 +354,8 @@ export function inotify(): number {
   return fd;
 }
 
-/** The watch's number, the same for the same folder wherever it is moved. Undefined when there is no room for one more. */
-export function watch(fd: number, dir: string, mask: number, check?: FdCheck): number | undefined {
+/** A folder can vanish while being watched. Only a shortage of watches or memory returns undefined. */
+export function watch(fd: number, dir: string, mask: number, check?: FdCheck): number | "gone" | undefined {
   const path = text(dir);
   const ask = () => libc().inotify_add_watch(fd, path, mask);
   const wd = ask();
@@ -373,8 +371,9 @@ export function watch(fd: number, dir: string, mask: number, check?: FdCheck): n
       info = err === constants.errno.EBADF ? inspectEbadf("inotify_add_watch", "dir", check ?? shortFd(fd)) : undefined;
     }
   }
+  if (err === constants.errno.ENOENT || err === constants.errno.ENOTDIR) return "gone";
+  if (err === constants.errno.ENOSPC || err === constants.errno.ENOMEM) return undefined;
   const why = failed(err, dir);
-  if (UNWATCHED.has(why.code ?? "")) return undefined;
   tagError(why, "inotify_add_watch", "dir");
   if (info) attachEbadf(why, info);
   throw why;
