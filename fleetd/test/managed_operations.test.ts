@@ -73,6 +73,7 @@ for (const how of ["Stop", "SIGTERM", "SIGKILL"]) for (const lost of [false, tru
     expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
   } else service.send({ t: "end", op: begin.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
   await stopping;
+  expect(await pipe.cancelled).toBe(true);
   expect((await pipe.end).result.how).toBe("not run");
 });
 
@@ -86,6 +87,7 @@ test("a start that crossed the timeout still gets the signal", async () => {
   const { op } = start;
   pipe.signal("SIGTERM");
   service.send({ t: "taken", op, input: 0, closed: false, seq: 0 });
+  expect(await pipe.cancelled).toBe(false);
   expect(service.sent.slice(2)).toEqual([
     { t: "follow", op, from: [0, 0], interrupted: true },
     { t: "signal", op, name: "SIGTERM", seq: 1 },

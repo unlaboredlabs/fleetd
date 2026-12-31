@@ -157,12 +157,12 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
           env[GATEWAY_ENV] = shell.env[GATEWAY_ENV];
         }
       }
-      const pipe = ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
+      return ops.begin({ ...origin, hooked, argv, cwd, tty, env, secrets: [], input: true, merge: !!tty },
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
-      if (origin.command) program.waiting?.(origin.command, pipe.cancelled);
-      return pipe;
     };
     const begun = start().catch(() => { if (!closed) answer.exit(125); });
+    // Claude may ask its model about the timeout before the shell's signal reaches this door.
+    if (origin.command) program.waiting?.(origin.command, begun.then(pipe => pipe ? pipe.cancelled : terminated));
     void begun.then(async pipe => {
       if (!pipe) return;
       const end = await pipe.end;
