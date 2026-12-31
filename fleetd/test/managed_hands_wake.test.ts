@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
@@ -31,6 +31,7 @@ git add -f vendor/tracked source
 echo one > ${first}
 echo last > ${last}
 echo remove > ${folder}/z/remove
+echo unchanged > ${folder}/z/unchanged
 for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
   expect(await a.end("install")).toEqual(OK);
   await a.gate();
@@ -56,6 +57,70 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
 }
 
 describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
+  async function duringWalk() {
+    const wake = await sleep();
+    const { a, rested, next, reads } = wake;
+    await a.open({ rested });
+    let pending = false;
+    a.join((head) => {
+      if (head.t === "ready") pending = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => pending, 5_000, "pending comparison on wake");
+    await next();
+    expect(reads.has(a.file(last))).toBe(false);
+    return wake;
+  }
+
+  test("a write through a new hard link also updates the tracked source", async () => {
+    const { a, next } = await duringWalk();
+    a.begin("link", `ln source ${last}2`);
+    await a.end("link");
+    a.begin("write", `echo EDITED > ${last}2`);
+    await a.end("write");
+    for (let i = 0; i < 20 && !a.op("write").home; i++) await next();
+    await a.gate();
+    expect(a.has("source")).toBe("EDITED\n");
+    expect(a.has(last + "2")).toBe("EDITED\n");
+  }, 20_000);
+
+  test("a touch before comparison is saved with the new time", async () => {
+    const { a, next } = await duringWalk();
+    a.begin("touch", `touch -d @1600000000 ${last}`);
+    await a.end("touch");
+    for (let i = 0; i < 20 && !a.op("touch").home; i++) await next();
+    await a.gate();
+    expect(a.copy.tree().find(([path]) => path === last)?.[3]).toBe(statSync(a.file(last)).mtimeMs);
+  }, 20_000);
+
+  test.each([folder + "/z", "packages/a"])("a new checkout in %s brings its files forward at command end", async (dir) => {
+    const { a } = await duringWalk();
+    const add = dir === "packages/a" ? "" : `git -C ${dir} add last`;
+    a.begin("change", `set -e; git init -q ${dir}; echo EDITED > ${last}; ${add}`);
+    expect(await a.end("change")).toEqual(OK);
+    expect(a.has(last)).toBe("EDITED\n");
+  }, 20_000);
+
+  test.each(["replace the folder", "remove its parent"])("no comparison left after commands %s", async (why) => {
+    const { a } = await duringWalk();
+    const replace = why === "replace the folder";
+    const change = replace ? `rm -rf ${folder} && echo file > ${folder}` : "rm -rf packages/a";
+    a.begin("change", "echo node_modules > .gitignore; " + change);
+    expect(await a.end("change")).toEqual(OK);
+    expect(a.has(last)).toBeUndefined();
+    if (replace) expect(a.has(folder)).toBe("file\n");
+  }, 20_000);
+
+  test("a removed folder isn't walked at command end", async () => {
+    const { a, rested } = await sleep();
+    await a.open({ rested });
+    a.join();
+    using names = spyOn(Tree.prototype, "names");
+    a.begin("remove", `rm -rf ${folder}`);
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    expect(names.mock.calls.some(([path]) => path === a.file(folder))).toBe(false);
+  }, 20_000);
+
   test("a command starts and returns during the comparison, with edits on both sides of the walk", async () => {
     const { a, rested, reads, next } = await sleep();
     await a.open({ rested });
@@ -84,7 +149,8 @@ rm ${folder}/z/remove`);
     expect(await a.end("work")).toEqual({ ...OK, left: "size" });
     expect(a.op("work").end?.tools).toBe(true);
     expect(a.has("answer")).toBe("fresh");
-    expect(reads.has(a.file(last))).toBe(false);
+    expect(a.has(last)).toBe("LAST\n");
+    expect(reads.has(a.file(folder + "/z/unchanged"))).toBe(false);
     expect(a.ran()).toEqual(["install", "work"]);
     for (let i = 0; i < 20 && !a.op("work").home; i++) await next();
     expect(a.op("work").home).toBe(true);
@@ -95,11 +161,12 @@ rm ${folder}/z/remove`);
     await alike(a);
   }, 20_000);
 
-  test.each([last, "packages/a"])("a conflicting edit of %s can't overwrite a command's change beyond the last watch", async (path) => {
+  test.each([last, "packages/a"])("a conflicting edit of %s can't overwrite a change made before the watches returned", async (path) => {
     const { a, rested, reads, next } = await sleep();
+    a.write(last, "LAST\n");
     await a.open({ rested });
     a.join();
-    a.begin("work", `echo LAST > ${last}`);
+    a.begin("work", `cat ${last}`);
     await a.end("work");
     expect(reads.has(a.file(last))).toBe(false);
     a.edit({ [a.file(path)]: path === last ? "stale" : null });
@@ -113,9 +180,10 @@ rm ${folder}/z/remove`);
 
   test("a restart after the result finishes the remaining comparison before reporting home", async () => {
     const { a, rested, reads } = await sleep();
+    a.write(last, "LAST\n");
     await a.open({ rested });
     a.join();
-    a.begin("work", `echo LAST > ${last}`);
+    a.begin("work", `cat ${last}`);
     expect(await a.end("work")).toEqual({ ...OK, left: "size" });
     expect(reads.has(a.file(last))).toBe(false);
     await a.place.close();

@@ -458,7 +458,8 @@ export class Files {
       sameBytes &&
       (kind === "link" ||
         (was!.mode === mode &&
-          (moved ||
+          // Once a command can touch an entry mid-comparison, only allow rounding within the same second.
+          ((moved && (!this.#waking.size || this.state.meta.closed === 1 || sameMtime(st.mtimeMs, was!.mtime))) ||
             (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
             sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
             (!was!.bytes && path.includes("/.git/objects/")))))
@@ -783,7 +784,17 @@ export class Files {
    * background copy. Keep the disk marked as moving until the last comparison, even across a helper crash. */
   async #defer(work: Root, owner: Owner | undefined): Promise<void> {
     const paths = largeFolders(this.#candidates(work, false));
-    for (const path of await this.#ignored(work, owner, paths)) this.#waking.set(path, this.#scan(path, true, () => this.lot()));
+    const dirs = this.state.db.query<{ dir: string; name: string }, { path: string }>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${IN_IT}`);
+    for (const path of await this.#ignored(work, owner, paths)) {
+      // Commands may add a hard link or start a checkout anywhere below here. Restore the watches
+      // from the saved directory names before letting them run. A missing directory needs the full walk.
+      const watch = (dir: string) => this.tree.has(dir, (held) => this.notices.watch(dir, held));
+      try {
+        if (watch(path) && dirs.all({ path }).every((row) => watch(pathOf(row)))) this.#waking.set(path, this.#scan(path, true, () => this.lot()));
+      } catch (e) {
+        if (!denied(e)) throw e;
+      }
+    }
     if (this.#waking.size) this.tools = work;
   }
 
@@ -810,7 +821,16 @@ export class Files {
   /** Finish before a conflicting edit (including a parent removal), a full gate, or a change to Git's rules.
    * Other edits, gates and command ends can pass between requests for the next batch. */
   async compare(when: "next" | "all" | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
-    if (!this.#waking.size || this.notices.lost) return true;
+    if (!this.#waking.size) return true;
+    // Process changes to the folder and any nested checkouts before consulting the index or resuming a walk.
+    if (!(await this.look(true))) return false;
+    for (const [path, walk] of this.#waking) {
+      if (this.get(path)?.kind === "dir") continue;
+      walk.return(undefined);
+      this.#waking.delete(path);
+      if (!this.#waking.size) this.state.walked();
+    }
+    if (!this.#waking.size) return true;
     let paths = [...this.#waking.keys()];
     if (typeof when !== "string") {
       if ("edits" in when) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
