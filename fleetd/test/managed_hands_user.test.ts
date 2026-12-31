@@ -7,17 +7,15 @@ import { User } from "../src/managed/hands/user.ts";
 
 const CHILD = join(import.meta.dir, "hands-user.ts");
 
-/** How this machine can run a child with real CAP_SETGID and mapped secondary uids/gids. */
+/** How this machine runs a child with real root rights (CAP_SETGID and chown to another uid/gid). */
 const asRoot: string[] | undefined =
   process.platform !== "linux"
     ? undefined
     : process.getuid?.() === 0
       ? []
-      : Bun.spawnSync(["unshare", "-U", "--map-root-user", "--map-auto", "true"]).exitCode === 0
-        ? ["unshare", "-U", "--map-root-user", "--map-auto"]
-        : process.env.GITHUB_ACTIONS && Bun.spawnSync(["sudo", "-n", "true"]).exitCode === 0
-          ? ["sudo", "-n"]
-          : undefined;
+      : process.env.GITHUB_ACTIONS || (Bun.which("sudo") !== null && Bun.spawnSync(["sudo", "-n", "true"]).exitCode === 0)
+        ? ["sudo", "-n"]
+        : undefined;
 
 const unshareBasic = process.platform === "linux" && Bun.spawnSync(["unshare", "-Ur", "true"]).exitCode === 0;
 
