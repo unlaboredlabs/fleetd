@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
-import { Notices } from "../src/managed/hands/notices.ts";
+import { Notices, WRITTEN } from "../src/managed/hands/notices.ts";
 import { hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -569,6 +569,54 @@ test("Files.#one never marks a replaced file gone on a background tick or the la
     expect(out.some((e) => e.kind === "gone")).toBe(false);
     expect(out).toContainEqual({ path: targets.first, kind: "file", text: "a3-r0" });
     expect(out).toContainEqual({ path: targets.second, kind: "file", text: "b3-r1" });
+  }
+
+  // 4. look(false) when a previously tracked dir was replaced by a file that changes right before readable(): records nothing (no dir `gone`, no lot).
+  {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const d = h.file("was-dir");
+    const child = h.file("was-dir/child.txt");
+    mkdirSync(d);
+    writeFileSync(child, "inside");
+    await h.files.look(true);
+    h.collectOutgoing();
+    const sealed = h.files.seal();
+    h.state.set({ got: sealed });
+
+    rmSync(d, { recursive: true });
+    writeFileSync(d, "now-file-1");
+    h.notices.read();
+    h.notices.take(true);
+    h.notices.add(d, WRITTEN);
+
+    let replaced = false;
+    const origReadable = h.tree.readable.bind(h.tree);
+    const readSpy = spyOn(h.tree, "readable").mockImplementation((path, st) => {
+      if (!replaced && path === d) {
+        replaced = true;
+        unlinkSync(d);
+        writeFileSync(d, "now-file-2");
+        return false;
+      }
+      return origReadable(path, st);
+    });
+    const realNow = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(realNow + 60_000);
+    try {
+      await h.files.look(false);
+    } finally {
+      clock.mockRestore();
+      readSpy.mockRestore();
+    }
+    expect(replaced).toBe(true);
+    expect(h.files.get(d)?.kind).toBe("dir");
+    expect(h.files.get(child)?.kind).toBe("file");
+    expect(h.state.meta.own).toBe(sealed);
+    expect(h.collectOutgoing()).toEqual([]);
+
+    await h.files.look(true);
+    expect(h.collectOutgoing()).toContainEqual({ path: d, kind: "file", text: "now-file-2" });
   }
 });
 

@@ -640,22 +640,12 @@ export class Files {
         return vanish();
       }
     }
-    if (placed) this.#inSlice.add(path);
-    if (row?.kind === "dir") this.#gone(path, row, lot());
-    const changed = !touched || was.mode !== mode || was.mtime !== st.mtimeMs;
-    if (touched) {
-      // Its rights or time, or only how many names it has.
-      if (changed) next.lot = lot();
-    } else {
-      if (sameTimes && sameBytes) return false;
-      const number = lot();
-      next.lot = number;
-      if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
-      // Its other names have the new bytes too, and no notice says so. During a deferred walk
-      // this name can still have its pre-restore inode while another already has the new one.
-      if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
+    if (!touched && sameTimes && sameBytes) {
+      if (placed) this.#inSlice.add(path);
+      return false;
     }
-    if (kind === "file" && next.bytes > this.state.meta.got) {
+    const nextLot = lot === this.#changed ? (this.state.meta.own === this.#sealed ? this.#next() : this.state.meta.own) : 0;
+    if (kind === "file" && (touched || sameBytes ? next.bytes : nextLot) > this.state.meta.got) {
       if (!this.tree.readable(path, st)) {
         let after: Stats | undefined;
         try {
@@ -675,6 +665,20 @@ export class Files {
         }
         next.held = UNREAD;
       } else if (unread) next.held = 0;
+    }
+    if (placed) this.#inSlice.add(path);
+    if (row?.kind === "dir") this.#gone(path, row, lot());
+    const changed = !touched || was.mode !== mode || was.mtime !== st.mtimeMs;
+    if (touched) {
+      // Its rights or time, or only how many names it has.
+      if (changed) next.lot = lot();
+    } else {
+      const number = lot();
+      next.lot = number;
+      if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
+      // Its other names have the new bytes too, and no notice says so. During a deferred walk
+      // this name can still have its pre-restore inode while another already has the new one.
+      if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
     if (waits && next.held !== UNREAD) next.held = WAITS;
     else if (!next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
