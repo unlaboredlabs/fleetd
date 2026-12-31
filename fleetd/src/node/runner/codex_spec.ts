@@ -185,7 +185,7 @@ export function classify(text: string): RunFailure | undefined {
   if (KEY_REFUSED.test(said)) return fail("auth", KEY_TEXT);
   if (MODEL_UNKNOWN.test(said)) return fail("invalid_request", "OpenAI doesn't offer this profile's model to the account it runs on.");
   if (RATE_LIMITED.test(said)) return fail("rate_limit", "OpenAI is limiting how fast requests go; it runs again shortly.");
-  if (managedFailure(said)) return fail("managed", said);
+  if (managedFailure(said)) return fail("overloaded", said);
   if (SERVER.test(said)) return fail("overloaded", "OpenAI's servers are busy; it runs again shortly.");
   return undefined;
 }

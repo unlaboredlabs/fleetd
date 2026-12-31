@@ -771,7 +771,8 @@ export type FailureClass =
   | "signed_out"
   | "other";
 
-// Older drivers report the same failure as an overload, sometimes with a prefix from Codex.
+// A driver can outlive a host release. Send "overloaded" with this marker so older hosts retry
+// instead of treating an unknown class as fatal. Updated hosts recognize it even with a Codex prefix.
 export const MANAGED_STEP = "Could not save this step or reach the model.";
 export const managedFailure = (message: unknown, klass?: unknown) =>
   klass === "managed" || (typeof message === "string" && message.includes(MANAGED_STEP));

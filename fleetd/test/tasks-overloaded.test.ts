@@ -2,6 +2,7 @@
 // recoveries, and go on by themselves, sooner once another agent's turn gets through that provider.
 import { describe, expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { failureClass } from "../src/hub/executor/shell_mapper.ts";
 import { parseMs } from "../src/hub/store/time.ts";
 import {
   type Action,
@@ -16,6 +17,7 @@ import {
 import { codexFailure } from "../src/node/runner/host/codex_usage.ts";
 import { classify, evidence } from "../src/node/runner/host/failure.ts";
 import type { Task, TaskRecovery } from "../src/shared/contracts.ts";
+import { MANAGED_STEP } from "../src/shared/sessions.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 
 const NOW = 1_792_000_000_000;
@@ -34,14 +36,22 @@ const resume = (a: Action) => {
 };
 const dueIn = (r: TaskRecovery, now: number) => (parseMs(r.nextAt as string) as number) - now;
 
-const step = "unexpected status 502 Bad Gateway: Could not save this step or reach the model.";
+const step = "unexpected status 502 Bad Gateway: " + MANAGED_STEP;
 
-test("the managed driver's 502 belongs to fleetd even when the program calls it overloaded", () => {
+test("older hosts can retry the driver's 502 and updated hosts recognize a managed failure", () => {
   for (const message of [step, "overloaded: " + step]) {
-    expect(codexFailure({ message, codexErrorInfo: "serverOverloaded" }, false, NOW)).toMatchObject({ class: "managed", apiStatus: 502 });
-    expect(classify(evidence({ isError: true, text: message, apiErrorStatus: 502 }))).toMatchObject({ class: "managed", apiStatus: 502 });
+    const failures = [
+      codexFailure({ message, codexErrorInfo: "serverOverloaded" }, false, NOW),
+      classify(evidence({ isError: true, text: message, apiErrorStatus: 502 }))!,
+    ];
+    for (const failure of failures) {
+      expect(failure).toMatchObject({ class: "overloaded", apiStatus: 502 });
+      expect(failure.message).toContain(MANAGED_STEP);
+      expect(failureClass(failure.class, failure.message)).toBe("managed");
+    }
   }
-  expect(codexFailure({ message: "unexpected status 502 Bad Gateway" }, false, NOW).class).toBe("overloaded");
+  const provider = codexFailure({ message: "unexpected status 502 Bad Gateway" }, false, NOW);
+  expect(failureClass(provider.class, provider.message)).toBe("overloaded");
 });
 
 test("old and new managed failures share a backoff, separate from OpenAI's in either order", () => {

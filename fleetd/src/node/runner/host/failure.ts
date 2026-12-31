@@ -121,7 +121,7 @@ function decide(e: FailureEvidence, stderr: string): [FailureClass, number | und
   const found = textLimit(text, now);
   if (found) return [found.class, found.resetMs];
   if (limited) return ["rate_limit", resetMs(text, undefined, now)];
-  if (managedFailure(text)) return ["managed", undefined];
+  if (managedFailure(text)) return ["overloaded", undefined];
   const server = error === "overloaded" || error === "server_error";
   if (error === "overloaded" || (status !== undefined && status >= 500 && status < 600) || OVERLOADED.test(text)) return ["overloaded", undefined];
   if ((server && status === undefined) || NETWORK.test(text)) return ["network", undefined];
