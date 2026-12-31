@@ -18,8 +18,9 @@ const LINKS = ["parentUuid", "logicalParentUuid", "leafUuid"] as const;
  * JSON object, none of them there, a parent named that the file doesn't hold, or a link not written as claude writes
  * it. A snapshot is a link in claude's chain of messages (`--resume` walks `parentUuid` back from the leaf): what named
  * it as its parent, or as the leaf, names its parent instead, so the conversation stays whole. Only those fields of
- * those lines change, as written; every other byte stays. */
-function strip(text: string): { text: string; taken: number } | { why: string } {
+ * those lines change, as written; every other byte stays. `cut`: a longer conversation may have gone before it, and
+ * hold a parent it names. */
+function strip(text: string, cut = false): { text: string; taken: number } | { why: string } {
   const lines = text.split("\n");
   const entries: (Record<string, unknown> | undefined)[] = [];
   for (const [i, line] of lines.entries()) {
@@ -60,7 +61,7 @@ function strip(text: string): { text: string; taken: number } | { why: string } 
     if (entry && saved(entry)) continue;
     if (entry) {
       const parent = entry.parentUuid;
-      if (typeof parent === "string" && !held.has(parent) && !gone.has(parent)) return { why: `its line ${i + 1} names a parent the file doesn't hold` };
+      if (!cut && typeof parent === "string" && !held.has(parent) && !gone.has(parent)) return { why: `its line ${i + 1} names a parent the file doesn't hold` };
       for (const field of LINKS) {
         const named = entry[field];
         if (typeof named !== "string" || !gone.has(named)) continue;
@@ -74,9 +75,10 @@ function strip(text: string): { text: string; taken: number } | { why: string } 
   return { text: kept.join("\n"), taken };
 }
 
-/** `text` without the saved request's records and how many went; undefined when it isn't as expected. */
-export function withoutSavedRequest(text: string): { text: string; taken: number } | undefined {
-  const out = strip(text);
+/** `text` without the saved request's records and how many went; undefined when it isn't as expected. `cut`: it may be
+ * only the end of a conversation. */
+export function withoutSavedRequest(text: string, cut = false): { text: string; taken: number } | undefined {
+  const out = strip(text, cut);
   return "why" in out ? undefined : out;
 }
 

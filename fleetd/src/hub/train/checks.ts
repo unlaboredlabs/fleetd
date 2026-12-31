@@ -20,7 +20,7 @@ export type CheckRun = {
   /** With `asked_again`: how its result from before the request ended. */
   was?: string;
   /** The GitHub App that made it: `github-actions` for a workflow's job, Pages' and Dependabot's too. */
-  app?: { slug?: string | null } | null;
+  app?: { id?: number; slug?: string | null } | null;
 };
 
 /** The workflow run that reported it: the host's word, else from its page (`.../actions/runs/<id>/job/<job>`). */

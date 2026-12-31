@@ -162,12 +162,69 @@ function inside(paths: Iterable<string>, path: string): string[] {
 /** The folders a path is in. */
 const folders = (path: string): string[] => path.split("/").slice(2).map((_, i) => path.split("/").slice(0, i + 2).join("/"));
 
-function apply(files: Map<string, Uint8Array>, changes: Changes): void {
+/** A file map indexed by parent folder so removing a path or subtree doesn't scan every key. */
+class FileMap extends Map<string, Uint8Array> {
+  readonly #children = new Map<string, Set<string>>();
+
+  #link(path: string): void {
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const dir = path.slice(0, i);
+      const linked = super.has(dir) || this.#children.has(dir);
+      let kids = this.#children.get(dir);
+      if (!kids) this.#children.set(dir, (kids = new Set()));
+      kids.add(path);
+      if (linked) return;
+      path = dir;
+    }
+  }
+
+  #unlink(path: string): void {
+    if (super.has(path) || this.#children.has(path)) return;
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+      const dir = path.slice(0, i);
+      const kids = this.#children.get(dir);
+      if (!kids) return;
+      kids.delete(path);
+      if (kids.size) return;
+      this.#children.delete(dir);
+      if (super.has(dir)) return;
+      path = dir;
+    }
+  }
+
+  override set(path: string, data: Uint8Array): this {
+    const linked = super.has(path) || this.#children.has(path);
+    super.set(path, data);
+    if (!linked) this.#link(path);
+    return this;
+  }
+
+  override delete(path: string): boolean {
+    if (!super.delete(path)) return false;
+    this.#unlink(path);
+    return true;
+  }
+
+  override clear(): void {
+    super.clear();
+    this.#children.clear();
+  }
+
+  /** Deletes `path` and every file under it. */
+  remove(path: string): void {
+    this.delete(path);
+    const kids = this.#children.get(path);
+    if (!kids) return;
+    for (const child of [...kids]) this.remove(child);
+  }
+}
+
+function apply(files: FileMap, changes: Changes): void {
   for (const [path, data] of changes) if (data === "same" && !files.has(path)) throw new BadMessage(`${path} isn't here`);
   for (const [path, data] of changes) {
     if (data === "same") continue;
     if (data === "dir") files.delete(path);
-    else for (const file of inside(files.keys(), path)) files.delete(file);
+    else files.remove(path);
     if (data instanceof Uint8Array) files.set(path, data);
   }
 }
@@ -183,7 +240,7 @@ export class FakeDisk {
   /** The newest lot of the keeper's it holds, and of its own. */
   us = 0;
   own = 0;
-  readonly files = new Map<string, Uint8Array>();
+  readonly files = new FileMap();
   readonly ops = new Map<string, Op>();
   readonly left = new Set<string>();
   readonly refused = new Map<number, string[]>();
@@ -509,7 +566,7 @@ export type RecordedOp = {
   input: Uint8Array;
   closed: boolean;
   signals: string[];
-  end?: Pick<End, "result" | "limit" | "over" | "left" | "stays">;
+  end?: Pick<End, "result" | "limit" | "over" | "left" | "stays" | "tools" | "timing">;
   /** Nothing of it is left on the place. */
   home: boolean;
 };
@@ -523,7 +580,7 @@ export class FakeRecord {
   /** The newest lot of ours the place answered, and of its own that is in here. */
   us = 0;
   own = 0;
-  readonly files = new Map<string, Uint8Array>();
+  readonly files = new FileMap();
   readonly ops = new Map<string, RecordedOp>();
   readonly lots = new Map<number, Kept>();
   /** Paths of ours that weren't taken, by lot. */
@@ -541,6 +598,8 @@ export class FakeKeeper {
   readonly refusals: Refused[] = [];
   /** Gates that are through: every change made there before is in the record. */
   readonly gated = new Set<number>();
+  /** Whether each completed gate reported an incomplete scan (`undefined` from an older place). */
+  readonly gatedIncomplete = new Map<number, boolean | undefined>();
   #link: LinkEnd | undefined;
   #ready = false;
   #aside = new Aside();
@@ -553,7 +612,7 @@ export class FakeKeeper {
   /** Takes the workspace over from the one that had it. */
   constructor(
     readonly record: FakeRecord,
-    readonly options: { entriesAPiece?: number; also?: string[] } = {},
+    readonly options: { entriesAPiece?: number; also?: string[]; tools?: boolean } = {},
   ) {
     this.holder = ++record.holder;
   }
@@ -583,7 +642,7 @@ export class FakeKeeper {
       },
     });
     const { disk, us, own } = this.record;
-    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own, ...(this.options.also && { also: this.options.also }) } satisfies Placeward));
+    end.send(encode({ t: "hello", protocol: PROTOCOL, holder: this.holder, disk, us, own, ...(this.options.tools && { tools: true }), ...(this.options.also && { also: this.options.also }) } satisfies Placeward));
   }
 
   /** The place's disk is gone and another is ordered: what had been sent there may have run, and isn't run again. */
@@ -629,8 +688,8 @@ export class FakeKeeper {
     // Before the disk's first lot there is nothing to build on: that one has everything.
     if (record.lot) this.#lot(made, record.lot);
   }
-  gate(): number {
-    this.#send({ t: "gate", n: ++this.#gates });
+  gate(sleep = false, check = false, tools?: "next" | "later"): number {
+    this.#send({ t: "gate", n: ++this.#gates, ...(tools && { tools }), ...(sleep ? { sleep } : {}), ...(check ? { check } : {}) });
     return this.#gates;
   }
 
@@ -768,7 +827,10 @@ export class FakeKeeper {
         o.end = m;
         this.#send({ t: "saved", op: m.op });
       } else if (m.t === "home") for (const op of m.ops) record.ops.get(op)!.home = true;
-      else this.gated.add(m.n);
+      else {
+        this.gated.add(m.n);
+        this.gatedIncomplete.set(m.n, m.incomplete);
+      }
       this.#waiting.delete(key);
     }
   }

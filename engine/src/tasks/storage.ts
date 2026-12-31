@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isoMs } from "fleetd/hub/store/time";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { failure, type NodeHandler, perInstance, type Service, type Tx } from "../area.ts";
-import { recordRemoval, stopThread, whileEnded } from "./follow.ts";
+import { checkoutRequests, recordRemoval, stopThread, whileEnded } from "./follow.ts";
 import { HELPER_ANSWER } from "./helper_answer.ts";
 import { FOUND_JOB } from "./pr.ts";
 import { KEEP, stopLease, storageHolder } from "./tasks.ts";
@@ -54,13 +54,11 @@ async function endedOwners(tx: Tx, machine: string, page: string[]): Promise<Own
  * those few jobs, as an array: joined on what a job's data says, one such job would make every check read every task of
  * the team, since row security keeps that expression from choosing the index.
  */
-export async function releasable(tx: Tx, machine: string, link: number, owner: Owner, now: string): Promise<boolean> {
+export async function releasable(tx: Tx, owner: Pick<Owner, "n" | "version">, now: string, report?: { machine: string; link: number }): Promise<boolean> {
   const taskId = `T${owner.n}`;
-  const [ready] = await tx`
-    select 1 from tasks t where t.n = ${owner.n} and t.xmin::text = ${owner.version}
-      and exists (select 1 from machine_links join node_keys using (team_id, machine_id) where machine_id = ${machine}
-        and link_id = ${link} and live_link = link_id and connection_id is not null and caught_up is not null)
-      and t.wake_due_ms is null and t.pending_message is null and t.monitor_wakes = '[]' and t.asked_ms is null and not t.asking
+  const noWait = tx`
+      t.wake_due_ms is null and t.pending_message is null and t.monitor_wakes = '[]' and t.asked_ms is null and not t.asking
+      and not exists (${checkoutRequests(tx, taskId)})
       and not exists (select 1 from task_questions where task_id = ${taskId})
       and not exists (select 1 from ci_waits where task_id = ${taskId})
       and not exists (select 1 from wakes where state = 'active' and machine_id = t.data #>> '{threadRef,machineId}' and thread_id = t.thread_id)
@@ -77,7 +75,15 @@ export async function releasable(tx: Tx, machine: string, link: number, owner: O
       and not exists (select 1 from jobs where kind = ${KEEP} and data ->> 'task' = ${taskId} and not (data ? 'done'))
       and t.pr_lookup = 0 and not exists (select 1 from jobs where kind = ${FOUND_JOB} and data ->> 'taskId' = ${taskId})
       and not exists (select 1 from changes where state not in ('merged', 'refused', 'abandoned') and (data ->> 'taskId' = ${taskId}
-        or (t.data ->> 'kind' = 'write' and data ->> 'prUrl' in (t.data ->> 'pr', t.data #>> '{result,prUrl}'))))
+        or (t.data ->> 'kind' = 'write' and data ->> 'prUrl' in (t.data ->> 'pr', t.data #>> '{result,prUrl}'))))`;
+  // A report must still be from the live link. The nightly sweep has no link and can ignore stale waits
+  // on a cancelled task or a closed order, which can never wake again.
+  const allowed = report
+    ? tx`exists (select 1 from machine_links join node_keys using (team_id, machine_id) where machine_id = ${report.machine}
+        and link_id = ${report.link} and live_link = link_id and connection_id is not null and caught_up is not null) and (${noWait})`
+    : tx`t.state = 'cancelled' or exists (select 1 from workstreams w where w.n = substring(t.workstream_id from '^W([0-9]+)$')::bigint and w.state <> 'open') or (${noWait})`;
+  const [ready] = await tx`
+    select 1 from tasks t where t.n = ${owner.n} and t.xmin::text = ${owner.version} and (${allowed})
       and not exists (select 1 from leases where (name = ${`start:${taskId}`} or name like ${stopLease(taskId, "%")}) and expires_at >= now())`;
   return !!ready;
 }
@@ -96,7 +102,7 @@ async function drain(service: Service, team: string, machine: string, key: strin
           await whileEnded(service, team, taskId, storageHolder(randomUUID()), async () => {
             await stopThread(service, team, thread, owner.previous ? "previous" : true);
             if (!owner.previous) await recordRemoval(service, team, taskId, thread);
-          }, true, tx => releasable(tx, machine, link, owner, isoMs(service.clock.now())));
+          }, true, tx => releasable(tx, owner, isoMs(service.clock.now()), { machine, link }));
         } catch (error) {
           console.info(`storage kept (${taskId}): ${failure(error)}`);
         }

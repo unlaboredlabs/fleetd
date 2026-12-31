@@ -165,6 +165,8 @@ export class StreamMapper {
     lastCall?: ModelCall,
     /** True when this claude process started with `--resume` (its first `total_cost_usd` includes earlier turns). */
     readonly resumed = false,
+    /** The managed driver can refuse a model call before Claude reads the interrupt on stdin. */
+    readonly interruptedRequest?: (run: string) => boolean,
   ) {
     this.#spans = new SpanBuilder(sessionId);
     this.#lastCall = lastCall;
@@ -839,7 +841,7 @@ export class StreamMapper {
     remove(joined, runId);
     const usage = this.#resultUsage(result);
     const aborted = !!result.terminal_reason?.startsWith("aborted");
-    const cut = aborted || (this.#interrupt !== undefined && result.subtype === "error_during_execution");
+    const cut = aborted || (result.api_error_status === 409 && this.interruptedRequest?.(runId)) || (this.#interrupt !== undefined && result.subtype === "error_during_execution");
     const superseding = this.#steersWaiting.find((r) => r !== runId);
     let outcome: RunOutcome;
     // Cut for its refused sign-in: failed for it, as claude's own end of its retries would have said.

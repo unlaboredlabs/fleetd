@@ -102,6 +102,7 @@ export type Claim = {
   place?: string;
   /** It runs on a Claude account, not its machine's own login: a hosted box may take it. */
   hostable?: boolean;
+  /** A required place for this claim, LOCAL for the bot's own machine. */
   provider?: string;
   size?: Size;
 };
@@ -434,7 +435,7 @@ export class Board {
     if (!this.runsAgents(m)) return undefined;
     const localFree = this.localRoom(m);
     const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];
-    if (this.ownMachinesOnly(c.projectRef)) {
+    if (c.provider === LOCAL || this.ownMachinesOnly(c.projectRef)) {
       if (m !== c.projectRef.machineId || (live !== undefined && live !== LOCAL)) return undefined;
       return localFree && (any || this.suits(c, LOCAL)) ? LOCAL : undefined;
     }
@@ -698,6 +699,7 @@ export class Board {
     const why = machine ? machineWhy(machine) : UNMEASURED_WHY;
     const cap = this.ownCap(m);
     const own = cap === 0 ? `${name} can't start new agents: ${why}` : `machine cap: ${this.localHeld(m)} of ${cap} running on ${name} (${why})`;
+    if (c.provider === LOCAL) return own;
     if (this.ownMachinesOnly(r)) {
       const home = this.machine(r.machineId)?.name ?? r.machineId;
       const live = c.threadId === undefined ? undefined : this.places(m)[c.threadId];

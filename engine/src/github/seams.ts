@@ -6,6 +6,7 @@ import type { ReviewHold } from "fleetd/hub/prs/join";
 import { prKey } from "fleetd/hub/reviews/verdict_input";
 import { isoMs } from "fleetd/hub/store/time";
 import { TERMINAL_STATES } from "fleetd/hub/train/states";
+import { isOwn } from "fleetd/shared/git_host";
 import type { Tx } from "../area.ts";
 import { together } from "../db.ts";
 
@@ -40,6 +41,13 @@ export async function holds(tx: Tx, changes: Change[], councils: ReadonlyMap<str
     Promise.resolve(councils),
   );
   const openOf = new Map(people.map((r) => [r.pr_key, Array.isArray(r.data) ? r.data.length : 0]));
+  const direct = open.filter((c) => isOwn(c.prNumber));
+  const threads = direct.length ? await tx<{ id: string; held: string }[]>`
+    select c.data ->> 'changeId' as id, count(1) as held from changes c
+    join change_threads t on t.repo = c.repo and t.number = c.pr_number and t.team_id = c.team_id
+    where c.n = any(${tx.array(direct.map((c) => Number(c.changeId.slice(1))), "bigint")})
+      and t.data #> '{comments,0,by,person}' is not null and t.data -> 'resolved' is null group by id` : [];
+  const local = new Map(threads.map((r) => [r.id, Number(r.held)]));
   for (const c of open) {
     const patch = c.patchId ?? "";
     // The council's open must-fixes when it has one: what the writer was told to fix, deduped across companies.
@@ -50,7 +58,7 @@ export async function holds(tx: Tx, changes: Change[], councils: ReadonlyMap<str
         : bound
             .filter((b) => b.change_id === c.changeId && (b.patch_id === patch || (patch === "" && b.pr_head_sha === c.headSha)))
             .reduce((n, b) => n + Number(b.blocking), 0);
-    const held = openOf.get(prKey(c.prUrl)) ?? 0;
+    const held = (openOf.get(prKey(c.prUrl)) ?? 0) + (local.get(c.changeId) ?? 0);
     if (blocking > 0 || held > 0) out.set(c.changeId, { blocking, people: held });
   }
   return out;

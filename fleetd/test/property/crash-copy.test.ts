@@ -63,12 +63,13 @@ class Faults {
 
 /**
  * The node's store, one for the whole test: its commit is one SQLite transaction, so a node that dies before it finds
- * the store as it was, and one that dies after finds it made. Opened once (with fsync off) and emptied for each run, as
- * opening one costs a test more than a run does.
+ * the store as it was, and one that dies after finds it made. Opened once and emptied for each run, as opening one
+ * costs a test more than a run does.
  */
 const scratch = tempHome();
 const store = await NodeStore.open(join(scratch.dir, "sessions.sqlite"));
-store.db.run("PRAGMA synchronous = OFF");
+// Let the initial background scan finish so no run sees an entry left in the file by an earlier one.
+await store.sessionIds();
 afterAll(async () => {
   await store.close();
   scratch.done();
@@ -84,7 +85,7 @@ class Node {
     this.home = join(scratch.dir, `run-${++runs}`, "node");
     mkdirSync(this.home, { recursive: true });
     this.file = join(scratch.dir, `run-${runs}`, "claude", "projects", "srv-shop", `${ID}.jsonl`);
-    store.db.run("DELETE FROM sessions");
+    store.forgetSessions("p1", [ID]);
   }
 
   /** The process died: it starts again on what its files hold (and the store, on what it committed). */

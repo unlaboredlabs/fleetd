@@ -25,6 +25,7 @@ import { MESSAGE_WAKES, messageWakesJob } from "./message_wake.ts";
 import { OUTAGE, OUTAGE_LOOP, outageJob } from "./outage/outage.ts";
 import { prJobs } from "./pr.ts";
 import { prPorts } from "./pr_ports.ts";
+import { OWN_PLACEMENT } from "./spawn.ts";
 import { QUEUE } from "./queue/index.ts";
 import { HELPER_ANSWER, helperAnswerJob } from "./helpers.ts";
 import { QUIET_ENDS, quietEndsJob } from "./quiet_end.ts";
@@ -55,7 +56,7 @@ export const area: Area = {
     { name: "202612271911_tasks_monitor", sql: monitorMigration },
     { name: "202612281500_tasks_scan_told", sql: scanToldMigration },
   ],
-  abilities: [QUEUED_WAKES, HUB_CAP_TASK_SIZE, CAP_GATED_TASK_RUN],
+  abilities: [OWN_PLACEMENT, QUEUED_WAKES, HUB_CAP_TASK_SIZE, CAP_GATED_TASK_RUN],
   tools: {
     tasks_list: ({ tx, caller }, input) => tasksList(tx, caller, input),
     task_get: ({ tx, caller }, input) => taskGet(tx, caller, input),

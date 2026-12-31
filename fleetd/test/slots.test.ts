@@ -201,6 +201,20 @@ describe("board", () => {
     expect(b.placeOf("queued")).toBe("boat");
   });
 
+  test("a single own-machine request stays local through a queue even when the workspace uses only fleetd's computers", () => {
+    const bot = project_("bench", "devbox");
+    const board = new Board(undefined, [], [{ ...machine("devbox", 1), sandboxes: ["boat"] }], []);
+    board.setHosted([{ provider: "boat", max: 2 }], "boat");
+    const local = (id: string) => board.acquire(id, bot, "work", false, undefined, undefined, { provider: LOCAL });
+    expect(local("first")).toEqual(GRANTED);
+    expect(local("second").granted).toBe(false);
+    expect(board.acquire("normal", bot, "work", true)).toEqual(GRANTED);
+    expect(board.placeOf("normal")).toBe("boat");
+    board.release("first");
+    board.evaluate();
+    expect(board.placeOf("second")).toBe(LOCAL);
+  });
+
   test("own machines only rechecks a continuation granted before retry, even after its box disappears", () => {
     const bot = project_("bench", "devbox");
     for (const live of [true, false]) {

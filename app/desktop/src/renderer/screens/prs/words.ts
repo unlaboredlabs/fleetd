@@ -2,11 +2,10 @@
 // Plain and state first. fleetd's merge queue shows only as where the PR is ("3rd in line to merge"), never by name,
 // and never as the hub's raw states.
 import { hostOf, HOSTS } from "../../../shared/gitHost";
-import type { AgentRole, ChangeState } from "../../../shared/contracts";
+import type { ChangeCheck, ChangeState } from "../../../shared/contracts";
 import type { ChecksSummary, PrAuthor, PrCouncil, PrCheck, PrReviewEntry, PrRow } from "../../../shared/contracts";
 import { githubReview } from "../../../shared/contracts/githubReview";
-import { profileWord } from "../../ui/primitives/profiles";
-import { ROLE_WORD } from "../../ui/primitives/roles";
+import { ranName } from "../../../shared/modelLabel";
 import { clockFormat } from "../../../shared/clock";
 import { councilOf, councilState, councilTone, isMerged } from "./councilWords";
 
@@ -61,6 +60,7 @@ const lineAt = (q: PrRow["queue"]): number | undefined => (q?.position === undef
  * a newer hub. Such a PR isn't in the merge line. Undefined for any other.
  */
 export const waitsOn = (q: PrRow["queue"]): "you" | "held" | undefined => {
+  if (q?.heldFor === "rules") return "held";
   if (q?.heldFor === undefined || q.state !== "ready") return undefined;
   return q.heldFor === "person" ? "you" : "held";
 };
@@ -69,7 +69,7 @@ export const waitsOn = (q: PrRow["queue"]): "you" | "held" | undefined => {
 const stuck = (q: PrRow["queue"]): boolean => q?.reason?.startsWith("Recovery needed:") === true;
 
 /** Whether where it stands says its whole wait, so the hub's reason would only say it again in the train's terms. */
-export const saysItsWait = (q: PrRow["queue"]): boolean => stuck(q) || (waitsOn(q) !== undefined && (q?.heldFor === "person" || q?.heldFor === "hold" || q?.heldFor === "approval"));
+export const saysItsWait = (q: PrRow["queue"]): boolean => stuck(q) || q?.heldFor === "rules" || (waitsOn(q) !== undefined && (q?.heldFor === "person" || q?.heldFor === "hold" || q?.heldFor === "approval"));
 
 const WITH_FLEETD: ReadonlySet<string> = new Set<ChangeState>(["queued", "reviewing", "ready", "rebasing", "ci", "merging", "needs_rebase", "ci_failed"]);
 
@@ -84,6 +84,7 @@ const calm = <T extends { readonly tone: Tone }>(pr: Partial<Pick<PrRow, "queue"
 const waitLine = (pr: Pick<PrRow, "queue"> & Partial<Pick<PrRow, "repo" | "checks">>): StateLine => {
   const q = pr.queue;
   const host = hostOf(pr.repo ?? "").name;
+  if (q?.heldFor === "rules") return { word: "on hold", sentence: q.reason ?? `On hold because of the repository’s rules on ${host}.`, tone: "needs-you" };
   if (q?.heldFor === "hold") return { word: "on hold", sentence: `On hold until someone takes its hold label off on ${host}.`, tone: "needs-you" };
   if (q?.heldFor === "approval") {
     const from = q.reason?.includes("other than who ordered") === true ? " from someone other than who asked for the work" : "";
@@ -147,11 +148,15 @@ const queueSentence = (pr: Partial<Pick<PrRow, "author">>, q: NonNullable<PrRow[
 };
 
 /** Where the PR is on its way to main: GitHub's state, then fleetd's queue for an open PR. */
-export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "repo" | "review" | "author" | "council" | "checks">>): StateLine => {
+export const stateLine = (pr: Pick<PrRow, "state" | "queue"> & Partial<Pick<PrRow, "repo" | "review" | "author" | "council" | "checks" | "hold">>): StateLine => {
   if (isMerged(pr)) return { word: "merged", sentence: "Merged.", tone: "done" };
   if (pr.state === "closed") return { word: "closed", sentence: "Closed without merging.", tone: "idle" };
   if (pr.queue?.state === "merged") return { word: "open", sentence: "Open.", tone: "quiet" };
   if (pr.state === "draft") return { word: "draft", sentence: "A draft, not ready for review yet.", tone: "quiet" };
+  // An explicit hold on the change record: plain, road-agnostic wording. The hold's author and reason show in the Hold fact row.
+  if (pr.hold !== undefined) {
+    return { word: "on hold", sentence: "On hold until someone releases it.", tone: "needs-you" };
+  }
   // Its review stopped at a limit and waits for a person's choice: that is where it stands, whatever the queue says.
   const stopped = councilState(councilOf(pr));
   if (stopped !== undefined) return stopped;
@@ -215,44 +220,181 @@ export const githubLine = (rows: readonly Pick<PrRow, "checks">[], host: string 
 /** A history step, "Checks failed"; undefined for a state this build doesn't know. */
 export const movedWords = (to: string): string | undefined => QUEUE[to]?.moved;
 
-/** "All 9 checks passed", "2 checks failed", "3 checks running"; undefined when none ran. Red only when `pr` is nobody's to fix. */
-export const checksWord = (c: ChecksSummary, pr: Partial<Pick<PrRow, "queue">> = {}): { readonly text: string; readonly tone: Tone } | undefined => {
-  if (c.failed > 0) return calm(pr, { text: `${c.failed} ${c.failed === 1 ? "check" : "checks"} failed`, tone: "failed" });
-  if (c.pending > 0) return { text: `${c.pending} ${c.pending === 1 ? "check" : "checks"} running`, tone: "working" };
-  if (c.passed > 0) return { text: c.passed === 1 ? "1 check passed" : `All ${c.passed} checks passed`, tone: "done" };
+/** Checks summary extended with optional skipped/notRun counts from newer servers. */
+export type ChecksSummaryLike = ChecksSummary & { readonly skipped?: number | undefined; readonly notRun?: number | undefined };
+
+export interface CheckCounts {
+  readonly failed: number;
+  readonly pending: number;
+  readonly didntRun: number;
+  readonly passed: number;
+}
+
+const isDidntRunConclusion = (conclusion: string | undefined): boolean => conclusion === "skipped" || conclusion === "not_started";
+
+/** Strict classification of a `ChangeRecord.checks` result: ONLY "success" counts as passed. */
+const classifyRecordResult = (result: string): "passed" | "failed" | "pending" | "didntRun" => {
+  switch (result) {
+    case "success":
+      return "passed";
+    case "failure":
+    case "timed_out":
+    case "cancelled":
+    case "action_required":
+      return "failed";
+    case "pending":
+    case "queued":
+    case "in_progress":
+    case "running":
+      return "pending";
+    default:
+      return "didntRun";
+  }
+};
+
+/**
+ * Counts failed, running, didn't-run (skipped / not_started) and passed checks. When individual check rows are
+ * available (`liveChecks` or `recordChecks`), reclassifies skipped/not_started rows as `didntRun` while preserving
+ * unseen counts beyond the server's per-PR check cap from `summary`.
+ */
+export const countChecks = (
+  summary: ChecksSummaryLike | undefined,
+  liveChecks?: readonly PrCheck[],
+  recordChecks?: readonly ChangeCheck[],
+): CheckCounts | undefined => {
+  if (liveChecks !== undefined && liveChecks.length > 0) {
+    let failed = 0;
+    let pending = 0;
+    let didntRun = 0;
+    let passed = 0;
+    let rawFailed = 0;
+    let rawPending = 0;
+    let rawPassed = 0;
+    for (const c of liveChecks) {
+      if (c.state === "failing") rawFailed++;
+      else if (c.state === "pending") rawPending++;
+      else if (c.state === "passing") rawPassed++;
+      if (isDidntRunConclusion(c.conclusion) || c.state === "none") didntRun++;
+      else if (c.state === "failing") failed++;
+      else if (c.state === "pending") pending++;
+      else if (c.state === "passing") passed++;
+      else didntRun++;
+    }
+    if (summary !== undefined) {
+      const hasSummaryNotRun = summary.notRun !== undefined || summary.skipped !== undefined;
+      const summaryNotRun = summary.notRun ?? summary.skipped ?? 0;
+      failed += Math.max(0, summary.failed - (hasSummaryNotRun ? failed : rawFailed));
+      pending += Math.max(0, summary.pending - (hasSummaryNotRun ? pending : rawPending));
+      didntRun += Math.max(0, summaryNotRun - didntRun);
+      passed += Math.max(0, summary.passed - (hasSummaryNotRun ? passed : rawPassed));
+    }
+    return { failed, pending, didntRun, passed };
+  }
+  if (recordChecks !== undefined && recordChecks.length > 0) {
+    let failed = 0;
+    let pending = 0;
+    let didntRun = 0;
+    let passed = 0;
+    for (const c of recordChecks) {
+      const kind = classifyRecordResult(c.result);
+      if (kind === "failed") failed++;
+      else if (kind === "pending") pending++;
+      else if (kind === "passed") passed++;
+      else didntRun++;
+    }
+    if (summary !== undefined) {
+      const summaryNotRun = summary.notRun ?? summary.skipped ?? 0;
+      const summaryTotal = summary.failed + summary.pending + summary.passed + summaryNotRun;
+      if (summaryTotal > recordChecks.length) {
+        const hasSummaryNotRun = summary.notRun !== undefined || summary.skipped !== undefined;
+        failed += Math.max(0, summary.failed - (hasSummaryNotRun ? failed : failed + didntRun));
+        pending += Math.max(0, summary.pending - pending);
+        didntRun += Math.max(0, summaryNotRun - didntRun);
+        passed += Math.max(0, summary.passed - (hasSummaryNotRun ? passed : passed + didntRun));
+      }
+    }
+    return { failed, pending, didntRun, passed };
+  }
+  if (summary === undefined) return undefined;
+  return {
+    failed: summary.failed,
+    pending: summary.pending,
+    didntRun: summary.notRun ?? summary.skipped ?? 0,
+    passed: summary.passed,
+  };
+};
+
+/** "All 9 checks passed", "2 checks failed", "3 checks running", "1 check didn’t run"; undefined when none ran. */
+export const checksWord = (
+  c: ChecksSummaryLike | undefined,
+  pr: Partial<Pick<PrRow, "queue">> = {},
+  liveChecks?: readonly PrCheck[],
+  recordChecks?: readonly ChangeCheck[],
+): { readonly text: string; readonly tone: Tone } | undefined => {
+  const counts = countChecks(c, liveChecks, recordChecks);
+  if (counts === undefined) return undefined;
+  if (counts.failed > 0) return calm(pr, { text: `${counts.failed} ${counts.failed === 1 ? "check" : "checks"} failed`, tone: "failed" });
+  if (counts.pending > 0) return { text: `${counts.pending} ${counts.pending === 1 ? "check" : "checks"} running`, tone: "working" };
+  if (counts.didntRun > 0) return { text: `${counts.didntRun} ${counts.didntRun === 1 ? "check" : "checks"} didn’t run`, tone: "working" };
+  if (counts.passed > 0) return { text: counts.passed === 1 ? "1 check passed" : `All ${counts.passed} checks passed`, tone: "done" };
   return undefined;
 };
 
-/** A list row's checks, short beside their icon: "2 failed", "1 running", "6 passed"; undefined when none ran. */
-export const checksShort = (c: ChecksSummary, pr: Partial<Pick<PrRow, "queue">> = {}): { readonly text: string; readonly tone: Tone } | undefined => {
-  if (c.failed > 0) return calm(pr, { text: `${c.failed} failed`, tone: "failed" });
-  if (c.pending > 0) return { text: `${c.pending} running`, tone: "working" };
-  if (c.passed > 0) return { text: `${c.passed} passed`, tone: "done" };
+/** A list row's checks, short beside their icon: "2 failed", "1 running", "1 didn’t run", "6 passed"; undefined when none ran. */
+export const checksShort = (
+  c: ChecksSummaryLike,
+  pr: Partial<Pick<PrRow, "queue">> = {},
+): { readonly text: string; readonly tone: Tone } | undefined => {
+  const counts = countChecks(c);
+  if (counts === undefined) return undefined;
+  if (counts.failed > 0) return calm(pr, { text: `${counts.failed} failed`, tone: "failed" });
+  if (counts.pending > 0) return { text: `${counts.pending} running`, tone: "working" };
+  if (counts.didntRun > 0) return { text: `${counts.didntRun} didn’t run`, tone: "working" };
+  if (counts.passed > 0) return { text: `${counts.passed} passed`, tone: "done" };
   return undefined;
 };
 
-/** "7 passed · 2 failed · 1 running". */
-export const checksDetail = (c: ChecksSummary): string =>
-  [c.passed > 0 ? `${c.passed} passed` : "", c.failed > 0 ? `${c.failed} failed` : "", c.pending > 0 ? `${c.pending} running` : ""]
+/** "7 passed · 2 failed · 1 running · 1 didn’t run". */
+export const checksDetail = (
+  c: ChecksSummaryLike | undefined,
+  liveChecks?: readonly PrCheck[],
+  recordChecks?: readonly ChangeCheck[],
+): string => {
+  const counts = countChecks(c, liveChecks, recordChecks);
+  if (counts === undefined) return "";
+  return [
+    counts.passed > 0 ? `${counts.passed} passed` : "",
+    counts.failed > 0 ? `${counts.failed} failed` : "",
+    counts.pending > 0 ? `${counts.pending} running` : "",
+    counts.didntRun > 0 ? `${counts.didntRun} didn’t run` : "",
+  ]
     .filter(Boolean)
     .join(" · ");
+};
 
-/** A check's word: GitHub's conclusion when it says more than the state ("skipped", "timed out"). */
+/** A check's word: skipped/not_started is always "didn’t run" in waiting tone, never failed or green. */
 export const checkWord = (c: PrCheck): { readonly text: string; readonly tone: Tone } => {
+  if (isDidntRunConclusion(c.conclusion) || c.state === "none") return { text: "didn’t run", tone: "working" };
   const conclusion = c.conclusion?.replaceAll("_", " ");
   if (c.state === "failing") return { text: conclusion !== undefined && conclusion !== "failure" ? conclusion : "failed", tone: "failed" };
   if (c.state === "pending") return { text: "running", tone: "working" };
   if (c.state === "passing") return { text: conclusion !== undefined && conclusion !== "success" ? conclusion : "passed", tone: "done" };
-  return { text: conclusion ?? "didn't run", tone: "idle" };
+  return { text: conclusion ?? "didn’t run", tone: "working" };
 };
 
-const CHECK_RANK: Readonly<Record<string, number>> = { failing: 0, pending: 1, passing: 2, none: 3 };
+const checkRank = (c: PrCheck): number => {
+  if (isDidntRunConclusion(c.conclusion) || c.state === "none") return 2;
+  if (c.state === "failing") return 0;
+  if (c.state === "pending") return 1;
+  if (c.state === "passing") return 3;
+  return 4;
+};
 
-/** Failed first, then running, then passed, then the rest; in GitHub's order within each. */
+/** Failed first, then running, then didn't run, then passed; in GitHub's order within each. */
 export const sortChecks = (checks: readonly PrCheck[]): PrCheck[] =>
   checks
     .map((c, i) => ({ c, i }))
-    .sort((a, b) => (CHECK_RANK[a.c.state] ?? 4) - (CHECK_RANK[b.c.state] ?? 4) || a.i - b.i)
+    .sort((a, b) => checkRank(a.c) - checkRank(b.c) || a.i - b.i)
     .map(({ c }) => c);
 
 /** How long a check took, when it finished. */
@@ -326,24 +468,34 @@ export const reviewsShort = (pr: ReviewOf): { readonly text: string; readonly to
   return pr.queue?.state === "reviewing" && word !== undefined && SAID_NOTHING.has(word.text) ? undefined : word;
 };
 
-// The app's one word per role (ui ROLE_WORD), with the article a line starts with.
-const ROLE: Readonly<Partial<Record<string, string>>> = {
-  lead: `The ${ROLE_WORD.lead}`,
-  implementer: `A ${ROLE_WORD.implementer}`,
-  reader: `A ${ROLE_WORD.reader}`,
-  reviewer: `A ${ROLE_WORD.reviewer}`,
-  verifier: `A ${ROLE_WORD.verifier}`,
-  qa: `A ${ROLE_WORD.qa} agent`,
-} satisfies Record<AgentRole, string>;
-
-const agentWords = (a: PrAuthor): string | undefined => {
-  if (a.role === undefined) return undefined;
-  const who = ROLE[a.role] ?? "An agent";
-  return a.profile === undefined ? who : `${who} (${profileWord(a.profile)})`;
+/** Agent author fields, including optional name/model from newer servers. */
+export type AuthorLike = PrAuthor & {
+  readonly name?: string | undefined;
+  readonly model?: string | undefined;
+  readonly modelName?: string | undefined;
 };
 
-/** To start a line: "A writer (high)", or a login as GitHub spells it, "sam on GitHub"; undefined when the hub knows neither. */
-export const authorWords = (a: PrAuthor, repo = ""): string | undefined => agentWords(a) ?? (a.login === undefined ? undefined : `${a.login} on ${hostOf(repo).name}`);
+export interface AuthorWordsOptions {
+  readonly model?: string | undefined;
+  readonly models?: ReadonlyMap<string, string> | undefined;
+}
+
+const agentWords = (a: AuthorLike, opts?: AuthorWordsOptions): string | undefined => {
+  if (a.name !== undefined && a.name.trim() !== "") return a.name.trim();
+  const explicit = opts?.model?.trim();
+  if (explicit !== undefined && explicit !== "") return explicit;
+  const ownModel = ranName(a.modelName, a.model).trim();
+  if (ownModel !== "") return ownModel;
+  const lookedUp = (a.taskId !== undefined ? opts?.models?.get(a.taskId) : undefined) ?? (a.laneId !== undefined ? opts?.models?.get(a.laneId) : undefined);
+  if (lookedUp !== undefined && lookedUp.trim() !== "") return lookedUp.trim();
+  if (a.title !== undefined && a.title.trim() !== "") return a.title.trim();
+  if (a.role !== undefined) return "Agent";
+  return undefined;
+};
+
+/** Agent name, else its model's name (e.g. "Opus 5.5"), else a host login; never "A writer" or "A reviewer". */
+export const authorWords = (a: AuthorLike, repo = "", opts?: AuthorWordsOptions): string | undefined =>
+  agentWords(a, opts) ?? (a.login === undefined || a.login.trim() === "" ? undefined : `${a.login} on ${hostOf(repo).name}`);
 
 /** Raw reports can outlive the agent row. Their counts identify them, not a GitHub login. */
 export const reviewerWords = (r: PrReviewEntry, repo = ""): string =>

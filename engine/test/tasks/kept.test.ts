@@ -148,3 +148,16 @@ test("its computer stopped right after its end: the stop waits for the read, so 
   expect(gone).toBe(true);
   m.node.close();
 });
+
+test("a task whose launch didn't say where its branch began: its files are kept from where the machine says it did", async () => {
+  const t = await a("kept-base-later");
+  const ran: string[][] = [];
+  const m = await online(t, 0, (call) => (call.op === "changes" ? { ...CHANGES, base: { ref: "origin/main", sha: "def5678" } } : undefined), { run: git(ran) });
+  await putTask(t, writer({ base: undefined }));
+  await asTeam(t, (tx) => addJob(tx, KEEP, { task: "T7", at: ENDED_AT }));
+  await keepsDone(t);
+  const [row] = await db.admin<{ data: Task }[]>`select data from tasks where team_id = ${t.id} and n = 7`;
+  expect(row?.data.result?.files?.map((file) => file.path)).toEqual(["src/app.ts", "src/new/page.tsx", "logo.png"]);
+  expect(ran.filter((argv) => argv[2] === "diff").map((argv) => argv.join(" "))).toEqual([expect.stringContaining("origin/main")]);
+  m.node.close();
+});

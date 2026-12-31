@@ -9,7 +9,7 @@ import { nameOf, ownerOf } from "fleetd/shared/git_host";
 import type { CheckRun, CommitStatus } from "fleetd/hub/train/checks";
 import type { ChangedFile, MergeMethod, PullTimes, RunJob, WorkflowRun } from "fleetd/hub/train/host_types";
 import { type Known, remember } from "fleetd/hub/train/other_ci";
-import { peopleQuery } from "fleetd/hub/reviews/people_rules";
+import { type Author, isAppAuthor, peopleQuery } from "fleetd/hub/reviews/people_rules";
 import { parseMs } from "fleetd/hub/store/time";
 import type { MergeFile } from "fleetd/hub/train/merge_rules";
 import { type UpToDateGithub, upToDateFrom, withoutUpToDate } from "./up_to_date.ts";
@@ -17,6 +17,7 @@ import { TRAIN_CONTEXT, TRAIN_MARK } from "fleetd/hub/train/text";
 import { perInstance, type Service } from "../area.ts";
 import { FetchRefused, guardedFetch } from "../artifacts/fetch.ts";
 import type { At } from "../github/login.ts";
+import { DEPS } from "../github/deps.ts";
 import { BODY_MAX_BYTES } from "../github/client.ts";
 import { type Auth, forRepo, type Github, GithubError, NoLogin, rateLimitedUntil, unanswered, whole } from "../github/index.ts";
 import { changed, kept, KEPT_MS } from "../github/told.ts";
@@ -49,6 +50,31 @@ const CLASSIC_RULE =
 
 const DECISION = `query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { reviewDecision } } }`;
 
+// A close job can restart after posting but before closing the draft. Look newest first.
+const DRAFT_COMMENTS = `query($owner: String!, $name: String!, $n: Int!, $before: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $n) { comments(last: 100, before: $before) {
+    nodes { body viewerDidAuthor author { login __typename } } pageInfo { hasPreviousPage startCursor }
+  } } }
+}`;
+
+async function postedLanding(g: Github, auth: Auth, repo: string, n: number, body: string): Promise<boolean> {
+  type Comments = {
+    nodes: { body: string; viewerDidAuthor: boolean; author: Author }[];
+    pageInfo: { hasPreviousPage: boolean; startCursor?: string };
+  };
+  let before: string | undefined;
+  for (;;) {
+    const data = await g.graphql(DRAFT_COMMENTS, { owner: ownerOf(repo), name: nameOf(repo), n, before }, auth, () => {
+      throw new Error("GitHub returned incomplete draft comments");
+    }) as { repository: { pullRequest: { comments: Comments } } };
+    const { nodes, pageInfo } = data.repository.pullRequest.comments;
+    if (nodes.some((c) => c.body === body && (c.viewerDidAuthor || isAppAuthor(c.author, DEPS.app?.slug)))) return true;
+    if (pageInfo.hasPreviousPage === false) return false;
+    if (!pageInfo.startCursor || pageInfo.startCursor === before) throw new Error("GitHub omitted the draft comments cursor");
+    before = pageInfo.startCursor;
+  }
+}
+
 /** A commit's workflow files with their texts, in one call: over REST it is one for the folder and one for each file. */
 const WORKFLOWS = `query($owner: String!, $name: String!, $at: String!) { repository(owner: $owner, name: $name) { object(expression: $at) {
   ... on Tree { entries { name type mode object { ... on Blob { text isTruncated } } } }
@@ -68,7 +94,7 @@ const absent = (error: unknown, status: number) => error instanceof GithubError 
  * repository public to enable this feature"), so nothing is required, never unknown. Any other 403 (a permission the
  * App lacks) still is.
  */
-const noPlan = (error: unknown) => absent(error, 403) && /upgrade to github pro|make this repository public/i.test((error as Error).message);
+export const noPlan = (error: unknown) => absent(error, 403) && /upgrade to github pro|make this repository public/i.test((error as Error).message);
 const SHA = /^[0-9a-f]{40}$/i;
 /** Two commits compared: their merge base, and the commits since it when all are listed. */
 type Compare = { base?: string; commits?: string[] };
@@ -114,7 +140,7 @@ function waitsOnLimits(github: Github): Github {
  * `GithubRateLimited` and no login to ask as `GithubSignedOut` (never a refusal of the PR: the train waits), anything
  * else its refusal.
  */
-const caller =
+export const caller =
   (open: Open) =>
   async <T>(service: Service, team: string, repo: string, work: (github: Github, auth: Auth) => Promise<T>): Promise<T> => {
     try {
@@ -177,7 +203,7 @@ export function reportedOn(service: Service, team: string, repo: string): Known 
 }
 
 /** The train's GitHub through `open`: the team's App (`forRepo`) by default. */
-export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
+export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId, appSlug = DEPS.app?.slug): Full<TrainGithub> {
   const call = caller(open);
   const pushes: TrainGithub["pushes"] = (service, team, repo, branch) =>
     call(service, team, repo, async (g, auth) => {
@@ -215,12 +241,27 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
     await service.db.transaction(team, (tx) => changed(tx, repo, n, service.clock.now()));
   };
   return {
-    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => (await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true })) as Pull),
+    pull: (service, team, repo, n) => call(service, team, repo, async (g, auth) => {
+      const pull = await g.rest("GET", `/repos/${repo}/pulls/${n}`, { auth, reads: true }) as Pull;
+      // GitHub reports the bot account's id in merged_by, not the App installation or App id.
+      if (pull?.merged && appSlug && pull.merged_by?.type === "Bot" && pull.merged_by.login.toLowerCase() === `${appSlug}[bot]`) {
+        // A temporary lookup failure must retry the read before the train consumes the attempt.
+        const bot = await g.rest("GET", `/users/${encodeURIComponent(pull.merged_by.login)}`, { auth, reads: true }).catch((error) => {
+          if (absent(error, 404) || absent(error, 403)) return {};
+          throw error;
+        }) as { id?: number } | null;
+        if (!bot) throw new GithubUnavailable("GitHub didn't return the App's bot account");
+        if (bot.id && Number.isSafeInteger(bot.id) && bot.id > 0) pull.trainBotId = bot.id;
+      }
+      return pull;
+    }),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
-    checks: (service, team, repo, sha) =>
+    checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {
-        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true }, "check_runs")) as CheckRun[];
-        const combined = (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
+        const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true, complete }, "check_runs")) as CheckRun[];
+        const combined = complete
+          ? { sha, statuses: await g.pages(`/repos/${repo}/commits/${sha}/status`, { auth, reads: true, complete, expectedSha: sha }, "statuses") as CommitStatus[] }
+          : (await g.rest("GET", `/repos/${repo}/commits/${sha}/status?per_page=100`, { auth, reads: true })) as { sha?: string; statuses?: CommitStatus[] } | null;
         if (!Array.isArray(combined?.statuses)) throw new Error(`GitHub's answer for ${repo}'s statuses on ${sha} had no list`);
         const shown = { runs, statuses: combined.statuses };
         remember(reportedOn(service, team, repo), sha, { ...shown, sha: combined.sha });
@@ -229,11 +270,12 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
     rebase: (service, team, repo, pull, merge = false) =>
       call(service, team, repo, async (g, auth): Promise<BranchUpdate> => {
         if (pull.mergeable_state === "dirty") return { kind: "conflict" };
-        if (pull.mergeable_state === undefined || pull.mergeable_state === "unknown") return { kind: "unknown" };
+        // GitHub still working out whether it conflicts (a PR just opened, say) says so as it refuses the update.
         // Behind its base whatever the base's protection says (GitHub's `behind` is only for bases that require it):
         // the commits the base gained since the branch's merge base, as `gh pr update-branch` decides.
         const compared = (await g.rest("GET", `/repos/${repo}/compare/${encodeURIComponent(pull.head.sha)}...${encodeURIComponent(pull.base.ref)}`, { auth, reads: true })) as { ahead_by?: number } | null;
-        if ((compared?.ahead_by ?? 0) === 0) return { kind: "current" };
+        if (compared?.ahead_by === undefined) return { kind: "unknown" };
+        if (compared.ahead_by === 0) return { kind: "current" };
         // A branch GitHub can't rebase (merge commits in it) gets its base merged in, as the train squashes it anyway.
         const update = async (method: "MERGE" | "REBASE"): Promise<BranchUpdate> => {
           const out = (await g.graphql(UPDATE, { id: pull.node_id, head: pull.head.sha, method }, auth)) as { updatePullRequestBranch?: { pullRequest?: { headRefOid?: string } } } | null;
@@ -280,36 +322,42 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         if (typeof made?.id !== "number") throw new Error("GitHub's answer to the review comment had no id");
         return made.id;
       }),
-    people: (service, team, repo, numbers) =>
+    people: (service, team, repo, numbers, before) =>
       call(service, team, repo, (g, auth) => {
-        return g.graphql(peopleQuery(numbers), { owner: ownerOf(repo), name: nameOf(repo) }, auth);
+        return g.graphql(peopleQuery(numbers, !!before), { owner: ownerOf(repo), name: nameOf(repo), ...before }, auth);
       }),
-    required: (service, team, repo, base) =>
+    required: (service, team, repo, base, fresh = false) =>
       // Kept for every instance once read whole (as the base's rules, ./merge.ts `RULES_TTL_MS`), until a merge is refused.
-      kept(service, team, repo, requiredOf(base), REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
+      kept(service, team, repo, requiredOf(base), fresh ? 0 : REQUIRED_TTL_MS, () => call(service, team, repo, async (g, auth) => {
         // A successful empty answer clears that source. An unread one adds its last known checks,
         // but never lets the train narrow the set of runs it waits for.
         // Persist whichever side answered before propagating a failed refresh for the job to retry.
         let failure: unknown;
+        type Check = { context?: string; integration_id?: number | null; app_id?: number | null };
+        type Classic = { contexts?: string[]; checks?: Check[] };
+        const sources: { name: string; appId: number }[] = [];
+        const namesOf = (checks: Check[]) => checks.flatMap(({ context, integration_id, app_id }) => {
+          if (!context) return [];
+          const appId = integration_id ?? app_id;
+          // The train posts its own status only after CI passes. A different App can require a real job of that name.
+          if (appId && appId > 0 && !(context === TRAIN_CONTEXT && appId === trainAppId)) sources.push({ name: context, appId });
+          return [context];
+        });
+        const classicOf = (p?: Classic | null) => Array.isArray(p?.contexts) || Array.isArray(p?.checks)
+          ? [...(p?.contexts ?? []), ...namesOf(p?.checks ?? [])] : undefined;
         let ruleChecks: string[] | undefined;
         let classicChecks: string[] | undefined;
         try {
           const rules = (await g.pages(`/repos/${repo}/rules/branches/${encodeURIComponent(base)}`, { auth, reads: true, complete: true })) as
-            { type?: string; parameters?: { required_status_checks?: { context?: string }[] } }[];
-          ruleChecks = rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []).flatMap((c) => c.context ? [c.context] : []);
+            { type?: string; parameters?: { required_status_checks?: Check[] } }[];
+          ruleChecks = namesOf(rules.flatMap((r) => r.type === "required_status_checks" ? r.parameters?.required_status_checks ?? [] : []));
         } catch (error) {
           if (noPlan(error)) ruleChecks = [];
           else if (error instanceof GithubRateLimited) throw error;
           else if (!absent(error, 404) && !absent(error, 403)) failure = error;
         }
         try {
-          const p = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true })) as {
-            contexts?: string[];
-            checks?: { context?: string }[];
-          } | null;
-          if (Array.isArray(p?.contexts) || Array.isArray(p?.checks)) {
-            classicChecks = [...(p?.contexts ?? []), ...(p?.checks ?? []).flatMap((c) => c.context ? [c.context] : [])];
-          }
+          classicChecks = classicOf(await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`, { auth, reads: true }) as Classic | null);
         } catch (error) {
           // No protection on the branch, or none its plan has: nothing it requires.
           if (absent(error, 404) || noPlan(error)) classicChecks = [];
@@ -319,11 +367,9 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
             try {
               const b = (await g.rest("GET", `/repos/${repo}/branches/${encodeURIComponent(base)}`, { auth, reads: true })) as {
                 protected?: boolean;
-                protection?: { required_status_checks?: { contexts?: string[] } };
+                protection?: { required_status_checks?: Classic };
               } | null;
-              const contexts = b?.protection?.required_status_checks?.contexts;
-              if (Array.isArray(contexts)) classicChecks = contexts;
-              else if (b?.protected === false) classicChecks = [];
+              classicChecks = classicOf(b?.protection?.required_status_checks) ?? (b?.protected === false ? [] : undefined);
             } catch (error) {
               if (!absent(error, 403) && !absent(error, 404)) failure ??= error;
             }
@@ -335,7 +381,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         }));
         if (failure) throw failure;
         const names = new Set([...(known.ruleChecks ?? []), ...(known.classicChecks ?? [])]);
-        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined };
+        return { names: [...names], complete: ruleChecks !== undefined && classicChecks !== undefined, ...(sources.length && { sources }) };
       }), (r) => r.complete),
     rules: (service, team, repo, base) =>
       call(service, team, repo, async (g, auth) => {
@@ -521,15 +567,19 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         if (typeof out.sha !== "string") throw new Error(`merging into ${branch} returned no sha`);
         return { kind: "merged", sha: out.sha.toLowerCase() };
       }),
-    openPull: (service, team, repo, head, base, title, body) =>
+    openPull: (service, team, repo, head, base, title, body, draft) =>
       call(service, team, repo, async (g, auth) => {
-        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body } })) as { number?: unknown } | null;
-        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the batch PR on ${repo} had no number`);
+        const made = (await g.rest("POST", `/repos/${repo}/pulls`, { auth, body: { head, base, title, body, ...(draft && { draft }) } })) as { number?: unknown } | null;
+        if (typeof made?.number !== "number") throw new Error(`GitHub's answer to the PR on ${repo} had no number`);
         return made.number;
       }),
+    reopen: (service, team, repo, n) => changes(service, team, repo, n, (g, auth) => g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "open" } })),
     close: (service, team, repo, n, comment) =>
       changes(service, team, repo, n, async (g, auth) => {
-        await g.rest("POST", `/repos/${repo}/issues/${n}/comments`, { auth, body: { body: `${comment}\n\n${TRAIN_MARK}` } });
+        const body = `${comment}\n\n${TRAIN_MARK}`;
+        if (!comment.startsWith("Landed as ") || !(await postedLanding(g, auth, repo, n, body))) {
+          await g.rest("POST", `/repos/${repo}/issues/${n}/comments`, { auth, body: { body } });
+        }
         await g.rest("PATCH", `/repos/${repo}/pulls/${n}`, { auth, body: { state: "closed" } });
       }),
     rerunJob: (service, team, repo, job) => call(service, team, repo, async (g, auth) => void (await g.rest("POST", `/repos/${repo}/actions/jobs/${job}/rerun`, { auth }))),
@@ -640,7 +690,7 @@ export function trainGithub(open: Open = TEAM_APP): Full<TrainGithub> {
         }[];
         let login: string | undefined;
         for (const e of list) {
-          if (e.event === "labeled" && e.label?.name === "hold" && typeof e.actor?.login === "string") login = e.actor.login;
+          if (e.event === "labeled" && typeof e.label?.name === "string" && e.label.name.toLowerCase() === "hold" && typeof e.actor?.login === "string") login = e.actor.login;
         }
         return login;
       }),

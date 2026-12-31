@@ -6,6 +6,7 @@ import { EFFORTS } from "fleetd/shared/efforts";
 import type { Tx } from "../area.ts";
 import { continueId } from "../tasks/usage/port.ts";
 import type { ServedModels } from "./models.ts";
+import { outageWait } from "./outage.ts";
 import { offered, profileFor, runsOn } from "./picks.ts";
 
 export type CapacitySwitch = {
@@ -28,6 +29,7 @@ export async function replacement(
 ): Promise<CapacitySwitch | undefined> {
   const effort = EFFORTS.find((level) => level === current.effort);
   if (!event.threadId || !current.model || !effort || companyOf(current.model) === "xai") return;
+  if (await outageWait(tx, event) !== undefined) return;
   const limit = limitOfEvent(event);
   const until = limit?.resumeAt;
   if (until && Date.parse(until) <= clock.now()) return;

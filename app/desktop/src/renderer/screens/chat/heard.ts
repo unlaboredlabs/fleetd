@@ -4,6 +4,7 @@
 import { blockText } from "../../../shared/blockText";
 import type { AskBlock, ChatPart } from "../../../shared/contracts";
 import { CONNECT_LABELS, connectAsk } from "../../../shared/contracts/connectAsk";
+import { changeLabel } from "../../../shared/gitHost";
 import { plainText } from "../../../shared/plain";
 import type { ChatItem } from "../../src/data/chat";
 
@@ -43,7 +44,7 @@ function blockWords(block: Record<string, unknown>): string {
     case "chart":
       return blockText(JSON.stringify(block)) ?? "";
     case "pr":
-      return typeof block.repo === "string" && typeof block.number === "number" ? `${block.repo} #${block.number}` : "";
+      return typeof block.repo === "string" && typeof block.number === "number" ? `${block.repo} ${changeLabel(block.number)}` : "";
     case "image":
     case "clip":
     case "file":

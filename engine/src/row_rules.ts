@@ -151,7 +151,7 @@ export const RULES: Record<string, RowRule> = {
 
   // What the bots that work on a repository share.
   ...each(
-    `github_reads issue_watch metric_pr_texts metric_repos project_clones train_base_configs train_files train_main_ci train_main_red train_reverts
+    `github_reads issue_watch metric_pr_texts metric_repos change_history change_threads own_changes project_clones repo_landing train_base_configs train_files train_main_ci train_main_red train_reverts
      train_scheduled_seen train_watch_checks`,
     repo(),
   ),

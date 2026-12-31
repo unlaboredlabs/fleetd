@@ -4,8 +4,8 @@
 //
 // The driver names an operation, once for its agent, and says `begin` or `follow` again on a new link for each it has
 // open. It keeps input and signals until `taken` covers them. An `end` comes only once the record has it, with every
-// change the command made. The driver says `gate` before a model call leaves and before a turn ends, and goes on
-// only at `gated`; before a command it needs none.
+// change the command made. The driver says `gate` as a model call leaves and before a turn ends. The model's
+// answer and the turn's end wait for `gated`; before a command it needs none.
 //
 // The conversation is the program's own file of it, as bytes. The service takes a gate and a talk in the order they
 // come, so a driver may send both at once and go on when both are answered.
@@ -38,13 +38,17 @@ export type Asked = Command & {
   t: "begin";
   /** The command as the model gave it, when `argv` is what the program wrapped around it. Only for choosing the place. */
   command?: string;
-  /** The git commands ("commit", "push") that run a hook in its repository. Not there when that isn't known. */
+  /** What of it answers differently in the command box: git's actions that run a hook in its repository ("commit",
+   * "push"), "git" for all of them, or "links" when one on a path it names leads elsewhere. Not there when the
+   * hooks aren't known. */
   hooked?: string[];
   /** "program": the program's own call, its git or its search, which always runs in the command box. */
   by?: "program";
 };
 
-export type Serviceward = DriverHello | Talk | Asked | Follow | Input | Signal | Resize | Saved | Gate;
+/** Stop and Send now can finish once the command and its edits are saved. The copy to the box
+ * may still be running. Only the interrupted turn's gates may pass it. Repeat the flag on reconnect. */
+export type Serviceward = DriverHello | Talk | Asked | Input | Resize | Saved | ((Follow | Signal | Gate) & { interrupted?: true });
 
 /** Some of the saved conversation, which comes as the data: pieces in order from hello's `have`, or 0, before `ready`. */
 export type Told = { t: "talk"; at: number };
@@ -103,12 +107,15 @@ export function serviceward(m: Record<string, unknown>, data: Uint8Array): Servi
         ...maybe(m, "by", (v, what) => oneOf(v, ["program"], what)),
       };
     case "follow":
-    case "input":
     case "signal":
+    case "gate": {
+      const message = placeward(m, data) as Follow | Signal | Gate;
+      return m.interrupted === true ? { ...message, interrupted: true } : message;
+    }
+    case "input":
     case "resize":
     case "saved":
-    case "gate":
-      return placeward(m, data) as Exclude<Serviceward, DriverHello | Talk | Asked>;
+      return placeward(m, data) as Input | Resize | Saved;
     default:
       return unknownMessage(m.t);
   }

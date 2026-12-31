@@ -66,7 +66,7 @@ import {
 import { holdsPr } from "fleetd/hub/tasks/pr";
 import { adrift, asksGitHub, needsHand, type UpstreamPull, upstreamOf } from "fleetd/hub/train/next_rules";
 import { ToolError } from "fleetd/shared/errors";
-import { hostOf } from "fleetd/shared/git_host";
+import { hostOf, isOwn } from "fleetd/shared/git_host";
 import { addJob, type JobHandler, numberOf, outsideJob, perInstance, type Service, type Tx } from "../area.ts";
 import { type Auth, commitStatuses, forRepo, type Github, GithubError, rateLimitedUntil } from "../github/index.ts";
 import { type HostReads, type PullNow, readsOf, type RunNow } from "../github/reads.ts";
@@ -76,6 +76,9 @@ import { onGithub } from "../hosts/index.ts";
 import { otherReads } from "../hosts/reads.ts";
 import { failure } from "../log.ts";
 import { repos } from "../projects/store.ts";
+import { GithubRateLimited, type TrainGithub } from "../train/host.ts";
+import { directCi } from "../train/own_checks.ts";
+import { canonical as changeNumber, get as storedChange } from "../train/own.ts";
 import { mainCi } from "../train/main_ci.ts";
 import { currentWriter, latestFor, moveWriterWait, wasWriter } from "../train/records.ts";
 import { openBlocking } from "../train/review_read.ts";
@@ -121,6 +124,7 @@ export async function waitCi(service: Service, team: string, caller: LeadCaller,
     const task = await taskRow(tx, agent.taskId, true);
     if (!task) throw new ToolError("not_found", `No task ${agent.taskId}.`);
     const target = targetFor(url, merged);
+    if (target.kind === "pr") target.number = await changeNumber(tx, target.repo, target.number);
     const canonical = targetUrl(target);
     if (!ownPr(task, target) && !(await repos.of(tx, task.projectRef)).some((repo) => holdsPr(repo, canonical))) throw notProjectRepo(target);
     const [row] = await tx<{ n: string }[]>`select count(*) as n from ci_waits where task_id = ${task.taskId} and url <> ${canonical}`;
@@ -136,7 +140,7 @@ export async function waitCi(service: Service, team: string, caller: LeadCaller,
     const own = target.kind === "pr" && task.kind === "write" && [task.pr, task.result?.prUrl].some((p) => p !== undefined && p.toLowerCase() === canonical.toLowerCase());
     return {
       url: canonical,
-      next: waitNext(merged, own),
+      next: target.kind === "pr" && isOwn(target.number) ? waitNext(merged, own).replaceAll("PR", "change") : waitNext(merged, own),
     };
   });
 }
@@ -185,10 +189,11 @@ export const monitorDue: JobHandler = async ({ tx, clock }, job) => {
 export type Open = (service: Service, team: string, repo: string) => Promise<{ github: Github; auth: Auth } | undefined>;
 
 /** How this instance reaches GitHub for the waits: the team's App, or a test's stand-in GitHub. */
-export const ciGithub = perInstance((): { open: Open } => ({ open: (service, team, repo) => forRepo(service, team, repo) }));
+export const ciGithub = perInstance((): { open: Open; train?: TrainGithub } => ({ open: (service, team, repo) => forRepo(service, team, repo) }));
 
 /** A refusal for GitHub's rate limit (the client's words for it): no failure of the wait, which reads again later. */
-const rateLimited = (error: unknown) => rateLimitedUntil(error) !== undefined;
+const retryAt = (error: unknown) => error instanceof GithubRateLimited ? error.retryAtMs : rateLimitedUntil(error);
+const rateLimited = (error: unknown) => retryAt(error) !== undefined;
 
 /** The longest a pass's rate limit puts the next pass off: the jobs' own cap on a retry time. */
 const LIMIT_WAIT_MAX_SECONDS = 3600;
@@ -202,7 +207,7 @@ export class PassLimit {
 
   /** Notes a refusal for the rate limit; any other error is left as it is. */
   note(error: unknown): void {
-    const until = rateLimitedUntil(error);
+    const until = retryAt(error);
     if (until !== undefined) this.untilMs = Math.max(this.untilMs ?? 0, until);
   }
 
@@ -251,6 +256,25 @@ export async function read(service: Service, team: string, target: Target, limit
 }
 
 async function readNow(service: Service, team: string, target: Target, limit: PassLimit, monitor: boolean): Promise<Read> {
+  if (target.kind === "pr" && isOwn(target.number)) {
+    // Only the landing commit is checked. Never ask GitHub for a synthetic PR or count the branch's runs.
+    const { repo, number } = target;
+    const current = () => service.db.transaction(team, tx => storedChange(tx, repo, number));
+    const change = await current();
+    if (change?.landedSha) return { kind: "over", why: "was merged" };
+    if (!change || change.closedMs !== undefined) return { kind: "over", why: "was withdrawn" };
+    if (!change.landing) return { kind: "running" };
+    limit.check(service.clock.now());
+    const sha = change.landing.sha;
+    const host = ciGithub(service).train ?? (await import("../train/deps.ts")).TRAIN.github;
+    const ci = await directCi(host, service, team, repo, change.base, sha, undefined);
+    if (ci.read.kind === "pending" || ci.read.kind === "none") return { kind: "running" };
+    // A writer push can beat the train's refresh. Moving the base leaves these checks current until a new landing is prepared.
+    if (await host.branchSha(service, team, repo, change.branch) !== change.landing.tip) return { kind: "running" };
+    const latest = await current();
+    if (latest?.closedMs !== undefined || latest?.landing?.sha !== sha) return { kind: "running" };
+    return { kind: "finished", label: sha.slice(0, 7), failing: ci.read.kind === "red" ? ci.read.runs.map(r => r.name) : [], total: ci.reported.length };
+  }
   const host = await opened(service, team, target.repo, limit, monitor);
   if (target.kind === "run") {
     let run: RunNow | null;
@@ -310,7 +334,10 @@ export async function upstream(service: Service, team: string, target: Target & 
   const n = target.number;
   const latest = await service.db.transaction(team, (tx) => latestFor(tx, repo, n));
   let read: UpstreamPull | undefined;
-  if (asksGitHub(latest)) {
+  if (asksGitHub(latest) && isOwn(n)) {
+    const row = await service.db.transaction(team, tx => storedChange(tx, repo, n));
+    read = { kind: row?.landedSha ? "merged" : row && row.closedMs === undefined ? "open" : "closed" };
+  } else if (asksGitHub(latest)) {
     try {
       const pull = await (await opened(service, team, repo, limit)).pull(repo, n);
       read = pull?.merged === true ? { kind: "merged" } : pull?.state !== "open" ? { kind: "closed" } : { kind: "open" };
@@ -438,7 +465,7 @@ async function decide(service: Service, team: string, wait: WaitRow, task: Task 
     // A Monitor polling for a merge waits through intermediate train failures.
     if (wait.monitor_job && (m.kind === "pending" || m.kind === "failed")) return { kind: "keep" };
     if (m.kind === "pending") {
-      const red = own ? await headRed(service, team, target, wait.url, limit) : undefined;
+      const red = own && !isOwn(target.number) ? await headRed(service, team, target, wait.url, limit) : undefined;
       if (red !== undefined && merged !== red[0]) [line, goesOn] = [red[1], red[0]];
       // Back on its way, its next failure wakes the task again.
       else if (red === undefined && merged !== "") note = { merged: "" };

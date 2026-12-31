@@ -4,6 +4,7 @@
 //
 // The seam: `tasks(hub)` is `hub.area("tasks")`; the train spawns its reviewers through `spawn`, `message` and
 // `cancel`, with a caller `{ projectRef, by }`.
+import { machineOffline, ownMachineWait } from "../../shared/sandbox.ts";
 import { gitTools } from "../../shared/git_agent.ts";
 import type {
   Effort,
@@ -517,6 +518,8 @@ export class Tasks {
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout (on the bot's active machine).
     const repo = this.repoOf(task);
     const checkout = this.checkoutOf(task);
+    const nowhere = ownMachineWait(task, checkout.machineId);
+    if (nowhere) throw new StartError(true, nowhere);
     const gone = (p: ProjectRef) => new StartError(false, `No bot ${p.projectId} on machine ${p.machineId}.`);
     const project = store(this.hub).projectGet(r);
     if (!project) throw gone(r);
@@ -900,10 +903,12 @@ export class Tasks {
       return { now: this.queue(stored, "signin", "This order's starter is no longer on this workspace.") };
     }
     const machine = this.runsOn(stored.task);
+    const nowhere = ownMachineWait(stored.task, machine);
+    if (nowhere) return { now: this.queue(stored, "offline", nowhere) };
     // Checked before the slot: taking and releasing one would run the queue again at once.
     if (!this.ports.isConnected(machine)) {
       this.retryWhenLive(machine);
-      return { now: this.queue(stored, "offline", `machine ${machine} is offline`) };
+      return { now: this.queue(stored, "offline", machineOffline(stored.task, machine)) };
     }
     stored = this.capacityStart(stored, machine);
     const task = stored.task;
@@ -953,7 +958,7 @@ export class Tasks {
       ...(machine !== r.machineId ? { machineId: machine } : {}),
       priority: priorityOf(task.kind),
       ...(continuing && task.threadRef && !TaskRecords.worktreeRemoved(this.db, task.taskId) ? { continuingThread: task.threadRef.threadId } : {}),
-      hostable: account !== undefined && !account.includes(":"),
+      hostable: task.placement !== "own" && account !== undefined && !account.includes(":"),
     };
     // A machine at its agent limit queues the task until a slot frees.
     let next: StoredTask = { ...stored, task: { ...task } };
@@ -992,7 +997,7 @@ export class Tasks {
   /** The machine a spawn of `input` in bot `r` would run on, as its launch picks it (`runsOn`). */
   async spawnMachine(r: ProjectRef, input: SpawnInput): Promise<MachineId> {
     const repo = await this.spawnRepo(r, input).catch(() => undefined);
-    return this.runsOn({ projectRef: r, ...(repo ? { repoId: repo.repoId } : {}) } as Task);
+    return this.runsOn({ projectRef: r, placement: input.placement, ...(repo ? { repoId: repo.repoId } : {}) } as Task);
   }
 
   /** The machine the task runs on: its repo checkout's. */
@@ -1122,7 +1127,7 @@ export class Tasks {
         this.retryWhenLive(machine);
         const replay = started.handed && !task.threadRef;
         const queued = replay ? { ...stored, launched: true as const, pendingMessage: stored.pendingMessage ?? "" } : stored;
-        return this.queue(queued, "offline", `machine ${machine} is offline`, replay);
+        return this.queue(queued, "offline", ownMachineWait(task, machine) ?? machineOffline(task, machine), replay);
       }
       // The node might have been replaced by an older one during launch preparation.
       const waiting = this.waitForNodeUpdate(stored, machine);
@@ -2347,6 +2352,7 @@ export class Tasks {
         workstreamId: input.workstreamId,
         title: input.title,
         kind: input.kind,
+        ...(input.placement && { placement: input.placement }),
         prompt: input.prompt,
         profile,
         ...(input.routine === true && !chip ? { routine: true } : {}),
@@ -2532,7 +2538,7 @@ export class Tasks {
         "SELECT coalesce(thread_machine, machine_id) AS m FROM leads WHERE machine_id = ? AND project_id = ?",
       )
       .get(r.machineId, r.projectId);
-    const runMachine = leadRow?.m;
+    const runMachine = task.placement === "own" ? r.machineId : leadRow?.m;
     if (runMachine && runMachine !== (repo?.checkout ?? r).machineId) {
       const repoName = repo && !sameProject(repo.checkout, r) ? repo.name : "";
       const ck = store(this.hub).checkoutGet(r, runMachine, repoName);

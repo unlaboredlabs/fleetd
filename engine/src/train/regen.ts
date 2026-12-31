@@ -21,6 +21,7 @@
 //   due then): still offline, it ends as the hub's run ends on a machine it can't reach, and the PR goes back.
 // - A regeneration running when the hub stopped is tried again: here its job is, by the frame. One whose machine is
 //   removed loses its row with the machine's (src/machines/forget.ts) and ends as failed at the step's next look.
+import { isOwn } from "fleetd/shared/git_host";
 import type { Change } from "fleetd/contracts";
 import { UNREACHABLE_MS } from "fleetd/hub/tasks/recovery";
 import { isoMs } from "fleetd/hub/store/time";
@@ -68,10 +69,10 @@ const CONFIG: FileSpec<Regenerate> = {
   unread: (repo, base, why) => `train: the regenerate config of ${repo} ${base} not read: ${why}`,
 };
 
-/** The base's `.fleetd/regenerate.json` (the hub's `regenerateConfig`): undefined without one, or unusable. */
-export async function regenerateConfig(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<Regenerate | undefined> {
+/** The base's `.fleetd/regenerate.json` (the hub's `regenerateConfig`): undefined without one, null on a failed or unusable read. */
+export async function regenerateConfig(deps: TrainDeps, service: Service, team: string, repo: string, base: string): Promise<Regenerate | undefined | null> {
   const read = await repoFile(deps.github, service, team, repo, base, CONFIG);
-  return read?.kind === "used" ? read.value : undefined;
+  return read?.kind === "used" ? read.value : read?.kind === "none" ? undefined : null;
 }
 
 /** Where the regeneration of the Change at its current head stands, if one began. */
@@ -110,14 +111,16 @@ async function looked(service: Service, team: string, c: Change): Promise<Regen 
  * the caller sends it back as it does any conflict.
  */
 export async function conflicted(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull, why: string): Promise<Conflict> {
+  // Checkout regeneration force-pushes to the PR branch. A direct change leaves its writer’s branch alone.
+  if (isOwn(change.prNumber)) return "bounced";
   const r = await looked(service, team, change);
   if (r === "running" || r === "pushed") return "regenerating";
   if (r === undefined && (await startRegen(deps, service, team, change, pull, why, true))) return "regenerating";
   return "bounced";
 }
 
-/** Before a ready Change is taken: one whose PR adds a migration that sorts too early is regenerated first (true). */
-export async function earlyMigration(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<boolean> {
+/** Before a ready Change is taken: one whose PR adds a migration that sorts too early is regenerated first (true), or returned to the writer (the reason). */
+export async function earlyMigration(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<boolean | string> {
   const r = await looked(service, team, change);
   if (r === "running" || r === "pushed") return true;
   if (r === "failed") return false;
@@ -147,6 +150,7 @@ export async function earlyMigration(deps: TrainDeps, service: Service, team: st
       return false;
     }
   }
+  if (early.length && isOwn(change.prNumber)) return `adds ${early.join(", ")} that sorts before ${base}'s newest migration`;
   await service.db.transaction(team, (tx) => tx`
     insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${change.changeId}, ${READ_WAIT}, ${repo}, ${change.headSha}, ${service.clock.now()}, 'read')
     on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms`);

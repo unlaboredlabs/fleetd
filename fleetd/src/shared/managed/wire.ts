@@ -74,7 +74,11 @@ export class Reader<M extends Head> {
   constructor(readonly check: (head: Record<string, unknown>, data: Uint8Array) => M) {}
 
   push(chunk: Uint8Array): Framed<M>[] {
-    const out: Framed<M>[] = [];
+    return [...this.read(chunk)];
+  }
+
+  /** A chunk can hold many packed messages. Finish each before expanding the next. */
+  *read(chunk: Uint8Array): Generator<Framed<M>> {
     this.#parts.push(chunk);
     this.#have += chunk.length;
     while (this.#have >= this.#need) {
@@ -87,13 +91,13 @@ export class Reader<M extends Head> {
       const all = HEADER + head + data;
       this.#need = all;
       if (bytes.length < all) break;
-      out.push(this.#read(bytes.subarray(HEADER, HEADER + head), bytes.slice(HEADER + head, all)));
+      const message = this.#read(bytes.subarray(HEADER, HEADER + head), bytes.slice(HEADER + head, all));
       const rest = bytes.subarray(all);
       this.#parts = [rest];
       this.#have = rest.length;
       this.#need = HEADER;
+      yield message;
     }
-    return out;
   }
 
   #read(headBytes: Uint8Array, body: Uint8Array): Framed<M> {

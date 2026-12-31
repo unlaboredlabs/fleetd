@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Start parallel work. title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only.",
+   "description": "Title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only. Use placement \"own\" for files, sign-ins, programs or devices on the bot's machine.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -53,7 +53,7 @@
       "minItems": 1,
       "type": "array"
      },
-     "placement": { "type": "string", "enum": ["hosted"] },
+     "placement": { "type": "string", "enum": ["hosted", "own"] },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
      "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
      "pr": {
@@ -2131,15 +2131,15 @@
    "lead": false,
    "worker": true,
    "browser": false,
-   "description": "Be woken when CI finishes: a GitHub Actions run (`https://github.com/<owner>/<repo>/actions/runs/<id>`) or the checks on a PR's current head, by its URL. Then end your turn: a message brings the outcome and the failing jobs. With merged: true on a PR's URL, be woken when that PR merges, or once nobody works on it any more (closed, on hold, its writer gone): one call per PR your next step builds on. Your own open PR needs no wait, as the train sends back what goes wrong with it; wait on its merge only for a live check after it lands.",
+   "description": "Be woken when CI finishes: a GitHub Actions run (`https://github.com/<owner>/<repo>/actions/runs/<id>`) or the checks on a change, by its URL (# or C). Then end your turn: a message brings the outcome and the failing jobs. With merged: true, wake when the change merges or nobody works on it any more. Use one call per dependency. Your own change needs no wait unless you have work after it merges.",
    "inputSchema": {
     "properties": {
      "merged": {
-      "description": "A PR's only: wait for it to merge, not for its checks. Woken when it merges and when nobody works on it any more:\nclosed, off the train, on hold, its order closed or its writer gone. Not for a failure its writer is fixing.",
+      "description": "For a change, wait for it to merge instead of its checks. Woken when it merges and when nobody works on it any more:\nclosed, off the train, on hold, its order closed or its writer gone. Not for a failure its writer is fixing.",
       "type": "boolean"
      },
      "url": {
-      "description": "An Actions run's URL (`…/actions/runs/<id>`, anything after it ignored) or a PR's, in one of the bot's repos.",
+      "description": "An Actions run's URL (`…/actions/runs/<id>`, anything after it ignored) or the URL returned by change, in one of the bot's repos.",
       "maxLength": 500,
       "minLength": 1,
       "type": "string"
@@ -2212,6 +2212,78 @@
       "minLength": 1,
       "maxLength": 256,
       "description": "For comment, a reply id from view. Leave out for a PR comment."
+     },
+     "job": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "description": "For log, the job value of a failed check from view."
+     }
+    }
+   }
+  },
+  {
+   "name": "change",
+   "op": "pull_request",
+   "lead": false,
+   "worker": true,
+   "browser": false,
+   "description": "Push your branch, then hand it in with ready, branch, title and body. The repo decides whether to open a pull request. Edit title, body, base or draft, comment or reply, withdraw, view reviews and checks, or read a failed job’s log. Use wait_ci with the returned url.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "action"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "ready",
+       "view",
+       "log",
+       "comment",
+       "edit",
+       "withdraw"
+      ]
+     },
+     "change": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "For every action except ready, the change label (#12 or C12) or URL."
+     },
+     "branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "For ready, your pushed branch."
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+     },
+     "body": {
+      "type": "string",
+      "maxLength": 65536,
+      "description": "Description or comment text."
+     },
+     "base": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Defaults to the repo’s default branch. For a stack, give the branch below."
+     },
+     "draft": {
+      "type": "boolean",
+      "description": "True for draft, false for ready."
+     },
+     "replyTo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "For comment, a thread id from view."
      },
      "job": {
       "type": "string",
@@ -3489,7 +3561,7 @@
    "/paths/*": {
     "expected": "a string"
    },
-   "/placement": { "variants": ["hosted"], "expected": "string or map" },
+   "/placement": { "variants": ["hosted", "own"], "expected": "string or map" },
    "/size": { "variants": ["2/4", "4/8", "8/16"], "expected": "string or map" },
    "/fresh": { "expected": "a boolean" },
    "/pr": {

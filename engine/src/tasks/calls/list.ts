@@ -24,7 +24,7 @@ import { type ComputerStart, startsOf, wholeReply } from "../../plugs/tasks.ts";
 import { repos } from "../../projects/store.ts";
 import { openCiWaits, waitsNote } from "../ci_wait.ts";
 import { cutReply, endsOf } from "../follow.ts";
-import { isCappedFullResult, isCutTail } from "../quiet_end.ts";
+import { CUT_CLOSING, isCappedFullResult, isCutTail } from "../quiet_end.ts";
 import { executors } from "../executor/index.ts";
 import { within } from "../work/bind.ts";
 
@@ -214,6 +214,7 @@ async function hostedFullFallback(tx: Tx, task: Task, storedCut?: string): Promi
 function fullResultNote(task: Task, fullResult: string | undefined, caller: LeadCaller): string | undefined {
   const askTool = caller.agent.kind === "task" ? "agent_message" : "message_agent";
   if (fullResult !== undefined) {
+    if (fullResult.endsWith(CUT_CLOSING)) return CUT_CLOSING.trim();
     if (!isCappedFullResult(fullResult)) return undefined;
     const capKb = FULL_RESULT_CAP / 1024;
     return `fullResult is capped at ${capKb} KB (its end and Refs are in result.tail); ask ${task.taskId} with ${askTool} to publish the rest as an artifact (artifact_read) if you need it.`;

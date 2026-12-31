@@ -27,7 +27,8 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
   let text = "";
   let over = false;
   let wake = () => {};
-  channel.on("error", () => {}).on("close", () => ((over = true), wake()));
+  for (const end of ["end", "close"]) channel.on(end, () => ((over = true), wake()));
+  channel.on("error", () => {});
   channel.on("data", (chunk: Buffer) => {
     const all = (text + String(chunk)).split("\n");
     text = all.pop()!;
@@ -40,8 +41,10 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
   };
 }
 
-/** The service's side of a driver's link: the conversation is kept, and a command goes to the keeper and comes back. */
-export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[] }): void {
+const PIECE = 1024 * 1024;
+/** The service's side of a driver's link: the driver is given the conversation there is, what it saves is kept, and a
+ * command goes to the keeper and comes back. */
+export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[]; texts?: (string | undefined)[] }): void {
   const end = linked(channel);
   const reader = new Reader(serviceward);
   const send = (message: Driverward, data?: Uint8Array) => void end.send(encode(message, data));
@@ -62,7 +65,11 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
     closed: () => {},
     bytes: (chunk) => {
       for (const { message: m, data } of reader.push(chunk)) {
-        if (m.t === "hello") send({ t: "ready", holder: 1, length: 0 });
+        if (m.t === "hello") {
+          const { conversation } = saw;
+          for (let at = 0; at < conversation.length; at += PIECE) send({ t: "talk", at }, conversation.subarray(at, at + PIECE));
+          send({ t: "ready", holder: 1, length: conversation.length });
+        }
         else if (m.t === "talk") {
           saw.conversation = Buffer.concat([saw.conversation.subarray(0, m.at), data]);
           if (m.last) send({ t: "talked", length: saw.conversation.length });
@@ -71,6 +78,7 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
           void until(20_000, "the helper's answer to a gate", () => keeper.gated.has(gate)).then(() => send({ t: "gated", n: m.n, refused: [], kept: [] }), () => {});
         } else if (m.t === "begin") {
           saw.asked.push(m.argv.join(" "));
+          saw.texts?.push(m.command);
           keeper.begin(m.op, m.argv, { cwd: m.cwd, env: m.env, secrets: m.secrets, merge: m.merge, input: m.input, tty: m.tty });
           send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
           void follow(m.op);
@@ -210,11 +218,17 @@ export async function joined(stream: Duplex): Promise<void> {
     same(await Promise.race([s.ask({ ask: "end", ...w }), Bun.sleep(20_000).then(() => "no answer in 20 s")]), true, "the end of an agent whose program never got its driver");
     same(await s.ask({ ask: "pairs" }), [a], "the pairs after it");
 
+    // A program install took the last room. No pair was made, and the cloud can place it elsewhere.
+    const before = s.diskMb();
+    const refused = await s.ask({ ask: "make", ...w, make: 2, program: "large", disk: "full" }).then(() => "made", (e) => e.why);
+    same([refused, s.diskMb(), await s.ask({ ask: "pairs" }), s.diskMb()], ["room", 0, [a], 0], "the full machine");
+    must(Number(before) > 0, "the machine didn't report disk space before the install");
+
     session.write(`${JSON.stringify({ command: { Shutdown: { grace: { secs: 0, nanos: 0 } } } })}\n`);
     same([await s.ask({ ask: "end", ...a }), await s.ask({ ask: "end", ...a }), await s.ask({ ask: "pairs" })], [true, true, []], "the end, twice, and the pairs after");
   } finally {
     // Also after a failure, so the machine's own wall can tell what was left and doesn't wait for an end.
-    for (const agent of [a, w]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
+    for (const agent of [a, { ...w, make: 2 }]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
     s.cut();
   }
 }

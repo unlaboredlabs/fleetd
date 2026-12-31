@@ -66,8 +66,8 @@ export const state = () => person.call<State>("ai_picks_get", ref);
 export const pick = (model: string, projectRef = ref) => person.call<State>("ai_picks_set", { ...projectRef, part: "leads", pick: { model, reasoning: "high" } });
 export const gen = async () => (await db.admin<{ thread_id: string; session_generation: string }[]>`select thread_id, session_generation from leads where team_id = ${t.id} and project_id = 'p1'`)[0]!;
 export const settle = () => jobsUntil(db, [one, two], ["leads.%", "tasks.queue_flush"], () => check(two.service, t.id));
-export const human = async (text: string, projectRef = ref) => {
-  const { message } = await person.call<{ message: { messageId: string } }>("chat_send", { projectRef, text, clientRequestId: text });
+export const human = async (text: string, projectRef = ref, client?: "shortcuts") => {
+  const { message } = await person.call<{ message: { messageId: string } }>("chat_send", { projectRef, text, clientRequestId: text, ...(client && { client }) });
   await deliverHeld(two.service, t.id, { projectRef, messageId: message.messageId });
   return message.messageId;
 };

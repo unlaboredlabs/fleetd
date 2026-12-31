@@ -16,7 +16,9 @@
 //   byte with it (REFUSED) says that the channel wasn't taken: nothing sent on it was read, so it may be sent again.
 // - CREDIT: a u32: the receiver handed that many more of the channel's bytes on. A sender keeps at most WINDOW bytes
 //   of a channel unacknowledged, and stops reading the channel's end until credit comes back, so one slow reader holds
-//   back only its own channel.
+//   back only its own channel. So a channel carries at most a window a round trip: 2.5 MB/s with 100 ms there and back.
+//   One that carries files asks for more in its OPEN (`"window":n`, up to WIDE), for both directions. A side of before
+//   this passes over it and keeps to WINDOW in what it sends itself.
 // - Channel 0 carries the control messages, one JSON object a DATA frame, outside the windows.
 //
 // A link that drops ends every channel on it; the node dials again (./box.ts) and the session host's own seq/ack
@@ -46,6 +48,8 @@ const REFUSED = Uint8Array.of(1);
 export const CHUNK = 64 * 1024;
 /** The most bytes of a channel in flight unacknowledged, each way. */
 export const WINDOW = 256 * 1024;
+/** The same, of a channel opened with a `window` of its own: the most it can ask for. */
+export const WIDE = 4 * 1024 * 1024;
 /** A longer frame ends the link: the other side doesn't speak this protocol. */
 const MAX_FRAME = 1 << 20;
 export const CONTROL = 0;
@@ -55,14 +59,21 @@ export const NODE_CHANNELS = 0x8000_0000;
 
 /** A channel's far end: a unix socket, a TCP port (on the guest's loopback, or on `addr` in the guest), the session
  * host, (`dial`) a host and port the guest connects to from inside the box, or the team's tailnet through the node
- * (`tailnet`, a connection; `tailnetDns`, a lookup: ./tailnet_box.ts). */
-export type Target =
+ * (`tailnet`, a connection; `tailnetDns`, a lookup: ./tailnet_box.ts). `window`: more in flight than WINDOW. */
+export type Target = { window?: number } & (
   | { unix: string; toolServer?: true }
   | { tcp: number; addr?: string }
   | { host: true }
   | { dial: { host: string; port: number } }
   | { tailnet: { host: string; port: number } }
-  | { tailnetDns: { name: string; type: number } };
+  | { tailnetDns: { name: string; type: number } }
+);
+
+/** What a channel opened to `target` may have in flight, each way. */
+function windowOf(target: Target | null): number {
+  const asked = target?.window;
+  return typeof asked === "number" && asked > WINDOW ? Math.min(asked, WIDE) : WINDOW;
+}
 
 export function frame(type: number, channel: number, payload: Uint8Array = new Uint8Array(0)): Buffer {
   const out = Buffer.allocUnsafe(HEADER + payload.length);
@@ -94,6 +105,7 @@ export class Frames {
 
 type Channel = {
   local: Duplex;
+  window: number;
   credit: number;
   sentEnd: boolean;
   gotEnd: boolean;
@@ -128,7 +140,8 @@ export class Mux {
     link.on("error", (e) => this.close(`the link failed: ${e.message}`));
     link.on("close", () => this.close("the link closed"));
     link.on("end", () => this.close("the other side closed the link"));
-    // A link slower than its channels holds them all back, whatever credit the other side grants.
+    // A link slower than its channels holds them all back, whatever credit the other side grants. Each goes on in its
+    // turn: whoever filled the link last comes after all that waited meanwhile (`#attach`).
     link.on("drain", () => {
       for (const c of this.#channels.values()) if (c.credit > 0 && !c.sentEnd) c.local.resume();
     });
@@ -153,7 +166,7 @@ export class Mux {
       return;
     }
     // First its end, which reads nothing before the next tick: an answer may come while the frame is written.
-    this.#attach(channel, local, refused);
+    this.#attach(channel, local, windowOf(target), refused);
     if (refused) local.resume();
     this.#send(frame(FRAME.OPEN, channel, Buffer.from(JSON.stringify(target))));
   }
@@ -173,8 +186,8 @@ export class Mux {
     if (!this.#closed) this.link.write(bytes);
   }
 
-  #attach(id: number, local: Duplex, refused?: (sent: Buffer) => void): void {
-    const c: Channel = { local, credit: WINDOW, sentEnd: false, gotEnd: false, off: () => {}, ...(refused && { untaken: { sent: [], refused } }) };
+  #attach(id: number, local: Duplex, window: number, refused?: (sent: Buffer) => void): void {
+    const c: Channel = { local, window, credit: window, sentEnd: false, gotEnd: false, off: () => {}, ...(refused && { untaken: { sent: [], refused } }) };
     this.#channels.set(id, c);
     const end = () => {
       if (c.sentEnd || this.#closed) return;
@@ -185,9 +198,11 @@ export class Mux {
     const data = (chunk: Buffer) => {
       if (c.sentEnd) return;
       c.untaken?.sent.push(chunk);
+      const waited = this.link.writableNeedDrain;
       for (let at = 0; at < chunk.length; at += CHUNK) this.#send(frame(FRAME.DATA, id, chunk.subarray(at, at + CHUNK)));
       c.credit -= chunk.length;
       if (c.credit <= 0 || this.link.writableNeedDrain) local.pause();
+      if (!waited && this.link.writableNeedDrain && this.#channels.delete(id)) this.#channels.set(id, c);
     };
     const error = () => local.destroy();
     local.on("data", data).on("end", end).on("close", end).on("error", error);
@@ -236,7 +251,7 @@ export class Mux {
             return;
           }
           const local = this.hooks.open(f.channel, target);
-          if (local && !local.destroyed) this.#attach(f.channel, local);
+          if (local && !local.destroyed) this.#attach(f.channel, local, windowOf(target));
           else {
             local?.on("error", () => {});
             this.#send(frame(FRAME.END, f.channel, REFUSED));
@@ -269,7 +284,7 @@ export class Mux {
         case FRAME.CREDIT:
           if (!c || f.payload.length !== 4) break;
           c.untaken = undefined;
-          c.credit = Math.min(WINDOW, c.credit + f.payload.readUInt32BE(0));
+          c.credit = Math.min(c.window, c.credit + f.payload.readUInt32BE(0));
           if (c.credit > 0 && !c.sentEnd && !this.link.writableNeedDrain) c.local.resume();
           break;
       }

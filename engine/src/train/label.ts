@@ -23,6 +23,8 @@ import * as records from "./records.ts";
 import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
+export const UNDO_DONE = "The change that undoes the original lands after review and checks.";
+
 /**
  * The reasons a Change whose PR was closed leaves the train with: the ready line's step writes `its PR was closed`
  * (./merge.ts), the review pass `was closed` for one in review or parked (./reviews.ts `leave`), as the hub's does.
@@ -114,7 +116,7 @@ export async function labelReady(deps: TrainDeps, service: Service, team: string
 export async function closeLabelled(tx: Tx, clock: Clock, change: Change): Promise<void> {
   if (!TERMINAL_STATES.includes(change.state)) return;
   const w = await workstreamGet(tx, change.workstreamId);
-  if (!w || w.state !== "open" || !isLabelBrief(w.brief)) return;
+  if (!w || w.state !== "open" || (!isLabelBrief(w.brief) && w.brief?.doneWhen?.[0] !== UNDO_DONE)) return;
   const why = change.state === "merged" ? `${change.prUrl} merged` : `${change.prUrl} left the train (${change.state}${change.lastError ? `: ${change.lastError}` : ""})`;
   await closeQuietly(tx, clock, w.projectRef, w.workstreamId, why);
 }

@@ -3,7 +3,7 @@
 // through a memory map: of that the only notice is that the file was closed, and it can come a few milliseconds after the
 // program has ended. So the files that were opened and not closed yet are known here too, for a look at their time.
 import { readSync } from "node:fs";
-import { closeQuietly, IN, inotify, watch } from "./libc.ts";
+import { attachEbadf, closeLongFd, IN, inotify, inspectEbadf, longFd, tagError, watch } from "./libc.ts";
 
 /** How much may have changed: rights and times, what a name stands for, a file's bytes, or those with the same time. */
 export const TOUCHED = 0;
@@ -20,6 +20,7 @@ const HEAD = 16;
 
 export class Notices {
   readonly #fd = inotify();
+  readonly #id = longFd(this.#fd);
   readonly #folders = new Map<number, string>();
   readonly #buffer = Buffer.alloc(256 << 10);
   /** Paths to look at. */
@@ -29,10 +30,11 @@ export class Notices {
   /** Some notices were lost, or a folder has no watch: only a look at everything finds what changed. */
   lost = false;
   #blind = false;
+  #closed = false;
 
   /** Watches a folder, before what is in it is listed. A folder that moved keeps its watch, and gets its new path here. */
   watch(path: string, folder: string): void {
-    const wd = watch(this.#fd, folder, EVERY);
+    const wd = watch(this.#fd, folder, EVERY, this.#id);
     if (wd === undefined) this.#blind = true;
     else this.#folders.set(wd, path);
   }
@@ -60,6 +62,8 @@ export class Notices {
         n = readSync(this.#fd, this.#buffer);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EAGAIN") return;
+        tagError(e, "read", "inotify");
+        if ((e as NodeJS.ErrnoException).code === "EBADF") attachEbadf(e, inspectEbadf("read", "inotify", this.#id));
         throw e;
       }
       for (let at = 0; at < n; ) {
@@ -83,7 +87,9 @@ export class Notices {
     }
   }
 
-  close(): void {
-    closeQuietly(this.#fd);
+  close(skip?: ReadonlySet<number>): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    closeLongFd(this.#id, skip);
   }
 }

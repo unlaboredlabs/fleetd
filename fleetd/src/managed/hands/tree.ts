@@ -7,7 +7,7 @@
 // as the user whose the files are (./user.ts).
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { closeQuietly, denied, EXCHANGE, folderBeneath, NOREPLACE, O_CLOEXEC, O_PATH, rename, self } from "./libc.ts";
+import { type CallKind, closeAfter, closeLongFd, closeQuietly, denied, ebadfInfo, EXCHANGE, type FdCheck, folderBeneath, isBadFd, longFd, NOREPLACE, O_CLOEXEC, O_PATH, rename, self, shortFd, traced } from "./libc.ts";
 import { type Owner, User } from "./user.ts";
 
 /** A folder as messages name it, and where it is for this process. */
@@ -18,6 +18,18 @@ export const split = (path: string): { dir: string; name: string } => {
   return { dir: path.slice(0, at), name: path.slice(at + 1) };
 };
 
+/** On lazy-restored FUSE mounts, an unhydrated file's `lstat` reports a whole-second mtime until opened or hydrated,
+ * when the underlying subsecond mtime appears within the same second. */
+export const sameMtime = (saved: number, actual: number): boolean =>
+  saved === actual || (saved !== 0 && saved % 1000 === 0 && actual > saved && actual - saved < 1000);
+
+/** A whole-second `sameMtime` match is only proof of an unchanged file when `ctime` also matches (past the
+ * coarse-clock window) or the file is older than a second. */
+export const sameMtimeProof = (saved: number, actual: number, savedCtime: number | undefined, actualCtime: number, now = Date.now()): boolean =>
+  saved === actual ||
+  (sameMtime(saved, actual) &&
+    ((savedCtime !== undefined && actualCtime === savedCtime && now - actualCtime >= 20) || now - actual > 1000));
+
 const failure = (path: string, what: string, code: string): Error => Object.assign(new Error(`${path} ${what}`), { code });
 export const gone = (path: string): Error => failure(path, "isn't there any more", "ENOENT");
 const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as NodeJS.ErrnoException).code ?? "");
@@ -25,10 +37,15 @@ const isCode = (e: unknown, ...codes: string[]): boolean => codes.includes((e as
 /** Whether what was taken from its place `path`, and is at `at` now, is what its taker knew of. It never throws. */
 export type Known = (path: string, at: string) => Generator<void, boolean>;
 
-/** The one thing in the bin that isn't to be removed: it was taken from its place, and whether it may go is still to be
- * seen. Beside it is a note of what that takes, written before, so that a process after this one can end it. */
+/** The things in the bin that aren't to be removed by background cleanup: `taken` was taken from its place and still needs
+ * to be judged; `stage` holds ours during a no-EXCHANGE replace before it moves into place; `swap` holds what was at `path`
+ * during a no-EXCHANGE put-back while we verify it is ours; `note` records what recovery needs. */
 const TAKEN = "taken";
+const STAGE = "stage";
+const SWAP = "swap";
 const NOTE = "note";
+const RESERVED = new Set([TAKEN, STAGE, SWAP, NOTE]);
+const NO_EXCHANGE = ["EINVAL", "ENOSYS", "EOPNOTSUPP"] as const;
 /** `ours`: what was put in its place, and may be found in either. */
 type Note = { path: string; ours?: Ours };
 type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
@@ -43,40 +60,71 @@ function beside(name: string, n: number): string {
   return `${letters.join("")}.${n}`;
 }
 
-const hold = (dir: string): number => openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+const hold = (dir: string, kind: CallKind): number => traced("open_dir", kind, () => openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC));
 /** This process has more to do. */
 const TURN_MS = 8;
 
 export class Tree {
-  readonly #roots: { path: string; fd: number }[];
+  readonly #roots: { path: string; fd: number; id: FdCheck }[];
   /** The folder used last: files come folder by folder. */
   #held: { path: string; fd: number } | undefined;
   readonly #user: User | undefined;
   readonly #bin: number;
+  readonly #binId: FdCheck;
+  /** Starts true so a restarted process always inspects `bin` before skipping `settle()`. */
+  #binDirty = true;
   #binned = 0;
   #emptying: Promise<void> | undefined;
   #closed = false;
+  #closing: Promise<void> | undefined;
 
   /** What is taken away goes to `bin` in one move, out of reach by any path, before it is removed there. Without an
    * `owner` everything is this process's own. */
   constructor(roots: readonly Root[], bin: string, owner?: Owner) {
-    this.#roots = roots.map(({ path, dir }) => ({ path, fd: hold(dir) }));
-    this.#bin = hold(bin);
-    this.#user = owner && new User(owner);
+    const opened: { path: string; fd: number; id: FdCheck }[] = [];
+    let binFd: number | undefined;
+    try {
+      for (const { path, dir } of roots) {
+        const fd = hold(dir, "root");
+        opened.push({ path, fd, id: longFd(fd) });
+      }
+      this.#roots = opened;
+      binFd = hold(bin, "bin");
+      this.#bin = binFd;
+      this.#binId = longFd(binFd);
+      this.#user = owner && new User(owner);
+    } catch (e) {
+      closeQuietly(binFd);
+      for (const { fd } of opened) closeQuietly(fd);
+      throw e;
+    }
   }
 
-  async close(): Promise<void> {
-    this.#closed = true;
-    await this.#emptying;
-    this.forget();
-    for (const { fd } of this.#roots) closeQuietly(fd);
-    closeQuietly(this.#bin);
+  close(skip?: ReadonlySet<number>): Promise<void> {
+    return (this.#closing ??= (async () => {
+      this.#closed = true;
+      const avoid = new Set(skip);
+      await this.#emptying?.catch((e) => {
+        const fd = isBadFd(e) ? ebadfInfo(e)?.fd : undefined;
+        if (fd !== undefined) avoid.add(fd);
+      });
+      if (this.#held && avoid.has(this.#held.fd)) this.#held = undefined;
+      else this.forget();
+      for (const { id } of this.#roots) closeLongFd(id, avoid);
+      closeLongFd(this.#binId, avoid);
+    })());
+  }
+
+  #fdCheck(fd: number): FdCheck {
+    if (fd === this.#bin) return this.#binId;
+    return this.#roots.find((r) => r.fd === fd)?.id ?? shortFd(fd);
   }
 
   /** Folders may have moved: the next one is looked for anew. */
   forget(): void {
-    closeQuietly(this.#held?.fd);
+    const held = this.#held;
     this.#held = undefined;
+    closeQuietly(held?.fd);
   }
 
   get roots(): string[] {
@@ -96,16 +144,18 @@ export class Tree {
     } catch (e) {
       const user = this.#user;
       if (!user || !denied(e)) throw e;
-      const own = (thing: number | string) => (typeof thing === "number" ? fstatSync(thing) : lstatSync(thing, { throwIfNoEntry: false }))?.uid === user.owner.uid;
+      const own = (thing: number | string) =>
+        (typeof thing === "number" ? traced("fstat_owner", "entry", () => fstatSync(thing), this.#fdCheck(thing)) : traced("lstat_owner", "entry", () => lstatSync(thing, { throwIfNoEntry: false })))?.uid === user.owner.uid;
       if (!user.owner.sudo && !things.every(own)) throw e;
       return user.as(work, true);
     }
   }
 
   /** Holds the folder `path` below the folder `fd`. */
-  #below(fd: number, path: string): number | undefined {
+  #below(fd: number, path: string, check: FdCheck): number | undefined {
+    const kind: CallKind = path === "." ? "root" : "dir";
     try {
-      return this.as(() => folderBeneath(fd, path));
+      return this.as(() => folderBeneath(fd, path, kind, check));
     } catch (e) {
       if (!this.#user || !denied(e)) throw e;
     }
@@ -113,10 +163,14 @@ export class Tree {
     let at: number | undefined = fd;
     for (const name of path.split("/")) {
       const from: number = at;
+      let err: unknown;
       try {
-        at = this.#call(() => folderBeneath(from, name), from);
+        at = this.#call(() => folderBeneath(from, name, from === fd ? "root" : "dir", from === fd ? check : shortFd(from)), from);
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        if (from !== fd) closeSync(from);
+        if (from !== fd) closeAfter(from, "dir", err);
       }
       if (at === undefined) return undefined;
     }
@@ -128,7 +182,7 @@ export class Tree {
     if (this.#held?.path !== path) {
       const root = this.#roots.find((r) => path === r.path || path.startsWith(`${r.path}/`));
       if (!root) throw new BadMessage(`${path} isn't in a folder that is kept in step`);
-      const fd = this.#below(root.fd, path.slice(root.path.length + 1) || ".");
+      const fd = this.#below(root.fd, path.slice(root.path.length + 1) || ".", root.id);
       if (fd === undefined) return undefined;
       this.forget();
       this.#held = { path, fd };
@@ -149,19 +203,22 @@ export class Tree {
     return there;
   }
 
-  has(folder: string): boolean {
-    return this.#folder(folder) !== undefined;
+  has(folder: string, watch?: (held: string) => void): boolean {
+    const fd = this.#folder(folder);
+    if (fd === undefined) return false;
+    if (watch) this.#call(() => watch(self(fd)), fd);
+    return true;
   }
 
   stat(path: string): Stats | undefined {
     const there = this.#at(path);
-    return there && this.#call(() => lstatSync(there.at, { throwIfNoEntry: false }), there.folder);
+    return there && this.#call(() => traced("lstat", "entry", () => lstatSync(there.at, { throwIfNoEntry: false })), there.folder);
   }
 
   link(path: string): Buffer | undefined {
     const there = this.#at(path);
     try {
-      return there && this.#call(() => readlinkSync(there.at, "buffer"), there.folder);
+      return there && this.#call(() => traced("readlink", "link", () => readlinkSync(there.at, "buffer")), there.folder);
     } catch (e) {
       // Nothing, or no link any more.
       if (isCode(e, "ENOENT", "EINVAL")) return undefined;
@@ -176,7 +233,7 @@ export class Tree {
       if (folder === undefined) return [];
       return this.#call(() => {
         first?.(self(folder));
-        return readdirSync(`${self(folder)}/.`);
+        return traced("readdir", "dir", () => readdirSync(`${self(folder)}/.`));
       }, folder);
     } catch (e) {
       if (denied(e)) return undefined;
@@ -191,14 +248,19 @@ export class Tree {
     if (!there) return undefined;
     let held: number;
     try {
-      held = this.#call(() => openSync(there.at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC), there.folder);
+      held = this.#call(() => traced("open_path", "file", () => openSync(there.at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC)), there.folder);
     } catch (e) {
       if (isCode(e, "ENOENT")) return undefined;
       throw e;
     }
-    const stat = fstatSync(held);
-    if (stat.isFile()) return { held, stat };
-    closeSync(held);
+    try {
+      const stat = traced("fstat", "file", () => fstatSync(held), shortFd(held));
+      if (stat.isFile()) return { held, stat };
+    } catch (e) {
+      closeAfter(held, "file", e);
+      throw e;
+    }
+    traced("close", "file", () => closeSync(held), shortFd(held));
     return undefined;
   }
 
@@ -207,10 +269,14 @@ export class Tree {
     try {
       const file = this.#file(path);
       if (!file) return undefined;
+      let err: unknown;
       try {
-        return { fd: this.#call(() => openSync(self(file.held), constants.O_RDONLY | O_CLOEXEC), file.held), stat: file.stat };
+        return { fd: this.#call(() => traced("open", "file", () => openSync(self(file.held), constants.O_RDONLY | O_CLOEXEC), shortFd(file.held)), file.held), stat: file.stat };
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        closeSync(file.held);
+        closeAfter(file.held, "file", err);
       }
     } catch (e) {
       if (denied(e)) return undefined;
@@ -229,19 +295,47 @@ export class Tree {
 
   /** What is at `at`, which was taken from its place, and the names in it. */
   peek(at: string): Stats | undefined {
-    return this.#call(() => lstatSync(at, { throwIfNoEntry: false }), `${split(at).dir}/.`);
+    return this.#call(() => traced("lstat", "bin", () => lstatSync(at, { throwIfNoEntry: false }), this.#binId), `${split(at).dir}/.`);
   }
   list(at: string): string[] {
-    return this.#call(() => readdirSync(`${at}/.`), at);
+    return this.#call(() => traced("readdir", "bin", () => readdirSync(`${at}/.`), this.#binId), at);
+  }
+  openAt(at: string): { fd: number; stat: Stats } | undefined {
+    try {
+      const held = this.#call(() => traced("open_path", "bin", () => openSync(at, O_PATH | constants.O_NOFOLLOW | O_CLOEXEC), this.#binId), `${split(at).dir}/.`);
+      let err: unknown;
+      try {
+        const stat = traced("fstat", "bin", () => fstatSync(held), shortFd(held));
+        if (!stat.isFile()) return undefined;
+        return { fd: this.#call(() => traced("open", "bin", () => openSync(self(held), constants.O_RDONLY | O_CLOEXEC), shortFd(held)), held), stat };
+      } catch (e) {
+        err = e;
+        throw e;
+      } finally {
+        closeAfter(held, "bin", err);
+      }
+    } catch (e) {
+      if (denied(e) || isCode(e, "ENOENT", "ENOTDIR")) return undefined;
+      throw e;
+    }
+  }
+  linkAt(at: string): Buffer | undefined {
+    try {
+      return this.#call(() => traced("readlink", "bin", () => readlinkSync(at, "buffer"), this.#binId), `${split(at).dir}/.`);
+    } catch (e) {
+      if (denied(e) || isCode(e, "ENOENT", "EINVAL", "ENOTDIR")) return undefined;
+      throw e;
+    }
   }
 
   /** Takes away what is named `path`, with all that is in it, if that is all `known`. */
   *clear(path: string, known: Known): Generator<void> {
     const { folder, at } = this.#at(path) ?? {};
     if (folder === undefined || at === undefined) return;
+    this.#binDirty = true;
     this.#note({ path });
     try {
-      this.#call(() => renameSync(at, this.#inBin(TAKEN)), folder, at);
+      this.#call(() => traced("rename", "entry", () => renameSync(at, this.#inBin(TAKEN)), this.#binId), folder, at);
     } catch (e) {
       if (isCode(e, "ENOENT")) return;
       throw e;
@@ -253,7 +347,7 @@ export class Tree {
     return `${self(this.#bin)}/${name}`;
   }
   #note(note: Note): void {
-    writeFileSync(this.#inBin(NOTE), JSON.stringify(note), { mode: 0o600 });
+    traced("write_file", "note", () => writeFileSync(this.#inBin(NOTE), JSON.stringify(note), { mode: 0o600 }), this.#binId);
   }
   /** The folder held, which is the caller's to close from here on. */
   #letGo(): number {
@@ -262,30 +356,100 @@ export class Tree {
     return fd;
   }
 
+  #isOurs(at: string, where: number, ours?: Ours): boolean {
+    if (!ours) return false;
+    const kind: CallKind = where === this.#bin ? "bin" : "entry";
+    const st = this.#call(() => traced("lstat", kind, () => lstatSync(at, { throwIfNoEntry: false })), where);
+    return !!st && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
+  }
+
   /** Ends what a process before this one, or a call that failed, had begun: nothing that was taken is lost with it.
    * It comes before anything else is looked at: what is `known` must still speak of the time it was taken. */
-  *settle(known: Known): Generator<void> {
-    if (!this.peek(this.#inBin(TAKEN))) return;
-    const note = JSON.parse(readFileSync(this.#inBin(NOTE), "utf8")) as Note;
-    if (!(yield* this.#judge(note, known)) && this.peek(this.#inBin(TAKEN))) this.#discard();
+  *settle(known: Known, force = false): Generator<void> {
+    if (!force && !this.#binDirty) return;
+    const taken = this.#inBin(TAKEN);
+    const stage = this.#inBin(STAGE);
+    const swap = this.#inBin(SWAP);
+    const hasSwap = !!this.peek(swap);
+    const hasStage = !!this.peek(stage);
+    const hasTaken = !!this.peek(taken);
+    if (!hasSwap && !hasStage && !hasTaken) {
+      this.#binDirty = false;
+      return;
+    }
+    const note = JSON.parse(traced("read_file", "note", () => readFileSync(this.#inBin(NOTE), "utf8"), this.#binId)) as Note;
+    if (hasSwap) {
+      if (this.#isOurs(swap, this.#bin, note.ours)) this.as(() => traced("unlink", "bin", () => unlinkSync(swap), this.#binId));
+      else this.#place(swap, note.path);
+    }
+    if (hasStage) {
+      if (hasTaken) {
+        // Crashed after taking the old entry out and before placing ours: put it back if the spot is still empty.
+        const there = this.#at(note.path);
+        if (there) {
+          try {
+            this.#call(() => rename(taken, there.at, NOREPLACE, "entry", this.#binId), there.folder, taken);
+            this.as(() => traced("unlink", "bin", () => unlinkSync(stage), this.#binId));
+            return;
+          } catch (e) {
+            if (!isCode(e, "EEXIST", "ENOENT", "ENOTDIR")) throw e;
+          }
+        }
+      }
+      this.as(() => traced("unlink", "bin", () => unlinkSync(stage), this.#binId));
+    }
+    if (!this.peek(taken)) return;
+    if (this.#isOurs(taken, this.#bin, note.ours)) {
+      this.#discard();
+      return;
+    }
+    if (!(yield* this.#judge(note, known)) && this.peek(taken)) this.#discard();
   }
 
   /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
   *#judge(note: Note, known: Known, folder?: number): Generator<void, boolean> {
+    let err: unknown;
     try {
       const all = yield* known(note.path, this.#inBin(TAKEN));
       if (all) this.#discard();
       else this.#back(note, folder);
       return all;
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      closeQuietly(folder);
+      if (folder !== undefined && !(ebadfInfo(err)?.fd === folder && isBadFd(err))) closeQuietly(folder);
     }
   }
 
   #discard(): void {
     const taken = this.#inBin(TAKEN);
-    if (this.peek(taken)?.isDirectory()) this.#call(() => renameSync(taken, this.#inBin(`${Date.now()}-${++this.#binned}`)), taken);
-    else this.as(() => unlinkSync(taken));
+    if (this.peek(taken)?.isDirectory()) this.#call(() => traced("rename", "bin", () => renameSync(taken, this.#inBin(`${Date.now()}-${++this.#binned}`)), this.#binId), taken);
+    else this.as(() => traced("unlink", "bin", () => unlinkSync(taken), this.#binId));
+  }
+
+  /** Moves a command's entry from `from` (in bin) back to `path` or beside whatever is there, never overwriting. */
+  #place(from: string, path: string, folder?: number): void {
+    const { dir, name } = split(path);
+    let pinned = folder;
+    for (let tries = 1, n = 0; this.peek(from); tries++) {
+      if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
+      try {
+        const into = pinned ?? this.#folder(this.#again(dir));
+        if (into === undefined) continue;
+        const at = `${self(into)}/${beside(name, n)}`;
+        try {
+          this.#call(() => rename(from, at, NOREPLACE, "entry", this.#binId), into, from);
+        } catch (e) {
+          if (!isCode(e, "EEXIST")) throw e;
+          n++;
+        }
+      } catch (e) {
+        if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
+        pinned = undefined;
+        this.forget();
+      }
+    }
   }
 
   /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
@@ -293,20 +457,54 @@ export class Tree {
   #back({ path, ours }: Note, folder?: number): void {
     const { dir, name } = split(path);
     const taken = this.#inBin(TAKEN);
-    const isOurs = (at: string, where: number) => {
-      const st = this.#call(() => lstatSync(at, { throwIfNoEntry: false }), where);
-      return !!st && !!ours && st.ino === ours.ino && st.mtimeMs === ours.mtimeMs && st.mode === ours.mode;
-    };
-    let to = folder;
-    for (let tries = 1, n = 0; this.peek(taken) && !isOurs(taken, this.#bin); tries++) {
+    const swap = this.#inBin(SWAP);
+    let pinned = folder;
+    for (let tries = 1, n = 0; this.peek(taken) && !this.#isOurs(taken, this.#bin, ours); tries++) {
       if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
       try {
-        const into = (to ??= this.#folder(this.#again(dir)));
+        const into = pinned ?? this.#folder(this.#again(dir));
         if (into === undefined) continue;
-        const at = `${self(into)}/${beside(name, n)}`;
-        const swaps = isOurs(at, into);
+        const target = beside(name, n);
+        const at = `${self(into)}/${target}`;
+        const swaps = this.#isOurs(at, into, ours);
+        if (swaps) {
+          try {
+            this.#call(() => rename(taken, at, EXCHANGE, "entry", this.#binId), into, taken);
+            continue;
+          } catch (e) {
+            if (!isCode(e, ...NO_EXCHANGE)) {
+              if (!isCode(e, "EEXIST")) throw e;
+              n++;
+              continue;
+            }
+          }
+          // Without EXCHANGE (e.g. on FUSE), move `at` out to `swap` first and verify it is still ours before placing `taken`.
+          this.#call(() => rename(at, swap, NOREPLACE, "entry", this.#binId), into, at);
+          if (!this.#isOurs(swap, this.#bin, ours)) {
+            this.#place(swap, `${dir}/${target}`, pinned);
+            n++;
+            continue;
+          }
+          try {
+            this.#call(() => rename(taken, at, NOREPLACE, "entry", this.#binId), into, taken);
+          } catch (e) {
+            if (isCode(e, "EEXIST")) {
+              this.as(() => traced("unlink", "bin", () => unlinkSync(swap), this.#binId));
+              n++;
+              continue;
+            }
+            if (!isBadFd(e)) {
+              try {
+                this.as(() => unlinkSync(swap));
+              } catch {}
+            }
+            throw e;
+          }
+          this.as(() => traced("rename", "bin", () => renameSync(swap, taken), this.#binId));
+          continue;
+        }
         try {
-          this.#call(() => rename(taken, at, swaps ? EXCHANGE : NOREPLACE), into, taken);
+          this.#call(() => rename(taken, at, NOREPLACE, "entry", this.#binId), into, taken);
         } catch (e) {
           if (!isCode(e, "EEXIST")) throw e;
           n++;
@@ -314,7 +512,7 @@ export class Tree {
       } catch (e) {
         if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
         // Ours went from there in this moment, or the folder did.
-        to = undefined;
+        pinned = undefined;
         this.forget();
       }
     }
@@ -345,7 +543,7 @@ export class Tree {
     const kept = new Set<string>();
     let until = performance.now() + TURN_MS;
     for (;;) {
-      const name = readdirSync(self(this.#bin)).find((one) => one !== TAKEN && one !== NOTE && !kept.has(one));
+      const name = traced("readdir", "bin", () => readdirSync(self(this.#bin)), this.#binId).find((one) => !RESERVED.has(one) && !kept.has(one));
       if (!name) return;
       try {
         for (const _ of this.#remove(this.#bin, Buffer.from(name))) {
@@ -354,7 +552,8 @@ export class Tree {
           if (this.#closed) return;
           until = performance.now() + TURN_MS;
         }
-      } catch {
+      } catch (e) {
+        if (isBadFd(e)) throw e;
         kept.add(name);
       }
     }
@@ -363,19 +562,25 @@ export class Tree {
   /** Removes what is named `name` in the folder `dir`, held open. A command may still be in it, and work there. */
   *#remove(dir: number, name: Buffer): Generator<void> {
     const at = Buffer.concat([Buffer.from(`${self(dir)}/`), name]);
-    if (!this.#call(() => lstatSync(at), dir).isDirectory()) return this.#call(() => unlinkSync(at), dir);
-    const folder = this.#call(() => folderBeneath(dir, name), dir);
+    const kind: CallKind = dir === this.#bin ? "bin" : "entry";
+    const dirCheck = this.#fdCheck(dir);
+    if (!this.#call(() => traced("lstat", kind, () => lstatSync(at), dirCheck), dir).isDirectory()) return this.#call(() => traced("unlink", kind, () => unlinkSync(at), dirCheck), dir);
+    const folder = this.#call(() => folderBeneath(dir, name, dir === this.#bin ? "bin" : "dir", dirCheck), dir);
     if (folder === undefined) throw gone(name.toString());
+    let err: unknown;
     try {
-      if (!this.#user) chmodSync(self(folder), 0o700);
-      for (const one of this.#call(() => readdirSync(`${self(folder)}/.`, "buffer"), folder)) {
+      if (!this.#user) traced("chmod", "dir", () => chmodSync(self(folder), 0o700), shortFd(folder));
+      for (const one of this.#call(() => traced("readdir", "dir", () => readdirSync(`${self(folder)}/.`, "buffer"), shortFd(folder)), folder)) {
         yield* this.#remove(folder, one);
         yield;
       }
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      closeSync(folder);
+      closeAfter(folder, "dir", err);
     }
-    this.#call(() => rmdirSync(at), dir);
+    this.#call(() => traced("rmdir", kind, () => rmdirSync(at), dirCheck), dir);
   }
 
   /** Moves a file or link that is ready to `path`, and into the place of what is there if that is all `known`. False if a
@@ -383,56 +588,98 @@ export class Tree {
   *put(from: string, path: string, known: Known): Generator<void, boolean> {
     const { folder, at } = this.#there(path);
     try {
-      this.#call(() => rename(from, at, NOREPLACE), folder);
+      this.#call(() => rename(from, at, NOREPLACE, "entry", this.#fdCheck(folder)), folder);
       return true;
     } catch (e) {
       if (!isCode(e, "EEXIST")) throw e;
     }
-    const { ino, mtimeMs, mode } = lstatSync(from);
-    const note = { path, ours: { ino, mtimeMs, mode } };
+    const { ino, mtimeMs, mode } = traced("lstat", "aside", () => lstatSync(from));
+    const note: Note = { path, ours: { ino, mtimeMs, mode } };
     const taken = this.#inBin(TAKEN);
+    this.#binDirty = true;
     this.#note(note);
-    this.as(() => renameSync(from, taken));
+    this.as(() => traced("rename", "aside", () => renameSync(from, taken), this.#binId));
+    let fallback = false;
     try {
-      this.#call(() => rename(taken, at, EXCHANGE), folder, at, taken);
+      this.#call(() => rename(taken, at, EXCHANGE, "entry", this.#binId), folder, at, taken);
     } catch (e) {
-      this.as(() => renameSync(taken, from));
-      throw e;
+      if (!isCode(e, ...NO_EXCHANGE)) {
+        if (!isBadFd(e)) this.as(() => traced("rename", "bin", () => renameSync(taken, from), this.#binId));
+        throw e;
+      }
+      fallback = true;
+    }
+    if (fallback) {
+      // Without EXCHANGE (e.g. on FUSE): stage ours, move the existing entry to `taken`, then NOREPLACE ours into place.
+      const stage = this.#inBin(STAGE);
+      this.as(() => traced("rename", "bin", () => renameSync(taken, stage), this.#binId));
+      try {
+        this.#call(() => rename(at, taken, NOREPLACE, "entry", this.#binId), folder, at);
+      } catch (e) {
+        if (!isBadFd(e)) this.as(() => traced("rename", "bin", () => renameSync(stage, from), this.#binId));
+        throw e;
+      }
+      try {
+        this.#call(() => rename(stage, at, NOREPLACE, "entry", this.#binId), folder);
+      } catch (e) {
+        if (isCode(e, "EEXIST")) {
+          this.as(() => traced("rename", "bin", () => renameSync(stage, from), this.#binId));
+          yield* this.#judge(note, known, this.#letGo());
+          return false;
+        }
+        if (isCode(e, "ENOENT", "ENOTDIR")) {
+          this.as(() => traced("rename", "bin", () => renameSync(stage, from), this.#binId));
+          yield* this.#judge(note, known, this.#letGo());
+          throw e;
+        }
+        if (!isBadFd(e)) {
+          try {
+            this.#call(() => rename(taken, at, NOREPLACE, "entry", this.#binId), folder, taken);
+            this.as(() => traced("rename", "bin", () => renameSync(stage, from), this.#binId));
+          } catch {}
+        }
+        throw e;
+      }
     }
     if (yield* this.#judge(note, known, this.#letGo())) return true;
     if (!this.peek(taken)) return false;
-    this.as(() => renameSync(taken, from));
+    this.as(() => traced("rename", "bin", () => renameSync(taken, from), this.#binId));
     throw gone(path);
   }
 
   /** Makes a folder. Its own folder is there, and nothing has its name. */
   make(path: string): void {
     const { folder, at } = this.#there(path);
-    this.#call(() => mkdirSync(at, 0o700), folder);
+    this.#call(() => traced("mkdir", "dir", () => mkdirSync(at, 0o700), this.#fdCheck(folder)), folder);
   }
 
   /** Gives a folder its rights. */
   mode(path: string, mode: number): void {
     const folder = this.#folder(path);
-    if (folder !== undefined) this.#call(() => chmodSync(self(folder), mode), folder);
+    if (folder !== undefined) this.#call(() => traced("chmod", "dir", () => chmodSync(self(folder), mode), this.#fdCheck(folder)), folder);
   }
 
   /** Gives a file its mode and time, if it still is what it was: a command may write to it or swap it at any moment. Says what it is then. */
-  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs"> | undefined {
+  redress(path: string, mode: number, mtime: number, was: Partial<Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs">>): Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs"> | undefined {
     const file = this.#file(path);
     if (!file) return undefined;
+    let err: unknown;
     try {
-      const { ino, size, mtimeMs } = file.stat;
-      if (ino !== was.ino || size !== was.size || mtimeMs !== was.mtimeMs) return undefined;
-      this.#call(() => dress(self(file.held), mode, mtime), file.held);
-      return { ino, size, mtimeMs: fstatSync(file.held).mtimeMs };
+      const { ino, size, mtimeMs, ctimeMs } = file.stat;
+      if (ino !== was.ino || size !== was.size || was.mtimeMs === undefined || !sameMtimeProof(was.mtimeMs, mtimeMs, was.ctimeMs, ctimeMs)) return undefined;
+      this.#call(() => dress(self(file.held), mode, mtime, "file"), file.held);
+      const after = traced("fstat", "file", () => fstatSync(file.held), shortFd(file.held));
+      return { ino, size, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };
+    } catch (e) {
+      err = e;
+      throw e;
     } finally {
-      closeSync(file.held);
+      closeAfter(file.held, "file", err);
     }
   }
 }
 
-export function dress(at: string, mode: number, mtime: number): void {
-  chmodSync(at, mode);
-  utimesSync(at, mtime / 1000, mtime / 1000);
+export function dress(at: string, mode: number, mtime: number, kind: CallKind = "file"): void {
+  traced("chmod", kind, () => chmodSync(at, mode));
+  traced("utimes", kind, () => utimesSync(at, mtime / 1000, mtime / 1000));
 }

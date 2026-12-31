@@ -48,7 +48,7 @@ export async function waitsOn(tx: Tx, clock: Clock, n: number, taskId: string): 
   if (helpers.length > 0) return `${helpers.length === 1 ? "a helper" : "helpers"} (${helpers.join(", ")})`;
   const [m] = await tx<{ watching: unknown }[]>`
     select th.data -> 'watching' as watching from tasks t join threads th on th.machine_id = t.data -> 'threadRef' ->> 'machineId' and th.thread_id = t.thread_id
-    where t.n = ${n} and th.data ->> 'watchingUntil' > ${new Date(clock.now()).toISOString()}`;
+    where t.n = ${n} and (t.monitor_wakes <> '[]' or th.data ->> 'watchingUntil' > ${new Date(clock.now()).toISOString()})`;
   if (!m) return undefined;
   const named = Array.isArray(m.watching) ? m.watching.filter((w): w is string => typeof w === "string") : [];
   return named.length ? `a Monitor (${named.join(", ")})` : "a Monitor";

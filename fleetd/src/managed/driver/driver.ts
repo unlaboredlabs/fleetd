@@ -8,10 +8,15 @@ import { Live, type Session } from "../../node/runner/host/session.ts";
 import type { Masker } from "../../node/mask.ts";
 import type { RunnerEvent, SessionCommand } from "../../node/runner/host/events.ts";
 import { classify, evidence } from "../../node/runner/host/failure.ts";
+import { SpanBuilder } from "../../node/runner/host/spans.ts";
+import { LEFTOVER } from "../../hub/time/model.ts";
+import { familyOf } from "../../hub/reviews/second.ts";
+import { apart, isLong } from "../../shared/model_prices.ts";
+import type { RunUsage } from "../../shared/sessions.ts";
 import { FLEETD_IN_BOX, HOME_IN_BOX } from "../vm/pair.ts";
-import { type Box, handler, type Handle } from "./command.ts";
+import { type Box, differs, handler, type Handle } from "./command.ts";
 import { GOOGLE_MODEL } from "./gemini.ts";
-import { modelDoor } from "./model.ts";
+import { modelDoor, type Question } from "./model.ts";
 import type { Conversation } from "./conversation.ts";
 import { type Link, Operations } from "./operations.ts";
 import { type Program, put, type Start } from "./program.ts";
@@ -51,17 +56,29 @@ export class ProgramHost {
   #server?: Server;
   #notice?: string;
   #warning?: string;
-  #retry?: string;
+  #retry?: { id?: string; epoch: number };
   #closing = false;
   #commands = Promise.resolve();
   #gone = false;
   #tools = 0;
   #active?: string;
   #runEpoch = 0;
+  #turnChanged?: PromiseWithResolvers<void>;
+  readonly #interruptedRequests = new Set<string>();
   readonly #continuations = new Map<string, string>();
   readonly #requests = new Map<number | bigint, number>();
   /** Why Antigravity on a Google sign-in got no plan or no models. */
   #unready?: { code: number; message: string };
+  /** The newest run and its start. */
+  #ran?: { id: string; ms: number };
+  /** Before RunStarted, Send now or the first model request can already identify the turn. */
+  readonly #pending: { id: string; ms: number; text?: string; epoch?: number }[] = [];
+  /** Runs withdrawn before starting whose paired `RunEnded` should not settle a starting run. */
+  readonly #withdrawn = new Set<string>();
+  /** Resolves a model call that arrived before its run's `RunStarted`. */
+  #waitingRun?: PromiseWithResolvers<{ id: string; ms: number } | undefined>;
+  /** Ends each answer that is thrown away but still being read. */
+  readonly #unused = new Set<() => void>();
   #edits: Extract<RunnerEvent, { Item: unknown }>[] = [];
   #queue = Promise.resolve();
 
@@ -90,16 +107,18 @@ export class ProgramHost {
     this.#notice = notice;
     for (const file of start.files) await put(box.files.private, relative(start.env.HOME!, file.path), file.text, file.mode);
     const restored = await this.#conversation.restore(bytes);
-    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker);
+    const { args: given, cwd, env, driver, signIn, attach, relay } = program.start(restored, box.doors, this.options.requestMasker, id => this.#interruptedRequests.has(this.#continuations.get(id) ?? id));
     let model: ReturnType<typeof modelDoor> | undefined;
     let commands: { close(): void } | undefined;
     const cleanup = () => {
       if (this.#gone) return;
       this.#gone = true;
+      this.#cancelWaits();
       this.#monitors?.stop();
       commands?.close();
       relay?.stop();
       void model?.stop(true);
+      for (const stop of this.#unused) stop();
     };
     const marker = crypto.randomUUID();
     try {
@@ -132,14 +151,24 @@ export class ProgramHost {
             env.FLEETD_NODE_SOCK = env.FLEETD_MAC_HOME + "/node/node.sock";
             env.FLEETD_THREAD_ID = start.sessionId;
           }
-          const pipe = this.#ops.begin({
-            command, ...(local ? { by: "program" } : {}),
-            argv: macJob === undefined ? ["/bin/bash", "-c", command] : [FLEETD_IN_BOX, "mac", "logs", String(macJob), "-f"],
-            cwd: folder(cwd, "cwd"), env, input: false, merge: false, secrets: [], timeoutMs: Math.max(1, timeoutMs),
-          }, output);
+          const at = folder(cwd, "cwd"), epoch = this.#ops.epoch;
+          let stop: (() => void) | undefined, stopped = false;
+          const begin = async () => {
+            const hooked = local ? undefined : await differs(box, at, command);
+            if (stopped || this.#ops.stopping || this.#ops.epoch !== epoch) return;
+            const pipe = this.#ops.begin({
+              command, hooked, ...(local ? { by: "program" } : {}),
+              argv: macJob === undefined ? ["/bin/bash", "-c", command] : [FLEETD_IN_BOX, "mac", "logs", String(macJob), "-f"],
+              cwd: at, env, input: false, merge: false, secrets: [], timeoutMs: Math.max(1, timeoutMs),
+            }, output);
+            stop = () => pipe.signal("SIGKILL");
+            return pipe.end;
+          };
           return {
-            stop: () => pipe.signal("SIGKILL"),
-            end: pipe.end.then(({ result, limit }) => {
+            stop: () => { stopped = true; stop?.(); },
+            end: begin().then((end) => {
+              if (!end) return "stopped before it began";
+              const { result, limit } = end;
               if (limit === "time") return `timed out after ${timeoutMs}ms (arm a new monitor if you still need to wait)`;
               switch (result.how) {
                 case "exit": return `exited (code ${result.code})`;
@@ -161,7 +190,9 @@ export class ProgramHost {
         // Shutdown must also reach the child if an interrupt is waiting on a lost link.
         if (cmd !== "Interrupt" && "Shutdown" in cmd) {
           this.#closing = true;
+          this.#cancelWaits();
           monitors.stop();
+          for (const stop of this.#unused) stop();
           void this.#ops.stop(true).then(() => session.command(cmd), () => session.command(cmd));
           return;
         }
@@ -180,8 +211,16 @@ export class ProgramHost {
     // A run given again must not stop what it runs, nor take the notice with it.
     if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
+      // Send now supersedes earlier turns but leaves ordinary queued messages eligible.
+      for (const p of this.#pending) if (cmd === "Interrupt" || p.epoch !== undefined) {
+        // Its first request may still arrive and get a local 409 before RunStarted.
+        this.#interruptedRequests.add(p.id);
+        p.text = undefined;
+      }
       this.#retry = undefined;
+      this.#cancelWaits();
       this.#monitors?.cancel();
+      for (const stop of this.#unused) stop();
       await this.#ops.stop(false);
       if (this.#closing) return;
     }
@@ -189,7 +228,23 @@ export class ProgramHost {
       cmd = { Send: { ...cmd.Send, text: this.#notice + "\n\n" + cmd.Send.text } };
       this.#notice = undefined;
     }
+    if (typeof cmd === "object" && "Send" in cmd) {
+      const entry = { id: cmd.Send.run_id, ms: Date.now(), text: cmd.Send.text.trim() };
+      if (cmd.Send.mode === "now") this.#pending.unshift({ ...entry, epoch: this.#ops.epoch });
+      else this.#pending.push(entry);
+    }
     session.command(cmd);
+  }
+
+  #changed() {
+    this.#turnChanged?.resolve();
+    this.#turnChanged = undefined;
+  }
+
+  #cancelWaits() {
+    this.#changed();
+    this.#waitingRun?.resolve(undefined);
+    this.#waitingRun = undefined;
   }
 
   // Events and model requests share one order. Don't hold the queue while waiting on a model response.
@@ -214,27 +269,82 @@ export class ProgramHost {
     this.#session!.command({ Send: { run_id: id, mode: "boundary", text: this.#warning! } });
   }
 
+  /** The program never got this answer, so it can't count it. Usage gets it as a run span of its own, of no length, which
+   * can come after the run's end too. */
+  #count({ id, ms }: { id: string; ms: number }, model: string, usage: RunUsage) {
+    const { input, cacheRead, cacheWrite } = apart(familyOf(model), {
+      inputTokens: usage.inputTokens, cacheReadTokens: usage.cacheReadInputTokens, cacheWriteTokens: usage.cacheCreationInputTokens, outputTokens: usage.outputTokens,
+    });
+    const long = isLong(model, input + cacheRead + cacheWrite, ms) ? usage : undefined;
+    const spans = new SpanBuilder(this.options.start.sessionId);
+    const own = `${id}-${crypto.randomUUID()}${LEFTOVER}`;
+    spans.runStarted(own, ms);
+    this.#server!.event({ Spans: spans.runEnded(own, "ok", [undefined, undefined], ms, usage, model, long) });
+  }
+
   #event(e: RunnerEvent) {
     const epoch = this.#ops.epoch;
     void this.#ordered(async () => {
       const owner = (id: string) => this.#continuations.get(id) ?? id;
+      const dropPending = (id: string) => {
+        const i = this.#pending.findIndex(p => p.id === id);
+        return i >= 0 ? this.#pending.splice(i, 1)[0] : undefined;
+      };
       if ("RunStarted" in e) {
+        this.#changed();
+        this.#runEpoch = dropPending(e.RunStarted.run_id)?.epoch ?? epoch;
         this.#active = owner(e.RunStarted.run_id);
-        this.#runEpoch = epoch;
+        if (this.#retry && !this.#retry.id) {
+          if (this.#retry.epoch === this.#ops.epoch) this.#retry.id = this.#active;
+          else this.#retry = undefined;
+        }
+        if (this.#ran?.id !== this.#active) this.#ran = { id: this.#active, ms: Date.now() };
+        this.#waitingRun?.resolve(this.#ran);
+        this.#waitingRun = undefined;
         if (this.#continuations.has(e.RunStarted.run_id)) return;
       }
       if ("Queued" in e && this.#continuations.has(e.Queued.run_id)) return;
-      if ("Joined" in e && this.#continuations.has(e.Joined.run_id)) return;
+      if ("Joined" in e) {
+        // Claude can deliver Send now in the existing turn instead of starting another.
+        const joined = dropPending(e.Joined.run_id);
+        if (joined?.epoch === epoch) {
+          this.#changed();
+          this.#runEpoch = epoch;
+          if (this.#active) this.#interruptedRequests.delete(this.#active);
+        }
+        if (this.#continuations.has(e.Joined.run_id)) return;
+      }
       if ("Seen" in e) e.Seen.run_ids = e.Seen.run_ids.map(owner);
       if ("Item" in e && e.Item.runId) e.Item.runId = owner(e.Item.runId);
       if ("Usage" in e) e.Usage.run_id = owner(e.Usage.run_id);
-      if ("Withdrawn" in e) e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
+      if ("Withdrawn" in e) {
+        if (e.Withdrawn.cancelled) {
+          dropPending(e.Withdrawn.run_id);
+          this.#withdrawn.add(e.Withdrawn.run_id);
+        }
+        e.Withdrawn.run_id = owner(e.Withdrawn.run_id);
+      }
       if ("Spans" in e) for (const span of e.Spans) if (span.runId) span.runId = owner(span.runId);
       if ("RunEnded" in e) {
         const id = e.RunEnded.run_id;
+        dropPending(id);
+        const withdrawn = this.#withdrawn.delete(id);
         e.RunEnded.run_id = owner(id);
+        if (e.RunEnded.run_id === this.#active) this.#changed();
+        this.#interruptedRequests.delete(e.RunEnded.run_id);
+        if (!this.#active && !withdrawn) {
+          if (this.#retry && !this.#retry.id) this.#retry = undefined;
+          if (this.#waitingRun) {
+            this.#waitingRun.resolve({ id: e.RunEnded.run_id, ms: Date.now() });
+            this.#waitingRun = undefined;
+          }
+        }
         const outcome = e.RunEnded.outcome;
-        if (typeof outcome === "object" && "Superseded" in outcome) outcome.Superseded.by = owner(outcome.Superseded.by);
+        if (typeof outcome === "object" && "Superseded" in outcome) {
+          outcome.Superseded.by = owner(outcome.Superseded.by);
+          // The next model request can arrive before its RunStarted.
+          if (e.RunEnded.run_id === this.#active) this.#active = undefined;
+        }
         this.#continuations.delete(id);
       }
       if ("Item" in e && (e.Item.kind.type === "file_change" ||
@@ -248,6 +358,7 @@ export class ProgramHost {
         !(typeof e.RunEnded.outcome === "object" && "Superseded" in e.RunEnded.outcome)) {
         const { run_id, exited } = e.RunEnded;
         let { outcome } = e.RunEnded;
+        const interrupted = outcome === "Interrupted" || this.#runEpoch !== this.#ops.epoch;
         this.#active = undefined;
         // agy asks for its plan and models as it starts. Without them it never reaches a model and doesn't say why, not
         // in a later turn either. Say it here, and let the next turn have a new program.
@@ -258,19 +369,19 @@ export class ProgramHost {
         }
         // A conflict denied the model request. Wait for the program to end that attempt
         // before continuing the same run with the warning. Never restart an interrupted run.
-        const retry = this.#retry === run_id;
+        const retry = this.#retry?.id === run_id && this.#retry.epoch === this.#ops.epoch;
         this.#retry = undefined;
         if (retry && this.#warning && !exited && outcome !== "Interrupted") return this.#continue(e);
         if (exited || outcome === "Interrupted" || !("Completed" in outcome)) {
           // A failure can precede even the first log line. Keep the last complete checkpoint.
           this.#warning = undefined;
-          if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate()).refused);
+          if (!this.#closing || this.#edits.length) this.#publish((await this.#ops.gate(interrupted)).refused);
         } else {
           try {
-            if (!await this.#checkpoint(undefined, true)) return this.#continue(e);
+            if (!await this.#checkpoint(undefined, true, this.#runEpoch)) return this.#continue(e);
           } catch {
             // A missing log must not turn a failed save into a success or leave the caller waiting.
-            this.#publish((await this.#ops.gate()).refused);
+            this.#publish((await this.#ops.gate(interrupted)).refused);
             e.RunEnded.outcome = { Failed: { class: "other", message: "Could not save the program's conversation." } };
             this.#server!.stop();
           }
@@ -294,10 +405,10 @@ export class ProgramHost {
     for (const e of this.#edits.splice(0)) this.#server!.event(e);
   }
 
-  async #checkpoint(body: unknown, end = false) {
+  async #checkpoint(body: unknown, end = false, epoch = this.#ops.epoch) {
     // Take the snapshot first so it can never include an edit newer than the gate.
     const save = await this.#conversation.snapshot(body);
-    const { refused, kept } = await this.#ops.gate();
+    const { refused, kept } = await this.#ops.gate(epoch !== this.#ops.epoch);
     this.#publish(refused);
     if (refused.length || kept.length) {
       const text = [
@@ -306,10 +417,11 @@ export class ProgramHost {
       ].filter(Boolean).join("\n");
       // A talk acknowledges these paths. Leave them pending in the record until the program
       // has had the warning, so a crash here delivers it to the replacement too.
+      if (!end && (this.#closing || epoch !== this.#ops.epoch)) return false;
       if (this.#warning === text && end) throw new Error("conflict warning never reached the model");
       if (this.#warning !== text) {
         this.#warning = text;
-        if (!end) this.#retry = this.#active;
+        if (!end) this.#retry = { id: this.#active, epoch };
         return false;
       }
     }
@@ -319,14 +431,17 @@ export class ProgramHost {
     return true;
   }
 
-  async #model(request: Request, relayed: boolean, grok: boolean, google: boolean) {
+  #model(request: Request, relayed: boolean, grok: boolean, google: boolean): Question {
     // On a Google sign-in agy also asks for its plan and its models, before it has a conversation to save.
-    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return true;
+    if (google && !GOOGLE_MODEL.test(new URL(request.url).pathname)) return { send: Promise.resolve(true), saved: Promise.resolve("saved") };
     const epoch = this.#ops.epoch;
-    const allowed = await this.#ordered(async () => {
-      const bytes = new Uint8Array(await request.clone().arrayBuffer());
-      const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
-      const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
+    const stopped = () => this.#gone || this.#ops.stopping || epoch !== this.#ops.epoch;
+    const send = Promise.withResolvers<boolean | string>();
+    let ran: { id: string; ms: number } | Promise<{ id: string; ms: number } | undefined> | undefined;
+    let fallback: { id: string; ms: number } | undefined;
+    let model = "";
+    const check = async (body: any, hasBody: boolean): Promise<"conflict" | "saved" | void | { wait: Promise<void>; id: string }> => {
+      model = String(body?.model ?? "");
       // Never repeat a request after work from its answer has started, even if the answer
       // stream broke halfway through. A fresh process gets that work in its recovery notice.
       // Grok retries even an empty or truncated reply by itself, with the same input.
@@ -336,17 +451,88 @@ export class ProgramHost {
       const actions = this.#ops.commands + this.#tools;
       // A background request (e.g. for a session title) can intervene before a retry.
       const prior = this.#requests.get(key);
-      if (prior !== undefined && (once || prior !== actions)) return false;
-      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return false;
-      if (!await this.#checkpoint(body)) return false;
-      this.#requests.set(key, actions);
+      if (prior !== undefined && (once || prior !== actions)) return send.resolve(false);
+      if (this.#warning && !JSON.stringify(body ?? null).includes(JSON.stringify(this.#warning).slice(1, -1))) return send.resolve(false);
+      // After a kill the program can ask once more with the command result. Never let a
+      // model answer start new work on the interrupted turn while its files are still copying.
+      const run = this.#active ?? this.#pending[0]?.id;
+      if (stopped() || (this.#active && this.#runEpoch !== epoch)) {
+        // Only Claude can receive the next input before reporting the old result.
+        // Match whole text blocks, never a title's words or the contents of a tool result.
+        if (!stopped() && !relayed && Array.isArray(body?.messages)) {
+          const last = body.messages.at(-1);
+          const content = last?.role === "user" ? last.content : undefined;
+          const texts = Array.isArray(content) ? content.filter(b => b.type === "text").map(b => b.text) : [content];
+          const intro = "The user sent a new message while you were working:\n";
+          const pending = this.#pending.find(p => p.text && texts.some(t => typeof t === "string" &&
+            (t.trim() === p.text || (t.startsWith(intro) && t.slice(intro.length).trim() === p.text))));
+          if (pending) return { wait: (this.#turnChanged ??= Promise.withResolvers()).promise, id: pending.id };
+        }
+        if (run) this.#interruptedRequests.add(run);
+        return send.resolve(false);
+      }
+      if (this.#active) {
+        ran = this.#ran;
+      } else {
+        const pending = this.#pending[0];
+        if (pending) pending.epoch ??= epoch;
+        fallback = pending ?? this.#ran;
+        ran = (this.#waitingRun ??= Promise.withResolvers()).promise;
+      }
       // OpenCode's relay reads the original prompt for steering, then applies this same
       // live mask. Direct requests leave the machine here, including compressed Codex calls.
-      if (relayed || !json.length) return true;
-      const mask = this.options.requestMasker();
-      const masked = mask.empty ? body : mask.jsonValue(body);
-      return masked === body ? true : JSON.stringify(masked);
+      const mask = relayed || !hasBody ? undefined : this.options.requestMasker();
+      const masked = !mask || mask.empty ? body : mask.jsonValue(body);
+      const go = () => send.resolve(!stopped() && (masked === body || JSON.stringify(masked)));
+      // The model answers meanwhile. Nothing of that reaches the program before this is through. Only OpenCode's question
+      // waits: its relay takes each one it gets for read by the model, with a steering message in it.
+      if (!relayed) go();
+      const saved = await this.#checkpoint(body, false, epoch);
+      if (run && stopped()) this.#interruptedRequests.add(run);
+      if (!saved) {
+        send.resolve(false);
+        return "conflict";
+      }
+      this.#requests.set(key, actions);
+      go();
+      return "saved";
+    };
+    const saved = this.#ordered(async () => {
+      const bytes = new Uint8Array(await request.clone().arrayBuffer());
+      const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+      const body = json.length ? JSON.parse(new TextDecoder().decode(json)) : undefined;
+      const proceed = () => check(body, !!json.length);
+      return { proceed, how: await proceed() };
+    }).then(async ({ proceed, how }) => {
+      if (typeof how === "object") {
+        // Leave the queue free for stdout. Several interrupted turns can still be
+        // in the pipe, so recheck each transition under a single deadline.
+        const timeout = Promise.withResolvers<"expired">();
+        using timer = setTimeout(() => timeout.resolve("expired"), 30_000);
+        while (typeof how === "object") {
+          if (await Promise.race([how.wait, timeout.promise]) === "expired" || stopped()) {
+            if (stopped()) {
+              this.#interruptedRequests.add(how.id);
+              // If Claude joined the message, its result names the active run.
+              if (this.#active) this.#interruptedRequests.add(this.#active);
+            }
+            send.resolve(false);
+            return "stopped" as const;
+          }
+          how = await this.#ordered(proceed);
+        }
+      }
+      return how && !stopped() ? how : "stopped" as const;
     });
-    return !this.#gone && !this.#ops.stopping && epoch === this.#ops.epoch && allowed;
+    saved.catch(send.reject);
+    return { send: send.promise, saved, unused: (usage, stop) => {
+      if (this.#closing || stopped()) stop();
+      this.#unused.add(stop);
+      void usage.then(async usage => {
+        this.#unused.delete(stop);
+        const who = (ran instanceof Promise ? await ran : ran) ?? fallback;
+        if (usage && who) this.#count(who, model, usage);
+      });
+    } };
   }
 }

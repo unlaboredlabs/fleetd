@@ -2,27 +2,38 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
-import { appendFileSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { type Files, pathOf, type Row } from "./files.ts";
-import { closeQuietly, denied, O_CLOEXEC, self } from "./libc.ts";
+import { type Files, pathOf, type Placed, type Row } from "./files.ts";
+import { attachEbadf, closeAfter, closeLongFd, denied, type FdCheck, inspectEbadf, isBadFd, longFd, O_CLOEXEC, self, shortFd, tagError, traced } from "./libc.ts";
 import { NAMED } from "./notices.ts";
-import { dress, gone, type Known, split, type Tree } from "./tree.ts";
+import { ContentHash, hashBytes } from "./out.ts";
+import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
 import type { Owner } from "./user.ts";
 
 /** What the system says when a folder isn't there any more, or something else is. */
 const MOVED = new Set(["ENOENT", "ENOTDIR", "EISDIR", "EEXIST", "ENOTEMPTY"]);
 /** For one entry. Each time it doesn't go, a command changed something on its way in the moment before. */
 const TRIES = 100;
+const TURN_MS = 8;
 
 /** An entry, and where its content or link is ready to be moved from. */
-type Ready = { entry: Entry; from?: string };
+type Ready = { entry: Entry; from?: string; hash?: string | null; hasher?: ContentHash };
+
+export class MissingFile extends BadMessage {}
 
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
-  #aside: number | undefined;
-  #lot: { no: number; next: number; ready: Ready[] } | undefined;
+  readonly #aside: number;
+  readonly #asideId: FdCheck;
+  #closed = false;
+  #lot: { no: number; next: number; initial: boolean; ready: Ready[] } | undefined;
+
+  get initial(): boolean {
+    return !!this.#lot?.initial;
+  }
 
   constructor(
     readonly files: Files,
@@ -32,42 +43,81 @@ export class Incoming {
     /** Whose what is made there is to be. */
     readonly owner: Owner | undefined,
   ) {
-    this.drop();
+    mkdirSync(aside, { recursive: true, mode: 0o700 });
+    this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
+    this.#asideId = longFd(this.#aside);
+    try {
+      if (owner) fchownSync(this.#aside, owner.uid, owner.gid);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   readonly known: Known = (path, at) => this.files.known(path, at);
 
   /** Forgets a lot that isn't whole. */
-  drop(): void {
+  async drop(): Promise<void> {
     this.#lot = undefined;
-    rmSync(this.aside, { recursive: true, force: true });
-    mkdirSync(this.aside, { mode: 0o700 });
-    if (this.owner) chownSync(this.aside, this.owner.uid, this.owner.gid);
-    closeQuietly(this.#aside);
-    this.#aside = openSync(this.aside, constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+    // A restore can leave the old mount seeing the folder even after removing it. Keep the
+    // folder open and discard just its contents, including pieces left by a previous process.
+    const dir = self(this.#aside);
+    const names = await readdir(dir).catch((e) => {
+      tagError(e, "readdir", "aside");
+      if ((e as NodeJS.ErrnoException | undefined)?.code === "EBADF") attachEbadf(e, inspectEbadf("readdir", "aside", this.#asideId));
+      throw e;
+    });
+    let until = performance.now() + TURN_MS;
+    for (const name of names) {
+      traced("rm", "aside", () => rmSync(`${dir}/${name}`, { recursive: true, force: true }), this.#asideId);
+      if (performance.now() >= until) {
+        await new Promise(setImmediate);
+        until = performance.now() + TURN_MS;
+      }
+    }
   }
 
-  close(): void {
-    closeQuietly(this.#aside);
+  close(skip?: ReadonlySet<number>): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    closeLongFd(this.#asideId, skip);
   }
 
   /** One more piece. True when it was the last, and all the others are here. */
-  add(lot: Lot, data: Uint8Array): boolean {
+  async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
-      this.drop();
-      this.#lot = { no: lot.no, next: 0, ready: [] };
+      await this.drop();
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
+    if (lot.initial) have.initial = true;
     have.next++;
     let at = 0;
-    for (const entry of lot.entries) this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+    try {
+      // One piece can itself hold thousands of files. Batch `tree.as` per slice and yield outside it.
+      let i = 0;
+      while (i < lot.entries.length) {
+        const until = performance.now() + TURN_MS;
+        this.tree.as(() => {
+          while (i < lot.entries.length) {
+            const entry = lot.entries[i++]!;
+            this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+            if (performance.now() >= until) break;
+          }
+        });
+        if (i < lot.entries.length) await new Promise(setImmediate);
+      }
+    } catch (e) {
+      if (!isBadFd(e)) await this.drop();
+      throw e;
+    }
     return lot.last;
   }
 
   #keep(ready: Ready[], entry: Entry, content: Uint8Array): void {
     const { roots } = this.tree;
-    const next = `${self(this.#aside!)}/${ready.length}`;
+    const next = `${self(this.#aside)}/${ready.length}`;
     if (!under(entry.path, roots)) throw new BadMessage(`${entry.path} isn't in a folder that is kept in step`);
     if (roots.some((root) => under(root, [entry.path]))) {
       if (entry.kind !== "dir") throw new BadMessage(`${entry.path} can only be a folder`);
@@ -81,42 +131,64 @@ export class Incoming {
         if (before?.entry.path !== entry.path || before.entry.part?.[0] !== part - 1 || before.entry.part[1] !== parts) throw new BadMessage(`part ${part} of ${entry.path} follows no part`);
         from = before.from!;
         before.entry = entry;
-      } else ready.push({ entry, from });
-      this.tree.as(() => {
-        appendFileSync(from, content, { mode: 0o600 });
-        if (part === parts - 1) dress(from, entry.mode!, entry.mtime!);
-      });
+        before.hasher!.push(content);
+        if (part === parts - 1) {
+          before.hash = before.hasher!.finish();
+          before.hasher = undefined;
+        }
+      } else if (parts > 1) {
+        const hasher = new ContentHash();
+        hasher.push(content);
+        ready.push({ entry, from, hasher });
+      } else ready.push({ entry, from, hash: hashBytes(content) });
+      traced("append_file", "aside", () => appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" }), this.#asideId);
+      if (part === parts - 1) dress(from, entry.mode!, entry.mtime!, "aside");
     } else if (entry.kind === "link") {
-      this.tree.as(() => symlinkSync(Buffer.from(content), next));
-      ready.push({ entry, from: next });
+      traced("symlink", "aside", () => symlinkSync(Buffer.from(content), next), this.#asideId);
+      ready.push({ entry, from: next, hash: Buffer.from(content).toString("base64") });
     } else ready.push({ entry });
   }
 
   /** Moves the whole lot into place, but for the paths it returns. Those and its number are the caller's to keep. */
-  async apply(lot: Lot): Promise<string[]> {
-    const { files, tree } = this;
+  async apply(lot: Lot, took?: (refused: string[]) => void): Promise<string[]> {
+    const { files } = this;
     const { ready } = this.#lot!;
-    await files.look(true);
-    for (const { entry } of ready) {
-      if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
-      // Removed here past what the sender had seen: that is refused below, as any other change is.
-      if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new BadMessage(`${entry.path} isn't here, and only its time came`);
+    let badFd = false;
+    try {
+      // A first lot also removes what it doesn't name.
+      const compared = await files.compare(lot.after ? { edits: ready } : "all");
+      if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      for (const { entry } of ready) {
+        if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
+        // Removed here past what the sender had seen: that is refused below, as any other change is.
+        if (lot.after === 0 || !this.#stands(entry, undefined, lot.seen)) throw new MissingFile(`${entry.path} isn't here, and only its time came`);
+      }
+      const refused: string[] = [];
+      const kept: string[] = [];
+      await files.steps(this.#moves(lot, ready, refused, kept), false, true);
+      files.state.db.transaction(() => {
+        for (const path of kept) files.keep(path);
+        files.forgetGone(lot.seen);
+        took?.(refused);
+      })();
+      files.clearPlaced();
+      return refused;
+    } catch (e) {
+      badFd = isBadFd(e);
+      throw e;
+    } finally {
+      if (!badFd) await this.drop();
     }
-    const refused: string[] = [];
-    await files.steps(this.#moves(lot, ready, refused));
-    files.forgetGone(lot.seen);
-    this.drop();
-    return refused;
   }
 
-  *#moves(lot: Lot, ready: Ready[], refused: string[]): Generator<void> {
+  *#moves(lot: Lot, ready: Ready[], refused: string[], kept: string[]): Generator<void> {
     const { files, tree } = this;
     const last: Entry[] = [];
     const keep = (path: string): void => {
       refused.push(path);
-      files.keep(path);
+      kept.push(path);
     };
-    for (const { entry, from } of ready) if (!(yield* this.#tried(entry.path, lot, () => this.#take(entry, from, lot, last)))) keep(entry.path);
+    for (const item of ready) if (!(yield* this.#tried(item.entry.path, lot, () => this.#take(item, lot, last)))) keep(item.entry.path);
     if (lot.after === 0) {
       const names = new Set<string>();
       // With a file come the folders it is in.
@@ -127,13 +199,14 @@ export class Incoming {
           return true;
         };
         // It is no path of the lot, so it isn't refused either: the keeper hears that it is here.
-        if (!(yield* this.#tried(path, lot, clear.bind(this)))) files.keep(path);
+        if (!(yield* this.#tried(path, lot, clear.bind(this)))) kept.push(path);
       }
     }
     // A folder that can't be written to gets its rights last, the innermost first.
     for (const { path, mode } of last.reverse()) {
       const dress = function* (): Generator<void, boolean> {
         tree.mode(path, mode!);
+        files.placed(path, { kind: "dir", mode: mode!, seen: lot.seen });
         files.put(path, { kind: "dir", mode });
         return true;
       };
@@ -141,9 +214,31 @@ export class Incoming {
     }
   }
 
+  /** Whether normal file rights keep this user from `path` (as opposed to an unexpected filesystem error). */
+  #barred(path: string): boolean {
+    if (this.owner?.sudo) return false;
+    const { roots } = this.tree;
+    for (let at = path; at && !roots.includes(at); at = split(at).dir) {
+      if (this.files.isUnreadable(at)) return true;
+      let st: Stats | undefined;
+      try {
+        st = this.tree.stat(at);
+      } catch (e) {
+        if (denied(e)) return true;
+        throw e;
+      }
+      if (st?.isDirectory()) {
+        if (this.tree.names(at) === undefined) return true;
+        if (!this.owner && !(st.mode & 0o200)) return true;
+        if (this.owner && st.uid !== this.owner.uid && (st.gid === this.owner.gid ? !(st.mode & 0o020) : !(st.mode & 0o002))) return true;
+      } else if (st && at === path && st.uid !== (this.owner?.uid ?? process.getuid?.())) return true;
+    }
+    return false;
+  }
+
   /** Does `work` on what the index knows to be at `path`, and again when a command changed something there in the moment
    * before. False if it says so, or something there isn't to be changed. */
-  *#tried(path: string, lot: Lot, work: () => Generator<void, boolean>): Generator<void, boolean> {
+  *#tried(path: string, _lot: Lot, work: () => Generator<void, boolean>): Generator<void, boolean> {
     for (let tries = 1; ; tries++) {
       yield;
       // Whatever runs here may have changed something since the last one.
@@ -151,9 +246,10 @@ export class Incoming {
       try {
         return yield* work();
       } catch (e) {
+        if (isBadFd(e)) throw e;
         // A folder on the way may have gone in this moment: then the notices have it now.
         this.tree.forget();
-        if (denied(e) || (tries === TRIES && lot.after)) return false;
+        if (denied(e) && this.#barred(path)) return false;
         if (tries === TRIES || !MOVED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
         this.files.notices.add(path, NAMED);
       }
@@ -161,14 +257,14 @@ export class Incoming {
   }
 
   /** Puts one entry into its place, or says false if what is there stands. */
-  *#take(entry: Entry, from: string | undefined, lot: Lot, last: Entry[]): Generator<void, boolean> {
-    const stands = lot.after === 0 ? undefined : this.#stands(entry, from, lot.seen);
+  *#take(item: Ready, lot: Lot, last: Entry[]): Generator<void, boolean> {
+    const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
-    if (!stands) return yield* this.#move(entry, from, lot.seen, last);
+    if (!stands) return yield* this.#move(item, lot.seen, last);
     return stands !== "other";
   }
 
-  *#move(entry: Entry, from: string | undefined, seen: number, last: Entry[]): Generator<void, boolean> {
+  *#move({ entry, from, hash }: Ready, seen: number, last: Entry[]): Generator<void, boolean> {
     const { files, tree } = this;
     const { path, kind } = entry;
     if (kind === "gone") {
@@ -178,30 +274,71 @@ export class Incoming {
     yield* this.#way(split(path).dir, seen);
     if (kind === "dir") {
       const mode = entry.mode!;
-      if (!tree.stat(path)?.isDirectory()) yield* this.#make(path, seen);
       const can = (mode & 0o700) === 0o700;
-      if (can) tree.mode(path, mode);
-      else last.push(entry);
+      if (!tree.stat(path)?.isDirectory()) yield* this.#make(path, seen);
+      if (can) {
+        tree.mode(path, mode);
+        files.placed(path, { kind: "dir", mode, seen });
+      } else last.push(entry);
       files.put(path, can ? { kind, mode } : { kind });
     } else if (kind === "same") {
-      const { ino, size, mtime: mtimeMs } = files.get(path) ?? {};
-      const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs });
-      files.put(path, { kind: "file", ino: 0, ...now }, 1);
+      const prev = files.get(path);
+      const { ino, size, mtime: mtimeMs } = prev ?? {};
+      const knownHash = prev?.hash ?? null;
+      let placedHash = knownHash;
+      if (!placedHash && prev && prev.size > 0 && !prev.young && !files.isMapped(ino!)) {
+        const before = tree.stat(path);
+        if (before?.isFile() && before.ino === ino && before.size === size && before.ctimeMs === prev.ctime && sameMtime(mtimeMs!, before.mtimeMs)) {
+          const got = yield* files.hashOf(path);
+          const after = tree.stat(path);
+          if (got && after?.isFile() && after.ino === ino && after.size === size && after.ctimeMs === before.ctimeMs && sameMtime(before.mtimeMs, after.mtimeMs) && !files.isMapped(ino!)) placedHash = got;
+        }
+      }
+      const now = tree.redress(path, entry.mode!, entry.mtime!, { ino, size, mtimeMs, ctimeMs: prev?.ctime });
+      if (now && (now.size === 0 || placedHash !== null)) {
+        files.placed(path, { kind: "file", size: now.size, mode: entry.mode!, mtime: now.mtimeMs, hash: placedHash, ...(knownHash === null && placedHash !== null ? { unhashed: true } : {}), seen });
+      }
+      files.put(path, now ? { kind: "file", ino: now.ino, size: now.size, mtimeMs: now.mtimeMs } : { kind: "file", ino: 0 }, 1, now ? knownHash : null);
     } else {
-      const { ino, size, mtimeMs } = lstatSync(from!);
-      if (!(yield* tree.put(from!, path, this.known))) {
+      const { ino, size, mtimeMs } = traced("lstat", "aside", () => lstatSync(from!), this.#asideId);
+      const goal: Placed =
+        kind === "file"
+          ? { kind: "file", size, mode: entry.mode!, mtime: mtimeMs, hash: hash ?? null, seen }
+          : { kind: "link", size, hash: hash!, seen };
+      files.placed(path, goal);
+      let ok: boolean;
+      try {
+        ok = yield* tree.put(from!, path, this.known);
+      } catch (e) {
+        if (!isBadFd(e) && traced("lstat", "aside", () => lstatSync(from!, { throwIfNoEntry: false }), this.#asideId)) files.unplaced(path);
+        throw e;
+      }
+      if (!ok) {
+        files.unplaced(path);
         files.notices.add(path, NAMED);
         return false;
       }
       if (files.get(path)?.kind === "dir") files.drop(path, seen);
-      files.put(path, { kind, ino, size, mtimeMs, ...(kind === "file" ? { mode: entry.mode! } : {}) });
+      files.put(path, { kind, ino, size, mtimeMs, ...(kind === "file" ? { mode: entry.mode! } : {}) }, 0, hash ?? null);
     }
     return true;
   }
 
   /** Takes away what the index knows to be there, and nothing that came there since. */
   *#clear(path: string, seen: number): Generator<void> {
-    yield* this.tree.clear(path, this.known);
+    this.files.placed(path, { kind: "gone", seen });
+    try {
+      yield* this.tree.clear(path, this.known);
+    } catch (e) {
+      if (!isBadFd(e)) {
+        try {
+          if (this.tree.stat(path)) this.files.unplaced(path);
+          else this.files.cleared(path, seen);
+        } catch {}
+      }
+      throw e;
+    }
+    this.files.cleared(path, seen);
     this.files.drop(path, seen);
   }
 
@@ -211,6 +348,7 @@ export class Incoming {
     yield* this.#way(split(dir).dir, seen);
     yield* this.#make(dir, seen);
     this.tree.mode(dir, 0o755);
+    this.files.placed(dir, { kind: "dir", mode: 0o755, seen });
     this.files.put(dir, { kind: "dir", mode: 0o755 });
   }
 
@@ -218,8 +356,18 @@ export class Incoming {
     const { files, tree } = this;
     // One that was here until this moment took files along that only a look finds gone.
     if (files.get(path)?.kind === "dir") throw gone(path);
-    yield* this.#clear(path, seen);
-    tree.make(path);
+    if (tree.stat(path)) yield* this.#clear(path, seen);
+    files.placed(path, { kind: "dir", mode: 0o700, seen });
+    try {
+      tree.make(path);
+    } catch (e) {
+      if (!isBadFd(e)) {
+        try {
+          if (!tree.stat(path)?.isDirectory()) files.unplaced(path);
+        } catch {}
+      }
+      throw e;
+    }
     tree.names(path, (folder) => files.notices.watch(path, folder));
   }
 
@@ -243,25 +391,30 @@ export class Incoming {
     if (row.kind === "file" && entry.kind === "file") {
       const here = this.tree.open(pathOf(row));
       if (!here) return false;
-      const there = openSync(from!, "r");
+      let there: number | undefined;
+      let err: unknown;
       try {
+        there = traced("open", "aside", () => openSync(from!, "r"), this.#asideId);
         return sameBytes(here.fd, there);
+      } catch (e) {
+        err = e;
+        throw e;
       } finally {
-        closeSync(here.fd);
-        closeSync(there);
+        closeAfter(here.fd, "file", err);
+        if (there !== undefined) closeAfter(there, "aside", err);
       }
     }
-    if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(readlinkSync(from!, "buffer"));
+    if (row.kind === "link" && entry.kind === "link") return !!this.tree.link(pathOf(row))?.equals(traced("readlink", "aside", () => readlinkSync(from!, "buffer"), this.#asideId));
     return row.kind === entry.kind && (row.kind === "gone" || row.kind === "dir");
   }
 }
 
 function sameBytes(a: number, b: number): boolean {
-  if (fstatSync(a).size !== fstatSync(b).size) return false;
+  if (traced("fstat", "file", () => fstatSync(a), shortFd(a)).size !== traced("fstat", "aside", () => fstatSync(b), shortFd(b)).size) return false;
   const [one, other] = [Buffer.allocUnsafe(256 << 10), Buffer.allocUnsafe(256 << 10)];
   for (;;) {
-    const n = readSync(a, one);
-    if (n !== readSync(b, other) || one.compare(other, 0, n, 0, n) !== 0) return false;
+    const n = traced("read", "file", () => readSync(a, one), shortFd(a));
+    if (n !== traced("read", "aside", () => readSync(b, other), shortFd(b)) || one.compare(other, 0, n, 0, n) !== 0) return false;
     if (!n) return true;
   }
 }

@@ -29,3 +29,10 @@ export async function lockNow(tx: Tx, name: string, nowMs: number): Promise<void
     throw Object.assign(new Error(`${name} is held by another transaction; tried again shortly`), { retryAtMs: nowMs + HELD_RETRY_MS });
   }
 }
+
+/** Taking this lease and committing to a merge both run under step:<repo>.
+ * A hold or withdrawal in flight blocks that transition, including for a member of a batch. */
+export const actionKey = (repo: string, number: number) => `change-action:${repo.toLowerCase()}:${number}`;
+export async function stopping(tx: Tx, repo: string, number: number): Promise<boolean> {
+  return (await tx`select 1 from leases where name = ${actionKey(repo, number)} and expires_at >= now()`).length > 0;
+}
