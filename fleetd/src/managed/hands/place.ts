@@ -306,7 +306,7 @@ export class Place {
     let incomplete = false;
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
-      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
@@ -788,7 +788,11 @@ export class Place {
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
     try {
       if (!this.#in.add(m, data)) return;
-      const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
+      const refused = await this.#files.alone(async () => {
+        const refused = await this.#in.apply(m);
+        this.#state.took(m.no, refused);
+        return refused;
+      });
       void this.#tree.empty().catch(() => {});
       this.#answer(m, refused);
       // What it refused goes back as it is here.
