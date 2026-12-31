@@ -47,16 +47,21 @@ const AT_FDCWD = -100;
 export const NOREPLACE = 1;
 export const EXCHANGE = 2;
 
+/** Errnos from openat2 that genuinely mean no folder is at `path` below `fd` (never ESTALE/EIO/ENOTCONN). */
+const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EXDEV", "ENAMETOOLONG"]);
+/** Errnos from inotify_add_watch that mean watches are full or the folder is already gone. */
+const UNWATCHED = new Set(["ENOSPC", "ENOMEM", "ENOENT", "ENOTDIR"]);
+
 /** Holds the folder `path` below the folder `fd`, "." for itself. Undefined when it isn't there, isn't a folder or a link
  * is on the way: whoever works in these folders can put one there at any moment, also between a check and its use. Throws
- * when the rights of one on the way forbid it. */
+ * on permission or filesystem errors (such as EACCES, ESTALE, EIO). */
 export function folderBeneath(fd: number, path: string | Buffer): number | undefined {
   const how = new BigUint64Array([BigInt(O_PATH | O_DIRECTORY | O_CLOEXEC), 0n, BigInt(RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH)]);
   const got = Number(libc().syscall(OPENAT2, fd, ptr(Buffer.concat([Buffer.from(path), Buffer.alloc(1)])), ptr(how), how.byteLength));
   if (got >= 0) return got;
   const why = failed(path.toString());
-  if (denied(why)) throw why;
-  return undefined;
+  if (ABSENT.has(why.code ?? "")) return undefined;
+  throw why;
 }
 
 /** Moves what is at `from` to `to`, only if nothing is there (NOREPLACE), or each to the other's place (EXCHANGE). */
@@ -136,6 +141,6 @@ export function watch(fd: number, dir: string, mask: number): number | undefined
   const wd = libc().inotify_add_watch(fd, text(dir), mask);
   if (wd >= 0) return wd;
   const why = failed(dir);
-  if (denied(why)) throw why;
-  return undefined;
+  if (UNWATCHED.has(why.code ?? "")) return undefined;
+  throw why;
 }
