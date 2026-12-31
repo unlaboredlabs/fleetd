@@ -105,18 +105,16 @@ interface RelayProps {
 }
 
 /**
- * A text with another bot, or one of a run of them (`relays`): the run's first row draws its one line, and each row its
- * text once the line is opened. `lit`: the chat went to this text (a search, a link), which opens its run.
+ * A text with another bot, or one of a run of them (`relays`): the run's toggle line lives in its own `RelayRunLine`
+ * row, and each text renders on its own row once opened. `lit`: the chat went to this text (a search, a link).
  */
 export function BotRelayRow({
   relays,
   lit,
-  onToggleRun,
   ...text
 }: RelayProps & {
   relays?: RelayRun | undefined;
   lit?: boolean | undefined;
-  onToggleRun?: ((run: RelayRun, open: boolean) => void) | undefined;
 }) {
   const open = useRunOpen(relays);
   // Once per time it is lit: folded again while still lit, it stays folded.
@@ -131,17 +129,11 @@ export function BotRelayRow({
     if (!open) setRunOpen(relays, true);
   }, [lit, relays, open]);
   if (relays === undefined) return <RelayText {...text} />;
-  if (!relays.head) return open ? <RelayText {...text} afterRelay /> : null;
-  return (
-    <>
-      <RelayRunLine run={relays} open={open} afterRelay={text.afterRelay} onToggle={onToggleRun} />
-      {open ? <RelayText {...text} afterRelay /> : null}
-    </>
-  );
+  return open ? <RelayText {...text} afterRelay /> : null;
 }
 
-/** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
-function RelayRunLine({
+/** A run's one fixed-height toggle line: "3 messages with [avatar] Shop", opening to every text. */
+export function RelayRunLine({
   run,
   open,
   afterRelay,

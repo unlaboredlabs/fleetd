@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, closeRelayOffset, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, isBotRelay, needsOlderToFill, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type RelayRun, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, isBotRelay, needsOlderToFill, relayToggleOffset, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type RelayRun, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -89,7 +89,7 @@ import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { BotCard } from "./BotCard";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
-import { BotRelayRow, openRelayRun, setRelayRunOpen, useOpenRelayRuns } from "./BotRelay";
+import { BotRelayRow, openRelayRun, RelayRunLine, setRelayRunOpen, useOpenRelayRuns } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { oneWait, Typing, type TypedCard } from "../ui/typing";
@@ -499,18 +499,18 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
-  const closingRelay = useRef<{ y: number; length: number; atNewest: boolean; until: number } | null>(null);
+  const relayShift = useRef<{ open: boolean; y: number; length: number; atNewest: boolean; until: number } | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   const filledFrom = useRef<string | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
     setContentHeight((prev) => (Math.abs(prev - length) < 1 ? prev : length));
-    const closed = closingRelay.current;
-    if (closed !== null) {
-      if (Date.now() > closed.until) closingRelay.current = null;
+    const shift = relayShift.current;
+    if (shift !== null) {
+      if (Date.now() > shift.until) relayShift.current = null;
       else {
-        const to = closeRelayOffset(closed, length, newestEnd());
+        const to = relayToggleOffset(shift, length, newestEnd());
         if (to !== undefined) list.current?.scrollToOffset({ offset: to, animated: false });
       }
     }
@@ -1036,11 +1036,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       toggleRelayRun: (run, open) => {
         cancelAnimationFrame(relayToggle.current.frame);
         cancelAnimationFrame(relayToggle.current.clear);
-        const at = now.current.newestFirst.findIndex((r) => r.id === run.key);
+        const at = now.current.newestFirst.findIndex((r) => r.t === "relayRun" && r.run.key === run.key);
         if (!open) {
           setRelayHold(null);
           const atNewestRow = at >= 0 && now.current.newestFirst[0]?.id === run.ids[run.ids.length - 1];
-          closingRelay.current = { y: scrolled.current.y, length: scrolled.current.length, atNewest: atNewestRow, until: Date.now() + 300 };
+          relayShift.current = { open: false, y: scrolled.current.y, length: scrolled.current.length, atNewest: atNewestRow, until: Date.now() + 400 };
           if (atNewestRow) {
             setHeldAt(null);
             setAwayFrom(null);
@@ -1051,13 +1051,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           }
           return;
         }
-        closingRelay.current = null;
-        if (at < 0 || scrolled.current.y > AWAY) {
+        if (at < 0) {
+          relayShift.current = null;
           setRelayRunOpen(run, true);
           return;
         }
-        // Arm maintainVisibleContentPosition on the tapped row for one frame before expanding so its older messages
-        // and toggle line stay in view instead of being pushed offscreen by the expanded texts below.
+        // Snapshot the pre-open offset and content length so every batch of expanded rows (including tall relays
+        // mounted after VirtualizedList's initial spacer) shifts offset by the exact growth below the toggle line.
+        relayShift.current = { open: true, y: scrolled.current.y, length: scrolled.current.length, atNewest: false, until: Date.now() + 1000 };
+        // Arm maintainVisibleContentPosition on the fixed-height toggle row for one frame before expanding so its
+        // first layout pass also holds the toggle line without a frame of drift.
         setRelayHold(at);
         relayToggle.current.frame = requestAnimationFrame(() => {
           setHeldAt((h) => h ?? now.current.heldFrom);
@@ -1250,7 +1253,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               onScroll={onScroll}
               onScrollBeginDrag={() => {
                 following.current = false;
-                closingRelay.current = null;
+                relayShift.current = null;
               }}
               scrollEventThrottle={64}
               onScrollToIndexFailed={(info) => {
@@ -1736,6 +1739,9 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
+  if (row.t === "relayRun") {
+    return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onToggle={actions.toggleRelayRun} />;
+  }
   const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {
     const messageId = row.item.message?.messageId;
@@ -1751,7 +1757,6 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
         afterRelay={row.afterRelay === true}
         relays={row.relays}
         lit={lit}
-        onToggleRun={actions.toggleRelayRun}
         more={more}
         onSelectText={actions.selectText}
         onOpenArtifact={(name, version) => actions.openArtifact(name, version)}

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, closeRelayOffset, foldedRunOf, holdFrom, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, foldedRunOf, holdFrom, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, relayToggleOffset, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -166,35 +166,41 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   const relays = Array.from({ length: 15 }, (_, i) => relay(3 + i, 2 + i, i % 2 === 0));
   const items = chatItems({ ...emptyChat, messages: [...base, ...relays] }, []);
 
-  // Folded: all 15 relays become one row, right beside the lead's answer (no hidden zero-height rows).
+  // Folded: all 15 relays become one fixed-height toggle row, right beside the lead's answer (no hidden zero-height rows).
   const folded = selectThread(undefined, undefined, "owner", [], false)(items).newestFirst;
-  expect(folded.filter((r) => r.t === "item" && r.relays?.head === false)).toEqual([]);
-  expect(folded[0]).toMatchObject({ t: "item", item: { id: "m3" }, relays: { key: "m3", bot: "QA", head: true, lastSeq: 17 } });
-  expect(folded[0]?.t === "item" ? folded[0].relays?.ids.length : 0).toBe(15);
+  expect(folded.filter((r) => r.t === "item" && r.relays !== undefined)).toEqual([]);
+  expect(folded[0]).toMatchObject({ t: "relayRun", id: "relays:m3", open: false, run: { key: "m3", bot: "QA", lastSeq: 17 } });
+  expect(folded[0]?.t === "relayRun" ? folded[0].run.ids.length : 0).toBe(15);
   expect(folded[1]).toMatchObject({ t: "item", item: { id: "m2" } });
   // Seeing the folded line marks every message in the run read.
   expect(seenSeq([folded[0]!])).toBe(17);
   // Jumping to any message inside the folded run finds the run to open first.
   const run = foldedRunOf(folded, "m15");
-  expect(run).toMatchObject({ key: "m3", bot: "QA", head: true });
+  expect(run).toMatchObject({ key: "m3", bot: "QA" });
+  expect(foldedRunOf(folded, "m3")).toMatchObject({ key: "m3", bot: "QA" });
   expect(foldedRunOf(folded, "m2")).toBeUndefined();
 
-  // Expanded: all 15 rows appear, and closing folds them back to 1.
+  // Expanded: all 15 message rows appear below the fixed-height toggle row (separate cell, so a tall first message
+  // never grows the anchored toggle row and pushes it offscreen), and closing folds them back to 1.
   const openRuns = new Set([run!.key]);
   const expanded = selectThread(undefined, undefined, "owner", [], false, openRuns)(items).newestFirst;
   expect(expanded.filter((r) => r.t === "item" && r.relays?.key === "m3")).toHaveLength(15);
-  expect(expanded[0]).toMatchObject({ t: "item", item: { id: "m17" }, relays: { key: "m3", head: false } });
-  expect(expanded[14]).toMatchObject({ t: "item", item: { id: "m3" }, relays: { key: "m3", head: true } });
-  expect(expanded[15]).toMatchObject({ t: "item", item: { id: "m2" } });
+  expect(expanded[0]).toMatchObject({ t: "item", item: { id: "m17" }, relays: { key: "m3" } });
+  expect(expanded[14]).toMatchObject({ t: "item", item: { id: "m3" }, relays: { key: "m3" } });
+  expect(expanded[15]).toMatchObject({ t: "relayRun", id: "relays:m3", open: true, run: { key: "m3" } });
+  expect(expanded[16]).toMatchObject({ t: "item", item: { id: "m2" } });
+  // While open, seeing only the toggle line does not mark unseen tail messages read; seeing m3 marks only seq 3.
+  expect(seenSeq([expanded[15]!])).toBeUndefined();
+  expect(seenSeq([expanded[15]!, expanded[14]!])).toBe(3);
   expect(foldedRunOf(expanded, "m15", openRuns)).toBeUndefined();
 
   // A screen card in the middle of a folded run still splits it into two folded runs around the card.
   const split = selectThread(undefined, undefined, "owner", [{ id: "s1", at: "2026-12-31T15:08:30Z" }], false)(items).newestFirst;
-  expect(split.filter((r) => r.t === "item" && r.relays?.head === false)).toEqual([]);
+  expect(split.filter((r) => r.t === "item" && r.relays !== undefined)).toEqual([]);
   const screenAt = split.findIndex((r) => r.t === "screen");
   expect(screenAt).toBe(1);
-  expect(split[0]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
-  expect(split[2]).toMatchObject({ t: "item", relays: { bot: "QA", head: true } });
+  expect(split[0]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
+  expect(split[2]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
 
   // A page that folds shorter than (or equal to, under flexGrow: 1) the screen fetches older history while more exists.
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(true);
@@ -204,15 +210,19 @@ it("collapses a folded bot-to-bot relay run to one row so older messages stay in
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: true }, false)).toBe(false);
   expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, true)).toBe(false);
 
-  // Expanding a folded line at the newest end anchors that row in maintainVisibleContentPosition, and closing it
-  // restores the thread offset so the collapsed line and messages above stay in view.
+  // Expanding a folded line anchors its fixed-height toggle row and shifts offset by the exact growth below it across
+  // every VirtualizedList batch (including a tall first relay), and closing restores the thread offset cleanly.
   expect(holdFrom(false, false, undefined)).toBeUndefined();
   expect(holdFrom(false, false, undefined, 0)).toBe(0);
   expect(holdFrom(false, false, undefined, 2)).toBe(2);
-  expect(closeRelayOffset({ y: 1200, length: 6200, atNewest: true }, 4900, 0)).toBe(0);
-  expect(closeRelayOffset({ y: 3500, length: 8000, atNewest: false }, 6800, 0)).toBe(2300);
-  expect(closeRelayOffset({ y: 800, length: 8000, atNewest: false }, 6800, 0)).toBe(0);
-  expect(closeRelayOffset({ y: 3500, length: 8000, atNewest: false }, 8000, 0)).toBeUndefined();
+  expect(relayToggleOffset({ open: true, y: 0, length: 3200, atNewest: false }, 4110, 0)).toBe(910);
+  expect(relayToggleOffset({ open: true, y: 0, length: 3200, atNewest: false }, 7190, 0)).toBe(3990);
+  expect(relayToggleOffset({ open: true, y: 0, length: 874, atNewest: false }, 4954, 0)).toBe(4080);
+  expect(relayToggleOffset({ open: true, y: 0, length: 874, atNewest: false }, 874, 0)).toBeUndefined();
+  expect(relayToggleOffset({ open: false, y: 4080, length: 4954, atNewest: true }, 874, 0)).toBe(0);
+  expect(relayToggleOffset({ open: false, y: 3500, length: 8000, atNewest: false }, 6800, 0)).toBe(2300);
+  expect(relayToggleOffset({ open: false, y: 800, length: 8000, atNewest: false }, 6800, 0)).toBe(0);
+  expect(relayToggleOffset({ open: false, y: 3500, length: 8000, atNewest: false }, 8000, 0)).toBeUndefined();
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {

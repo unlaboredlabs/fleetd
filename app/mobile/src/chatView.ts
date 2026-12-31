@@ -411,6 +411,12 @@ export type ThreadRow =
    * `head`: an incoming bubble whose sender's header (avatar and name) goes over it: the sender changed (headOf).
    */
   | { readonly t: "item"; readonly id: string; readonly item: ChatItem; readonly side: Side; readonly first: boolean; readonly worked?: string; readonly afterRelay?: boolean; readonly relays?: RelayRun; readonly head?: boolean }
+  /**
+   * The single fixed-height toggle line for a run of two or more bot-to-bot relays ("13 messages with QA"). Kept as its
+   * own row separate from the run's messages so expanding a tall first message never grows the anchored cell and pushes
+   * the toggle line offscreen.
+   */
+  | { readonly t: "relayRun"; readonly id: string; readonly run: RelayRun; readonly open: boolean; readonly afterRelay?: boolean }
   /** Where what you haven't read starts, as chat apps' "Unread Messages" bar. */
   | { readonly t: "unread"; readonly id: string }
   /** A screen asking for the person now, where it asked: its card (screens/ScreenCards.tsx). */
@@ -425,21 +431,21 @@ export const sameRow = (a: ThreadRow, b: ThreadRow): boolean => {
   if (a.t !== b.t || a.id !== b.id) return false;
   if (a.t === "item" && b.t === "item")
     return a.side === b.side && a.first === b.first && a.head === b.head && a.worked === b.worked && a.afterRelay === b.afterRelay && sameRun(a.relays, b.relays) && sameItem(a.item, b.item);
+  if (a.t === "relayRun" && b.t === "relayRun")
+    return a.open === b.open && a.afterRelay === b.afterRelay && sameRun(a.run, b.run);
   if (a.t === "time" && b.t === "time") return a.at === b.at;
   return true;
 };
 
 /**
  * Texts back to back with one bot, sent or received: drawn as one line, "3 messages with Shop", that opens to each.
- * `key`: the first text's row, so the run stays open as it grows; `head`: this row is that first one, which draws the
- * line; `ids`: every text's item id, to open them all with it; `messageIds`: every hub message id in the run, so a
- * jump (search hit, pin, link) finds one inside a folded run; `lastSeq`: the run's newest hub seq, so seeing the
- * folded line marks every text in it read.
+ * `key`: the first text's row, so the run stays open as it grows; `ids`: every text's item id, to open them all with
+ * it; `messageIds`: every hub message id in the run, so a jump (search hit, pin, link) finds one inside a folded run;
+ * `lastSeq`: the run's newest hub seq, so seeing the folded line marks every text in it read.
  */
 export interface RelayRun {
   readonly key: string;
   readonly bot: string;
-  readonly head: boolean;
   readonly ids: readonly string[];
   readonly messageIds: readonly string[];
   readonly lastSeq?: number | undefined;
@@ -451,7 +457,6 @@ const sameRun = (a: RelayRun | undefined, b: RelayRun | undefined): boolean =>
     b !== undefined &&
     a.key === b.key &&
     a.bot === b.bot &&
-    a.head === b.head &&
     a.ids.length === b.ids.length &&
     a.lastSeq === b.lastSeq &&
     a.ids[a.ids.length - 1] === b.ids[b.ids.length - 1]);
@@ -478,12 +483,14 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
         const s = r.item.message?.seq;
         if (s !== undefined && (lastSeq === undefined || s > lastSeq)) lastSeq = s;
       }
-      const base = { key: head.id, bot: other, ids, messageIds, ...(lastSeq === undefined ? {} : { lastSeq }) };
-      out.push(...run.map((r, n) => ({ ...r, relays: { ...base, head: n === 0 } })));
+      const relays: RelayRun = { key: head.id, bot: other, ids, messageIds, ...(lastSeq === undefined ? {} : { lastSeq }) };
+      out.push({ t: "relayRun", id: `relays:${head.id}`, run: relays, open: false, ...(head.afterRelay === true ? { afterRelay: true } : {}) });
+      out.push(...run.map((r) => ({ ...r, relays })));
     } else out.push(...run.map(({ relays: _, ...alone }) => alone));
     run = [];
   };
   for (const row of rows) {
+    if (row.t === "relayRun") continue;
     const other = row.t === "item" && row.side === "them" ? relayWith(row.item) : undefined;
     if (other === undefined || other !== bot) flush();
     bot = other;
@@ -495,16 +502,26 @@ const relayRuns = (rows: ThreadRow[]): ThreadRow[] => {
 };
 
 /**
- * Keeps only the head row of each folded bot-to-bot run: hidden texts are omitted until the run is opened, so FlatList
- * never holds zero-height cells whose unchanged frames leave VirtualizedList's cell metrics stale.
+ * Keeps only the fixed-height toggle row of each folded bot-to-bot run: hidden texts are omitted until the run is
+ * opened, so FlatList never holds zero-height cells whose unchanged frames leave VirtualizedList's cell metrics stale.
  */
-export const foldRelays = (rows: readonly ThreadRow[], openRuns?: ReadonlySet<string>): ThreadRow[] =>
-  rows.filter((r) => r.t !== "item" || r.relays === undefined || r.relays.head || openRuns?.has(r.relays.key) === true);
+export const foldRelays = (rows: readonly ThreadRow[], openRuns?: ReadonlySet<string>): ThreadRow[] => {
+  const out: ThreadRow[] = [];
+  for (const r of rows) {
+    if (r.t === "relayRun") {
+      const open = openRuns?.has(r.run.key) === true;
+      out.push(r.open === open ? r : { ...r, open });
+    } else if (r.t !== "item" || r.relays === undefined || openRuns?.has(r.relays.key) === true) {
+      out.push(r);
+    }
+  }
+  return out;
+};
 
 /** The folded bot-to-bot run that holds `messageId`, if any: open it before scrolling to that message. */
 export const foldedRunOf = (rows: readonly ThreadRow[], messageId: string, openRuns?: ReadonlySet<string>): RelayRun | undefined => {
   for (const r of rows) {
-    if (r.t === "item" && r.relays?.head === true && openRuns?.has(r.relays.key) !== true && r.relays.messageIds.includes(messageId)) return r.relays;
+    if (r.t === "relayRun" && !r.open && openRuns?.has(r.run.key) !== true && r.run.messageIds.includes(messageId)) return r.run;
   }
   return undefined;
 };
@@ -907,8 +924,7 @@ export const returnOffset = (y: number, newest: number, held: boolean): number |
 export const seenSeq = (rows: readonly ThreadRow[]): number | undefined => {
   let seq: number | undefined;
   for (const r of rows) {
-    if (r.t !== "item") continue;
-    const s = r.relays?.head === true && r.relays.lastSeq !== undefined ? r.relays.lastSeq : r.item.message?.seq;
+    const s = r.t === "item" ? r.item.message?.seq : r.t === "relayRun" && !r.open ? r.run.lastSeq : undefined;
     if (s !== undefined && (seq === undefined || s > seq)) seq = s;
   }
   return seq;
@@ -937,15 +953,21 @@ export const holdFrom = (away: boolean, tall: boolean, streamAt: number | undefi
   anchor !== undefined ? anchor : away ? 0 : tall && streamAt !== undefined ? streamAt + 1 : undefined;
 
 /**
- * Where to put an inverted thread's offset after closing an expanded bot-to-bot run: back to `newest` when the run
- * sits at the newest end, otherwise shifted by how much the content shrank so the collapsed line and messages above
- * stay in place even when native maintainVisibleContentPosition skips a removed anchor row.
+ * Where to put an inverted thread's offset while a bot-to-bot run opens or closes:
+ * - Opening shifts by how much content grew below the fixed-height toggle line (including across VirtualizedList's
+ *   lazy batch mounts when a tall first relay replaces an initial spacer), keeping the toggle line and older messages
+ *   in place.
+ * - Closing returns to `newest` when the run sits at the newest end, or shifts back by how much content shrank.
  */
-export const closeRelayOffset = (
-  before: { readonly y: number; readonly length: number; readonly atNewest: boolean },
+export const relayToggleOffset = (
+  before: { readonly open: boolean; readonly y: number; readonly length: number; readonly atNewest: boolean },
   afterLength: number,
   newest: number,
 ): number | undefined => {
+  if (before.open) {
+    const grew = afterLength - before.length;
+    return grew > 0.5 ? Math.max(newest, before.y + grew) : undefined;
+  }
   if (before.atNewest) return newest;
   const shrunk = before.length - afterLength;
   return shrunk > 0.5 ? Math.max(newest, before.y - shrunk) : undefined;
