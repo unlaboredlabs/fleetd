@@ -1,7 +1,7 @@
 // A place that is root's, and commands of another user in it (managed_hands_computer.test.ts): what that user may do with
 // the files, this process does as that user, and no more. Run as root, on a cgroup of its own.
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, chownSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
@@ -24,14 +24,18 @@ async function check(sudo: boolean): Promise<void> {
   const work = join(base, "work");
   mkdirSync(work);
   chownSync(work, USER, USER);
+  const tmp = join(base, "tmp");
+  mkdirSync(tmp);
+  chmodSync(tmp, 0o1777);
   const file = (name: string) => join(work, name);
+  const tmpFile = (name: string) => join(tmp, name);
   const own = join(cgroup, sudo ? "sudo" : "box");
   mkdirSync(own);
   writeFileSync(join(own, "cgroup.subtree_control"), "+memory");
   const place = await Place.open({
     disk: "d1",
     state: join(base, "state"),
-    files: [{ path: work, dir: work }],
+    files: [{ path: work, dir: work }, { path: "/tmp", dir: tmp }],
     cgroup: own,
     output: { path: join(base, "output"), dir: join(base, "output") },
     owner: { uid: USER, gid: USER, ...(sudo && { sudo }) },
@@ -39,7 +43,7 @@ async function check(sudo: boolean): Promise<void> {
   });
   try {
     const record = new FakeRecord("d1");
-    const keeper = new FakeKeeper(record);
+    const keeper = new FakeKeeper(record, { also: ["/tmp"] });
     const [a, b] = link();
     place.join(b);
     keeper.join(a);
@@ -66,9 +70,24 @@ async function check(sudo: boolean): Promise<void> {
     assert.deepEqual(["d", "a", "d/e/new", "a/in", "shut"].map((name) => lstatSync(file(name)).mode & 0o777), [0, 0o555, 0o644, 0o644, 0o644]);
     for (const name of ["d", "d/e/new", "a/in", "shut"]) assert.deepEqual(theirs(file(name)), PLAIN);
     assert.deepEqual([existsSync(file("d/e/y")), readFileSync(file("d/e/new"), "utf8"), readFileSync(file("a/in"), "utf8")], [false, "new", "in 2"]);
+    // Deleting a file that the box already lacks under an owned 000 folder must not stall further lots.
+    keeper.edit({ [file("d/missing")]: null });
+    await answered();
+    assert.deepEqual([...record.refused], []);
     keeper.edit({ [file("d")]: null });
     await answered();
     assert.equal(existsSync(file("d")), false);
+
+    // Owned 555 and 000 folders directly under root-owned /tmp (01777) can be removed and replaced,
+    // and missing deletes under a 000 folder in /tmp succeed too.
+    await run(`mkdir -p ${tmp}/ro ${tmp}/shut ${tmp}/rep ${tmp}/zero; echo r > ${tmp}/ro/f; echo s > ${tmp}/shut/g; echo p > ${tmp}/rep/h; echo z > ${tmp}/zero/f; chmod 555 ${tmp}/ro ${tmp}/rep; chmod 000 ${tmp}/shut ${tmp}/zero`);
+    keeper.edit({ "/tmp/zero/missing": null, "/tmp/ro": null, "/tmp/shut": null, "/tmp/rep": "replaced" });
+    await answered();
+    assert.deepEqual([...record.refused], []);
+    assert.deepEqual([existsSync(tmpFile("ro")), existsSync(tmpFile("shut")), readFileSync(tmpFile("rep"), "utf8"), lstatSync(tmpFile("zero")).mode & 0o777], [false, false, "replaced", 0]);
+    keeper.edit({ "/tmp/zero": null });
+    await answered();
+    assert.equal(existsSync(tmpFile("zero")), false);
 
     // What is another's, here root's: that user's own rights count.
     const secret = join(base, "secret");
@@ -97,6 +116,51 @@ async function check(sudo: boolean): Promise<void> {
       await answered();
       assert.deepEqual([...record.refused.values()], [[file("roots/in/new"), file("roots")]]);
       assert.deepEqual([tree(file("roots")).map(([path]) => path), theirs(file("roots")), theirs(file("open"))], [["in", "in/x"], [0, 0], PLAIN]);
+    }
+
+    // Another user's (root's) entries and symlinks directly under /tmp: never removed, replaced, entered, or followed without sudo.
+    const outside = join(base, "outside");
+    mkdirSync(outside, { mode: 0o700 });
+    writeFileSync(join(outside, "secret"), "outside-secret");
+    await run(`mkdir -p ${tmp}/mine; echo m > ${tmp}/mine/keep; chmod 555 ${tmp}/mine; ln -s ${outside} ${tmp}/outlink`);
+    mkdirSync(tmpFile("rootro"));
+    writeFileSync(tmpFile("rootro/x"), "rootro");
+    chmodSync(tmpFile("rootro"), 0o555);
+    mkdirSync(tmpFile("rootsecret"), { mode: 0o700 });
+    writeFileSync(tmpFile("rootsecret/s"), "rootsecret");
+    writeFileSync(tmpFile("rootfile"), "rootfile", { mode: 0o600 });
+    symlinkSync(tmpFile("mine"), tmpFile("rootlink"));
+    await run(`ln -s ${tmp}/rootro ${tmp}/userlink`);
+    if (!sudo) {
+      keeper.edit({
+        "/tmp/rootro": null,
+        "/tmp/rootsecret/s": null,
+        "/tmp/rootfile": "hijack",
+        "/tmp/rootlink": null,
+        "/tmp/userlink/x": null,
+        "/tmp/outlink/secret": null,
+        "/tmp/ok": "ok",
+      });
+      await answered();
+      assert.deepEqual(record.refused.get(record.lot), ["/tmp/rootro", "/tmp/rootsecret/s", "/tmp/rootfile", "/tmp/rootlink"]);
+      keeper.edit({ "/tmp/userlink": "link-replaced", "/tmp/outlink": null });
+      await answered();
+      assert.deepEqual(
+        [
+          readFileSync(tmpFile("rootro/x"), "utf8"),
+          readFileSync(tmpFile("rootsecret/s"), "utf8"),
+          readFileSync(tmpFile("rootfile"), "utf8"),
+          lstatSync(tmpFile("rootlink")).isSymbolicLink(),
+          readFileSync(tmpFile("mine/keep"), "utf8"),
+          readFileSync(join(outside, "secret"), "utf8"),
+          readFileSync(tmpFile("userlink"), "utf8"),
+          existsSync(tmpFile("outlink")),
+          readFileSync(tmpFile("ok"), "utf8"),
+        ],
+        ["rootro", "rootsecret", "rootfile", true, "m\n", "outside-secret", "link-replaced", false, "ok"],
+      );
+    } else {
+      assert.equal(readlinkSync(tmpFile("rootlink")), tmpFile("mine"));
     }
     // What goes back is that user's too, and so is the folder made for it as its own went in that moment.
     keeper.edit({ [file("back/x")]: "x" });

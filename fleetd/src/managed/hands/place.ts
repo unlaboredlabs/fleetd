@@ -12,6 +12,7 @@ import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, 
 import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
+import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
@@ -85,7 +86,9 @@ export type Options = {
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
   returnBytes?: number;
   /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
-  part?: { bytes: number; things: number };
+  part?: Most;
+  /** On the computer, leave whole ignored folders there to keep the saved files within this much. */
+  workMost?: Most;
   /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
   /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
@@ -280,6 +283,7 @@ export class Place {
         lowSpacePages ??= pages;
         return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
       });
+      if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
       incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
       this.#in = incoming;
     } catch (e) {
@@ -316,7 +320,7 @@ export class Place {
     const size = this.#state.left().length > 0 || this.#files.pending;
     for (const op of this.#state.open()) {
       if (op.ended) continue;
-      this.#sayFiles(op.op);
+      this.#sayFiles(op.op, true);
       this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
     }
   }
@@ -481,6 +485,8 @@ export class Place {
           await this.#files.alone(async () => {
             if (!m.sleep && m.tools === "next" && this.#files.tools) {
               incomplete = !(await this.#files.compare("next"));
+              if (incomplete) return;
+              incomplete = !(await this.#files.fitWork(this.options.owner));
               if (incomplete) return;
               asked.large = this.#files.nextTools();
               if ((asked.large || this.#files.pending) && !this.#notices.lost) return;
@@ -811,9 +817,9 @@ export class Place {
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
    * another user may read, and what is too much of a folder that is kept in part. */
-  #sayFiles(name: string): void {
+  #sayFiles(name: string, interrupted = false): void {
     const unread = this.#files.unread();
-    const stayed = this.#files.stayed();
+    const stayed = this.#files.stayed(interrupted);
     const run = this.#runs.get(name);
     const lines = [
       ...(run?.diskFull ? ["fleetd: The disk is full; output was cut. Free space before trying again."] : []),
@@ -885,7 +891,8 @@ export class Place {
     const { owner, files } = this.options;
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
-    this.#files.fit(this.options.part);
+    if (!this.#files.work) this.#files.fit(this.options.part);
+    else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     // A group of simultaneous exits must not count each other, nor their own surviving children.
     const concurrent = this.#files.ignored && [...this.#runs].some(([op, run]) => !running.has(op) && run.running());
     // A new piece zero replaces an unfinished lot. Recheck Git below before promising the

@@ -34,6 +34,7 @@ import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
 import { BASE, HOME, keepsHome, TMP, under } from "../../shared/managed/files.ts";
+import { CHECKOUTS_MOST } from "../../shared/managed/parts.ts";
 import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
@@ -61,6 +62,7 @@ export type Parts = {
   system: string;
 };
 
+export const COMPUTER_STAYS = "holds too much for all of it to come along, so these stay on the computer. A command that names one runs there. If the computer is lost, these are gone";
 const CGROUPS = "/sys/fs/cgroup";
 export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(under(work, [HOME]) ? realpathSync(HOME) : mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment" });
 /** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there ($1), which stays the machine's, and
@@ -250,12 +252,14 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       base: BASE,
       state: join(own, "state"),
       files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
-      stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
+      // Leave half an 8 GiB box for the filesystem, the program and new work. The computer doesn't know the box's size.
+      workMost: CHECKOUTS_MOST,
+      stays: COMPUTER_STAYS,
       rested: join(dir, "commands-rested"),
       cgroup: commands,
       containers: CONTAINERS,
       output: { path: output, dir: output },
-      // Here everything comes back.
+      // No per-command limit on the files that go along.
       returnBytes: Number.POSITIVE_INFINITY,
       launch: as(uid, gid, work, parts),
       ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),

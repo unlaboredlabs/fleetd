@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { State } from "../src/managed/hands/state.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
+import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
 import { Reader } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
@@ -21,7 +22,7 @@ const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new 
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
   test("a short command passes a gigabyte of ignored test files while their writer is running", async () => {
-    const a = await setup({ returnBytes: Infinity });
+    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const [keeper, computer] = link();
     const stalled = Promise.withResolvers<void>();
@@ -78,7 +79,7 @@ sleep 60`);
   }, 30_000);
 
   test("a growing database gets through every minute despite a short command every five seconds", async () => {
-    const a = await setup({ returnBytes: Infinity });
+    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const [keeper, computer] = link();
     const reader = new Reader(keeperward);
@@ -126,7 +127,7 @@ sleep 60`);
   }, 30_000);
 
   test("permission changes on tracked files need no content budget", async () => {
-    const a = await setup({ returnBytes: 3 << 20 });
+    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: 3 << 20 });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const sent: unknown[] = [];
     a.join((head, to) => {
@@ -146,7 +147,7 @@ sleep 60`);
   });
 
   test("steady small writes to ignored folders wait for the keeper to request a batch", async () => {
-    const a = await setup({ returnBytes: Infinity });
+    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     a.join();
     a.begin("watch", `git init -q
@@ -165,7 +166,7 @@ touch ../ready; sleep 60`);
   }, 10_000);
 
   test("a watcher lets ignored changes follow, protects edits and saves the rest at its own exit", async () => {
-    const a = await setup();
+    const a = await setup({ workMost: CHECKOUTS_MOST });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     a.join();
     a.begin("watch", `set -e
@@ -208,7 +209,7 @@ until test -f ../go; do sleep .01; done`);
   }, 20_000);
 
   for (const edit of [false, true]) test(`a watcher starts a background copy without any command ending (unrelated edit: ${edit})`, async () => {
-    const a = await setup();
+    const a = await setup({ workMost: CHECKOUTS_MOST });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     let pending = false;
     a.join((head) => {
