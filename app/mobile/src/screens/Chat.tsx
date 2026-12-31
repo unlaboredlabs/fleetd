@@ -30,7 +30,7 @@ import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, foldScrollTarget, isBotRelay, needsOlderToFill, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -89,7 +89,7 @@ import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { BotCard } from "./BotCard";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
-import { BotRelayRow } from "./BotRelay";
+import { BotRelayRow, openRelayRun, RelayRunLine, useOpenRelayRuns } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { oneWait, Typing, type TypedCard } from "../ui/typing";
@@ -168,6 +168,7 @@ interface ThreadActions {
   readonly openBot: (key: Key, messageId?: string) => void;
   /** Stable mention tap handler passed into React.memo(Markdown) so bubbles never lose memoization. */
   readonly openMention: (mention: BubbleMention) => void;
+  readonly folding: (rowId: string) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -323,7 +324,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const asking = screens?.filter((s) => inChat(s) && !asked.has(askOf(s))) ?? [];
   if (asking.length > 0) setAsked(new Set([...asked, ...asking.map(askOf)]));
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
-  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
+  const openRuns = useOpenRelayRuns();
+  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns), [worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns]);
   const { newestFirst, openAsks, openWords, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
   const deletedBy = slice?.deletedBy;
@@ -496,12 +498,26 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
+  const [contentHeight, setContentHeight] = useState(0);
+  const filledFrom = useRef<string | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
+    setContentHeight((prev) => (Math.abs(prev - length) < 1 ? prev : length));
     if (newestFirst.length > 0) markFirstScreenPainted();
     if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length, sends?.length ?? 0);
   };
+  // If the loaded page folds shorter than the screen (e.g. mostly folded bot-to-bot runs) while older messages exist,
+  // FlatList's onEndReached may not fire on its own; fetch older pages until the viewport is filled.
+  const oldestSeq = chat.messages[0]?.seq;
+  useEffect(() => {
+    if (oldestSeq === undefined) return;
+    const mark = `${chatKey}:${String(oldestSeq)}`;
+    if (filledFrom.current === mark) return;
+    if (!needsOlderToFill(contentHeight, height, chat, win !== undefined || olderError !== undefined)) return;
+    filledFrom.current = mark;
+    void session.loadOlder(chatKey);
+  }, [contentHeight, height, chat.loaded, chat.hasOlder, chat.loadingOlder, win, olderError, oldestSeq, session, chatKey]);
   // Set by a send until the thread reaches the newest end, or the reader takes it with a drag.
   const following = useRef(false);
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -652,6 +668,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return true;
   };
 
+  // Folding can remove the cell iOS was holding. Wait for the shorter list's layout so scrollToIndex
+  // uses the line's new position instead of estimating it from the tall messages that just disappeared.
+  const folding = useRef<string | null>(null);
+  useEffect(() => {
+    const id = folding.current;
+    if (id === null) return;
+    folding.current = null;
+    scrollToRow((row) => row.id === id, 0.5, false);
+  }, [contentHeight]);
+
   // Opened with unread messages: land on the first of them, its bar just under the bar over the thread, rather than at
   // the very bottom. Opened at a message (a search hit) or an approval (its notification tapped, again too, while the
   // chat is open): land on it, lit, reading older pages first while the approval's card is further back than them. A
@@ -717,9 +743,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
     // Landed on in a window just read: drawn there at once, as the thread around it is new.
     const fresh = found !== undefined && win?.at === found;
+    const target = found;
+    if (target !== undefined) {
+      const run = foldedRunOf(newestFirst, target);
+      if (run !== undefined) {
+        openRelayRun(run);
+        return;
+      }
+    }
     const first = landed.current === null;
     landed.current = wanted;
-    const target = found;
     if (target === undefined && !first) {
       setAwayFrom(null);
       toNewest();
@@ -857,8 +890,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
 
   // What the actions read, as of the last draw.
-  const now = useRef({ items, title, send, scrollToRow, chatKey, closeWindow, beside });
-  now.current = { items, title, send, scrollToRow, chatKey, closeWindow, beside };
+  const now = useRef({ items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside });
+  now.current = { items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside };
   // A jump to a message further back than the chat holds: made once the thread has drawn it (the
   // page around it read first, chatView.ts FarWindow). One that can't be read is said, and the thread stays where it was.
   const jumping = useRef<string | null>(null);
@@ -867,6 +900,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (to === null) return;
     const far = opening?.at === to;
     if (far && farOpening(opening)) return;
+    const run = foldedRunOf(newestFirst, to);
+    if (run !== undefined) {
+      openRelayRun(run);
+      return;
+    }
     jumping.current = null;
     const there = () => setMoving(false);
     if (scrollToRow((r) => r.t === "item" && r.item.message?.messageId === to, 0.5, !far && !reduce, far ? there : undefined)) return void setLit(to);
@@ -886,7 +924,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       },
       selectText: setSelecting,
       openImage: setImage,
+      folding: (rowId) => {
+        folding.current = foldScrollTarget(rowId, scrolled.current.y, now.current.newestEnd());
+      },
       jumpTo: (messageId) => {
+        const run = foldedRunOf(now.current.newestFirst, messageId);
+        if (run !== undefined) {
+          jumping.current = messageId;
+          openRelayRun(run);
+          return;
+        }
         if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === messageId, 0.5)) return setLit(messageId);
         const key = now.current.chatKey;
         const chat = session.state.chats[key];
@@ -951,6 +998,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       openBot: (targetKey, targetMessageId) => {
         if (targetKey === now.current.chatKey) {
           if (targetMessageId !== undefined) {
+            const run = foldedRunOf(now.current.newestFirst, targetMessageId);
+            if (run !== undefined) {
+              jumping.current = targetMessageId;
+              openRelayRun(run);
+              return;
+            }
             if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === targetMessageId, 0.5)) return setLit(targetMessageId);
             const chatNow = session.state.chats[targetKey];
             jumping.current = targetMessageId;
@@ -1644,6 +1697,7 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
+  if (row.t === "relayRun") return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onFold={() => actions.folding(row.id)} />;
   const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {
     const messageId = row.item.message?.messageId;
@@ -1657,8 +1711,6 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
       <BotRelayRow
         item={row.item}
         afterRelay={row.afterRelay === true}
-        relays={row.relays}
-        lit={lit}
         more={more}
         onSelectText={actions.selectText}
         onOpenArtifact={(name, version) => actions.openArtifact(name, version)}

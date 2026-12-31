@@ -166,6 +166,8 @@ export class Incoming {
       const refused: string[] = [];
       const kept: string[] = [];
       await files.steps(this.#moves(lot, ready, refused, kept), false, true);
+      // The refusal promises our version in the next lot, even when no command is running to finish the scan.
+      if (kept.length && !(await files.fitWork(this.owner))) throw new Error("could not check ignored folders before refusing an edit");
       files.state.db.transaction(() => {
         for (const path of kept) files.keep(path);
         files.forgetGone(lot.seen);
@@ -248,7 +250,7 @@ export class Incoming {
       } catch (e) {
         if (isBadFd(e)) throw e;
         // A folder on the way may have gone in this moment: then the notices have it now.
-        this.tree.forget();
+        this.files.heal();
         if (denied(e) && this.#barred(path)) return false;
         if (tries === TRIES || !MOVED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
         this.files.notices.add(path, NAMED);

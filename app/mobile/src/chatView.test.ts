@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { chatStarters, bubbles, cardOf, isPutAway, openAskParts, openWordParts, previewOf, returnOffset, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
+import { chatStarters, bubbles, cardOf, foldedRunOf, foldScrollTarget, isPutAway, needsOlderToFill, openAskParts, openWordParts, previewOf, returnOffset, seenSeq, selectThread, threadRows, typedOffset, unmarked, withScreens } from "./chatView";
 import { chatItems, emptyChat, type ChatItem, type ChatMessage, type ProjectSummary } from "./desktop";
 import { parseReportBlock } from "./report";
 
@@ -146,6 +146,98 @@ it("puts a chat come back to at its newest end only where it was there, and neve
   // Up the thread: left there, unless the keyboard that made the room under it is gone.
   expect(returnOffset(900, 0, true)).toBeUndefined();
   expect(returnOffset(-150, 0, true)).toBe(0);
+});
+
+it("collapses a folded bot-to-bot relay run to one row so older messages stay in view", () => {
+  const ref = { machineId: "devbox", projectId: "shop" };
+  const msg = (seq: number, author: "human" | "lead" | "agent", text: string, minute: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    messageId: `m${String(seq)}`,
+    projectRef: ref,
+    seq,
+    author,
+    text,
+    state: "final",
+    createdAt: `2026-12-31T15:${String(minute).padStart(2, "0")}:00Z`,
+    ...extra,
+  });
+  const relay = (seq: number, minute: number, incoming: boolean): ChatMessage =>
+    msg(seq, "agent", `Relay ${String(seq)}`, minute, incoming ? { by: "QA", lead: { handle: "qa" } } : { by: "Shop", lead: { handle: "shop", to: "QA" } });
+  const base = [msg(1, "human", "How is the release?", 0), msg(2, "lead", "Ready to ship.", 1)];
+  const relays = Array.from({ length: 15 }, (_, i) => relay(3 + i, 2 + i, i % 2 === 0));
+  const items = chatItems({ ...emptyChat, messages: [...base, ...relays] }, []);
+
+  // Folded: all 15 relays become one fixed-height toggle row, right beside the lead's answer (no hidden zero-height rows).
+  const folded = selectThread(undefined, undefined, "owner", [], false)(items).newestFirst;
+  expect(folded.filter((r) => r.t === "item")).toHaveLength(2);
+  expect(folded[0]).toMatchObject({ t: "relayRun", id: "relays:m3", open: false, run: { key: "m3", bot: "QA", lastSeq: 17 } });
+  expect(folded[0]?.t === "relayRun" ? folded[0].run.ids.length : 0).toBe(15);
+  expect(folded[1]).toMatchObject({ t: "item", item: { id: "m2" } });
+  // Seeing the folded line marks every message in the run read.
+  expect(seenSeq([folded[0]!])).toBe(17);
+  // Jumping to any message inside the folded run finds the run to open first.
+  const run = foldedRunOf(folded, "m15");
+  expect(run).toMatchObject({ key: "m3", bot: "QA" });
+  expect(foldedRunOf(folded, "m3")).toMatchObject({ key: "m3", bot: "QA" });
+  expect(foldedRunOf(folded, "m2")).toBeUndefined();
+
+  // Expanded messages are separate rows, so FlatList can recycle them.
+  const openRuns = new Set([run!.key]);
+  const expanded = selectThread(undefined, undefined, "owner", [], false, openRuns)(items).newestFirst;
+  expect(expanded.filter((r) => r.t === "item")).toHaveLength(17);
+  expect(expanded[0]).toMatchObject({ t: "item", item: { id: "m17" } });
+  expect(expanded[14]).toMatchObject({ t: "item", item: { id: "m3" } });
+  expect(expanded[15]).toMatchObject({ t: "relayRun", id: "relays:m3", open: true, run: { key: "m3" } });
+  expect(expanded[16]).toMatchObject({ t: "item", item: { id: "m2" } });
+  // While open, seeing only the toggle line does not mark unseen tail messages read; seeing m3 marks only seq 3.
+  expect(seenSeq([expanded[15]!])).toBeUndefined();
+  expect(seenSeq([expanded[15]!, expanded[14]!])).toBe(3);
+  expect(foldedRunOf(expanded, "m15")).toBeUndefined();
+
+  // Closing a run followed by a reply targets its line by the same id, even though its index changes.
+  const replied = chatItems({ ...emptyChat, messages: [...base, ...relays.slice(0, 3), msg(6, "lead", "All clear.", 5)] }, []);
+  const before = selectThread(undefined, undefined, "owner", [], false, openRuns)(replied).newestFirst;
+  const after = selectThread(undefined, undefined, "owner", [], false)(replied).newestFirst;
+  expect(before[4]).toMatchObject({ t: "relayRun", open: true });
+  expect(after.findIndex((row) => row.id === before[4]!.id)).toBe(1);
+  expect(after[1]).toMatchObject({ t: "relayRun", open: false });
+
+  // A screen card in the middle of a folded run still splits it into two folded runs around the card.
+  const split = selectThread(undefined, undefined, "owner", [{ id: "s1", at: "2026-12-31T15:08:30Z" }], false)(items).newestFirst;
+  const screenAt = split.findIndex((r) => r.t === "screen");
+  expect(screenAt).toBe(1);
+  expect(split[0]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
+  expect(split[2]).toMatchObject({ t: "relayRun", open: false, run: { bot: "QA" } });
+});
+
+it.each([
+  { device: "iPhone", height: 874, top: 113, composer: 86, keyboard: 300, reply: 0 },
+  { device: "Duo", height: 678, top: 80, composer: 86, keyboard: 240, reply: 0 },
+  { device: "iPhone", height: 874, top: 113, composer: 86, keyboard: 0, reply: 390 },
+  { device: "Duo", height: 678, top: 80, composer: 86, keyboard: 0, reply: 230 },
+  { device: "Android", height: 820, top: 0, composer: 60, keyboard: 0, reply: 390 },
+])("keeps the newest end when folding on $device (keyboard $keyboard, newer reply $reply)", ({ height, top, composer, keyboard, reply }) => {
+  // The line, two expanded messages and any newer reply fit above the composer at the time of the tap.
+  const newest = -keyboard;
+  const line = composer + 28 + reply + 200;
+  expect(line + 44 - newest).toBeLessThanOrEqual(height - top);
+  expect(foldScrollTarget("relays:m3", newest, newest)).toBeNull();
+  expect(foldScrollTarget("relays:m3", newest + 1, newest)).toBeNull();
+  expect(foldScrollTarget("relays:m3", 2, newest)).toBe("relays:m3");
+});
+
+it("leaves a reader who scrolled back a little inside the iOS keyboard inset in place on fold", () => {
+  expect(foldScrollTarget("relays:m3", -282, -300)).toBeNull();
+  expect(foldScrollTarget("relays:m3", -1, -300)).toBeNull();
+  expect(foldScrollTarget("relays:m3", 1476, -300)).toBe("relays:m3");
+});
+
+it("loads older history when folding leaves a page no taller than the viewport", () => {
+  expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(true);
+  expect(needsOlderToFill(874, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(true);
+  expect(needsOlderToFill(900, 874, { loaded: true, hasOlder: true, loadingOlder: false }, false)).toBe(false);
+  expect(needsOlderToFill(874, 874, { loaded: true, hasOlder: false, loadingOlder: false }, false)).toBe(false);
+  expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: true }, false)).toBe(false);
+  expect(needsOlderToFill(320, 874, { loaded: true, hasOlder: true, loadingOlder: false }, true)).toBe(false);
 });
 
 it.each(["command_approval", "secret_request", "sign_in"])("opens the chat at the card that waits, a form's too: %s", (kind) => {
