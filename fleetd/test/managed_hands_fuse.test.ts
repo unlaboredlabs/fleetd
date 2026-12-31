@@ -77,7 +77,7 @@ async function standalone(opts: { mapped?: () => number[]; room?: (essential: bo
     const seen = opts.seen ?? state.meta.own;
     const lot: Lot = { t: "lot", no, after, seen, piece: 0, last: true, entries: items.map((i) => i.entry) };
     const data = Buffer.concat(items.map((i) => i.bytes));
-    expect(incoming.add(lot, data)).toBe(true);
+    expect(await incoming.add(lot, data)).toBe(true);
     return await incoming.apply(lot, (refused) => state.took(no, refused));
   };
 

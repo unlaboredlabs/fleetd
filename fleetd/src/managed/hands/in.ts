@@ -16,6 +16,7 @@ import type { Owner } from "./user.ts";
 const MOVED = new Set(["ENOENT", "ENOTDIR", "EISDIR", "EEXIST", "ENOTEMPTY"]);
 /** For one entry. Each time it doesn't go, a command changed something on its way in the moment before. */
 const TRIES = 100;
+const TURN_MS = 8;
 
 /** An entry, and where its content or link is ready to be moved from. */
 type Ready = { entry: Entry; from?: string; hash?: string | null; hasher?: ContentHash };
@@ -69,7 +70,7 @@ export class Incoming {
   }
 
   /** One more piece. True when it was the last, and all the others are here. */
-  add(lot: Lot, data: Uint8Array): boolean {
+  async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
       this.drop();
       this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [] };
@@ -80,7 +81,15 @@ export class Incoming {
     have.next++;
     let at = 0;
     try {
-      for (const entry of lot.entries) this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+      // One piece can itself hold thousands of files. Yield between writes, outside tree.as.
+      let until = performance.now() + TURN_MS;
+      for (const entry of lot.entries) {
+        if (performance.now() >= until) {
+          await new Promise(setImmediate);
+          until = performance.now() + TURN_MS;
+        }
+        this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+      }
     } catch (e) {
       this.drop();
       throw e;

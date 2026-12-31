@@ -28,7 +28,7 @@ import type { Owner } from "./user.ts";
 export interface Link {
   send(message: Uint8Array): void | Promise<void>;
   close(): void;
-  listen(on: { bytes: (chunk: Uint8Array) => void; closed: () => void }): void;
+  listen(on: { bytes: (chunk: Uint8Array) => void | Promise<void>; closed: () => void }): void;
 }
 
 /** Errors may contain paths or command data. Keep the operation and error code in the helper log. */
@@ -169,7 +169,7 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
-  #turn: Promise<unknown> = Promise.resolve();
+  #turn: Promise<void> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
   /** A sleep gate followed by disconnect. Leave the database alone until a new keeper is admitted. */
@@ -345,17 +345,28 @@ export class Place {
 
   join(link: Link): void {
     const reader = new Reader(placeward);
+    let ended = false;
     link.listen({
       bytes: (chunk) => {
-        try {
-          for (const m of reader.push(chunk)) this.#inTurn(link, () => this.#take(link, m));
-        } catch (e) {
-          this.#inTurn(link, () => {
-            throw e;
-          });
-        }
+        // Hold just this channel while its bytes are in turn, including any packed messages still in this chunk.
+        this.#turn = this.#turn.then(async () => {
+          if (this.#closed || ended) return;
+          try {
+            for (const m of reader.read(chunk)) {
+              await this.#take(link, m);
+              if (m.message.t === "lot") await new Promise(setImmediate);
+              if (this.#closed || ended) return;
+            }
+          } catch (e) {
+            // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
+            if (e instanceof OtherProtocol) this.#fire(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
+            disconnect(link, "handling a message", e);
+          }
+        });
+        return this.#turn;
       },
       closed: () => {
+        ended = true;
         if (this.#asked?.link !== link) return;
         const { wake, sleep } = this.#asked;
         this.#cutoff = !!sleep && !!this.options.rested;
@@ -363,19 +374,6 @@ export class Place {
         wake();
         this.#idle();
       },
-    });
-  }
-
-  #inTurn(link: Link, work: () => void | Promise<void>): void {
-    this.#turn = this.#turn.then(async () => {
-      if (this.#closed) return;
-      try {
-        await work();
-      } catch (e) {
-        // What can't be read or done ends the link: the keeper starts again on the next one with what is here.
-        if (e instanceof OtherProtocol) this.#fire(link, { t: "refused", why: "protocol", protocol: PROTOCOL });
-        disconnect(link, "handling a message", e);
-      }
     });
   }
 
@@ -806,7 +804,7 @@ export class Place {
     if (what === "gap") return;
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
     try {
-      if (!this.#in.add(m, data)) return;
+      if (!(await this.#in.add(m, data))) return;
       const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
       void this.#tree.empty().catch(() => {});
       this.#answer(m, refused);
