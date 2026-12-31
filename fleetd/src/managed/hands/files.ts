@@ -3,7 +3,7 @@
 // The notices say where to look, and only the difference between the disk and the row is a change. So our own writing is
 // none: its row is written with it.
 import type { Stats } from "node:fs";
-import { HOME } from "../../shared/managed/files.ts";
+import { type Entry, HOME } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied } from "./libc.ts";
@@ -40,6 +40,10 @@ const unreadable = (held: number | undefined): boolean => held === UNREAD || hel
 /** With which rows are of what is in it, but for a folder of ours that lies inside. */
 type Kept = Part & { rows: string };
 const BLOCK = 4_096;
+const largeFolders = (candidates: Map<string, number>): string[] => [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
+/** A request for more tool output should leave time for command results and incoming edits. */
+const COMPARE_MS = 100;
+const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
@@ -101,6 +105,8 @@ export class Files {
   readonly #placed = new Map<string, Placed>();
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
+  /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
+  readonly #waking = new Map<string, Generator<void | "entry">>();
   tools?: Root;
   readonly #get;
   readonly #put;
@@ -282,7 +288,7 @@ export class Files {
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room. */
-  async look(all: boolean): Promise<boolean> {
+  async look(all: boolean, wake?: { work: Root; owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
     // A second round only if the first found a reason to: that is rare, and what changes meanwhile needn't be in it.
     for (let round = 0; round < 2; round++) {
@@ -292,9 +298,12 @@ export class Files {
       if (this.notices.lost && all) {
         this.notices.lost = false;
         this.notices.paths.clear();
+        // A lost notice during the comparison invalidates even the part already checked.
+        this.#waking.clear();
+        if (wake && !round) await this.#defer(wake.work, wake.owner);
         if (!(await this.steps(this.#walks(all, () => this.lot()), mode))) return false;
         this.clearPlaced();
-        this.state.walked();
+        if (!this.#waking.size) this.state.walked();
       }
       if (all) {
         this.#ask();
@@ -334,11 +343,16 @@ export class Files {
 
   *#walks(all: boolean, lot: () => number): Iterator<void> & Iterable<void> {
     this.tree.forget();
-    for (const root of this.tree.roots) yield* this.#walk(root, all, lot);
+    for (const root of this.tree.roots) yield* this.#walk(root, all, lot, true);
   }
 
   /** Everything in the folder `path`. */
-  *#walk(path: string, all: boolean, lot: () => number): Iterator<void> & Iterable<void> {
+  *#walk(path: string, all: boolean, lot: () => number, defer = false): Generator<void> {
+    for (const _ of this.#scan(path, all, lot, defer)) yield;
+  }
+
+  *#scan(path: string, all: boolean, lot: () => number, defer = false): Generator<void | "entry"> {
+    if (defer && this.#waking.has(path)) return;
     // First the watch, then the list: what comes in between is in both.
     const list = this.tree.names(path, (folder) => this.notices.watch(path, folder));
     const held = this.get(path)?.held ?? 0;
@@ -349,10 +363,13 @@ export class Files {
     const folders: string[] = [];
     for (const name of names) {
       if (yield* this.#one(`${path}/${name}`, WRITTEN, all, lot, false)) folders.push(name);
-      yield;
+      yield "entry";
     }
-    for (const { name } of this.#names.all(path)) if (!names.has(name)) yield* this.#one(`${path}/${name}`, NAMED, all, lot);
-    for (const name of folders) yield* this.#walk(`${path}/${name}`, all, lot);
+    for (const { name } of this.#names.all(path)) if (!names.has(name)) {
+      yield* this.#one(`${path}/${name}`, NAMED, all, lot);
+      yield "entry";
+    }
+    for (const name of folders) yield* this.#scan(`${path}/${name}`, all, lot, defer);
   }
 
   /** Compares one name with its row. Goes into a folder that may be another than it was; with `into` false it only says it is one. */
@@ -441,7 +458,8 @@ export class Files {
       sameBytes &&
       (kind === "link" ||
         (was!.mode === mode &&
-          (moved ||
+          // After hello even a full walk following lost notices must preserve a command's timestamp changes.
+          ((moved && (this.state.meta.closed !== 0 || sameMtime(st.mtimeMs, was!.mtime))) ||
             (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
             sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
             (!was!.bytes && path.includes("/.git/objects/")))))
@@ -502,8 +520,9 @@ export class Files {
       const number = lot();
       next.lot = number;
       if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
-      // Its other names have the new bytes too, and no notice says so.
-      if (kind === "file" && st.nlink > 1 && was?.ino === st.ino && was.mtime !== st.mtimeMs) this.notices.lost = true;
+      // Its other names have the new bytes too, and no notice says so. During a deferred walk
+      // this name can still have its pre-restore inode while another already has the new one.
+      if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
     if (kind === "file" && next.bytes > this.state.meta.got) {
       if (!this.tree.readable(path, st)) next.held = UNREAD;
@@ -722,42 +741,125 @@ export class Files {
   }
 
   get pending(): boolean {
+    return !!this.#waking.size || this.#later;
+  }
+
+  get #later(): boolean {
     return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
+  }
+
+  /** Size of each tool folder at rest, or just of its outstanding changes. */
+  #candidates(work: Root, changes: boolean): Map<string, number> {
+    const { db } = this.state;
+    const candidates = new Map<string, number>();
+    const removed = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ? AND kind = 'gone'`);
+    const rows = changes ? `held = ${LATER}` : "kind != 'gone'";
+    for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE ${rows} GROUP BY dir`).iterate()) {
+      const path = toolFolder(work.path, dir);
+      if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
+      // The parent of a removed tool folder isn't in it. Several may be siblings, even empty ones.
+      else if (changes) for (const { name } of removed.all(dir)) {
+        const root = toolFolder(work.path, `${dir}/${name}`);
+        if (root && !candidates.has(root)) candidates.set(root, 0);
+      }
+    }
+    return candidates;
+  }
+
+  async #ignored(work: Root, owner: Owner | undefined, paths: string[]): Promise<Set<string>> {
+    if (!paths.length) return new Set();
+    // A nested checkout has its own index and ignore rules, even if this command removed it too.
+    const nested = this.state.db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git'").all().filter(({ dir }) => dir !== work.path);
+    const folders: string[] = [];
+    for (const path of paths) {
+      if (nested.some(({ dir }) => overlaps(path, dir))) continue;
+      // A file or link replacing the folder goes first and already removes everything inside.
+      const kind = this.get(path)?.kind;
+      if (kind === "dir") folders.push(path);
+      if (kind === "gone") folders.push(path + "/");
+    }
+    return ignored(work, owner, folders);
+  }
+
+  /** Only a clean rest has a complete baseline. Compare the same large, wholly ignored folders as for a
+   * background copy. Keep the disk marked as moving until the last comparison, even across a helper crash. */
+  async #defer(work: Root, owner: Owner | undefined): Promise<void> {
+    const paths = largeFolders(this.#candidates(work, false));
+    const dirs = this.state.db.query<{ dir: string; name: string }, { path: string }>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${IN_IT}`);
+    for (const path of await this.#ignored(work, owner, paths)) {
+      // Commands may add a hard link or start a checkout anywhere below here. Restore the watches
+      // from the saved directory names before letting them run. A missing directory needs the full walk.
+      const watch = (dir: string) => this.tree.has(dir, (held) => this.notices.watch(dir, held));
+      try {
+        if (watch(path) && dirs.all({ path }).every((row) => watch(pathOf(row)))) this.#waking.set(path, this.#scan(path, true, () => this.lot()));
+      } catch (e) {
+        if (!denied(e)) throw e;
+      }
+    }
+    if (this.#waking.size) this.tools = work;
+  }
+
+  /** A batch can end between files, never halfway through a hash: an edit or notice may take its turn next.
+   * The watch precedes each listing as in a full walk. Changes before it are in the comparison, later ones
+   * are in the notices. Forget the held folder between batches since it may have moved. */
+  *#compare(paths: string[], batch: boolean): Generator<void> {
+    this.tree.forget();
+    const until = performance.now() + COMPARE_MS;
+    let entries = 0;
+    for (const path of paths) {
+      const walk = this.#waking.get(path)!;
+      for (;;) {
+        const part = walk.next();
+        if (part.done) break;
+        if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
+        yield;
+      }
+      this.#waking.delete(path);
+    }
+    if (!this.#waking.size) this.state.walked();
+  }
+
+  /** Finish before a conflicting edit (including a parent removal), a full gate, or a change to Git's rules.
+   * Other edits, gates and command ends can pass between requests for the next batch. */
+  async compare(when: "next" | "all" | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
+    if (!this.#waking.size) return true;
+    // Process changes to the folder and any nested checkouts before consulting the index or resuming a walk.
+    if (!(await this.look(true))) return false;
+    for (const [path, walk] of this.#waking) {
+      if (this.get(path)?.kind === "dir") continue;
+      walk.return(undefined);
+      this.#waking.delete(path);
+      if (!this.#waking.size) this.state.walked();
+    }
+    if (!this.#waking.size) return true;
+    let paths = [...this.#waking.keys()];
+    if (typeof when !== "string") {
+      if ("edits" in when) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
+      else {
+        const keep = await this.#ignored(this.tools!, when.owner, paths);
+        paths = paths.filter((path) => !keep.has(path));
+      }
+    }
+    if (!paths.length) return true;
+    try {
+      const complete = await this.steps(this.#compare(paths, when === "next"), "essential");
+      // The comparison opens files too. Don't let their notices overflow the queue between batches.
+      this.notices.read();
+      return complete;
+    } finally {
+      // If steps stopped for disk space mid-hash, close its file. The next look walks everything.
+      if (this.notices.lost) for (const walk of this.#waking.values()) walk.return(undefined);
+    }
   }
 
   /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
    * whole directory forward. Small changes go with the command even when they are ignored. */
   async prioritize(owner: Owner | undefined, later: boolean): Promise<void> {
-    if (!this.pending) return;
+    if (!this.#later) return;
     const { db } = this.state;
     const work = this.tools;
-    const candidates = new Map<string, number>();
-    if (later && work) {
-      const removed = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ? AND kind = 'gone'`);
-      for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER} GROUP BY dir`).iterate()) {
-        const path = toolFolder(work.path, dir);
-        if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
-        // The parent of a removed tool folder isn't in it. Several may be siblings, even empty ones.
-        else for (const { name } of removed.all(dir)) {
-          const root = toolFolder(work.path, `${dir}/${name}`);
-          if (root && !candidates.has(root)) candidates.set(root, 0);
-        }
-      }
-    }
-    // A nested checkout has its own index and ignore rules, even if this command removed it too.
-    const nested = db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git'").all().filter(({ dir }) => dir !== work?.path);
-    for (const { dir } of nested) {
-      for (const path of candidates.keys()) if (path === dir || path.startsWith(dir + "/") || dir.startsWith(path + "/")) candidates.set(path, 0);
-    }
-    // A file or link replacing the folder goes first and already removes everything inside.
-    const large: string[] = [];
-    for (const [path, size] of candidates) {
-      if (size < 1 << 20) continue;
-      const kind = this.get(path)?.kind;
-      if (kind === "dir") large.push(path);
-      if (kind === "gone") large.push(path + "/");
-    }
-    const keep = work ? await ignored(work, owner, large) : new Set<string>();
+    const candidates = later && work ? this.#candidates(work, true) : new Map<string, number>();
+    const keep = work ? await this.#ignored(work, owner, largeFolders(candidates)) : new Set<string>();
     db.transaction(() => {
       if (!keep.size) db.query(RELEASE).run({ lot: this.lot() });
       else for (const path of candidates.keys()) if (!keep.has(path)) db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.lot() });
