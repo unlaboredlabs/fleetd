@@ -756,7 +756,7 @@ export class Files {
 
   /** What went out for it may not be what the row speaks of, as something else had its place in that moment, or nothing. */
   unsure(row: Row): void {
-    this.state.db.query("UPDATE file SET ino = 0 WHERE dir = ? AND name = ? AND kind != 'gone'").run(row.dir, row.name);
+    this.state.db.query("UPDATE file SET ino = 0, hash = NULL WHERE dir = ? AND name = ? AND kind != 'gone'").run(row.dir, row.name);
     const path = pathOf(row);
     this.state.reowe(path);
     this.notices.add(path, NAMED);

@@ -2,7 +2,7 @@
 // restart-safe empty-bin fast path in `settle()`, own-notice consumption in `files.put()`,
 // and batched `tree.as` in `Incoming.add()` that still yields outside `tree.as`.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
@@ -11,6 +11,7 @@ import { ContentHash, hashBytes, hashOf, outgoing } from "../src/managed/hands/o
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
+import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
 import { encode, LIMITS } from "../src/shared/managed/wire.ts";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -85,6 +86,68 @@ test("outgoing packs up to 8 MiB per piece while keeping 4 MiB chunked content h
     }
   }
   expect(fromDisk).toBe(h.files.get("/work/ten.bin")?.hash ?? undefined);
+});
+
+test("a growing log sends the bytes counted at each scan and catches up when writing stops", async () => {
+  const { work, state, files, tree } = await makeHarness();
+  files.work = { root: { path: "/work", dir: work }, most: CHECKOUTS_MOST };
+  const path = "/work/log";
+  const log = join(work, "log");
+  writeFileSync(log, Buffer.alloc(5_000_000));
+  const send = () => {
+    const no = files.seal();
+    const pieces = [...outgoing(files, tree, { no, after: state.meta.got, seen: 0 })];
+    state.got(no);
+    return Buffer.concat(pieces.map((p) => p.data));
+  };
+
+  // Each open falls after the next append, even on a quiet machine.
+  const writer = setInterval(() => appendFileSync(log, "more\n"), 20);
+  try {
+    for (let i = 0; i < 2; i++) {
+      await files.look(true);
+      await files.fitWork(undefined);
+      const size = files.get(path)!.size;
+      await Bun.sleep(30);
+      const now = readFileSync(log);
+      expect(now.length).toBeGreaterThan(size);
+      const sent = send();
+      expect(sent.length).toBe(size);
+      expect(sent.equals(now.subarray(0, size))).toBeTrue();
+      expect(files.get(path)).toMatchObject({ size, ino: 0, hash: null });
+    }
+  } finally {
+    clearInterval(writer);
+  }
+
+  await files.look(true);
+  const complete = readFileSync(log);
+  expect(send().equals(complete)).toBeTrue();
+  expect(files.get(path)).toMatchObject({ size: complete.length, hash: hashBytes(complete) });
+});
+
+test("a rewritten growing file stays dirty and a replacement or shorter file waits for a new scan", async () => {
+  const { work, state, files, tree } = await makeHarness();
+  files.work = { root: { path: "/work", dir: work }, most: CHECKOUTS_MOST };
+  for (const name of ["growing", "replaced", "shorter"]) writeFileSync(join(work, name), "old");
+  await files.look(true);
+  const no = files.seal();
+  // The first send cached hashes, but the link closed before the keeper acknowledged it.
+  Array.from(outgoing(files, tree, { no, after: 0, seen: 0 }));
+  expect(files.get("/work/growing")?.hash).toBe(hashBytes(Buffer.from("old")));
+  writeFileSync(join(work, "growing"), "new body");
+  writeFileSync(join(work, "other"), "new");
+  renameSync(join(work, "other"), join(work, "replaced"));
+  writeFileSync(join(work, "shorter"), "x");
+  const [piece] = outgoing(files, tree, { no, after: 0, seen: 0 });
+  expect(piece!.message.entries.map((e) => [e.path, e.size])).toEqual([["/work/growing", 3]]);
+  expect(Buffer.from(piece!.data).toString()).toBe("new");
+  expect(files.get("/work/growing")).toMatchObject({ size: 3, ino: 0, hash: null });
+  state.got(no);
+  await files.look(true);
+  const [next] = outgoing(files, tree, { no: files.seal(), after: no, seen: 0 });
+  expect(next!.message.entries.map((e) => [e.path, e.size])).toEqual([["/work/growing", 8], ["/work/replaced", 3], ["/work/shorter", 1]]);
+  expect(files.get("/work/growing")?.hash).toBe(hashBytes(Buffer.from("new body")));
 });
 
 test("settle skips empty-bin peeks during apply, re-arms after bin writes, and still recovers after restart", async () => {

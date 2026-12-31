@@ -242,12 +242,13 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       const first = tree.open(path);
       if (first?.stat.ino !== row.ino || first.stat.mtimeMs !== row.mtime || first.stat.size !== row.size) files.unsure(row);
       if (!first) continue;
-      const { ino, size, mtimeMs, mode } = first.stat;
-      // A running build can outgrow its share between the scan and this open. The next look weighs it again.
-      if (files.work && size > row.size) {
+      const { ino, mtimeMs, mode } = first.stat;
+      if (files.work && (ino !== row.ino || first.stat.size < row.size)) {
         closeAfter(first.fd, "file", undefined);
         continue;
       }
+      // A growing log can change at every open. Send only what fit at the scan and leave the rest for the next look.
+      const size = files.work ? row.size : first.stat.size;
       const parts = Math.max(Math.ceil(size / PIECE_BYTES), 1);
       const want0 = Math.min(size, PIECE_BYTES);
       const got0 = readPiece(first, 0, want0, "file", parts > 1);
@@ -257,7 +258,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       }
       const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
       if (needsCut(path, size)) yield* send();
-      const keep = files.hashed(row, size);
+      const keep = size === first.stat.size && files.hashed(row, size);
       let changed = got0.bytes.length < want0;
       if (changed) files.unsure(row);
       let hash: string | null = null;
