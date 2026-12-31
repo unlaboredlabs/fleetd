@@ -124,7 +124,7 @@ if [ "$step" = files ]; then
 elif [ "$CHANNEL" = edge ]; then
   (
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-    held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -p rollout.json -D "$prev" ||
+    held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -p rollout.json -p rollout.signed -D "$prev" ||
       held nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" ||
       echo "no previous edge build"
   ) &
@@ -155,11 +155,15 @@ if [ -n "$(compgen -G 'fleetd-bun-linux-*')" ]; then cli_built=true; fi
 # edge's release.signed, its JSON, checked, and a file that doesn't check stops the publish. A release.json with no
 # signed file beside it is read only on a fork (sign.sh says what one sets): fleetd's own repo stops, so nothing but
 # what an earlier publish signed is signed again.
+release_matches=true
 if [ -f "$prev/release.signed" ]; then
-  "$here/sign.sh" verify release "$prev/release.signed" "$prev/release.json" || {
+  "$here/sign.sh" verify release "$prev/release.signed" "$prev/checked.json" || {
     echo "::error::edge's release.signed doesn't check against fleetd's release certificates: nothing is carried on from it, and nothing was published" >&2
     exit 1
   }
+  # A retry still has to finish the copy if only release.signed took its new name.
+  cmp -s "$prev/checked.json" "$prev/release.json" || release_matches=false
+  mv "$prev/checked.json" "$prev/release.json"
 elif [ -s "$prev/release.json" ] && [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
   echo "::error::the release before this one has a release.json and no release.signed: nothing is carried on from an unsigned file, and nothing was published" >&2
   exit 1
@@ -174,12 +178,34 @@ drop() {
 }
 # A newer build is out, or listed by a publish that then failed: this one gives way before it writes anything. Day-numbered
 # builds, from before 0.MINOR.PATCH, are older than any of today's and stay listed (rollout.ts).
+listed=""
 if [ "$numbered" = true ] && [ "$step" != files ]; then
+  # replace.sh can leave either name free for a moment. The signed list goes up first and may be the only
+  # one that names a build whose publish stopped there.
+  if [[ -f "$prev/rollout.json" && ! -f "$prev/rollout.signed" || -f "$prev/rollout.signed" && ! -f "$prev/rollout.json" ]]; then
+    sleep 1
+    held edge -p rollout.json -p rollout.signed -D "$prev" || true
+  fi
+  if [ -f "$prev/rollout.signed" ]; then
+    "$here/sign.sh" verify rollout "$prev/rollout.signed" "$prev/rollout.json"
+  elif [ -f "$prev/rollout.json" ] && [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+    echo "::error::edge has a rollout.json and no rollout.signed: nothing was published" >&2
+    exit 1
+  fi
   newest="$({ jq -r '.build // empty' "$prev/release.json"; jq -r '.builds[]?.build' "$prev/rollout.json"; echo "$BUILD"; } 2>/dev/null |
     grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1)"
   if [ "$newest" != "$BUILD" ]; then
     drop
     echo "::notice::build $newest, of a later commit, is out already and holds this one's changes: build $BUILD doesn't go out"
+    exit 0
+  fi
+  if [ -f "$prev/rollout.json" ]; then
+    listed="$(jq -c --arg build "$BUILD" --arg commit "$RELEASE_SHA" '
+      .builds[]? | select(.build == $build)
+      | if .commit != $commit then error($build + " is listed for another commit") else .sha256 end' "$prev/rollout.json")"
+  fi
+  if [ -n "$listed" ] && [ "$release_matches" = true ] && jq -e --arg build "$BUILD" '.build == $build' "$prev/release.json" >/dev/null; then
+    echo "::notice::build $BUILD is listed and on edge already"
     exit 0
   fi
 fi
@@ -255,6 +281,12 @@ if [ "$step" != files ]; then
       appVersion: (if $app == "true" then $version else $p.appVersion end),
       appCommit: (if $app == "true" then $commit else $p.appCommit end)
     } + (if ($sha | length) > 0 then {sha256: $sha} else {} end) | with_entries(select(.value != null))' > release.json
+  # A retry can finish the copies after a failure, but only with the CLI files the list names.
+  if [ -n "$listed" ] && ! jq -e --argjson listed "$listed" '
+    (.sha256 | with_entries(select(.key | startswith("fleetd-bun-")))) == $listed' release.json >/dev/null; then
+    echo "::error::build $BUILD is listed with different CLI files: retry with the original artifacts" >&2
+    exit 1
+  fi
   # Signed before anything goes up: a key that isn't the one fleetd's programs check with stops the publish here.
   "$here/sign.sh" release release.json release.signed
   signed=()
@@ -387,9 +419,9 @@ if [ "$numbered" = true ] && [ "$step" != out ]; then
       exit 1
     fi
   fi
-  # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
+  # A public release may already be listed. Only out has checked the list and may fill it after CI passed.
   if [ "$draft" = false ]; then green; fi
-  fill
+  if [ "$draft" = true ] || { [ "$step" != files ] && [ -z "$listed" ]; }; then fill; fi
   if [ "$draft" = true ] && ! green; then
     gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: a later build deletes it"
     exit 1
@@ -410,7 +442,7 @@ if [ "$numbered" = true ]; then
   fi
   # The release may be another run's of this commit, made anew since this run's `files`: cut short, or with a Mac build
   # signed at another moment. What goes into the list is this run's, unless the build is in there already.
-  if [ "$step" = out ] && ! jq -e --arg build "$BUILD" 'any(.builds[]?; .build == $build)' "$prev/rollout.json" >/dev/null 2>&1; then fill; fi
+  if [ "$step" = out ] && [ -z "$listed" ]; then fill; fi
   if [ "$draft" = true ]; then
     out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
   fi

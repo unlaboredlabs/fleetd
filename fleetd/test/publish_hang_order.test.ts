@@ -1,7 +1,7 @@
 // Two edge builds side by side, published for real as publish_hang.test.ts does it, their steps in every order that decides
 // which is out at the end.
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout, pick } from "../src/update/rollout.ts";
 import { setup, consistent, drafts, releasesAt, signed, type Published, type Step } from "./publish_hang_kit.ts";
@@ -110,6 +110,26 @@ test.concurrent("a build that was listed by a publish that then failed counts as
   expect([older!.status, consistent(older!).builds]).toEqual([0, ["0.9.13", "0.9.11"]]);
 });
 
+const afterSigned = "before 99 release upload edge */next-*-rollout.json";
+
+test.concurrent("an older build gives way before leaving draft even when only the signed list has the newer build", async () => {
+  const [, , failed, older] = await inOrder("signed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"], (dir) => writeFileSync(join(dir, "hangs"), `${afterSigned}\n`));
+  expect([failed!.status, parseRollout(signed(failed!, "rollout")).builds[0]!.build, parseRollout(failed!.releases.edge!["rollout.json"]!).builds[0]!.build]).toEqual([1, "0.9.13", "0.9.11"]);
+  expect([older!.status, older!.releases["build-0.9.12"]]).toEqual([0, undefined]);
+  expect(older!.calls).not.toContain("ask release edit build-0.9.12 --draft=false");
+});
+
+test.concurrent("a missing or invalid rollout signature stops publication before the draft goes out", async () => {
+  for (const bad of ["missing", "invalid"]) {
+    const [, out] = await inOrder(bad, ["0.9.12 files", "0.9.12 out"], (dir) => {
+      const file = join(dir, "releases/edge/rollout.signed");
+      if (bad === "missing") rmSync(file);
+      else writeFileSync(file, "invalid");
+    });
+    expect([bad, out!.status, drafts(out!)]).toEqual([bad, 1, ["build-0.9.12"]]);
+  }
+});
+
 test.concurrent("a build whose files aren't there doesn't go out", async () => {
   const [p] = await inOrder("no-files", ["0.9.12 out"]);
   expect([p!.status, p!.log]).toEqual([1, expect.stringContaining("build-0.9.12 isn't there with this build's files")]);
@@ -160,8 +180,34 @@ test.concurrent("a build whose release another run of its commit put out, unlist
   expect([first!.status, consistent(first!).builds]).toEqual([0, ["0.9.12", "0.9.11"]]);
   offers(first!, "0.9.12");
   for (const p of [first!, second!]) for (const [, url] of p.releases.edge!["latest-mac.yml"]!.matchAll(/build-0\.9\.12\/(\S+)/g)) expect(p.releases["build-0.9.12"]).toHaveProperty([url!]);
-  // Listed, the other run's publish leaves its release and the list as they are.
-  expect([second!.status, second!.releases["build-0.9.12"], signed(second!, "rollout")]).toEqual([0, first!.releases["build-0.9.12"], signed(first!, "rollout")]);
+  // Listed and on edge, the other run leaves every copy alone, including nightly.
+  expect(second!.status).toBe(0);
+  expect(second!.releases).toEqual(first!.releases);
+});
+
+test.concurrent("a retry after only the signed list went up refuses different Mac files and finishes with the original ones", async () => {
+  const [, failed, files, changed, recovered] = await again("finish-signed", [
+    ["files", undefined, " at 1"],
+    ["out", afterSigned, " at 1"],
+    ["files", undefined, " at 2"],
+    ["out", undefined, " at 2"],
+    ["out", undefined, " at 1"],
+  ]);
+  expect([failed!.status, parseRollout(signed(failed!, "rollout")).builds[0]!.build]).toEqual([1, "0.9.12"]);
+  expect([files!.status, changed!.status, recovered!.status]).toEqual([0, 1, 0]);
+  expect(files!.releases).toEqual(failed!.releases);
+  expect(changed!.releases).toEqual(failed!.releases);
+  offers(recovered!, "0.9.12");
+  expect(recovered!.releases["build-0.9.12"]).toEqual(failed!.releases["build-0.9.12"]!);
+  expect(consistent(recovered!).release.sha256).toMatchObject(parseRollout(signed(failed!, "rollout")).builds[0]!.sha256);
+});
+
+test.concurrent("a retry finishes edge when its release.signed went up but release.json stayed behind", async () => {
+  const [, failed, recovered] = await again("finish-copy", [["files"], ["out", "before 99 api -X PATCH */releases/edge/* -f name=old-*-release.json "], ["out"]]);
+  expect([failed!.status, JSON.parse(signed(failed!, "release")).build, JSON.parse(failed!.releases.edge!["release.json"]!).build]).toEqual([1, "0.9.12", "0.9.11"]);
+  expect(recovered!.status).toBe(0);
+  offers(recovered!, "0.9.12");
+  expect(signed(recovered!, "rollout")).toBe(signed(failed!, "rollout"));
 });
 
 test.concurrent("a build whose files don't all go up stays a draft, unlisted", async () => {
