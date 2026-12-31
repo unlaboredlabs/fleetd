@@ -42,6 +42,55 @@ const BLOCK = 4_096;
 const largeFolders = (candidates: Map<string, number>): string[] => [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
 /** A request for more tool output should leave time for command results and incoming edits. */
 const COMPARE_MS = 100;
+type Deferred = { path: string; bytes: number; things: number };
+type Range = { sql: string; params: string[] };
+const compareUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+/** Disjoint SQLite `dir` ranges covering everything outside `IN_IT(dir)` for every `dir` in `dirs` (UTF-8 / BINARY order). */
+function outside(dirs: Iterable<string>): Range[] {
+  type Span = { lo: string; loClosed: boolean; hi: string; hiClosed: boolean };
+  const spans: Span[] = [];
+  for (const path of dirs) {
+    spans.push({ lo: path, loClosed: true, hi: path, hiClosed: true });
+    spans.push({ lo: path + "/", loClosed: false, hi: path + "0", hiClosed: false });
+  }
+  if (!spans.length) return [{ sql: "", params: [] }];
+  spans.sort((a, b) => compareUtf8(a.lo, b.lo) || Number(b.loClosed) - Number(a.loClosed));
+  const merged: Span[] = [];
+  for (const span of spans) {
+    const prev = merged[merged.length - 1];
+    if (!prev) {
+      merged.push(span);
+      continue;
+    }
+    const cmp = compareUtf8(span.lo, prev.hi);
+    if (cmp < 0 || (cmp === 0 && (prev.hiClosed || span.loClosed))) {
+      const hiCmp = compareUtf8(span.hi, prev.hi);
+      if (hiCmp > 0 || (hiCmp === 0 && span.hiClosed)) {
+        prev.hi = span.hi;
+        prev.hiClosed = span.hiClosed;
+      }
+    } else {
+      merged.push(span);
+    }
+  }
+  const ranges: Range[] = [];
+  let prev: Span | undefined;
+  for (const span of merged) {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (prev) {
+      clauses.push(`dir ${prev.hiClosed ? ">" : ">="} ?`);
+      params.push(prev.hi);
+    }
+    clauses.push(`dir ${span.loClosed ? "<" : "<="} ?`);
+    params.push(span.lo);
+    ranges.push({ sql: ` AND ${clauses.join(" AND ")}`, params });
+    prev = span;
+  }
+  if (prev) ranges.push({ sql: ` AND dir ${prev.hiClosed ? ">" : ">="} ?`, params: [prev.hi] });
+  return ranges;
+}
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
@@ -105,11 +154,16 @@ export class Files {
   readonly #inSlice = new Set<string>();
   /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
   readonly #waking = new Map<string, Generator<void | "entry">>();
+  /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
+  readonly #wakingSize = new Map<string, Most>();
+  /** Outermost tool folders whose rows changed since `saveDeferred`; refreshed incrementally before sleep. */
+  readonly #dirtyTools = new Set<string>();
+  #deferredStale = false;
   /** Highest lot from before a cold wake while deferred folders are still unwalked; pre-wake `LATER` rows wait for `#waking`. */
   #wakeLot = 0;
   tools?: Root;
   work?: { root: Root; most: Most; part?: Most };
-  #workChanged = true;
+  #workChanged: boolean;
   /** Set during a look when a vanished file was replaced or a dead directory was healed, so `look(true)` does one more pass. */
   #retry = false;
   readonly #get;
@@ -142,6 +196,32 @@ export class Files {
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
     this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${MUCH}, ${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
+    this.#workChanged = state.meta.closed === 0 || !!db.query(`SELECT 1 FROM file WHERE held = ${WAITS} LIMIT 1`).get();
+  }
+
+  #touch(path: string, dir?: string): void {
+    const work = this.tree.roots[0];
+    if (!work) return;
+    const folder = toolFolder(work, dir ?? split(path).dir) ?? toolFolder(work, path);
+    if (folder) {
+      this.#dirtyTools.add(folder);
+      this.#wakingSize.delete(folder);
+    }
+  }
+
+  #save(row: Row): void {
+    this.#put.run(row);
+    this.#touch(pathOf(row), row.dir);
+  }
+
+  #invalidateAncestors(path: string): void {
+    for (const p of this.#waking.keys()) if (overlaps(p, path)) this.#wakingSize.delete(p);
+    if (path === this.tree.roots[0]) {
+      this.#deferredStale = true;
+      return;
+    }
+    const cached = this.#cachedDeferred();
+    if (cached) for (const entry of cached) if (overlaps(entry.path, path)) this.#dirtyTools.add(entry.path);
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -321,6 +401,7 @@ export class Files {
     this.notices.read();
     this.notices.take(true);
     for (const { path, rows } of this.#parts) if (path === HOME) this.state.db.run(`UPDATE file SET held = ${CAME} WHERE ${rows}`);
+    this.#deferredStale = true;
     this.state.set({ indexed: 1, also: this.#parts.reduce((bits, { bit }) => bits | bit, 0) });
     if (!this.notices.blind) this.notices.lost = false;
     return true;
@@ -334,12 +415,56 @@ export class Files {
   #clearWaking(): void {
     for (const walk of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
+    this.#wakingSize.clear();
   }
 
   #doneWaking(): void {
     if (!this.#waking.size) {
       this.#wakeLot = 0;
+      this.#wakingSize.clear();
       this.state.walked();
+    }
+  }
+
+  #checkFile(row: Pick<Row, "dir" | "name" | "ino" | "size" | "mode" | "mtime" | "ctime" | "young">): void {
+    const path = pathOf(row);
+    if (this.notices.paths.has(path)) return;
+    let st: Stats | undefined;
+    try {
+      st = this.tree.stat(path);
+    } catch (e) {
+      if (!denied(e)) throw e;
+      this.notices.add(path, WRITTEN);
+      return;
+    }
+    if (!st || !st.isFile() || st.ino !== row.ino || st.size !== row.size || (st.mode & 0o777) !== row.mode || st.mtimeMs !== row.mtime || st.ctimeMs !== row.ctime || row.young) {
+      this.notices.add(path, WRITTEN);
+    }
+  }
+
+  /** Checks a single non-deferred file against disk in case a command wrote to it through a hard link in an unwatched deferred folder. */
+  #checkOne(path: string): void {
+    if (this.notices.paths.has(path) || this.#isDeferred(path)) return;
+    const row = this.get(path);
+    if (!row || row.kind !== "file" || row.held === INSIDE) return;
+    this.tree.forget();
+    this.#checkFile(row);
+  }
+
+  /** Stats non-deferred files while deferred folders lack subdirectory watches so writes through hard links to source files never go unnoticed. */
+  *#checkSource(): Generator<void> {
+    this.tree.forget();
+    let seen = 0;
+    for (const range of outside(this.#waking.keys())) {
+      const rows = this.state.db
+        .query<Pick<Row, "dir" | "name" | "ino" | "size" | "mode" | "mtime" | "ctime" | "young">, string[]>(
+          `SELECT dir, name, ino, size, mode, mtime, ctime, young FROM file WHERE kind = 'file' AND held != ${INSIDE}${range.sql}`,
+        )
+        .all(...range.params);
+      for (const row of rows) {
+        this.#checkFile(row);
+        if ((++seen & 63) === 0) yield;
+      }
     }
   }
 
@@ -350,9 +475,11 @@ export class Files {
     for (let round = 0; round < 8; round++) {
       this.#retry = false;
       const at = Date.now();
+      let walked = false;
       this.notices.read();
       for (const path of this.notices.open()) this.notices.add(path, NAMED);
       if (this.notices.lost && all && round < 2) {
+        walked = true;
         this.notices.lost = false;
         this.notices.take(true);
         // A lost notice during the comparison invalidates even the part already checked.
@@ -384,6 +511,7 @@ export class Files {
         this.clearPlaced();
         this.#doneWaking();
       }
+      if (all && this.#waking.size && !walked && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
@@ -403,9 +531,10 @@ export class Files {
   }
 
   /** Looks at once at what the notices name: between two moves of a lot on its way in. */
-  *caughtUp(): Iterator<void> & Iterable<void> {
+  *caughtUp(path?: string): Iterator<void> & Iterable<void> {
     yield* this.#settled();
     this.notices.read();
+    if (path && this.#waking.size) this.#checkOne(path);
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
@@ -501,7 +630,7 @@ export class Files {
       if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
         this.#inSlice.add(path);
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
-        this.#put.run({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
+        this.#save({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
         if (into) yield* this.#walk(path, all, lot);
         return true;
       }
@@ -514,7 +643,7 @@ export class Files {
         else if (work && next.lot && !next.held) next.held = WAITS;
         if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
       }
-      if (!was || was.mode !== mode || was.ino !== st.ino) this.#put.run(next);
+      if (!was || was.mode !== mode || was.ino !== st.ino) this.#save(next);
       // A new folder may well get the number of the one before it.
       if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot);
       return true;
@@ -568,7 +697,7 @@ export class Files {
         }
       }
       if (placed) this.#inSlice.add(path);
-      this.#put.run(next);
+      this.#save(next);
       return false;
     }
     if (
@@ -594,7 +723,7 @@ export class Files {
         this.#inSlice.add(path);
         if (row?.kind === "dir") this.drop(path, placed.seen);
         const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
-        this.#put.run({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
+        this.#save({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
         return false;
       }
     }
@@ -646,7 +775,7 @@ export class Files {
     else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
     else if (work && changed && !next.held && next.lot) next.held = WAITS;
     if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
-    this.#put.run(next);
+    this.#save(next);
     return false;
   }
 
@@ -684,8 +813,12 @@ export class Files {
     // A parent removed outside the tool folder takes its pending removals with it.
     const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
-    if (row.kind === "dir") db.query(`${set} ${IN_IT}`).run({ lot, path });
+    if (row.kind === "dir") {
+      db.query(`${set} ${IN_IT}`).run({ lot, path });
+      this.#invalidateAncestors(path);
+    }
     if (owed && lot) this.state.reowe(path);
+    this.#touch(path, row.kind === "dir" ? path : row.dir);
   }
 
   /** Whether what was `path`, and is at `at` by now, out of every command's way, is what the rows say with all that is in it.
@@ -743,13 +876,13 @@ export class Files {
         const change = this.notices.paths.get(path);
         if (change !== undefined && change <= (young ? TOUCHED : NAMED)) this.notices.paths.delete(path);
       }
-      this.#put.run({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
+      this.#save({ ...row, ino: st.ino, size: like.kind === "dir" ? 0 : st.size, mode: st.mode & 0o777, mtime: st.mtimeMs, ctime: st.ctimeMs, young });
       const placed = this.#placed.get(path);
       if (!(young && !hash && placed?.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return;
     }
     // Something else was done to it in this moment, and the keeper has what we put there.
-    this.#put.run({ ...row, ino: 0, size: 0, mode: like.mode ?? 0, mtime: 0, ctime: 0, young: 0 });
+    this.#save({ ...row, ino: 0, size: 0, mode: like.mode ?? 0, mtime: 0, ctime: 0, young: 0 });
     this.#inSlice.add(path);
     this.notices.add(path, NAMED);
   }
@@ -766,6 +899,8 @@ export class Files {
   drop(path: string, seen: number): void {
     this.#workChanged = true;
     this.state.db.query(`DELETE FROM file WHERE ${DROPPED}`).run({ path, seen, ...split(path) });
+    this.#touch(path);
+    this.#invalidateAncestors(path);
     const prefix = `${path}/`;
     for (const [p, entry] of this.#placed) {
       if (entry.kind === "gone" && (p === path || p.startsWith(prefix))) this.#inSlice.add(p);
@@ -788,8 +923,8 @@ export class Files {
       const row = this.get(at);
       if (row?.kind === "dir") break;
       covers = at;
-      if (row && row.kind !== "gone") this.#put.run({ ...row, hash: null, lot, bytes: lot, held: row.held === CAME || row.held === LATER ? 0 : row.held });
-      else this.#put.run({ ...split(at), kind: "gone", ino: 0, size: 0, mode: 0, mtime: 0, ctime: 0, young: 0, hash: null, lot, bytes: lot, held: 0, went: 0 });
+      if (row && row.kind !== "gone") this.#save({ ...row, hash: null, lot, bytes: lot, held: row.held === CAME || row.held === LATER ? 0 : row.held });
+      else this.#save({ ...split(at), kind: "gone", ino: 0, size: 0, mode: 0, mtime: 0, ctime: 0, young: 0, hash: null, lot, bytes: lot, held: 0, went: 0 });
     }
     if (covers) this.#releaseGone(covers, lot);
     const rows = this.#parts.find((part) => part.path === path)?.rows ?? inIt(path);
@@ -814,24 +949,29 @@ export class Files {
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
    * Don't attach bytes to an old row if something changed after the last look. */
   *remember(): Generator<void> {
-    const rows = this.state.db.query<Row, []>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})`).all();
+    const ranges = this.#waking.size ? outside(this.#waking.keys()) : [{ sql: "", params: [] as string[] }];
     let seen = 0;
-    for (const row of rows) {
-      if (row.young || this.isMapped(row.ino)) continue;
-      const path = pathOf(row);
-      if (this.#isDeferred(path)) continue;
-      const before = this.tree.stat(path);
-      if (!before || kindOf(before) !== row.kind || before.ino !== row.ino || before.size !== row.size || before.ctimeMs !== row.ctime || before.mtimeMs !== row.mtime) continue;
-      const hash = yield* this.#content(path, row.kind);
-      if (!hash) continue;
-      const st = this.tree.stat(path);
-      if (!st || kindOf(st) !== row.kind || st.size !== row.size || this.isMapped(row.ino)) continue;
-      if (st.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime) this.sent(row, hash);
-      else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && row.mtime % 1000 === 0 && st.mtimeMs % 1000 !== 0 && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
-        this.state.db.query("UPDATE file SET hash = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, st.mtimeMs, st.ctimeMs, row.dir, row.name, row.ino, row.bytes);
+    for (const range of ranges) {
+      const rows = this.state.db
+        .query<Row, string[]>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})${range.sql}`)
+        .all(...range.params);
+      for (const row of rows) {
+        if (row.young || this.isMapped(row.ino)) continue;
+        const path = pathOf(row);
+        if (this.#isDeferred(path)) continue;
+        const before = this.tree.stat(path);
+        if (!before || kindOf(before) !== row.kind || before.ino !== row.ino || before.size !== row.size || before.ctimeMs !== row.ctime || before.mtimeMs !== row.mtime) continue;
+        const hash = yield* this.#content(path, row.kind);
+        if (!hash) continue;
+        const st = this.tree.stat(path);
+        if (!st || kindOf(st) !== row.kind || st.size !== row.size || this.isMapped(row.ino)) continue;
+        if (st.ino === row.ino && st.ctimeMs === row.ctime && st.mtimeMs === row.mtime) this.sent(row, hash);
+        else if (row.kind === "file" && st.ino === row.ino && (st.mode & 0o777) === row.mode && row.mtime % 1000 === 0 && st.mtimeMs % 1000 !== 0 && sameMtime(row.mtime, st.mtimeMs) && Date.now() - st.mtimeMs > 1000 && this.#hasRoom()) {
+          this.state.db.query("UPDATE file SET hash = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ? AND ino = ? AND bytes = ?").run(hash, st.mtimeMs, st.ctimeMs, row.dir, row.name, row.ino, row.bytes);
+        }
+        if ((++seen & 255) === 0) this.notices.read();
+        yield;
       }
-      if ((++seen & 255) === 0) this.notices.read();
-      yield;
     }
     if (seen) this.notices.read();
   }
@@ -857,7 +997,7 @@ export class Files {
   /** What has changed in a lot past `after`; a folder comes before what is in it. */
   changes(after: number): string[] {
     const goes = `(held = 0 OR (kind = 'dir' AND held < ${WAITS}) OR held = ${STAYS})${this.#not(({ bit }) => !(this.state.meta.also & bit))}`;
-    return this.state.db.query<{ dir: string; name: string }, [number]>(`SELECT dir, name FROM file WHERE lot > ? AND lot > 0 AND ${goes} ORDER BY dir, name`).all(after).map(pathOf);
+    return this.state.db.query<{ dir: string; name: string }, [number]>(`SELECT dir, name FROM file INDEXED BY file_changed WHERE lot > ? AND lot > 0 AND ${goes} ORDER BY dir, name`).all(after).map(pathOf);
   }
   /** What the other side is to have in its place: the same, nothing, or what it has, until `fit` or `weigh` says more. */
   goes(row: Row): "as it is" | "gone" | undefined {
@@ -872,6 +1012,74 @@ export class Files {
 
   get #later(): boolean {
     return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
+  }
+
+  /** Bytes and entry counts of each non-stayed tool folder at rest, matching `fitWork`'s `IN_IT` total. */
+  #candidatesWithCounts(work: Root): Map<string, Most> {
+    const { db } = this.state;
+    const candidates = new Map<string, Most>();
+    for (const { dir, bytes, things } of db
+      .query<{ dir: string; bytes: number; things: number }, []>(
+        "SELECT dir, coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file WHERE kind != 'gone' GROUP BY dir",
+      )
+      .iterate()) {
+      const path = toolFolder(work.path, dir);
+      if (!path) continue;
+      const prev = candidates.get(path);
+      if (prev) {
+        prev.bytes += bytes;
+        prev.things += things;
+      } else {
+        candidates.set(path, { bytes, things });
+      }
+    }
+    for (const path of candidates.keys()) {
+      const row = this.get(path);
+      if (!row || row.kind !== "dir" || row.held === STAYS || row.held === INSIDE) candidates.delete(path);
+    }
+    return candidates;
+  }
+
+  #cachedDeferred(): Deferred[] | undefined {
+    const raw = this.state.meta.deferred;
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed as Deferred[];
+    } catch {}
+  }
+
+  /** Persists the large non-stayed tool folders and their counts in `meta.deferred` so cold wake avoids scanning `file`. */
+  saveDeferred(work: Root): void {
+    const cached = this.#cachedDeferred();
+    if (cached && !this.#deferredStale && !this.#dirtyTools.size) return;
+    const entries = new Map<string, Deferred>();
+    if (!cached || this.#deferredStale) {
+      for (const [path, { bytes, things }] of this.#candidatesWithCounts(work)) {
+        if (bytes + things * BLOCK >= 1 << 20) entries.set(path, { path, bytes, things });
+      }
+    } else {
+      for (const entry of cached) {
+        const row = this.get(entry.path);
+        if (row?.kind === "dir" && row.held !== STAYS && row.held !== INSIDE) entries.set(entry.path, entry);
+      }
+      const measure = this.state.db.query<Most, { path: string }>(
+        `SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file WHERE kind != 'gone' AND ${IN_IT}`,
+      );
+      for (const path of this.#dirtyTools) {
+        const row = this.get(path);
+        if (!row || row.kind !== "dir" || row.held === STAYS || row.held === INSIDE) {
+          entries.delete(path);
+          continue;
+        }
+        const { bytes, things } = measure.get({ path })!;
+        if (bytes + things * BLOCK >= 1 << 20) entries.set(path, { path, bytes, things });
+        else entries.delete(path);
+      }
+    }
+    this.state.set({ deferred: JSON.stringify([...entries.values()]) });
+    this.#dirtyTools.clear();
+    this.#deferredStale = false;
   }
 
   /** Size of each tool folder at rest, or just of its outstanding changes. */
@@ -916,33 +1124,42 @@ export class Files {
   /** Defer large, wholly ignored folders per folder on a cold wake so the command doesn't wait.
    * Keep the disk marked as moving until the last comparison, even across a helper crash or short rest. */
   async #defer(work: Root, owner: Owner | undefined): Promise<boolean> {
-    const paths = largeFolders(this.#candidates(work, false));
+    const cached = this.#cachedDeferred();
+    const sizes = new Map<string, Most>();
+    const paths: string[] = [];
+    if (cached) {
+      for (const { path, bytes, things } of cached) {
+        const row = this.get(path);
+        if (row?.kind === "dir" && row.held !== STAYS && row.held !== INSIDE) {
+          paths.push(path);
+          sizes.set(path, { bytes, things });
+        }
+      }
+    } else {
+      for (const [path, most] of this.#candidatesWithCounts(work)) {
+        if (most.bytes + most.things * BLOCK >= 1 << 20) {
+          paths.push(path);
+          sizes.set(path, most);
+        }
+      }
+    }
     const keep = await this.#ignored(work, owner, paths);
     if (!keep) return false;
     if (!keep.size) return true;
     const owed = this.state.owed();
-    const dirs = this.state.db.query<{ dir: string; name: string }, { path: string }>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${IN_IT}`);
     const { closed, got, own } = this.state.meta;
-    const rehold = closed !== 0 && own > got
-      ? this.state.db.query<null, { got: number; path: string; dir: string; name: string }>(
-          `UPDATE file SET held = ${LATER} WHERE lot > $got AND held = 0 AND ((dir = $dir AND name = $name) OR ${IN_IT})`,
-        )
-      : undefined;
     const deferred: string[] = [];
     try {
       for (const path of keep) {
         if (this.notices.blind) break;
         if (owed.some((one) => overlaps(path, one))) continue;
-        // Commands may add a hard link or start a checkout anywhere below here. Restore the watches
-        // from the saved directory names before letting them run. A missing directory needs the full walk.
-        const watch = (dir: string) => {
-          let watched = false;
-          return this.tree.has(dir, (held) => {
-            watched = this.notices.watch(dir, held);
-          }) && watched;
-        };
+        // Watch only the deferred folder root now; `#scan` watches each subdirectory right before reading it.
+        // A missing or unreadable folder needs the full walk.
+        let watched = false;
         try {
-          if (watch(path) && dirs.all({ path }).every((row) => watch(pathOf(row)))) deferred.push(path);
+          if (this.tree.has(path, (held) => {
+            watched = this.notices.watch(path, held);
+          }) && watched) deferred.push(path);
         } catch (e) {
           if (!denied(e)) throw e;
         }
@@ -951,14 +1168,28 @@ export class Files {
       this.heal();
     }
     if (this.notices.blind || !deferred.length) return true;
-    if (rehold) {
-      this.state.db.transaction(() => {
-        let reheld = false;
-        for (const path of deferred) if (rehold.run({ got, path, ...split(path) }).changes) reheld = true;
-        if (reheld) this.state.rehold(got);
-      })();
+    if (closed !== 0 && own > got) {
+      const rows = this.state.db
+        .query<{ dir: string; name: string; held: number }, { got: number }>("SELECT dir, name, held FROM file WHERE lot > $got AND lot > 0")
+        .all({ got });
+      const toRehold = rows.filter((row) => {
+        if (row.held !== 0) return false;
+        const p = pathOf(row);
+        return deferred.some((d) => p === d || p.startsWith(d + "/"));
+      });
+      if (toRehold.length) {
+        const mark = this.state.db.query<null, [string, string]>(`UPDATE file SET held = ${LATER} WHERE dir = ? AND name = ?`);
+        this.state.db.transaction(() => {
+          for (const row of toRehold) mark.run(row.dir, row.name);
+          this.state.rehold(got);
+        })();
+      }
     }
-    for (const path of deferred) this.#waking.set(path, this.#scan(path, true, this.#changed));
+    for (const path of deferred) {
+      this.#waking.set(path, this.#scan(path, true, this.#changed));
+      const most = sizes.get(path);
+      if (most) this.#wakingSize.set(path, most);
+    }
     if (closed !== 0) this.#wakeLot = Math.max(this.#wakeLot, own);
     this.tools = work;
     return true;
@@ -980,6 +1211,7 @@ export class Files {
         yield;
       }
       this.#waking.delete(path);
+      this.#wakingSize.delete(path);
     }
     this.#doneWaking();
   }
@@ -994,6 +1226,7 @@ export class Files {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
       this.#waking.delete(path);
+      this.#wakingSize.delete(path);
       this.#doneWaking();
     }
     if (!this.#waking.size) return true;
@@ -1031,21 +1264,51 @@ export class Files {
       })();
       return true;
     }
-    const candidates = this.#candidates(work, true);
+    const postWake = new Map<string, { dir: string; name: string }[]>();
+    let candidates: Map<string, number>;
+    if (this.#waking.size) {
+      candidates = new Map<string, number>();
+      const roots = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ?`);
+      for (const range of outside(this.#waking.keys())) {
+        for (const { dir, size } of db
+          .query<{ dir: string; size: number }, string[]>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER}${range.sql} GROUP BY dir`)
+          .iterate(...range.params)) {
+          const path = toolFolder(work.path, dir);
+          if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
+          else for (const { name } of roots.all(dir)) {
+            const root = toolFolder(work.path, `${dir}/${name}`);
+            if (root && !this.#waking.has(root) && !candidates.has(root)) candidates.set(root, 0);
+          }
+        }
+      }
+      for (const row of db
+        .query<{ dir: string; name: string; size: number }, { wakeLot: number }>(
+          `SELECT dir, name, size FROM file WHERE lot > $wakeLot AND lot > 0 AND held = ${LATER}`,
+        )
+        .iterate({ wakeLot: this.#wakeLot })) {
+        const path = toolFolder(work.path, row.dir) ?? toolFolder(work.path, pathOf(row));
+        if (!path || !this.#waking.has(path)) continue;
+        candidates.set(path, (candidates.get(path) ?? 0) + row.size + BLOCK);
+        const list = postWake.get(path) ?? [];
+        list.push({ dir: row.dir, name: row.name });
+        postWake.set(path, list);
+      }
+      if (!candidates.size) return true;
+    } else {
+      candidates = this.#candidates(work, true);
+    }
     const keep = await this.#ignored(work, owner, largeFolders(candidates));
     if (!keep) return false;
     db.transaction(() => {
       if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
       else {
-        const postWake = db.query<{ dir: string; name: string }, { path: string; dir: string; name: string; wake: number }>(
-          `SELECT dir, name FROM file WHERE held = ${LATER} AND lot > $wake AND ((dir = $dir AND name = $name) OR ${IN_IT})`,
-        );
         const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
+        const releaseOne = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
         for (const path of candidates.keys()) {
           if (keep.has(path)) continue;
           if (this.#waking.has(path)) {
-            const rows = postWake.all({ path, ...split(path), wake: this.#wakeLot });
-            if (!rows.length) continue;
+            const rows = postWake.get(path);
+            if (!rows?.length) continue;
             const parents = new Set<string>();
             for (const { dir } of rows) {
               for (let d = dir; d === path || d.startsWith(path + "/"); d = split(d).dir) {
@@ -1055,9 +1318,9 @@ export class Files {
             }
             const lot = this.lot();
             for (const dir of parents) releaseDir.run({ lot, ...split(dir) });
-            db.query(`${RELEASE} AND lot > $wake AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), wake: this.#wakeLot, lot });
-          } else if (db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.#next() }).changes) {
-            this.lot();
+            for (const row of rows) releaseOne.run({ ...row, lot });
+          } else {
+            if (db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.#next() }).changes) this.lot();
           }
         }
       }
@@ -1132,8 +1395,33 @@ export class Files {
     const { root, most } = this.work;
     const { db } = this.state;
     const rows = inIt(root.path);
-    const total = db.query<Most, []>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file
-      WHERE kind != 'gone' AND (held < ${WAITS} OR ${rows})${this.#not(({ bit }) => !(this.state.meta.also & bit))}`).get()!;
+    const notAlso = this.#not(({ bit }) => !(this.state.meta.also & bit));
+    let total: Most;
+    if (this.#waking.size) {
+      total = { bytes: 0, things: 0 };
+      for (const range of outside(this.#waking.keys())) {
+        const part = db
+          .query<Most, string[]>(
+            `SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file WHERE kind != 'gone' AND (held < ${WAITS} OR ${rows})${notAlso}${range.sql}`,
+          )
+          .get(...range.params)!;
+        total.bytes += part.bytes;
+        total.things += part.things;
+      }
+      const measure = db.query<Most, { path: string }>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file WHERE kind != 'gone' AND ${IN_IT}`);
+      for (const path of this.#waking.keys()) {
+        let part = this.#wakingSize.get(path);
+        if (!part) {
+          part = measure.get({ path })!;
+          this.#wakingSize.set(path, part);
+        }
+        total.bytes += part.bytes;
+        total.things += part.things;
+      }
+    } else {
+      total = db.query<Most, []>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) AS things FROM file
+        WHERE kind != 'gone' AND (held < ${WAITS} OR ${rows})${notAlso}`).get()!;
+    }
     const over = () => total.bytes > most.bytes || total.things > most.things;
     const leave = new Set<string>();
     const git = this.get(root.path + "/.git");
@@ -1181,6 +1469,12 @@ export class Files {
   #bring(path: string): void {
     const { db } = this.state;
     if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), path, ...split(path) }).changes) this.lot();
+    const work = this.tree.roots[0];
+    if (work) {
+      const folder = toolFolder(work, path);
+      if (folder) this.#dirtyTools.add(folder);
+      else this.#deferredStale = true;
+    }
   }
 
   #leave(path: string): void {
@@ -1192,6 +1486,8 @@ export class Files {
     db.query(`UPDATE file SET held = ${STAYS}, lot = $lot WHERE dir = $dir AND name = $name`).run({ lot, ...split(path) });
     this.state.reowe(path);
     this.#stay.add(path);
+    this.#touch(path, path);
+    this.#invalidateAncestors(path);
   }
 
   /** Decides what of each folder kept in part goes to the other side, thing by thing, each whole or not at all: first the
@@ -1261,22 +1557,30 @@ export class Files {
    */
   weigh(most: number): boolean {
     const { db, meta } = this.state;
-    const waiting = `kind = 'file' AND lot > 0 AND (held = ${MUCH} OR (held = 0 AND lot > $got AND bytes > $got))${this.#not(() => true)}`;
-    const { bytes } = db.query<{ bytes: number | null }, { got: number }>(`SELECT sum(size) AS bytes FROM file WHERE ${waiting}`).get({ got: meta.got })!;
-    const over = (bytes ?? 0) - most;
+    const notPart = this.#not(() => true);
+    const much = `held = ${MUCH} AND kind = 'file' AND lot > 0${notPart}`;
+    const unsent = `lot > $got AND lot > 0 AND held = 0 AND kind = 'file' AND bytes > $got${notPart}`;
+    const muchBytes = db.query<{ bytes: number | null }, []>(`SELECT sum(size) AS bytes FROM file WHERE ${much}`).get()!.bytes ?? 0;
+    const unsentBytes = db.query<{ bytes: number | null }, { got: number }>(`SELECT sum(size) AS bytes FROM file WHERE ${unsent}`).get({ got: meta.got })!.bytes ?? 0;
+    const over = muchBytes + unsentBytes - most;
     if (over <= 0 && !db.query(`SELECT 1 FROM file WHERE held = ${MUCH} LIMIT 1`).get()) return false;
     let left: string | undefined;
     if (over > 0) {
       const sizes = new Map<string, number>();
-      for (const row of db.query<Row, { got: number }>(`SELECT * FROM file WHERE ${waiting}`).iterate({ got: meta.got })) {
+      const add = (row: Row) => {
         for (let path = pathOf(row); path; path = split(path).dir) sizes.set(path, (sizes.get(path) ?? 0) + row.size);
-      }
+      };
+      for (const row of db.query<Row, []>(`SELECT * FROM file WHERE ${much}`).iterate()) add(row);
+      for (const row of db.query<Row, { got: number }>(`SELECT * FROM file WHERE ${unsent}`).iterate({ got: meta.got })) add(row);
       for (const [path, size] of sizes) if (size >= over && (left === undefined || size < sizes.get(left)! || (size === sizes.get(left) && path.length > left.length))) left = path;
     }
     db.transaction(() => {
       const inLeft = `((dir = $dir AND name = $name) OR ${IN_IT})`;
       const where = left === undefined ? {} : { path: left, ...split(left) };
-      if (left !== undefined) db.query(`UPDATE file SET held = ${MUCH} WHERE ${waiting} AND ${inLeft}`).run({ got: meta.got, ...where });
+      if (left !== undefined) {
+        db.query(`UPDATE file SET held = ${MUCH} WHERE ${much} AND ${inLeft}`).run(where);
+        db.query(`UPDATE file SET held = ${MUCH} WHERE ${unsent} AND ${inLeft}`).run({ got: meta.got, ...where });
+      }
       const free = `UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${MUCH}${left === undefined ? "" : ` AND NOT ${inLeft}`}`;
       if (db.query(free).run({ lot: this.#next(), ...where }).changes) this.lot();
     })();

@@ -352,6 +352,7 @@ export class Place {
       await this.#files.alone(async () => {});
       for (const run of this.#runs.values()) run.over();
       try {
+        if (!this.#badFds.size && !this.#poisoned) this.#files.saveDeferred(this.options.files[0]!);
         this.#state.close(await this.#sync());
       } catch (error) {
         if (!isDiskFull(error)) throw error;
@@ -391,6 +392,14 @@ export class Place {
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
       if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete) {
+        try {
+          this.#state.ensureIndexes();
+          this.#files.saveDeferred(this.options.files[0]!);
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+        }
+      }
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.

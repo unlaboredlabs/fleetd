@@ -118,12 +118,20 @@ describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
     for (const name of ["source", last]) expect(saved.find(([path]) => path === name)?.[3]).toBe(statSync(a.file(name)).mtimeMs);
   }, 20_000);
 
-  test.each([folder + "/z", "packages/a"])("a new checkout in %s brings its files forward at command end", async (dir) => {
-    const { a } = await duringWalk();
+  test.each([folder + "/z", "packages/a"])("a new checkout in %s brings its files forward", async (dir) => {
+    const { a, next } = await duringWalk();
     const add = dir === "packages/a" ? "" : `git -C ${dir} add last`;
     a.begin("change", `set -e; git init -q ${dir}; echo EDITED > ${last}; ${add}`);
-    expect(await a.end("change")).toEqual(OK);
-    expect(a.has(last)).toBe("EDITED\n");
+    if (dir === "packages/a") {
+      expect(await a.end("change")).toEqual(OK);
+      expect(a.has(last)).toBe("EDITED\n");
+    } else {
+      expect(await a.end("change")).toEqual({ ...OK, left: "size" });
+      expect(a.op("change").end?.tools).toBe(true);
+      for (let i = 0; i < 20 && !a.op("change").home; i++) await next();
+      expect(a.op("change").home).toBe(true);
+      expect(a.has(last)).toBe("EDITED\n");
+    }
   }, 20_000);
 
   test.each(["replace the folder", "remove its parent"])("no comparison left after commands %s", async (why) => {
@@ -174,7 +182,6 @@ rm ${folder}/z/remove`);
     expect(await a.end("work")).toEqual({ ...OK, left: "size" });
     expect(a.op("work").end?.tools).toBe(true);
     expect(a.has("answer")).toBe("fresh");
-    expect(a.has(last)).toBe("LAST\n");
     expect(reads.has(a.file(folder + "/z/unchanged"))).toBe(false);
     expect(a.ran()).toEqual(["install", "work"]);
     for (let i = 0; i < 20 && !a.op("work").home; i++) await next();
@@ -539,6 +546,21 @@ for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
     await alike(a);
   }, 30_000);
 
+  test("an awake notice overflow while a folder is lazily deferred walks and watches new subdirectories in the foreground", async () => {
+    const { a, rested } = await sleep();
+    await a.open({ rested });
+    a.join();
+    // Overflow notices BEFORE next() has watched any subfolder inside node_modules.
+    const overflow = `${JSON.stringify(process.execPath)} -e 'const fs=require("node:fs"); fs.writeFileSync("o1","a"); fs.writeFileSync("o2","b"); for(let i=0;i<20000;i++) fs.utimesSync(i&1?"o1":"o2",i,i);'`;
+    a.begin("ov", `set -e; mkdir -p ${folder}/newpkg_waking && ${overflow}`);
+    await a.end("ov");
+    // The foreground overflow recovery must have watched the newly created subfolder.
+    a.begin("git", `set -e; git init -q ${folder}/newpkg_waking && echo important > ${folder}/newpkg_waking/tracked`);
+    expect(await a.end("git")).toEqual(OK);
+    expect(a.has(folder + "/newpkg_waking/tracked")).toBe("important\n");
+    await alike(a);
+  }, 30_000);
+
   test.each([false, true])("a refused edit in a tool folder survives a cut, cold wake (helper killed: %p), and reaches the keeper without gate", async (killHelper) => {
     const a = await setup();
     const rested = join(a.dir, "commands-rested");
@@ -640,22 +662,18 @@ git init -q
 echo node_modules/ > .gitignore
 mkdir -p ${folder}/z
 echo source > source
-echo iamfile > ${folder}/z/x
-for i in $(seq 1100); do echo "$i" > ${folder}/f$i; done`);
-    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+echo iamfile > ${folder}/z/x`);
+    expect(await a.end("install")).toEqual(OK);
     await a.gate();
     expect(a.has(folder + "/z/x")).toBe("iamfile\n");
 
-    // Replace file z/x with directory z/x/sub and touch 1100 files so everything enters LATER.
+    // Replace file z/x with directory z/x/sub/deep (1500 empty files: >1 MiB by entry count, zero-byte so cold scan keeps pre-wake lot).
     a.begin("replace", `set -e
 rm ${folder}/z/x
-mkdir -p ${folder}/z/x/sub
+mkdir -p ${folder}/z/x/sub/deep
 echo old > ${folder}/z/x/old
-for i in $(seq 1100); do echo "r$i" > ${folder}/f$i; done`);
+for i in $(seq 1500); do : > ${folder}/z/x/sub/deep/p$i; done`);
     expect(await a.end("replace")).toEqual({ ...OK, left: "size" });
-    // Drain one 1024-entry batch so <1 MiB (including dir z/x and z/x/sub) remains in LATER.
-    const n1 = a.keeper.gate(false, true, "next");
-    await waitFor(() => a.keeper.gated.has(n1), 5_000, "first tool batch");
     expect(a.has(folder + "/z/x")).toBe("iamfile\n");
 
     // Rest and cold wake.
@@ -668,8 +686,20 @@ for i in $(seq 1100); do echo "r$i" > ${folder}/f$i; done`);
 
     await a.open({ rested });
     a.keeper = new FakeKeeper(a.record, { tools: true });
-    a.join();
-    // Create a post-wake file inside the pre-wake LATER directory tree z/x/sub.
+    let pending = false;
+    let gatedTools = false;
+    a.join((head) => {
+      if (head.t === "ready") pending = !!head.tools;
+      if (head.t === "gated") gatedTools = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => pending, 5_000, "pending comparison on wake");
+    // Advance one comparison batch so lazy watches reach z/x/sub while node_modules stays deferred in #waking.
+    const n1 = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(n1), 5_000, "first wake compare batch");
+    expect(gatedTools).toBe(true);
+    expect(a.has(folder + "/z/x")).toBe("iamfile\n");
+    // Create a post-wake file inside the now-watched pre-wake LATER directory tree z/x/sub.
     a.begin("post", `echo fresh > ${folder}/z/x/sub/fresh`);
     expect(await a.end("post")).toEqual({ ...OK, left: "size" });
     // Before gate(), z/x must already be replaced with a dir on the keeper alongside z/x/sub/fresh.
@@ -1480,4 +1510,177 @@ echo LOCAL_V1 > ${last}`);
       await closePlace(false);
     }
   }, 30_000);
+
+  test("deferred subfolders are watched only when the comparison reaches them, and each watch precedes listing it", async () => {
+    const { a, rested, next } = await sleep();
+    const nmRoot = a.file(folder);
+    const nmSub = a.file(folder + "/z");
+    const isNm = (p: string) => p === nmRoot || p.startsWith(nmRoot + "/");
+    const hasCalls: string[] = [];
+    const subEvents: string[] = [];
+    const origHas = Tree.prototype.has;
+    const origNames = Tree.prototype.names;
+    const origWatch = Notices.prototype.watch;
+    using hasSpy = spyOn(Tree.prototype, "has").mockImplementation(function (this: Tree, dir, watchFn) {
+      if (isNm(dir)) hasCalls.push(dir);
+      return origHas.call(this, dir, watchFn);
+    });
+    using watchSpy = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, dir, held) {
+      if (dir === nmSub) subEvents.push("watch");
+      return origWatch.call(this, dir, held);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, dir, firstFn) {
+      const out = origNames.call(this, dir, firstFn);
+      if (dir === nmSub) subEvents.push("listed");
+      return out;
+    });
+
+    await a.open({ rested });
+    // Cold wake watches only the deferred folder root, never its subdirectories.
+    expect(hasCalls).toEqual([nmRoot]);
+    expect(subEvents).toEqual([]);
+    a.join();
+    a.begin("first", "cat source > answer");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.op("first").end?.tools).toBe(true);
+    expect(hasCalls).toEqual([nmRoot]);
+    expect(subEvents).toEqual([]);
+
+    // Stepping the background comparison watches `z` right before listing it.
+    for (let i = 0; i < 30 && !a.op("first").home; i++) await next();
+    expect(a.op("first").home).toBe(true);
+    expect(subEvents).toEqual(["watch", "listed"]);
+    hasSpy.mockRestore();
+    watchSpy.mockRestore();
+    namesSpy.mockRestore();
+    await alike(a);
+  }, 20_000);
+
+  test("writing to a source file through a hard link in an unwatched deferred subfolder is caught at command end and blocks stale incoming edits", async () => {
+    const { a, rested, next } = await sleep();
+    await a.open({ rested });
+    a.join();
+
+    // Command creates, writes through, and removes a hard link inside unwatched `z` before ending.
+    a.begin("ephemeral", `set -e
+ln source ${folder}/z/hardlink
+echo EPHEMERAL > ${folder}/z/hardlink
+rm ${folder}/z/hardlink`);
+    expect(await a.end("ephemeral")).toEqual({ ...OK, left: "size" });
+    expect(a.op("ephemeral").end?.tools).toBe(true);
+    expect(a.has("source")).toBe("EPHEMERAL\n");
+
+    // While a command holds no watch on `z` and writes to `source` via a hard link there, a stale incoming edit must be refused.
+    const readyFlag = a.file(".hardlink-written");
+    const releaseFlag = a.file(".hardlink-release");
+    a.begin("concurrent", `set -e
+ln source ${folder}/z/hardlink2
+echo FROM_CMD > ${folder}/z/hardlink2
+rm ${folder}/z/hardlink2
+: > ${readyFlag}
+while [ ! -f ${releaseFlag} ]; do sleep 0.02; done`);
+    await waitFor(() => existsSync(readyFlag), 5_000, "hardlink written");
+    const beforeUs = a.record.us;
+    a.edit({ [a.file("source")]: "STALE\n" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "incoming edit answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file("source")]);
+    writeFileSync(releaseFlag, "");
+    expect(await a.end("concurrent")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("FROM_CMD\n");
+    for (let i = 0; i < 30 && !a.op("concurrent").home; i++) await next();
+    expect(a.op("concurrent").home).toBe(true);
+    await alike(a);
+  }, 25_000);
+
+  test("existing databases build lazy indexes and cached deferred metadata before sleep without blocking the first command", async () => {
+    const { a, rested, next } = await sleep();
+    const dbPath = join(a.options.state, "state.sqlite");
+    const workMost = { bytes: 1 << 30, things: 500_000 };
+    // Simulate a pre-upgrade cold database with none of the lazy indexes and no cached deferred list.
+    {
+      const db = new Database(dbPath);
+      db.run("DROP INDEX IF EXISTS file_git");
+      db.run("DROP INDEX IF EXISTS file_stays");
+      db.run("DROP INDEX IF EXISTS file_gone");
+      db.run("UPDATE meta SET deferred = ''");
+      db.close();
+    }
+
+    await a.open({ rested, workMost });
+    const [ours, theirs] = link();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    a.begin("first", "echo edited > source");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("edited\n");
+    // The first command never waits for index creation on an existing database.
+    {
+      const db = new Database(dbPath, { readonly: true });
+      const idx = db
+        .query<{ c: number }, []>("SELECT count(*) AS c FROM sqlite_schema WHERE type = 'index' AND name IN ('file_git', 'file_stays', 'file_gone')")
+        .get()!.c;
+      db.close();
+      expect(idx).toBe(0);
+    }
+
+    // Putting the computer to rest builds the partial indexes and caches `meta.deferred`.
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest builds lazy indexes");
+    await a.place.close();
+    {
+      const db = new Database(dbPath);
+      const idx = db
+        .query<{ c: number }, []>("SELECT count(*) AS c FROM sqlite_schema WHERE type = 'index' AND name IN ('file_git', 'file_stays', 'file_gone')")
+        .get()!.c;
+      const deferred = db.query<{ deferred: string }, []>("SELECT deferred FROM meta").get()!.deferred;
+      expect(idx).toBe(3);
+      expect(JSON.parse(deferred).map((d: { path: string }) => d.path).sort()).toEqual([a.file(folder), a.file("vendor")].sort());
+      db.run("UPDATE meta SET kernel = 'before-second'");
+      db.close();
+    }
+
+    // On the next cold wake, neither opening, nor the first command's edit, nor an incoming edit runs a full-table scan on `file`.
+    const fullScans: string[] = [];
+    let checking = true;
+    const origQuery = Database.prototype.query;
+    using querySpy = spyOn(Database.prototype, "query").mockImplementation((function (this: Database, sql: string) {
+      const stmt = origQuery.call(this, sql);
+      if (/\bFROM\s+file\b/i.test(sql) && !/EXPLAIN/i.test(sql)) {
+        const obj = stmt as unknown as Record<string, unknown>;
+        for (const fn of ["all", "get", "run", "iterate"] as const) {
+          const orig = obj[fn];
+          if (typeof orig === "function") {
+            obj[fn] = (...args: unknown[]) => {
+              if (checking) {
+                const ex = this.prepare(`EXPLAIN QUERY PLAN ${sql}`);
+                try {
+                  const plan = ex.all(...(args as [])) as { detail: string }[];
+                  if (plan.some((p) => p.detail === "SCAN file")) fullScans.push(sql.replace(/\s+/g, " ").trim());
+                } finally {
+                  ex.finalize();
+                }
+              }
+              return (orig as (...a: unknown[]) => unknown).apply(stmt, args);
+            };
+          }
+        }
+      }
+      return stmt;
+    }) as Database["query"]);
+
+    await a.open({ rested, workMost });
+    a.join();
+    a.begin("second", "echo edited2 > source");
+    expect(await a.end("second")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source")).toBe("edited2\n");
+    a.edit({ [a.file("source")]: "incoming\n" });
+    await waitFor(() => a.has("source") === "incoming\n", 5_000, "incoming applied");
+    checking = false;
+    querySpy.mockRestore();
+    expect(fullScans).toEqual([]);
+
+    for (let i = 0; i < 30 && !a.op("second").home; i++) await next();
+    expect(a.op("second").home).toBe(true);
+    await alike(a);
+  }, 25_000);
 });
