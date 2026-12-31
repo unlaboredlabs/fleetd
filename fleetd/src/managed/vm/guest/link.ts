@@ -8,6 +8,7 @@
 import { Duplex } from "node:stream";
 import { CHUNK, Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
 import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret, type Space } from "../../../shared/managed/machine.ts";
+import { receive } from "../../hands/socket.ts";
 
 /** What does the questions, and has the pairs' ends. */
 export type Asked = {
@@ -148,19 +149,26 @@ export function linked(near: Duplex) {
     // While the stream is behind, whoever sends is held: a helper with many files to tell of waits here.
     send: (bytes: Uint8Array): void | Promise<void> => {
       if (near.writableEnded || near.destroyed || near.write(bytes)) return;
-      return new Promise<void>((go) => void near.once("drain", go).once("close", go));
+      return new Promise<void>((resolve) => {
+        const go = () => {
+          near.off("drain", go).off("close", go);
+          resolve();
+        };
+        near.once("drain", go).once("close", go);
+      });
     },
     close: () => {
       near.removeAllListeners("data").resume();
       near.end();
     },
-    listen: (on: { bytes(chunk: Uint8Array): void; closed(): void }) => {
+    listen: (on: { bytes(chunk: Uint8Array): void | Promise<void>; closed(): void }) => {
       const closed = () => {
         if (over) return;
         over = true;
         on.closed();
       };
-      near.on("data", on.bytes).on("end", closed).on("close", closed);
+      near.on("end", closed).on("close", closed);
+      receive(near, on.bytes);
     },
   };
 }
