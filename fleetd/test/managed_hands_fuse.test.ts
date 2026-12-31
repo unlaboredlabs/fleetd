@@ -107,7 +107,8 @@ async function standalone(opts: { mapped?: () => number[]; room?: (essential: bo
   return { dir, work, stateDir, bin, aside, state, tree, notices, files, incoming, entry, applyLot, collectOutgoing, close, file: (rel: string) => join(work, rel) };
 }
 
-/** Snapshots regular files and symlinks in a local git checkout for sending real commit diffs. */
+/** Snapshots regular files and symlinks in a local git checkout for sending real commit diffs.
+ * Commits disable automatic maintenance so .git/objects/maintenance.lock can't disappear mid-walk. */
 function snapCheckout(root: string): Map<string, { kind: "file" | "link"; data: Uint8Array; mode: number }> {
   const out = new Map<string, { kind: "file" | "link"; data: Uint8Array; mode: number }>();
   const walk = (rel: string) => {
@@ -974,7 +975,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
     writeFileSync(join(mirror, "tracked"), "initial\n");
     writeFileSync(join(mirror, "untracked"), "local-1\n");
     expect(Bun.spawnSync(["git", "add", "tracked"], { cwd: mirror, env }).exitCode).toBe(0);
-    expect(Bun.spawnSync(["git", "commit", "-qm", "first"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qm", "first"], { cwd: mirror, env }).exitCode).toBe(0);
     const snap1 = snapCheckout(mirror);
     expect(await h.applyLot(diffEntries(h.work, new Map(), snap1))).toEqual([]);
     const ownBefore = h.state.meta.own;
@@ -982,7 +983,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
     // Second commit on the keeper side, modifying tracked, untracked, .git/index, refs/heads/main, logs.
     writeFileSync(join(mirror, "tracked"), "committed-v2\n");
     writeFileSync(join(mirror, "untracked"), "local-2\n");
-    expect(Bun.spawnSync(["git", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
     const head2 = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: mirror, env }).stdout.toString().trim();
     const snap2 = snapCheckout(mirror);
 
@@ -2746,7 +2747,7 @@ describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2n
     rmSync(join(mirror, ".git/hooks"), { recursive: true, force: true });
     writeFileSync(join(mirror, "base"), "v1\n");
     expect(Bun.spawnSync(["git", "add", "base"], { cwd: mirror, env }).exitCode).toBe(0);
-    expect(Bun.spawnSync(["git", "commit", "-qm", "initial"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qm", "initial"], { cwd: mirror, env }).exitCode).toBe(0);
     const snap1 = snapCheckout(mirror);
 
     // Send lots through a raw link to Place (split into small pieces under LIMITS).
@@ -2792,7 +2793,7 @@ describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2n
 
     // Commit 2: edits `base`, `.git/index`, `.git/refs/heads/main`, logs, new object.
     writeFileSync(join(mirror, "base"), "v2-committed\n");
-    expect(Bun.spawnSync(["git", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
     const head2 = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: mirror, env }).stdout.toString().trim();
     const snap2 = snapCheckout(mirror);
     const lot2 = diffEntries(at.work, snap1, snap2);

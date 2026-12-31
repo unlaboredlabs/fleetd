@@ -2,7 +2,7 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { concat } from "../src/shared/bytes.ts";
-import { type Entry, type Lot, under } from "../src/shared/managed/files.ts";
+import type { Entry, Lot } from "../src/shared/managed/files.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { type Framed, Reader } from "../src/shared/managed/wire.ts";
 import type { FakeRecord, LinkEnd } from "./fake-managed.ts";
@@ -78,8 +78,13 @@ export class Copy {
       return;
     }
     if (entry.part?.[0]) return void (have!.data = concat(have!.data, data));
-    if (kind !== "dir" || have?.entry.kind !== "dir") for (const one of [...this.#entries.keys()]) if (under(one, [path])) this.#entries.delete(one);
-    if (kind === "gone") return;
+    // We record every parent below root. Only replacing a folder can orphan children,
+    // so adding thousands of new files needn't scan the whole copy for each one.
+    if (kind !== "dir" && (have?.entry.kind === "dir" || path === this.root)) {
+      const prefix = `${path}/`;
+      for (const one of this.#entries.keys()) if (one.startsWith(prefix)) this.#entries.delete(one);
+    }
+    if (kind === "gone") return void this.#entries.delete(path);
     for (let dir = path; (dir = dir.slice(0, dir.lastIndexOf("/"))) !== this.root; ) {
       if (this.#entries.get(dir)?.entry.kind !== "dir") this.#entries.set(dir, { entry: { path: dir, kind: "dir", mode: 0o755, size: 0 }, data: new Uint8Array(0) });
     }
