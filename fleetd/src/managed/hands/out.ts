@@ -1,7 +1,7 @@
 // Our lots on their way out. None is kept: a lot is a number and what the index says has changed since the one the keeper
 // has, read from the disk as it goes. So a file that a command wrote ten times goes once, and after a cut link one lot
 // has all that the keeper lacks.
-import { readSync, type Stats } from "node:fs";
+import { fstatSync, readSync, type Stats } from "node:fs";
 import type { Entry, Lot } from "../../shared/managed/files.ts";
 import { type Framed, LIMITS } from "../../shared/managed/wire.ts";
 import type { Files, Row } from "./files.ts";
@@ -18,10 +18,6 @@ const ENTRY_HEAD = 120;
 const TURN_MS = 8;
 
 const EMPTY = Buffer.alloc(0);
-
-type Identity = Pick<Stats, "ino" | "size" | "mtimeMs" | "ctimeMs">;
-const sameIdentity = (a: Identity, b: Identity): boolean =>
-  a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 
 /** Up to `size` bytes from `offset` (or the current file offset when null). */
 function read(fd: number, size: number, kind: CallKind, offset: number | null = null): Uint8Array {
@@ -86,36 +82,50 @@ function attempt<T>(work: () => T): T | undefined {
   }
 }
 
+function readPiece(file: { fd: number; stat: Stats }, offset: number, want: number, kind: CallKind, stat: boolean): { bytes: Uint8Array; post?: Stats } | undefined {
+  let err: unknown;
+  try {
+    const bytes = read(file.fd, want, kind, offset);
+    return { bytes, post: stat && bytes.length === want ? traced("fstat", kind, () => fstatSync(file.fd), shortFd(file.fd)) : undefined };
+  } catch (e) {
+    err = e;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  } finally {
+    closeAfter(file.fd, kind, err);
+  }
+}
+
 function* hashChunks(open: () => { fd: number; stat: Stats } | undefined, kind: CallKind): Generator<void, string | undefined> {
-  let ident: Identity | undefined;
+  let ino: number | undefined;
+  let size = 0;
+  let post0: Stats | undefined;
   let hash = 0n;
-  let offset = 0;
-  for (;;) {
+  for (let offset = 0; ; ) {
     const file = open();
     if (!file) return undefined;
-    let err: unknown;
-    let more = false;
-    try {
-      const { stat } = file;
-      if (!ident) {
-        ident = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-        if (ident.size === 0) return "0";
-      } else if (!sameIdentity(ident, stat)) {
-        return undefined;
+    if (ino === undefined) {
+      ({ ino, size } = file.stat);
+      if (size === 0) {
+        closeAfter(file.fd, kind, undefined);
+        return "0";
       }
-      const want = Math.min(ident.size - offset, HASH_BYTES);
-      const some = read(file.fd, want, kind, offset);
-      if (some.length !== want) return undefined;
-      hash = hashed(some, hash);
-      offset += some.length;
-      more = offset < ident.size;
-    } catch (e) {
-      err = e;
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw e;
-    } finally {
-      closeAfter(file.fd, kind, err);
+    } else if (file.stat.ino !== ino) {
+      closeAfter(file.fd, kind, undefined);
+      return undefined;
     }
+    const want = Math.min(size - offset, HASH_BYTES);
+    const more = offset + want < size;
+    const got = readPiece(file, offset, want, kind, (offset === 0 && more) || (!more && offset > 0));
+    if (!got || got.bytes.length !== want) return undefined;
+    if (offset === 0 && more) {
+      if (got.post!.size !== size) return undefined;
+      post0 = got.post;
+    } else if (!more && post0 && (got.post!.size !== size || got.post!.mtimeMs !== post0.mtimeMs || got.post!.ctimeMs !== post0.ctimeMs)) {
+      return undefined;
+    }
+    hash = hashed(got.bytes, hash);
+    offset += want;
     yield;
     if (!more) return hash.toString(16);
   }
@@ -142,9 +152,9 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   } finally {
     try {
       if (!isBadFd(caught)) files.heal();
-      else tree.forget();
+      else tree.forget(caught);
     } catch (e) {
-      tree.forget();
+      tree.forget(caught ?? e);
       if (caught === undefined) throw e;
     }
   }
@@ -173,11 +183,11 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
     return out;
   };
   const resume = (): void => {
-    files.markSlice();
     until = performance.now() + TURN_MS;
   };
   const send = function* (): Generator<Framed<Lot>, void> {
     yield cut(false);
+    tree.forget();
     resume();
   };
   const entryHead = (path: string): number => Buffer.byteLength(JSON.stringify(path)) + ENTRY_HEAD;
@@ -191,6 +201,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
     head += entryHead(entry.path);
   };
 
+  tree.forget();
   resume();
   for (const path of files.changes(lot.after)) {
     if (performance.now() >= until) {
@@ -230,81 +241,63 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       const first = tree.open(path);
       if (first?.stat.ino !== row.ino || first.stat.mtimeMs !== row.mtime || first.stat.size !== row.size) files.unsure(row);
       if (!first) continue;
-      const { ino, size, mtimeMs, ctimeMs, mode } = first.stat;
-      const ident: Identity = { ino, size, mtimeMs, ctimeMs };
+      const { ino, size, mtimeMs, mode } = first.stat;
+      // A running build can outgrow its share between the scan and this open. The next look weighs it again.
+      if (files.work && size > row.size) {
+        closeAfter(first.fd, "file", undefined);
+        continue;
+      }
       const parts = Math.max(Math.ceil(size / PIECE_BYTES), 1);
       const want0 = Math.min(size, PIECE_BYTES);
-      let firstBytes: Uint8Array = EMPTY;
-      let err: unknown;
-      let skipped = false;
-      try {
-        // A running build can outgrow its share between the scan and this open. The next look weighs it again.
-        if (files.work && size > row.size) skipped = true;
-        else firstBytes = read(first.fd, want0, "file", 0);
-      } catch (e) {
-        err = e;
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-          files.unsure(row);
-          skipped = true;
-        } else throw e;
-      } finally {
-        closeAfter(first.fd, "file", err);
+      const got0 = readPiece(first, 0, want0, "file", parts > 1);
+      if (!got0) {
+        files.unsure(row);
+        continue;
       }
-      if (skipped) continue;
       const entry = { path, kind: "file" as const, mode: mode & 0o777, mtime: Math.round(mtimeMs) };
       if (needsCut(path, size)) yield* send();
       const keep = files.hashed(row, size);
-      let changed = firstBytes.length < want0;
+      let changed = got0.bytes.length < want0;
       if (changed) files.unsure(row);
       let hash: string | null = null;
       if (parts === 1) {
-        if (keep && !changed) hash = hashBytes(firstBytes);
-        add({ ...entry, size: firstBytes.length }, firstBytes);
+        if (keep && !changed) hash = hashBytes(got0.bytes);
+        add({ ...entry, size: got0.bytes.length }, got0.bytes);
       } else {
-        const hasher = keep && !changed ? new ContentHash() : undefined;
-        hasher?.push(firstBytes);
-        add({ ...entry, size: firstBytes.length, part: [0, parts] }, firstBytes);
-        firstBytes = EMPTY;
+        const post0 = got0.post;
+        let hashOk = keep && !changed && post0?.size === size;
+        const hasher = hashOk ? new ContentHash() : undefined;
+        hasher?.push(got0.bytes);
+        add({ ...entry, size: got0.bytes.length, part: [0, parts] }, got0.bytes);
+        got0.bytes = EMPTY;
         yield* send();
         for (let part = 1; part < parts; part++) {
           const want = Math.min(size - part * PIECE_BYTES, PIECE_BYTES);
           let some: Uint8Array = EMPTY;
           if (!changed) {
             const next = tree.open(path);
-            if (!next) {
+            if (!next || next.stat.ino !== ino) {
+              if (next) closeAfter(next.fd, "file", undefined);
               changed = true;
               files.unsure(row);
             } else {
-              let nextErr: unknown;
-              try {
-                if (!sameIdentity(ident, next.stat)) {
-                  changed = true;
-                  files.unsure(row);
-                } else {
-                  some = read(next.fd, want, "file", part * PIECE_BYTES);
-                  if (some.length < want) {
-                    changed = true;
-                    files.unsure(row);
-                  }
-                }
-              } catch (e) {
-                nextErr = e;
-                if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-                  changed = true;
-                  files.unsure(row);
-                  some = EMPTY;
-                } else throw e;
-              } finally {
-                closeAfter(next.fd, "file", nextErr);
+              const got = readPiece(next, part * PIECE_BYTES, want, "file", part === parts - 1 && hashOk);
+              if (!got || got.bytes.length < want) {
+                changed = true;
+                files.unsure(row);
+                some = got?.bytes ?? EMPTY;
+              } else {
+                some = got.bytes;
+                if (got.post && post0 && (got.post.size !== post0.size || got.post.mtimeMs !== post0.mtimeMs || got.post.ctimeMs !== post0.ctimeMs)) hashOk = false;
               }
             }
           }
           // One that changes or shrinks meanwhile has emptier parts, and comes again.
-          if (!changed) hasher?.push(some);
+          if (!changed && hashOk) hasher?.push(some);
           add({ ...entry, size: some.length, part: [part, parts] }, some);
           if (part < parts - 1) yield* send();
         }
-        if (!changed) hash = hasher?.finish() ?? null;
+        if (!changed && hashOk) hash = hasher?.finish() ?? null;
       }
       none.add(path);
       if (hash) hashes.push({ row, hash });

@@ -250,7 +250,7 @@ export class Incoming {
       } catch (e) {
         if (isBadFd(e)) throw e;
         // A folder on the way may have gone in this moment: then the notices have it now.
-        this.tree.forget();
+        this.files.heal();
         if (denied(e) && this.#barred(path)) return false;
         if (tries === TRIES || !MOVED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
         this.files.notices.add(path, NAMED);

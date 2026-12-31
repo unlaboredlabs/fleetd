@@ -51,6 +51,8 @@ type Note = { path: string; ours?: Ours };
 type Ours = Pick<Stats, "ino" | "mtimeMs" | "mode">;
 /** To put something back. Each time it doesn't go, a command changed something on its way in the moment before. */
 const TRIES = 100;
+/** Per-slice bound on dead-directory heal attempts; any remaining suspects stay queued for the next slice. */
+const MAX_HEALS = 64;
 const NAME_BYTES = 255;
 /** `name`, or the `n`th one beside it. What is too long for that loses its last letters. */
 function beside(name: string, n: number): string {
@@ -67,9 +69,9 @@ const TURN_MS = 8;
 export class Tree {
   readonly #roots: { path: string; fd: number; id: FdCheck }[];
   /** The folder used last: files come folder by folder. */
-  #held: { path: string; root: string; fd: number } | undefined;
-  /** Non-root folders (with their non-root ancestors) opened since the last `takeOpened()`. */
-  readonly #opened = new Set<string>();
+  #held: { path: string; fd: number } | undefined;
+  /** Non-root folders whose closed descriptor was S_DEAD (along with their non-root ancestors). */
+  readonly #suspects = new Set<string>();
   readonly #user: User | undefined;
   readonly #bin: number;
   readonly #binId: FdCheck;
@@ -110,8 +112,8 @@ export class Tree {
         const fd = isBadFd(e) ? ebadfInfo(e)?.fd : undefined;
         if (fd !== undefined) avoid.add(fd);
       });
-      if (this.#held && avoid.has(this.#held.fd)) this.#held = undefined;
-      else this.forget();
+      if (this.#held && !avoid.has(this.#held.fd)) closeQuietly(this.#held.fd);
+      this.#held = undefined;
       for (const { id } of this.#roots) closeLongFd(id, avoid);
       closeLongFd(this.#binId, avoid);
     })());
@@ -123,25 +125,43 @@ export class Tree {
   }
 
   /** Folders may have moved: the next one is looked for anew. */
-  forget(): void {
+  forget(err?: unknown): void {
     const held = this.#held;
     this.#held = undefined;
-    closeQuietly(held?.fd);
+    if (held) this.#closeFolder(held.fd, held.path, err);
   }
 
-  /** Non-root folders (and their non-root ancestors) opened since the last call, clearing the set. */
-  takeOpened(): string[] {
-    if (!this.#opened.size) return [];
-    const out = [...this.#opened];
-    this.#opened.clear();
-    return out;
-  }
-
-  #recordOpened(path: string, root: string): void {
-    for (let at = path; at.length > root.length; at = split(at).dir) {
-      if (this.#opened.has(at)) break;
-      this.#opened.add(at);
+  #root(path: string): { path: string; fd: number; id: FdCheck } | undefined {
+    let best: { path: string; fd: number; id: FdCheck } | undefined;
+    for (const r of this.#roots) {
+      if ((path === r.path || path.startsWith(`${r.path}/`)) && (!best || r.path.length > best.path.length)) best = r;
     }
+    return best;
+  }
+
+  #markSuspect(path: string): void {
+    const root = this.#root(path);
+    if (!root) return;
+    for (let at = path; at.length > root.path.length; at = split(at).dir) this.#suspects.add(at);
+  }
+
+  /** Probes a held folder descriptor right before closing it; a dead inode queues `path` and its non-root ancestors. */
+  #closeFolder(fd: number, path: string, err?: unknown): void {
+    if (ebadfInfo(err)?.fd === fd && isBadFd(err)) return;
+    let probeErr: unknown = err;
+    if (!this.#roots.some((r) => r.path === path)) {
+      try {
+        if (this.#isDead(fd)) this.#markSuspect(path);
+      } catch (e) {
+        if (ebadfInfo(e)?.fd === fd && isBadFd(e)) {
+          if (err === undefined) throw e;
+          return;
+        }
+        if (probeErr === undefined) probeErr = e;
+      }
+    }
+    closeAfter(fd, "dir", probeErr);
+    if (err === undefined && probeErr !== undefined) throw probeErr;
   }
 
   get roots(): string[] {
@@ -189,7 +209,7 @@ export class Tree {
   }
 
   /** Holds the folder `path` below the folder `fd`. */
-  #below(fd: number, path: string, check: FdCheck, recordUnder?: string): number | undefined {
+  #below(fd: number, path: string, check: FdCheck, basePath: string): number | undefined {
     const kind: CallKind = path === "." ? "root" : "dir";
     try {
       return this.as(() => folderBeneath(fd, path, kind, check));
@@ -198,9 +218,10 @@ export class Tree {
     }
     // One on the way forbids it: from one to the next, as it may be the user's own.
     let at: number | undefined = fd;
-    let prefix = recordUnder;
+    let cur = basePath;
     for (const name of path.split("/")) {
       const from: number = at;
+      const fromPath = cur;
       let err: unknown;
       try {
         at = this.#call(() => folderBeneath(from, name, from === fd ? "root" : "dir", from === fd ? check : shortFd(from)), from, `${self(from)}/${name}`);
@@ -208,13 +229,10 @@ export class Tree {
         err = e;
         throw e;
       } finally {
-        if (from !== fd) closeAfter(from, "dir", err);
+        if (from !== fd) this.#closeFolder(from, fromPath, err);
       }
       if (at === undefined) return undefined;
-      if (prefix !== undefined && name !== ".") {
-        prefix = `${prefix}/${name}`;
-        this.#opened.add(prefix);
-      }
+      if (name !== ".") cur = `${cur}/${name}`;
     }
     return at;
   }
@@ -222,17 +240,14 @@ export class Tree {
   /** The folder `path` itself, held, or undefined when there is none. */
   #folder(path: string): number | undefined {
     if (this.#held?.path !== path) {
-      const root = this.#roots.find((r) => path === r.path || path.startsWith(`${r.path}/`));
+      const root = this.#root(path);
       if (!root) throw new BadMessage(`${path} isn't in a folder that is kept in step`);
       const fd = this.#below(root.fd, path.slice(root.path.length + 1) || ".", root.id, root.path);
       if (fd === undefined) return undefined;
       this.forget();
-      this.#held = { path, root: root.path, fd };
-      this.#recordOpened(path, root.path);
-    } else if (this.#held.path !== this.#held.root && !this.#opened.has(path)) {
-      this.#recordOpened(path, this.#held.root);
+      this.#held = { path, fd };
     }
-    return this.#held!.fd;
+    return this.#held.fd;
   }
 
   /** What is named `path`, from its folder, held. Undefined without that. */
@@ -298,15 +313,18 @@ export class Tree {
       if (isCode(e, "ENOENT", "ENOTDIR")) return undefined;
       throw e;
     }
+    let isDir = false;
     try {
       const stat = traced("fstat", "file", () => fstatSync(held), shortFd(held));
       if (stat.isFile()) return { held, stat };
+      isDir = stat.isDirectory();
     } catch (e) {
       closeAfter(held, "file", e);
       if (isCode(e, "ENOENT")) return undefined;
       throw e;
     }
-    traced("close", "file", () => closeSync(held), shortFd(held));
+    if (isDir) this.#closeFolder(held, path);
+    else traced("close", "file", () => closeSync(held), shortFd(held));
     return undefined;
   }
 
@@ -339,22 +357,46 @@ export class Tree {
     return user.as(() => probeDeadDir(child, check), true) === "dead";
   }
 
+  /** Releases any held folder and heals suspected dead directories from the top down, bounded per call. */
+  healSuspects(onHealed?: (path: string) => void): void {
+    this.forget();
+    if (!this.#suspects.size) return;
+    const stuck = new Set<string>();
+    for (let n = 0; n < MAX_HEALS && this.#suspects.size; n++) {
+      let path = "";
+      for (const one of this.#suspects) if (!path || one.length < path.length) path = one;
+      this.#suspects.delete(path);
+      const result = this.#healOne(path);
+      if (result === "healed") {
+        this.#suspects.add(path);
+        onHealed?.(path);
+      } else if (result === "stuck") {
+        this.#suspects.delete(path);
+        stuck.add(path);
+      } else if (result === "unhealable") this.#suspects.delete(path);
+    }
+    for (const path of stuck) this.#suspects.add(path);
+  }
+
   /** If `path` is a dead (S_DEAD) directory left by FUSE node-ID reuse, removes it and recreates it with the same
-   * mode and owner. Never touches a living directory or follows symlinks. Returns true if a dead directory was removed.
-   * When `beforeReopen` is given, calls it right after recreating and before reopening the directory for chown/chmod. */
-  heal(path: string, beforeReopen?: () => void): boolean {
+   * mode and owner. Never touches a living directory or follows symlinks. Returns true if a dead directory was removed. */
+  heal(path: string): boolean {
+    return this.#healOne(path) === "healed";
+  }
+
+  #healOne(path: string): "healed" | "done" | "stuck" | "unhealable" {
+    const root = this.#root(path);
+    if (!root || root.path === path) return "done";
     const { dir, name } = split(path);
-    const root = this.#roots.find((r) => path.startsWith(`${r.path}/`));
-    if (!root) return false;
     const rel = dir.slice(root.path.length + 1);
     let parent: number | undefined;
     try {
-      parent = rel ? this.#below(root.fd, rel, root.id) : root.fd;
+      parent = rel ? this.#below(root.fd, rel, root.id, root.path) : root.fd;
     } catch (e) {
-      if (denied(e)) return false;
+      if (denied(e)) return "done";
       throw e;
     }
-    if (parent === undefined) return false;
+    if (parent === undefined) return "done";
     const parentCheck = rel ? shortFd(parent) : root.id;
     let parentErr: unknown;
     try {
@@ -363,10 +405,10 @@ export class Tree {
       try {
         child = this.#call(() => folderBeneath(parent, name, "dir", parentCheck), parent, at);
       } catch (e) {
-        if (denied(e)) return false;
+        if (denied(e)) return "done";
         throw e;
       }
-      if (child === undefined) return false;
+      if (child === undefined) return "done";
       let dead = false;
       let st: Stats | undefined;
       let childErr: unknown;
@@ -380,39 +422,41 @@ export class Tree {
         }
       } catch (e) {
         childErr = e;
-        if (denied(e) || isCode(e, "ENOENT")) return false;
+        if (denied(e)) return "unhealable";
+        if (isCode(e, "ENOENT")) return "done";
         throw e;
       } finally {
-        closeAfter(child, "dir", childErr);
+        this.#closeFolder(child, path, childErr);
       }
-      if (!dead || !st) return false;
+      if (!dead || !st) return "done";
       const owner = this.#user?.owner;
-      if (owner && !owner.sudo && st.uid !== owner.uid) return false;
+      if (owner && !owner.sudo && st.uid !== owner.uid) return "unhealable";
       const who = owner?.sudo ? { uid: st.uid, gid: st.gid } : undefined;
       try {
         this.#call(() => traced("rmdir", "dir", () => rmdirSync(at), parentCheck), parent, at);
       } catch (e) {
-        if (denied(e) || isCode(e, "ENOENT", "ENOTDIR", "ENOTEMPTY", "EEXIST", "EBUSY", "EROFS")) return false;
+        if (isCode(e, "ENOENT", "ENOTDIR")) return "done";
+        if (isCode(e, "ENOTEMPTY", "EEXIST", "EBUSY")) return "stuck";
+        if (denied(e) || isCode(e, "EROFS")) return "unhealable";
         throw e;
       }
       const mode = st.mode & 0o7777;
       try {
         this.#callAs(who, () => traced("mkdir", "dir", () => mkdirSync(at, mode & 0o777), parentCheck), parent);
       } catch (e) {
-        if (denied(e) || isCode(e, "EEXIST", "ENOENT", "ENOTDIR", "EROFS")) return true;
+        if (denied(e) || isCode(e, "EEXIST", "ENOENT", "ENOTDIR", "EROFS")) return "healed";
         throw e;
       }
       let made: Stats | undefined;
       try {
         made = this.#call(() => traced("lstat", "dir", () => lstatSync(at, { throwIfNoEntry: false }), parentCheck), parent);
       } catch (e) {
-        if (denied(e)) return true;
+        if (denied(e)) return "healed";
         throw e;
       }
       const fixOwner = !!who && !!made?.isDirectory() && (made.uid !== st.uid || made.gid !== st.gid);
       const fixMode = !!made?.isDirectory() && (made.mode & 0o7777) !== mode;
       if (fixOwner || fixMode) {
-        beforeReopen?.();
         let madeFd: number | undefined;
         try {
           madeFd = this.#call(() => folderBeneath(parent, name, "dir", parentCheck), parent, at);
@@ -428,16 +472,16 @@ export class Tree {
             madeErr = e;
             if (!denied(e) && !isCode(e, "ENOENT")) throw e;
           } finally {
-            closeAfter(madeFd, "dir", madeErr);
+            this.#closeFolder(madeFd, path, madeErr);
           }
         }
       }
-      return true;
+      return "healed";
     } catch (e) {
       parentErr = e;
       throw e;
     } finally {
-      if (rel) closeAfter(parent, "dir", parentErr);
+      if (rel) this.#closeFolder(parent, dir, parentErr);
     }
   }
 
@@ -550,6 +594,10 @@ export class Tree {
             return;
           } catch (e) {
             if (!isCode(e, "EEXIST", "ENOENT", "ENOTDIR")) throw e;
+            if (isCode(e, "ENOENT", "ENOTDIR")) {
+              this.forget(e);
+              this.healSuspects();
+            }
           }
         }
       }
@@ -566,27 +614,27 @@ export class Tree {
   /** What was taken goes for good if it is all `known`, and back if not, where only ours may be left of it. True if it went. */
   *#judge(note: Note, known: Known, pin = false): Generator<void, boolean> {
     const dir = split(note.path).dir;
-    let folder: number | undefined;
+    let folder: { fd?: number } | undefined;
     let err: unknown;
     try {
       const all = yield* known(note.path, this.#inBin(TAKEN));
       if (all) this.#discard();
-      else {
-        if (pin && this.#held?.path === dir) folder = this.#letGo();
-        this.#back(note, folder);
-      }
+      else this.#back(note, (folder = pin && this.#held?.path === dir ? { fd: this.#letGo() } : undefined));
       return all;
     } catch (e) {
       err = e;
       throw e;
     } finally {
-      if (folder !== undefined) {
-        if (!(ebadfInfo(err)?.fd === folder && isBadFd(err))) closeQuietly(folder);
-      } else if (pin && this.#held?.path === dir) {
-        if (!(ebadfInfo(err)?.fd === this.#held.fd && isBadFd(err))) this.forget();
-        else this.#held = undefined;
-      }
+      this.#releasePin(folder, dir, err);
+      if (pin && this.#held?.path === dir) this.forget(err);
     }
+  }
+
+  #releasePin(pinned: { fd?: number } | undefined, dir: string, err?: unknown): void {
+    const fd = pinned?.fd;
+    if (fd === undefined) return;
+    pinned!.fd = undefined;
+    this.#closeFolder(fd, dir, err);
   }
 
   #discard(): void {
@@ -596,13 +644,12 @@ export class Tree {
   }
 
   /** Moves a command's entry from `from` (in bin) back to `path` or beside whatever is there, never overwriting. */
-  #place(from: string, path: string, folder?: number): void {
+  #place(from: string, path: string, pinned?: { fd?: number }): void {
     const { dir, name } = split(path);
-    let pinned = folder;
     for (let tries = 1, n = 0; this.peek(from); tries++) {
       if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
       try {
-        const into = pinned ?? this.#folder(this.#again(dir));
+        const into = pinned?.fd ?? this.#folder(this.#again(dir));
         if (into === undefined) continue;
         const at = `${self(into)}/${beside(name, n)}`;
         try {
@@ -613,23 +660,24 @@ export class Tree {
         }
       } catch (e) {
         if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
-        pinned = undefined;
-        this.forget();
+        this.#releasePin(pinned, dir, e);
+        this.forget(e);
+        if (isCode(e, "ENOENT", "ENOTDIR")) this.healSuspects();
       }
     }
   }
 
   /** Puts what was taken back to its place, or beside what a command has put there since, in the `folder` it was in,
    * wherever that is by now. What stays is ours, if no command changed it, or nothing. */
-  #back({ path, ours }: Note, folder?: number): void {
+  #back({ path, ours }: Note, pinned?: { fd?: number }): void {
     const { dir, name } = split(path);
     const taken = this.#inBin(TAKEN);
     const swap = this.#inBin(SWAP);
-    let pinned = folder;
     for (let tries = 1, n = 0; this.peek(taken) && !this.#isOurs(taken, this.#bin, ours); tries++) {
       if (tries - n > TRIES) throw new Error(`what was ${path} can't be put back`);
+      let targetDir = dir;
       try {
-        const into = pinned ?? this.#folder(this.#again(dir));
+        const into = pinned?.fd ?? this.#folder((targetDir = this.#again(dir)));
         if (into === undefined) continue;
         const target = beside(name, n);
         const at = `${self(into)}/${target}`;
@@ -648,7 +696,7 @@ export class Tree {
           // Without EXCHANGE (e.g. on FUSE), move `at` out to `swap` first and verify it is still ours before placing `taken`.
           this.#call(() => rename(at, swap, NOREPLACE, "entry", this.#binId), into, at);
           if (!this.#isOurs(swap, this.#bin, ours)) {
-            this.#place(swap, `${dir}/${target}`, pinned);
+            this.#place(swap, `${targetDir}/${target}`, pinned);
             n++;
             continue;
           }
@@ -679,8 +727,9 @@ export class Tree {
       } catch (e) {
         if (!isCode(e, "ENOENT", "ENOTDIR", "EEXIST")) throw e;
         // Ours went from there in this moment, or the folder did.
-        pinned = undefined;
-        this.forget();
+        this.#releasePin(pinned, dir, e);
+        this.forget(e);
+        if (isCode(e, "ENOENT", "ENOTDIR")) this.healSuspects();
       }
     }
   }
@@ -796,7 +845,7 @@ export class Tree {
         }
         if (isCode(e, "ENOENT", "ENOTDIR")) {
           this.as(() => traced("rename", "bin", () => renameSync(stage, from), this.#binId));
-          yield* this.#judge(note, known, true);
+          if (yield* this.#judge(note, known, true)) this.healSuspects();
           throw e;
         }
         if (!isBadFd(e)) {

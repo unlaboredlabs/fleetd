@@ -231,21 +231,24 @@ export function rename(from: string, to: string, how: typeof NOREPLACE | typeof 
   }
 }
 
+const HEAD = new Uint32Array([0x20080522, 0]);
 const S_IFCHR = 0o020000;
 const CAP_MKNOD = 1 << 27;
 /** Non-zero char device number: 0:0 is WHITEOUT_DEV, which bypasses CAP_MKNOD. */
 const PROBE_DEV = 259n;
-const PROBE_ENTRY = ".fleetd-dead-probe";
+/** Exceeds FUSE_NAME_MAX (1024) and NAME_MAX (255), so living dirs fail with ENAMETOOLONG in-kernel without a lookup. */
+const PROBE_ENTRY = "a".repeat(1100);
 const PROBE_NAME = Buffer.from(`${PROBE_ENTRY}\0`);
+const PROBE_CAPS = new Uint32Array(6);
 
-/** Checks whether a held directory descriptor is S_DEAD without creating anything in a living directory:
- * without CAP_MKNOD, the kernel checks IS_DEADDIR (ENOENT) before rejecting char-device creation (EPERM). */
+/** Checks whether a held directory descriptor is S_DEAD without creating anything or hitting the filesystem:
+ * the kernel checks IS_DEADDIR (ENOENT) before rejecting the overlong name (ENAMETOOLONG) or missing CAP_MKNOD (EPERM). */
 export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "alive" {
+  if (libc().capget(ptr(HEAD), ptr(PROBE_CAPS)) !== 0) throw new Error("this process's rights can't be read");
   let saved: Uint32Array | undefined;
-  const caps = capabilities();
-  if (caps[0]! & CAP_MKNOD) {
-    saved = caps;
-    const without = caps.slice();
+  if (PROBE_CAPS[0]! & CAP_MKNOD) {
+    saved = PROBE_CAPS.slice();
+    const without = saved.slice();
     without[0]! &= ~CAP_MKNOD;
     setCapabilities(without);
   }
@@ -260,10 +263,12 @@ export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "
     const err = raw.errno();
     if (err === constants.errno.ENOENT) return "dead";
     if (err === constants.errno.EACCES) return "denied";
-    if (err === constants.errno.EPERM || err === constants.errno.EEXIST || err === constants.errno.EROFS || err === constants.errno.ENOTDIR) return "alive";
-    const why = tagError(failed(err, PROBE_ENTRY), "mknodat", "dir");
-    if (err === constants.errno.EBADF) attachEbadf(why, inspectEbadf("mknodat", "dir", check ?? shortFd(fd)));
-    throw why;
+    if (err === constants.errno.EBADF) {
+      const why = tagError(failed(err, "dead-dir-probe"), "mknodat", "dir");
+      attachEbadf(why, inspectEbadf("mknodat", "dir", check ?? shortFd(fd)));
+      throw why;
+    }
+    return "alive";
   } finally {
     if (saved) setCapabilities(saved);
   }
@@ -284,7 +289,6 @@ export function clearGroups(): void {
 }
 
 /** This thread's rights: those it uses, may use and hands on, 32 of them to a number, and then the same of the rest. */
-const HEAD = new Uint32Array([0x20080522, 0]);
 export function capabilities(): Uint32Array {
   const have = new Uint32Array(6);
   if (libc().capget(ptr(HEAD), ptr(have)) !== 0) throw new Error("this process's rights can't be read");

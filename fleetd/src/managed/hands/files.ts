@@ -183,91 +183,12 @@ export class Files {
     return unreadable(this.get(path)?.held);
   }
 
-  /** Starts a slice whose opened folders will be checked for dead FUSE inodes when `heal()` runs. */
-  markSlice(): void {
-    this.tree.forget();
-    this.tree.takeOpened();
-    if (!this.#placed.size) this.notices.read();
-    this.notices.takeDirEvents();
-  }
-
-  /** Releases any held folder and heals any folder (or ancestor) opened since `markSlice()` whose name changed. */
+  /** Releases any held folder and heals any suspected dead FUSE directories. */
   heal(): void {
-    this.tree.forget();
-    const opened = this.tree.takeOpened();
-    if (!opened.length) return;
-    const blind = this.notices.blind;
-    const match = (paths: Iterable<string>, changed: Set<string>, overflow: boolean): string[] => {
-      const list = [...paths];
-      if (overflow) return list.sort((a, b) => a.length - b.length);
-      return list
-        .filter((p) => {
-          if (!blind && !this.notices.watched(split(p).dir)) return true;
-          if (!changed.size) return false;
-          for (let at = p; at; at = at.slice(0, at.lastIndexOf("/"))) if (changed.has(at)) return true;
-          return false;
-        })
-        .sort((a, b) => a.length - b.length);
-    };
-    const addAncestors = (set: Set<string>, path: string): void => {
-      const root = this.tree.roots.find((r) => path.startsWith(`${r}/`));
-      if (!root) return;
-      for (let at = path; at.length > root.length; at = split(at).dir) set.add(at);
-    };
-    this.notices.read();
-    const { paths: changed, overflow } = this.notices.takeDirEvents();
-    const targets = match(opened, changed, overflow);
-    if (!targets.length) return;
-    const settled: string[] = [];
-    const reopened = new Set<string>();
-    const extraChanged = new Set<string>();
-    let extraOverflow = false;
-    const drainOther = (selfPath: string): void => {
-      this.notices.read();
-      const ev = this.notices.takeDirEvents();
-      ev.paths.delete(selfPath);
-      for (const p of ev.paths) extraChanged.add(p);
-      if (ev.overflow) extraOverflow = true;
-    };
-    for (const path of targets) {
-      if (settled.some((top) => path.startsWith(`${top}/`))) continue;
-      let usedFd = false;
-      if (
-        this.tree.heal(path, () => {
-          usedFd = true;
-          drainOther(path);
-        })
-      ) {
-        settled.push(path);
-        this.notices.add(path, NAMED);
-        this.#retry = true;
-        if (usedFd) addAncestors(reopened, path);
-        else {
-          drainOther(path);
-          addAncestors(reopened, split(path).dir);
-        }
-      }
-    }
-    if (reopened.size) {
-      this.notices.read();
-      const after = this.notices.takeDirEvents();
-      for (const p of after.paths) extraChanged.add(p);
-      const retry = match(reopened, extraChanged, extraOverflow || after.overflow);
-      const retrySettled: string[] = [];
-      for (const path of retry) {
-        if (retrySettled.some((top) => path.startsWith(`${top}/`))) continue;
-        if (this.tree.heal(path)) {
-          retrySettled.push(path);
-          this.notices.add(path, NAMED);
-          this.#retry = true;
-        }
-      }
-      if (retrySettled.length) {
-        this.notices.read();
-        this.notices.takeDirEvents();
-      }
-    }
-    this.tree.takeOpened();
+    this.tree.healSuspects((path) => {
+      this.notices.add(path, NAMED);
+      this.#retry = true;
+    });
   }
 
   /** Long work, a few milliseconds at a time. Each part is kept as a whole. False when stopped early for disk room.
@@ -302,7 +223,6 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        this.markSlice();
         const done = part(performance.now() + TURN_MS);
         for (const path of this.#inSlice) this.#placed.delete(path);
         this.#inSlice.clear();
@@ -324,9 +244,9 @@ export class Files {
       all.return(undefined);
       try {
         if (!isBadFd(caught)) this.heal();
-        else this.tree.forget();
+        else this.tree.forget(caught);
       } catch (e) {
-        this.tree.forget();
+        this.tree.forget(caught ?? e);
         if (caught === undefined) throw e;
       }
     }
@@ -620,26 +540,24 @@ export class Files {
         return false;
       }
     }
-    const sameStat = (after: Stats | undefined): after is Stats =>
-      !!after && kindOf(after) === kind && after.ino === st.ino && after.size === st.size && after.mtimeMs === st.mtimeMs && after.ctimeMs === st.ctimeMs;
-    if (hashedContent && contentHash === undefined) {
+    const retryIfChanged = (ifSameKeep: boolean): boolean => {
       let after: Stats | undefined;
       try {
         after = this.tree.stat(path);
       } catch (e) {
         if (!denied(e)) throw e;
         this.#unread(dir, lot());
-        return false;
+        return true;
       }
-      if (!sameStat(after) || kind === "link" || this.tree.readable(path, after)) {
-        if (after && kindOf(after)) {
-          this.notices.add(path, WRITTEN);
-          this.#retry = true;
-          return false;
-        }
-        return vanish();
-      }
-    }
+      const same = !!after && kindOf(after) === kind && after.ino === st.ino && after.size === st.size && after.mtimeMs === st.mtimeMs && after.ctimeMs === st.ctimeMs;
+      if (after && same && ifSameKeep && !this.tree.readable(path, after)) return false;
+      if (after && kindOf(after)) {
+        this.notices.add(path, WRITTEN);
+        this.#retry = true;
+      } else vanish();
+      return true;
+    };
+    if (hashedContent && contentHash === undefined && retryIfChanged(kind !== "link")) return false;
     if (!touched && sameTimes && sameBytes) {
       if (placed) this.#inSlice.add(path);
       return false;
@@ -647,22 +565,7 @@ export class Files {
     const nextLot = lot === this.#changed ? (this.state.meta.own === this.#sealed ? this.#next() : this.state.meta.own) : 0;
     if (kind === "file" && (touched || sameBytes ? next.bytes : nextLot) > this.state.meta.got) {
       if (!this.tree.readable(path, st)) {
-        let after: Stats | undefined;
-        try {
-          after = this.tree.stat(path);
-        } catch (e) {
-          if (!denied(e)) throw e;
-          this.#unread(dir, lot());
-          return false;
-        }
-        if (!sameStat(after) || this.tree.readable(path, after)) {
-          if (after && kindOf(after)) {
-            this.notices.add(path, WRITTEN);
-            this.#retry = true;
-            return false;
-          }
-          return vanish();
-        }
+        if (retryIfChanged(true)) return false;
         next.held = UNREAD;
       } else if (unread) next.held = 0;
     }
@@ -943,7 +846,6 @@ export class Files {
     const dirs = this.state.db.query<{ dir: string; name: string }, { path: string }>(`SELECT dir, name FROM file WHERE kind = 'dir' AND ${IN_IT}`);
     const ignoredPaths = (await this.#ignored(work, owner, paths)) ?? new Set();
     if (ignoredPaths.size) {
-      this.markSlice();
       try {
         for (const path of ignoredPaths) {
           // Commands may add a hard link or start a checkout anywhere below here. Restore the watches

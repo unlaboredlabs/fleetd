@@ -22,15 +22,11 @@ export class Notices {
   readonly #fd = inotify();
   readonly #id = longFd(this.#fd);
   readonly #folders = new Map<number, string>();
-  readonly #watched = new Map<string, Set<number>>();
   readonly #buffer = Buffer.alloc(256 << 10);
   /** Paths to look at. */
   readonly paths = new Map<string, Change>();
   /** A replacement can give a directory the same FUSE node ID, even while the old one is open. */
   readonly #foldersChanged = new Map<string, { first: number; last: number }>();
-  /** Directories removed, created or moved since the last `takeDirEvents()`. */
-  readonly #dirEvents = new Set<string>();
-  #overflowed = false;
   /** Files opened that weren't closed since, by their folder's watch and their name. */
   readonly #open = new Set<string>();
   /** Some notices were lost, or a folder has no watch: only a look at everything finds what changed. */
@@ -42,40 +38,7 @@ export class Notices {
   watch(path: string, folder: string): void {
     const wd = watch(this.#fd, folder, EVERY, this.#id);
     if (wd === undefined) this.#blind = true;
-    else {
-      const prev = this.#folders.get(wd);
-      if (prev !== undefined && prev !== path) this.#unwatchPath(wd, prev);
-      this.#folders.set(wd, path);
-      this.#watchPath(wd, path);
-    }
-  }
-
-  #watchPath(wd: number, path: string): void {
-    let set = this.#watched.get(path);
-    if (!set) this.#watched.set(path, (set = new Set()));
-    set.add(wd);
-  }
-
-  #unwatchPath(wd: number, path: string): void {
-    const set = this.#watched.get(path);
-    if (!set) return;
-    set.delete(wd);
-    if (!set.size) this.#watched.delete(path);
-  }
-
-  #dropWatched(path: string): void {
-    const prefix = `${path}/`;
-    for (const p of [...this.#watched.keys()]) {
-      if (p === path || p.startsWith(prefix)) this.#watched.delete(p);
-    }
-  }
-
-  get blind(): boolean {
-    return this.#blind;
-  }
-
-  watched(dir: string): boolean {
-    return (this.#watched.get(dir)?.size ?? 0) > 0;
+    else this.#folders.set(wd, path);
   }
 
   add(path: string, change: Change): void {
@@ -99,16 +62,6 @@ export class Notices {
       this.paths.delete(path);
     }
     return ready;
-  }
-
-  /** Directories whose name was removed, created or moved since the last call, and whether notices overflowed. */
-  takeDirEvents(): { paths: Set<string>; overflow: boolean } {
-    const overflow = this.#overflowed;
-    this.#overflowed = false;
-    if (!this.#dirEvents.size) return { paths: this.#dirEvents, overflow };
-    const paths = new Set(this.#dirEvents);
-    this.#dirEvents.clear();
-    return { paths, overflow };
   }
 
   /** The files that nobody closed since they were opened. One more may have them open: two notices in a row that say the
@@ -141,15 +94,9 @@ export class Notices {
         const size = this.#buffer.readUInt32LE(at + 12);
         if (mask & IN.Q_OVERFLOW) {
           this.lost = true;
-          this.#overflowed = true;
           this.#open.clear();
-        } else if (mask & IN.IGNORED) {
-          const old = this.#folders.get(wd);
-          if (old !== undefined) {
-            this.#folders.delete(wd);
-            this.#unwatchPath(wd, old);
-          }
-        } else {
+        } else if (mask & IN.IGNORED) this.#folders.delete(wd);
+        else {
           const folder = this.#folders.get(wd);
           const name = this.#buffer.toString("utf8", at + HEAD, this.#buffer.indexOf(0, at + HEAD));
           // Without a name it is of the watched folder itself, and its own folder says the same.
@@ -159,8 +106,6 @@ export class Notices {
             const path = `${folder}/${name}`;
             if (mask & IN.ISDIR && mask & (IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO)) {
               this.#foldersChanged.set(path, { first: this.#foldersChanged.get(path)?.first ?? now, last: now });
-              this.#dirEvents.add(path);
-              if (mask & (IN.MOVED_FROM | IN.DELETE)) this.#dropWatched(path);
             }
             this.add(path, mask & (IN.MODIFY | IN.CLOSE_WRITE) ? WRITTEN : mask & IN.ATTRIB ? TOUCHED : NAMED);
           }

@@ -1,5 +1,5 @@
-// A FUSE mount with fixed paths under /w (d/base, a/b/base, a/b/c/base, plus a -> a_old rename) and /bin for Tree.clear.
-// Each name always gets the same node ID and generation, even after rmdir/unlink.
+// A FUSE mount with fixed directory paths under /w (d, a/b, a/b/c, plus a -> a_old rename), /bin and /aside.
+// Each directory name always gets the same node ID and generation, even after rmdir, reproducing S_DEAD on reuse.
 // Run in a private mount namespace, with the test as our parent.
 #include <dirent.h>
 #include <errno.h>
@@ -30,7 +30,10 @@ enum {
     NODE_A2 = 12,
     NODE_A2B = 13,
     NODE_A2B_BASE = 14,
-    MAX_NODE = 15,
+    NODE_ASIDE = 15,
+    NODE_POOL_START = 16,
+    MAX_NODE = 48,
+    NODE_LOOKUPS = 1000,
 };
 
 struct node_def {
@@ -39,7 +42,7 @@ struct node_def {
     const char *name;
 };
 
-static const struct node_def nodes[MAX_NODE] = {
+static const struct node_def fixed_nodes[NODE_POOL_START] = {
     [NODE_ROOT] = {0, 1, ""},
     [NODE_W] = {NODE_ROOT, 1, "w"},
     [NODE_D] = {NODE_W, 1, "d"},
@@ -54,15 +57,19 @@ static const struct node_def nodes[MAX_NODE] = {
     [NODE_A2] = {NODE_W, 1, "a"},
     [NODE_A2B] = {NODE_A2, 1, "b"},
     [NODE_A2B_BASE] = {NODE_A2B, 0, "base"},
+    [NODE_ASIDE] = {NODE_ROOT, 1, "aside"},
 };
 
 static struct fuse_attr attrs[MAX_NODE];
+static int is_dir[MAX_NODE];
+static int cur_parent[MAX_NODE];
+static char cur_name[MAX_NODE][64];
 static int present[MAX_NODE];
-static int taken_id = 0;
 static int a_moved = 0;
 static char *file_data[MAX_NODE];
 static size_t file_cap[MAX_NODE];
 static uint64_t clock_ns = 1000000;
+static uint64_t lookup_count = 0;
 
 #define BUF_MAX 131072
 #define MAX_FILE_BYTES (32u << 20)
@@ -70,43 +77,63 @@ static uint64_t clock_ns = 1000000;
 static struct { struct fuse_in_header h; char body[BUF_MAX + 4096]; } in;
 static struct { struct fuse_out_header h; char body[BUF_MAX]; } out;
 
-static void touch_times(int id) {
+static void touch_ctime(int id) {
     clock_ns += 1000000;
-    attrs[id].mtime = 1700000000 + clock_ns / 1000000000;
-    attrs[id].mtimensec = clock_ns % 1000000000;
-    attrs[id].ctime = attrs[id].mtime;
-    attrs[id].ctimensec = attrs[id].mtimensec;
+    attrs[id].ctime = 1700000000 + clock_ns / 1000000000;
+    attrs[id].ctimensec = clock_ns % 1000000000;
 }
 
-static int find_child(int parent, const char *name) {
-    if (parent == NODE_BIN && taken_id && strcmp(name, "taken") == 0) return taken_id;
-    if (parent == NODE_W) {
-        if (strcmp(name, "a") == 0) return a_moved ? NODE_A2 : NODE_A;
-        if (strcmp(name, "a_old") == 0) return a_moved ? NODE_A : 0;
-    }
+static void touch_times(int id) {
+    touch_ctime(id);
+    attrs[id].mtime = attrs[id].ctime;
+    attrs[id].mtimensec = attrs[id].ctimensec;
+}
+
+static int find_present(int parent, const char *name) {
     for (int i = 2; i < MAX_NODE; i++) {
-        if (i == NODE_A || i == NODE_A2) continue;
-        if (nodes[i].parent == parent && strcmp(nodes[i].name, name) == 0) return i;
+        if (present[i] && cur_parent[i] == parent && strcmp(cur_name[i], name) == 0) return i;
     }
     return 0;
 }
 
-static int is_present_in(int parent, int id) {
-    if (!id) return 0;
-    if (parent == NODE_BIN && id == taken_id) return 1;
-    return nodes[id].parent == parent && present[id];
+static int find_fixed_dir(int parent, const char *name) {
+    if (parent == NODE_W && strcmp(name, "a") == 0) return a_moved ? NODE_A2 : NODE_A;
+    for (int i = 2; i < NODE_POOL_START; i++) {
+        if (i == NODE_A || i == NODE_A2) continue;
+        if (fixed_nodes[i].is_dir && fixed_nodes[i].parent == parent && strcmp(fixed_nodes[i].name, name) == 0) return i;
+    }
+    return 0;
+}
+
+static int alloc_file(int parent, const char *name) {
+    for (int i = 2; i < NODE_POOL_START; i++) {
+        if (!fixed_nodes[i].is_dir && !present[i] && fixed_nodes[i].parent == parent && strcmp(fixed_nodes[i].name, name) == 0) {
+            return i;
+        }
+    }
+    for (int i = NODE_POOL_START; i < MAX_NODE; i++) {
+        if (!present[i]) return i;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv) {
     for (int i = 1; i < MAX_NODE; i++) {
+        int dir = i < NODE_POOL_START ? fixed_nodes[i].is_dir : 0;
+        is_dir[i] = dir;
+        if (i < NODE_POOL_START) {
+            cur_parent[i] = fixed_nodes[i].parent;
+            snprintf(cur_name[i], sizeof cur_name[i], "%s", fixed_nodes[i].name);
+        }
         attrs[i].ino = i;
-        attrs[i].mode = nodes[i].is_dir ? (S_IFDIR | 0755) : (S_IFREG | 0644);
-        attrs[i].nlink = nodes[i].is_dir ? 2 : 1;
+        attrs[i].mode = dir ? (S_IFDIR | 0755) : (S_IFREG | 0644);
+        attrs[i].nlink = dir ? 2 : 1;
         touch_times(i);
     }
     present[NODE_ROOT] = 1;
     present[NODE_W] = 1;
     present[NODE_BIN] = 1;
+    present[NODE_ASIDE] = 1;
 
     int fd = open("/dev/fuse", O_RDWR | O_CLOEXEC);
     char opts[128];
@@ -142,6 +169,12 @@ int main(int argc, char **argv) {
         case FUSE_BATCH_FORGET:
             continue;
         case FUSE_GETATTR:
+            if (id == NODE_LOOKUPS) {
+                struct fuse_attr a = {.ino = NODE_LOOKUPS, .mode = S_IFREG | 0444, .nlink = 1, .size = 32};
+                *(struct fuse_attr_out *)out.body = (struct fuse_attr_out){.attr = a};
+                size = sizeof(struct fuse_attr_out);
+                break;
+            }
             *(struct fuse_attr_out *)out.body = (struct fuse_attr_out){.attr = attrs[id]};
             size = sizeof(struct fuse_attr_out);
             break;
@@ -156,19 +189,26 @@ int main(int argc, char **argv) {
             if (sa->valid & FATTR_MTIME) {
                 attrs[id].mtime = sa->mtime;
                 attrs[id].mtimensec = sa->mtimensec;
-                clock_ns += 1000000;
-                attrs[id].ctime = 1700000000 + clock_ns / 1000000000;
-                attrs[id].ctimensec = clock_ns % 1000000000;
-            } else {
+                touch_ctime(id);
+            } else if (sa->valid & FATTR_SIZE) {
                 touch_times(id);
+            } else {
+                touch_ctime(id);
             }
             *(struct fuse_attr_out *)out.body = (struct fuse_attr_out){.attr = attrs[id]};
             size = sizeof(struct fuse_attr_out);
             break;
         }
         case FUSE_LOOKUP: {
-            int child = find_child(id, in.body);
-            if (!is_present_in(id, child)) {
+            if (id == NODE_ROOT && strcmp(in.body, ".fuse-lookups") == 0) {
+                struct fuse_attr a = {.ino = NODE_LOOKUPS, .mode = S_IFREG | 0444, .nlink = 1, .size = 32};
+                *entry = (struct fuse_entry_out){.nodeid = NODE_LOOKUPS, .generation = 1, .attr = a};
+                size = sizeof(*entry);
+                break;
+            }
+            lookup_count++;
+            int child = find_present(id, in.body);
+            if (!child) {
                 out.h.error = -ENOENT;
                 break;
             }
@@ -179,10 +219,13 @@ int main(int argc, char **argv) {
         case FUSE_MKDIR: {
             struct fuse_mkdir_in *m = (void *)in.body;
             const char *name = in.body + sizeof(*m);
-            int child = find_child(id, name);
-            if (!child || !nodes[child].is_dir) { out.h.error = -ENOENT; break; }
-            if (present[child]) { out.h.error = -EEXIST; break; }
+            if (find_present(id, name)) { out.h.error = -EEXIST; break; }
+            int child = find_fixed_dir(id, name);
+            if (!child) { out.h.error = -ENOENT; break; }
             attrs[child].mode = S_IFDIR | (m->mode & ~m->umask & 07777);
+            attrs[child].nlink = 2;
+            cur_parent[child] = id;
+            snprintf(cur_name[child], sizeof cur_name[child], "%s", name);
             touch_times(child);
             present[child] = 1;
             *entry = (struct fuse_entry_out){.nodeid = child, .generation = 1, .attr = attrs[child]};
@@ -192,42 +235,44 @@ int main(int argc, char **argv) {
         case FUSE_CREATE: {
             struct fuse_create_in *c = (void *)in.body;
             const char *name = in.body + sizeof(*c);
-            int child = find_child(id, name);
-            if (!child || nodes[child].is_dir) { out.h.error = -ENOENT; break; }
-            if (present[child] && (c->flags & O_EXCL)) { out.h.error = -EEXIST; break; }
-            if (!present[child]) {
+            int child = find_present(id, name);
+            if (child) {
+                if (is_dir[child]) { out.h.error = -EISDIR; break; }
+                if (c->flags & O_EXCL) { out.h.error = -EEXIST; break; }
+                if (c->flags & O_TRUNC) attrs[child].size = 0;
+            } else {
+                child = alloc_file(id, name);
+                if (!child) { out.h.error = -ENOSPC; break; }
+                is_dir[child] = 0;
+                cur_parent[child] = id;
+                snprintf(cur_name[child], sizeof cur_name[child], "%s", name);
                 attrs[child].mode = S_IFREG | (c->mode & ~c->umask & 07777);
+                attrs[child].nlink = 1;
                 attrs[child].size = 0;
-            } else if (c->flags & O_TRUNC) {
-                attrs[child].size = 0;
+                present[child] = 1;
             }
             touch_times(child);
-            present[child] = 1;
             *entry = (struct fuse_entry_out){.nodeid = child, .generation = 1, .attr = attrs[child]};
             size = sizeof(*entry) + sizeof(struct fuse_open_out);
             break;
         }
         case FUSE_RMDIR: {
-            int child = find_child(id, in.body);
-            if (!child || !nodes[child].is_dir || !present[child]) { out.h.error = -ENOENT; break; }
+            int child = find_present(id, in.body);
+            if (!child || !is_dir[child]) { out.h.error = -ENOENT; break; }
             int nonempty = 0;
             for (int i = 2; i < MAX_NODE; i++) {
-                if (nodes[i].parent == child && present[i]) { nonempty = 1; break; }
+                if (present[i] && cur_parent[i] == child) { nonempty = 1; break; }
             }
             if (nonempty) { out.h.error = -ENOTEMPTY; break; }
             present[child] = 0;
+            attrs[child].nlink = 0;
             break;
         }
         case FUSE_UNLINK: {
-            if (id == NODE_BIN && strcmp(in.body, "taken") == 0) {
-                if (!taken_id) { out.h.error = -ENOENT; break; }
-                attrs[taken_id].size = 0;
-                taken_id = 0;
-                break;
-            }
-            int child = find_child(id, in.body);
-            if (!child || nodes[child].is_dir || !present[child]) { out.h.error = -ENOENT; break; }
+            int child = find_present(id, in.body);
+            if (!child || is_dir[child]) { out.h.error = -ENOENT; break; }
             present[child] = 0;
+            attrs[child].nlink = 0;
             attrs[child].size = 0;
             break;
         }
@@ -246,29 +291,41 @@ int main(int argc, char **argv) {
                 flags = rn->flags;
                 oldname = in.body + sizeof(*rn);
             }
-            if (flags) { out.h.error = -EINVAL; break; }
+            // Reject RENAME_EXCHANGE (2) with EINVAL like real FUSE; support RENAME_NOREPLACE (1).
+            if (flags & ~1u) { out.h.error = -EINVAL; break; }
             const char *newname = oldname + strlen(oldname) + 1;
-            if (id == NODE_W && newdir == NODE_W && !a_moved && strcmp(oldname, "a") == 0 && strcmp(newname, "a_old") == 0) {
-                if (!present[NODE_A]) { out.h.error = -ENOENT; break; }
-                a_moved = 1;
-            } else if (newdir == NODE_BIN && strcmp(newname, "taken") == 0) {
-                int src = find_child(id, oldname);
-                if (!src || !present[src]) { out.h.error = -ENOENT; break; }
-                present[src] = 0;
-                taken_id = src;
-            } else if (id == NODE_BIN && strcmp(oldname, "taken") == 0) {
-                int dst = find_child((int)newdir, newname);
-                if (!taken_id || !dst || dst != taken_id) { out.h.error = -ENOENT; break; }
-                present[dst] = 1;
-                taken_id = 0;
-            } else {
-                out.h.error = -ENOSYS;
+            int src = find_present(id, oldname);
+            if (!src) { out.h.error = -ENOENT; break; }
+            int dst = find_present((int)newdir, newname);
+            if ((flags & 1u) && dst) { out.h.error = -EEXIST; break; }
+            if (is_dir[src]) {
+                if (src == NODE_A && id == NODE_W && newdir == NODE_W && !a_moved && strcmp(newname, "a_old") == 0) {
+                    a_moved = 1;
+                    snprintf(cur_name[src], sizeof cur_name[src], "%s", "a_old");
+                    touch_ctime(src);
+                } else {
+                    out.h.error = -ENOSYS;
+                }
+                break;
             }
+            if (dst) {
+                if (is_dir[dst]) { out.h.error = -EISDIR; break; }
+                present[dst] = 0;
+                attrs[dst].size = 0;
+            }
+            cur_parent[src] = (int)newdir;
+            snprintf(cur_name[src], sizeof cur_name[src], "%s", newname);
+            touch_ctime(src);
             break;
         }
         case FUSE_OPEN: {
+            if (id == NODE_LOOKUPS) {
+                *(struct fuse_open_out *)out.body = (struct fuse_open_out){.open_flags = FOPEN_DIRECT_IO};
+                size = sizeof(struct fuse_open_out);
+                break;
+            }
             struct fuse_open_in *o = (void *)in.body;
-            if ((o->flags & O_TRUNC) && !nodes[id].is_dir) {
+            if ((o->flags & O_TRUNC) && !is_dir[id]) {
                 attrs[id].size = 0;
                 touch_times(id);
             }
@@ -288,19 +345,16 @@ int main(int argc, char **argv) {
         case FUSE_READDIR: {
             size_t pos = 0;
             for (int i = 2; i < MAX_NODE; i++) {
-                int match = (nodes[i].parent == id && present[i]);
-                const char *name = nodes[i].name;
-                if (id == NODE_W && i == NODE_A && a_moved) name = "a_old";
-                if (id == NODE_BIN && i == taken_id) { match = 1; name = "taken"; }
-                if (!match) continue;
+                if (!present[i] || cur_parent[i] != id) continue;
                 if ((uint64_t)i <= r->offset) continue;
+                const char *name = cur_name[i];
                 size_t nlen = strlen(name);
                 size_t ent = FUSE_DIRENT_ALIGN(sizeof(struct fuse_dirent) + nlen);
                 if (pos + ent > BUF_MAX) break;
                 struct fuse_dirent *de = (void *)(out.body + pos);
                 de->ino = i;
                 de->off = i;
-                de->type = nodes[i].is_dir ? DT_DIR : DT_REG;
+                de->type = is_dir[i] ? DT_DIR : DT_REG;
                 de->namelen = nlen;
                 memcpy(de->name, name, nlen);
                 pos += ent;
@@ -320,6 +374,9 @@ int main(int argc, char **argv) {
                 file_data[id] = buf;
                 file_cap[id] = cap;
             }
+            if (w->offset > attrs[id].size) {
+                memset(file_data[id] + attrs[id].size, 0, w->offset - attrs[id].size);
+            }
             memcpy(file_data[id] + w->offset, w + 1, w->size);
             if (end > attrs[id].size) attrs[id].size = end;
             touch_times(id);
@@ -328,6 +385,17 @@ int main(int argc, char **argv) {
             break;
         }
         case FUSE_READ:
+            if (id == NODE_LOOKUPS) {
+                char buf[32];
+                int len = snprintf(buf, sizeof buf, "%llu\n", (unsigned long long)lookup_count);
+                if (r->offset < (uint64_t)len) {
+                    size_t avail = (size_t)len - r->offset;
+                    size_t want = r->size < avail ? r->size : avail;
+                    memcpy(out.body, buf + r->offset, want);
+                    size = want;
+                }
+                break;
+            }
             if (r->offset < attrs[id].size) {
                 size_t avail = attrs[id].size - r->offset;
                 size_t want = r->size < avail ? r->size : avail;

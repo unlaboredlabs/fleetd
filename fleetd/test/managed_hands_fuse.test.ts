@@ -5,7 +5,7 @@ import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
 import { Notices, WRITTEN } from "../src/managed/hands/notices.ts";
-import { hashOf, outgoing } from "../src/managed/hands/out.ts";
+import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
@@ -296,33 +296,94 @@ test("probeDeadDir and Tree.heal work safely on ext4 without creating entries, f
   expect(readFileSync(join(raced, "fresh"), "utf8")).toBe("new");
 });
 
-test("Files.heal checks opened folders on notice overflow and when a parent lacks a watch", async () => {
+test("Tree queues dead folders and non-root ancestors on close, drains suspects top-down within cap, and keeps leftovers", async () => {
   const h = await standalone();
   cleanups.push(h.close);
-  mkdirSync(h.file("a/b"), { recursive: true });
 
-  // Overflow path: takeDirEvents reports overflow -> heal() checks opened folder `a`.
-  const healed: string[] = [];
-  const healSpy = spyOn(h.tree, "heal").mockImplementation((p) => {
-    healed.push(p);
-    return false;
+  // 1. Closing a dead leaf `a/b/c` queues `a`, `a/b`, `a/b/c` and heals top-down.
+  mkdirSync(h.file("a/b/c"), { recursive: true });
+  expect(h.tree.has(h.file("a/b/c"))).toBe(true);
+  rmSync(h.file("a"), { recursive: true });
+  mkdirSync(h.file("a/b/c"), { recursive: true });
+  const checked: string[] = [];
+  const realOpen = libc.folderBeneath;
+  const openSpy = spyOn(libc, "folderBeneath").mockImplementation((fd, path, kind, check) => {
+    const res = realOpen(fd, path, kind, check);
+    if (res !== undefined && typeof path === "string" && (path === "a" || path === "b" || path === "c")) checked.push(path);
+    return res;
   });
-  cleanups.push(() => healSpy.mockRestore());
+  try {
+    h.files.heal();
+  } finally {
+    openSpy.mockRestore();
+  }
+  // `a` is inspected before `a/b`, which is inspected before `a/b/c`.
+  expect(checked.indexOf("a")).toBeLessThan(checked.indexOf("b"));
+  expect(checked.indexOf("b")).toBeLessThan(checked.indexOf("c"));
 
-  h.files.markSlice();
-  expect(h.tree.has(h.file("a"))).toBe(true);
-  const takeSpy = spyOn(h.notices, "takeDirEvents").mockReturnValueOnce({ paths: new Set(), overflow: true });
-  cleanups.push(() => takeSpy.mockRestore());
-  h.files.heal();
-  expect(healed).toContain(h.file("a"));
+  // 2. Suspects beyond the per-slice cap (64) stay queued for the next heal() call and are never dropped.
+  const dirs: string[] = [];
+  for (let i = 0; i < 70; i++) {
+    const p = h.file(`cap-${String(i).padStart(2, "0")}`);
+    mkdirSync(p);
+    dirs.push(p);
+    expect(h.tree.has(p)).toBe(true);
+    rmSync(p, { recursive: true });
+    mkdirSync(p);
+    h.tree.forget();
+  }
+  const seen1 = new Set<string>();
+  const spy1 = spyOn(libc, "folderBeneath").mockImplementation((fd, path, kind, check) => {
+    if (typeof path === "string" && path.startsWith("cap-")) seen1.add(path);
+    return realOpen(fd, path, kind, check);
+  });
+  try {
+    h.tree.healSuspects();
+  } finally {
+    spy1.mockRestore();
+  }
+  expect(seen1.size).toBe(64);
+  const seen2 = new Set<string>();
+  const spy2 = spyOn(libc, "folderBeneath").mockImplementation((fd, path, kind, check) => {
+    if (typeof path === "string" && path.startsWith("cap-")) seen2.add(path);
+    return realOpen(fd, path, kind, check);
+  });
+  try {
+    h.tree.healSuspects();
+  } finally {
+    spy2.mockRestore();
+  }
+  expect(seen2.size).toBe(6);
+  expect(new Set([...seen1, ...seen2]).size).toBe(70);
 
-  // Unwatched-parent path: `a` is not watched yet -> opening `a/b` causes heal() to check `a/b`.
-  healed.length = 0;
-  expect(h.notices.watched(h.file("a"))).toBe(false);
-  h.files.markSlice();
-  expect(h.tree.has(h.file("a/b"))).toBe(true);
-  h.files.heal();
-  expect(healed).toContain(h.file("a/b"));
+  // 3. A stuck suspect (rmdir EBUSY) is tried once per heal() call instead of spinning, and stays queued for the next call.
+  const stuck = h.file("stuck");
+  mkdirSync(stuck);
+  expect(h.tree.has(stuck)).toBe(true);
+  rmSync(stuck, { recursive: true });
+  mkdirSync(stuck);
+  h.tree.forget();
+  let rmdirCalls = 0;
+  const realTraced = libc.traced;
+  const probeSpy = spyOn(libc, "probeDeadDir").mockReturnValue("dead");
+  const tracedSpy = spyOn(libc, "traced").mockImplementation((call, kind, fn, check) => {
+    if (call === "rmdir" && kind === "dir") {
+      rmdirCalls++;
+      throw errno("EBUSY");
+    }
+    return realTraced(call, kind, fn, check);
+  });
+  try {
+    h.tree.healSuspects();
+    expect(rmdirCalls).toBe(1);
+    h.tree.healSuspects();
+    expect(rmdirCalls).toBe(2);
+  } finally {
+    tracedSpy.mockRestore();
+    probeSpy.mockRestore();
+  }
+  // Once no longer dead, healSuspects drops it cleanly.
+  h.tree.healSuspects();
 });
 
 test("files vanishing or replaced during look() or outgoing() never throw and replacements are indexed", async () => {
@@ -669,37 +730,148 @@ test("multi-part outgoing() detects mid-transfer replacement, keeps valid part f
   expect(sender.collectOutgoing()).toContainEqual({ path: big, kind: "file", text: "replaced-small" });
 });
 
-test("Notices clears watched() for moved-away directories (including out of the place) and keeps watches on recreated paths", async () => {
-  const h = await standalone();
-  cleanups.push(h.close);
-  const outside = join(h.dir, "outside");
-  mkdirSync(outside);
-  mkdirSync(h.file("a/sub"), { recursive: true });
-  await h.files.look(true);
-  expect(h.notices.watched(h.file("a"))).toBe(true);
-  expect(h.notices.watched(h.file("a/sub"))).toBe(true);
+test("multi-part outgoing() and Files.remember() handle FUSE mtime hydration and mid-transfer chmod/touch without truncating", async () => {
+  const wholeSec = 1_700_000_000;
+  const hydratedSec = wholeSec + 0.25;
+  const hydratedMs = 1_700_000_000_250;
+  const extract = (pieces: { message: Lot; data: Uint8Array }[], target: string) =>
+    Buffer.concat(
+      pieces.map((p) => {
+        let at = 0;
+        for (const e of p.message.entries) {
+          const slice = p.data.subarray(at, (at += e.size));
+          if (e.path === target) return slice;
+        }
+        return Buffer.alloc(0);
+      }),
+    );
 
-  // Move `a` -> `a_old` inside work and recreate `a/sub`: `a` and `a/sub` stop counting as watched.
-  renameSync(h.file("a"), h.file("a_old"));
-  mkdirSync(h.file("a/sub"), { recursive: true });
-  h.notices.read();
-  expect(h.notices.watched(h.file("a"))).toBe(false);
-  expect(h.notices.watched(h.file("a/sub"))).toBe(false);
+  // 1a. > 8 MiB outgoing() on an unhydrated file whose first open hydrates mtime from .000 -> .250 sends all bytes and keeps hash.
+  {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const big9 = h.file("big9.bin");
+    const payload = Buffer.alloc(9 << 20);
+    for (let i = 0; i < payload.length; i += 4096) payload.fill((i >>> 12) & 0xff, i, Math.min(i + 4096, payload.length));
+    writeFileSync(big9, payload);
+    utimesSync(big9, wholeSec, wholeSec);
+    await h.files.look(true);
 
-  // Re-watching new `a` survives later deletion (IN_IGNORED) of `a_old`.
-  h.notices.watch(h.file("a"), h.file("a"));
-  expect(h.notices.watched(h.file("a"))).toBe(true);
-  rmSync(h.file("a_old"), { recursive: true });
-  h.notices.read();
-  expect(h.notices.watched(h.file("a"))).toBe(true);
+    const origOpen = h.tree.open.bind(h.tree);
+    let hydrated = false;
+    const openSpy = spyOn(h.tree, "open").mockImplementation((path) => {
+      const res = origOpen(path);
+      if (!hydrated && path === big9 && res) {
+        hydrated = true;
+        // Simulate lazy FUSE hydration during open/read after O_PATH fstat captured the whole-second mtime.
+        utimesSync(big9, hydratedSec, hydratedSec);
+      }
+      return res;
+    });
+    const after = h.state.meta.got;
+    const no = h.files.seal();
+    let pieces;
+    try {
+      pieces = [...outgoing(h.files, h.tree, { no, after, seen: h.state.meta.us })];
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(hydrated).toBe(true);
+    const filePieces = pieces.filter((p) => p.message.entries.some((e) => e.path === big9));
+    expect(filePieces.length).toBe(2);
+    const sent = extract(filePieces, big9);
+    expect(sent.length).toBe(payload.length);
+    expect(Buffer.compare(sent, payload)).toBe(0);
+    expect(h.files.get(big9)?.ino).not.toBe(0);
+    expect(h.files.get(big9)?.hash).toBe(hashBytes(payload));
+  }
 
-  // Moving `a` completely out of the watched place also clears `watched(a)` and descendants.
-  h.notices.watch(h.file("a/sub"), h.file("a/sub"));
-  expect(h.notices.watched(h.file("a/sub"))).toBe(true);
-  renameSync(h.file("a"), join(outside, "a"));
-  h.notices.read();
-  expect(h.notices.watched(h.file("a"))).toBe(false);
-  expect(h.notices.watched(h.file("a/sub"))).toBe(false);
+  // 1b. > 8 MiB outgoing() with chmod (or touch) between part 0 and part 1 still arrives whole without storing a stale hash.
+  for (const kind of ["chmod", "touch"] as const) {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const big9 = h.file(`big9-${kind}.bin`);
+    const payload = Buffer.alloc(9 << 20);
+    for (let i = 0; i < payload.length; i += 4096) payload.fill(((i >>> 12) + (kind === "chmod" ? 3 : 5)) & 0xff, i, Math.min(i + 4096, payload.length));
+    writeFileSync(big9, payload);
+    chmodSync(big9, 0o644);
+    await h.files.look(true);
+
+    const after = h.state.meta.got;
+    const no = h.files.seal();
+    const gen = outgoing(h.files, h.tree, { no, after, seen: h.state.meta.us });
+    const p0 = gen.next();
+    expect(p0.done).toBe(false);
+    expect(p0.value!.message.entries.find((e) => e.path === big9)?.part).toEqual([0, 2]);
+    if (kind === "chmod") chmodSync(big9, 0o600);
+    else utimesSync(big9, wholeSec + 10, wholeSec + 10);
+    const pieces = [p0.value!];
+    for (let n = gen.next(); !n.done; n = gen.next()) pieces.push(n.value);
+    const filePieces = pieces.filter((p) => p.message.entries.some((e) => e.path === big9));
+    expect(filePieces.length).toBe(2);
+    const sent = extract(filePieces, big9);
+    expect(sent.length).toBe(payload.length);
+    expect(Buffer.compare(sent, payload)).toBe(0);
+    expect(h.files.get(big9)?.ino).not.toBe(0);
+    expect(h.files.get(big9)?.hash).toBeNull();
+  }
+
+  // 2. Files.remember() on an unhydrated > 4 MiB file hydrates during chunk 0 and still records hash + hydrated mtime.
+  {
+    const h = await standalone();
+    cleanups.push(h.close);
+    const big5 = h.file("big5.bin");
+    const payload = Buffer.alloc(5 << 20);
+    for (let i = 0; i < payload.length; i += 4096) payload.fill(((i >>> 12) + 7) & 0xff, i, Math.min(i + 4096, payload.length));
+    writeFileSync(big5, payload);
+    utimesSync(big5, wholeSec, wholeSec);
+    await Bun.sleep(25);
+    await h.files.look(true);
+    expect(h.files.get(big5)?.hash).toBeNull();
+
+    const origOpen = h.tree.open.bind(h.tree);
+    let hydrated = false;
+    const openSpy = spyOn(h.tree, "open").mockImplementation((path) => {
+      const res = origOpen(path);
+      if (!hydrated && path === big5 && res) {
+        hydrated = true;
+        utimesSync(big5, hydratedSec, hydratedSec);
+      }
+      return res;
+    });
+    try {
+      await h.files.steps(h.files.remember());
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(hydrated).toBe(true);
+    expect(h.files.get(big5)?.hash).toBe(hashBytes(payload));
+    expect(h.files.get(big5)?.mtime).toBe(hydratedMs);
+
+    // 3. After hydration, a genuine mtime change between chunk 0 and chunk 1 causes hashOf() to return undefined.
+    let opens = 0;
+    let edited = false;
+    const editSpy = spyOn(h.tree, "open").mockImplementation((path) => {
+      const res = origOpen(path);
+      if (path === big5 && res && ++opens === 2) {
+        edited = true;
+        utimesSync(big5, wholeSec + 0.5, wholeSec + 0.5);
+      }
+      return res;
+    });
+    let got: string | undefined = "sentinel";
+    try {
+      await h.files.steps(
+        (function* () {
+          got = yield* hashOf(h.tree, big5);
+        })(),
+      );
+    } finally {
+      editSpy.mockRestore();
+    }
+    expect(edited).toBe(true);
+    expect(got).toBeUndefined();
+  }
 });
 
 test("Tree.heal does not throw when lstatSync fails with EACCES or EPERM", async () => {

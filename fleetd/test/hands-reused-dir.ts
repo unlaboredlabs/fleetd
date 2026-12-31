@@ -1,12 +1,14 @@
 // Runs on fixtures/reused-dir.c in its own mount namespace.
 import { strict as assert } from "node:assert";
-import { chmodSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { Files } from "../src/managed/hands/files.ts";
+import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
 import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
+import type { Entry, Lot } from "../src/shared/managed/files.ts";
 
 const mnt = Bun.argv[2]!;
 const work = mnt + "/w";
@@ -28,6 +30,7 @@ const probe = (dir: string) => {
     closeSync(fd);
   }
 };
+const fuseLookups = () => Number(readFileSync(mnt + "/.fuse-lookups", "utf8").trim());
 
 const fill = (bytes: number, seed: number): Buffer => {
   const buf = Buffer.allocUnsafe(bytes);
@@ -55,20 +58,38 @@ for (const text of ["x", "next"]) {
   after = no;
 }
 
-// 2. Direct probeDeadDir + Tree.heal on a broken FUSE directory preserves mode (including umask-masked bits)
-// and leaves living directories untouched.
+// 2. Direct probeDeadDir + Tree.heal on a broken FUSE directory preserves mode (including umask-masked bits),
+// leaves living directories untouched, and sends zero FUSE_LOOKUP requests during probes.
 process.umask(0o022);
 rmSync(d, { recursive: true });
 mkdirSync(d);
 chmodSync(d, 0o775);
-assert.equal(probe(d), "alive");
+{
+  const liveFd = openSync(d, libc.O_PATH | constants.O_DIRECTORY | libc.O_CLOEXEC);
+  try {
+    const before = fuseLookups();
+    for (let i = 0; i < 100; i++) assert.equal(libc.probeDeadDir(liveFd), "alive");
+    assert.equal(fuseLookups(), before);
+  } finally {
+    closeSync(liveFd);
+  }
+}
 assert.equal(tree.heal(d), false);
 assert.equal(tree.has(d), true); // holds d open in Tree.#held
 rmSync(d, { recursive: true });
 mkdirSync(d);
 chmodSync(d, 0o775);
 tree.forget(); // even after releasing, the kernel inode stays S_DEAD
-assert.equal(probe(d), "dead");
+{
+  const deadFd = openSync(d, libc.O_PATH | constants.O_DIRECTORY | libc.O_CLOEXEC);
+  try {
+    const before = fuseLookups();
+    assert.equal(libc.probeDeadDir(deadFd), "dead");
+    assert.equal(fuseLookups(), before);
+  } finally {
+    closeSync(deadFd);
+  }
+}
 assert.throws(() => writeFileSync(d + "/base", "dead"), { code: "ENOENT" });
 assert.equal(tree.heal(d), true);
 assert.equal(probe(d), "alive");
@@ -420,16 +441,240 @@ await files.look(true);
   assert.ok(rest.length >= 1);
 }
 
-// 11. `mv a a_old && mkdir -p a/b`: moving `a` clears `watched(a)` even though no IN_IGNORED arrives,
-// so opening and remaking `a/b` under the unwatched new `a` in the same slice still heals `a/b`.
+// 12-16. Tree.#judge() -> #back(): clear() and put() with sub-8 ms known() === false while folder or parent is remade (or gone for good).
+const incoming = new Incoming(files, tree, mnt + "/aside", undefined);
+let lotNo = 0;
+const applyLot = async (items: { path: string; data: string | null }[]) => {
+  const no = ++lotNo;
+  const seen = files.seal();
+  const entries: Entry[] = items.map(({ path, data }) =>
+    data === null
+      ? { path, kind: "gone", size: 0 }
+      : { path, kind: "file", size: Buffer.byteLength(data), mode: 0o644, mtime: 1_700_000_000_000 },
+  );
+  const lot: Lot = { t: "lot", no, after: state.meta.us || 1, seen, piece: 0, last: true, entries };
+  const data = Buffer.concat(items.map(({ data }) => (data === null ? Buffer.alloc(0) : Buffer.from(data))));
+  assert.equal(await incoming.add(lot, data), true);
+  return await incoming.apply(lot, (refused) => state.took(no, refused));
+};
+
+const runJudgeCase = async (opts: {
+  op: "clear" | "put";
+  target: string;
+  other: string;
+  remakeDir: string;
+  recreate: boolean;
+  edit: string;
+  otherNext: string;
+}) => {
+  rmSync(d, { recursive: true, force: true });
+  rmSync(a, { recursive: true, force: true });
+  mkdirSync(d, { recursive: true });
+  mkdirSync(ab, { recursive: true });
+  writeFileSync(d + "/base", "base-0");
+  writeFileSync(ab + "/base", "other-0");
+  await files.look(true);
+
+  let injected = false;
+  let knownResult: boolean | undefined;
+  const wrapKnown = (origKnown: Parameters<Tree["clear"]>[1]): Parameters<Tree["clear"]>[1] =>
+    function* (p, at) {
+      rmSync(opts.remakeDir, { recursive: true });
+      if (opts.recreate) {
+        mkdirSync(opts.remakeDir);
+        assert.equal(probe(opts.remakeDir), "dead");
+      }
+      knownResult = yield* origKnown(p, at);
+      return knownResult;
+    };
+
+  const origClear = tree.clear.bind(tree);
+  const origPut = tree.put.bind(tree);
+  if (opts.op === "clear") {
+    tree.clear = function* (path, known) {
+      if (!injected && path === opts.target) {
+        injected = true;
+        writeFileSync(path, opts.edit);
+        return yield* origClear(path, wrapKnown(known));
+      }
+      return yield* origClear(path, known);
+    };
+  } else {
+    tree.put = function* (from, path, known) {
+      if (!injected && path === opts.target) {
+        injected = true;
+        writeFileSync(path, opts.edit);
+        return yield* origPut(from, path, wrapKnown(known));
+      }
+      return yield* origPut(from, path, known);
+    };
+  }
+
+  let refused: string[];
+  try {
+    refused = await applyLot([
+      { path: opts.target, data: opts.op === "clear" ? null : "incoming-overwrite" },
+      { path: opts.other, data: opts.otherNext },
+    ]);
+  } finally {
+    tree.clear = origClear;
+    tree.put = origPut;
+  }
+
+  assert.equal(injected, true);
+  assert.equal(knownResult, false);
+  assert.deepEqual(refused, [opts.target]);
+  assert.equal(readFileSync(opts.target, "utf8"), opts.edit);
+  assert.equal(readFileSync(opts.other, "utf8"), opts.otherNext);
+  assert.equal(existsSync(bin + "/taken"), false);
+  assert.equal(probe(opts.remakeDir), "alive");
+  if (opts.remakeDir === a) assert.equal(probe(ab), "alive");
+};
+
+// 12. clear() with sub-8 ms known() === false while d itself is remade.
+await runJudgeCase({ op: "clear", target: d + "/base", other: ab + "/base", remakeDir: d, recreate: true, edit: "clear-self-edited", otherNext: "other-12" });
+// 13. clear() with sub-8 ms known() === false while parent a is remade.
+await runJudgeCase({ op: "clear", target: ab + "/base", other: d + "/base", remakeDir: a, recreate: true, edit: "clear-parent-edited", otherNext: "other-13" });
+// 14. put() with sub-8 ms known() === false while d itself is remade.
+await runJudgeCase({ op: "put", target: d + "/base", other: ab + "/base", remakeDir: d, recreate: true, edit: "put-self-edited", otherNext: "other-14" });
+// 15. put() with sub-8 ms known() === false while parent a is remade.
+await runJudgeCase({ op: "put", target: ab + "/base", other: d + "/base", remakeDir: a, recreate: true, edit: "put-parent-edited", otherNext: "other-15" });
+// 16. clear() with sub-8 ms known() === false while ab is gone for good (#again recreates it).
+await runJudgeCase({ op: "clear", target: ab + "/base", other: d + "/base", remakeDir: ab, recreate: false, edit: "clear-gone-edited", otherNext: "other-16" });
+
+// 17. Tree.settle() heals dead folder/parent across taken, swap, and stage+taken recovery paths.
+{
+  // 17a. bin/taken with parent `a` S_DEAD -> heals `a`, recreates `a/b`, restores `a/b/base`.
+  rmSync(a, { recursive: true, force: true });
+  mkdirSync(ab, { recursive: true });
+  writeFileSync(ab + "/base", "settle-taken-edit");
+  renameSync(ab + "/base", bin + "/taken");
+  writeFileSync(bin + "/note", JSON.stringify({ path: ab + "/base" }));
+  assert.equal(tree.has(ab), true);
+  rmSync(a, { recursive: true });
+  mkdirSync(a);
+  tree.forget();
+  assert.equal(probe(a), "dead");
+  await files.steps(tree.settle(function* () { return false; }, true));
+  assert.equal(probe(a), "alive");
+  assert.equal(probe(ab), "alive");
+  assert.equal(readFileSync(ab + "/base", "utf8"), "settle-taken-edit");
+  assert.equal(existsSync(bin + "/taken"), false);
+
+  // 17b. bin/swap (not ours) with `d` S_DEAD -> #place heals `d` and restores `d/base`.
+  rmSync(d, { recursive: true, force: true });
+  mkdirSync(d);
+  writeFileSync(d + "/base", "settle-swap-edit");
+  renameSync(d + "/base", bin + "/swap");
+  writeFileSync(bin + "/note", JSON.stringify({ path: d + "/base", ours: { ino: 999999, mtimeMs: 1, mode: 0o100644 } }));
+  assert.equal(tree.has(d), true);
+  rmSync(d, { recursive: true });
+  mkdirSync(d);
+  tree.forget();
+  assert.equal(probe(d), "dead");
+  await files.steps(tree.settle(function* () { return false; }, true));
+  assert.equal(probe(d), "alive");
+  assert.equal(readFileSync(d + "/base", "utf8"), "settle-swap-edit");
+  assert.equal(existsSync(bin + "/swap"), false);
+
+  // 17c. bin/stage + bin/taken with `d` S_DEAD and known() === true -> still heals `d`.
+  rmSync(d, { recursive: true, force: true });
+  mkdirSync(d);
+  writeFileSync(d + "/base", "settle-stage-known");
+  renameSync(d + "/base", bin + "/taken");
+  writeFileSync(bin + "/stage", "staged-ours");
+  writeFileSync(bin + "/note", JSON.stringify({ path: d + "/base" }));
+  assert.equal(tree.has(d), true);
+  rmSync(d, { recursive: true });
+  mkdirSync(d);
+  tree.forget();
+  assert.equal(probe(d), "dead");
+  await files.steps(tree.settle(function* () { return true; }, true));
+  assert.equal(probe(d), "alive");
+  assert.equal(existsSync(bin + "/stage"), false);
+  assert.equal(existsSync(bin + "/taken"), false);
+  writeFileSync(d + "/base", "alive-after-stage");
+  assert.equal(readFileSync(d + "/base", "utf8"), "alive-after-stage");
+}
+
+// 18. Remaking `d` or parent `a` while `heal()` holds child/parent open re-queues the dead dir on close and heals it.
+{
+  const { spyOn } = await import("bun:test");
+  const realProbe = libc.probeDeadDir;
+
+  // 18a. `d` is remade while `heal()` re-verifies living `d` -> closing `child` sees dead `d` and heals it again.
+  rmSync(d, { recursive: true, force: true });
+  mkdirSync(d);
+  writeFileSync(d + "/base", "m12-d");
+  await files.look(true);
+  assert.equal(tree.has(d), true);
+  rmSync(d, { recursive: true });
+  mkdirSync(d);
+  tree.forget();
+  assert.equal(probe(d), "dead");
+  let racedD = false;
+  const spyD = spyOn(libc, "probeDeadDir").mockImplementation((fd, check) => {
+    const res = realProbe(fd, check);
+    if (!racedD && res === "alive") {
+      racedD = true;
+      rmSync(d, { recursive: true });
+      mkdirSync(d);
+      assert.equal(realProbe(fd, check), "dead");
+    }
+    return res;
+  });
+  try {
+    files.heal();
+  } finally {
+    spyD.mockRestore();
+  }
+  assert.equal(racedD, true);
+  assert.equal(probe(d), "alive");
+  writeFileSync(d + "/base", "m12-d-healed");
+  assert.equal(readFileSync(d + "/base", "utf8"), "m12-d-healed");
+
+  // 18b. `a` is remade while `heal()` checks `a/b` with parent `a` open -> closing `parent` sees dead `a` and heals it.
+  rmSync(a, { recursive: true, force: true });
+  mkdirSync(ab, { recursive: true });
+  writeFileSync(ab + "/base", "m12-ab");
+  await files.look(true);
+  assert.equal(tree.has(ab), true);
+  rmSync(ab, { recursive: true });
+  mkdirSync(ab);
+  tree.forget(); // queues `a/b` and `a`; `a` is alive, `a/b` is dead
+  assert.equal(probe(a), "alive");
+  assert.equal(probe(ab), "dead");
+  let racedA = false;
+  const spyA = spyOn(libc, "probeDeadDir").mockImplementation((fd, check) => {
+    const res = realProbe(fd, check);
+    // First probe is `a` (alive); second probe is dead `a/b` while `parent` (`a`) is open.
+    if (!racedA && res === "dead") {
+      racedA = true;
+      rmSync(a, { recursive: true });
+      mkdirSync(a);
+    }
+    return res;
+  });
+  try {
+    files.heal();
+  } finally {
+    spyA.mockRestore();
+  }
+  assert.equal(racedA, true);
+  assert.equal(probe(a), "alive");
+  mkdirSync(ab, { recursive: true });
+  writeFileSync(ab + "/base", "m12-a-healed");
+  assert.equal(readFileSync(ab + "/base", "utf8"), "m12-a-healed");
+}
+
+// 11. `mv a a_old && mkdir -p a/b` and post-overflow outgoing(): healing asks the closed folder descriptor directly,
+// never inotify watches or events, so remaking `a/b` under the unwatched new `a` heals both in steps() and outgoing().
 await files.look(true);
-assert.equal(notices.watched(a), true);
 renameSync(a, work + "/a_old");
 mkdirSync(ab, { recursive: true });
 writeFileSync(ab + "/base", "under-new-a");
-// Drain the move/create events before the slice starts so `takeDirEvents()` is empty for `a/b`.
-files.markSlice();
-assert.equal(notices.watched(a), false);
+notices.read();
+notices.take(true);
 await files.steps(
   (function* () {
     assert.deepEqual(tree.names(ab), ["base"]); // holds new `a/b` open while new `a` has no watch
@@ -442,7 +687,36 @@ await files.steps(
 assert.equal(probe(ab), "alive");
 writeFileSync(ab + "/base", "healed-after-mv");
 assert.equal(readFileSync(ab + "/base", "utf8"), "healed-after-mv");
+{
+  // Simulate an overflow-marked slice before outgoing() opens `ab/base` while `ab` is remade.
+  await files.look(true);
+  const no = files.seal();
+  notices.lost = true;
+  notices.read();
+  notices.take(true);
+  const origOpen = tree.open.bind(tree);
+  let remade = false;
+  tree.open = (path: string) => {
+    const res = origOpen(path);
+    if (!remade && path === ab + "/base") {
+      remade = true;
+      rmSync(ab, { recursive: true });
+      mkdirSync(ab);
+      assert.equal(probe(ab), "dead");
+    }
+    return res;
+  };
+  const pieces = [...outgoing(files, tree, { no, after, seen: 0 })];
+  tree.open = origOpen;
+  after = no;
+  assert.equal(remade, true);
+  assert.ok(pieces.length >= 1);
+  assert.equal(probe(ab), "alive");
+  writeFileSync(ab + "/base", "healed-after-overflow-out");
+  assert.equal(readFileSync(ab + "/base", "utf8"), "healed-after-overflow-out");
+}
 
+incoming.close();
 notices.close();
 await tree.close();
 state.close();
