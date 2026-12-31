@@ -212,7 +212,11 @@ export class ProgramHost {
     if (this.#closing || (typeof cmd === "object" && "Send" in cmd && session.given(cmd.Send.run_id))) return;
     if (cmd === "Interrupt" || ("Send" in cmd && cmd.Send.mode === "now")) {
       // Send now supersedes earlier turns but leaves ordinary queued messages eligible.
-      for (const p of this.#pending) if (cmd === "Interrupt" || p.epoch !== undefined) p.text = undefined;
+      for (const p of this.#pending) if (cmd === "Interrupt" || p.epoch !== undefined) {
+        // Its first request may still arrive and get a local 409 before RunStarted.
+        this.#interruptedRequests.add(p.id);
+        p.text = undefined;
+      }
       this.#retry = undefined;
       this.#cancelWaits();
       this.#monitors?.cancel();

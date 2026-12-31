@@ -135,9 +135,11 @@ for await (const raw of console) {
         const answer = model(JSON.parse(activeText));
         await Bun.sleep(100);
         emit(late.shift());
-        note("middle " + await answer);
+        const status = await answer;
+        note("middle " + status);
         late.splice(0).forEach(emit);
-        emit(end);
+        emit({ type: "result", subtype: "success", is_error: status !== 200, api_error_status: status, result: status === 200 ? "done" : "API Error: " + status, user_message_uuid: active });
+        active = undefined;
       } else if (activeText.includes("reminder")) {
         note("reminder " + await model([
           { type: "tool_result", tool_use_id: "command", content: "stopped" },

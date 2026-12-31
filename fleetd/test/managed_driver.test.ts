@@ -815,6 +815,8 @@ for (const conflict of [false, true]) test(`claude: a superseded Send now cannot
   client.send({ Send: { text, run_id: "last", mode: "now" } });
   await until(() => events.some(e => e.RunEnded?.run_id === "last"));
   expect(seen()).toContain("middle 409");
+  expect(events.find(e => e.RunEnded?.run_id === "middle")?.RunEnded.outcome).toEqual({ Superseded: { by: "last" } });
+  expect(events.some(e => e.Item?.runId === "middle" && e.Item.kind.type === "error")).toBe(false);
   expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(conflict ? [text, expect.stringContaining("Read them again")] : [text]);
   expect(events.find(e => e.RunEnded?.run_id === "last")?.RunEnded.outcome).toEqual({ Completed: { text: "done" } });
 }, 15000);
@@ -862,21 +864,23 @@ test("claude: a reminder beside a tool result cannot hold up Send now for no", a
   expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(["no"]);
 }, 15000);
 
-for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels the waiting question without a 409 error item`, async () => {
+for (const how of ["Stop", "Send now"]) for (const waiting of [false, true]) test(`claude: ${how} ${waiting ? "while the request waits" : "before the request arrives"} cancels the turn without a 409 error item`, async () => {
   const { client, service, events, seen } = await fixture("claude");
   service.reply = spent.claude;
   client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
   await until(() => events.some(e => e.RunStarted?.run_id === "old"));
   const text = "late start try model slow stdout";
   client.send({ Send: { text, run_id: "waiting", mode: "now" } });
-  await until(() => seen().includes(text));
-  await Bun.sleep(100);
+  if (waiting) {
+    await until(() => seen().includes(text));
+    await Bun.sleep(100);
+  }
   if (how === "Stop") client.send("Interrupt");
   else client.send({ Send: { text: "late start try model final", run_id: "final", mode: "now" } });
   await until(() => events.some(e => e.RunEnded?.run_id === (how === "Stop" ? "waiting" : "final")));
   expect(events.find(e => e.RunEnded?.run_id === "waiting")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } });
   expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
-  expect(models(service)).toBe(how === "Stop" ? 0 : 1);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(how === "Stop" ? [] : ["late start try model final"]);
 }, 15000);
 
 for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels both messages when Joined trails the model request`, async () => {
