@@ -50,13 +50,13 @@ test("a red manual run of the workflow whose pull_request run never started is t
 });
 
 /** One approved head, still red after the train's own retry. */
-async function parked(required = ["build", "test"], moreRules: unknown[] = []) {
+async function parked(required = ["build", "test"], moreRules: unknown[] = [], runs = [job(5, 2, "build", "success"), job(10, 2, "test", "failure")]) {
   const k = kit();
   k.gh.required = required;
   k.gh.moreRules = moreRules;
   k.pr(7, "fleetd/retry", { "a.md": "a\n" });
   k.host.tasks.get("T7")!.state = "running";
-  k.gh.runs = () => [job(5, 2, "build", "success"), job(10, 2, "test", "failure")];
+  k.gh.runs = () => runs;
   await k.enqueue(7);
   await k.settle();
   expect(k.change(7).state).toBe("ci_failed");
@@ -139,4 +139,40 @@ test("only a confirmed repeat failure continues the idle writer once", async () 
   await k.train.refresh(REPO);
   expect(k.host.sends).toHaveLength(2);
   expect(k.train.records.wait(k.change(7).changeId, "back")?.state).toBe("woken");
+});
+
+test("an older green job with the same name cannot stand in for the missing workflow", async () => {
+  const other = [job(5, 1, "build", "success"), job(6, 1, "test", "success")];
+  const k = await parked(["build"], [], [...other, job(10, 2, "test", "failure")]);
+  k.gh.runs = () => other;
+  await k.train.refresh(REPO);
+  await k.settle();
+  expect(k.change(7).state).toBe("ci_failed");
+  k.gh.runs = () => [...other, job(2010, 2, "test", "success")];
+  expect((await k.enqueue(7)).state).toBe("ready");
+});
+
+test("a clipped failure message still waits for the entire matrix", async () => {
+  const jobs = (offset: number, verdict: string) => [job(5, 2, "build", "success"), ...Array.from({ length: 42 }, (_, i) =>
+    job(10 + offset + i, 2, `integration test (ubuntu-latest, node-22, ${i}/42)`, verdict))];
+  const k = await parked(["build"], [], jobs(0, "failure"));
+  expect(k.change(7).lastError?.endsWith("…")).toBe(true);
+  k.gh.runs = () => jobs(2000, "success").slice(0, -1);
+  await k.train.refresh(REPO);
+  expect(k.change(7).state).toBe("ci_failed");
+  k.gh.runs = () => jobs(2000, "success");
+  await k.train.refresh(REPO);
+  expect(k.change(7).state).toBe("ready");
+});
+
+test("the writer only hears about jobs still failing while the train keeps both failures", async () => {
+  const shown = [job(5, 1, "build", "success"), job(6, 1, "lint", "failure")];
+  const k = await parked(["build"], [], [...shown, job(10, 2, "test", "failure")]);
+  const original = k.change(7).lastError;
+  k.gh.runs = () => [...shown, job(2010, 2, "test", "success")];
+  await k.train.refresh(REPO);
+  expect(k.host.sends).toHaveLength(2);
+  expect(k.host.sends[1]![1]).toContain("lint (failure)");
+  expect(k.host.sends[1]![1]).not.toContain("test (failure)");
+  expect(k.change(7).lastError).toBe(original);
 });

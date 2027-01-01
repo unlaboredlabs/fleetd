@@ -165,15 +165,15 @@ for (const [what, mac, limit, why] of [
   });
 }
 
-async function parked(team: string, required = ["unit", "lint"]) {
+async function parked(team: string, required = ["unit", "lint"], other: CheckRun[] = []) {
   const h = hubOf(team);
   const head = sha("a", 37);
   pr(team, 37);
   h.required = required;
-  h.runs.set(head, [run("lint", "success"), jobRun(20, "unit", "failure", 510, 610)]);
+  h.runs.set(head, [...other, run("lint", "success"), jobRun(20, "unit", "failure", 510, 610)]);
   const id = await reviewed(team, 37);
   await settle(team);
-  h.runs.set(head, [run("lint", "success"), jobRun(21, "unit", "failure", 510, 611)]);
+  h.runs.set(head, [...other, run("lint", "success"), jobRun(21, "unit", "failure", 510, 611)]);
   await settle(team);
   expect(await change(team, id)).toMatchObject({ state: "ci_failed", lastError: "unit" });
   return { h, id, head };
@@ -206,9 +206,9 @@ ownTest("change_enqueue reads a parked head now and reports the result", async (
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("unit") });
   h.runs.set(head, [run("lint", "success")]);
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("waiting") });
-  h.runs.set(head, [run("lint", "success"), run("unit", null)]);
+  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", null, 510, 612)]);
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("running") });
-  h.runs.set(head, [run("lint", "success"), run("unit", "success")]);
+  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", "success", 510, 612)]);
   expect(await again()).toMatchObject({ change: { state: "ready" }, next: expect.stringContaining("CI passed") });
 });
 
@@ -237,16 +237,16 @@ ownTest("a check delivery only wakes its parked head and never substitutes for t
     await deliver(sha("b", 37));
     expect(reads).toBe(0);
     for (const lint of ["failure", null, undefined]) {
-      h.runs.set(head, [run("unit", "success"), ...(lint === undefined ? [] : [run("lint", lint)])]);
+      h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), ...(lint === undefined ? [] : [run("lint", lint)])]);
       await deliver(head);
       expect((await change(a, id)).state).toBe("ci_failed");
     }
     expect(reads).toBe(3);
-    h.runs.set(head, [run("unit", "success"), { ...run("lint", "success"), head_sha: sha("b", 37) }]);
+    h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), { ...run("lint", "success"), head_sha: sha("b", 37) }]);
     await deliver(head, "status");
     expect(reads).toBe(4);
     expect((await change(a, id)).state).toBe("ci_failed");
-    h.runs.set(head, [run("unit", "success"), run("lint", "success")]);
+    h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), run("lint", "success")]);
     h.pulls.get(37)!.labels = [{ name: "hold" }];
     await deliver(head);
     expect((await change(a, id)).state).toBe("ci_failed");
@@ -260,4 +260,41 @@ ownTest("a check delivery only wakes its parked head and never substitutes for t
     await receiver.stop();
     app.stop();
   }
+});
+
+ownTest("an older green unit workflow cannot stand in for the missing rerun", async ({ a, time }) => {
+  const other = jobRun(10, "unit", "success", 500, 600);
+  const { h, id, head } = await parked(a, ["lint"], [other]);
+  h.runs.set(head, [run("lint", "success"), other]);
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect((await change(a, id)).state).toBe("ci_failed");
+  expect(await moves(a, id)).not.toContain("ci_failed→ready");
+  h.runs.set(head, [run("lint", "success"), other, jobRun(22, "unit", "success", 510, 612)]);
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect((await change(a, id)).state).toBe("merged");
+});
+
+ownTest("the entire failed matrix must pass even when the displayed job list was clipped", async ({ a, time }) => {
+  const h = hubOf(a);
+  const head = sha("a", 37);
+  pr(a, 37);
+  h.required = ["lint"];
+  const jobs = (offset: number, verdict: string) => [run("lint", "success"), ...Array.from({ length: 48 }, (_, i) =>
+    jobRun(10 + offset + i, `integration test (ubuntu-latest, node-22, ${i}/48)`, verdict, 510, 610 + offset + i))];
+  h.runs.set(head, jobs(0, "failure"));
+  const id = await reviewed(a, 37);
+  await settle(a);
+  h.runs.set(head, jobs(100, "failure"));
+  await settle(a);
+  expect((await change(a, id)).lastError?.endsWith("…")).toBe(true);
+  h.runs.set(head, jobs(200, "success").slice(0, -1));
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect((await change(a, id)).state).toBe("ci_failed");
+  h.runs.set(head, jobs(200, "success"));
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect((await change(a, id)).state).toBe("merged");
 });

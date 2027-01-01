@@ -50,7 +50,9 @@ import {
   CANCELLED_RERUNS,
   type Checks,
   checks,
-  failedCheckNames,
+  failedJobs,
+  failureEvidence,
+  sameJob,
   Fast,
   gated,
   isRed,
@@ -1141,6 +1143,7 @@ export class Train {
     }
     const parked = this.update(change.changeId, ["ci", "ci_failed"], (c) => ({ ...c, state: "ci_failed", lastError: errorText(why) }));
     if (!parked) return;
+    if (!stall) this.records.startWait(parked, WAIT_CI, parked.headSha, this.nowMs(), failureEvidence(failing));
     const data: Record<string, unknown> = { changeId: change.changeId, workstreamId: change.workstreamId, checks: failing.map((r) => r.name) };
     if (logUrl) data.logUrl = logUrl;
     this.emit(change.projectRef, "change.ci_failed", `${change.changeId} ${why}`, data);
@@ -2785,6 +2788,7 @@ export class Train {
     const { repo, headSha, changeId } = change;
     const timeout = timedOut(change);
     const refresh = pull !== undefined;
+    let all: CheckRun[];
     let runs: CheckRun[];
     let base: string;
     let fast: Fast | undefined;
@@ -2796,13 +2800,15 @@ export class Train {
       if (pull.draft || isHeld(pull)) return pull.draft ? "The PR is a draft." : "The PR is on hold.";
       base = pull.base.ref;
       // GitHub revalidates this GET with its ETag. While the job is still red, don't fetch statuses or report it again.
-      runs = await hostApi(this, repo).checkRuns(repo, headSha, base);
-      if (runs.some(r => r.head_sha && r.head_sha.toLowerCase() !== headSha)) return "Waiting for checks on the current head.";
+      all = await hostApi(this, repo).allCheckRuns(repo, headSha, base);
+      runs = latest(all);
+      if (all.some(r => r.head_sha && r.head_sha.toLowerCase() !== headSha)) return "Waiting for checks on the current head.";
       fast = await this.fast(repo, base);
       judged = checks(gated(runs, fast));
       if (timeout || judged.kind === "green" || judged.kind === "none" || (judged.kind === "red" && allCancelled(judged.runs))) {
         const statuses = await this.statusRuns(repo, headSha, base, runs.length > 0);
         if (statuses.length) {
+          all = [...all, ...statuses];
           runs = [...runs, ...statuses];
           judged = checks(gated(runs, fast));
         }
@@ -2811,7 +2817,8 @@ export class Train {
       this.warnHourly([`train: CI of ${changeId} not read`], ghMessage(error), `train: CI of ${changeId} not read: ${ghMessage(error)}`);
       return "Could not read the PR or its checks. The train will try again.";
     }
-    const failed = change.lastError?.startsWith(CI_FAILED) ? failedCheckNames(change.lastError, runs) : [];
+    const wait = this.records.wait(changeId, WAIT_CI);
+    const failed = timeout ? [] : failedJobs(wait?.head === headSha ? wait.state : undefined, change.lastError === CI_CANCELLED ? "" : change.lastError ?? "", runs);
     const noCi = runs.length === 0 && (await this.withoutCi(change, base, true));
     if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
     if (judged.kind === "green") {
@@ -2820,10 +2827,10 @@ export class Train {
       const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
       const waits = mustReport(fast, required, await this.knownSettings(repo, base)) ?? [];
       // Required commit statuses can be absent from runs. requiredReported reads those separately.
-      for (const name of failed) {
-        const retry = checks(runs.filter(r => r.name === name));
-        if (retry.kind === "none" && waits.includes(name)) continue;
-        if (retry.kind !== "green") return `Waiting for ${name} to pass.`;
+      for (const job of failed) {
+        const retry = checks(latest(all.filter(r => sameJob(job, r))));
+        if (retry.kind === "none" && !job.id && waits.includes(job.name)) continue;
+        if (retry.kind !== "green") return `Waiting for ${job.name} to pass.`;
       }
       judged = (await this.requiredReported(repo, headSha, runs, waits))[0];
       if (judged.kind === "green" && (await this.ruledRuns(repo, base, headSha, runs)).missing.length) judged = { kind: "pending" };
@@ -2832,6 +2839,7 @@ export class Train {
     const current = this.records.get(changeId);
     if (current?.state !== "ci_failed" || current.headSha !== headSha || current.lastError !== change.lastError) return "The Change moved during the recheck.";
     if (noCi || judged.kind === "green") {
+      this.records.endWait(changeId, WAIT_CI);
       this.setReady(change, []);
       if (timeout) await this.wakeLead(change.projectRef, prNote(changeId, change.prUrl, noCi ? NO_CI_REQUEUED : CI_FINISHED_LATE), change.workstreamId);
       return noCi ? "No CI runs on this PR. Back in the queue." : "CI passed. Back in the queue.";
@@ -2842,7 +2850,13 @@ export class Train {
         return "CI was cancelled. The train is watching for a rerun.";
       }
       if (timeout) await this.ciFailed(change, judged.runs);
-      else if (refresh && judged.runs.some(r => failed.includes(r.name) && r.conclusion !== "cancelled")) await back.stillBack(this, current);
+      else if (refresh) {
+        const red = judged.runs.filter(r => r.conclusion !== "cancelled" && failed.some(job => sameJob(job, r)));
+        if (red.length) {
+          const names = red.map(r => `${r.name} (${r.conclusion ?? r.status})`);
+          await back.stillBack(this, { ...current, lastError: `${CI_FAILED}${short(headSha)}: ${names.join(", ")}` });
+        }
+      }
       return `CI still fails on ${judged.runs.map(r => r.name).join(", ")}.`;
     }
     return runs.some(r => r.status !== "completed") ? "CI is still running." : "The train is waiting for checks to report.";
@@ -2855,6 +2869,7 @@ export class Train {
     this.lateReruns.set(change.changeId, reruns);
     if (rerun !== undefined || !timedOut(change)) return;
     if (this.update(change.changeId, ["ci_failed"], (c) => ({ ...c, lastError: errorText(CI_CANCELLED) }))) {
+      this.records.startWait(change, WAIT_CI, change.headSha, this.nowMs(), failureEvidence(cancelled));
       await this.tellAuthor(change, `the merge train did not merge it: ${CI_CANCELLED}; ${PUSH_AGAIN}`);
     }
   }

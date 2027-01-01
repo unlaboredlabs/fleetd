@@ -33,7 +33,7 @@ import type { Change, ChangeReview } from "fleetd/contracts";
 import { noteFirst } from "../plugs.ts";
 import { isoMs } from "fleetd/hub/store/time";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, failedCheckNames, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
+import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, failedJobs, failureEvidence, sameJob, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { train } from "fleetd/hub/status/sources";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote } from "fleetd/hub/train/events";
@@ -519,7 +519,7 @@ async function refused(at: At, head: Change, why: string, rule: boolean, parent 
 /** When the Change's head entered CI, kept per head so a step on any instance counts its time from there. */
 async function ciSinceOf(tx: Tx, change: Change, nowMs: number): Promise<number> {
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${change.changeId}, ${CI_WAIT}, ${change.repo}, ${change.headSha}, ${nowMs}, 'waiting')
-    on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms where train_waits.head <> excluded.head`;
+    on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms, state = excluded.state where train_waits.head <> excluded.head`;
   const [row] = await tx<{ since_ms: string }[]>`select since_ms from train_waits where change_id = ${change.changeId} and kind = ${CI_WAIT}`;
   return Number(row?.since_ms ?? nowMs);
 }
@@ -532,7 +532,7 @@ async function ciFrom(tx: Tx, change: Change, atMs: number, since?: number): Pro
   await tx`delete from train_waits where change_id = ${change.changeId} and kind = ${MERGE_RETRY_WAIT}
     and not exists (select 1 from train_waits where change_id = ${change.changeId} and kind = ${CI_WAIT} and head = ${change.headSha})`;
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${change.changeId}, ${CI_WAIT}, ${change.repo}, ${change.headSha}, ${atMs}, 'waiting')
-    on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms`;
+    on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms, state = excluded.state`;
 }
 
 /**
@@ -580,8 +580,10 @@ export async function recheckCi(deps: TrainDeps, service: Service, team: string,
   if (own.some(r => r.head_sha && r.head_sha.toLowerCase() !== change.headSha)) return { kind: "pending" };
   if (read.kind === "green") {
     if (own.some(r => r.status !== "completed")) return { kind: "pending" };
-    for (const name of failedCheckNames(change.lastError ?? "", reported)) {
-      if (checks(reported.filter(r => r.name === name)).kind !== "green") return { kind: "pending" };
+    const [wait] = await service.db.transaction(team, tx => tx<{ state: string }[]>`select state from train_waits
+      where change_id = ${change.changeId} and kind = ${CI_WAIT} and head = ${change.headSha}`);
+    for (const job of failedJobs(wait?.state, change.lastError ?? "", reported)) {
+      if (checks(reported.filter(r => sameJob(job, r))).kind !== "green") return { kind: "pending" };
     }
   }
   if (read.kind === "none" && await withoutCi(deps.github, service, team, change.repo, pull, earlierHeads(change))) return { kind: "green" };
@@ -627,6 +629,7 @@ async function watchTimedOut(deps: TrainDeps, service: Service, team: string, wr
     const why = `CI failed on ${SHORT(change.headSha)}: ${names}`;
     const done = await update(at.tx, service.clock, change.changeId, ["ci_failed"], (c) => ({ ...c, lastError: records.errorText(why) }));
     if (done) {
+      await at.tx`update train_waits set state = ${failureEvidence(read.runs)} where change_id = ${done.changeId} and kind = ${CI_WAIT} and head = ${done.headSha}`;
       await emit(at, done, "change.ci_failed", `${done.changeId} ${why}`, { changeId: done.changeId, workstreamId: done.workstreamId, checks: read.runs.map((r) => r.name) });
       const back = await sendBack(at.tx, done, `its CI is red at ${SHORT(change.headSha)}: ${names}`);
       if (back) out.push(back);
@@ -818,6 +821,7 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
       const names = `${read.runs.map((r) => r.name).join(", ")}${wont}`;
       const done = await update(at.tx, service.clock, head.changeId, ["ci"], (c) => ({ ...c, state: "ci_failed", lastError: records.errorText(names) }));
       if (done) {
+        await at.tx`update train_waits set state = ${failureEvidence(read.runs)} where change_id = ${done.changeId} and kind = ${CI_WAIT} and head = ${done.headSha}`;
         await emit(at, done, "change.ci_failed", `${done.changeId} CI failed: ${done.repo}#${done.prNumber} (${names})`, { changeId: done.changeId, workstreamId: done.workstreamId, checks: names });
         const back = await sendBack(at.tx, done, `its CI is red at ${SHORT(head.headSha)}: ${names}`);
         if (back) out.push(back);

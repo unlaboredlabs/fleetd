@@ -43,11 +43,25 @@ export class Fast {
   }
 }
 
-/**
- * The jobs that parked a head. GitHub can omit a failed job until its retry starts. The hub and late failures
- * record "name (conclusion)" entries, the engine otherwise just names. Matrix job names can contain commas.
- */
-export function failedCheckNames(note: string, runs: CheckRun[]): string[] {
+/** Keep every failure on the head's CI wait. The display note can be clipped, and workflows can share job names. */
+type FailedJob = { name: string; id?: number; workflow?: number };
+
+export function failureEvidence(runs: CheckRun[]): string {
+  return JSON.stringify(runs.map(r => ({ name: r.name, id: r.id, workflow: workflowRun(r) })));
+}
+
+export function sameJob(job: FailedJob, run: CheckRun): boolean {
+  return job.name === run.name && (job.id === undefined || run.id >= job.id) &&
+    (job.workflow === undefined || job.workflow === workflowRun(run));
+}
+
+export function failedJobs(state: string | undefined, note: string, runs: CheckRun[]): FailedJob[] {
+  if (state?.startsWith("[")) return JSON.parse(state) as FailedJob[];
+  // A head parked before the train kept the jobs on its CI wait.
+  return failedCheckNames(note, runs).map(name => ({ name }));
+}
+
+function failedCheckNames(note: string, runs: CheckRun[]): string[] {
   const detailed = /^CI failed on [0-9a-f]+: /i.exec(note);
   if (detailed) {
     const list = note.slice(detailed[0].length).split(/ \(log: |; /, 1)[0]!;
