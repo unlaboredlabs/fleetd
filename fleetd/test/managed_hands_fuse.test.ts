@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
-import { Notices, WRITTEN } from "../src/managed/hands/notices.ts";
+import { FOLDER_LIMIT_MS, NAMED, Notices, WRITTEN } from "../src/managed/hands/notices.ts";
 import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
-import { link } from "./fake-managed.ts";
+import { FakeKeeper, link } from "./fake-managed.ts";
 import { tempHome, waitFor } from "./helpers.ts";
 import { done, OK, setup, useCgroup } from "./managed_hands_kit.ts";
 
@@ -107,7 +107,8 @@ async function standalone(opts: { mapped?: () => number[]; room?: (essential: bo
   return { dir, work, stateDir, bin, aside, state, tree, notices, files, incoming, entry, applyLot, collectOutgoing, close, file: (rel: string) => join(work, rel) };
 }
 
-/** Snapshots regular files and symlinks in a local git checkout for sending real commit diffs. */
+/** Snapshots regular files and symlinks in a local git checkout for sending real commit diffs.
+ * Commits disable automatic maintenance so .git/objects/maintenance.lock can't disappear mid-walk. */
 function snapCheckout(root: string): Map<string, { kind: "file" | "link"; data: Uint8Array; mode: number }> {
   const out = new Map<string, { kind: "file" | "link"; data: Uint8Array; mode: number }>();
   const walk = (rel: string) => {
@@ -152,6 +153,38 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
+test.each(["HEAD", "index", "refs/heads/writer"])("a checkout accepts an incoming .git/%s over a rewrite of the same bytes, but keeps a real edit", async (name) => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const rel = `.git/${name}`;
+  const path = h.file(rel);
+  mkdirSync(h.file(".git/refs/heads"), { recursive: true });
+  const original = "ref: refs/heads/writer\n";
+  const detached = "a".repeat(40) + "\n";
+  writeFileSync(path, original);
+  utimesSync(path, 1, 1);
+  // Start with the writer's checkout already on disk. The computer detaches while the box
+  // replaces its copy with identical bytes, after the last scan but before the new files arrive.
+  h.state.set({ indexed: 0 });
+  await h.files.first();
+  h.state.took(1, []);
+  const replace = (text: string) => {
+    writeFileSync(h.file("lock"), text);
+    renameSync(h.file("lock"), path);
+  };
+  replace(original);
+  expect(await h.applyLot([h.entry(rel, detached)], { no: 2, seen: 0 })).toEqual([]);
+  expect(readFileSync(path, "utf8")).toBe(detached);
+
+  // A later timestamp change alone must not block switching back either.
+  utimesSync(path, 2, 2);
+  expect(await h.applyLot([h.entry(rel, original)], { no: 3, seen: 0 })).toEqual([]);
+  const local = "ref: refs/heads/edited\n";
+  replace(local);
+  expect(await h.applyLot([h.entry(rel, detached)], { no: 4, seen: 0 })).toEqual([path]);
+  expect(readFileSync(path, "utf8")).toBe(local);
+});
+
 const mount = process.platform === "linux" && existsSync("/dev/fuse") && Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0;
 test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node ID and generation", () => {
   const home = tempHome();
@@ -163,6 +196,470 @@ test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node
   expect(build.exitCode, build.stderr.toString()).toBe(0);
   const run = Bun.spawnSync(["unshare", "-Urm", disk, mnt, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), mnt]);
   expect(run.exitCode, run.stderr.toString()).toBe(0);
+});
+
+test.each(["missing", "file"])("a watch on a folder now %s leaves other watches working", async (kind) => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const path = h.file("d");
+  if (kind === "file") writeFileSync(path, "replacement");
+  h.notices.watch(path, path);
+  writeFileSync(h.file("source"), "changed");
+  h.notices.read();
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(h.file("source"))).toBe(true);
+});
+
+async function deferredPackages(opts: { fuse?: boolean; room?: (essential: boolean, extraBytes?: number) => boolean } = {}) {
+  const h = await standalone(opts);
+  cleanups.push(h.close);
+  if (opts.fuse) h.notices.fuse.add(h.work);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  mkdirSync(h.file("node_modules"));
+  for (let i = 0; i < 2049; i++) writeFileSync(h.file(`node_modules/f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  return h;
+}
+
+test("a folder replaced while the scan runs is scanned again and its live children are never marked gone", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const d = h.file("d");
+  mkdirSync(d);
+  writeFileSync(join(d, "base"), "v1");
+  await h.files.look(true);
+  h.state.set({ got: h.files.seal() });
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let replaced = false;
+  h.notices.watch = (path, folder) => {
+    if (!replaced && path === d) {
+      replaced = true;
+      rmSync(d, { recursive: true, force: true });
+      mkdirSync(d);
+      writeFileSync(join(d, "base"), "v3");
+      writeFileSync(join(d, "fresh"), "new");
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  h.notices.add(d, NAMED);
+  expect(await h.files.look(true)).toBe(true);
+  expect(replaced).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(d)).toBe(false);
+  expect(h.files.get(join(d, "base"))?.kind).toBe("file");
+  expect(h.files.get(join(d, "fresh"))?.kind).toBe("file");
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: join(d, "base"), kind: "file", text: "v3" });
+  expect(out).toContainEqual({ path: join(d, "fresh"), kind: "file", text: "new" });
+  expect(out.filter((e) => e.kind === "gone")).toEqual([]);
+});
+
+test("after lost notices, a package batch runs the full walk before clearing moved state", async () => {
+  let room = true;
+  const h = await deferredPackages({ room: () => room });
+  const oldHash = hashBytes(Buffer.from("package"));
+  h.state.db.query("UPDATE file SET hash = ?, lot = 0, bytes = 0, young = 0 WHERE dir = ?").run(oldHash, h.file("node_modules"));
+  const tgt = h.file("node_modules/f2048");
+  writeFileSync(tgt, "edited!");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, h.file("node_modules"), "f2048");
+
+  room = false;
+  expect(await h.files.compare({ next: true })).toBe(false);
+  expect(h.notices.lost).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  room = true;
+  expect(await h.files.compare({ next: true })).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  h.files.nextTools();
+  expect(h.files.pending).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "edited!" });
+});
+
+test("a deferred subfolder whose watch vanishes is retried before dropping waking or clearing moved state", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const pkg = h.file("node_modules/pkg");
+  const tgt = join(pkg, "data.txt");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  writeFileSync(tgt, "aaaaaaaaaa");
+  for (let i = 0; i < 2049; i++) writeFileSync(h.file(`node_modules/f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND kind = 'file'").run(hashBytes(Buffer.from("package")), h.file("node_modules"));
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ?").run(hashBytes(Buffer.from("v1\n")), h.work, "source");
+
+  // Overwrite a file inside the deferred subfolder with matching stat (moved-disk case).
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", pkg, "data.txt");
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === pkg) {
+      hit = true;
+      const res = origWatch(path, h.file("missing"));
+      // Edit a tracked source file via an ephemeral hard link while pkg is still unwatched.
+      const hl = join(pkg, "hl");
+      linkSync(src, hl);
+      writeFileSync(hl, "v2-edited!\n");
+      unlinkSync(hl);
+      return res;
+    }
+    return origWatch(path, folder);
+  };
+
+  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(pkg)).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+
+  expect(await h.files.look(true)).toBe(true);
+  h.files.nextTools();
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: src, kind: "file", text: "v2-edited!\n" });
+  expect(out).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("a deferred subfolder that keeps vanishing falls back to lost notices without dropping waking or moved state", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const pkg = h.file("node_modules/pkg");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  for (let i = 0; i < 1000; i++) writeFileSync(h.file(`node_modules/f${i}`), "x".repeat(1200));
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hits = 0;
+  h.notices.watch = (path, folder) => {
+    if (hits < 10 && path === pkg) {
+      hits++;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.compare({ next: true })).toBe(true);
+  expect(hits).toBe(9);
+  expect(h.notices.lost).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const hl = join(pkg, "hl");
+  linkSync(src, hl);
+  writeFileSync(hl, "after-fallback!\n");
+  unlinkSync(hl);
+
+  expect(await h.files.look(true)).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.collectOutgoing()).toContainEqual({ path: src, kind: "file", text: "after-fallback!\n" });
+});
+
+test("a full walk on a moved disk keeps moved state until a vanished folder is retried", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const sub = h.file("sub");
+  const tgt = join(sub, "data.txt");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(tgt, "aaaaaaaaaa");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", sub, "data.txt");
+
+  h.notices.lost = true;
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === sub) {
+      hit = true;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.look(true)).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+  expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("a retried folder with a new nested .git drops affected deferred folders during wake", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const sub = h.file("sub");
+  const nm = join(sub, "node_modules");
+  mkdirSync(nm, { recursive: true });
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  for (let i = 0; i < 1000; i++) writeFileSync(join(nm, `f${i}`), "x".repeat(1200));
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  expect(Bun.spawnSync(["git", "init", "-q", sub]).exitCode).toBe(0);
+  const changed = join(nm, "f0");
+  writeFileSync(changed, "CHANGED".padEnd(1200, "x"));
+
+  h.notices.lost = true;
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === sub) {
+      hit = true;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(join(sub, ".git"))?.kind).toBe("dir");
+  expect(h.files.get(changed)?.lot).toBeGreaterThan(0);
+});
+
+test("a deferred subfolder absent from readdir and back with a vanished watch stays owed during wake scan", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const nm = h.file("node_modules");
+  const pkg = join(nm, "pkg");
+  const tgt = join(pkg, "data.txt");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  writeFileSync(tgt, "aaaaaaaaaa");
+  for (let i = 0; i < 2049; i++) writeFileSync(join(nm, `f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND kind = 'file'").run(hashBytes(Buffer.from("package")), nm);
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ?").run(hashBytes(Buffer.from("v1\n")), h.work, "source");
+
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", pkg, "data.txt");
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const origNames = h.tree.names.bind(h.tree);
+  let hid = false;
+  h.tree.names = (path, first) => {
+    if (!hid && path === nm) {
+      hid = true;
+      renameSync(pkg, `${pkg}.tmp`);
+      const list = origNames(path, first);
+      renameSync(`${pkg}.tmp`, pkg);
+      return list;
+    }
+    return origNames(path, first);
+  };
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === pkg) {
+      hit = true;
+      const res = origWatch(path, h.file("missing"));
+      const hl = join(pkg, "hl");
+      linkSync(src, hl);
+      writeFileSync(hl, "v2-edited!\n");
+      unlinkSync(hl);
+      return res;
+    }
+    return origWatch(path, folder);
+  };
+
+  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  expect([hid, hit]).toEqual([true, true]);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(pkg)).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+
+  expect(await h.files.look(true)).toBe(true);
+  h.files.nextTools();
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: src, kind: "file", text: "v2-edited!\n" });
+  expect(out).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("dressing a read-only folder re-indexes a parent marked gone instead of saving an orphan row", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  await h.files.look(true);
+  const e = h.file("e");
+  const ro = join(e, "ro");
+  const lot: Lot = {
+    t: "lot",
+    no: 1,
+    after: 0,
+    seen: 0,
+    piece: 0,
+    last: true,
+    entries: [
+      { path: e, kind: "dir", mode: 0o755, size: 0 },
+      { path: ro, kind: "dir", mode: 0o555, size: 0 },
+    ],
+  };
+  await h.incoming.add(lot, new Uint8Array());
+
+  const origCaughtUp = h.files.caughtUp.bind(h.files);
+  let stage = 0;
+  h.files.caughtUp = function* (path?: string) {
+    if (path === ro) stage++;
+    if (stage === 2) {
+      rmSync(e, { recursive: true, force: true });
+      yield* origCaughtUp(path);
+      mkdirSync(ro, { recursive: true });
+      return;
+    }
+    yield* origCaughtUp(path);
+  };
+
+  expect(await h.incoming.apply(lot)).toEqual([]);
+  expect(stage).toBeGreaterThanOrEqual(2);
+  expect(h.files.get(e)?.kind).toBe("dir");
+  expect(h.files.get(ro)?.kind).toBe("dir");
+
+  chmodSync(ro, 0o755);
+  rmSync(e, { recursive: true, force: true });
+  expect(await h.files.look(true)).toBe(true);
+  expect(h.files.get(e)?.kind).toBe("gone");
+  expect(h.files.get(ro)?.kind).toBe("gone");
+});
+
+test("dressing a read-only folder skips it and still dresses others when its parent is deleted or replaced by a file", async () => {
+  for (const kind of ["rm", "file"] as const) {
+    const h = await standalone();
+    cleanups.push(h.close);
+    await h.files.look(true);
+    const o = h.file("o");
+    const oro = join(o, "ro");
+    const e = h.file("e");
+    const ro = join(e, "ro");
+    cleanups.push(() => {
+      try {
+        chmodSync(oro, 0o755);
+      } catch {}
+    });
+    const lot: Lot = {
+      t: "lot",
+      no: 1,
+      after: 0,
+      seen: 0,
+      piece: 0,
+      last: true,
+      entries: [
+        { path: o, kind: "dir", mode: 0o755, size: 0 },
+        { path: oro, kind: "dir", mode: 0o555, size: 0 },
+        { path: e, kind: "dir", mode: 0o755, size: 0 },
+        { path: ro, kind: "dir", mode: 0o555, size: 0 },
+      ],
+    };
+    await h.incoming.add(lot, new Uint8Array());
+
+    const origCaughtUp = h.files.caughtUp.bind(h.files);
+    let stage = 0;
+    h.files.caughtUp = function* (path?: string) {
+      if (path === ro) stage++;
+      if (stage === 2) {
+        rmSync(e, { recursive: true, force: true });
+        if (kind === "file") writeFileSync(e, "x");
+      }
+      yield* origCaughtUp(path);
+    };
+
+    expect(await h.incoming.apply(lot)).toEqual([]);
+    expect(stage).toBe(2);
+    expect(lstatSync(oro).mode & 0o777).toBe(0o555);
+    expect(h.files.get(e)?.kind).toBe(kind === "rm" ? "gone" : "file");
+    expect(h.files.get(ro)?.kind).toBe("gone");
+  }
+});
+
+test("a vanished watch keeps the package comparison deferred at command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  h.notices.watch(h.file("d"), h.file("d"));
+  mkdirSync(h.file("d"));
+  writeFileSync(h.file("d/base"), "new");
+  await h.files.look(true);
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(0);
+  expect(h.files.pending).toBe(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "new" });
+});
+
+test("package batches never list a folder being remade and leave its last contents for command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  for (let i = 0; i < 3; i++) {
+    rmSync(h.file("d"), { recursive: true, force: true });
+    mkdirSync(h.file("d"));
+    writeFileSync(h.file("d/base"), String(i));
+    await h.files.look(false);
+    await h.files.compare({ next: true });
+  }
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(1);
+  expect(names.mock.calls.filter(([path]) => path === h.file("d"))).toHaveLength(0);
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "2" });
 });
 
 test("a background look leaves a remade folder and its descendants alone until quiet or command end", async () => {
@@ -190,6 +687,840 @@ test("a background look leaves a remade folder and its descendants alone until q
   await h.files.look(false);
   expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/sub/base"), kind: "file", text: "quiet" });
 });
+
+test("a deferred FUSE package waits across short commands without holding back source edits", async () => {
+  const h = await deferredPackages({ fuse: true });
+  const dir = h.file("node_modules");
+  const source = h.file("source");
+  writeFileSync(source, "source");
+  await h.files.look(true);
+  h.state.set({ got: h.files.seal() });
+  let running = true;
+  h.files.running = () => running;
+  using stat = spyOn(h.tree, "stat");
+  using names = spyOn(h.tree, "names");
+  using watch = spyOn(h.notices, "watch");
+  rmSync(dir, { recursive: true });
+  mkdirSync(dir);
+  const pkg = join(dir, "installed");
+  writeFileSync(pkg, "package");
+  // A transient hard link from an unwatched package can still change tracked source.
+  linkSync(source, join(dir, "alias"));
+  writeFileSync(join(dir, "alias"), "edited");
+  unlinkSync(join(dir, "alias"));
+  await h.files.look(false);
+  await h.files.compare({ next: true });
+  h.files.nextTools();
+  await h.files.compare({});
+  await h.files.look(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: source, kind: "file", text: "edited" });
+  expect(out.some(({ path }) => path.startsWith(dir))).toBe(false);
+  for (const calls of [stat.mock.calls, names.mock.calls, watch.mock.calls]) {
+    expect(calls.some(([path]) => path === dir || path.startsWith(dir + "/"))).toBe(false);
+  }
+
+  running = false;
+  await h.files.compare("all");
+  await h.files.look(true);
+  await h.files.prioritize(undefined, false);
+  expect(h.collectOutgoing()).toContainEqual({ path: pkg, kind: "file", text: "package" });
+  expect(h.state.moved).toBe(false);
+});
+
+test("a replacement after the wake walk stays owed and a write through it still saves source", async () => {
+  const h = await deferredPackages({ fuse: true });
+  const dir = h.file("node_modules");
+  const source = h.file("source");
+  writeFileSync(source, "source");
+  await h.files.compare("all");
+  await h.files.look(true);
+  await h.files.prioritize(undefined, false);
+  h.state.set({ got: h.files.seal() });
+  expect(h.files.pending).toBe(false);
+  h.files.running = () => true;
+  rmSync(dir, { recursive: true });
+  mkdirSync(dir);
+  linkSync(source, join(dir, "alias"));
+  writeFileSync(join(dir, "alias"), "edited");
+  unlinkSync(join(dir, "alias"));
+  writeFileSync(join(dir, "install"), "installed");
+  await h.files.look(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.files.toolsPaused).toBe(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: source, kind: "file", text: "edited" });
+  h.files.running = () => false;
+  await h.files.look(true);
+  await h.files.prioritize(undefined, false);
+  expect(h.collectOutgoing()).toContainEqual({ path: join(dir, "install"), kind: "file", text: "installed" });
+  expect(h.files.pending).toBe(false);
+});
+
+test("an incoming edit cannot overwrite a change in a paused package", async () => {
+  const h = await deferredPackages({ fuse: true });
+  h.files.running = () => true;
+  const path = h.file("node_modules/f1");
+  writeFileSync(path, "local edit");
+  const refused = await h.applyLot([h.entry("node_modules/f1", "other")], { after: 1, no: 2 });
+  expect(refused).toEqual([path]);
+  expect(readFileSync(path, "utf8")).toBe("local edit");
+  expect(h.collectOutgoing()).toContainEqual({ path, kind: "file", text: "local edit" });
+});
+
+test("a detached writer gives a deferred package a turn after a minute and five quiet seconds", async () => {
+  const h = await deferredPackages({ fuse: true });
+  h.files.detached = () => true;
+  let now = Date.now();
+  using clock = spyOn(Date, "now").mockImplementation(() => now);
+  using names = spyOn(h.tree, "names");
+  const dir = h.file("node_modules");
+  now += 59_000;
+  writeFileSync(join(dir, "fresh"), "fresh");
+  await h.files.compare({ next: true });
+  now += 4_999;
+  await h.files.compare({ next: true });
+  expect(names.mock.calls.some(([path]) => path === dir)).toBe(false);
+  now++;
+  h.files.running = () => true;
+  await h.files.compare({ next: true });
+  expect(names.mock.calls.some(([path]) => path === dir)).toBe(false);
+  h.files.running = () => false;
+  await h.files.compare({ next: true });
+  expect(names.mock.calls.some(([path]) => path === dir)).toBe(true);
+  h.files.detached = () => false;
+  await h.files.compare("all");
+  await h.files.look(true);
+  await h.files.prioritize(undefined, false);
+  expect(h.collectOutgoing()).toContainEqual({ path: join(dir, "fresh"), kind: "file", text: "fresh" });
+});
+
+test.each(["index", "rule", "file"])("a changed %s cancels protection before the next result", async (why) => {
+  const h = await deferredPackages({ fuse: true });
+  h.files.running = () => true;
+  const dir = h.file("node_modules");
+  if (why === "file") rmSync(dir, { recursive: true });
+  const path = why === "file" ? dir : join(dir, "now-source");
+  writeFileSync(path, "source");
+  if (why === "index") expect(Bun.spawnSync(["git", "add", "-f", path], { cwd: h.work }).exitCode).toBe(0);
+  if (why === "rule") writeFileSync(h.file(".gitignore"), "");
+  await h.files.compare({});
+  await h.files.look(true);
+  await h.files.prioritize(undefined, true);
+  expect(h.collectOutgoing()).toContainEqual({ path, kind: "file", text: "source" });
+});
+
+test("a child deletion holds back other lookups in its FUSE parent while rm is descending", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  h.notices.fuse.add(h.work);
+  const dir = h.file("output");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "first"), "remove");
+  writeFileSync(join(dir, "last"), "before");
+  await h.files.look(true);
+  h.state.set({ got: h.files.seal() });
+  using stat = spyOn(h.tree, "stat");
+  unlinkSync(join(dir, "first"));
+  writeFileSync(join(dir, "last"), "after");
+  await h.files.look(false);
+  expect(stat.mock.calls.some(([path]) => path.startsWith(dir + "/"))).toBe(false);
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: join(dir, "last"), kind: "file", text: "after" });
+});
+
+test("a newly watched FUSE parent collects child names before a background walk looks them up", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  h.notices.fuse.add(h.work);
+  let now = Date.now();
+  using clock = spyOn(Date, "now").mockImplementation(() => now);
+  const child = h.file("parent/d");
+  mkdirSync(child, { recursive: true });
+  writeFileSync(h.file("other"), "quiet");
+  using stat = spyOn(h.tree, "stat");
+  using list = spyOn(h.tree, "names");
+  await h.files.look(false);
+  now += 210;
+  await h.files.look(false);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("other"), kind: "file", text: "quiet" });
+  rmSync(child, { recursive: true });
+  mkdirSync(child);
+  writeFileSync(child + "/base", "last");
+  now += 210;
+  await h.files.look(false);
+  expect(stat.mock.calls.some(([path]) => path === child || path.startsWith(child + "/"))).toBe(false);
+  expect(list.mock.calls.some(([path]) => path === child)).toBe(false);
+
+  // The writer is gone. A command end need not wait for another tick.
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: child + "/base", kind: "file", text: "last" });
+});
+
+test("a continuously replaced FUSE folder is checked at the deadline, even without a quiet interval", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  h.notices.fuse.add(h.work);
+  let now = Date.now();
+  using clock = spyOn(Date, "now").mockImplementation(() => now);
+  const remake = async (value: string) => {
+    rmSync(h.file("d"), { recursive: true, force: true });
+    mkdirSync(h.file("d"));
+    writeFileSync(h.file("d/base"), value);
+    await h.files.look(false);
+  };
+  await remake("first");
+  now += FOLDER_LIMIT_MS - 1;
+  await remake("again");
+  expect(h.files.get(h.file("d"))).toBeUndefined();
+  now++;
+  await remake("last");
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "last" });
+});
+
+describe.skipIf(!useCgroup())("a Git-ignored install on FUSE", () => {
+  async function installSetup() {
+    let notices: Notices | undefined;
+    const watch = Notices.prototype.watch;
+    using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
+      notices = this;
+      return watch.apply(this, args);
+    });
+    const a = await setup();
+    notices!.fuse.add(a.work);
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    return { a, notices: notices! };
+  }
+
+  test.each(["index", "lost notices"])("protects the reinstall across %s and saves the replacement at the end", async (why) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    if (why === "index") await a.gate();
+    const inside = (path: string) => path === root || path.startsWith(root + "/");
+    using list = spyOn(Tree.prototype, "names");
+    using stat = spyOn(Tree.prototype, "stat");
+    if (why === "index") {
+      a.begin("stage", "echo old > source && git add source");
+      expect(await a.end("stage")).toEqual(OK);
+      expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    }
+    a.begin("reinstall", `set -e
+echo changed > source
+${why === "index" ? "git add source" : ""}
+rm -rf node_modules
+mkdir -p node_modules/new
+echo final > node_modules/new/file
+touch ready
+while [ ! -e stop ]; do sleep .03; done`);
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    // Simulate missed notices independently of the host's queue capacity.
+    if (why === "lost notices") {
+      notices.read();
+      notices.paths.clear();
+      notices.lost = true;
+    }
+    const next = a.keeper.gate(false, true, "next");
+    const later = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(later), 5_000, "the source gate");
+    expect(a.has("source")).toBe("changed\n");
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    // Only the overflow check may lstat the name itself from the parent.
+    expect(stat.mock.calls.map(([path]) => path).filter(inside)).toEqual(why === "index" ? [] : [root]);
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(a.keeper.gated.has(next)).toBe(false);
+    a.write("stop", "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(next), 5_000, "the delayed copy");
+    await a.gate();
+    expect(a.has("node_modules/new/file")).toBe("final\n");
+    expect(a.has("node_modules/big")).toBeUndefined();
+  }, 20_000);
+
+  test("a lost rule change still brings source forward beside a running command", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    // Drop both events as if the queue had overflowed before the rule changed.
+    const cached = notices.ignored.get(root)!;
+    a.write(".gitignore", "");
+    a.write("node_modules/source", "saved");
+    notices.read();
+    notices.paths.clear();
+    notices.ignored.set(root, cached);
+    notices.lost = true;
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source")).toBe("saved");
+    a.write("stop", "");
+    await a.end("hold");
+  }, 20_000);
+
+  test("a nested checkout inside a cached folder sends its edits beside another command", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", "git init -q && echo vendor/ > .gitignore && mkdir vendor && truncate -s 2M vendor/large");
+    expect(await a.end("install")).toMatchObject({ ...OK, left: "size" });
+    expect(notices.ignored.has(a.file("vendor"))).toBe(true);
+    a.begin("init", "mkdir vendor/sub && git init -q vendor/sub && echo v1 > vendor/sub/file");
+    expect((await a.end("init")).result).toEqual(OK.result);
+    expect(a.has("vendor/sub/file")).toBe("v1\n");
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    a.begin("edit", "echo v2 > vendor/sub/file");
+    expect((await a.end("edit")).result).toEqual(OK.result);
+    expect(a.has("vendor/sub/file")).toBe("v2\n");
+    expect(notices.ignored.has(a.file("vendor"))).toBe(false);
+    a.write("stop", "");
+    await a.end("hold");
+  }, 20_000);
+
+  test("a removed cached folder needs no Git lookup during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    expect(notices.ignored.has(a.file("node_modules"))).toBe(true);
+    a.begin("reinstall", "mkdir node_modules && echo replacement > node_modules/file && touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    using git = spyOn(Bun, "spawn");
+    a.begin("short", "echo hi > source");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("source")).toBe("hi\n");
+    expect(git.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+    a.write("stop", "");
+    await a.end("reinstall");
+    await a.gate();
+    expect(a.has("node_modules/file")).toBe("replacement\n");
+  }, 20_000);
+
+  test.each([".gitignore", "pkg/.gitignore", ".git/info/exclude", "global excludes", "git add -f", "external index"])("saves the command's file when %s changes", async (why) => {
+    const { a, notices } = await installSetup();
+    const dir = "pkg/node_modules";
+    const path = dir + "/data";
+    const track = why === "git add -f" || why === "external index";
+    const rule = track ? ".gitignore" : why === "global excludes" ? "../ignore" : why;
+    a.begin("install", `set -e
+git init -q ${why === "external index" ? "--separate-git-dir=../repo" : ""}
+mkdir -p ${dir}
+${why === "global excludes" ? 'git config core.excludesFile "$PWD/../ignore"' : ""}
+echo node_modules/ > ${rule}
+truncate -s 2M ${dir}/large
+echo earlier > ${path}
+git check-ignore -q ${dir}`);
+    expect((await a.end("install")).result).toEqual(OK.result);
+    if (why !== "global excludes" && why !== "external index") expect(notices.ignored.has(a.file(dir))).toBe(true);
+    a.begin("server", "touch ready; while [ ! -e stop ]; do sleep 0.03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    a.begin("change", `set -e
+${track ? "git add -f " + path : "> " + rule}
+echo source > ${path}`);
+    expect((await a.end("change")).result).toEqual(OK.result);
+    expect(a.has(path)).toBe("source\n");
+    a.write("stop", "");
+    expect((await a.end("server")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("a keeper rule edit that leaves the folder ignored never opens it during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    a.begin("reinstall", "rm -rf node_modules; mkdir node_modules; echo final > node_modules/file; touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    using list = spyOn(Tree.prototype, "names");
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "the rule edit");
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(notices.paused).toBe(true);
+    expect(list.mock.calls.some(([path]) => path === root || path.startsWith(root + "/"))).toBe(false);
+    a.write("stop", "");
+    await a.end("reinstall");
+    await a.gate();
+    expect(a.has("node_modules/file")).toBe("final\n");
+  }, 20_000);
+
+  test.each(["file", "symlink"])("a real queue overflow during replacement sends the %s before the other command ends", async (kind) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 3M node_modules/big
+for i in $(seq 1 25); do mkdir -p noise/p$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    // Delay the reader until the kernel has dropped the replacement event.
+    // Creating, writing and unlinking each file queues at least four events.
+    const limit = Number(readFileSync("/proc/sys/fs/inotify/max_queued_events", "utf8"));
+    using paused = spyOn(notices, "read").mockImplementation(() => {});
+    a.begin("replace", `set -e
+${JSON.stringify(process.execPath)} -e '
+  const fs = require("node:fs");
+  for (let i = 0; i < ${Math.max(30_000, Math.ceil(limit / 4) + 1)}; ++i) {
+    const file = "noise/p" + (1 + i % 25) + "/" + i;
+    fs.writeFileSync(file, "x");
+    fs.unlinkSync(file);
+  }'
+rm -rf node_modules
+${kind === "file" ? "echo v1 > node_modules" : "ln -s target1 node_modules"}
+touch ../replaced
+while [ ! -e ../resume ]; do sleep .03; done`);
+    await waitFor(() => existsSync(join(a.dir, "replaced")), 15_000, "replacement during overflow");
+    paused.mockRestore();
+    expect(notices.lost).toBe(false);
+    expect(notices.blind).toBe(false);
+    notices.read();
+    expect(notices.lost).toBe(true);
+    expect(notices.ignored.has(root)).toBe(true);
+    writeFileSync(join(a.dir, "resume"), "");
+    expect((await a.end("replace")).result).toEqual(OK.result);
+    expect(a.op("hold").end).toBeUndefined();
+    if (kind === "file") expect(a.has("node_modules")).toBe("v1\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target1"]);
+    expect(notices.ignored.has(root)).toBe(false);
+    a.write("stop", "");
+    await a.end("hold");
+  }, 30_000);
+
+  function overflowEvents(notices: Notices) {
+    let active = false;
+    const realRead = Notices.prototype.read;
+    const spy = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      if (!active || this !== notices) return realRead.call(this);
+      const fuse = [...this.fuse];
+      const kept = new Map(this.paths);
+      this.fuse.clear();
+      try {
+        realRead.call(this);
+      } finally {
+        for (const root of fuse) this.fuse.add(root);
+      }
+      this.paths.clear();
+      for (const [path, change] of kept) this.paths.set(path, change);
+      this.lost = true;
+      const now = Date.now();
+      for (const [root, times] of this.ignored) {
+        times.last = now;
+        this.add(root, NAMED);
+      }
+    });
+    return {
+      set: (on: boolean) => {
+        if (!on && active) notices.read();
+        active = on;
+      },
+      [Symbol.dispose]: () => spy.mockRestore(),
+    };
+  }
+
+  test("a keeper rule edit during lost notices clears cached ignored folders", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    overflow.set(true);
+    a.edit({ [a.file(".gitignore")]: "" });
+    await waitFor(() => readFileSync(a.file(".gitignore"), "utf8") === "", 5_000, "keeper cleared .gitignore");
+    overflow.set(false);
+
+    a.begin("edit1", "echo saved > node_modules/source");
+    expect((await a.end("edit1")).result).toEqual(OK.result);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(false);
+
+    a.begin("hold2", "touch ready2; while [ ! -e stop2 ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready2")), 5_000, "second live writer");
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop2", "");
+    expect((await a.end("hold2")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("lost notices arriving during tracked-path recheck still catch a rule edit", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    let injected = false;
+    const realSpawn = Bun.spawn;
+    using spawnSpy = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof Bun.spawn>) => {
+      const proc = realSpawn(...args);
+      const cmd = args[0];
+      if (!injected && Array.isArray(cmd) && cmd.includes("ls-files")) {
+        injected = true;
+        overflow.set(true);
+        a.write(".gitignore", "");
+        a.write("node_modules/source", "saved\n");
+        overflow.set(false);
+      }
+      return proc;
+    }) as typeof Bun.spawn);
+
+    a.begin("stage", "echo other > other && git add other");
+    expect((await a.end("stage")).result).toEqual(OK.result);
+    expect(injected).toBe(true);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("a rule edit during a full walk with lost notices still clears cached ignored folders", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    let injected = false;
+    const realNames = Tree.prototype.names;
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path: string, before?: (folder: string) => void) {
+      const list = realNames.call(this, path, before);
+      if (!injected && path === a.work) {
+        injected = true;
+        overflow.set(true);
+        a.write(".gitignore", "");
+        a.write("node_modules/source", "saved\n");
+        overflow.set(false);
+      }
+      return list;
+    });
+
+    notices.lost = true;
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(injected).toBe(true);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test.each(["file", "symlink"] as const)("replacing a removed cached folder with a %s during lost notices clears the cache", async (kind) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    using overflow = overflowEvents(notices);
+    overflow.set(true);
+    a.begin("replace", kind === "file" ? "echo v1 > node_modules" : "ln -s target1 node_modules");
+    const replaced = await a.end("replace");
+    overflow.set(false);
+    expect(replaced.result).toEqual(OK.result);
+    expect(notices.ignored.has(root)).toBe(false);
+    if (kind === "file") expect(a.has("node_modules")).toBe("v1\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target1"]);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    a.begin("edit", kind === "file" ? "echo v2 > node_modules" : "rm node_modules && ln -s target2 node_modules");
+    expect((await a.end("edit")).result).toEqual(OK.result);
+    if (kind === "file") expect(a.has("node_modules")).toBe("v2\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target2"]);
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("a .gitignore inside a cached folder or sibling dir never triggers a recheck or stats it during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/pkg other
+echo dist/ > node_modules/pkg/.gitignore
+truncate -s 2M node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const inside = (path: string) => path === root || path.startsWith(root + "/");
+    using list = spyOn(Tree.prototype, "names");
+    using stat = spyOn(Tree.prototype, "stat");
+    using spawn = spyOn(Bun, "spawn");
+
+    a.begin("reinstall", `set -e
+rm -f node_modules/pkg/.gitignore
+rm -rf node_modules
+touch ../removed
+while [ ! -e ../make ]; do sleep .02; done
+mkdir -p node_modules/pkg
+echo installed > node_modules/pkg/index.js
+touch ../made
+while [ ! -e ../finish ]; do sleep .02; done`);
+    await waitFor(() => existsSync(join(a.dir, "removed")), 5_000, "removed");
+
+    a.begin("short1", "echo x > other/.gitignore && echo s1 > s1");
+    expect((await a.end("short1")).result).toEqual(OK.result);
+    expect(notices.recheck).toBeUndefined();
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(spawn.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+
+    writeFileSync(join(a.dir, "make"), "");
+    await waitFor(() => existsSync(join(a.dir, "made")), 5_000, "made");
+    a.begin("short2", "echo s2 > s2");
+    expect((await a.end("short2")).result).toEqual(OK.result);
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(spawn.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+
+    writeFileSync(join(a.dir, "finish"), "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/pkg/index.js")).toBe("installed\n");
+  }, 20_000);
+
+  test("a removed cached folder stays cached across lost notices and harmless rule edits", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "harmless rule edit");
+    notices.lost = true;
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    using list = spyOn(Tree.prototype, "names");
+    a.begin("reinstall", "mkdir -p node_modules/pkg && echo replacement > node_modules/pkg/file && touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    a.begin("short", "echo hi > source");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("source")).toBe("hi\n");
+    expect(list.mock.calls.some(([path]) => path === root || path.startsWith(root + "/"))).toBe(false);
+
+    a.write("stop", "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/pkg/file")).toBe("replacement\n");
+  }, 20_000);
+
+  test("a detached writer releases an unignored cached folder once its rest cap expires", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 2M node_modules/big
+echo secret > node_modules/secret`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("bg", "sh -c 'touch ready; while [ ! -e stop ]; do sleep .05; done' </dev/null >/dev/null 2>&1 &");
+    expect((await a.end("bg")).result).toEqual(OK.result);
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "detached writer");
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "" });
+    await waitFor(() => a.record.us > us, 5_000, "rule clear");
+    expect(notices.recheck).toBe("rules");
+
+    let reads = 0;
+    const realRead = Notices.prototype.read;
+    {
+      using count = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+        if (this === notices) reads++;
+        return realRead.call(this);
+      });
+      await waitFor(() => reads >= 2, 5_000, "a paused tick");
+    }
+
+    const entry = notices.ignored.get(root)!;
+    entry.first -= 120_000;
+    entry.last -= 120_000;
+    expect(notices.resting(root)).toBe(false);
+
+    await waitFor(() => a.has("node_modules/secret") === "secret\n", 5_000, "detached release");
+    expect(notices.ignored.has(root)).toBe(false);
+
+    a.write("stop", "");
+    await a.gate();
+  }, 20_000);
+
+  test("rechecking a nested cached folder after a rule edit releases its parent descriptor", async () => {
+    const { a, notices } = await installSetup();
+    const pkg = a.file("pkg");
+    const root = a.file("pkg/node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p pkg/node_modules
+truncate -s 2M pkg/node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "harmless rule edit");
+    expect(notices.recheck).toBe("rules");
+
+    const openOnParent = () =>
+      readdirSync("/proc/self/fd").flatMap((fd) => {
+        try {
+          const target = readlinkSync(`/proc/self/fd/${fd}`);
+          return target === pkg || target.startsWith(pkg + "/") ? [`${fd}->${target}`] : [];
+        } catch {
+          return [];
+        }
+      });
+    let checkedDuringIgnore = false;
+    let openDuringIgnore: string[] = [];
+    const origSpawn = Bun.spawn;
+    using _spawn = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, opts: unknown) => {
+      if (Array.isArray(cmd) && cmd.includes("check-ignore")) {
+        checkedDuringIgnore = true;
+        openDuringIgnore = openOnParent();
+      }
+      return origSpawn(cmd as Parameters<typeof Bun.spawn>[0], opts as Parameters<typeof Bun.spawn>[1]);
+    }) as typeof Bun.spawn);
+
+    await a.gate();
+    expect(checkedDuringIgnore).toBe(true);
+    expect(openDuringIgnore).toEqual([]);
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(openOnParent()).toEqual([]);
+  }, 20_000);
+
+  test.each(["hard link", "mmap"] as const)("a rule change via %s without an inotify event still rechecks cached ignored folders", async (how) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 2M node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    if (how === "hard link") {
+      a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+      await waitFor(() => existsSync(a.file("ready")), 5_000, "hold");
+
+      a.begin("edit1", "set -e\nln .gitignore ../hl\n: > ../hl\nrm ../hl\necho saved > node_modules/source");
+      expect((await a.end("edit1")).result).toEqual(OK.result);
+      expect(notices.ignored.has(root)).toBe(false);
+      expect(a.has(".gitignore")).toBe("");
+      expect(a.has("node_modules/source")).toBe("saved\n");
+
+      a.write("stop", "");
+      expect((await a.end("hold")).result).toEqual(OK.result);
+      await a.gate();
+
+      a.begin("hold2", "touch ready2; while [ ! -e stop2 ]; do sleep .03; done");
+      await waitFor(() => existsSync(a.file("ready2")), 5_000, "hold2");
+      a.begin("edit2", "echo saved2 > node_modules/source2");
+      expect((await a.end("edit2")).result).toEqual(OK.result);
+      expect(a.has("node_modules/source2")).toBe("saved2\n");
+      a.write("stop2", "");
+      expect((await a.end("hold2")).result).toEqual(OK.result);
+    } else {
+      a.begin(
+        "hold",
+        `mkfifo ../go; exec '${process.execPath}' -e 'const fs = require("node:fs"); globalThis.m = Bun.mmap(".gitignore", { shared: true }); fs.writeFileSync("../ready", ""); fs.readFileSync("../go"); m[0] = 35; fs.writeFileSync("node_modules/source", "saved\\n"); fs.writeFileSync("../ready2", ""); while (!fs.existsSync("../stop")) Bun.sleepSync(30)'`,
+      );
+      await waitFor(() => existsSync(a.file("../ready")), 10_000, "mmap ready");
+      await a.gate();
+      expect(notices.ignored.has(root)).toBe(true);
+
+      writeFileSync(a.file("../go"), "");
+      await waitFor(() => existsSync(a.file("../ready2")), 10_000, "mmap write");
+
+      a.begin("short", "true");
+      expect((await a.end("short")).result).toEqual(OK.result);
+      expect(notices.ignored.has(root)).toBe(false);
+      expect(a.has(".gitignore")).toBe("#ode_modules/\n");
+      expect(a.has("node_modules/source")).toBe("saved\n");
+
+      writeFileSync(a.file("../stop"), "");
+      expect((await a.end("hold")).result).toEqual(OK.result);
+    }
+  }, 30_000);
+});
+
+test.skipIf(!useCgroup())("a short command waits for its new folder beside a writer and saves it before returning", async () => {
+  let notices: Notices | undefined;
+  const watch = Notices.prototype.watch;
+  using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
+    notices = this;
+    return watch.apply(this, args);
+  });
+  const a = await setup();
+  notices!.fuse.add(a.work);
+  a.join();
+  a.begin("long", "touch ready; while [ ! -e stop ]; do sleep 0.03; done");
+  await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+  const started = Date.now();
+  a.begin("short", "mkdir d && echo saved > d/base");
+  expect(await a.end("short")).toEqual(OK);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+  expect(a.has("d/base")).toBe("saved\n");
+  a.write("stop", "");
+  expect(await a.end("long")).toEqual(OK);
+}, 20_000);
 
 test("Notices defers a continuously remade folder past 3 s up to 30 s, and takes immediately at command end", () => {
   const home = tempHome();
@@ -974,7 +2305,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
     writeFileSync(join(mirror, "tracked"), "initial\n");
     writeFileSync(join(mirror, "untracked"), "local-1\n");
     expect(Bun.spawnSync(["git", "add", "tracked"], { cwd: mirror, env }).exitCode).toBe(0);
-    expect(Bun.spawnSync(["git", "commit", "-qm", "first"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qm", "first"], { cwd: mirror, env }).exitCode).toBe(0);
     const snap1 = snapCheckout(mirror);
     expect(await h.applyLot(diffEntries(h.work, new Map(), snap1))).toEqual([]);
     const ownBefore = h.state.meta.own;
@@ -982,7 +2313,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
     // Second commit on the keeper side, modifying tracked, untracked, .git/index, refs/heads/main, logs.
     writeFileSync(join(mirror, "tracked"), "committed-v2\n");
     writeFileSync(join(mirror, "untracked"), "local-2\n");
-    expect(Bun.spawnSync(["git", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
     const head2 = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: mirror, env }).stdout.toString().trim();
     const snap2 = snapCheckout(mirror);
 
@@ -2176,27 +3507,44 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
       try {
         h.state.wake(1);
         const p = h.file("mapped.txt");
-        writeFileSync(p, "AAAA", { mode: 0o644 });
-        const view = Bun.mmap(p, { shared: true });
-        // Dirty the page once before indexing so the second mmap write leaves mtime and ctime untouched.
-        view[0] = 65; // 'A'
-        const st0 = lstatSync(p);
-        await h.files.look(true);
-        // Age the row without sleeping across ext4's background page writeback so prev.young === 0 while the page stays dirty.
-        h.state.db.run("UPDATE file SET young = 0");
-        const seen = h.files.seal();
-        h.state.set({ got: seen });
-        expect(h.files.get(p)!.hash).toBeNull();
-        expect(h.files.get(p)!.young).toBe(0);
+        let mtimeMs = 0;
+        let seen = 0;
+        let view: Uint8Array | undefined;
+        let unchanged = false;
+        // Kernel writeback can clean the mapped page before the second write, causing a new page fault that moves
+        // mtime/ctime; retry setup until a mapped write leaves both timestamps unchanged.
+        for (let attempt = 0; attempt < 20; attempt++) {
+          mappedInos.length = 0;
+          if (attempt > 0) unlinkSync(p);
+          writeFileSync(p, "AAAA", { mode: 0o644 });
+          view = Bun.mmap(p, { shared: true });
+          // Dirty the page once before indexing so the second mmap write leaves mtime and ctime untouched.
+          view[0] = 65; // 'A'
+          const st0 = lstatSync(p);
+          await h.files.look(true);
+          // Age the row without sleeping across ext4's background page writeback so prev.young === 0 while the page stays dirty.
+          h.state.db.run("UPDATE file SET young = 0");
+          seen = h.files.seal();
+          h.state.set({ got: seen });
+          const row = h.files.get(p)!;
+          expect(row.hash).toBeNull();
+          expect(row.young).toBe(0);
+          expect(row.mtime).toBe(st0.mtimeMs);
+          expect(row.ctime).toBe(st0.ctimeMs);
 
-        mappedInos.push(st0.ino);
-        // Write "BBBB" directly into the mapped page — neither mtime nor ctime changes and no inotify fires.
-        view.set(Buffer.from("BBBB"));
-        const stAfterMmap = lstatSync(p);
-        expect(stAfterMmap.mtimeMs).toBe(st0.mtimeMs);
-        expect(stAfterMmap.ctimeMs).toBe(st0.ctimeMs);
+          mappedInos.push(st0.ino);
+          // Write "BBBB" directly into the mapped page — neither mtime nor ctime changes and no inotify fires.
+          view.set(Buffer.from("BBBB"));
+          const stAfterMmap = lstatSync(p);
+          if (stAfterMmap.mtimeMs === st0.mtimeMs && stAfterMmap.ctimeMs === st0.ctimeMs) {
+            mtimeMs = st0.mtimeMs;
+            unchanged = true;
+            break;
+          }
+        }
+        expect(unchanged).toBe(true);
 
-        const items = [{ entry: { path: p, kind: "same" as const, size: 0, mode: 0o755, mtime: st0.mtimeMs }, bytes: new Uint8Array(0) }];
+        const items = [{ entry: { path: p, kind: "same" as const, size: 0, mode: 0o755, mtime: mtimeMs }, bytes: new Uint8Array(0) }];
         if (withFull) {
           const origPut = h.files.put.bind(h.files);
           let threw = false;
@@ -2215,6 +3563,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
         }
 
         await h.files.look(true);
+        void view;
         expect(h.state.meta.own).toBeGreaterThan(seen);
         expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
         expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
@@ -2746,7 +4095,7 @@ describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2n
     rmSync(join(mirror, ".git/hooks"), { recursive: true, force: true });
     writeFileSync(join(mirror, "base"), "v1\n");
     expect(Bun.spawnSync(["git", "add", "base"], { cwd: mirror, env }).exitCode).toBe(0);
-    expect(Bun.spawnSync(["git", "commit", "-qm", "initial"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qm", "initial"], { cwd: mirror, env }).exitCode).toBe(0);
     const snap1 = snapCheckout(mirror);
 
     // Send lots through a raw link to Place (split into small pieces under LIMITS).
@@ -2792,7 +4141,7 @@ describe.skipIf(!useCgroup())("end-to-end Place retry on new connection after 2n
 
     // Commit 2: edits `base`, `.git/index`, `.git/refs/heads/main`, logs, new object.
     writeFileSync(join(mirror, "base"), "v2-committed\n");
-    expect(Bun.spawnSync(["git", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
+    expect(Bun.spawnSync(["git", "-c", "maintenance.auto=false", "commit", "-qam", "second"], { cwd: mirror, env }).exitCode).toBe(0);
     const head2 = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: mirror, env }).stdout.toString().trim();
     const snap2 = snapCheckout(mirror);
     const lot2 = diffEntries(at.work, snap1, snap2);

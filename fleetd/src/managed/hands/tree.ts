@@ -72,6 +72,7 @@ export class Tree {
   #held: { path: string; fd: number } | undefined;
   /** Non-root folders whose closed descriptor was S_DEAD (along with their non-root ancestors). */
   readonly #suspects = new Set<string>();
+  resting = (_path: string) => false;
   readonly #user: User | undefined;
   readonly #bin: number;
   readonly #binId: FdCheck;
@@ -389,6 +390,10 @@ export class Tree {
       let path = "";
       for (const one of this.#suspects) if (!path || one.length < path.length) path = one;
       this.#suspects.delete(path);
+      if (this.resting(path)) {
+        stuck.add(path);
+        continue;
+      }
       const result = this.#healOne(path);
       if (result === "healed") {
         this.#suspects.add(path);

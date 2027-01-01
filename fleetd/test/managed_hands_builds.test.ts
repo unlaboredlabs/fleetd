@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, truncateSync, utimesSync } from "node:fs";
 import { COMPUTER_STAYS } from "../src/managed/hands/computer.ts";
 import * as tools from "../src/managed/hands/tools.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -160,6 +160,36 @@ mkdir target; echo a > target/file`);
     expect(grew).toBeTrue();
     expect(sent).toBeFalse();
     expect(a.has("target/file")).toBeUndefined();
+  });
+
+  test.each(["append", "touch"])("a reconnect delivers the file before command success after a late %s", async (change) => {
+    const a = await computer();
+    const log = a.file("log");
+    const open = Tree.prototype.open;
+    let changed = false;
+    using spy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (!changed && path === log) {
+        changed = true;
+        if (change === "append") appendFileSync(log, "more");
+        else utimesSync(log, 1000, 1000);
+      }
+      return open.call(this, path);
+    });
+    let cut = false;
+    a.join((head, to) => {
+      if (!to && head.t === "lot" && Array.isArray(head.entries) && head.entries.some((e) => e.path === log)) {
+        cut = true;
+        return "cut";
+      }
+      return undefined;
+    });
+    a.begin("write", "printf abc > log");
+    await waitFor(() => cut, 5_000, "cut before the file was saved");
+    a.keeper = new FakeKeeper(a.record);
+    a.join();
+    expect(await a.end("write")).toEqual(OK);
+    expect(a.has("log")).toStartWith("abc");
+    expect(a.ran()).toEqual(["write"]);
   });
 
   async function temporary(faults?: Parameters<typeof link>[0]) {

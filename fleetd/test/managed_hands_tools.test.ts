@@ -1,5 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { Files } from "../src/managed/hands/files.ts";
+import { Notices } from "../src/managed/hands/notices.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
@@ -21,8 +23,19 @@ const remove = `rm -rf ${folder}`;
 const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
-  test.each(["copy", "reconnect", "deletion"])("a short command passes a gigabyte of ignored test files during %s", async (during) => {
-    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
+  // Exercise both transfer policies regardless of the mount used by the test runner.
+  async function writer(fuse: boolean) {
+    const watch = Notices.prototype.watch;
+    using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
+      if (fuse) this.fuse.add(args[0]);
+      else this.fuse.clear();
+      return watch.apply(this, args);
+    });
+    return await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
+  }
+
+  test.each(["FUSE", "copy", "reconnect", "deletion"])("a short command passes a gigabyte of ignored test files during %s", async (during) => {
+    const a = await writer(during === "FUSE");
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const stalled = Promise.withResolvers<void>();
     let pending = false, pieces = 0;
@@ -56,7 +69,7 @@ for n in 1 2 3 4 5 6; do truncate -s 210M packages/a/scratch/$n.db; done
 sleep 60`);
     await waitFor(() => pending, 10_000);
     a.keeper.gate(false, true, "next");
-    await waitFor(() => pieces > 0, 5_000);
+    if (during !== "FUSE") await waitFor(() => pieces > 0, 5_000);
     if (during === "reconnect") {
       computer.close();
       pieces = 0;
@@ -69,6 +82,7 @@ sleep 60`);
     try {
       expect(await a.end("short", 5_000)).toEqual({ ...OK, left: "size" });
       expect(Date.now() - start).toBeLessThan(5_000);
+      if (during === "FUSE") expect(pieces).toBe(0);
       expect(a.op("short").end?.tools).toBe(true);
       expect(a.has("packages/a/scratch/1.db")).toBeUndefined();
     } finally {
@@ -90,7 +104,7 @@ sleep 60`);
   }, 30_000);
 
   test("a growing database gets through every minute despite a short command every five seconds", async () => {
-    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
+    const a = await writer(false);
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const [keeper, computer] = link();
     const reader = new Reader(keeperward);
@@ -137,6 +151,26 @@ sleep 60`);
     expect(a.has("out/db")?.length).toBe((9 << 20) + 25);
   }, 30_000);
 
+  test("a paused test directory on FUSE resumes for a forced add and a small sibling goes first", async () => {
+    const a = await writer(true);
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    let pending = false;
+    a.join((head) => {
+      if (head.t === "home" && head.tools) pending = true;
+      return undefined;
+    });
+    a.begin("watch", "git init -q; printf 'out/\\nsmall/\\n' > .gitignore; mkdir out small; echo saved > small/value; truncate -s 2M out/db; sleep 60");
+    await waitFor(() => pending, 5_000);
+    a.begin("first", "true");
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.has("small/value")).toBe("saved\n");
+    expect(a.has("out/db")).toBeUndefined();
+    a.begin("force", "echo tracked > out/src && git add -f out/src");
+    expect(await a.end("force")).toEqual(OK);
+    expect(a.has("out/src")).toBe("tracked\n");
+    expect(a.has("out/db")?.length).toBe(2 << 20);
+  }, 15_000);
+
   test("permission changes on tracked files need no content budget", async () => {
     const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: 3 << 20 });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
@@ -177,7 +211,7 @@ touch ../ready; sleep 60`);
   }, 10_000);
 
   test("a watcher lets ignored changes follow, protects edits and saves the rest at its own exit", async () => {
-    const a = await setup({ workMost: CHECKOUTS_MOST });
+    const a = await writer(false);
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     a.join();
     a.begin("watch", `set -e
@@ -220,7 +254,7 @@ until test -f ../go; do sleep .01; done`);
   }, 20_000);
 
   for (const edit of [false, true]) test(`a watcher starts a background copy without any command ending (unrelated edit: ${edit})`, async () => {
-    const a = await setup({ workMost: CHECKOUTS_MOST });
+    const a = await writer(false);
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     let pending = false;
     a.join((head) => {
@@ -251,6 +285,35 @@ until test -f ../go; do sleep .01; done`);
     expect(await a.end("other")).toEqual(OK);
     expect(a.has("scratch/db")?.length).toBe(2 << 20);
   });
+  test("a command ending during a background scan keeps the whole ignored removal for later", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const look = Files.prototype.look;
+    let crossed = false;
+    using scan = spyOn(Files.prototype, "look").mockImplementation(async function (this: Files, ...args) {
+      // Exercise a filesystem where the helper can see the removal mid-command.
+      this.notices.fuse.clear();
+      const ok = await look.apply(this, args);
+      if (!args[0] && !crossed && this.get(a.file(last))?.kind === "gone") {
+        // The tick has seen the children disappear. Let the command remove
+        // their parent and queue its end before the tick decides what to send.
+        writeFileSync(a.dir + "/go", "");
+        await waitFor(() => !this.running(), 5_000, "removal exited");
+        crossed = true;
+      }
+      return ok;
+    });
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", `rm -rf ${folder}/pkg; until test -f ../go; do sleep .01; done; rmdir ${folder}`);
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    expect(crossed).toBe(true);
+    expect(a.has(last)).toBe("999\n");
+    await a.gate();
+    expect(a.has(last)).toBeUndefined();
+  }, 20_000);
 
   test("the removal returns before the box takes a single folder deletion, even across a restart", async () => {
     const a = await setup();

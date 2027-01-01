@@ -1410,7 +1410,10 @@ test("Codex keeps the same turn through a steer and a queued withdrawal", async 
 test("a multi-file patch fails as a whole when its second path is refused", async () => {
   const f = await fixture("codex");
   f.send("hold patch");
-  await until(() => f.seen().includes("hold patch"));
+  // The host queues the patch until the next model request. The following item on the same
+  // stream proves it has read the patch. The input log is written before either item is sent.
+  await until(() => f.events.some(e => e.Item?.id.endsWith(":after-patch")));
+  expect(f.seen()).toContain("hold patch");
   f.service.refused.push("/work/b");
   expect((await f.request({ input: [] })).status).toBe(409);
   await until(() => f.events.some(e => e.Item?.id === "patch"));
