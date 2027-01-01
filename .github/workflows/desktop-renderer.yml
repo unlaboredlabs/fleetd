@@ -1,8 +1,8 @@
 # The desktop app's renderer hot update (app/desktop/src/main/renderer-hot.ts): after each merge that changed
 # app/desktop, its page alone (out/renderer) goes on edge as renderer.json and the archive it names, and a running app
-# on the same main and preload switches to it without a full update. Its own workflow, so it never waits for edge.yml's
-# one build slot (an 11-minute Mac build ahead of it held it 5.5 minutes on median, up to 25) nor for CI's whole run
-# (2.4 minutes on median, up to 17): from the merge to renderer.json in about 3 minutes, where it took 9.9 on Dec 9-10.
+# on the same main and preload switches to it without a full update. Its own workflow, so it never waits for an
+# edge build (11 minutes with the Mac app) nor for CI's whole run (2.4 minutes on median, up to 17): from the merge to
+# renderer.json in about 3 minutes, where it took 9.9 on Dec 9-10.
 #
 # It waits only for the checks this page needs, run here beside its build: the desktop app's typecheck and unit tests.
 # The merge train ran CI in full on the merged tree before the merge, and CI's run on main still gates every full build
@@ -27,6 +27,7 @@ on:
     paths:
       - .github/workflows/desktop-renderer.yml
       - .github/release/renderer-plan.sh
+      - .github/release/edge-plan.sh
       - .github/release/desktop-shell.*
   workflow_dispatch:
 
