@@ -1,0 +1,33 @@
+# Whether one of CI's jobs still has to run on this commit, for a workflow that would repeat its checks: `start` is false
+# when the job passed on the same files in a run of this repository's own (fleetd/scripts/reuse/jobs.ts). The calling job
+# needs `actions: read`, and the whole checkout.
+name: Passed in CI
+description: Whether a job of ci.yml has to run again on this commit's files.
+inputs:
+  job:
+    description: The job's name in fleetd/scripts/reuse/jobs.ts.
+    required: true
+  reuse:
+    description: The repository's TEST_REUSE variable, which an action can't read itself.
+    required: true
+outputs:
+  start:
+    value: ${{ contains(steps.plan.outputs.jobs, format('"{0}"', inputs.job)) }}
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.3
+    - uses: actions/cache/restore@v5
+      with:
+        path: ${{ runner.temp }}/store.gz
+        key: fleetd-passes-none
+        restore-keys: fleetd-passes-
+    - id: plan
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        TEST_REUSE: ${{ inputs.reuse }}
+        JOBS: ${{ inputs.job }}
+      run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/taken.gz"
