@@ -21,8 +21,11 @@ test("the line is found wherever the description has it, without its label or Ma
   ]) expect(plainWords(body)).toBe(INVOICE);
 });
 
-test("before and after on lines of their own stay", () => {
-  expect(plainWords("In plain words: The list is quicker.\nBefore: 4 s. After: 1 s.\n\nHow: …")).toBe("The list is quicker. Before: 4 s. After: 1 s.");
+test("before and after stay on its line, and below it they are proof", () => {
+  expect(plainWords("In plain words: The list is quicker. Before: 4 s. After: 1 s.\n\nHow: …")).toBe("The list is quicker. Before: 4 s. After: 1 s.");
+  for (const proof of ["Before the fix, bun test test/list.test.ts failed.\nAfter the fix, all 12 tests passed.", "Before: bun test failed.\nAfter: 12 pass.", "Now all tests pass.", "The old test didn’t test an empty list."])
+    for (const more of ["", "\nI didn’t test this on a phone."])
+      expect(plainWords(`In plain words: The list is quicker.${more}\n${proof}\nUnsure: nothing`)).toBe(`The list is quicker.${more.replace("\n", " ")}`);
 });
 
 test("signs that mean something stay, and only Markdown goes", () => {

@@ -10,12 +10,9 @@ const LABEL = /^[\s>*_#-]*in plain words[*_]*\s*:[*_]*\s*(.*)$/i;
 const ENDS = /^\s*(?:$|#{1,6}\s|[-*+]\s|\d+[.)]\s|\||```|~~~|<!--|[\s>*_-]*(?:unsure|fixes a bug from|co-authored-by)[*_]*\s*:)/i;
 const PROOF = /^[\s*_]*(?:tests?|tested|checks?|screenshots?|proof|evidence|verification|verified|how)\b[^:.]{0,40}:/i;
 const LABELLED = /^[\s*_]*[A-Z][\w-]*(?: [\w-]+){0,3}[*_]*:(?:[\s*_]|$)/;
-/** The labels that are part of what differs. */
-const OURS = /^[\s*_]*(?:before|after|now|today|not (?:yet )?tested|untested|what (?:i didn't|wasn't|isn't) test(?:ed)?)\b/i;
-const ends = (line: string) => ENDS.test(line) || (!OURS.test(line) && (PROOF.test(line) || LABELLED.test(line)));
-
-/** What wasn't tested, said without a label. */
-const UNTESTED = /\b(?:not|never|\w+n['’]t)\b[^.:]{0,30}\btest/i;
+/** A line saying what wasn't tested: the one kind that still belongs to the words below their complete line. */
+const UNTESTED = /^[\s*_]*(?:not (?:yet )?tested|untested|what (?:i didn['’]t|wasn['’]t|isn['’]t) test(?:ed)?|(?:i|we) (?:did not|didn['’]t|have not|haven['’]t) (?:yet )?test(?:ed)?|(?:it|this) (?:was not|wasn['’]t|is not|isn['’]t|has not been|hasn['’]t been) (?:yet )?tested)\b/i;
+const ends = (line: string) => ENDS.test(line) || (!UNTESTED.test(line) && (PROOF.test(line) || LABELLED.test(line)));
 /** Whether `next` is a new sentence below `line`, not the rest of a wrapped one: a full stop ended it, or a short line did and a capital follows. */
 const starts = (line: string, next: string) => /[.!?…]["'”’)*_`]*\s*$/.test(line) || (line.trim().length < 60 && !/^\s*\p{Ll}/u.test(next));
 
@@ -44,7 +41,7 @@ export function plainWords(body: string | null | undefined): string | undefined 
   let above = lines[at]!;
   for (const next of lines.slice(at + 1)) {
     const line = quoted ? next.replace(/^\s*>\s?/, "") : next;
-    if (ends(line) || (starts(above, line) && !OURS.test(line) && !UNTESTED.test(line))) break;
+    if (ends(line) || (starts(above, line) && !UNTESTED.test(line))) break;
     said.push(line);
     above = line;
   }
