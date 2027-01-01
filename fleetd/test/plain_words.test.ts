@@ -43,6 +43,23 @@ test("the proof right below it stays out, and what wasn't tested stays in", () =
   expect(plainWords(`In plain words: ${INVOICE}\nNot tested: a real bank.\nTests: 5 pass`)).toBe(`${INVOICE} Not tested: a real bank.`);
 });
 
+test("proof with no label of its own stays out, and a wrapped sentence stays whole", () => {
+  const words = "You can now download invoices. I didn’t test this on a phone.";
+  const proof = "Ran bun test test/invoices.test.ts (12 passed).\nReplaced the PDF renderer in src/invoices.ts.\nUnsure: nothing";
+  expect(plainWords(`In plain words: ${words}\n${proof}`)).toBe(words);
+  expect(plainWords(`In plain words: You can now download invoices\n${proof}`)).toBe("You can now download invoices");
+  expect(plainWords(`In plain words: You can now download invoices.\nI didn’t test this on a phone.\n${proof}`)).toBe(words);
+  expect(plainWords(`In plain words: When a bot needs a repo, its message now has a button for\nGitHub that brings you back.\n${proof}`)).toBe("When a bot needs a repo, its message now has a button for GitHub that brings you back.");
+});
+
+test("a button's name that asks keeps its sentence, and waits for no answer", () => {
+  for (const name of ['"Forgot your password?"', "`Forgot your password?`", "**Forgot your password?**", "“Forgot your password?”"]) {
+    const text = readyText("acme/web", 7, "Update sign-in", true, `In plain words: The sign-in page now has a link called ${name}`);
+    expect(parts(text)[0]).toBe("The sign-in page now has a link called “Forgot your password?”");
+    expect(asksQuestion(text)).toBe(false);
+  }
+});
+
 test("no line, or an empty one, is no words", () => {
   for (const body of [undefined, null, "", "Adds invoices.", "In plain words:", "In plain words: **\n\nAdds invoices.", "Said in plain words: no", "In plain words: <!-- fill in -->"]) expect(plainWords(body)).toBeUndefined();
 });

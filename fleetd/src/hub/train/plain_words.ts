@@ -14,10 +14,17 @@ const LABELLED = /^[\s*_]*[A-Z][\w-]*(?: [\w-]+){0,3}[*_]*:(?:[\s*_]|$)/;
 const OURS = /^[\s*_]*(?:before|after|now|today|not (?:yet )?tested|untested|what (?:i didn't|wasn't|isn't) test(?:ed)?)\b/i;
 const ends = (line: string) => ENDS.test(line) || (!OURS.test(line) && (PROOF.test(line) || LABELLED.test(line)));
 
+/** What wasn't tested, said without a label. */
+const UNTESTED = /\b(?:not|never|\w+n['’]t)\b[^.:]{0,30}\btest/i;
+/** Whether `next` is a new sentence below `line`, not the rest of a wrapped one: a full stop ended it, or a short line did and a capital follows. */
+const starts = (line: string, next: string) => /[.!?…]["'”’)*_`]*\s*$/.test(line) || (line.trim().length < 60 && !/^\s*\p{Ll}/u.test(next));
+
 /** Without its Markdown. A sign that means something stays: -$5, < $50, ~3 s, 2 * 4. */
 const unstyled = (text: string) =>
   text
     .replace(/<!--.*?-->/g, "")
+    // A button's name that asks ("Forgot your password?") is no question to the person.
+    .replace(/("|`|\*\*|\*)([^"`*]*\?)\1/g, "“$2”")
     .replace(/^\s*<(.*)>\s*$/, "$1")
     .replace(/<\/?(?:a|b|br|code|em|i|kbd|p|span|strong|sub|sup|u)(?:\s[^<>]*)?\/?>/gi, "")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -34,10 +41,12 @@ export function plainWords(body: string | null | undefined): string | undefined 
   if (at < 0) return undefined;
   const quoted = /^\s*>/.test(lines[at]!);
   const said = [LABEL.exec(lines[at]!)![1]!];
+  let above = lines[at]!;
   for (const next of lines.slice(at + 1)) {
     const line = quoted ? next.replace(/^\s*>\s?/, "") : next;
-    if (ends(line)) break;
+    if (ends(line) || (starts(above, line) && !OURS.test(line) && !UNTESTED.test(line))) break;
     said.push(line);
+    above = line;
   }
   const plain = oneLine(redact(unstyled(said.join(" "))), MAX);
   return /[\p{L}\p{N}]/u.test(plain) ? plain : undefined;
