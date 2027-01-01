@@ -10,7 +10,7 @@
 import { AddressRefused, callHeaders, refusal, silence } from "../../../shared/connection_probe.ts";
 import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS, saysDollars } from "../../../shared/connections.ts";
 import { LONG_COOLDOWN_MS, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
-import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
+import { MANAGED_STEP, type RunFailure, type RunUsage } from "../../../shared/sessions.ts";
 import { connectionFetch } from "../../actions/connections.ts";
 import type { Fetcher } from "../../sandbox/tailnet_fetch.ts";
 import type { RequestMasker } from "../../mask_output.ts";
@@ -207,6 +207,11 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
 
   /** Notes why the endpoint refused a call. True: OpenCode may try again by itself. */
   const refused = (status: number, headers: Headers, text: string, now: number): boolean => {
+    // The managed bridge returns plain text. Parsing it as an endpoint error would lose the marker.
+    if (spec.managed && status === 502 && text === MANAGED_STEP) {
+      fail("overloaded", MANAGED_STEP, { apiStatus: status });
+      return false;
+    }
     const { why: told, said } = refusal(status, text);
     const words = (said ?? "").replace(/\s+/gu, " ").trim().slice(0, 500);
     // Only words that say the model itself is missing mark it gone: a bad request may name it and be about something else.

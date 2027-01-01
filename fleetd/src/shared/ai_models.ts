@@ -91,6 +91,10 @@ const CLAUDE_FAST: readonly Speed[] = ["fast"];
 const OPENAI_FAST: readonly Speed[] = ["fast"];
 const OPENAI_BOTH: readonly Speed[] = ["fast", "ultrafast"];
 
+// Grok 5 Beta requires an explicit listing by the account, even for an ID previously added by hand.
+export const GROK_5_BETA = "grok-5-beta";
+export const isGrokBeta = (id: string) => id === GROK_5_BETA || id === `xai/${GROK_5_BETA}`;
+
 /**
  * fleetd's own list: each company's current models a person should pick, strongest first, newest first within a tier.
  * Settings › AI lists only these (`listed`), whatever a provider's live list names; any other model a person adds by
@@ -115,6 +119,7 @@ const CURRENT: readonly Entry[] = [
   entry("gpt-6-luna", "GPT-6 Luna", "openai", OPENAI_FAST),
   entry("grok-4.7", "Grok 4.7", "xai"),
   entry("grok-4.6", "Grok 4.6", "xai"),
+  entry(GROK_5_BETA, "Grok 5 Beta", "xai"),
 ];
 
 /**
@@ -179,8 +184,8 @@ export function usedBy(picks: readonly PickUse[]): Map<string, string[]> {
   return out;
 }
 
-/** The level a pinned model starts at: high, or the nearest below it the model takes. */
-export const defaultEffortOf = (model: string): Effort => nearestBelow(effortsOf(model), "high");
+/** The level a pinned model starts at: medium for Grok 5 Beta, otherwise high, or the nearest below it the model takes. */
+export const defaultEffortOf = (model: string): Effort => isGrokBeta(model) ? "medium" : nearestBelow(effortsOf(model), "high");
 
 /** How strong a model is: fleetd's own word, else its family's; one fleetd can't place counts as strong, as does each
  * on an added endpoint: nothing is guessed from its name. */
@@ -258,6 +263,7 @@ function bareName(model: string): string {
   if (older) return `Claude ${older[1]}${older[2] === undefined ? "" : `.${older[2]}`} ${cap(older[3]!)}`;
   const gemini = /^gemini-(.+)$/u.exec(id);
   if (gemini) return `Gemini ${gemini[1]!.split("-").map(cap).join(" ")}`;
+  if (isGrokBeta(id)) return "Grok 5 Beta";
   if (id.startsWith("grok-")) return `Grok ${id.slice(5)}`;
   const gpt = /^gpt-([^-]+)(?:-(.+))?$/u.exec(id);
   if (gpt) return `GPT-${gpt[1]}${gpt[2] === undefined ? "" : ` ${gpt[2].split("-").map(cap).join(" ")}`}`;
@@ -309,7 +315,9 @@ export const endpointNameOf = (model: string): string => ENDPOINT_NAME[companyOf
  * - OpenAI: exact id, or a dated snapshot `<id>-YYYY-MM-DD` of that alias.
  * Runner-prefixed ids (`antigravity/…`, `openai/…`) are matched by their bare model id.
  */
-export function isModelServed(company: AiCompany, model: string, served: ReadonlySet<string>): boolean {
+export function isModelServed(company: AiCompany, model: string, served?: ReadonlySet<string>): boolean {
+  if (isGrokBeta(model)) return served?.has(GROK_5_BETA) === true;
+  if (served === undefined) return true;
   if (served.has(model)) return true;
   // Behind a routing prefix only that prefix reaches it.
   if (routeOf(model) !== undefined) return false;
@@ -330,7 +338,7 @@ export function unservedReason(model: string, served?: ServedModels): string | u
   if (refused) return refused;
   const company = companyOf(model);
   const set = served?.[company];
-  if (set === undefined || isModelServed(company, model, set)) return undefined;
+  if (isModelServed(company, model, set)) return undefined;
   return `${shortName(model)} is not served by this workspace's ${ENDPOINT_NAME[company]} endpoint`;
 }
 
@@ -380,7 +388,7 @@ const added = (id: string, company: AiCompany): AiCatalogModel => ({ id, name: n
  */
 export function listed(company: AiCompany, id: string, _speed?: Speed | boolean, served?: ReadonlySet<string>): boolean {
   const own = CURRENT.some((e) => e.company === company && e.id === id);
-  return own && (served === undefined || isModelServed(company, id, served));
+  return own && isModelServed(company, id, served);
 }
 
 /**
@@ -393,7 +401,7 @@ export function catalogOf(company: AiCompany, live?: readonly string[], custom: 
   const out = CURRENT.filter((e) => listed(company, e.id, undefined, served)).map(fromEntry);
   const have = new Set(out.map((m) => m.id));
   for (const id of custom) {
-    if (companyOf(id) !== company || have.has(id)) continue;
+    if (companyOf(id) !== company || have.has(id) || (isGrokBeta(id) && !isModelServed(company, id, served))) continue;
     have.add(id);
     out.push(added(id, company));
   }
@@ -410,6 +418,7 @@ const replacedBy = (id: string): string | undefined => FALLBACK.find((e) => e.id
 /** The families whose newest models start on, and how many of them: Opus's two newest (the one before stays on, so
  * the rosters and picks naming it keep running when a new Opus lands), Fable's and Gemini Neon's newest. */
 const ON_BY_DEFAULT: readonly (readonly [RegExp, number])[] = [
+  [/^grok-5-beta$/u, 1],
   [/^claude-opus-/u, 2],
   [/^claude-fable-/u, 1],
   [/^(antigravity\/)?gemini-[\d.]+-neon$/u, 1],
@@ -476,6 +485,7 @@ export function speedHere(model: string, speed: Speed | undefined, ultrafast: bo
 export function servedWithCustom(served: ServedModels, custom: readonly string[]): ServedModels {
   const out: ServedModels = { ...served };
   for (const id of custom) {
+    if (isGrokBeta(id)) continue;
     const company = companyOf(id);
     const set = out[company];
     if (set !== undefined && !set.has(id)) out[company] = new Set([...set, id]);
@@ -509,6 +519,7 @@ export function validModelId(company: AiCompany, id: string): string | undefined
     const start = ID_START[company];
     return start === undefined ? `${id} is another company's model ID.` : `This company's model IDs start with ${start}.`;
   }
+  if (isGrokBeta(id)) return "Grok 5 Beta appears automatically when the connected account lists it.";
   const runner = RUNNER_OF[company];
   if (runner !== undefined && routeOf(id) !== undefined) return `Behind a routing prefix, type it as ${runner}${id}.`;
   return undefined;
@@ -539,7 +550,7 @@ const wordsOf = (id: string) => id.toLowerCase().split(/[-_:]/u).filter((w) => w
  */
 export function closestModel(company: AiCompany, typed: string, also: readonly string[] = []): string | undefined {
   const bare = typed.replace(RUNNER, "").toLowerCase();
-  const ids = [...new Set([...FALLBACK.filter((e) => e.company === company).map((e) => e.id), ...also.map((id) => id.replace(RUNNER, ""))])];
+  const ids = [...new Set([...FALLBACK.filter((e) => e.company === company && !isGrokBeta(e.id)).map((e) => e.id), ...also.map((id) => id.replace(RUNNER, ""))])];
   if (ids.some((id) => id.toLowerCase() === bare)) return undefined;
   const same = ids.find((id) => wordsOf(id) === wordsOf(bare));
   if (same !== undefined) return same;
@@ -695,7 +706,8 @@ export function autoModel(
   custom: readonly string[] = [],
   endpoints: readonly AiModel[] = [],
 ): RunsOn {
-  const all = catalogs(companies, served, custom).filter((m) => !refused.has(m.id));
+  // The beta is available for explicit picks only. Keep existing Auto choices.
+  const all = catalogs(companies, served, custom).filter((m) => !isGrokBeta(m.id) && !refused.has(m.id));
   const on = all.filter((m) => enabled === undefined || enabled.has(modelKey(m.id)));
   const own = on.length > 0 ? undefined : endpoints.find((m) => m.refused === undefined);
   if (own !== undefined) return { model: own.id, fast: false, effort: own.defaultEffort };

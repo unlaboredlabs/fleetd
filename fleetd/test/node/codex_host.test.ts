@@ -42,6 +42,16 @@ function session(options: Partial<CodexOptions> = {}, resume?: string, passes?: 
   return { driver, kept, events, requests, line, event, take, send, start, ends, finish };
 }
 
+test("Codex keeps clock.sleep off at startup and on new and resumed threads", () => {
+  expect(codexSpec.args().join(" ")).toContain("--disable sleep_tool");
+  const launch = codexSpec.spec({ ...spec, effort: "high", addDirs: [], stateFile: "/w/thread", apiKey: true, mcpConfig: '{"mcpServers":{}}' });
+  for (const resume of [undefined, "t"]) {
+    const s = session(launch, resume);
+    s.start();
+    expect(s.requests[2]?.params.config.features.sleep_tool).toBe(false);
+  }
+});
+
 test("unified exec completing after turn/completed wakes exactly once for the original turn", () => {
   const agent = session();
   agent.start();

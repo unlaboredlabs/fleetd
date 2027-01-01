@@ -2,6 +2,7 @@
 // recoveries, and go on by themselves, sooner once another agent's turn gets through that provider.
 import { describe, expect, test } from "bun:test";
 import { sendRunId } from "../src/hub/executor/sessions.ts";
+import { failureClass } from "../src/hub/executor/shell_mapper.ts";
 import { parseMs } from "../src/hub/store/time.ts";
 import {
   type Action,
@@ -10,10 +11,13 @@ import {
   OVERLOADED_ANSWERED_MS,
   OVERLOADED_CEILING_MS,
   OVERLOADED_TELL_MS,
+  parkedOn,
   queuedReason,
 } from "../src/hub/tasks/recovery.ts";
 import { codexFailure } from "../src/node/runner/host/codex_usage.ts";
+import { classify, evidence } from "../src/node/runner/host/failure.ts";
 import type { Task, TaskRecovery } from "../src/shared/contracts.ts";
+import { MANAGED_STEP } from "../src/shared/sessions.ts";
 import { tasksKit, until } from "./tasks-kit.ts";
 
 const NOW = 1_792_000_000_000;
@@ -31,6 +35,42 @@ const resume = (a: Action) => {
   return a;
 };
 const dueIn = (r: TaskRecovery, now: number) => (parseMs(r.nextAt as string) as number) - now;
+
+const step = "unexpected status 502 Bad Gateway: " + MANAGED_STEP;
+
+test("older hosts can retry the driver's 502 and updated hosts recognize a managed failure", () => {
+  for (const message of [step, "overloaded: " + step]) {
+    const failures = [
+      codexFailure({ message, codexErrorInfo: "serverOverloaded" }, false, NOW),
+      classify(evidence({ isError: true, text: message, apiErrorStatus: 502 }))!,
+    ];
+    for (const failure of failures) {
+      expect(failure).toMatchObject({ class: "overloaded", apiStatus: 502 });
+      expect(failure.message).toContain(MANAGED_STEP);
+      expect(failureClass(failure.class, failure.message)).toBe("managed");
+    }
+  }
+  const provider = codexFailure({ message: "unexpected status 502 Bad Gateway" }, false, NOW);
+  expect(failureClass(provider.class, provider.message)).toBe("overloaded");
+});
+
+test("old and new managed failures share a backoff, separate from OpenAI's in either order", () => {
+  const wait = (error: unknown, prior?: TaskRecovery) => resume(decide(failed(error), prior, false, NOW, 0.5, 3)).recovery;
+  const legacy = { class: "overloaded", message: "overloaded: " + step };
+  const managed = { class: "managed", message: "" };
+  const first = wait(legacy);
+  expect(first).toMatchObject({ signature: "Managed", count: 0, streak: 1, lastCauseText: "fleetd couldn't save the step or reach the model" });
+  expect(dueIn(first, NOW)).toBe(60_000);
+  expect(queuedReason(first)).not.toContain("OpenAI");
+  const oldRow = { ...first, signature: "Overloaded: OpenAI" };
+  for (const prior of [first, oldRow]) {
+    expect(parkedOn(prior)).toBeUndefined();
+    expect(dueIn(wait(managed, prior), NOW)).toBe(120_000);
+    const provider = wait(OVERLOADED, prior);
+    expect([provider.streak, parkedOn(provider)]).toEqual([1, "OpenAI"]);
+    expect(wait(managed, provider)).toMatchObject({ signature: "Managed", streak: 1 });
+  }
+});
 
 describe("a provider that doesn't answer", () => {
   test("whatever way it doesn't answer, the agent parks on it, with what happened in words", () => {
@@ -96,6 +136,27 @@ describe("a provider that doesn't answer", () => {
     expect([unseen.recovery.streak, unseen.tell]).toEqual([1, undefined]);
     expect(resume(decide(d, ran, false, NOW + 2 * 60_000, 0.5, 3)).recovery.streak).toBe(2);
   });
+});
+
+test("a failed managed step leaves agents parked on OpenAI alone and OpenAI answering leaves that step alone", async () => {
+  const k = tasksKit();
+  void k.t.run();
+  try {
+    const task = await k.spawn("Dark mode");
+    const parked = await overload(k, task.taskId, "r1");
+    const other = await k.spawn("Light mode");
+    const thread = other.threadRef!.threadId;
+    k.ports.runs.set(thread, "r2");
+    k.thread("thread.failed", thread, { runId: "r2", endCause: "failed", error: { class: "managed", message: step }, model: MODEL });
+    await until(() => k.t.get(other.taskId)?.recovery?.nextAt !== undefined);
+    const due = k.t.get(other.taskId)!.recovery!.nextAt;
+    expect(k.t.get(task.taskId)?.recovery?.nextAt).toBe(parked.recovery!.nextAt);
+    k.thread("thread.completed", "lead-thread", { runId: "answer", endCause: "completed", model: MODEL });
+    await until(() => k.t.get(task.taskId)?.recovery?.nextAt !== parked.recovery!.nextAt);
+    expect(k.t.get(other.taskId)?.recovery?.nextAt).toBe(due);
+  } finally {
+    k.hub.shutdown.abort();
+  }
 });
 
 test("an agent stopped for its silence waits its backoff out, whatever gets through its provider meanwhile", async () => {

@@ -6,7 +6,7 @@
 // model that drops out of an answer stays served until it has been missing for SERVED_GONE_MS: a proxy such as
 // CLIProxyAPI hides every model of an account it is briefly cooling down, and one such answer must not refuse spawns.
 import type { AiCompany } from "../../shared/contracts.ts";
-import { COMPANIES, GEMINI_KEY, type ServedModels } from "../../shared/ai_models.ts";
+import { COMPANIES, GEMINI_KEY, GROK_5_BETA, type ServedModels } from "../../shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
 import type { ApiModel } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -186,6 +186,12 @@ export function invalidateServed(hub: Hub, provider?: AiCompany): void {
 function take(cache: Cache, got: Listed | undefined, now: number): void {
   cache.at = now;
   cache.failed = got === undefined;
+  // Beta access needs a positive answer on each refresh, even during a proxy's grace period.
+  if (cache.models?.has(GROK_5_BETA) && !got?.models.has(GROK_5_BETA)) {
+    cache.models = new Set(cache.models);
+    cache.models.delete(GROK_5_BETA);
+    cache.chat?.delete(GROK_5_BETA);
+  }
   if (got === undefined) return;
   const gone = new Map<string, number>();
   for (const id of cache.models ?? []) {

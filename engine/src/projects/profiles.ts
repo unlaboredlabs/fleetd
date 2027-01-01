@@ -16,7 +16,7 @@
 //   answer in memory); that is the Claude accounts' part, behind `Seams.claude`. Without one the list is
 //   fleetd's own, as on a hub without an API key. Antigravity's follow, as on the hub.
 import type { AiPickPart, Effort, Profile, ProfileCreateInput, ProfileCreateOutput, ProfileDeleteOutput, ProfileModel, ProfilesGuideSetOutput, ProfilesListInput, ProfilesListOutput, ProfileUpdateInput, ProfileUpdateOutput, ProjectRef } from "fleetd/contracts";
-import { catalogOf, columnSpeed, companyOf, pinned, resolvePick, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "fleetd/shared/ai_models";
+import { catalogOf, columnSpeed, companyOf, isGrokBeta, pinned, resolvePick, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "fleetd/shared/ai_models";
 import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { isConnectionModel } from "fleetd/shared/connections";
@@ -318,7 +318,7 @@ const unknown = (id: number) => new ToolError("not_found", `No profile has id ${
 
 /** `model` is one the list offers, or the one the profile already runs on; fast mode only where the model has it. */
 function checkModel(offered: ProfileModel[], model: string | undefined, kept: string | undefined, fast: boolean): void {
-  if (model !== undefined && model !== kept && !offered.some((m) => m.id === model) && !ANY_OTHER.test(model)) {
+  if (model !== undefined && model !== kept && !offered.some((m) => m.id === model) && (isGrokBeta(model) || !ANY_OTHER.test(model))) {
     throw new ToolError("invalid", `${model} is not among the models this workspace offers.`, `Pick one of: ${offered.map((m) => m.id).join(", ")}.`);
   }
   const effective = model ?? kept;

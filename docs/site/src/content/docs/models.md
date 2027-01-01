@@ -189,6 +189,10 @@ Grok Build is included in [The X Subscription](https://docs.grok.com/build/agent
 subscription, check that your account has Grok Build access. You may need to link your accounts or switch plans.
 
 Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, open the row and switch it on first.
+**Grok 5 Beta** is also on by default when your workspace's xAI key lists it. It takes text and images,
+has a 576,000-token context window and offers low, medium (default), high and max reasoning.
+Choosing it is optional. Your existing picks stay the same.
+
 fleetd installs the official Grok Build CLI and lets it refresh your sign-in. Your work uses your subscription first.
 If you reach its usage limit, work can continue on a workspace key you're allowed to use. Otherwise fleetd tells you
 the limit was reached. Wait for usage to reset or check your plan in Grok Build. In the row's **⋯** menu an admin can

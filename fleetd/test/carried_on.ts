@@ -13,7 +13,7 @@ Check \`git status\` and what you last ran, then continue where you stopped. For
 export const limited = {
   failure: { class: "rate_limit", message: "exceeded retry limit, last status: 429 Too Many Requests", apiStatus: 429 } satisfies RunFailure,
   minutes: [1, 2],
-  text: "Continue where you left off; the usage limit has reset.",
+  text: "Continue where you left off.",
 };
 
 type Recovered = { failure: RunFailure; minutes: number[]; texts: string[] };
