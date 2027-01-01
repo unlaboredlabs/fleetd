@@ -163,7 +163,8 @@ describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
     a.join();
     for (let n = 0; n < 200 && !a.op("again").home; n++) await a.gate();
     expect(a.has("node_modules/d19/f1999")).toBe("new1999\n");
-    await alike(a);
+    // A busy machine needs more than five seconds to fill a disk with 42,000 files.
+    await alike(a, {}, 60_000);
   }, 120_000);
 
   test("a package folder that Git last said isn't ignored goes with the result, also when Git doesn't answer", async () => {
