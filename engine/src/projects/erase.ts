@@ -142,11 +142,17 @@ export type EraseAsk = {
 };
 
 /** Whoever clears the delete mark tells the bot's other people in the same transaction,
- * even when the node's reply has yet to reach the delete job. */
+ * even when the node's reply has yet to reach the delete job. Its added repos the computer let go of are told as
+ * erased too: the node's own word on one doesn't say that it went with a deleted bot, and no later try knows of it. */
 export async function tellErased(tx: Tx, r: ProjectRef, ask: EraseAsk): Promise<void> {
   const title = ask.title ?? r.projectId;
   const name = ask.by?.name ?? "Someone";
   const clock = { now: () => nowOf(tx) };
+  for (const projectId of ask.added ?? []) {
+    // On any computer: a removed one's bots have moved by now.
+    const held = await tx`select 1 from projects where project_id = ${projectId} union all select 1 from repos where checkout_project_id = ${projectId}`;
+    if (held.length === 0) await append(tx, clock, { at: isoMs(clock.now()), type: "project.removed", machineId: r.machineId, projectId, summary: erasedSummary(r.machineId) });
+  }
   await append(tx, clock, {
     at: isoMs(clock.now()),
     type: "project.erased",
