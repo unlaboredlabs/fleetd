@@ -13,7 +13,7 @@
 // person; `LEAD_CALLS` (./lead_calls.ts) are the lead's
 // calls the leads area dispatches.
 import m202612261815_chat_unread from "../../migrations/202612261815_chat_unread.sql" with { type: "text" };
-import m202612301700_chat_inbox from "../../migrations/202612301700_chat_inbox.sql" with { type: "text" };
+import m202701012234_chat_inbox from "../../migrations/202701012234_chat_inbox.sql" with { type: "text" };
 import { type Area, type Job, outside, outsideJob, type Run } from "../area.ts";
 import { activityById, activityBySource, type ChatActivityEventData, type ChatActivityKind, type ChatActivityTone, emitActivityEvent, isChatVisible, isWaitingChatItem, type MemoryChange, type NewActivity, recordActivity, recordMemoryChanges } from "./activity.ts";
 import { cmdCheck, unclaimedResult } from "./cmd.ts";
@@ -99,5 +99,5 @@ export const area: Area = {
   sends: ["cmd_check", "gated_run", "gated_resume", "gated_task_target", "gated_task_run"],
   loops: ["chat", "approvals"],
   events: wake,
-  migrations: [{ name: "202612261815_chat_unread", sql: m202612261815_chat_unread }, { name: "202612301700_chat_inbox", sql: m202612301700_chat_inbox }],
+  migrations: [{ name: "202612261815_chat_unread", sql: m202612261815_chat_unread }, { name: "202701012234_chat_inbox", sql: m202701012234_chat_inbox }],
 };
