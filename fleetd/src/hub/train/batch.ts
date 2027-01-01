@@ -1051,7 +1051,7 @@ export async function finishBatchMember(t: Train, change: Change, landed: Landed
   }
   // Recorded as not closed with the merge itself: a hub gone between the two (a restart) leaves reconcile the close.
   // One a person closed meanwhile is marked merged all the same.
-  await t.finishMerged(change, landed.mergedSha, pull.body, landed, NOT_CLOSED);
+  await t.finishMerged(change, landed.mergedSha, landed, NOT_CLOSED);
   await closeMember(t, change, landed);
 }
 

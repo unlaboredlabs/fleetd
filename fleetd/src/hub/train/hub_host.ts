@@ -567,9 +567,9 @@ export class HubHost implements TrainHost {
     }
   }
 
-  readyToMerge(change: Change, title: string, checked: boolean, body?: string | null): boolean {
+  readyToMerge(change: Change, title: string, checked: boolean): boolean {
     try {
-      chat(this.hub).add(change.projectRef, { author: "lead", text: readyText(change.repo, change.prNumber, title, checked, body), source: readySource(change) });
+      chat(this.hub).add(change.projectRef, { author: "lead", text: readyText(change.repo, change.prNumber, title, checked), source: readySource(change) });
       return true;
     } catch (error) {
       console.warn(`train: ${change.changeId}'s person was not told in the chat that it is ready:`, error);
