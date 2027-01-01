@@ -219,11 +219,13 @@ describe.skipIf(!useCgroup())("a computer about to sleep", () => {
     await waitFor(() => a.read("source") === "theirs\n", 5_000, "the edit");
 
     const second = gate();
-    const { us } = a.record;
     a.edit({ [a.file(`${B}/z/last`)]: "theirs\n" });
+    // The answer to the first edit can still be on its way.
+    const { lot } = a.record;
     expect((await second.said).incomplete).toBe(true);
-    await waitFor(() => a.record.us > us, 10_000, "the answer to the other edit");
-    expect(a.record.refused.get(a.record.us)).toEqual([a.file(`${B}/z/last`)]);
+    await waitFor(() => a.record.us >= lot, 10_000, "the answer to the other edit");
+    expect(a.record.refused.get(lot)).toEqual([a.file(`${B}/z/last`)]);
+    expect(a.read(`${B}/z/last`)).toBe("new\n");
     expect(await gate().said).toEqual(DONE);
     expect(a.has(`${B}/z/last`)).toBe("new\n");
   }, 30_000);
