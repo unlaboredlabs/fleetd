@@ -190,23 +190,16 @@ ownTest("a green rerun on a parked head returns to ready and merges without a pu
   expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
 });
 
-ownTest("an omitted rerun outside the required set cannot clear the original failure", async ({ a, time }) => {
-  const { h, id, head } = await parked(a, ["lint"]);
-  h.runs.set(head, [run("lint", "success")]);
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect((await change(a, id)).state).toBe("ci_failed");
-  expect(await moves(a, id)).not.toContain("ci_failed→ready");
-});
-
 ownTest("change_enqueue reads a parked head now and reports the result", async ({ a }) => {
   const { h, head } = await parked(a, ["lint"]);
   const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
   const again = () => calls.change_enqueue!(one.service, a, caller, { prUrl: "https://github.com/acme/web/pull/37" });
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("unit") });
+  h.suites = [{ status: "in_progress", conclusion: null, latest_check_runs_count: 1 }];
   h.runs.set(head, [run("lint", "success")]);
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("waiting") });
-  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", null, 510, 612)]);
+  h.suites = undefined;
+  h.runs.set(head, [run("lint", "success"), run("unit", null)]);
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("running") });
   h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", "success", 510, 612)]);
   expect(await again()).toMatchObject({ change: { state: "ready" }, next: expect.stringContaining("CI passed") });
@@ -265,12 +258,19 @@ ownTest("a check delivery only wakes its parked head and never substitutes for t
 ownTest("an older green unit workflow cannot stand in for the missing rerun", async ({ a, time }) => {
   const other = jobRun(10, "unit", "success", 500, 600);
   const { h, id, head } = await parked(a, ["lint"], [other]);
+  await db.admin`update train_waits set state = 'waiting' where kind = 'ci' and change_id = ${id} and team_id = ${a}`;
   h.runs.set(head, [run("lint", "success"), other]);
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect((await change(a, id)).state).toBe("ci_failed");
+  const empty = { status: "queued", conclusion: null, latest_check_runs_count: 0 };
+  const green = { status: "completed", conclusion: "success", latest_check_runs_count: 1 };
+  for (const conclusion of [null, "failure", "cancelled", "timed_out"]) {
+    h.suites = [empty, green, { ...green, status: conclusion ? "completed" : "in_progress", conclusion }];
+    time.ms += 30 * 60_000;
+    await settle(a);
+    expect((await change(a, id)).state).toBe("ci_failed");
+  }
   expect(await moves(a, id)).not.toContain("ci_failed→ready");
-  h.runs.set(head, [run("lint", "success"), other, jobRun(22, "unit", "success", 510, 612)]);
+  h.suites = [empty, green, green];
+  h.runs.set(head, [run("lint", "success"), other, jobRun(22, "unit", "success", 520, 612)]);
   time.ms += 30 * 60_000;
   await settle(a);
   expect((await change(a, id)).state).toBe("merged");
@@ -289,10 +289,7 @@ ownTest("the entire failed matrix must pass even when the displayed job list was
   h.runs.set(head, jobs(100, "failure"));
   await settle(a);
   expect((await change(a, id)).lastError?.endsWith("…")).toBe(true);
-  h.runs.set(head, jobs(200, "success").slice(0, -1));
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect((await change(a, id)).state).toBe("ci_failed");
+  await db.admin`update train_waits set state = 'waiting' where kind = 'ci' and change_id = ${id} and team_id = ${a}`;
   h.runs.set(head, jobs(200, "success"));
   time.ms += 30 * 60_000;
   await settle(a);

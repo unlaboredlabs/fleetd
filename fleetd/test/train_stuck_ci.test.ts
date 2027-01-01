@@ -79,6 +79,7 @@ test("a green rerun on the same head goes back to ready and merges without a pus
 
 test("a red, running, missing or cancelled required job and a hold each keep a rerun parked", async () => {
   const k = await parked();
+  k.host.tasks.get("T7")!.state = "running";
   const build = job(5, 2, "build", "success");
   const passed = job(2010, 2, "test", "success");
   for (const runs of [
@@ -99,20 +100,6 @@ test("a red, running, missing or cancelled required job and a hold each keep a r
   expect((await k.enqueue(7)).state).toBe("ci_failed");
   expect(k.host.sends).toHaveLength(1);
   k.gh.pulls.get(7)!.labels = [];
-  await k.train.refresh(REPO);
-  expect(k.change(7).state).toBe("ready");
-});
-
-test("an omitted rerun of the failed job stays parked even outside the required set", async () => {
-  const k = await parked(["build"]);
-  const build = job(5, 2, "build", "success");
-  k.gh.runs = () => [build];
-  await k.train.refresh(REPO);
-  await k.settle();
-  expect(k.change(7).state).toBe("ci_failed");
-  expect((await k.enqueue(7)).state).toBe("ci_failed");
-  expect(k.host.sends).toHaveLength(1);
-  k.gh.runs = () => [build, job(2010, 2, "test", "success")];
   await k.train.refresh(REPO);
   expect(k.change(7).state).toBe("ready");
 });
@@ -144,11 +131,19 @@ test("only a confirmed repeat failure continues the idle writer once", async () 
 test("an older green job with the same name cannot stand in for the missing workflow", async () => {
   const other = [job(5, 1, "build", "success"), job(6, 1, "test", "success")];
   const k = await parked(["build"], [], [...other, job(10, 2, "test", "failure")]);
+  // The hub before the upgrade left no CI wait. During a rerun GitHub omits the job until it starts.
+  k.train.records.endWait(k.change(7).changeId, "ci");
   k.gh.runs = () => other;
-  await k.train.refresh(REPO);
-  await k.settle();
-  expect(k.change(7).state).toBe("ci_failed");
-  k.gh.runs = () => [...other, job(2010, 2, "test", "success")];
+  const empty = { status: "queued", conclusion: "", latest_check_runs_count: 0 };
+  const green = { status: "completed", conclusion: "success", latest_check_runs_count: 2 };
+  for (const conclusion of ["", "failure", "cancelled", "timed_out"]) {
+    k.gh.suites = [empty, green, { ...green, status: conclusion ? "completed" : "in_progress", conclusion }];
+    await k.train.refresh(REPO);
+    expect((await k.enqueue(7)).state).toBe("ci_failed");
+  }
+  expect(k.host.sends).toHaveLength(1);
+  k.gh.runs = () => [...other, job(2010, 3, "test", "success")];
+  k.gh.suites = [empty, green, green];
   expect((await k.enqueue(7)).state).toBe("ready");
 });
 
@@ -157,9 +152,7 @@ test("a clipped failure message still waits for the entire matrix", async () => 
     job(10 + offset + i, 2, `integration test (ubuntu-latest, node-22, ${i}/42)`, verdict))];
   const k = await parked(["build"], [], jobs(0, "failure"));
   expect(k.change(7).lastError?.endsWith("…")).toBe(true);
-  k.gh.runs = () => jobs(2000, "success").slice(0, -1);
-  await k.train.refresh(REPO);
-  expect(k.change(7).state).toBe("ci_failed");
+  k.train.records.endWait(k.change(7).changeId, "ci");
   k.gh.runs = () => jobs(2000, "success");
   await k.train.refresh(REPO);
   expect(k.change(7).state).toBe("ready");

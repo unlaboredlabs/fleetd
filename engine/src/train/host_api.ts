@@ -34,6 +34,7 @@ export type OnHost<C, K extends keyof C> = {
  * (none: `HostApi` has nothing for it). The adapter hands every other one straight on (`OnHost`).
  */
 export type MadeOf = {
+  checkSuites: never;
   checks: "allCheckRuns" | "statuses";
   rebase: "updateBranch";
   status: "postTrainStatus";

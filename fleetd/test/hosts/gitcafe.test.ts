@@ -298,6 +298,7 @@ const cases: Record<keyof Client, Case> = {
   ],
   checkRuns: [(h) => h.checkRuns(repo, head, "main"), first({ name: "build", conclusion: "success" }), ruleRead, all, proof],
   allCheckRuns: [(h) => h.allCheckRuns(repo, head), first({ name: "build" }), all, proof],
+  checkSuites: [(h) => h.checkSuites?.(repo, head), undefined],
   checkAttempts: [(h) => h.checkAttempts(repo, head, "build"), first({ name: "build" }), all, proof],
   statuses: [(h) => h.statuses(repo, head), []],
   shaRuns: [(h) => h.shaRuns(repo, head), first({ id: time, event: "pull_request" }), actions],

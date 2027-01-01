@@ -35,6 +35,21 @@ const toWriter = (k: HostKit, n: number) => k.host.sends.filter(([task]) => task
 const toLead = (k: HostKit) => k.host.wakes.join("\n");
 
 describe.each([["gitcafe", "GitCafe"], ["origin", "Origin"]] as [Other, string][])("%s", (id, name) => {
+  test("a successful retry with a new run ID unblocks the same head", async () => {
+    const k = kit(id);
+    k.gh.required = ["ci"];
+    k.checks = sha => [k.check(sha, "ci", "failure", k.again.length ? k.clock.ms + 1 : undefined)];
+    k.pr(1, "fleetd/retry", { "a.md": "a\n" });
+    await k.enqueue(1);
+    await k.settle();
+    expect(k.change(1).state).toBe("ci_failed");
+    const at = k.clock.ms + 10_000;
+    k.checks = sha => [k.check(sha, "ci", "success", at)];
+    await k.train.refresh(k.repo);
+    await k.settle();
+    expect(k.change(1).state).toBe("merged");
+  });
+
   test("ready PRs merge one by one, each rebased by git and checked on the base it lands on, and no writer is woken", async () => {
     const k = kit(id);
     k.pr(1, "fleetd/T1-a", { "a.md": "a\n" });
