@@ -28,6 +28,7 @@
 #include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
@@ -40,6 +41,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/vfs.h>
@@ -143,13 +145,11 @@ static void unescape(char *text) {
   *to = 0;
 }
 
-static struct mounts mounts_of(const char *pid) {
+static struct mounts mounts_of(FILE *file) {
   struct mounts list = {0};
-  char name[64], *line = NULL;
+  char *line = NULL;
   size_t size = 0;
-  snprintf(name, sizeof name, "/proc/%s/mountinfo", pid);
-  FILE *file = fopen(name, "re");
-  if (!file) return list;
+  rewind(file);
   while (getline(&line, &size, file) > 0) {
     char *dev, *root, *at, *rest = strstr(line, " - ");
     if (!rest || sscanf(line, "%*d %*d %ms %ms %ms", &dev, &root, &at) != 3) continue;
@@ -160,7 +160,6 @@ static struct mounts mounts_of(const char *pid) {
     list.all[list.n++] = (struct mount){dev, root, at, strncmp(rest, " - overlay ", 11) == 0 && strstr(rest, folder) != NULL};
   }
   free(line);
-  fclose(file);
   return list;
 }
 
@@ -181,29 +180,51 @@ static const struct mount *mount_at(const struct mounts *list, const char *path)
 static const struct mount *home; // The mount <folder> is on, here.
 static ino_t here;               // This program's own set of mounts.
 
+/**
+ * The mounts of a sandbox, for all that have the same ones and the same root: a server that runs a few sandboxes has them asked for a
+ * hundred thousand times. `info`: its mountinfo, held open, as that tells when a mount changed, and keeps the numbers these are
+ * known by from being given to others. It keeps the mounts too, so it goes with the program it was opened for, `end`.
+ */
+struct space {
+  ino_t set, root;
+  dev_t dev;
+  uint64_t mount;
+  FILE *info;
+  int end;
+  unsigned long at; // `renamed` when they were read.
+  struct mounts mounts;
+  struct space *next;
+};
+static struct space *spaces;
+
+/** What a call moves: where paths lead, or a folder too. */
+enum moving { STAYS, PLACES, FOLDERS };
+
 /** What is known of a thread: where it is, and which files its paths mean. Good until anything moves (`now`). */
 struct thread {
   pid_t tid;
   unsigned long at;
-  int moving;
+  enum moving moving;
   int elsewhere;        // Its mounts aren't ours: a sandbox.
   char *cwd, *root;     // As /proc shows them.
-  struct mounts mounts; // Of one that is elsewhere.
+  struct space *space;  // Of one that is elsewhere.
   struct thread *next;
 };
 static struct thread *threads[4096];
-static unsigned long now = 1, known;
-static int loose;
+static unsigned long now = 1, renamed = 1, known;
+/** The threads whose last call may still be moving something: nothing is remembered meanwhile. */
+static struct thread **moving;
+static size_t movings;
 
 /** Forgets every thread. Nobody says when one ends, and its number is given again some day: long after so many new ones. */
 static void forget_threads(void) {
   for (size_t i = 0; i < 4096; i++)
     for (struct thread *t; (t = threads[i]);) {
       threads[i] = t->next;
-      forget(&t->mounts);
       free(t->cwd), free(t->root), free(t);
     }
   known = 0;
+  now++;
 }
 
 static struct thread *thread_of(pid_t tid) {
@@ -218,9 +239,85 @@ static struct thread *thread_of(pid_t tid) {
   return *at = t;
 }
 
+/** What the last call of `t` moves is on its way from here on, and has moved once `t` asks for something else or has ended. */
+static void moves(struct thread *t, enum moving what) {
+  if (t->moving == STAYS) {
+    moving = realloc(moving, (movings + 1) * sizeof *moving);
+    if (!moving) die("realloc");
+    moving[movings++] = t;
+  }
+  if (t->moving < what) t->moving = what;
+}
+
+static void moved(pid_t caller) {
+  for (size_t i = 0; i < movings;) {
+    struct thread *t = moving[i];
+    if (t->tid != caller && (kill(t->tid, 0) == 0 || errno != ESRCH)) {
+      i++;
+      continue;
+    }
+    if (t->moving == FOLDERS) renamed++;
+    now++;
+    t->moving = STAYS;
+    moving[i] = moving[--movings];
+  }
+}
+
+static int folders_move(void) {
+  for (size_t i = 0; i < movings; i++)
+    if (moving[i]->moving == FOLDERS) return 1;
+  return 0;
+}
+
+/** Lets go of the mounts whose program has ended. */
+static void leave_spaces(void) {
+  for (struct space **at = &spaces, *one; (one = *at);) {
+    struct pollfd end = {one->end, POLLIN, 0};
+    if (poll(&end, 1, 0) == 0) {
+      at = &one->next;
+      continue;
+    }
+    *at = one->next;
+    close(one->end), fclose(one->info), forget(&one->mounts), free(one);
+    now++;
+  }
+}
+
+static pid_t group_of(pid_t tid);
+
+/** The mounts of `t`, whose set of them is `set`; NULL when /proc doesn't show them. */
+static struct space *space_of(const struct thread *t, ino_t set) {
+  char name[64];
+  struct statx root;
+  snprintf(name, sizeof name, "/proc/%d/root/", t->tid);
+  if (statx(AT_FDCWD, name, 0, STATX_INO | STATX_MNT_ID, &root) != 0 || !(root.stx_mask & STATX_MNT_ID)) return NULL;
+  dev_t dev = makedev(root.stx_dev_major, root.stx_dev_minor);
+  struct space *one = spaces;
+  while (one && !(one->set == set && one->mount == root.stx_mnt_id && one->dev == dev && one->root == root.stx_ino)) one = one->next;
+  if (one) {
+    struct pollfd changed = {fileno(one->info), POLLPRI, 0};
+    if (poll(&changed, 1, 0) == 0 && one->at == renamed && !folders_move()) return one;
+    forget(&one->mounts);
+  } else {
+    int end = (int)syscall(SYS_pidfd_open, group_of(t->tid), 0);
+    snprintf(name, sizeof name, "/proc/%d/mountinfo", t->tid);
+    FILE *info = end < 0 ? NULL : fopen(name, "re");
+    if (!info) {
+      if (end >= 0) close(end);
+      return NULL;
+    }
+    if (!(one = calloc(1, sizeof *one))) die("calloc");
+    *one = (struct space){.set = set, .root = root.stx_ino, .dev = dev, .mount = root.stx_mnt_id, .info = info, .end = end, .next = spaces};
+    spaces = one;
+  }
+  one->at = renamed;
+  one->mounts = mounts_of(one->info);
+  return one->mounts.n > 0 ? one : NULL;
+}
+
 /** Looks up where `t` is, unless nothing moved since. 0 when it has gone, or /proc doesn't say. */
 static int place(struct thread *t) {
-  if (t->at == now) return 1;
+  if (t->at == now && movings == 0) return 1;
   char cwd[LONG], root[LONG], name[64];
   struct stat set;
   snprintf(name, sizeof name, "/proc/%d/ns/mnt", t->tid);
@@ -230,12 +327,13 @@ static int place(struct thread *t) {
   }
   free(t->cwd), free(t->root);
   t->cwd = strdup(cwd), t->root = strdup(root);
-  forget(&t->mounts);
   t->elsewhere = set.st_ino != here;
   if (t->elsewhere) {
-    snprintf(name, sizeof name, "%d", t->tid);
-    t->mounts = mounts_of(name);
-    if (t->mounts.n == 0) put('u', "a sandbox whose mounts /proc doesn't show");
+    t->space = space_of(t, set.st_ino);
+    if (!t->space) {
+      if (stat(name, &set) != 0 && (errno == ENOENT || errno == ESRCH)) return 0; // It has just gone, and its call with it.
+      put('u', "a sandbox whose mounts /proc doesn't show");
+    }
   }
   t->at = now;
   return 1;
@@ -247,7 +345,7 @@ static int named_here(char *to, struct thread *t, const char *path) {
   const char *in = below(path, t->root);
   char own[LONG], on[LONG];
   if (snprintf(own, sizeof own, "/%s", in ? in : path + 1) >= (int)sizeof own) return 0;
-  const struct mount *m = mount_at(&t->mounts, own);
+  const struct mount *m = t->space ? mount_at(&t->space->mounts, own) : NULL;
   if (!m) return 0;
   if (m->over) put('u', "a sandbox laid over the repository");
   if (strcmp(m->dev, home->dev) != 0 || !join(on, m->root, "")) return 0;
@@ -453,11 +551,11 @@ static int path_call(char *at, pid_t tid, int dirfd, uint64_t name, enum look lo
   return follow(at, t, given, look);
 }
 
-/** Another name for what is at `name`. Once that was a folder, no program's own place is remembered: it may be inside. */
+/** Another name for what is at `name`. When that is a folder, any program's own place may be inside, and a mount too. */
 static void takes(pid_t tid, int dirfd, uint64_t name) {
   char at[LONG], path[LONG];
   struct stat is;
-  if (path_call(at, tid, dirfd, name, TAKES, 0) && outside(path, thread_of(tid), at, 1) && stat(path, &is) == 0 && S_ISDIR(is.st_mode)) loose = 1;
+  if (path_call(at, tid, dirfd, name, TAKES, 0) && outside(path, thread_of(tid), at, 1) && stat(path, &is) == 0 && S_ISDIR(is.st_mode)) moves(thread_of(tid), FOLDERS);
 }
 
 /** Whether the server on this socket starts programs for whoever asks (systemd, D-Bus, a container engine), out of this one's sight. */
@@ -524,10 +622,10 @@ static void call(pid_t tid, const struct seccomp_data *data) {
     put('u', "a program for another processor");
     return;
   }
-  if (known > 4096) forget_threads(), now++;
-  // What this thread's last call moved has moved by now.
+  leave_spaces();
+  moved(tid);
+  if (known > 4096 && movings == 0) forget_threads();
   struct thread *t = thread_of(tid);
-  if (t->moving || loose) t->moving = 0, now++;
   const uint64_t *arg = (const uint64_t *)data->args;
   size_t which = 0;
   while (which < CALLS - 1 && calls[which].nr != (int)data->nr) which++;
@@ -566,8 +664,7 @@ static void call(pid_t tid, const struct seccomp_data *data) {
     case CONNECT: connects(tid, arg[1], arg[2]); break;
     case MOVES:
       if (data->nr == SYS_chdir) path_call(path, tid, AT_FDCWD, arg[0], LOOK, 0);
-      now++;
-      t->moving = 1;
+      moves(t, PLACES);
       break;
   }
 }
@@ -647,7 +744,10 @@ int main(int argc, char **argv) {
   struct stat set;
   if (stat("/proc/self/ns/mnt", &set) != 0) die("/proc/self/ns/mnt");
   here = set.st_ino;
-  struct mounts mine = mounts_of("self");
+  FILE *info = fopen("/proc/self/mountinfo", "re");
+  if (!info) die("/proc/self/mountinfo");
+  struct mounts mine = mounts_of(info);
+  fclose(info);
   home = mount_at(&mine, folder);
   if (!home) die("the folder's mount");
   if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) die("subreaper");

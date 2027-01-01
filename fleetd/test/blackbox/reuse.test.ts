@@ -72,7 +72,7 @@ async function changed(change: (repo: string) => void): Promise<{ repo: string; 
 }
 
 /** Runs the test of `repo` as CI does, and what it read there. */
-async function run(repo: string, how?: "untraced"): Promise<{ ran: Ran; read: ReturnType<typeof inputs> }> {
+async function run(repo: string, how?: "sudo" | "untraced"): Promise<{ ran: Ran; read: ReturnType<typeof inputs> }> {
   const tmp = mkdtempSync(join(box, "tmp-"));
   const ran = await traced(repo, "suite", "test/a.test.ts", { ...testEnv(process.env), TMPDIR: tmp }, box, [], how);
   if (!ran.reads) throw new Error(`no trace: ${ran.output}`);
@@ -194,6 +194,30 @@ test("a link on the way to a file is an input of its own", async () => {
   symlinkSync("../other/inner", join(repo, "suite/link"));
   commit(repo);
   expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test("a file on a mount that a sandbox made after it had looked around is an input, also where the mount moved", async () => {
+  // Without a word from root, where this computer lets anyone make a sandbox.
+  const own = ["unshare", "--user", "--map-root-user", "--mount"];
+  const free = Bun.spawnSync([...own, "mount", "--bind", "/usr", "/mnt"]).exitCode === 0;
+  const sh = [
+    'cd "$TMPDIR" && mkdir -p in/at',
+    "read x < in/at/first.txt",
+    'mount --bind "$REPO/../far/one" in/at && read x < in/at/first.txt && echo $x',
+    // Its own set of mounts, where the same name leads elsewhere.
+    `unshare --mount sh -c 'mount --bind "$REPO/../far/two" in/at && read x < in/at/first.txt && echo $x; umount in/at && read x < in/at/second.txt && echo $x'`,
+    "mv in out && read x < out/at/third.txt && echo $x; umount out/at",
+  ].join("\n");
+  const names = ["one/first", "two/first", "one/second", "one/third"];
+  const { repo } = await changed((to) => {
+    for (const name of names) put(to, `far/${name}.txt`, `${name}\n`);
+    const command = [...(free ? own : ["sudo", "-n", "--preserve-env=REPO,TMPDIR", "unshare", "--mount"]), "sh", "-c", sh];
+    put(to, TEST, `${FILES[TEST]}test("on a mount", () => { expect(Bun.spawnSync(${JSON.stringify(command)}, { env: { ...process.env, REPO: process.cwd() } }).stdout.toString()).toBe(${JSON.stringify(names.map((name) => `${name}\n`).join(""))}); });\n`);
+  });
+  const { ran, read } = await run(repo, free ? undefined : "sudo");
+  expect(ran.output).toContain(" 0 fail");
+  if ("why" in read) throw new Error(read.why);
+  for (const name of names) expect(read.inputs).toContain(`far/${name}.txt`);
 });
 
 test("a folder a path only passes through is an input", async () => {
