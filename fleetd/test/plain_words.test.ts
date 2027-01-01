@@ -25,6 +25,24 @@ test("before and after on lines of their own stay", () => {
   expect(plainWords("In plain words: The list is quicker.\nBefore: 4 s. After: 1 s.\n\nHow: …")).toBe("The list is quicker. Before: 4 s. After: 1 s.");
 });
 
+test("signs that mean something stay, and only Markdown goes", () => {
+  for (const words of [
+    "-$5 now shows in red, while $5 stays green.",
+    "Alerts now fire for balances < $50, not > $50.",
+    "A big list opens in ~1 s, and 2 * 3 * 4 and a_b_c read as typed.",
+    "+10% shows as a rise.",
+  ]) expect(plainWords(`In plain words: ${words}\n\nMore.`)).toBe(words);
+  expect(plainWords("In plain words: **Bold**, *soft*, ~~gone~~ and <b>tagged</b>.")).toBe("Bold, soft, gone and tagged.");
+  expect(plainWords("**In plain words: It opens at once.**")).toBe("It opens at once.");
+  expect(plainWords("> In plain words: It opens\n> at once.\n>\n> More.")).toBe("It opens at once.");
+});
+
+test("the proof right below it stays out, and what wasn't tested stays in", () => {
+  for (const proof of ["Tests: bun test test/invoices.test.ts passed.\nScreenshots: billing.png", "**Screenshots:** billing.png", "tests run: 5 pass", "How it works: a cache.", "Fixes a bug from: #12", "Co-Authored-By: A"])
+    expect(plainWords(`In plain words: ${INVOICE}\n${proof}\nUnsure: nothing`)).toBe(INVOICE);
+  expect(plainWords(`In plain words: ${INVOICE}\nNot tested: a real bank.\nTests: 5 pass`)).toBe(`${INVOICE} Not tested: a real bank.`);
+});
+
 test("no line, or an empty one, is no words", () => {
   for (const body of [undefined, null, "", "Adds invoices.", "In plain words:", "In plain words: **\n\nAdds invoices.", "Said in plain words: no", "In plain words: <!-- fill in -->"]) expect(plainWords(body)).toBeUndefined();
 });

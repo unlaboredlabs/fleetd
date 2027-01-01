@@ -6,23 +6,39 @@ import { oneLine } from "../../shared/text.ts";
 /** One or two sentences, with room for what wasn't tested. */
 const MAX = 600;
 const LABEL = /^[\s>*_#-]*in plain words[*_]*\s*:[*_]*\s*(.*)$/i;
-/** Where its paragraph ends: a blank line, a heading, a list, a table, a fence, or a line the description labels for others. */
-const ENDS = /^\s*(?:$|#|[-*+]\s|\d+[.)]\s|\||```|~~~|<!--|[*_]*(?:unsure|fixes a bug from|co-authored-by)[*_]*\s*:)/i;
+/** Where its paragraph ends: a blank line, a heading, a list, a table, a fence, or a line with a label of its own ("Tests:"). */
+const ENDS = /^\s*(?:$|#{1,6}\s|[-*+]\s|\d+[.)]\s|\||```|~~~|<!--)/;
+const PROOF = /^[\s*_]*(?:tests?|tested|checks?|screenshots?|proof|evidence|verification|verified|how)\b[^:.]{0,40}:/i;
+const LABELLED = /^[\s*_]*[A-Z][\w-]*(?: [\w-]+){0,3}[*_]*:(?:[\s*_]|$)/;
+/** The labels that are part of what differs. */
+const OURS = /^[\s*_]*(?:before|after|now|today|not (?:yet )?tested|untested|what (?:i didn't|wasn't|isn't) test(?:ed)?)\b/i;
+const ends = (line: string) => ENDS.test(line) || (!OURS.test(line) && (PROOF.test(line) || LABELLED.test(line)));
+
+/** Without its Markdown. A sign that means something stays: -$5, < $50, ~3 s, 2 * 4. */
+const unstyled = (text: string) =>
+  text
+    .replace(/<!--.*?-->/g, "")
+    .replace(/^\s*<(.*)>\s*$/, "$1")
+    .replace(/<\/?(?:a|b|br|code|em|i|kbd|p|span|strong|sub|sup|u)(?:\s[^<>]*)?\/?>/gi, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`/g, "")
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/(?<![\w*\\])\*(?=[^\s*])([^*]+)(?<=[^\s*])\*(?![\w*])/g, "$1")
+    .replace(/^\s*(?:#{1,6}|[-+*])\s+(?=\p{L})/u, "")
+    .replace(/\*\*\s*$/, "");
 
 /** Those words on one line with no Markdown to style the message; undefined when the description has none. */
 export function plainWords(body: string | null | undefined): string | undefined {
   const lines = (body ?? "").split(/\r?\n/);
   const at = lines.findIndex((line) => LABEL.test(line));
   if (at < 0) return undefined;
+  const quoted = /^\s*>/.test(lines[at]!);
   const said = [LABEL.exec(lines[at]!)![1]!];
-  for (const line of lines.slice(at + 1)) {
-    if (ENDS.test(line)) break;
+  for (const next of lines.slice(at + 1)) {
+    const line = quoted ? next.replace(/^\s*>\s?/, "") : next;
+    if (ends(line)) break;
     said.push(line);
   }
-  const plain = said.join(" ")
-    .replace(/<!--.*?-->/g, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[`*<>[\]\\~]/g, "")
-    .replace(/^[\s#+-]+/, "");
-  return oneLine(redact(plain), MAX) || undefined;
+  const plain = oneLine(redact(unstyled(said.join(" "))), MAX);
+  return /[\p{L}\p{N}]/u.test(plain) ? plain : undefined;
 }
