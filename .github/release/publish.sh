@@ -35,8 +35,9 @@
 # build's says `-edge.`, because an app from before compares them as semver, where "edge" sorts before "nightly" and
 # the newest build would look older. That version is only those comparisons'; the app it installs reports its own.
 # The CLI's version stays as it is: hubs and nodes match it with what the new binary reports. The copy's SHA256SUMS
-# lists the assets this run built and the copy's own lines for the rest, so a checksum never names a file it doesn't
-# hold; macos-staple.sh staples edge's app and then copies it, its feed and its checksums there, as they are on edge.
+# is edge's: what this run didn't build goes there again from edge where the copy holds another, or none, so a checksum
+# never names a file it doesn't hold; macos-staple.sh staples edge's app and then copies it, its feed and its checksums
+# there, as they are on edge.
 #
 # The GPUI app's macOS zip, retired, leaves the release and its checksums: a `fleetd update` from before the Electron
 # app then updates the CLI and stops, leaving the app alone (on macOS 11, where the Electron app can't run, it stays
@@ -113,7 +114,7 @@ app_plain=('fleetd-desktop-*.dmg' 'fleetd-desktop-*.deb' 'fleetd-desktop-*.json'
 # One line for whoever updates from before the Electron app (see the retired zip above).
 upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
 
-# Fetch previous release metadata (and nightly's SHA256SUMS for edge) while xz compresses in parallel.
+# Fetch previous release metadata while xz compresses in parallel.
 prev="$(mktemp -d)"
 fetch_pids=()
 # held <gh release download's arguments>: whether a release holds those files. Only GitHub's own word is "there is none":
@@ -137,15 +138,14 @@ held() {
 if [ "$step" = files ]; then
   since="$prev"
 elif [ "$CHANNEL" = edge ]; then
+  # It first gets back the list a publish killed between two names left it without (replace.sh).
   (
+    "$here/replace.sh" --mend edge
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
     held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -p rollout.json -p rollout.signed -D "$prev" ||
       held nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" ||
       echo "no previous edge build"
   ) &
-  fetch_pids+=("$!")
-  mkdir -p "$prev/nightly-was"
-  (held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
   fetch_pids+=("$!")
   since="$prev"
 else
@@ -254,7 +254,19 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
       mv "$prev/app/$pin" "$name"
       if [ -f "$prev/app/$pin.blockmap" ]; then mv "$prev/app/$pin.blockmap" "$name.blockmap"; fi
     done < <(jq -r '.sha256 // {} | to_entries[] | select(.key | startswith("fleetd-desktop-")) | "\(.key) \(.value)"' "$prev/release.json")
-    held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D . || true
+  fi
+  # Its packages that are never pinned, the ones this run didn't build: a Mac app build ships no disk image when Apple
+  # outlasts its wait.
+  if [ -n "$app_from" ] && held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D "$prev/plain"; then
+    for file in "$prev/plain/"*; do
+      name="$(basename "$file")"
+      if [ -f "$name" ]; then continue; fi
+      if ! grep -qxF "$(sha256sum < "$file" | cut -d' ' -f1)  $name" "$prev/SHA256SUMS"; then
+        echo "::error::build-$app_from doesn't hold $name as its checksums say, so nothing was published" >&2
+        exit 1
+      fi
+      mv "$file" "$name"
+    done
   fi
   assets=(fleetd-*)
 fi
@@ -525,7 +537,10 @@ if [ "$CHANNEL" = edge ]; then
     # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
     put edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
     if [ ${#feeds[@]} -gt 0 ]; then put edge "${feeds[@]}"; fi
-    put edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
+    # The checksums first: once the signed release names this build, the next one carries its lines on from here, and
+    # until then from the build's own release (`ahead`).
+    put edge ./SHA256SUMS
+    put edge ./release.json changes.json ${signed[@]+"${signed[@]}"}
     keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
       pin="$(pinned "$name" "$sum")"
       printf '%s\n%s\n' "$pin" "$pin.blockmap"
@@ -558,15 +573,30 @@ if [ "$CHANNEL" = edge ]; then
     done
     # Without pins, which nightly doesn't hold.
     jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
-    if [ -f "$prev/nightly-was/SHA256SUMS" ]; then
-      sums "$prev/nightly-was/SHA256SUMS" > "$prev/nightly/SHA256SUMS"
-    else
-      cp SHA256SUMS "$prev/nightly/SHA256SUMS"
-    fi
     notes="A copy of the edge release (${VERSION}) for fleetd builds from before Nightly was renamed Edge: they update"
     notes+=" from here to Edge, and follow https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
     notes+=" from then on."
     rolling nightly "Nightly (now Edge)" "$notes"
+    # What this build carries on, where a publish that stopped here left nightly with an older one, or none. What nightly
+    # has just as edge does stays, and nightly's checksums name it as it is: after a stopped publish the ones carried on
+    # can miss Apple's ticket (macos-staple.sh).
+    for copy in edge nightly; do
+      gh release view "$copy" --json assets | jq -r '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$prev/nightly/$copy.holds"
+    done
+    cp "$prev/built" "$prev/nightly/sent"
+    while read -r sum name; do
+      if ! held edge -p "$name" -D "$prev/nightly/carried" || ! sha256sum --status -c - <<< "$sum  $prev/nightly/carried/$name"; then
+        echo "::error::edge doesn't hold $name as its checksums say, so nightly's stay as they are" >&2
+        exit 1
+      fi
+      assets+=("$prev/nightly/carried/$name")
+      echo "$sum  $name" >> "$prev/nightly/sent"
+    done < <(awk 'FILENAME == ARGV[1] { built[$2] = 1; next } FILENAME == ARGV[2] { edge[$2] = $1; next }
+      FILENAME == ARGV[3] { holds[$2] = $1; next }
+      !($2 in built) && holds[$2] != $1 && (!($2 in holds) || holds[$2] != edge[$2])' \
+      "$prev/built" "$prev/nightly/edge.holds" "$prev/nightly/nightly.holds" SHA256SUMS)
+    awk 'FILENAME != ARGV[3] { holds[$2] = $1; next } { print holds[$2] "  " $2 }' \
+      "$prev/nightly/nightly.holds" "$prev/nightly/sent" SHA256SUMS > "$prev/nightly/SHA256SUMS"
     upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
   ) &
   nightly_pid="$!"

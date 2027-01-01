@@ -9,8 +9,9 @@
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
 import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { basename, join } from "node:path";
-import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
+import { ALSO, answer, type Lot, named, type Spent, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Gate, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
@@ -50,6 +51,14 @@ export function errorDetail(error: unknown, fallback = ""): string {
     if (detail.length <= 100) return detail;
   }
   return code;
+}
+
+/** What the processors did since they started: all of it in this program, the rest as the whole machine has it. */
+function times(): { at: number; program: number; disk: number; stolen: number } {
+  const { user, system } = process.cpuUsage();
+  const all = process.platform === "linux" ? readFileSync("/proc/stat", "utf8").split("\n", 1)[0]!.split(/ +/) : [];
+  // In hundredths of a second (proc_stat(5)).
+  return { at: performance.now(), program: (user + system) / 1000, disk: Number(all[5] ?? 0) * 10, stolen: Number(all[8] ?? 0) * 10 };
 }
 
 /** Errors may contain paths or command data. Keep the operation, error code, call and path kind in the helper log. */
@@ -93,6 +102,8 @@ export type Options = {
   stays?: string;
   /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
   rested?: string;
+  /** A program that imports ./unpack.ts, for a thread that builds a new disk's folders. */
+  unpack?: string;
 };
 
 const TICK_MS = 100;
@@ -253,10 +264,16 @@ export class Place {
   }
 
   /** Opens the disk, whoever used it before. Throws `Lost` if it isn't what it was. */
+  /** Those of this program that are open. */
+  static readonly #all = new Set<Place>();
+  /** A new disk's first lot, since its first piece. */
+  #first?: ReturnType<typeof times> & { entries: number };
+
   static async open(options: Options): Promise<Place> {
     const place = new Place(options);
     try {
       await place.#open();
+      Place.#all.add(place);
     } catch (e) {
       await place.close();
       throw e;
@@ -327,7 +344,7 @@ export class Place {
       this.#files.running = () => this.#running();
       this.#files.detached = () => this.#hasDetached();
       if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
-      incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
+      incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner, options.unpack);
       this.#in = incoming;
     } catch (e) {
       incoming?.close();
@@ -391,6 +408,7 @@ export class Place {
   }
 
   #closeOnce(): Promise<void> {
+    Place.#all.delete(this);
     return (this.#closing ??= (async () => {
       await this.#turn;
       await Promise.all([...this.#runs.values()].map((run) => run.kill()));
@@ -415,6 +433,7 @@ export class Place {
         if (!isDiskFull(error)) throw error;
       } finally {
         await this.#sync();
+        await this.#in.stop();
         this.#in.close(this.#badFds);
         await this.#tree.close(this.#badFds);
         closeLongFd(this.#wholeId, this.#badFds);
@@ -1461,6 +1480,8 @@ export class Place {
     if (what === "again") return m.last ? this.#answer(m, this.#state.refused(m.no - 1, m.no)[0]?.refused ?? []) : undefined;
     if (what === "gap") return;
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
+    if (m.piece === 0) this.#first = m.initial ? { ...times(), entries: 0 } : undefined;
+    if (this.#first) this.#first.entries += m.entries.length;
     try {
       if (!(await this.#in.add(m, data))) return;
       this.#applying = true;
@@ -1468,7 +1489,7 @@ export class Place {
       void this.#tree.empty().catch((e) => {
         if (isBadFd(e)) this.#failClose(e);
       });
-      this.#answer(m, refused);
+      this.#answer(m, refused, this.#spent());
       // What it refused goes back as it is here.
       this.#asked?.wake();
     } catch (error) {
@@ -1490,8 +1511,17 @@ export class Place {
     }
   }
 
-  #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[]): void {
-    for (const piece of answer(lot, refused)) this.#tell(piece);
+  #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[], spent?: Spent): void {
+    for (const piece of answer(lot, refused, spent)) this.#tell(piece);
+  }
+
+  #spent(): Spent | undefined {
+    const from = this.#first;
+    this.#first = undefined;
+    if (!from) return;
+    const to = times();
+    const ms = (key: "at" | "program" | "disk" | "stolen") => Math.max(0, Math.round(to[key] - from[key]));
+    return { entries: from.entries, ms: ms("at"), program: ms("program"), disk: ms("disk"), stolen: ms("stolen"), processors: availableParallelism(), places: Place.#all.size };
   }
 
   /** The keeper has our lots up to `no`. */

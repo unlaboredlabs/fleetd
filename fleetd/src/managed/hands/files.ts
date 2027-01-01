@@ -100,6 +100,9 @@ function outside(dirs: Iterable<string>): Range[] {
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
 
+/** One thing in a folder that came whole, by its path below that. */
+export type Here = { at: string; kind: Exclude<Kind, "gone">; ino: number; size: number; mode: number; mtime: number; ctime: number; hash?: string | null };
+
 /** What an incoming lot already put on disk, in case its SQLite row rolled back or hadn't run before an error. */
 export type Placed =
   | { kind: "file"; size: number; mode: number; mtime: number; hash: string | null; unhashed?: true; seen: number }
@@ -1339,6 +1342,26 @@ export class Files {
     this.#save({ ...row, ino: 0, size: 0, mode: like.mode ?? 0, mtime: 0, ctime: 0, young: 0 });
     this.#inSlice.add(path);
     this.notices.add(path, NAMED);
+  }
+
+  /** Whether the index has anything of `path` or what is in it, gone or not. */
+  knows(path: string): boolean {
+    return !!this.state.db.query(`SELECT 1 FROM file WHERE (dir = $dir AND name = $name) OR ${IN_IT} LIMIT 1`).get({ path, ...split(path) });
+  }
+
+  /** The keeper's lot put a whole folder there this moment. Every notice but that of its own name is of someone else. */
+  arrived(path: string, ino: number): void {
+    this.#needFit();
+    this.#deferredStale = true;
+    this.notices.read();
+    if (this.tree.stat(path)?.ino === ino) this.notices.came(path);
+  }
+
+  /** The rows of what came in it. No notice of it may be read before all of them are there: each tells what it changed from. */
+  putAll(path: string, all: readonly Here[]): void {
+    for (const { at, kind, ino, size, mode, mtime, ctime, hash = null } of all) {
+      this.#put.run({ ...split(path + at), kind, ino, size, mode, mtime, ctime, young: 0, hash, lot: 0, bytes: 0, held: 0, went: 0 });
+    }
   }
 
   /** What went out for it may not be what the row speaks of, as something else had its place in that moment, or nothing. */

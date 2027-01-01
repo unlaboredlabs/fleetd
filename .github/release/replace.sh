@@ -3,6 +3,7 @@
 # old file or the new one whole, and a download already under way ends as it began.
 #
 #   .github/release/replace.sh <tag> <file>...
+#   .github/release/replace.sh --mend <tag>      only what a killed call left (see the end of this comment)
 #
 # GitHub can't replace a file: `gh release upload --clobber` deletes the old one first and then sends the new, so for
 # as long as that takes the name answers 404 and every download of the old file breaks off in the middle. On Dec 25 a
@@ -18,11 +19,19 @@
 # A file the release doesn't hold yet just goes up, and one it holds with the same bytes is left alone. When anything
 # fails to go up, nothing is replaced. Two calls that cross end with one of the two files under the name, whole.
 #
+# A call killed between the two names leaves the name free. For a release's lists (`lists` below) that would stop every
+# later publish, which signs nothing anew without what was signed before. So each call first gives such a name back to
+# the file that had it last, as if the killed call had never begun: what it was putting there, its own retry or the next
+# publish makes again. While GitHub refuses that, the call fails and changes nothing.
+#
 # Runs on Linux and macOS (its bash 3.2 too). Env: GH_TOKEN; GITHUB_REPOSITORY, where it isn't run in a checkout.
 set -euo pipefail
-to="${1:?usage: replace.sh <tag> <file>...}"
+usage="usage: replace.sh <tag> <file>... | --mend <tag>"
+mend_only=false
+if [ "${1:-}" = --mend ]; then mend_only=true; shift; fi
+to="${1:?$usage}"
 shift
-[ $# -gt 0 ] || exit 0
+[ $# -gt 0 ] || [ "$mend_only" = true ] || exit 0
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then export GH_REPO="${GH_REPO:-$GITHUB_REPOSITORY}"; fi
 # Every call ends (net.sh); macOS has no `timeout`, and its jobs their own limits.
 if command -v timeout >/dev/null; then
@@ -93,7 +102,42 @@ side_by_side() {
   return "$failed"
 }
 
-held "$work/held"
+rename() { gh api -X PATCH "$1" -f "name=$2" --silent; }
+# What no one takes off a release on purpose.
+lists="release.signed release.json rollout.signed rollout.json SHA256SUMS changes.json"
+# astray <list>: `name address` of each of `lists` whose name is free, with the file that had it last.
+astray() {
+  awk -v lists="$lists" '
+    { at[$1] = $4; name = $1 }
+    sub(/^old-[0-9]+T[0-9]+Z-[0-9]+-/, "", name) && $1 > last[name] { last[name] = $1 }
+    END { n = split(lists, all, " "); for (i = 1; i <= n; i++) if (!(all[i] in at) && all[i] in last) print all[i], at[last[all[i]]] }' "$1"
+}
+mend() {
+  local name was try
+  for try in 1 2 3 4; do
+    [ -n "$(astray "$work/held")" ] || return 0
+    # Another call can be between the two names right now. One that still is takes the name again by itself (swap).
+    sleep 2
+    held "$work/held"
+    while read -r name was; do
+      echo "::notice::a call that was killed left $to without its $name: the last one gets its name back (try $try)"
+      rename "$was" "$name" || true
+    done < <(astray "$work/held")
+    held "$work/held"
+  done
+  [ -n "$(astray "$work/held")" ] || return 0
+  echo "::error::$to is still without its $(astray "$work/held" | awk '{ printf "%s%s", s, $1; s = ", " }'), so nothing there was changed; run it again" >&2
+  return 1
+}
+
+if ! held "$work/held" 2> "$work/said"; then
+  cat "$work/said" >&2
+  # A release that isn't there has nothing to give back.
+  [ "$mend_only" = true ] && grep -q "release not found" "$work/said" && exit 0
+  exit 1
+fi
+mend
+if [ "$mend_only" = true ]; then exit 0; fi
 big=() small=() taken=()
 for file in "$@"; do
   name="$(basename "$file")" as="$(basename "$file")" size="$(wc -c < "$file" | tr -d ' ')" sum="$(sha "$file")"
@@ -126,7 +170,6 @@ if [ "$sent" -ne 0 ]; then
 fi
 
 # 2.
-rename() { gh api -X PATCH "$1" -f "name=$2" --silent; }
 swap() {
   local name="$1" list="$work/held" new was="" at try
   new="$(the 4 "next-$began-$id-$name" "$list")"

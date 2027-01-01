@@ -537,12 +537,19 @@ const OWN = process.env.GITHUB_REPOSITORY === "unlaboredlabs/fleetd";
 const SIGNED_TRIES = 3;
 /** Edge's rollout while it has no rollout.signed: a fork's rollout.json, or nothing listed where there is none. In
  * fleetd's own repo a rollout.json is never read in its place, so nothing but what an earlier run signed is signed
- * again: the run waits for the signed file, and stops when it doesn't come. */
+ * again: the run waits for the signed file, has the last one put back where a killed write left it under its old name
+ * (replace.sh; not in a dry run), and stops when there is none. */
 function unsigned(): Rollout {
   const plain = readJson<Rollout | undefined>("rollout.json", parseRollout, undefined);
   if (plain === undefined || !OWN || dryWritten.has("rollout.json")) return plain ?? { builds: [] };
   for (let n = 0; n < SIGNED_TRIES; n++) {
     Bun.sleepSync(SETTLE_MS);
+    const signed = readSigned();
+    if (signed !== undefined) return signed;
+  }
+  if (!DRY) {
+    const mended = spawnSync(REPLACE, ["--mend", TAG], { encoding: "utf8" });
+    console.log(`${mended.stdout}${mended.stderr}`.trim());
     const signed = readSigned();
     if (signed !== undefined) return signed;
   }

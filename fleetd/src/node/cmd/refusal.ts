@@ -1,4 +1,4 @@
-// How a node answers a `cmd_check` it doesn't run. Pure, so the fake node in the package (test/fake-node.ts) answers in
+// How a node answers a `cmd_check` it doesn't run. Pure, so the fake node in the package (fakes/node.ts) answers in
 // the node's own words.
 import type { CmdResult } from "../../shared/node_link.ts";
 import { tailUtf16 } from "../text.ts";

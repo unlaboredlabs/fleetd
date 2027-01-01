@@ -5,7 +5,7 @@ import { build } from "../src/hub/serve/index.ts";
 import { events, type NewEvent } from "../src/hub/store/events.ts";
 import { write } from "../src/hub/time/store.ts";
 import { PROTOCOL_VERSION } from "../src/shared/contracts.ts";
-import { FakeApp } from "./fake-app.ts";
+import { FakeApp } from "../fakes/app.ts";
 import { deflateBomb, hubHome, insertKey } from "./helpers.ts";
 
 const home = hubHome();

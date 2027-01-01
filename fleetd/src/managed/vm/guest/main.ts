@@ -81,6 +81,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     owner: pair.owner,
     launch: ({ argv, env, cwd, tty }, leaf) => ({ argv: pair.command.command(argv, { cwd, cgroup: leaf.dir, tty }), env: { ...BOX_ENV, ...env } }),
     output: { path: OUTPUT_IN_BOX, dir: pair.files.output },
+    unpack: Bun.main,
   };
   let place = await Place.open(placeOptions);
   let reopening: Promise<Place> | undefined;
