@@ -2177,27 +2177,44 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
       try {
         h.state.wake(1);
         const p = h.file("mapped.txt");
-        writeFileSync(p, "AAAA", { mode: 0o644 });
-        const view = Bun.mmap(p, { shared: true });
-        // Dirty the page once before indexing so the second mmap write leaves mtime and ctime untouched.
-        view[0] = 65; // 'A'
-        const st0 = lstatSync(p);
-        await h.files.look(true);
-        // Age the row without sleeping across ext4's background page writeback so prev.young === 0 while the page stays dirty.
-        h.state.db.run("UPDATE file SET young = 0");
-        const seen = h.files.seal();
-        h.state.set({ got: seen });
-        expect(h.files.get(p)!.hash).toBeNull();
-        expect(h.files.get(p)!.young).toBe(0);
+        let mtimeMs = 0;
+        let seen = 0;
+        let view: Uint8Array | undefined;
+        let unchanged = false;
+        // Kernel writeback can clean the mapped page before the second write, causing a new page fault that moves
+        // mtime/ctime; retry setup until a mapped write leaves both timestamps unchanged.
+        for (let attempt = 0; attempt < 20; attempt++) {
+          mappedInos.length = 0;
+          if (attempt > 0) unlinkSync(p);
+          writeFileSync(p, "AAAA", { mode: 0o644 });
+          view = Bun.mmap(p, { shared: true });
+          // Dirty the page once before indexing so the second mmap write leaves mtime and ctime untouched.
+          view[0] = 65; // 'A'
+          const st0 = lstatSync(p);
+          await h.files.look(true);
+          // Age the row without sleeping across ext4's background page writeback so prev.young === 0 while the page stays dirty.
+          h.state.db.run("UPDATE file SET young = 0");
+          seen = h.files.seal();
+          h.state.set({ got: seen });
+          const row = h.files.get(p)!;
+          expect(row.hash).toBeNull();
+          expect(row.young).toBe(0);
+          expect(row.mtime).toBe(st0.mtimeMs);
+          expect(row.ctime).toBe(st0.ctimeMs);
 
-        mappedInos.push(st0.ino);
-        // Write "BBBB" directly into the mapped page — neither mtime nor ctime changes and no inotify fires.
-        view.set(Buffer.from("BBBB"));
-        const stAfterMmap = lstatSync(p);
-        expect(stAfterMmap.mtimeMs).toBe(st0.mtimeMs);
-        expect(stAfterMmap.ctimeMs).toBe(st0.ctimeMs);
+          mappedInos.push(st0.ino);
+          // Write "BBBB" directly into the mapped page — neither mtime nor ctime changes and no inotify fires.
+          view.set(Buffer.from("BBBB"));
+          const stAfterMmap = lstatSync(p);
+          if (stAfterMmap.mtimeMs === st0.mtimeMs && stAfterMmap.ctimeMs === st0.ctimeMs) {
+            mtimeMs = st0.mtimeMs;
+            unchanged = true;
+            break;
+          }
+        }
+        expect(unchanged).toBe(true);
 
-        const items = [{ entry: { path: p, kind: "same" as const, size: 0, mode: 0o755, mtime: st0.mtimeMs }, bytes: new Uint8Array(0) }];
+        const items = [{ entry: { path: p, kind: "same" as const, size: 0, mode: 0o755, mtime: mtimeMs }, bytes: new Uint8Array(0) }];
         if (withFull) {
           const origPut = h.files.put.bind(h.files);
           let threw = false;
@@ -2216,6 +2233,7 @@ describe("hands without RENAME_EXCHANGE (FUSE) and failed-lot isolation", () => 
         }
 
         await h.files.look(true);
+        void view;
         expect(h.state.meta.own).toBeGreaterThan(seen);
         expect(h.files.get(p)!.lot).toBeGreaterThan(seen);
         expect(h.files.get(p)!.bytes).toBeGreaterThan(seen);
