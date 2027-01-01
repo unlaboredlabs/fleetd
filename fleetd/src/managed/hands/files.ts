@@ -5,6 +5,7 @@
 import type { Stats } from "node:fs";
 import { type Entry, HOME, named } from "../../shared/managed/files.ts";
 import { type Most, type Part, PARTS } from "../../shared/managed/parts.ts";
+import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied, isBadFd } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import { overlaps, type State } from "./state.ts";
@@ -151,6 +152,11 @@ export class Files {
   running = () => false;
   detached = () => false;
 
+  /** A launching shell can have reported its end while its children still write. */
+  get writers(): boolean {
+    return this.running() || this.detached();
+  }
+
   resting(path: string): boolean {
     return this.notices.resting(path);
   }
@@ -177,6 +183,8 @@ export class Files {
   /** Highest lot from before a cold wake while deferred folders are still unwalked; pre-wake `LATER` rows wait for `#waking`. */
   #wakeLot = 0;
   tools?: Root;
+  ignored = false;
+  unchecked = false;
   work?: { root: Root; most: Most; part?: Most };
   /** Set during a look when a vanished file was replaced or a dead directory was healed, so `look(true)` does one more pass. */
   #retry = false;
@@ -264,6 +272,17 @@ export class Files {
     }
     const cached = this.#cachedDeferred();
     if (cached) for (const entry of cached) if (overlaps(entry.path, path)) this.#dirtyTools.add(entry.path);
+  }
+
+  /** A scan can yield to the sender. Hold candidates until Git has checked them, even on a tick
+   * before the next command starts. Never hold loose files in the root or Git's own files. */
+  #candidate(dir: string): boolean {
+    const work = this.tools?.path;
+    if (!work) return false;
+    if (!this.ignored) return !!toolFolder(work, dir);
+    if (!dir.startsWith(work + "/") || (dir.slice(work.length) + "/").includes("/.git/")) return false;
+    this.unchecked = true;
+    return true;
   }
 
   /** One at a time: a look at the folders, or a lot of the keeper's on its way into them. */
@@ -681,8 +700,7 @@ export class Files {
   *#checkPackages(search: { seen: Set<string>; checkouts: Set<string>; left: number }): Generator<void> {
     // External Git directories and excludes files can leave a deferred root
     // without a cached ignore rule. Keep its search queued while writers run.
-    const busy = () => this.running() || this.detached();
-    if (busy()) return;
+    if (this.writers) return;
     const changed = new Map<string, string>();
     const roots = new Map<string, string>();
     for (const [path, root] of this.notices.packageDirs) {
@@ -697,7 +715,7 @@ export class Files {
     for (const queue of [changed, roots]) for (const [path, root] of queue) {
       if (performance.now() >= until) break;
       if (found.has(root) || search.seen.has(path)) continue;
-      if (busy()) {
+      if (this.writers) {
         this.notices.packageDir(path, root);
         continue;
       }
@@ -714,7 +732,7 @@ export class Files {
     // Saving one checkout can take longer than the entire search budget.
     search.left = until - performance.now();
     for (const root of found) {
-      if (busy()) {
+      if (this.writers) {
         this.notices.packageDir(root, root);
         continue;
       }
@@ -897,7 +915,7 @@ export class Files {
         next.lot = next.bytes = lot();
         const owed = this.state.isOwed(path);
         if (waits) next.held = WAITS;
-        else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
+        else if (!owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
         else if (work && next.lot && !next.held) next.held = WAITS;
         if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
       }
@@ -1041,8 +1059,8 @@ export class Files {
     }
     const owed = this.state.isOwed(path);
     if (waits && next.held !== UNREAD) next.held = WAITS;
-    else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
-    else if (work && changed && !next.held && next.lot) next.held = WAITS;
+    else if (!sameBytes && !owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
+    else if (!sameBytes && work && changed && !next.held && next.lot) next.held = WAITS;
     if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
     if (!sameBytes && next.lot && this.notices.gitChanged(path) && next.held !== UNREAD && st.size > 0) next.hash = (yield* getHash()) ?? null;
     this.#save(next);
@@ -1080,7 +1098,7 @@ export class Files {
     const { db } = this.state;
     const owed = this.state.isOwed(path);
     // Include the folder itself. During a long rm we may see its children disappear first.
-    const held = !owed && this.tools && toolFolder(this.tools.path, row.kind === "dir" ? path : row.dir) ? LATER : 0;
+    const held = !owed && this.#candidate(row.kind === "dir" ? path : row.dir) ? LATER : 0;
     // A parent removed outside the tool folder takes its pending removals with it.
     const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
@@ -1311,7 +1329,7 @@ export class Files {
   /** Whether another package batch would make no progress until the writer stops or the folder settles. */
   get toolsPaused(): boolean {
     if (this.#waking.size && this.notices.fuse.size && this.running()) return true;
-    if (!this.notices.ignored.size || (!this.running() && !this.detached())) return false;
+    if (!this.notices.ignored.size || !this.writers) return false;
     this.notices.read();
     if (this.notices.lost && this.notices.paused) return true;
     if (this.#waking.size) return [...this.#waking.keys()].every((path) => this.resting(path));
@@ -1387,24 +1405,6 @@ export class Files {
     this.#deferredStale = false;
   }
 
-  /** Size of each tool folder at rest, or just of its outstanding changes. */
-  #candidates(work: Root, changes: boolean): Map<string, number> {
-    const { db } = this.state;
-    const candidates = new Map<string, number>();
-    const roots = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ?`);
-    const rows = changes ? `held = ${LATER}` : `kind != 'gone' AND held NOT IN (${STAYS}, ${INSIDE})`;
-    for (const { dir, size } of db.query<{ dir: string; size: number }, []>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE ${rows} GROUP BY dir`).iterate()) {
-      const path = toolFolder(work.path, dir);
-      if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
-      // The parent of a held or removed tool folder isn't in it. Several may be siblings, even empty ones.
-      else if (changes) for (const { name } of roots.all(dir)) {
-        const root = toolFolder(work.path, `${dir}/${name}`);
-        if (root && !candidates.has(root)) candidates.set(root, 0);
-      }
-    }
-    return candidates;
-  }
-
   #ignoreGit?: { work: Root; owner?: Owner };
 
   async #recheckIgnored(rules: boolean): Promise<void> {
@@ -1448,7 +1448,7 @@ export class Files {
     }
   }
 
-  async #ignored(work: Root, owner: Owner | undefined, paths: string[]): Promise<Set<string> | undefined> {
+  async #ignored(work: Root, owner: Owner | undefined, paths: string[], sizes?: Map<string, number>): Promise<Set<string> | undefined> {
     if (!paths.length) return new Set();
     let git: Stats | undefined;
     try {
@@ -1478,7 +1478,7 @@ export class Files {
     if (!this.notices.fuse.has(work.path) || !git.isDirectory()) return ignored(work, owner, names(folders));
     // check-ignore itself stats the directory. Reuse a watched rule until a
     // change invalidates it, and always ask again when there are no writers.
-    const reuse = (this.running() || this.detached()) && this.notices.ignored.size > 0 && !this.notices.recheck && !this.notices.lost;
+    const reuse = this.writers && this.notices.ignored.size > 0 && !this.notices.recheck && !this.notices.lost;
     const ask = reuse ? folders.filter((path) => !this.notices.ignored.has(path)) : folders;
     const local = new Set<string>();
     const keep = await ignored(work, owner, names(ask), local);
@@ -1486,7 +1486,11 @@ export class Files {
     this.#ignoreGit = { work, owner };
     for (const path of ask) {
       if (!keep.has(path) || !local.has(path)) this.notices.ignored.delete(path);
-      else if (!this.notices.ignored.has(path)) this.notices.ignored.set(path, { first: Date.now(), last: Date.now() });
+      // A stream can still be below the size threshold. Pausing it here would
+      // block the small changes that have to go with the next command's end.
+      else if (!this.notices.ignored.has(path) && (!sizes || sizes.get(path)! >= 1 << 20)) {
+        this.notices.ignored.set(path, { first: Date.now(), last: Date.now() });
+      }
     }
     if (reuse) for (const path of folders) if (this.notices.ignored.has(path)) keep.add(path);
     return keep;
@@ -1643,7 +1647,8 @@ export class Files {
 
   /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
    * whole directory forward. Small changes go with the command even when they are ignored. */
-  async prioritize(owner: Owner | undefined, later: boolean): Promise<boolean> {
+  async prioritize(owner: Owner | undefined, later: boolean, stream = false): Promise<boolean> {
+    this.unchecked = false;
     if (!this.#later) {
       if (this.owedReady) this.lot();
       return true;
@@ -1657,22 +1662,30 @@ export class Files {
       return true;
     }
     const postWake = new Map<string, { dir: string; name: string }[]>();
-    let candidates: Map<string, number>;
-    if (this.#waking.size) {
-      candidates = new Map<string, number>();
-      const roots = db.query<{ name: string }, [string]>(`SELECT name FROM file WHERE held = ${LATER} AND dir = ?`);
-      for (const range of outside(this.#waking.keys())) {
-        for (const { dir, size } of db
-          .query<{ dir: string; size: number }, string[]>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER}${range.sql} GROUP BY dir`)
-          .iterate(...range.params)) {
-          const path = toolFolder(work.path, dir);
-          if (path) candidates.set(path, (candidates.get(path) ?? 0) + size);
-          else for (const { name } of roots.all(dir)) {
-            const root = toolFolder(work.path, `${dir}/${name}`);
-            if (root && !this.#waking.has(root) && !candidates.has(root)) candidates.set(root, 0);
+    // A folder can be large in aggregate even if each of its children is small.
+    // The last command still waits for everything outside known tool folders.
+    const all = this.ignored && this.writers;
+    const candidates = new Map<string, number>();
+    const dirs: string[] = [];
+    for (const range of outside(this.#waking.keys())) {
+      for (const { dir, size } of db
+        .query<{ dir: string; size: number }, string[]>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER}${range.sql} GROUP BY dir`)
+        .iterate(...range.params)) {
+        dirs.push(dir);
+        if (all) {
+          // A familiar name like vendor may be visible with only its output ignored.
+          // Don't have Git stat descendants of a folder already paused on FUSE.
+          for (let path = dir; path.startsWith(work.path + "/"); path = split(path).dir) {
+            if (this.resting(split(path).dir)) continue;
+            candidates.set(path, (candidates.get(path) ?? 0) + size);
           }
+        } else {
+          const tool = toolFolder(work.path, dir);
+          if (tool) candidates.set(tool, (candidates.get(tool) ?? 0) + size);
         }
       }
+    }
+    if (this.#waking.size) {
       // A partial install scan is not a small edit. Keep its rows together until the scan finishes.
       if (!this.notices.fuse.has(work.path) && [...this.#waking.values()].some((scan) => scan.cold)) for (const row of db
         .query<{ dir: string; name: string; size: number }, { wakeLot: number }>(
@@ -1686,25 +1699,30 @@ export class Files {
         list.push({ dir: row.dir, name: row.name });
         postWake.set(path, list);
       }
-      if (!candidates.size) {
-        if (this.owedReady) this.lot();
-        return true;
-      }
-    } else {
-      candidates = this.#candidates(work, true);
     }
-    const keep = await this.#ignored(work, owner, largeFolders(candidates));
+    // Before an end, let a steady stream of small writes accumulate across ticks.
+    const paths = stream ? [...candidates.keys()] : largeFolders(candidates);
+    const keep = await this.#ignored(work, owner, paths, stream ? candidates : undefined);
     if (!keep) return false;
     db.transaction(() => {
       if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
       else {
-        const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
-        const releaseOne = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
-        for (const path of candidates.keys()) {
-          if (keep.has(path)) continue;
-          if (this.#waking.has(path)) {
-            const rows = postWake.get(path);
-            if (!rows?.length) continue;
+        // A parent may contain both ordinary changes and a deferred subtree. Release
+        // direct children only, keeping a removed root with its own descendants.
+        const held = new Set([...keep, ...this.#waking.keys()]);
+        const release = dirs.filter((dir) => {
+          for (let path = dir; path; path = split(path).dir) if (held.has(path)) return false;
+          return true;
+        });
+        if (release.length && db.query(`${RELEASE} AND dir IN (SELECT value FROM json_each($dirs))
+          AND dir || '/' || name NOT IN (SELECT value FROM json_each($held))`).run({
+          lot: this.#next(), dirs: JSON.stringify(release), held: JSON.stringify([...held]),
+        }).changes) this.lot();
+        if (postWake.size) {
+          const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
+          const releaseOne = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
+          for (const [path, rows] of postWake) {
+            if (keep.has(path)) continue;
             const parents = new Set<string>();
             for (const { dir } of rows) {
               for (let d = dir; d === path || d.startsWith(path + "/"); d = split(d).dir) {
@@ -1715,8 +1733,6 @@ export class Files {
             const lot = this.lot();
             for (const dir of parents) releaseDir.run({ lot, ...split(dir) });
             for (const row of rows) releaseOne.run({ ...row, lot });
-          } else {
-            if (db.query(`${RELEASE} AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ path, ...split(path), lot: this.#next() }).changes) this.lot();
           }
         }
       }
@@ -1732,13 +1748,13 @@ export class Files {
   }
 
   /** One short lot, or one file if larger. Commit its number and rows together so a cut repeats at most this lot. */
-  nextTools(): void {
+  nextTools(): { path: string; lot: number } | undefined {
     if (this.owedReady) this.lot();
     if (this.#waking.size) return;
     const { db } = this.state;
     const rows = db.query<Pick<Row, "dir" | "name" | "size" | "kind">, []>(`SELECT dir, name, size, kind FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();
     const update = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
-    db.transaction(() => {
+    return db.transaction(() => {
       if (!rows.length) return;
       const lot = this.lot();
       let bytes = 0;
@@ -1751,8 +1767,17 @@ export class Files {
         if (bytes && bytes + size > 4 << 20) break;
         bytes += size;
         update.run({ lot, dir, name });
+        // Resting rows were skipped above. Track any large file we actually send,
+        // including FUSE worktrees where Git's answer cannot be cached.
+        if (this.ignored && kind === "file" && size > LIMITS.dataBytes) return { path: pathOf({ dir, name }), lot };
       }
     })();
+  }
+
+  /** Only the file just released for background copying, or its newer, still pending version. */
+  rehold({ path, lot }: { path: string; lot: number }): boolean {
+    return !!this.state.db.query(`UPDATE file SET held = ${LATER} WHERE dir = $dir AND name = $name
+      AND ((kind = 'file' AND held = 0 AND lot = $lot) OR held = ${LATER})`).run({ ...split(path), lot }).changes;
   }
 
   /** The folder kept in part that `path` is in. */
