@@ -12,7 +12,7 @@ import { parse, PATH } from "../src/hub/train/repo_checks.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const WORKFLOWS = join(ROOT, ".github/workflows");
-type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: Record<string, unknown> & { shard?: number[]; include?: string } }; needs?: string[]; steps?: { run: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, unknown> }[] };
+type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: Record<string, unknown> & { shard?: number[]; include?: string } }; needs?: string[]; steps?: { id?: string; if?: string; run: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, unknown> }[] };
 type Workflow = { name?: string; on?: Record<string, { paths?: unknown } | null>; jobs: Record<string, Job> };
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(WORKFLOWS, name), "utf8")) as Workflow;
 const settings = parse(readFileSync(join(ROOT, PATH), "utf8"));
@@ -77,19 +77,36 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
   }
 });
 
+/** The one job that waits for the event: a push to main runs the screens in desktop-qa.yml. */
+const MAINS_SCREENS = "${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens' || '' }}";
+
 test("Scope alone starts each job whose result is kept, and main keeps what every one of them passed", () => {
   const { jobs } = workflow("ci.yml");
   // Every job of them in every run, by its bare name: whether one's files changed is the plan's to say, from all it depends on
   // (closure.ts). A list of paths here beside that left some out.
-  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => (step.env?.JOBS === undefined ? [] : String(step.env.JOBS).trim().split(/\s+/))));
+  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => (step.env?.JOBS === undefined ? [] : String(step.env.JOBS).replace(MAINS_SCREENS, "screens").trim().split(/\s+/))));
   expect(planned.toSorted()).toEqual(Object.keys(JOBS).sort());
+  // The screens alone wait for the event: a push to main runs them in desktop-qa.yml.
   const parts: Record<string, string> = { desktop: "desktop-parts", "desktop-budgets": "desktop-budgets-parts" };
   for (const id of Object.keys(JOBS)) {
     const job = parts[id] ?? id;
     expect(jobs[job]!.if, id).toMatch(new RegExp(`^contains\\(needs\\.(?:scope|desktop-budgets-plan)\\.outputs\\.jobs, '"${id}"'\\)$`));
     expect(jobs["fleetd-keep"]!.needs, id).toContain(job);
-    expect(jobs[job]!.steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([[expect.stringMatching(/^actions\/checkout@/), undefined], ["./.github/actions/only", id]]);
+    // The screens' workflow first asks whether to run.
+    const steps = id === "screens" ? workflow("desktop-qa.yml").jobs.qa!.steps!.filter((step) => step.id !== "passed") : jobs[job]!.steps;
+    expect(steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([[expect.stringMatching(/^actions\/checkout@/), undefined], ["./.github/actions/only", id]]);
   }
+});
+
+test("each of main's screen checks is there on every commit, and skips nothing with reuse off", () => {
+  const { qa } = workflow("desktop-qa.yml").jobs;
+  // One GitHub skips as a whole, or that waits for another, has no name the train could read (engine/src/train/verify.ts).
+  expect(Object.keys(workflow("desktop-qa.yml").jobs)).toEqual(["qa"]);
+  expect([qa!.if, qa!.needs]).toEqual([undefined, undefined]);
+  // What the plan says alone decides, so a new runner image or a kept failure runs them, and TEST_REUSE=off does.
+  const [, passed, ...rest] = qa!.steps!;
+  expect([passed!.id, passed!.uses, passed!.with]).toEqual(["passed", "./.github/actions/passed", { job: "screens", reuse: "${{ vars.TEST_REUSE }}" }]);
+  for (const step of rest) expect(step.if).toContain("steps.passed.outputs.start != 'false'");
 });
 
 test("a job of ci.yml reads only the results of jobs it waits for: another's are empty", () => {
@@ -110,7 +127,7 @@ test("each action from outside that CI's jobs use is named by its commit, as the
       return uses!.startsWith("./") || /@[0-9a-f]{40}$/.test(uses!) ? [] : [`${file}: ${uses}`];
     });
   };
-  expect(open(".github/workflows/ci.yml")).toEqual([]);
+  expect([".github/workflows/ci.yml", ".github/workflows/desktop-qa.yml"].flatMap(open)).toEqual([]);
   expect(seen.size).toBeGreaterThan(3);
 });
 

@@ -127,7 +127,7 @@ if (import.meta.main) {
   const wanted = (env.JOBS ?? "").split(/\s+/).filter(Boolean);
   const here = word(computer());
   const before = event.pull_request && (await Tree.read(repo, "HEAD^1").catch(() => undefined));
-  const named = (tree: Tree) => ({ tree, outside: (folders: string[]) => outside(repo, tree, folders) });
+  const named = (tree: Tree) => ({ tree, outside: (...of: Parameters<Outside>) => outside(repo, tree, ...of) });
   const start = toStart(wanted, off ? Store.empty() : store, here, tree, main, named(tree).outside, before && named(before));
   theirs.ask(start);
   writeFileSync(out, theirs.bytes());

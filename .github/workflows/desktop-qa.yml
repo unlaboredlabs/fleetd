@@ -17,8 +17,8 @@ name: Desktop QA
 # report opens an issue when a shard fails.
 #
 # Only main's newest push runs: a push to main cancels main's older push run, queued or running. Nothing goes
-# untested: on main, Scope compares with the last push run whose shards all passed (.github/main-base.sh), or runs in
-# full without one, so a run after a red one runs in full and never passes without running. Manual runs and mac.yml's are never cancelled.
+# untested: a run on main leaves the screens out only when they passed on the very same files (fleetd/scripts/reuse/jobs.ts).
+# Manual runs and mac.yml's are never cancelled.
 
 on:
   push:
@@ -34,6 +34,10 @@ on:
         description: The macOS shards (scale 2, with the platform bits) instead of Linux's
         type: boolean
         default: false
+      computer:
+        description: The computer CI planned the screens for, where their result is kept
+        type: string
+        default: none
 
 # The caller cancels older PR runs. Only standalone main pushes share a group.
 concurrency:
@@ -65,74 +69,63 @@ jobs:
     env:
       QA_SCALE: ${{ inputs.macos && 2 || 1 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: passed
+        # A push to main: the screens run unless they passed on the same files and the same runner image in the pull request
+        # it merged or in a nightly run. Every other caller has decided already. Each shard asks for itself and reports
+        # success at once with nothing to do: the merge train reads main by these checks' names, so they are there on every
+        # commit, and cancelled when a newer push cuts them off.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.macos
+        uses: ./.github/actions/passed
         with:
-          fetch-depth: 2
-      - name: Scope
-        # Runs when app/desktop or this workflow changed, and always on a manual run or for mac.yml; otherwise
-        # reports success at once, so it can be required. A push to main compares with the last push run that passed,
-        # and runs in full when it finds none.
-        id: scope
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          run=true
-          base=HEAD^1
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            last=$(.github/main-base.sh desktop-qa.yml "qa (")
-            if [ -n "$last" ] && git fetch -q --depth=1 origin "$last"; then base=$last; else base=; fi
-            echo "Comparing with ${base:-nothing: no earlier finished run found, so it runs in full}."
-          fi
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ] \
-            && [ -n "$base" ] && git rev-parse -q --verify "$base" >/dev/null \
-            && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml '.github/desktop-screen*'; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true' && runner.os == 'macOS'
+          job: screens
+          reuse: ${{ vars.TEST_REUSE }}
+      - if: steps.passed.outputs.start != 'false'
+        uses: ./.github/actions/only
+        with:
+          job: screens
+          computer: ${{ inputs.computer || 'none' }}
+      - if: steps.passed.outputs.start != 'false' && runner.os == 'macOS'
         # Spotlight indexes every fresh profile and PNG the screens write: up to a whole vCPU of the VM's 3, under the
         # apps the screens time.
         name: Spotlight off
         run: sudo mdutil -a -i off
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-node@v7
+      - if: steps.passed.outputs.start != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         uses: ./.github/actions/electron-cache
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         run: pnpm install --frozen-lockfile
-      - if: steps.scope.outputs.run == 'true'
-        # Electron fetches its binary on first launch; fetch it here so the first test isn't timed on a download.
+      # Electron fetches its binary on first launch; fetch it here so the first test isn't timed on a download.
+      - if: steps.passed.outputs.start != 'false'
         run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
       # The fixtures are cached under a hash of every file their build reads (scripts/fixtures-key.ts follows the part
       # of the app they import), so a shard whose fixtures a run has built before (main's, or this PR's last) skips
       # that minute. The QA build takes seconds and isn't cached.
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         id: fixtures-key
         run: echo "key=$(node scripts/fixtures-key.ts)" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         id: fixtures
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: app/desktop/fixtures/*.json
           key: fixtures-${{ runner.os }}-${{ steps.fixtures-key.outputs.key }}
-      - if: steps.scope.outputs.run == 'true' && steps.fixtures.outputs.cache-hit != 'true'
+      - if: steps.passed.outputs.start != 'false' && steps.fixtures.outputs.cache-hit != 'true'
         # Build output of app/desktop/fixtures, validated against the contracts' JSON Schemas.
         run: pnpm fixtures
-      - if: steps.scope.outputs.run == 'true'
-        # The app with the QA error probe bundled, which release builds leave out.
+      # The app with the QA error probe bundled, which release builds leave out.
+      - if: steps.passed.outputs.start != 'false'
         run: pnpm qa:build
-      - if: steps.scope.outputs.run == 'true'
+      - if: steps.passed.outputs.start != 'false'
         name: Screens
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
@@ -143,8 +136,8 @@ jobs:
           else
             pnpm qa --shard="$SHARD"
           fi
-      - if: always() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@v7
+      - if: always() && steps.passed.outputs.start != 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-qa-${{ runner.os }}-${{ matrix.shard }}
           path: |

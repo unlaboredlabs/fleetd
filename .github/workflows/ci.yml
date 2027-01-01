@@ -70,7 +70,6 @@ jobs:
       jobs: ${{ steps.plan.outputs.jobs }}
       computer: ${{ steps.plan.outputs.computer }}
       kept: ${{ steps.kept.outcome == 'success' }}
-      screens: ${{ steps.desktop.outputs.screens }}
       split: ${{ steps.desktop.outputs.only }}
       ios: ${{ steps.scope.outputs.ios }}
     env:
@@ -80,23 +79,11 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
       - id: desktop
-        env:
-          FRESH: ${{ inputs.fresh || false }}
         run: |
           base=$(git rev-parse -q --verify HEAD^1 || true)
-          # Main's pushes have a run of their own for the screens (desktop-qa.yml).
-          screens=$FRESH
           only=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            screens=true
-            if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml '.github/desktop-screen*'; then
-              screens=false
-            elif [ -n "$base" ] && git diff --quiet "$base" HEAD -- . ':(exclude)app/desktop'; then
-              only=true
-            fi
-          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$base" ] && git diff --quiet "$base" HEAD -- . ':(exclude)app/desktop'; then only=true; fi
           echo "only=$only" >> "$GITHUB_OUTPUT"
-          echo "screens=$screens" >> "$GITHUB_OUTPUT"
       - id: scope
         env:
           BEFORE: ${{ github.event.before }}
@@ -155,7 +142,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TEST_REUSE: ${{ (inputs.fresh || github.event_name == 'workflow_dispatch') && 'off' || vars.TEST_REUSE }}
-          JOBS: site fleetd-build fleetd-binary desktop desktop-packaged desktop-mac-layout mobile android
+          # Main's pushes have a run of their own for the screens (desktop-qa.yml).
+          JOBS: >-
+            site fleetd-build fleetd-binary desktop desktop-packaged desktop-mac-layout mobile android
+            ${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens' || '' }}
         run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.run_attempt == 1
@@ -375,7 +365,7 @@ jobs:
     # Main's results, for every later run: written on main alone, here or by Scope when it started nothing. The nightly run's too: a file that
     # fails there on inputs it once passed on runs every time from then on, until one of them changes.
     name: fleetd keep
-    needs: [scope, fleetd-build, fleetd-binary, fleetd-tests, site, desktop-parts, desktop-packaged, desktop-budgets-plan, desktop-budgets-parts, desktop-mac-layout, mobile, android]
+    needs: [scope, fleetd-build, fleetd-binary, fleetd-tests, site, desktop-parts, screens, desktop-packaged, desktop-budgets-plan, desktop-budgets-parts, desktop-mac-layout, mobile, android]
     if: >-
       ${{ !cancelled() && needs.scope.result == 'success' && github.run_attempt == 1 && github.ref == 'refs/heads/main'
       && (needs.scope.outputs.kept != 'true' || needs.desktop-budgets-parts.result != 'skipped') }}
@@ -570,13 +560,14 @@ jobs:
 
   screens:
     needs: scope
-    if: needs.scope.outputs.screens == 'true'
+    if: contains(needs.scope.outputs.jobs, '"screens"')
     uses: ./.github/workflows/desktop-qa.yml
     permissions:
       contents: read
       actions: read
     with:
       split: ${{ needs.scope.outputs.split == 'true' }}
+      computer: ${{ needs.scope.outputs.computer }}
 
   # Preserve all four required names, including on an open PR whose base predates the split.
   # On main desktop-qa.yml itself owns those names.
@@ -593,7 +584,7 @@ jobs:
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.screens }}
+          RUN: ${{ contains(needs.scope.outputs.jobs, '"screens"') }}
           RESULT: ${{ needs.screens.result }}
         run: *passed
 
