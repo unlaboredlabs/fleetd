@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { Files } from "../src/managed/hands/files.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
 import { Run } from "../src/managed/hands/run.ts";
@@ -124,12 +124,13 @@ describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
   }
   const reinstall = `set -e\nrm -rf node_modules\n${fill("node_modules", 2_000, "new")}\necho edited > src/d0/f7\necho lock > package-lock.json`;
 
-  /** Every question to Git that begins once `file` is there stays without an answer, as on a disk that doesn't read. */
-  function silentGit(file: string) {
+  /** Every question to Git (or only one kind) that begins once `file` is there stays without an answer, as on a disk that
+   * doesn't read. */
+  function silentGit(file: string, only = "/usr/bin/git") {
     const real = Bun.spawn;
     const asked: string[][] = [];
     const spy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: object) => {
-      if (!Array.isArray(cmd) || !cmd.includes("/usr/bin/git") || !existsSync(file)) return real(cmd, options);
+      if (!Array.isArray(cmd) || !cmd.includes("/usr/bin/git") || !cmd.includes(only) || !existsSync(file)) return real(cmd, options);
       asked.push(cmd);
       return real(["/bin/sleep", "60"], options);
     }) as typeof Bun.spawn);
@@ -177,6 +178,48 @@ describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
     expect(a.has("src/d0/f7")).toBe("edited\n");
   }, 60_000);
 
+  test("a file that Git began to track in a waiting package folder goes with the result, also when Git then falls silent", async () => {
+    const a = await checkout(100);
+    expect(a.op("install").end!.tools).toBe(true);
+    using git = silentGit(a.file("../silent"), "check-ignore");
+    a.begin("track", "touch ../silent; git add -f node_modules/d0/f7; echo edited > node_modules/d0/f7; echo edited > src/d0/f7");
+    await a.end("track", 50_000);
+    expect(git.asked.length).toBeGreaterThan(0);
+    expect(a.has("node_modules/d0/f7")).toBe("edited\n");
+    expect(a.has("src/d0/f7")).toBe("edited\n");
+  }, 60_000);
+
+  test("a comparison that loses count of changes is followed by another full look", async () => {
+    const a = await checkout(1, "");
+    a.begin("init", `set -e
+echo 'node_modules/' > ../rules
+git config core.excludesFile "$(pwd)/../rules"
+mkdir node_modules/sub
+head -c 2M /dev/zero > node_modules/sub/big
+echo orig > node_modules/sub/one
+ln node_modules/sub/one node_modules/sub/two`);
+    await a.end("init", 30_000);
+    for (let n = 0; n < 200 && !a.op("init").home; n++) await a.gate();
+    expect(a.has("node_modules/sub/one")).toBe("orig\n");
+    const rested = a.dir + "/rested";
+    await a.place.close();
+    writeFileSync(rested, "");
+    {
+      const watch = Notices.prototype.watch;
+      using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
+        this.fuse.add(a.work);
+        return watch.apply(this, args);
+      });
+      await a.open({ rested });
+    }
+    a.join();
+    a.begin("unignore", ": > ../rules; sleep 0.05; echo updated > node_modules/sub/one; echo new > node_modules/sub/new");
+    expect(await a.end("unignore", 30_000)).toEqual(OK);
+    expect(a.op("unignore").end!.tools).toBeUndefined();
+    expect(a.has("node_modules/sub/one")).toBe("updated\n");
+    expect(a.has("node_modules/sub/new")).toBe("new\n");
+  }, 60_000);
+
   test("a look in the background that waits for Git holds the result for no longer than five seconds more", async () => {
     const a = await checkout(100);
     using git = silentGit(a.file("../silent"));
@@ -212,6 +255,26 @@ describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
     expect(a.op("less").end!.stays ?? []).toEqual([]);
     expect(a.has("build/out")).toBe("small\n");
     await alike(a);
+  }, 60_000);
+
+  test.each([["ignored", "node_modules/\\nout/\\n"], ["not ignored", "node_modules/\\n"]])("new output that takes the folder over its limit waits until Git answers: %s", async (kind, rules) => {
+    const a = await checkout(100, rules, { bytes: 3 << 20, things: 100_000 });
+    {
+      using git = silentGit(a.file("../silent"));
+      a.begin("build", "touch ../silent; mkdir -p out/deep; head -c 4M /dev/zero > out/deep/new; echo edited > src/d0/f7; echo hi > marker");
+      expect(await a.end("build", 50_000)).toEqual({ ...OK, left: "size" });
+      expect(git.asked.length).toBeGreaterThan(0);
+      expect(a.op("build").end!.tools).toBe(true);
+      expect(a.has("src/d0/f7")).toBe("edited\n");
+      expect(a.has("marker")).toBe("hi\n");
+      expect(a.record.files.has(a.file("out/deep/new"))).toBe(false);
+    }
+    for (let n = 0; n < 200 && !a.op("build").home; n++) await a.gate();
+    expect(a.record.files.has(a.file("out/deep/new"))).toBe(kind === "not ignored");
+    // Once it is decided, only ignored folders stay behind.
+    a.begin("after", "true");
+    await a.end("after");
+    expect(a.op("after").end!.stays).toEqual([a.file(kind === "ignored" ? "out" : "node_modules")]);
   }, 60_000);
 
   test("checks every file once, so a slow disk holds the result for one check and not two", async () => {

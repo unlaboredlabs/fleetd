@@ -1257,7 +1257,8 @@ export class Place {
       if (!(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
       const before = this.#files.uncompared;
       if (!(await this.#files.compare({ owner, looked: true }))) return { incomplete: true, held: false };
-      if (this.#files.uncompared !== before && !(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
+      const again = this.#files.uncompared !== before || (this.#notices.lost && !this.#notices.blind);
+      if (again && !(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
     } else {
       if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
       if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };

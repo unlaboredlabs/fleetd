@@ -196,8 +196,10 @@ export class Files {
   work?: { root: Root; most: Most; part?: Most };
   /** Set while a look runs that is a command's end, or that one may have to wait for. */
   limited?: Limited;
-  /** Package folders that Git last said aren't ignored, so they may hold source. */
+  /** Folders that could wait, but that Git last said aren't ignored or have a tracked file. */
   readonly #source = new Set<string>();
+  /** While it is undecided what stays of a checkout over its limit: the folders whose files wait for that. */
+  readonly #unfit = new Set<string>();
   /** Set during a look when a vanished file was replaced or a dead directory was healed, so `look(true)` does one more pass. */
   #retry = false;
   readonly #get;
@@ -1515,6 +1517,8 @@ export class Files {
     for (const root of roots) {
       if (tracked && !tracked.some((path) => overlaps(root, path)) && (!rules || (keep?.has(root) && local.has(root)))) continue;
       cache.delete(root);
+      // Git can still go silent in this look. What it said of this folder holds until it says otherwise.
+      if (tracked?.some((path) => overlaps(root, path)) || (keep && !keep.has(root))) this.#source.add(root);
       this.notices.add(root, NAMED);
     }
   }
@@ -1553,7 +1557,7 @@ export class Files {
     const answered = (keep: Set<string>, asked: string[]) => {
       for (const path of asked) {
         if (keep.has(path)) this.#source.delete(path);
-        else if (PACKAGE.test(path)) this.#source.add(path);
+        else if (PACKAGE.test(path) || this.#waking.has(path)) this.#source.add(path);
       }
       return keep;
     };
@@ -1727,9 +1731,9 @@ export class Files {
       else {
         const keep = await this.#ignored(this.tools!, when.owner, paths);
         if (!keep) return false;
-        // They wait already. Without an answer there is no reason to walk them now.
-        if (this.limited?.git.late) return true;
-        paths = paths.filter((path) => !keep.has(path));
+        // They wait already. Without an answer only those known to hold source are walked now.
+        const late = this.limited?.git.late;
+        paths = paths.filter((path) => late ? this.#source.has(path) : !keep.has(path));
       }
     }
     if (!paths.length) return true;
@@ -1807,7 +1811,7 @@ export class Files {
     if (stream && this.limited?.git.late) return false;
     if (keep.size) this.#cleanWake = false;
     db.transaction(() => {
-      if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
+      if (!keep.size && !this.#waking.size && !this.#unfit.size) db.query(RELEASE).run({ lot: this.lot() });
       else {
         // A parent may contain both ordinary changes and a deferred subtree. Release
         // direct children only, keeping a removed root with its own descendants.
@@ -1817,8 +1821,9 @@ export class Files {
           return true;
         });
         if (release.length && db.query(`${RELEASE} AND dir IN (SELECT value FROM json_each($dirs))
-          AND dir || '/' || name NOT IN (SELECT value FROM json_each($held))`).run({
-          lot: this.#next(), dirs: JSON.stringify(release), held: JSON.stringify([...held]),
+          AND dir || '/' || name NOT IN (SELECT value FROM json_each($held))
+          AND NOT (kind = 'file' AND dir IN (SELECT value FROM json_each($unfit)))`).run({
+          lot: this.#next(), dirs: JSON.stringify(release), held: JSON.stringify([...held]), unfit: JSON.stringify([...this.#unfit]),
         }).changes) this.lot();
         if (postWake.size) {
           const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
@@ -1834,7 +1839,7 @@ export class Files {
             }
             const lot = this.lot();
             for (const dir of parents) releaseDir.run({ lot, ...split(dir) });
-            for (const row of rows) releaseOne.run({ ...row, lot });
+            for (const row of rows) if (!this.#unfit.has(row.dir)) releaseOne.run({ ...row, lot });
           }
         }
       }
@@ -1919,6 +1924,7 @@ export class Files {
     // A touched /tmp or home file waits for its own limit but may still occupy space in the record.
     this.fit(this.work.part);
     if (!this.#workChanged) return true;
+    this.#unfit.clear();
     const { root, most } = this.work;
     const { db } = this.state;
     const rows = inIt(root.path);
@@ -1974,10 +1980,26 @@ export class Files {
           }
         }
       }
-      // Out of time, source still goes with this end. What stays is decided at the next look, and until then as before.
+      // Out of time. What stays is decided at the next look, and until then as before. Changes still go with this end, but
+      // for the files of the folders with the most of them, which wait until the rest fits.
       if (undecided) {
+        if (!this.tools) return false;
         candidates.length = 0;
-        for (const path of this.#workStays()) leave.add(path);
+        for (const path of this.#workStays()) {
+          leave.add(path);
+          const { bytes, things } = size.get({ path })!;
+          total.bytes -= bytes;
+          total.things -= things;
+        }
+        const byBytes = total.bytes > most.bytes;
+        const changed = db.query<Most & { dir: string }, { root: string }>(`SELECT dir, sum(size) AS bytes, count(*) AS things FROM file
+          WHERE held IN (${WAITS}, ${LATER}) AND kind = 'file' AND ${rows} AND dir != $root AND dir || '/' NOT LIKE '%/.git/%' GROUP BY dir`).all({ root: root.path });
+        for (const { dir, bytes, things } of changed.sort((a, b) => byBytes ? b.bytes - a.bytes : b.things - a.things)) {
+          if (!over()) break;
+          this.#unfit.add(dir);
+          total.bytes -= bytes;
+          total.things -= things;
+        }
       }
       // If only the entry count is over, drop the folders with the most entries first.
       const byBytes = total.bytes > most.bytes;
@@ -1993,6 +2015,7 @@ export class Files {
     db.transaction(() => {
       for (const path of this.#workStays()) if (!leave.has(path)) this.#bring(path);
       for (const path of leave) this.#leave(path);
+      if (this.#unfit.size) db.query(`UPDATE file SET held = ${LATER} WHERE held = ${WAITS} AND kind = 'file' AND dir IN (SELECT value FROM json_each($unfit))`).run({ unfit: JSON.stringify([...this.#unfit]) });
       // A scan can yield to the sender before Git has answered. Release only the rows it can now send.
       if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${WAITS} AND ${rows}`).run({ lot: this.#next() }).changes) this.lot();
       this.state.set({ fit: undecided ? 1 : 0 });
