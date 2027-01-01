@@ -51,11 +51,12 @@ export class Notices {
   // Only directories Git already proved wholly ignored, including the index.
   // Keep the original debt time when another change arrives under the same name.
   readonly ignored = new Map<string, { first: number; last: number }>();
+  indexChanged = false;
   running = () => false;
   detached = () => false;
 
   resting(path: string): boolean {
-    if (!this.ignored.size || this.lost || (!this.running() && !this.detached())) return false;
+    if (!this.ignored.size || (!this.running() && !this.detached())) return false;
     for (let at = path; at; at = at.slice(0, at.lastIndexOf("/"))) {
       const entry = this.ignored.get(at);
       if (entry) {
@@ -68,6 +69,7 @@ export class Notices {
   }
 
   get paused(): boolean {
+    if (this.lost) for (const root of this.ignored.keys()) if (this.resting(root)) return true;
     if (this.ignored.size) for (const path of this.paths.keys()) if (this.resting(path)) return true;
     return false;
   }
@@ -78,8 +80,11 @@ export class Notices {
       this.#foldersChanged.set(folder, { first: this.#foldersChanged.get(folder)?.first ?? now, last: now });
     }
     if (!this.ignored.size) return;
+    // A rewritten index usually has nothing to do with these folders.
+    // Check for tracked paths at the next full look before walking any of them.
+    if (name === "index" && folder.endsWith("/.git")) this.indexChanged = true;
     const rules = name === ".gitignore" || name === ".git" ? folder
-      : (name === "index" || name === "info" || name === "config") && folder.endsWith("/.git") ? folder.slice(0, -5)
+      : (name === "info" || name === "config") && folder.endsWith("/.git") ? folder.slice(0, -5)
       : name === "exclude" && folder.endsWith("/.git/info") ? folder.slice(0, -10) : undefined;
     for (const [root, times] of this.ignored) {
       // A changed rule, new checkout or replacement by a file invalidates the answer.
@@ -183,7 +188,10 @@ export class Notices {
         if (mask & IN.Q_OVERFLOW) {
           this.lost = true;
           this.#open.clear();
-          this.ignored.clear();
+          for (const [root, times] of this.ignored) {
+            times.last = now;
+            this.add(root, NAMED);
+          }
         } else if (mask & IN.IGNORED) this.#folders.delete(wd);
         else {
           const folder = this.#folders.get(wd);

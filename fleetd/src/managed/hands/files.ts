@@ -9,7 +9,7 @@ import { denied, isBadFd } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import { overlaps, type State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { ignored, toolFolder } from "./tools.ts";
+import { ignored, toolFolder, trackedIn } from "./tools.ts";
 import type { Owner } from "./user.ts";
 import { sameMtime, sameMtimeProof, split, type Root, type Tree } from "./tree.ts";
 
@@ -414,6 +414,10 @@ export class Files {
     this.#needFit();
     return this.lot();
   };
+  /** Whether any unsealed owed path is ready to be included in the next lot. */
+  get owedReady(): boolean {
+    return this.state.pendingOwed().some((path) => !this.#waitsOwed(path));
+  }
   /** It is being sent from now on, with what it owes. Its number. */
   seal(): number {
     const pending = this.state.pendingOwed().filter((path) => !this.#waitsOwed(path));
@@ -429,10 +433,12 @@ export class Files {
     return (this.#sealed = this.state.meta.own);
   }
   #waitsOwed(path: string): boolean {
+    if (this.resting(path)) return true;
     const row = this.get(path);
     if (!row) return false;
-    if (row.held === WAITS || (row.held === LATER && this.resting(path))) return true;
+    if (row.held === WAITS) return true;
     if (row.kind !== "dir") return false;
+    for (const dir of this.notices.ignored.keys()) if (dir.startsWith(path + "/") && this.resting(dir)) return true;
     return !!this.state.db.query<unknown, { path: string }>(`SELECT 1 FROM file WHERE held = ${WAITS} AND ${IN_IT} LIMIT 1`).get({ path });
   }
 
@@ -464,7 +470,7 @@ export class Files {
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind)) {
+    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -546,14 +552,15 @@ export class Files {
       const at = Date.now();
       let walked = false;
       this.notices.read();
+      if (all && (this.notices.indexChanged || this.notices.lost)) await this.#recheckIgnored();
       for (const path of this.notices.open()) this.notices.add(path, NAMED);
       if (this.notices.lost && all && round < 2) {
         walked = true;
         git.changed = false;
         this.notices.lost = false;
         this.notices.take(true);
-        // A lost notice during the comparison invalidates even the part already checked.
-        this.notices.ignored.clear();
+        // Restart the comparison. The walk queues any still-resting folder by
+        // name, so it gets a complete scan as soon as the writer lets go.
         this.#clearWaking();
         if (wake && !round && !this.notices.blind && !(await this.#defer(wake.work, wake.owner))) {
           this.notices.lost = true;
@@ -733,7 +740,11 @@ export class Files {
     }
     const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
     const was = gonePlaced ? undefined : row?.kind === kind ? row : undefined;
-    if (git && name === ".git" && !was) git.changed = true;
+    if (name === ".git" && !was) {
+      if (git) git.changed = true;
+      // A new subdirectory may not have had a watch when Git initialized it.
+      for (const root of this.notices.ignored.keys()) if (overlaps(root, dir)) this.notices.ignored.delete(root);
+    }
     const sameFile = was?.ino === st.ino && was.size === st.size;
     const mode = st.mode & 0o777;
     const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
@@ -1158,8 +1169,9 @@ export class Files {
 
   /** Whether another package batch would make no progress until the writer stops or the folder settles. */
   get toolsPaused(): boolean {
-    if (!this.notices.ignored.size || (!this.running() && !this.detached()) || this.notices.lost) return false;
+    if (!this.notices.ignored.size || (!this.running() && !this.detached())) return false;
     this.notices.read();
+    if (this.notices.lost && this.notices.paused) return true;
     if (this.#waking.size) return [...this.#waking.keys()].every((path) => this.resting(path));
     const head = this.state.db.query<{ dir: string; name: string }, []>(`SELECT dir, name FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1`).get();
     return head ? this.resting(pathOf(head)) : this.notices.paused;
@@ -1251,6 +1263,44 @@ export class Files {
     return candidates;
   }
 
+  #ignoreGit?: { work: Root; owner?: Owner };
+
+  /** After an overflow we may also have missed an edit to a rule above the folder. */
+  #rulesChanged(work: string, path: string): boolean {
+    const changed = (file: string) => {
+      const row = this.get(file);
+      const st = this.tree.stat(file);
+      if (!st) return !!row && row.kind !== "gone";
+      return !row || row.ino !== st.ino || row.size !== st.size || row.ctime !== st.ctimeMs || row.mtime !== st.mtimeMs;
+    };
+    try {
+      if (changed(work + "/.git/config") || changed(work + "/.git/info/exclude")) return true;
+      for (let dir = split(path).dir; dir; dir = split(dir).dir) {
+        if (changed(dir + "/.gitignore")) return true;
+        if (dir === work) break;
+      }
+      return false;
+    } catch (e) {
+      if (!denied(e)) throw e;
+      return true;
+    }
+  }
+
+  async #recheckIgnored(): Promise<void> {
+    const { ignored, lost } = this.notices;
+    this.notices.indexChanged = false;
+    if (!ignored.size || !this.#ignoreGit) return;
+    const { work, owner } = this.#ignoreGit;
+    const roots = [...ignored.keys()];
+    const tracked = await trackedIn(work, owner, roots);
+    for (const root of roots) {
+      if (!tracked || tracked.some((path) => overlaps(root, path)) || (lost && this.#rulesChanged(work.path, root))) {
+        ignored.delete(root);
+        this.notices.add(root, NAMED);
+      }
+    }
+  }
+
   async #ignored(work: Root, owner: Owner | undefined, paths: string[]): Promise<Set<string> | undefined> {
     if (!paths.length) return new Set();
     let git: Stats | undefined;
@@ -1264,24 +1314,31 @@ export class Files {
     // A nested checkout has its own index and ignore rules, even if this command removed it too.
     const nested = this.state.db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git'").all().filter(({ dir }) => dir !== work.path);
     const folders: string[] = [];
+    const removed = new Set<string>();
     for (const path of paths) {
-      if (nested.some(({ dir }) => overlaps(path, dir))) continue;
       // A file or link replacing the folder goes first and already removes everything inside.
       const kind = this.get(path)?.kind;
-      if (kind === "dir") folders.push(path);
-      if (kind === "gone") folders.push(path + "/");
+      if ((kind !== "dir" && kind !== "gone") || nested.some(({ dir }) => overlaps(path, dir))) {
+        this.notices.ignored.delete(path);
+        continue;
+      }
+      folders.push(path);
+      if (kind === "gone") removed.add(path);
     }
+    // The trailing slash belongs only to Git's query, never to a cache key.
+    const names = (paths: string[]) => paths.map((path) => removed.has(path) ? path + "/" : path);
     // A worktree's .git file can point to an index outside the watched roots.
-    if (!this.notices.fuse.has(work.path) || !git.isDirectory()) return ignored(work, owner, folders);
+    if (!this.notices.fuse.has(work.path) || !git.isDirectory()) return ignored(work, owner, names(folders));
     // check-ignore itself stats the directory. Reuse a watched rule until a
     // change invalidates it, and always ask again when there are no writers.
     const reuse = (this.running() || this.detached()) && this.notices.ignored.size > 0;
     const ask = reuse ? folders.filter((path) => !this.notices.ignored.has(path)) : folders;
     const local = new Set<string>();
-    const keep = await ignored(work, owner, ask, local);
+    const keep = await ignored(work, owner, names(ask), local);
     if (!keep) return;
+    this.#ignoreGit = { work, owner };
     for (const path of ask) {
-      if (!local.has(path)) this.notices.ignored.delete(path);
+      if (!keep.has(path) || !local.has(path)) this.notices.ignored.delete(path);
       else if (!this.notices.ignored.has(path)) this.notices.ignored.set(path, { first: Date.now(), last: Date.now() });
     }
     if (reuse) for (const path of folders) if (this.notices.ignored.has(path)) keep.add(path);
@@ -1439,7 +1496,10 @@ export class Files {
   /** Decide before sealing an end, including for previously held rows. A new index or ignore rule can bring the
    * whole directory forward. Small changes go with the command even when they are ignored. */
   async prioritize(owner: Owner | undefined, later: boolean): Promise<boolean> {
-    if (!this.#later) return true;
+    if (!this.#later) {
+      if (this.owedReady) this.lot();
+      return true;
+    }
     const { db } = this.state;
     const work = this.tools;
     if (!later || !work) {
@@ -1477,7 +1537,10 @@ export class Files {
         list.push({ dir: row.dir, name: row.name });
         postWake.set(path, list);
       }
-      if (!candidates.size) return true;
+      if (!candidates.size) {
+        if (this.owedReady) this.lot();
+        return true;
+      }
     } else {
       candidates = this.#candidates(work, true);
     }
@@ -1508,6 +1571,7 @@ export class Files {
           }
         }
       }
+      if (this.owedReady) this.lot();
     })();
     return true;
   }
@@ -1520,6 +1584,7 @@ export class Files {
 
   /** One short lot, or one file if larger. Commit its number and rows together so a cut repeats at most this lot. */
   nextTools(): void {
+    if (this.owedReady) this.lot();
     if (this.#waking.size) return;
     const { db } = this.state;
     const rows = db.query<Pick<Row, "dir" | "name" | "size" | "kind">, []>(`SELECT dir, name, size, kind FROM file WHERE held = ${LATER} ORDER BY dir, name LIMIT 1024`).all();

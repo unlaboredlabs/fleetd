@@ -3012,4 +3012,187 @@ ln -s one ${folder}/b_cut_link`,
     expect(a.record.files.get(a.file(`${folder}/b_cut.bin`))?.length).toBe(3_500_000);
     await alike(a);
   }, 30_000);
+
+  async function pauseRefusalOnFuse() {
+    const { a } = await fuseSetup();
+    const stay = `${folder}/z/stay`;
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p ${folder}/z
+echo source > source
+echo v1 > ${folder}/a_big1.bin
+echo v1 > ${folder}/a_big2.bin
+echo v1 > ${last}
+echo v1 > ${stay}`);
+    expect(await a.end("install")).toEqual(OK);
+    await a.gate();
+
+    // Stage two 5 MiB files (forcing a 2-piece refusal lot), z/last (refused), and z/stay (2 MiB, stays LATER).
+    a.begin("mod", `set -e
+truncate -s 5M ${folder}/a_big1.bin
+truncate -s 5M ${folder}/a_big2.bin
+truncate -s 2M ${stay}
+echo LOCAL_V1 > ${last}`);
+    expect(await a.end("mod")).toEqual({ ...OK, left: "size" });
+
+    // Pause piece 0 of the refusal lot before piece 1 reads a_big2.bin and z/last.
+    const [ours, theirs] = link();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let caught = false;
+    const rawTheirs = theirs.send.bind(theirs);
+    theirs.send = (message) => {
+      const len = new DataView(message.buffer, message.byteOffset).getUint32(0);
+      const head = JSON.parse(new TextDecoder().decode(message.subarray(8, 8 + len))) as {
+        t: string;
+        piece?: number;
+        last?: boolean;
+        entries?: { path: string }[];
+      };
+      if (!caught && head.t === "lot" && head.piece === 0 && !head.last && Array.isArray(head.entries) && head.entries.some((e) => e.path === a.file(`${folder}/a_big1.bin`))) {
+        caught = true;
+        paused.resolve();
+        return resume.promise.then(() => rawTheirs(message));
+      }
+      return rawTheirs(message);
+    };
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+
+    const beforeUs = a.record.us;
+    a.edit({
+      [a.file(`${folder}/a_big1.bin`)]: "S_1",
+      [a.file(`${folder}/a_big2.bin`)]: "S_2",
+      [a.file(last)]: "S_REFUSED",
+    });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "refusal answer reached keeper");
+    await paused.promise;
+
+    const dbPath = join(a.options.state, "state.sqlite");
+    const readState = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return {
+          meta: db.query<{ own: number; got: number }, []>("SELECT own, got FROM meta").get()!,
+          owed: db.query<{ path: string; lot: number }, []>("SELECT path, lot FROM owed ORDER BY path").all(),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const readEnd = (op: string) => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query<{ end: string | null }, [string]>("SELECT end FROM op WHERE op = ?").get(op)?.end;
+      } finally {
+        db.close();
+      }
+    };
+
+    // End a no-op command to re-populate notices.ignored, then start a no-op command with a stop file outside work.
+    a.begin("reignore", "true");
+    await waitFor(() => !!readEnd("reignore"), 5_000, "reignore finished look");
+    const stopCmd = join(a.dir, "stop-noop-cmd");
+    a.begin("cmd", `while [ ! -f ${JSON.stringify(stopCmd)} ]; do sleep 0.02; done`);
+    await waitFor(() => a.ran().includes("cmd"), 5_000, "cmd running");
+
+    // Resume piece 0 so piece 1 hits shouldPause and defers a_big2.bin and z/last with owed.lot = 0.
+    resume.resolve();
+    const expectedOwed = [
+      { path: a.file(`${folder}/a_big2.bin`), lot: 0 },
+      { path: a.file(last), lot: 0 },
+    ];
+    await waitFor(
+      () => {
+        const s = readState();
+        return s.meta.got === s.meta.own && s.owed.length === 2 && s.owed.every((r) => r.lot === 0);
+      },
+      5_000,
+      "piece 1 paused and deferred refused paths with owed.lot = 0",
+    );
+    expect(readState().owed).toEqual(expectedOwed);
+    expect(a.has(last)).toBe("S_REFUSED");
+    return { a, stay, stopCmd, readState, expectedOwed };
+  }
+
+  test("refused files paused mid-copy on FUSE still seal and deliver when the blocking command ends without writes", async () => {
+    const { a, stay, stopCmd, readState } = await pauseRefusalOnFuse();
+    writeFileSync(stopCmd, "1");
+    expect(await a.end("cmd")).toEqual({ ...OK, left: "size" });
+    const nLater = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(nLater), 5_000, "later gate after no-op cmd");
+    expect(a.has(last)).toBe("LOCAL_V1\n");
+    expect(a.record.files.get(a.file(`${folder}/a_big2.bin`))?.length).toBe(5 << 20);
+    await waitFor(() => readState().owed.length === 0, 5_000, "owed cleared after no-op cmd end");
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 30_000);
+
+  test("refused files skipped by #waitsOwed on FUSE seal and deliver on warm reconnect without new writes or gate", async () => {
+    const { a, stay, stopCmd, readState, expectedOwed } = await pauseRefusalOnFuse();
+    // Trigger a fresh lot for an unrelated source file while cmd still holds node_modules resting so seal() hits #waitsOwed.
+    const beforeOwn = readState().meta.own;
+    a.begin("other", "echo changed > source");
+    expect(await a.end("other")).toEqual({ ...OK, left: "size" });
+    await waitFor(
+      () => {
+        const s = readState();
+        return s.meta.own > beforeOwn && s.meta.got === s.meta.own;
+      },
+      5_000,
+      "unrelated lot sealed and acknowledged while owed stayed resting",
+    );
+    expect(a.has("source")).toBe("changed\n");
+    expect(readState().owed).toEqual(expectedOwed);
+    expect(a.has(last)).toBe("S_REFUSED");
+
+    // Close Place (stopping cmd cleanly with no worktree writes) and reconnect warm with meta.own === meta.got === record.own.
+    writeFileSync(stopCmd, "1");
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    await waitFor(() => a.has(last) === "LOCAL_V1\n", 5_000, "owed file delivered on warm reconnect without new writes or gate");
+    expect(a.record.files.get(a.file(`${folder}/a_big2.bin`))?.length).toBe(5 << 20);
+    await waitFor(() => readState().owed.length === 0, 5_000, "owed cleared after warm reconnect");
+    expect(a.has(stay)).toBe("v1\n");
+    await alike(a);
+  }, 30_000);
+
+  test("refused file disappearing before outgoing opens it does not spin lots and clears on the next gate", async () => {
+    const a = await setup();
+    let lots = 0;
+    let cut = false;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "lot" && cut && ++lots >= 8) return "drop";
+    });
+    a.begin("seed", "echo old > f");
+    expect(await a.end("seed")).toEqual(OK);
+    await a.gate();
+    a.write("f", "LOCAL");
+    const seal = Files.prototype.seal;
+    using _seal = spyOn(Files.prototype, "seal").mockImplementation(function (this: Files) {
+      const no = seal.call(this);
+      if (!cut && this.state.owed().includes(a.file("f"))) {
+        cut = true;
+        rmSync(a.file("f"));
+      }
+      return no;
+    });
+    a.edit({ [a.file("f")]: "REFUSED" });
+    await waitFor(() => cut && lots > 0, 5_000, "refusal lot attempted after vanish");
+    await Bun.sleep(200);
+    expect(lots).toBe(1);
+    await a.gate();
+    expect(a.has("f")).toBeUndefined();
+    const db = new Database(join(a.options.state, "state.sqlite"), { readonly: true });
+    try {
+      expect(db.query("SELECT path FROM owed").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+    await alike(a);
+  }, 20_000);
 });

@@ -614,12 +614,15 @@ export class Place {
       });
     }
     if (ended() || this.#closed) return link.close();
-    const { meta } = this.#state;
-    const mine = m.disk === meta.disk;
+    const mine = m.disk === this.#state.meta.disk;
     const open = this.#state.open().map(({ op }) => op);
     const left = this.#state.left();
     const refusedLots = mine ? this.#state.refused(m.us) : [];
-    if (mine) this.#got(m.own);
+    if (mine) {
+      this.#got(m.own);
+      if (this.#files.owedReady) this.#files.lot();
+    }
+    const { meta } = this.#state;
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
     this.#cutoff = false;
@@ -938,6 +941,12 @@ export class Place {
     return this.#live.size > 0;
   }
 
+  // The process can exit during a background scan. Its final look still has
+  // to group the changes before any of them can be released as a tool batch.
+  #unended(): boolean {
+    return this.#running() || [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
+  }
+
   #hasDetached(): boolean {
     return !this.#sleepFlushing && !this.#asked?.sleep && this.#detached.size > 0;
   }
@@ -950,6 +959,7 @@ export class Place {
 
   #pauseNextGate(): boolean {
     if (!this.#notices.fuse.size || this.#sleepFlushing || this.#asked?.sleep) return false;
+    if (!this.#running() && this.#unended()) return true;
     this.#refreshDetached();
     return (this.#running() || this.#hasDetached()) && this.#files.toolsPaused;
   }
@@ -964,7 +974,7 @@ export class Place {
   }
 
   #needGapBatch(): boolean {
-    if (!this.#notices.fuse.size || this.#running() || !this.#files.pending || this.#toolStarvedAt === undefined) return false;
+    if (!this.#notices.fuse.size || this.#unended() || !this.#files.pending || this.#toolStarvedAt === undefined) return false;
     this.#refreshDetached();
     if (this.#files.toolsPaused) return false;
     return Date.now() - this.#toolStarvedAt >= TOOL_STARVE_MS;
@@ -1221,21 +1231,27 @@ export class Place {
         }
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) {
+        let detached = false;
         await this.#files.alone(async () => {
+          // A command that starts during this scan cannot record its end
+          // until we release files.alone. Check both ends of the scan.
+          const startedDetached = this.#notices.fuse.size && this.#hasDetached() && !this.#unended();
           const ownBefore = this.#state.meta.own;
           if (await this.#files.look(false)) {
             await this.#files.fitWork(this.options.owner);
-            if (!this.#running()) {
-              if (this.#hasDetached() && this.#files.toolsPaused) {
+            if (startedDetached && this.#hasDetached() && !this.#unended()) {
+              if (this.#notices.waiting || this.#files.toolsPaused) {
                 this.#detachedPaused = true;
-              } else if (this.#files.pending && !this.#files.toolsPaused) {
+              } else if (this.#files.pending) {
                 const unpaused = this.#detachedPaused;
                 this.#detachedPaused = false;
                 if (!this.#files.tools || unpaused || this.#state.meta.own !== ownBefore) {
                   await this.#files.prioritize(this.options.owner, true);
                 }
+                detached = true;
               } else {
                 this.#detachedPaused = false;
+                if (!this.#notices.paths.size && this.#files.owedReady) this.#files.lot();
               }
             }
           }
@@ -1246,7 +1262,7 @@ export class Place {
           asked &&
           !asked.nextGates.length &&
           !asked.toldTools &&
-          (this.#notices.paused ? this.#files.toolsPaused : !this.#running() && this.#files.pending && !this.#files.toolsPaused)
+          (this.#notices.paused ? this.#files.toolsPaused : detached && !this.#unended() && this.#files.pending && !this.#files.toolsPaused)
         ) {
           const { own } = this.#state.meta;
           this.#queueAfter(asked, own, { t: "home", ops: [], lot: own, tools: true });

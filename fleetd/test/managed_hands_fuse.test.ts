@@ -880,7 +880,7 @@ test("a continuously replaced FUSE folder is checked at the deadline, even witho
 });
 
 describe.skipIf(!useCgroup())("a Git-ignored install on FUSE", () => {
-  test.each([".gitignore", "pkg/.gitignore", ".git/info/exclude", "global excludes", "git add -f", "external index"])("saves the command's file when %s changes", async (why) => {
+  async function installSetup() {
     let notices: Notices | undefined;
     const watch = Notices.prototype.watch;
     using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
@@ -891,6 +891,116 @@ describe.skipIf(!useCgroup())("a Git-ignored install on FUSE", () => {
     notices!.fuse.add(a.work);
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
+    return { a, notices: notices! };
+  }
+
+  test.each(["index", "lost notices"])("protects the reinstall across %s and saves the replacement at the end", async (why) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    if (why === "index") await a.gate();
+    const inside = (path: string) => path === root || path.startsWith(root + "/");
+    using list = spyOn(Tree.prototype, "names");
+    using stat = spyOn(Tree.prototype, "stat");
+    if (why === "index") {
+      a.begin("stage", "echo old > source && git add source");
+      expect(await a.end("stage")).toEqual(OK);
+      expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    }
+    a.begin("reinstall", `set -e
+echo changed > source
+${why === "index" ? "git add source" : ""}
+rm -rf node_modules
+mkdir -p node_modules/new
+echo final > node_modules/new/file
+touch ready
+while [ ! -e stop ]; do sleep .03; done`);
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    // Simulate missed notices independently of the host's queue capacity.
+    if (why === "lost notices") {
+      notices.read();
+      notices.paths.clear();
+      notices.lost = true;
+    }
+    const next = a.keeper.gate(false, true, "next");
+    const later = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(later), 5_000, "the source gate");
+    expect(a.has("source")).toBe("changed\n");
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(a.keeper.gated.has(next)).toBe(false);
+    a.write("stop", "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(next), 5_000, "the delayed copy");
+    await a.gate();
+    expect(a.has("node_modules/new/file")).toBe("final\n");
+    expect(a.has("node_modules/big")).toBeUndefined();
+  }, 20_000);
+
+  test("a lost rule change still brings source forward beside a running command", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    // Drop both events as if the queue had overflowed before the rule changed.
+    const cached = notices.ignored.get(root)!;
+    a.write(".gitignore", "");
+    a.write("node_modules/source", "saved");
+    notices.read();
+    notices.paths.clear();
+    notices.ignored.set(root, cached);
+    notices.lost = true;
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source")).toBe("saved");
+    a.write("stop", "");
+    await a.end("hold");
+  }, 20_000);
+
+  test("a nested checkout inside a cached folder sends its edits beside another command", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", "git init -q && echo vendor/ > .gitignore && mkdir vendor && truncate -s 2M vendor/large");
+    expect(await a.end("install")).toMatchObject({ ...OK, left: "size" });
+    expect(notices.ignored.has(a.file("vendor"))).toBe(true);
+    a.begin("init", "mkdir vendor/sub && git init -q vendor/sub && echo v1 > vendor/sub/file");
+    expect((await a.end("init")).result).toEqual(OK.result);
+    expect(a.has("vendor/sub/file")).toBe("v1\n");
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    a.begin("edit", "echo v2 > vendor/sub/file");
+    expect((await a.end("edit")).result).toEqual(OK.result);
+    expect(a.has("vendor/sub/file")).toBe("v2\n");
+    expect(notices.ignored.has(a.file("vendor"))).toBe(false);
+    a.write("stop", "");
+    await a.end("hold");
+  }, 20_000);
+
+  test("a removed cached folder needs no Git lookup during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    expect(notices.ignored.has(a.file("node_modules"))).toBe(true);
+    a.begin("reinstall", "mkdir node_modules && echo replacement > node_modules/file && touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    using git = spyOn(Bun, "spawn");
+    a.begin("short", "echo hi > source");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("source")).toBe("hi\n");
+    expect(git.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+    a.write("stop", "");
+    await a.end("reinstall");
+    await a.gate();
+    expect(a.has("node_modules/file")).toBe("replacement\n");
+  }, 20_000);
+
+  test.each([".gitignore", "pkg/.gitignore", ".git/info/exclude", "global excludes", "git add -f", "external index"])("saves the command's file when %s changes", async (why) => {
+    const { a, notices } = await installSetup();
     const dir = "pkg/node_modules";
     const path = dir + "/data";
     const track = why === "git add -f" || why === "external index";
@@ -904,7 +1014,7 @@ truncate -s 2M ${dir}/large
 echo earlier > ${path}
 git check-ignore -q ${dir}`);
     expect((await a.end("install")).result).toEqual(OK.result);
-    if (why !== "global excludes" && why !== "external index") expect(notices!.ignored.has(a.file(dir))).toBe(true);
+    if (why !== "global excludes" && why !== "external index") expect(notices.ignored.has(a.file(dir))).toBe(true);
     a.begin("server", "touch ready; while [ ! -e stop ]; do sleep 0.03; done");
     await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
     a.begin("change", `set -e
