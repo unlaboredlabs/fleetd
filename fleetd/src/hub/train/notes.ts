@@ -61,6 +61,11 @@ export const timedOut = (change: Change) => change.state === "ci_failed" && (cha
  * from before the bot switched to fleetd merges is never read as people merging still.
  */
 export function changeNext(change: Change, peopleMerge?: boolean): string {
+  const next = nextAction(change, peopleMerge);
+  return change.state === "ready" && !change.lastError ? `${next} The train will read the checks again before merging.` : next;
+}
+
+function nextAction(change: Change, peopleMerge?: boolean): string {
   if (change.state === "reviewing" && change.lastError?.startsWith(NEEDS_YOU_PREFIX)) return `${change.lastError} Read review_read and answer with review_plan.`;
   switch (change.state) {
     case "merged":

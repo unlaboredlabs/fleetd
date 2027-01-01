@@ -134,14 +134,14 @@ ownTest("afterMerge lets a failing check outside the set through, never a requir
   hubOf(a).runs.set(sha("a", 3), [run("unit", "success"), run("lint", "failure")]);
   const required = await reviewed(a, 3);
   await settle(a);
-  expect(await change(a, required)).toMatchObject({ state: "ci_failed", lastError: "lint" });
+  expect(await change(a, required)).toMatchObject({ state: "ci_failed", lastError: `CI failed on ${sha("a", 3).slice(0, 12)}: lint` });
   hubOf(a).required = [];
   await file(a, { text: JSON.stringify({ fastChecks: ["unit"] }) });
   pr(a, 4);
   hubOf(a).runs.set(sha("a", 4), [run("unit", "success"), run("e2e", "failure")]);
   const red = await reviewed(a, 4);
   await settle(a);
-  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: "e2e" });
+  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: `CI failed on ${sha("a", 4).slice(0, 12)}: e2e` });
 });
 
 test("while the base's required checks can't be read, a check the repo's file names is still waited for", () => {
