@@ -6,6 +6,7 @@ import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
 import { FOLDER_LIMIT_MS, NAMED, Notices, WRITTEN } from "../src/managed/hands/notices.ts";
 import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
+import { launchHere, type Launch } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
@@ -880,19 +881,142 @@ test("a continuously replaced FUSE folder is checked at the deadline, even witho
 });
 
 describe.skipIf(!useCgroup())("a Git-ignored install on FUSE", () => {
-  async function installSetup() {
+  async function installSetup(launch?: Launch) {
     let notices: Notices | undefined;
     const watch = Notices.prototype.watch;
     using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
       notices = this;
       return watch.apply(this, args);
     });
-    const a = await setup();
+    const a = await setup({ launch });
     notices!.fuse.add(a.work);
     a.keeper = new FakeKeeper(a.record, { tools: true });
     a.join();
     return { a, notices: notices! };
   }
+
+  test("the last install returns source before looking through a new or replaced package folder", async () => {
+    const { a } = await installSetup();
+    const root = a.file("node_modules");
+    const install = `set -e
+git init -q --template=
+printf 'node_modules/\\n.env\\nscratch/\\n' > .gitignore
+mkdir -p scratch
+echo ignored > scratch/file
+echo private > .env
+echo lock > bun.lock
+echo source > source
+git add source
+rm -rf node_modules
+mkdir -p node_modules/pkg
+for i in $(seq 2500); do echo "$i" > node_modules/pkg/f$i; done`;
+    for (const op of ["install", "reinstall"]) {
+      using stat = spyOn(Tree.prototype, "stat");
+      a.begin(op, install);
+      expect(await a.end(op)).toEqual({ ...OK, left: "size" });
+      expect(stat.mock.calls.filter(([path]) => path.startsWith(root + "/")).length).toBe(0);
+      expect(a.op(op).end?.tools).toBe(true);
+      expect(a.record.owner()).toBe("computer");
+      expect(a.has("source")).toBe("source\n");
+      expect(a.has("bun.lock")).toBe("lock\n");
+      expect(a.has(".git/index")).toBeDefined();
+      expect(a.has(".env")).toBe("private\n");
+      expect(a.has("scratch/file")).toBe("ignored\n");
+      await a.gate();
+      expect(a.has("node_modules/pkg/f2500")).toBe("2500\n");
+      expect(a.record.owner()).toBe("box");
+    }
+  }, 20_000);
+
+  test("the first install can fill a package folder after a tick has already watched it", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+until test -e ../go; do sleep .01; done
+for i in $(seq 2000); do echo "$i" > node_modules/f$i; done`);
+    await waitFor(() => notices.ignored.has(root), 5_000, "early package watch");
+    using stat = spyOn(Tree.prototype, "stat");
+    writeFileSync(join(a.dir, "go"), "");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(stat.mock.calls.filter(([path]) => path.startsWith(root + "/")).length).toBe(0);
+    await a.gate();
+    expect(a.has("node_modules/f2000")).toBe("2000\n");
+  }, 10_000);
+
+  test("a failed watch cannot restart the same package batch forever", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+for i in $(seq 1500); do echo "$i" > node_modules/f$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    using watch = spyOn(libc, "watch").mockReturnValueOnce(undefined);
+    for (let i = 0; i < 5 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "a batch after watch loss");
+    }
+    expect(notices.blind).toBe(true);
+    expect(a.op("install").home).toBe(true);
+    expect(a.has("node_modules/f1500")).toBe("1500\n");
+  }, 15_000);
+
+  test("a clean Bun reinstall can start in each background scan without an open package descriptor", async () => {
+    const held: string[] = [];
+    const { a, notices } = await installSetup((command, leaf) => {
+      const root = join(command.cwd, "node_modules");
+      for (const fd of readdirSync("/proc/self/fd")) {
+        try {
+          const path = readlinkSync("/proc/self/fd/" + fd);
+          if (path === root || path.startsWith(root + "/")) held.push(path);
+        } catch {}
+      }
+      return launchHere(command, leaf);
+    });
+    const install = `set -e
+rm -rf node_modules
+HOME="$PWD/.." BUN_INSTALL_CACHE_DIR="$PWD/../cache" ${JSON.stringify(process.execPath)} install --ignore-scripts
+test -f node_modules/pkg/f2000`;
+    a.begin("first", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir ../package
+echo '{"name":"pkg","version":"1.0.0"}' > ../package/package.json
+for i in $(seq 2000); do echo "$i" > ../package/f$i; done
+tar -czf ../pkg.tgz -C .. package
+echo '{"dependencies":{"pkg":"file:../pkg.tgz"}}' > package.json
+${install}`);
+    expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    const stat = Tree.prototype.stat;
+    const during: string[] = [];
+    let start: string | undefined;
+    using scan = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      const result = stat.call(this, path);
+      if (path.startsWith(a.file("node_modules/pkg/"))) {
+        if (notices.running()) during.push(path);
+        if (start) {
+          a.begin(start, install);
+          start = undefined;
+        }
+      }
+      return result;
+    });
+    for (let i = 0; i < 10; i++) {
+      const op = "again" + i;
+      start = op;
+      a.keeper.gate(false, true, "next");
+      await waitFor(() => !start, 5_000, "a package lookup");
+      expect(await a.end(op)).toEqual({ ...OK, left: "size" });
+      expect(a.op(op).end?.tools).toBe(true);
+    }
+    expect(held).toEqual([]);
+    expect(during).toEqual([]);
+    await a.gate();
+    expect(a.has("node_modules/pkg/f2000")).toBe("2000\n");
+  }, 30_000);
 
   test.each(["index", "lost notices"])("protects the reinstall across %s and saves the replacement at the end", async (why) => {
     const { a, notices } = await installSetup();

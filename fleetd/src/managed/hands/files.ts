@@ -42,6 +42,7 @@ const BLOCK = 4_096;
 const largeFolders = (candidates: Map<string, number>): string[] => [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
 /** A request for more tool output should leave time for command results and incoming edits. */
 const COMPARE_MS = 100;
+type Look = { changed: boolean; folders?: Set<string> };
 type Deferred = { path: string; bytes: number; things: number };
 type Range = { sql: string; params: string[] };
 const compareUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -529,9 +530,10 @@ export class Files {
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
-  async look(all: boolean, wake?: { work: Root; owner?: Owner }): Promise<boolean> {
+  async look(all: boolean, wake?: { work: Root; owner?: Owner }, later?: { owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
-    const git = { changed: false };
+    const work = later && this.tools && this.notices.fuse.has(this.tools.path) ? this.tools : undefined;
+    const git: Look = { changed: false, folders: work ? new Set() : undefined };
     const dropUnignored = async (): Promise<boolean> => {
       git.changed = false;
       const keep = await this.#ignored(wake!.work, wake!.owner, [...this.#waking.keys()]);
@@ -582,7 +584,27 @@ export class Files {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
       }
-      if (this.notices.paths.size && !(await this.steps(this.#noticed(all, wake && this.#waking.size ? git : undefined), mode))) return false;
+      if (this.notices.paths.size && !(await this.steps(this.#noticed(all, git), mode))) return false;
+      if (work && git.folders?.size) {
+        const folders = [...git.folders];
+        git.folders.clear();
+        const keep = await this.#ignored(work, later?.owner, folders);
+        for (const path of folders) {
+          // A replacement invalidates the old iterator, even if FUSE reused the inode.
+          this.#waking.get(path)?.return(undefined);
+          const folder = this.get(path)?.kind === "dir";
+          if (folder && keep?.has(path)) {
+            this.#waking.set(path, this.#wakeScan(path));
+            // A tick can find an empty folder while the installer is filling it.
+            // Group later child notices with the folder until the writer finishes.
+            if (this.resting(path)) this.notices.add(path, NAMED);
+          } else {
+            this.#waking.delete(path);
+            this.#wakingSize.delete(path);
+            if (folder && !(await this.steps(this.#walk(path, all, this.#changed), mode))) return false;
+          }
+        }
+      }
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
         if (!(await dropUnignored())) return false;
@@ -616,28 +638,33 @@ export class Files {
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
-  *#noticed(all: boolean, git?: { changed: boolean }): Iterator<void> & Iterable<void> {
+  *#noticed(all: boolean, git?: Look): Iterator<void> & Iterable<void> {
     // A folder comes before what is in it.
     const paths = this.notices.take(all).sort(([a], [b]) => (a < b ? -1 : 1));
     this.tree.forget();
     for (const [path, change, due] of paths) {
+      // A replacement needs one comparison, even if every old child reported a deletion.
+      if (git?.folders?.size && this.tools && change !== MAPPED) {
+        const root = toolFolder(this.tools.path, path);
+        if (root && root !== path && git.folders.has(root)) continue;
+      }
       yield* this.#one(path, change, all || due, this.#changed, true, git);
       yield;
     }
   }
 
-  *#walks(all: boolean, lot: () => number, git?: { changed: boolean }): Iterator<void> & Iterable<void> {
+  *#walks(all: boolean, lot: () => number, git?: Look): Iterator<void> & Iterable<void> {
     this.tree.forget();
     const seen = { count: 0 };
     for (const root of this.tree.roots) yield* this.#walk(root, all, lot, true, seen, git);
   }
 
   /** Everything in the folder `path`. */
-  *#walk(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }, skipped?: Set<string>): Generator<void> {
+  *#walk(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void> {
     for (const _ of this.#scan(path, all, lot, defer, seen, git, skipped)) yield;
   }
 
-  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }, skipped?: Set<string>): Generator<void | "entry"> {
+  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void | "entry"> {
     if (defer && this.#waking.has(path)) return;
     if (this.notices.ignored.size && this.detached()) this.notices.read();
     // Keep the deferred iterator at this folder if a fresh notice paused it.
@@ -645,6 +672,24 @@ export class Files {
     if (this.resting(path)) {
       this.notices.add(path, NAMED);
       return;
+    }
+    // Stop at the root, including on first install. Ask Git once the rest of the
+    // checkout is known and use the same resumable comparison as on cold wake.
+    // Without watches every batch would restart the comparison from the top.
+    if (git?.folders && this.tools && !this.notices.blind) {
+      const root = toolFolder(this.tools.path, path);
+      if (root && (root === path || this.notices.ignored.has(root))) {
+        try {
+          // Watch the root before the first batch. A new child may itself be
+          // a checkout, in which case its files still go with the command.
+          if (root === path ? this.tree.has(path, (folder) => this.notices.watch(path, folder, !all)) : !this.tree.stat(path + "/.git")) {
+            git.folders.add(root);
+            return;
+          }
+        } catch (e) {
+          if (!denied(e)) throw e;
+        }
+      }
     }
     // First the watch, then the list: what comes in between is in both.
     let watched: boolean | undefined;
@@ -702,7 +747,7 @@ export class Files {
   }
 
   /** Compares one name with its row. Goes into a folder that may be another than it was; with `into` false it only says it is one. */
-  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: { changed: boolean }, skipped?: Set<string>): Generator<void, boolean> {
+  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: Look, skipped?: Set<string>): Generator<void, boolean> {
     if (this.#leftOut(path)) return false;
     // A parent walk can reach a name still held back by its own notices.
     if (this.resting(path) || (!all && this.notices.fuse.size && this.notices.queued(path))) {
@@ -1187,6 +1232,7 @@ export class Files {
 
   /** Whether another package batch would make no progress until the writer stops or the folder settles. */
   get toolsPaused(): boolean {
+    if (this.#waking.size && this.notices.fuse.size && this.running()) return true;
     if (!this.notices.ignored.size || (!this.running() && !this.detached())) return false;
     this.notices.read();
     if (this.notices.lost && this.notices.paused) return true;
@@ -1452,7 +1498,7 @@ export class Files {
     folders: for (const path of paths) {
       const walk = this.#waking.get(path)!;
       for (;;) {
-        if (this.resting(path)) continue folders;
+        if (this.resting(path) || (batch && this.notices.fuse.size && this.running())) continue folders;
         const part = walk.next();
         if (part.done) break;
         if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
@@ -1484,7 +1530,8 @@ export class Files {
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
     this.notices.read();
-    if ((!batch || this.notices.lost) && !(await this.look(true))) return false;
+    const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
+    if ((!batch || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
     for (const [path, walk] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
@@ -1548,7 +1595,8 @@ export class Files {
           }
         }
       }
-      for (const row of db
+      // A partial install scan is not a small edit. Keep its rows together until the scan finishes.
+      if (!this.notices.fuse.has(work.path)) for (const row of db
         .query<{ dir: string; name: string; size: number }, { wakeLot: number }>(
           `SELECT dir, name, size FROM file WHERE lot > $wakeLot AND lot > 0 AND held = ${LATER}`,
         )

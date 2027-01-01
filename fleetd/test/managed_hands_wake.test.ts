@@ -2318,6 +2318,77 @@ dd if=/dev/zero bs=1048576 count=3 of=${folder}/z_pad2.bin 2>/dev/null`);
     expect(a.op("install").end?.tools).toBe(true);
   }
 
+  test.each(["link", "helper", "computer"])("losing the %s before the first package lookup preserves the result", async (lost) => {
+    const { a } = await fuseSetup();
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+echo installed > node_modules/pkg
+echo lock > bun.lock`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(a.op("install").end?.tools).toBe(true);
+    expect(a.has("bun.lock")).toBe("lock\n");
+    expect(a.has("node_modules/pkg")).toBeUndefined();
+    if (lost === "computer") {
+      await a.place.close();
+      a.keeper.lost("d2");
+      const b = await setup({}, "d2", a.work);
+      const [ours, theirs] = link();
+      b.place.join(theirs);
+      a.keeper.join(ours);
+      await waitFor(() => existsSync(b.file("bun.lock")), 5_000, "restored lockfile");
+      expect(b.read("bun.lock")).toBe("lock\n");
+      expect(existsSync(b.file("node_modules/pkg"))).toBe(false);
+      expect(a.ran()).toEqual(["install"]);
+      return;
+    }
+    if (lost === "helper") {
+      await a.place.close();
+      await a.open();
+    }
+    let pending = false;
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join((head) => {
+      if (head.t === "ready" || head.t === "gated") pending = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => pending, 5_000, "pending on reconnect");
+    const gate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(gate), 5_000, "sleep after saving packages");
+    expect(a.keeper.gatedIncomplete.get(gate)).toBeFalsy();
+    expect(pending).toBe(false);
+    expect(a.has("node_modules/pkg")).toBe("installed\n");
+    expect(a.record.owner()).toBe("box");
+    expect(a.ran()).toEqual(["install"]);
+  });
+
+  test("the starvation turn advances a long package scan one batch at a time across short commands", async () => {
+    const { a, isNm } = await fuseSetup();
+    a.join();
+    await seedIgnored(a, 'for i in $(seq 5000); do echo "$i" > ' + folder + '/x$i; done');
+    const real = Date.now;
+    let offset = 0;
+    using clock = spyOn(Date, "now").mockImplementation(() => real() + offset);
+    using stat = spyOn(Tree.prototype, "stat");
+    const seen = new Set<string>();
+    for (let i = 0; i < 4; i++) {
+      offset += TOOL_STARVE_MS + 1;
+      const op = "short" + i;
+      a.begin(op, `echo ${op} > source`);
+      expect(await a.end(op)).toEqual({ ...OK, left: "size" });
+      expect(a.op(op).end?.tools).toBe(true);
+      expect(a.has("source")).toBe(op + "\n");
+      const before = seen.size;
+      for (const [path] of stat.mock.calls) if (isNm(path)) seen.add(path);
+      if (i) expect(seen.size).toBeGreaterThan(before);
+      expect(seen.size - before).toBeLessThanOrEqual(1024);
+    }
+    await a.gate();
+    expect(a.has(folder + "/x5000")).toBe("5000\n");
+  }, 20_000);
+
   test("pauses mid-copy tool batches (including multi-part files) on FUSE when a command starts without delaying source or losing files across restart", async () => {
     const { a, isNm } = await fuseSetup();
     const gatedTools = new Map<number, boolean>();
@@ -3026,7 +3097,7 @@ echo v1 > ${folder}/a_big1.bin
 echo v1 > ${folder}/a_big2.bin
 echo v1 > ${last}
 echo v1 > ${stay}`);
-    expect(await a.end("install")).toEqual(OK);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
     await a.gate();
 
     // Stage two 5 MiB files (forcing a 2-piece refusal lot), z/last (refused), and z/stay (2 MiB, stays LATER).
