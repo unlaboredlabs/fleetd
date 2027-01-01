@@ -40,7 +40,8 @@ export type Plan = {
 };
 
 export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (pair: PairName, to: Door, near: Duplex) => boolean): Asked {
-  const there = new Map<string, { make: number; pair: Pair; room: Room; close(): void }>();
+  /** `open`: the service's channels to it. */
+  const there = new Map<string, { make: number; pair: Pair; room: Room; open: Set<Duplex>; close(): void }>();
   const turns = new Map<string, Promise<void>>();
   /** One thing at a time for an agent, in the order asked. */
   const turn = (agent: string, work: () => Promise<void>): Promise<void> => {
@@ -61,7 +62,17 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
     await all.get(agent)?.end();
   };
   return {
-    pairs: () => [...there].map(([agent, { make }]) => ({ agent, make })),
+    // One of which a box died takes no start any more: to the service it is gone. It is cleared here, as nobody may ask
+    // for its end, once the service has no channel to it: an instance that still saves from it does.
+    pairs: () => {
+      for (const [agent, was] of there) {
+        if (was.pair.stands() || was.open.size) continue;
+        void turn(agent, async () => {
+          if (there.get(agent) === was && !was.open.size) await end(agent);
+        }).catch(() => {});
+      }
+      return [...there].filter(([, { pair }]) => pair.stands()).map(([agent, { make }]) => ({ agent, make }));
+    },
     make: (make) => turn(make.agent, async () => {
       const was = there.get(make.agent);
       if (was?.make === make.make) return;
@@ -73,7 +84,7 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
       const upstream = createServer((socket) => void door(name, "model", socket.on("error", () => {})));
       try {
         await new Promise<void>((resolve, reject) => upstream.once("error", reject).listen(pair.doors.upstream, resolve));
-        there.set(make.agent, { make: make.make, pair, close: () => void upstream.close(), room: await stand(pair, (to, near) => door(name, to, near)) });
+        there.set(make.agent, { make: make.make, pair, open: new Set(), close: () => void upstream.close(), room: await stand(pair, (to, near) => door(name, to, near)) });
       } catch (error) {
         upstream.close();
         await pair.end();
@@ -100,7 +111,9 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
     },
     open: ({ agent, make }, to) => {
       const was = there.get(agent);
-      return was?.make === make ? was.room.open(to) : undefined;
+      const near = was?.make === make ? was.room.open(to) : undefined;
+      if (near) was!.open.add(near.once("close", () => was!.open.delete(near)));
+      return near;
     },
   };
 }

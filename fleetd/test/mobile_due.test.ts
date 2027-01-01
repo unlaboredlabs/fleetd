@@ -28,12 +28,12 @@ test("TestFlight gets only the commit CI passed on: the dispatch names it and ev
   expect(WORKFLOW).toMatch(/^ {6}sha:$/m);
   // Every job builds from that commit, and the gates compare it.
   const checkouts = [...WORKFLOW.matchAll(/- uses: actions\/checkout@[^\n]+\n((?: {8}.*\n)*)/g)].map(([, w]) => w!);
-  expect(checkouts.length).toBe(7);
+  expect(checkouts.length).toBe(9);
   // `signing`, `decide`, `testflight` and `update` run scripts from the workflow's own commit, which this workflow calls
   // (build 36 failed running fb11f5e's older mobile-due.sh); `runtime` (which exports the update), `android` and `ios`
-  // build `sha`.
-  const [gate, runtime, decide, android, ios, testflight, update] = checkouts;
-  for (const w of [gate, decide, testflight, update]) expect(w).not.toContain("ref:");
+  // build `sha`, the latter two with the workflow's own caches and archive script beside it.
+  const [gate, runtime, decide, android, androidTools, ios, iosTools, testflight, update] = checkouts;
+  for (const w of [gate, decide, androidTools, iosTools, testflight, update]) expect(w).not.toContain("ref:");
   for (const w of [runtime, android, ios]) expect(w).toContain("ref: ${{ inputs.sha || github.sha }}");
   expect(WORKFLOW).toContain("BUILD_SHA: ${{ inputs.sha || github.sha }}");
   // A commit not on the branch fails the run before anything is built; the run's name says which commit it built.

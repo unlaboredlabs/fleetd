@@ -322,7 +322,7 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
   [
     "Working with agents",
     [
-      ["spawn_agent", "Start an agent and assign reviewers for a writer’s pull requests. By default, try the workspace’s own machines first. `placement: \"hosted\"` requires fleetd’s computers and uses workspace credits. `size` (CPU/GB) is `2/4` by default, `4/8` or `8/16`. If fleetd can’t provide a requested size, the spawn is refused. `fresh: true` waits for a new computer from the clean template, destroyed afterward. Own machines ignore `size` and `fresh`."],
+      ["spawn_agent", "Start an agent and assign reviewers for a writer’s pull requests. By default, follow the workspace’s rules. Use `placement: \"own\"` for work that needs files, sign-ins, programs or devices on the bot’s own machine. The agent waits if that machine is unavailable. `placement: \"hosted\"` requires fleetd’s computers and uses workspace credits. `size` (CPU/GB) is `2/4` by default, `4/8` or `8/16`. If fleetd can’t provide a requested size, the spawn is refused. `fresh: true` waits for a new computer from the clean template, destroyed afterward. Own machines ignore `size` and `fresh`."],
       ["message_agent", "Send an agent a message, while it runs or after it ended."],
       ["stop_agent", "Stop an agent."],
       ["agents", "List the bot's agents, with each one's state, branch and PR."],
@@ -331,7 +331,8 @@ const TOOL_GROUPS: [string, [string, string][]][] = [
       ["ask_lead", "Ask the lead a question."],
       ["brief_read", "Read the goal and limits of its work."],
       ["report", "Record a review's verdict."],
-      ["wait_ci", "Wait for CI to finish, or a PR to merge, then carry on."],
+      ["change", "Hand in a pushed branch, view checks and reviews, read a failed job’s log, comment, edit or withdraw the change."],
+      ["wait_ci", "Wait for CI to finish or a change to merge, then carry on."],
       ["start_helper", "Hand a question to a cheap helper agent that looks and reports back."],
       ["monitor", "Run a background command and wake on output, exit, or timeout."],
       ["review_read", "Read review findings on a PR. Leads and writers can use `review_read({pr: \"42\", index: true})` even while another reviewer is still working. Long results return this index automatically. Keep the same `pr` and pass a finding’s `item` to read its evidence and reproduction. For more entries or parts, pass `nextCall` as the next call’s arguments. Join `part` strings in order and parse the result as JSON. If the selection is stale, start a new index. Only `open` IDs are for `review_plan`; submitted findings in an incomplete round are not a decision."],

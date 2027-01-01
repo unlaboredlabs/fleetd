@@ -1,9 +1,10 @@
-// "Merge, then verify"'s line: no batches. Each ready PR is rebased onto its base as the base is then, its own fast set
-// runs, and it merges the moment that is green, while others do the same beside it: up to `ciAtOnce` PRs of a repo in
-// CI at once (`.fleetd/train.json`, 4 by default). A PR that merges after another merged meanwhile lands if GitHub sees
-// no conflict; what the two break only together, the base's own CI finds after the merge (verify.ts). A revert the
-// train opened goes before any other PR, then a PR that fixes the red base (red_fix.ts), which takes a place in CI
-// even when the others are all taken, so a red base's fix never waits behind PRs merging onto it.
+// "Merge, then verify"'s line: no batches. Each ready PR goes on the base it took in before its review and the checks
+// that ran beside that (base_in.ts), or is rebased onto its base as the base is then, and it merges the moment its own
+// fast set is green, while others do the same beside it: up to `ciAtOnce` PRs of a repo in CI at
+// once (`.fleetd/train.json`, 4 by default). A PR that merges after another merged meanwhile lands if GitHub sees no
+// conflict; what the two break only together, the base's own CI finds after the merge (verify.ts). A revert the train
+// opened goes before any other PR, then a PR that fixes the red base (red_fix.ts), which takes a place in CI even when
+// the others are all taken, so a red base's fix never waits behind PRs merging onto it.
 import type { Change } from "../../shared/contracts.ts";
 import * as batch from "./batch.ts";
 import { heldPass } from "./held.ts";

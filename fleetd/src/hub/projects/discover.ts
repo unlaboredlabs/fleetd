@@ -232,12 +232,14 @@ function workers(hub: Hub): Worker[] {
     });
 }
 
-export const bestWorker = (hub: Hub): MachineId | undefined => {
+/** The machine a new bot goes to, of those `among` takes. */
+export const bestWorker = (hub: Hub, among: (m: MachineId) => boolean = () => true): MachineId | undefined => {
   // Deterministic placement order: own machines that take agents and support repo calls, ascending by machineId.
   const ex = executors(hub);
   const placed = eligibleLeadMachines(
     store(hub)
       .machinesList()
+      .filter((m) => among(m.machineId))
       .map((m) => ({
         machineId: m.machineId,
         online: ex.isConnected(m.machineId) && m.status !== "offline",
@@ -246,7 +248,7 @@ export const bestWorker = (hub: Hub): MachineId | undefined => {
       })),
   );
   if (placed[0]) return placed[0].machineId;
-  return best(workers(hub));
+  return best(workers(hub).filter((w) => among(w.machineId)));
 };
 
 export function targetMachine(hub: Hub, given: MachineId | undefined): MachineId {
@@ -421,9 +423,9 @@ export async function discover(hub: Hub, caller: Caller, input: ProjectDiscoverI
       }
     }),
   );
-  const bestMachine = bestWorker(hub);
+  const bestMachine = bestWorker(hub, (m) => allows(caller, "read", m));
   const github: GitHubRepos =
-    input.github === false ? { owners: [], repos: [] } : await ghList(hub, input.machineId ?? bestMachine, scans);
+    input.github === false ? { owners: [], repos: [] } : await ghList(hub, input.machineId === undefined ? bestMachine : machines[0], scans);
   return {
     machines: scans,
     github,

@@ -23,7 +23,7 @@ import { statOf } from "../src/node/runner/procs.ts";
 import { CAP_PREVIEW_SERVE, CAP_SHARE_KEPT, keptFile, keptLinks, type KeptLink, readKept } from "../src/shared/share_kept.ts";
 import type { SessionCall } from "../src/shared/sessions.ts";
 import { tempHome } from "./helpers.ts";
-import { testHub } from "./people-kit.ts";
+import { refusal, testHub } from "./people-kit.ts";
 import { addMachine, agent, FakeLink } from "./screens_helpers.ts";
 
 const THREAD = "th7";
@@ -193,6 +193,13 @@ test("a shared preview opens after its agent's turn ends, says it stopped once i
   process.kill(-first.group!.pgid, "SIGKILL");
   for (let i = 0; i < 100 && (await answers(port, 200)); i++) await Bun.sleep(20);
   expect(await open(shared.link)).toEqual({ stopped: true, restartable: true });
+
+  // Restarting needs the operate role on its machine, and only then is Restart offered; opening it needs read.
+  const reader = t.device([{ role: "read", machines: "*" }], undefined, "tablet");
+  expect(await t.call<ShareLinkOpenOutput>(reader, "share_link_open", { name: shared.link.name })).toEqual({ stopped: true, restartable: false });
+  const no = await refusal(t.call(reader, "share_link_open", { name: shared.link.name, restart: true }));
+  expect([no.code, no.message]).toEqual(["forbidden", "This key has no operate grant on machine devbox."]);
+  expect(await answers(port, 200)).toBe(false);
 
   // Restart runs the shared command again, and the preview opens once its port answers.
   const restarted = await open(shared.link, true);

@@ -29,7 +29,7 @@
 // so one that nobody reaches any more costs nothing on. That time is the only thing that turns a server off, but for
 // the service saying it no longer knows it (./link.ts).
 import { randomBytes } from "node:crypto";
-import { PERMIT_MS, REPORT_EVERY_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
+import { PERMIT_MS, REPORT_EVERY_MS, SAID_CHARS, SAID_MS, type Poolward, type RefusedRun, type Report, type Run, type Serverward, type Vm } from "../../shared/managed/server.ts";
 import { PROTOCOL } from "../../shared/managed/wire.ts";
 import { type Kept, type KeptVm, load, save } from "./kept.ts";
 import type { Nets } from "./net.ts";
@@ -49,6 +49,11 @@ export const VM_MB = 24;
 /** A call to ../vm that hasn't answered by then has failed. A stop or a list is tried again sooner. */
 const CALL_MS = 20_000;
 const SOON_MS = 5_000;
+/** A start gets longer: it waits for the machine to say it is ready and gives up by itself after 30 s, with what the
+ * machine said last (../vm/hypervisor.ts). Cut short before that, a machine that never got ready would leave no reason.
+ * The pinned files get no time of ours at all: a download fails by itself once nothing comes (./files.ts), and one
+ * that is slow but coming is no reason to lose the machine. */
+export const START_MS = 45_000;
 /** A machine gets the server's processors, up to this many: they are shared, memory is what is reserved. */
 const MOST_CPUS = 8;
 const AGAIN_MS = 1_000;
@@ -60,12 +65,15 @@ export interface Clock {
 }
 
 /** What the server has, as its kernel says it now. */
-export type Room = { memoryMb: number; availableMb: number; cpus: number; freeCpus: number; diskGb: number };
+export type Room = { memoryMb: number; availableMb: number; cpus: number; freeCpus: number };
 
 /** Where each part's own disk is. It outlives the machine as a cache, and is never the only copy of anything. */
 export interface Disks {
   /** The part's disk, made empty when there is none. */
-  path(part: string): Promise<string>;
+  path(part: string, busy: Set<string>): Promise<string>;
+  readonly sizeGb: number;
+  /** Uncommitted GiB including idle caches, zero when another whole disk won't fit. */
+  free(busy: Set<string>): number;
   /** Removes disks of parts that aren't in `busy`, the longest unused first, while the space is needed. */
   spare(busy: Set<string>): void;
 }
@@ -77,7 +85,7 @@ export type Options = {
   kept: string;
   room: () => Room;
   /** The pinned files every machine starts from, fetched when they aren't there (./files.ts). */
-  files: () => Promise<Pick<VmStart, "hypervisor" | "kernel" | "rootImage" | "code" | "tools">>;
+  files: () => Promise<Pick<VmStart, "hypervisor" | "kernel" | "rootImage" | "code" | "tools" | "programs">>;
   disks: Disks;
   /** Until when it stays, on its clock, as it was joined: FIRST_STAY_MS after its start, the time the joining line
    * gave, or null for a server of our own, which has none. A `stay` order gives another. */
@@ -112,6 +120,17 @@ const label = (vm: Vm): string => `${partOf(vm)}#${vm.number}`;
 const newName = (): string => `v${randomBytes(12).toString("hex")}`;
 const reserved = (vm: Machine): number => Math.max(vm.wantMb, vm.holdsMb);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** A call that was given up for its time. */
+const LATE = "no answer in time";
+/** The most machines a report says something of: the newest. */
+const MOST_SAID = 32;
+/** As it goes to the service: one line, of an address only whose it is, never its path or what follows, and no longer
+ * than allowed. */
+const plain = (text: string): string =>
+  text
+    .replace(/\p{Cc}+/gu, " ")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/?#]+)\S*/gi, "$1")
+    .slice(0, SAID_CHARS);
 /** Why a call is given up when its machine is to go. */
 const ENDED = new Error("it is to end");
 
@@ -141,6 +160,11 @@ export class Server {
   #sure = false;
   #looking = false;
   #looked = -Infinity;
+  /** What there is to say of a machine, and since when (`Report.said`). */
+  #said = new Map<string, { vm: Vm; why: string; at: number }>();
+  /** The machines whose start waits for the pinned files, and the last reason one of those didn't come. */
+  #fetching = new Set<Machine>();
+  #missing: { why: string; at: number } | undefined;
   /** The walls as they were last put up: a machine starts behind them or not at all. */
   #walled: Promise<void> = Promise.resolve();
 
@@ -158,6 +182,8 @@ export class Server {
     // A machine that still runs has its walls back, and none starts without them.
     this.#walled = nets.walls();
     this.#walled.catch((e) => log(`the machines' walls aren't up: ${why(e)}`));
+    // Fetched as the program starts, not when the first machine is asked for. What fails is tried again then.
+    this.#o.files().catch((e) => log(`the machines' files aren't here: ${why(e)}`));
     let over = 0;
     for (const vm of this.#kept.vms as Machine[]) {
       // One that was starting when the program died never said it was ready.
@@ -180,6 +206,13 @@ export class Server {
 
   closed(): void {
     this.#send = undefined;
+  }
+
+  /** A pinned file didn't come and is asked for again (./files.ts): the machines that wait for it say so. */
+  missing(why: string): void {
+    this.#o.log(`a file isn't here: ${why}`);
+    this.#missing = { why, at: this.#o.clock.now() };
+    if (this.#fetching.size) this.#changed();
   }
 
   order(m: Serverward): void {
@@ -210,7 +243,7 @@ export class Server {
   /** Every TICK_MS. */
   tick(): void {
     const now = this.#o.clock.now();
-    for (const out of this.#outs) if (now >= out.until) out.fail(new Error("no answer in time"));
+    for (const out of this.#outs) if (now >= out.until) out.fail(new Error(LATE));
     for (const vm of this.#all()) {
       if (!vm.runs || vm.state === "ending" || now < vm.until + FREEZE_WITHIN_MS) continue;
       this.#o.log(`${label(vm)} wasn't frozen in time after its permit: stopped`);
@@ -254,7 +287,10 @@ export class Server {
     // One that is being stopped, its permit long over: the report shows it going, and the service orders again.
     if (vm?.state === "ending") return;
     const more = m.memoryMb - (vm ? reserved(vm) : 0);
-    if (more > 0 && more > this.#free().memoryMb) return "room";
+    if (more > 0) {
+      const free = this.#free();
+      if (more > free.memoryMb || (!this.#parts.has(part) && !free.diskGb)) return "room";
+    }
     if (vm) {
       if (vm.wantMb !== m.memoryMb) vm.again = 0;
       vm.wantMb = m.memoryMb;
@@ -346,20 +382,35 @@ export class Server {
     vm.holdsMb = memoryMb;
     this.#dirty = true;
     this.#flush();
+    let step = "files";
     try {
-      const [files, dataDisk, net] = await this.#ask(Promise.all([this.#o.files(), this.#o.disks.path(part), this.#walled.then(() => this.#o.nets.up(vm.name))]), vm);
+      const made = Promise.all([this.#o.disks.path(part, new Set(this.#parts.keys())), this.#walled.then(() => this.#o.nets.up(vm.name))]);
+      made.catch(() => {});
+      this.#fetching.add(vm);
+      const files = await this.#ask(this.#o.files(), vm, Infinity).finally(() => this.#fetching.delete(vm));
+      // They are here: what was missing no longer is, for the next machine either.
+      this.#missing = undefined;
+      step = "disk, network";
+      const [dataDisk, net] = await this.#ask(made, vm);
+      step = "machine";
       const room = this.#o.room();
       const most = Math.max(memoryMb, room.memoryMb - HOST_MB) - VM_MB;
-      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, net, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm);
+      await this.#ask(this.#o.vms.start({ name: vm.name, ...files, dataDisk, net, memoryMb: memoryMb - VM_MB, maxMemoryMb: most, cpus: Math.min(room.cpus, MOST_CPUS) }), vm, this.#o.clock.now() + START_MS);
       if (vm.state !== "starting") return;
       vm.state = "ready";
+      // It waited, and that is over.
+      this.#said.delete(label(vm));
       vm.sentMb = memoryMb;
       vm.hasMb = memoryMb;
       vm.unlink = this.#o.linked(vm, vm.name);
       this.#changed();
     } catch (e) {
       // The stop clears what the start left. The report then lacks it, and the service orders again.
-      if (e !== ENDED) this.#o.log(`${label(vm)} didn't start: ${why(e)}`);
+      if (e !== ENDED) {
+        this.#o.log(`${label(vm)} didn't start: ${why(e)}`);
+        // What a machine's start says holds the machine's own last lines: those stay in this server's log.
+        this.#say(vm, `${step}: ${step !== "machine" || why(e) === LATE ? why(e) : "it didn't get ready"}`);
+      }
       if (vm.state === "starting") this.#ending(vm);
     }
   }
@@ -470,6 +521,7 @@ export class Server {
         const runs = names.get(vm.name);
         if (!runs) {
           this.#o.log(`${label(vm)} is gone by itself`);
+          this.#say(vm, "machine: it ended by itself");
           this.#gone(partOf(vm), vm);
         } else if (vm.state === "ready" && runs.paused) {
           // A program before this one froze it and died before it could keep that.
@@ -510,7 +562,7 @@ export class Server {
     const room = this.#o.room();
     let taken = HOST_MB;
     for (const vm of this.#all()) taken += reserved(vm);
-    return { memoryMb: Math.max(0, Math.floor(Math.min(room.memoryMb - taken, room.availableMb))), cpus: room.freeCpus, diskGb: room.diskGb };
+    return { memoryMb: Math.max(0, Math.floor(Math.min(room.memoryMb - taken, room.availableMb))), cpus: room.freeCpus, diskGb: this.#o.disks.free(new Set(this.#parts.keys())) };
   }
 
   /** A machine changed: one report for all that changed in this moment. */
@@ -533,7 +585,22 @@ export class Server {
     this.#dirty = true;
     this.#flush();
     const vms = [...this.#all()].map(({ workspace, part, number, hasMb, state }) => ({ workspace, part, number, memoryMb: hasMb, state }));
-    this.#send({ t: "report", protocol: PROTOCOL, server: this.#id, n: kept.n, order: kept.order, free: this.#free(), vms });
+    const said = this.#saying(now);
+    this.#send({ t: "report", protocol: PROTOCOL, server: this.#id, n: kept.n, order: kept.order, free: this.#free(), vms, ...(said.length ? { said } : {}) });
+  }
+
+  #say({ workspace, part, number }: Vm, text: string): void {
+    const vm = { workspace, part, number };
+    this.#said.delete(label(vm));
+    this.#said.set(label(vm), { vm, why: plain(text), at: this.#o.clock.now() });
+  }
+
+  /** What a report says beside its list: of each machine the newest, while it is news. */
+  #saying(now: number): NonNullable<Report["said"]> {
+    const missing = this.#missing;
+    if (missing && now - missing.at < SAID_MS) for (const vm of this.#fetching) this.#say(vm, `files: ${missing.why}`);
+    for (const [key, { at }] of this.#said) if (now - at >= SAID_MS) this.#said.delete(key);
+    return [...this.#said.values()].slice(-MOST_SAID).map(({ vm, why }) => ({ ...vm, why }));
   }
 
   /** Writes what changed. Before anything is done to a machine and before a report leaves; a longer permit alone

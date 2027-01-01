@@ -450,7 +450,7 @@
           "description": "What it runs on: a task's own profile; a lead the one leads start on. Absent from older hubs."
         },
         "role": {
-          "$ref": "#/$defs/AgentRole"
+          "$ref": "defs.json#/$defs/AgentRole"
         },
         "sandbox": {
           "description": "The hosted sandbox provider it runs in (\"fleetd's computers\"); absent on its machine's own slots.",
@@ -663,17 +663,6 @@
       ],
       "type": "object"
     },
-    "AgentRole": {
-      "enum": [
-        "lead",
-        "implementer",
-        "reader",
-        "reviewer",
-        "verifier",
-        "qa"
-      ],
-      "type": "string"
-    },
     "AgentRow": {
       "description": "One agent: a task, or a project's lead, with its project.",
       "properties": {
@@ -726,7 +715,7 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/AgentRole"
+          "$ref": "defs.json#/$defs/AgentRole"
         },
         "sandbox": {
           "description": "The hosted sandbox provider it runs in (\"fleetd's computers\"); absent on its machine's own slots.",
@@ -6345,6 +6334,11 @@
     "ChecksSummary": {
       "properties": {
         "failed": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notRun": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
@@ -14415,17 +14409,53 @@
         "requests_list.output": {
           "$ref": "#/$defs/RequestsListOutput"
         },
+        "pr_comment.input": {
+          "$ref": "#/$defs/PrCommentInput"
+        },
+        "pr_comment.output": {
+          "$ref": "#/$defs/PrCommentOutput"
+        },
         "pr_merge.input": {
           "$ref": "#/$defs/PrMergeInput"
         },
         "pr_merge.output": {
           "$ref": "#/$defs/PrMergeOutput"
         },
+        "pr_hold.input": {
+          "$ref": "#/$defs/PrHoldInput"
+        },
+        "pr_hold.output": {
+          "$ref": "#/$defs/PrHoldOutput"
+        },
+        "pr_withdraw.input": {
+          "$ref": "#/$defs/PrWithdrawInput"
+        },
+        "pr_withdraw.output": {
+          "$ref": "#/$defs/PrWithdrawOutput"
+        },
+        "pr_undo.input": {
+          "$ref": "#/$defs/PrUndoInput"
+        },
+        "pr_undo.output": {
+          "$ref": "#/$defs/PrUndoOutput"
+        },
+        "pr_open_on_host.input": {
+          "$ref": "#/$defs/PrOpenOnHostInput"
+        },
+        "pr_open_on_host.output": {
+          "$ref": "#/$defs/PrOpenOnHostOutput"
+        },
         "pr_priority.input": {
           "$ref": "#/$defs/PrPriorityInput"
         },
         "pr_priority.output": {
           "$ref": "#/$defs/PrPriorityOutput"
+        },
+        "pr_thread_resolve.input": {
+          "$ref": "#/$defs/PrThreadResolveInput"
+        },
+        "pr_thread_resolve.output": {
+          "$ref": "#/$defs/PrThreadResolveOutput"
         },
         "review_amend.input": {
           "$ref": "#/$defs/ReviewAmendInput"
@@ -15377,10 +15407,22 @@
         "replay_answer_set.output",
         "requests_list.input",
         "requests_list.output",
+        "pr_comment.input",
+        "pr_comment.output",
         "pr_merge.input",
         "pr_merge.output",
+        "pr_hold.input",
+        "pr_hold.output",
+        "pr_withdraw.input",
+        "pr_withdraw.output",
+        "pr_undo.input",
+        "pr_undo.output",
+        "pr_open_on_host.input",
+        "pr_open_on_host.output",
         "pr_priority.input",
         "pr_priority.output",
+        "pr_thread_resolve.input",
+        "pr_thread_resolve.output",
         "review_amend.input",
         "review_amend.output",
         "review_choose.input",
@@ -18820,42 +18862,6 @@
       ],
       "type": "object"
     },
-    "PrAuthor": {
-      "description": "Who wrote the PR: fleetd's agent when one did, and the GitHub account it was opened from.",
-      "properties": {
-        "laneId": {
-          "description": "The writing agent's lane in the agents view.",
-          "maxLength": 80,
-          "minLength": 1,
-          "type": "string"
-        },
-        "login": {
-          "description": "GitHub login; absent when GitHub wasn't reached.",
-          "maxLength": 100,
-          "minLength": 1,
-          "type": "string"
-        },
-        "profile": {
-          "$ref": "defs.json#/$defs/ProfileName"
-        },
-        "role": {
-          "$ref": "#/$defs/AgentRole"
-        },
-        "taskId": {
-          "$ref": "defs.json#/$defs/TaskId"
-        },
-        "threadRef": {
-          "$ref": "defs.json#/$defs/ThreadRef",
-          "description": "Its session, for `agent_work`."
-        },
-        "title": {
-          "description": "The agent's task title.",
-          "maxLength": 80,
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "PrCheck": {
       "description": "One check run or commit status on the head. fleetd's own merge statuses are left out: `queue` says the same.",
       "properties": {
@@ -19129,6 +19135,10 @@
         },
         "repo": {
           "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "threads": {
+          "description": "Include the change's threads and comments (reads GitHub for a PR when true).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -19139,6 +19149,24 @@
     },
     "PrGetOutput": {
       "properties": {
+        "can": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeAct"
+          },
+          "description": "What the caller may do to it now. Absent from older hubs."
+        },
+        "record": {
+          "$ref": "#/$defs/ChangeRecord",
+          "description": "Absent from older hubs."
+        },
+        "threads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeThread"
+          },
+          "description": "What people and agents said on it, oldest first. Absent from older hubs."
+        },
         "additions": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -19462,12 +19490,13 @@
       "x-open": true
     },
     "PrHeldFor": {
-      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice.",
+      "description": "Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges\nand risk rules), its `hold` label to come off, an approval, its base's rules, or a review limit choice.",
       "enum": [
         "person",
         "hold",
         "approval",
-        "review"
+        "review",
+        "rules"
       ],
       "type": "string",
       "x-open": true
@@ -19573,7 +19602,7 @@
         },
         "heldFor": {
           "$ref": "#/$defs/PrHeldFor",
-          "description": "Set while it is ready and the train leaves it for a person: it is then out of the line, with no position."
+          "description": "Set while a hold keeps the change out of the line, with no position."
         },
         "length": {
           "description": "PRs waiting in the same line, none that waits for a person among them.",
@@ -19592,7 +19621,7 @@
           "type": "integer"
         },
         "reason": {
-          "description": "Why it is held or was sent back: a conflict, failing check names, or the refusal's fix. A ready PR has one only\nwhile it waits for a person (its bot's Who merges, its `hold` label, an approval its base requires).",
+          "description": "Why the change is on hold or was sent back, including any rule preventing it from landing.",
           "maxLength": 2000,
           "type": "string"
         },
@@ -19685,7 +19714,7 @@
       "description": "One review: an agent's verdict with its findings, or a person's review on GitHub.",
       "properties": {
         "agent": {
-          "$ref": "#/$defs/PrAuthor",
+          "$ref": "defs.json#/$defs/PrAuthor",
           "description": "The reviewing agent (reviewer or QA); absent for a person's review."
         },
         "at": {
@@ -19729,11 +19758,428 @@
       ],
       "type": "object"
     },
+    "Landing": {
+      "description": "How a repo's changes land: through pull requests on its host, or by fleetd without them.",
+      "enum": [
+        "pull_requests",
+        "fleetd"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "ChangeAct": {
+      "description": "What a person may do to a change.",
+      "enum": [
+        "comment",
+        "hold",
+        "release",
+        "merge",
+        "urgent",
+        "withdraw",
+        "undo",
+        "open_on_host"
+      ],
+      "type": "string",
+      "x-open": true
+    },
+    "RepoLanding": {
+      "description": "How the changes of one of a bot's repos land.",
+      "properties": {
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "how": {
+          "$ref": "#/$defs/Landing"
+        },
+        "canSet": {
+          "type": "boolean",
+          "description": "The caller may change it: an owner or admin of the workspace."
+        },
+        "set": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "by": {
+              "$ref": "defs.json#/$defs/PersonRef"
+            }
+          },
+          "required": [
+            "at",
+            "by"
+          ],
+          "description": "Who chose it last; absent: nobody has."
+        },
+        "cant": {
+          "$ref": "#/$defs/RepoLandingCant",
+          "description": "Why \"fleetd\" can't be chosen now; absent: it can."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What to show under the choice, a line each."
+        },
+        "sharedWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Titles of the other bots with this repo: it changes for them too."
+        }
+      },
+      "required": [
+        "repo",
+        "how",
+        "canSet"
+      ],
+      "type": "object"
+    },
+    "RepoLandingCant": {
+      "description": "Why a repo's changes can't land without pull requests now.",
+      "properties": {
+        "why": {
+          "type": "string",
+          "description": "`rule_needs_pr`, `other_rule`, `no_push`, `checks_dont_start`, `rules_unread` or `host`; others may come."
+        },
+        "line": {
+          "type": "string",
+          "description": "It in plain words, with the fix."
+        },
+        "url": {
+          "type": "string",
+          "description": "The page to fix it on."
+        }
+      },
+      "required": [
+        "why",
+        "line"
+      ],
+      "type": "object"
+    },
+    "ChangeHold": {
+      "description": "A hold on a change: it doesn't merge until a person lets it go.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "by": {
+          "$ref": "defs.json#/$defs/ChangeWho",
+          "description": "Absent when only its label on the host says it."
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChangeThread": {
+      "description": "A conversation about a change, on a line of its diff or on the whole of it.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Absent: on the whole change."
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The first of several lines; `line` is the last."
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "old",
+            "new"
+          ],
+          "description": "The side of the diff `line` counts on; absent: new."
+        },
+        "outdated": {
+          "type": "boolean",
+          "description": "Its line is gone from the diff."
+        },
+        "resolved": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "by": {
+              "$ref": "defs.json#/$defs/ChangeWho"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeComment"
+          },
+          "description": "Oldest first."
+        }
+      },
+      "required": [
+        "id",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "ChangeComment": {
+      "description": "One comment of a thread.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "by": {
+          "$ref": "defs.json#/$defs/ChangeWho"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10000,
+          "description": "Secrets are replaced by `[secret]`."
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "by",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ChangeRecord": {
+      "description": "What is kept of a change for good, and what its export holds.",
+      "properties": {
+        "writtenBy": {
+          "$ref": "defs.json#/$defs/ChangeWho"
+        },
+        "orderedBy": {
+          "$ref": "defs.json#/$defs/PersonRef",
+          "description": "The person whose order it is."
+        },
+        "baseBranch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeReviewer"
+          },
+          "description": "Every review it had, oldest first."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeCheck"
+          },
+          "description": "The checks of the commit that landed, or of its newest one."
+        },
+        "allowedBy": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "person": {
+              "$ref": "defs.json#/$defs/PersonRef"
+            },
+            "rule": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "description": "Who let it land: a person, or the rule by which fleetd did."
+        },
+        "landed": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "$ref": "defs.json#/$defs/Timestamp"
+            },
+            "sha": {
+              "$ref": "defs.json#/$defs/CommitSha"
+            },
+            "undoneBy": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "at",
+            "sha"
+          ],
+          "description": "Its commit on the base; `undoneBy` is the number of the change that took it out again."
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangeStep"
+          },
+          "description": "Oldest first."
+        }
+      },
+      "required": [
+        "writtenBy",
+        "baseBranch",
+        "reviewers",
+        "checks",
+        "history"
+      ],
+      "type": "object"
+    },
+    "ChangeReviewer": {
+      "description": "One review a change had.",
+      "properties": {
+        "who": {
+          "$ref": "defs.json#/$defs/ChangeWho"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "verdict": {
+          "$ref": "#/$defs/ReviewVerdictKind"
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha",
+          "description": "The commit that was read."
+        }
+      },
+      "required": [
+        "who",
+        "verdict",
+        "at",
+        "headSha"
+      ],
+      "type": "object"
+    },
+    "ChangeCheck": {
+      "description": "One check of a change, by the commit it ran on.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "result": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "As the host says it (\"success\", \"failure\", \"skipped\"…), or \"not_started\". Only \"success\" is green."
+        },
+        "sha": {
+          "$ref": "defs.json#/$defs/CommitSha"
+        },
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "name",
+        "result",
+        "sha"
+      ],
+      "type": "object"
+    },
+    "ChangeStep": {
+      "description": "One thing that happened to a change.",
+      "properties": {
+        "at": {
+          "$ref": "defs.json#/$defs/Timestamp"
+        },
+        "who": {
+          "$ref": "defs.json#/$defs/ChangeWho",
+          "description": "Absent: fleetd itself."
+        },
+        "what": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Its kind, for an icon; others may come."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "It in plain words."
+        }
+      },
+      "required": [
+        "at",
+        "what",
+        "text"
+      ],
+      "type": "object"
+    },
     "PrRow": {
       "description": "One PR as the list shows it.",
       "properties": {
+        "hold": {
+          "$ref": "#/$defs/ChangeHold",
+          "description": "Absent: nothing holds it."
+        },
+        "hostPr": {
+          "type": "object",
+          "properties": {
+            "number": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "url": {
+              "$ref": "defs.json#/$defs/GitPrUrl"
+            }
+          },
+          "required": [
+            "number",
+            "url"
+          ],
+          "description": "The pull request a change of fleetd's own was opened as on its host."
+        },
         "author": {
-          "$ref": "#/$defs/PrAuthor"
+          "$ref": "defs.json#/$defs/PrAuthor"
         },
         "branch": {
           "description": "Its head branch.",
@@ -21387,6 +21833,13 @@
     },
     "ProjectSettings": {
       "properties": {
+        "landing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoLanding"
+          },
+          "description": "How the changes of each of its repos land. Absent from older hubs."
+        },
         "ownMachinesOnly": {
           "description": "Whether this bot's agents wait for its own machine instead of using another computer. Absent when unavailable.",
           "type": "boolean"
@@ -21529,6 +21982,22 @@
     },
     "ProjectSettingsSetInput": {
       "properties": {
+        "landing": {
+          "type": "object",
+          "properties": {
+            "how": {
+              "$ref": "#/$defs/Landing"
+            },
+            "repo": {
+              "$ref": "defs.json#/$defs/GitRepo"
+            }
+          },
+          "required": [
+            "how",
+            "repo"
+          ],
+          "description": "How this repo's changes land from now on, for every bot with it; those under way end as they began. The key of an owner or admin only."
+        },
         "avatarColor": {
           "$ref": "defs.json#/$defs/BotColor",
           "description": "Its bot's color, from the palette; grey is the default."
@@ -22958,6 +23427,92 @@
       ],
       "x-open": true
     },
+    "PrCommentInput": {
+      "properties": {
+        "clientRequestId": {
+          "description": "Idempotency key: a retried call with the same id returns the posted comment without posting twice.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string"
+        },
+        "headSha": {
+          "$ref": "defs.json#/$defs/CommitSha",
+          "description": "Head of the displayed diff when starting a line comment on a fleetd change."
+        },
+        "line": {
+          "description": "Last (or only) line of the comment on `path`.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Repo-relative file path for a line or range comment; omit for a general comment or a reply.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "replyTo": {
+          "description": "Thread id to reply to; omit for a new comment.",
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "side": {
+          "description": "Side of the diff `line` counts on; absent: new.",
+          "enum": [
+            "old",
+            "new"
+          ],
+          "type": "string"
+        },
+        "startLine": {
+          "description": "First line of a multi-line comment on `path`; `line` is the last.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "text": {
+          "maxLength": 10000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "text"
+      ],
+      "type": "object"
+    },
+    "PrCommentOutput": {
+      "properties": {
+        "comment": {
+          "$ref": "#/$defs/ChangeComment"
+        },
+        "next": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/ChangeThread"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "thread",
+        "comment"
+      ],
+      "type": "object"
+    },
     "PrMergeInput": {
       "description": "A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes.",
       "properties": {
@@ -22991,6 +23546,136 @@
       },
       "required": [
         "asked"
+      ],
+      "type": "object"
+    },
+    "PrHoldInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "hold": {
+          "type": "boolean"
+        },
+        "why": {
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "repo",
+        "hold"
+      ],
+      "type": "object"
+    },
+    "PrHoldOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PrWithdrawInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "why": {
+          "maxLength": 2000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrWithdrawOutput": {
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "PrUndoInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrUndoOutput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrOpenOnHostInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        }
+      },
+      "required": [
+        "number",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "PrOpenOnHostOutput": {
+      "properties": {
+        "url": {
+          "$ref": "defs.json#/$defs/GitPrUrl"
+        }
+      },
+      "required": [
+        "url"
       ],
       "type": "object"
     },
@@ -23029,6 +23714,50 @@
       },
       "required": [
         "urgent"
+      ],
+      "type": "object"
+    },
+    "PrThreadResolveInput": {
+      "properties": {
+        "number": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "defs.json#/$defs/GitRepo"
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "thread": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "thread",
+        "resolved"
+      ],
+      "type": "object"
+    },
+    "PrThreadResolveOutput": {
+      "properties": {
+        "next": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/ChangeThread"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "thread"
       ],
       "type": "object"
     },
@@ -27087,7 +27816,7 @@
           "$ref": "defs.json#/$defs/ProjectRef"
         },
         "role": {
-          "$ref": "#/$defs/AgentRole"
+          "$ref": "defs.json#/$defs/AgentRole"
         }
       },
       "type": "object"
@@ -27130,7 +27859,7 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/AgentRole",
+          "$ref": "defs.json#/$defs/AgentRole",
           "description": "The role the findings were narrowed to; absent without one, and from services that can't narrow them."
         },
         "truncated": {
@@ -27341,7 +28070,7 @@
           "type": "integer"
         },
         "role": {
-          "$ref": "#/$defs/AgentRole",
+          "$ref": "defs.json#/$defs/AgentRole",
           "description": "The role the spans were narrowed to; absent without one, and from services that can't narrow them."
         },
         "spans": {

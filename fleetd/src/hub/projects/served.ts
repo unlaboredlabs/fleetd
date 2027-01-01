@@ -5,10 +5,16 @@
 // (`undefined`) and falls back to fleetd's catalog. A failed or empty ask keeps the last list the endpoint gave, and a
 // model that drops out of an answer stays served until it has been missing for SERVED_GONE_MS: a proxy such as
 // CLIProxyAPI hides every model of an account it is briefly cooling down, and one such answer must not refuse spawns.
-import type { AiCompany } from "../../shared/contracts.ts";
-import { COMPANIES, type ServedModels } from "../../shared/ai_models.ts";
-import { CAP_CLAUDE_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
-import type { ApiModel } from "../../shared/sessions.ts";
+// Grok 5 Beta needs a positive answer from any connected account to appear and from the selected account to run.
+import { accountKey } from "../../shared/account_key.ts";
+import { GrokLists, holder, holders, type Holder } from "./grok_models.ts";
+import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
+import { events } from "../store/events.ts";
+import { isoMs } from "../store/time.ts";
+import type { AiCompany, ClaudeAccount } from "../../shared/contracts.ts";
+import { COMPANIES, GEMINI_KEY, GROK_5_BETA, type ServedModels } from "../../shared/ai_models.ts";
+import { CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
+import type { ApiModel, GrokBeta } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 
@@ -22,6 +28,44 @@ export const SERVED_GONE_MS = 10 * 60_000;
 export const SERVED_WAIT_MS = 1_000;
 /** How long `spawn_agent` waits on a cold cache so a slightly slow proxy still gets checked up front. */
 export const SERVED_SPAWN_WAIT_MS = 3_000;
+
+const grokLists = (hub: Hub) => hub.area("grok_lists", () => new GrokLists(() => hub.clock.now(), SERVED_FRESH_MS, SERVED_RETRY_MS));
+const grokAccounts = (hub: Hub) => new ModelAccountStore(hub.db, providerFor("xai")!);
+const ready = (hub: Hub) => (m: string) => linked(hub, m) && nodeCan(hub, m, CAP_GROK_MODELS);
+
+function checkGrok(hub: Hub, h: Holder, waitMs?: number) {
+  return grokLists(hub).check(h, async grokSignin => {
+    const out = await sessionCall(hub, h.machine, { op: "claude_models", provider: "xai", grokSignin });
+    return out.kind === "claude_models" ? out.grokBeta as GrokBeta | undefined : undefined;
+  }, waitMs, () => {
+    try {
+      events(hub).append({ at: isoMs(hub.clock.now()), type: "ai_models.changed", summary: "Grok models updated", data: { company: "xai" } });
+    } catch {
+      // A late answer may arrive after shutdown.
+    }
+  });
+}
+
+export function grokSigninChanged(hub: Hub, person: string) {
+  grokLists(hub).forget(person);
+  const h = holder(person, grokAccounts(hub).subscription(person), ready(hub));
+  if (h) void checkGrok(hub, h, 0).catch(() => {});
+}
+
+export async function grokBetaAllowed(hub: Hub, account: ClaudeAccount): Promise<boolean> {
+  if (account.kind === "hub") {
+    const key = keyInfo(hub, "xai");
+    if (!key?.machine) return false;
+    await refreshOne(hub, "xai", SERVED_SPAWN_WAIT_MS);
+    const cache = hubCache(hub).get("xai");
+    return cache?.key === key.key && !cache.asking && keyInfo(hub, "xai")?.key === key.key && cache.models?.has(GROK_5_BETA) === true;
+  }
+  const person = accountKey(account);
+  const h = holder(person, grokAccounts(hub).subscription(person), ready(hub));
+  if (!h || !await checkGrok(hub, h)) return false;
+  const current = holder(person, grokAccounts(hub).subscription(person), ready(hub));
+  return !!current && grokLists(hub).allowed(current);
+}
 
 const ACCOUNT: Record<AiCompany, string> = {
   claude: "hub",
@@ -141,20 +185,19 @@ async function ask(hub: Hub, provider: AiCompany, machine: string, host: string,
 /** Synchronous snapshot of whatever served model sets are cached and still match the workspace's current keys. */
 export function cachedServed(hub: Hub): ServedModels {
   const map = caches.get(hub);
-  if (!map || map.size === 0) return {};
   const out: ServedModels = {};
-  for (const provider of COMPANIES) {
-    const cache = map.get(provider);
-    if (!cache) continue;
+  if (hub.db.conn.query("SELECT 1 FROM claude_accounts WHERE account = 'gemini'").get()) out[GEMINI_KEY] = true;
+  for (const [provider, cache] of map ?? []) {
     const account = accountFor(provider);
     if (account === undefined) continue;
     const row = hub.db.conn.query<{ data: string }, [string]>("SELECT data FROM claude_accounts WHERE account = ?").get(account);
     if (!row) {
-      map.delete(provider);
+      map?.delete(provider);
       continue;
     }
     if (cache.key === row.data && cache.models !== undefined) out[provider] = cache.models;
   }
+  hub.peek<GrokLists>("grok_lists")?.includeBeta(out, holders(grokAccounts(hub).subscriptions(), ready(hub)));
   return out;
 }
 
@@ -185,6 +228,12 @@ export function invalidateServed(hub: Hub, provider?: AiCompany): void {
 function take(cache: Cache, got: Listed | undefined, now: number): void {
   cache.at = now;
   cache.failed = got === undefined;
+  // Beta access needs a positive answer on each refresh, even during a proxy's grace period.
+  if (cache.models?.has(GROK_5_BETA) && !got?.models.has(GROK_5_BETA)) {
+    cache.models = new Set(cache.models);
+    cache.models.delete(GROK_5_BETA);
+    cache.chat?.delete(GROK_5_BETA);
+  }
   if (got === undefined) return;
   const gone = new Map<string, number>();
   for (const id of cache.models ?? []) {
@@ -239,6 +288,7 @@ export async function refreshServed(
 ): Promise<ServedModels> {
   const providers = opts?.providers ?? COMPANIES;
   const waitMs = opts?.waitMs ?? SERVED_WAIT_MS;
-  await Promise.all(providers.map((p) => refreshOne(hub, p, waitMs)));
+  const signins = providers.includes("xai") ? holders(grokAccounts(hub).subscriptions(), ready(hub)) : [];
+  await Promise.all([...providers.map(p => refreshOne(hub, p, waitMs)), ...signins.map(h => checkGrok(hub, h, waitMs))]);
   return cachedServed(hub);
 }

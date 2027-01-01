@@ -171,3 +171,16 @@ test("a push changing only Python indentation cannot inherit a clean review via 
   expect(moved.state).toBe("reviewing");
   expect(await reviewers(x.changeId)).toHaveLength(2);
 });
+
+test("an extra fixed answer with no open findings leaves the change approved", async () => {
+  const x = await enqueued(43);
+  await settle();
+  const reviewer = (await reviewers(x.changeId))[0]![0]!;
+  await calls.review_verdict!(one.service, a, caller(reviewer), {
+    findings: [], summary: "Checked the diff and confirmed the earlier fix still holds.",
+    resolved: [{ id: "M1", status: "fixed" }],
+  });
+  const result = await change(x.changeId);
+  expect(result.state).toBe("ready");
+  expect(result.reviews).toMatchObject([{ taskId: reviewer, blocking: 0 }]);
+});

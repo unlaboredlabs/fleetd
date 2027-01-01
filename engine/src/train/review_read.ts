@@ -26,6 +26,7 @@ import { mergedAsIs } from "./council.ts";
 import { answerable } from "./review_lead.ts";
 import { remaining } from "./panel.ts";
 import { decisionOf, type Pending, roster, runOf, type Slot } from "./plan.ts";
+import { openOf as peopleOf } from "./people.ts";
 import * as records from "./records.ts";
 
 const readRoster = (slots: readonly Slot[]) => roster(slots).map((reviewer, index) => {
@@ -98,10 +99,9 @@ function redactFinding(f: ReviewFinding): ReviewFinding {
   return out;
 }
 
-/** People's reviews on GitHub still open on the PR, as the gate's last read of it kept them. */
+/** Open reviews from the gate’s last read and any local conversations still blocking the change. */
 async function openOf(tx: Tx, pr: string): Promise<PersonFinding[]> {
-  const [row] = await tx<{ data: PersonFinding[] }[]>`select data from review_people where pr_key = ${prKey(pr)}`;
-  return Array.isArray(row?.data) ? row.data : [];
+  return (await peopleOf(tx, pr))?.open ?? [];
 }
 
 /**

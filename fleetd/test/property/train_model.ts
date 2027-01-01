@@ -1,11 +1,12 @@
 // A model of the merge train's world for property tests (train_model.test.ts): the real Train, over the fake GitHub
 // of train_kit.ts (a real bare git origin) and its fake host, driven by a list of events: writers' pushes, a CI result
 // on any head the train asked about, the `hold` label on and off, a person merging by hand, main moving on (in
-// conflict or not, and once inside the window between the train's last check and its merge), review findings, and a
-// hub restart on the same store, between passes or as a crash at any GitHub write the train makes. The train waits for
-// CI inside its own sleeps, so each sleep is where the next event happens, as events come while it waits. Once the
-// events run out, CI ends: every head still in CI finishes (red where its tree has FAIL.txt) and the train runs until
-// nothing moves. The rules are checked at each merge the train makes and once at the end (`Model.violations`).
+// conflict or not, and once inside the window between the train's last check and its merge), a review that takes its
+// time or has findings, and a hub restart on the same store, between passes or as a crash at any GitHub write the train
+// makes. The train waits for CI inside its own sleeps, so each sleep is where the next event happens, as events come
+// while it waits. Once the events run out, CI ends: every head still in CI finishes (red where its tree has FAIL.txt)
+// and the train runs until nothing moves. The rules are checked at each merge the train makes and once at the end
+// (`Model.violations`).
 import { batchHeads } from "../../src/hub/train/text.ts";
 import { Train, type TrainOptions } from "../../src/hub/train/service.ts";
 import type { MergeMode } from "../../src/shared/contracts.ts";
@@ -31,6 +32,8 @@ export type Op =
   | { k: "window" }
   /** PR `pr`'s review finds blocking findings (or they are resolved). */
   | { k: "review"; pr: number; blocking: boolean }
+  /** PR `pr`'s reviewer is at work from here on, until a `review` ends it: its CI and main go on meanwhile. */
+  | { k: "reviewing"; pr: number }
   /** The hub restarts between passes, on the same store. */
   | { k: "restart" }
   /** The hub dies at the `at`-th next write the train makes to GitHub, before or after GitHub did it. */
@@ -64,7 +67,11 @@ export class Model {
   private window = false;
   private i = 0;
   private sleeps = 0;
-  private restarts = 0;
+  restarts = 0;
+  interrupt?: (args: string[], write: boolean) => "before" | "after" | undefined;
+  /** A shared landing case can intervene during CI and choose the result from the actual tree. */
+  duringCi?: () => void;
+  result?: (sha: string) => Ci;
   /** CI on each commit the train asked about, by sha, in the order it first asked. */
   private readonly ci = new Map<string, { run: number; attempts: Attempt[] }>();
   private jobs = 0;
@@ -78,6 +85,10 @@ export class Model {
   readonly untested: [number, string][] = [];
   /** Each merged commit the train watches, and whether as untested. */
   private readonly watched = new Map<string, boolean>();
+  /** The PRs whose reviewer is still at work. */
+  private readonly atWork = new Set<number>();
+  /** Each patch a review passed, including whitespace, from the head it was given. */
+  private readonly passed = new Set<string>();
   /** Each `change.ci_failed`, as [pr, head]. */
   readonly reds: [number, string][] = [];
 
@@ -95,6 +106,13 @@ export class Model {
     k.gh.runs = (sha) => this.runs(sha);
     // Every file but person/ merges itself; one under person/ waits for a person.
     k.host.who = { merges: "people", rules: { itself: ["**"], person: ["person/**"] } };
+    const review = k.gate.review.bind(k.gate);
+    k.gate.review = async (c) => {
+      if (this.atWork.has(c.prNumber)) return { kind: "pending" };
+      const verdict = await review(c);
+      if (verdict.kind === "ready") this.passed.add(`${c.prNumber} ${this.patch(c.headSha)}`);
+      return verdict;
+    };
     const append = k.host.appendEvent.bind(k.host);
     k.host.appendEvent = (r, type, summary, data) => {
       if (type === "change.state") {
@@ -147,8 +165,11 @@ export class Model {
             return NEVER;
           }
           this.apply(op);
-        } else this.endCi();
-        await Bun.sleep(0);
+        } else {
+          this.duringCi?.();
+          this.endCi();
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
         if (gen !== this.gen) return NEVER;
       },
     };
@@ -204,8 +225,9 @@ export class Model {
           this.k.commitMain({ [`window-${this.i}.txt`]: "moved\n" });
           this.trace.push("  main moved inside the merge window");
         }
-        if (write && this.armed && --this.armed.left <= 0) {
-          const { done } = this.armed;
+        const interrupt = this.interrupt?.(args, write);
+        if (interrupt || (write && this.armed && --this.armed.left <= 0)) {
+          const done = interrupt ? interrupt === "after" : this.armed!.done;
           this.armed = undefined;
           if (done) {
             const out = await gh.run(args);
@@ -230,17 +252,20 @@ export class Model {
   }
 
   /**
-   * Before the train's merge of `sha` as PR `n`: its own CI green, and no member held or waiting for a person. In
-   * "Merge, then verify" too: the model names no check to leave for after the merge, so `ci` gates both modes.
+   * Before the train's merge of `sha` as PR `n`: its own CI green, and no member held, waiting for a person or with a
+   * patch no review passed. In "Merge, then verify" too: the model names no check to leave for after the merge, so
+   * `ci` gates both modes.
    */
   private merging({ n, sha }: { n: number; sha: string }): void {
     const ci = this.ci.get(sha);
     const last = ci?.attempts.at(-1);
-    if (!last || !GREEN.includes(last.result)) this.violations.push(`merged #${n} at ${sha.slice(0, 12)} without its CI green (${last?.result ?? "no CI"})`);
+    if (!this.k.gh.noCi && (!last || !GREEN.includes(last.result))) this.violations.push(`merged #${n} at ${sha.slice(0, 12)} without its CI green (${last?.result ?? "no CI"})`);
     for (const m of this.members(n)) {
       const p = this.k.gh.pulls.get(m)!;
       if (p.labels.includes("hold")) this.violations.push(`merged #${m}, held by its hold label`);
       if (this.person(m)) this.violations.push(`merged #${m}, which waits for a person`);
+      const head = m === n ? sha : this.k.gh.headOf(p.branch)!;
+      if (!this.passed.has(`${m} ${this.patch(head)}`)) this.violations.push(`merged #${m} at ${head.slice(0, 12)}, a patch no review passed`);
     }
   }
 
@@ -259,6 +284,11 @@ export class Model {
     list.push(how);
     this.landings.set(pr, list);
     this.trace.push(`  #${pr} landed: ${how.slice(0, 40)}`);
+  }
+
+  /** The exact diff a reviewer would see against main at this step. */
+  private patch(sha: string): string {
+    return git(this.k.origin, ["diff", "--binary", "--full-index", `main...${sha}`]);
   }
 
   /** Whether PR `n` changes a file under person/ (each of its heads does, or none). */
@@ -295,7 +325,7 @@ export class Model {
   }
 
   /** CI on `sha`, started now if it hasn't: a push starts it, and so does the train's first read of a commit it made. */
-  private started(sha: string): { run: number; attempts: Attempt[] } {
+  started(sha: string): { run: number; attempts: Attempt[] } {
     let ci = this.ci.get(sha);
     if (!ci) {
       ci = { run: 500 + this.ci.size, attempts: [{ job: ++this.jobs }] };
@@ -338,7 +368,7 @@ export class Model {
 
   /** CI ends: every head in CI finishes, red where its tree has FAIL.txt. */
   private endCi(): void {
-    for (const [sha, a] of this.pending()) a.result = gitOut(this.k.origin, ["cat-file", "-e", `${sha}:FAIL.txt`]) !== undefined ? "failure" : "success";
+    for (const [sha, a] of this.pending()) a.result = this.result?.(sha) ?? (gitOut(this.k.origin, ["cat-file", "-e", `${sha}:FAIL.txt`]) !== undefined ? "failure" : "success");
   }
 
   private open(pr: number): boolean {
@@ -394,11 +424,15 @@ export class Model {
         return;
       case "review": {
         const c = this.train.records.latestFor(REPO, op.pr);
+        this.atWork.delete(op.pr);
         if (!c) return;
         if (op.blocking) k.gate.blocking.add(c.changeId);
         else k.gate.blocking.delete(c.changeId);
         return;
       }
+      case "reviewing":
+        this.atWork.add(op.pr);
+        return;
       case "crash":
         this.armed = { left: op.at, done: op.done };
         return;
@@ -426,7 +460,7 @@ export class Model {
     // crash leaves nothing of it running beside the next: the nightly's seed 2130654166 had a dead pass move a PR to
     // merging after the restarted train took it, and it sat there.
     if (this.settled < this.gen) {
-      await Bun.sleep(0);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       this.settled = this.gen;
     }
     const t = this.train;
@@ -440,11 +474,17 @@ export class Model {
     return out === "crashed" ? true : out;
   }
 
+  /** A submission interrupted by a restart is retried on the same store. */
+  async enqueue(n: number): Promise<void> {
+    const submit = () => this.train.enqueue(PROJECT, { taskId: `T${n}`, prUrl: `https://github.com/${REPO}/pull/${n}` });
+    if (await Promise.race([submit(), this.crashed]) === "crashed") await submit();
+  }
+
   /** Runs the events, then CI ends and the train runs until nothing moves; then checks the end state. */
   async run(): Promise<void> {
     const k = this.k;
     this.setup.prs.forEach((p, i) => this.push(i + 1, p.fail, p.shared));
-    for (let n = 1; n <= this.setup.prs.length; n++) await this.train.enqueue(PROJECT, { taskId: `T${n}`, prUrl: `https://github.com/${REPO}/pull/${n}` });
+    for (let n = 1; n <= this.setup.prs.length; n++) await this.enqueue(n);
     while (this.i < this.ops.length) {
       const op = this.ops[this.i++]!;
       if (op.k === "step") {
@@ -454,9 +494,10 @@ export class Model {
     }
     this.trace.push("CI ends");
     this.armed = undefined;
+    this.atWork.clear();
     let quiet = 0;
     for (let n = 0; n < 60 && quiet < 3; n++) {
-      this.endCi();
+      if (n > 0 || !this.duringCi) this.endCi();
       const took = await this.step();
       // Waits measured in minutes (a label's hold, a re-run's backoff) run out between passes.
       k.clock.ms += 6 * 60_000;

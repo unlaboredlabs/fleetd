@@ -23,14 +23,14 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useIsFocused, useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackNavigationOptions, NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentRef } from "react";
-import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
+import { ActionSheetIOS, ActivityIndicator, Alert, AppState, FlatList, Keyboard, Linking, Modal, PixelRatio, Platform, Pressable, StyleSheet, Text, TextInput, View, type HostInstance, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ListViewToken, type ViewStyle } from "react-native";
 import { KeyboardChatScrollView, KeyboardEvents, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import { dockShift } from "../ui/dockShift";
 import { KeyboardDock } from "../ui/KeyboardDock";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { capsuleOf, findPinsShown } from "../messagePins";
-import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, isBotRelay, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
+import { agentName, answersOf, directReplyOf, farFailure, farOpening, farStep, foldedRunOf, foldScrollTarget, isBotRelay, needsOlderToFill, shownWindow, windowChat, aimOf, barHeld, offsetTo, AT_NEWEST, attachmentBubbles, bubbleTime, foldPictures, sentStrip, type Picture, cardOf, arrivedSince, fullTime, holdFrom, landingOf, olderOffset, outgoing, partBubbles, quoteOf, replyOf, returnOffset, sameRow, seenSeq, selectThread, sendNote, sendStays, sentSays, sendWait, streamingAt, timeLine, typedOffset, unmarked, viaNote, type Answers, type Bubble as BubbleData, type ThreadRow } from "../chatView";
 import { mineOf, archivedWords, arrivalsOf, deletedWords, ENTER_MS, isArchived, messagePlaceholder, chatItems, blockedStatus, holds, leadRun, onlyHello, leadStart, pickTransientStatus, replied, rowKeyOf, showBlock, stoppedOf, transientStatusExpiryMs, useOwnTurn, useWakeHold, type Arrival, type Arrivals, type AttachmentRef, type ChatMention, type ChatMentionOrigin, type TransientStatus, type Wake, type ChatMessagePin, type BotState, type ChatItem, type CommandApprovalItem, type HumanRequest, type ProjectSummary, type SecretRequestItem, proposal, connectedLine, type Proposal, QUESTIONS_DISMISS } from "../desktop";
 import { shallowEqual, useHubMeta, useHubSelect, useSession, type RootParams } from "../hubContext";
 import { keptRunning } from "../machines";
@@ -43,7 +43,10 @@ import { chatStatus } from "../chatStatus";
 import { chatStarters, isPutAway } from "../chatView";
 import { useHubWord } from "./linkHeader";
 import { useCanStop } from "../stopProbe";
-import { dispatchPrefs, getPrefs } from "../prefsStore";
+import { dispatchPrefs, getPrefs, usePrefs } from "../prefsStore";
+import { initialComposerHeight, listButtonLabel, otherBotDot, shouldGlideRows, type OtherBotDot } from "../drawer";
+import { useDrawerActions, useDrawerActive } from "../ui/drawerGesture";
+import { ListBarImage, ListMenuIcon } from "../ui/ListBarImage";
 import type { DraftReply } from "../drafts";
 import { changeDraft } from "../draftsStore";
 import { askOf, chatScreens, inChat } from "../screen";
@@ -86,7 +89,7 @@ import { StatusBarTap } from "../ui/StatusBarTap";
 import { arrivedReplies, bubbleActions, bubbleLabel, spokenText } from "../spoken";
 import { BotCard } from "./BotCard";
 import { ApprovalCard, ApprovalOutcomeLine } from "./ApprovalCard";
-import { BotRelayRow } from "./BotRelay";
+import { BotRelayRow, openRelayRun, RelayRunLine, useOpenRelayRuns } from "./BotRelay";
 import { ArtifactCard, LinkedReports, ReportsList } from "./artifacts/ArtifactCard";
 import { listArtifacts, touchesArtifacts } from "./artifacts/api";
 import { oneWait, Typing, type TypedCard } from "../ui/typing";
@@ -165,6 +168,7 @@ interface ThreadActions {
   readonly openBot: (key: Key, messageId?: string) => void;
   /** Stable mention tap handler passed into React.memo(Markdown) so bubbles never lose memoization. */
   readonly openMention: (mention: BubbleMention) => void;
+  readonly folding: (rowId: string) => void;
 }
 
 export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "Chat">) {
@@ -175,10 +179,13 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Opened again after the app was closed: drawn where it was scrolled to from its first frame (cache.ts OpenChat).
   const [reopened] = useState(route.params.at);
   const insets = useSafeAreaInsets();
-  // Beside the list (src/split.ts), a chat straight on Home has nothing to go back to: the list picks another.
+  // Beside the list (side-by-side on wide windows, or swipe-aside drawer on narrow phones), a chat straight on Home has
+  // nothing to go back to: in wide mode the list stays visible; in narrow drawer mode a button opens the list.
   const beside = useBeside();
-  const wide = beside !== null;
+  const wide = beside?.wide === true;
   const besideList = beside !== null && onHome(navigation.getState().routes, navigation.getState().routes.findIndex((r) => r.key === route.key));
+  const drawer = useDrawerActions();
+  const showListButton = besideList && !wide && drawer !== null;
 
   // Narrow selector: Chat ONLY re-renders when THIS chat's own data or hub connection changes, never on other bots/orders/requests.
   // Returns ONLY primitives or stable store references (never freshly allocated objects) so useSyncExternalStore snapshots are idempotent.
@@ -317,7 +324,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   const asking = screens?.filter((s) => inChat(s) && !asked.has(askOf(s))) ?? [];
   if (asking.length > 0) setAsked(new Set([...asked, ...asking.map(askOf)]));
   const screenTimes = useMemo(() => (win !== undefined ? [] : chatScreens(screens, asked)), [screens, asked, win]);
-  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder), [worked, unreadFrom, me, screenTimes, chat.hasOlder]);
+  const openRuns = useOpenRelayRuns();
+  const thread = useMemo(() => selectThread(worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns), [worked, unreadFrom, me, screenTimes, chat.hasOlder, openRuns]);
   const { newestFirst, openAsks, openWords, arrivalItems, linksReports } = useMemo(() => thread(items), [items, thread]);
   // A bot someone else deleted keeps its chat open, under its name, until you go back: the composer's place says who.
   const deletedBy = slice?.deletedBy;
@@ -408,8 +416,17 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // with Messages' chevron, as Messages' does there.
   useLayoutEffect(() => {
     if (Platform.OS !== "ios") return;
-    navigation.setOptions(inStrip ? stripBar(t, () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />, wide ? undefined : openInfo) : { headerShown: false });
-  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, titleStop]);
+    navigation.setOptions(
+      inStrip
+        ? stripBar(
+            t,
+            () => <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} strip={strip} more={wide} onPress={openInfo} />,
+            wide ? undefined : openInfo,
+            showListButton,
+          )
+        : { headerShown: false },
+    );
+  }, [navigation, chatKey, inStrip, stripLeft, stripRight, t, title, status, busy, project?.avatar, bot, openInfo, wide, showListButton, titleStop]);
   // Android's stack draws the bar.
   useEffect(() => {
     if (Platform.OS === "ios") return;
@@ -421,7 +438,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [navigation, chatKey, title, status, busy, project?.avatar, bot, openInfo, titleStop]);
 
   const list = useRef<FlatList<ThreadRow>>(null);
-  const [composerHeight, setComposerHeight] = useState(60);
+  const [composerHeight, setComposerHeight] = useState(() => initialComposerHeight(insets.bottom));
   // What you're writing here is the composer's (its draft, drafts.ts), so a letter typed draws the composer, not the
   // thread; a bubble's Reply sets the draft's quote, and a send brings it.
   const [selecting, setSelecting] = useState<string | null>(null);
@@ -481,12 +498,26 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   // Where it's scrolled to, and how far it goes, for the status bar's tap: the length as the content grows (a chat
   // opened at its newest end never scrolls, and older pages come in without a scroll).
   const scrolled = useRef({ y: 0, length: 0, at: 0 });
+  const [contentHeight, setContentHeight] = useState(0);
+  const filledFrom = useRef<string | undefined>(undefined);
   const drawn = useRef({ shown: false, page: false, sends: -1 });
   const onContentSize = (_width: number, length: number) => {
     scrolled.current = { ...scrolled.current, length };
+    setContentHeight((prev) => (Math.abs(prev - length) < 1 ? prev : length));
     if (newestFirst.length > 0) markFirstScreenPainted();
     if (perfOn) chatDrawn(drawn.current, chatKey, chat, newestFirst.length, sends?.length ?? 0);
   };
+  // If the loaded page folds shorter than the screen (e.g. mostly folded bot-to-bot runs) while older messages exist,
+  // FlatList's onEndReached may not fire on its own; fetch older pages until the viewport is filled.
+  const oldestSeq = chat.messages[0]?.seq;
+  useEffect(() => {
+    if (oldestSeq === undefined) return;
+    const mark = `${chatKey}:${String(oldestSeq)}`;
+    if (filledFrom.current === mark) return;
+    if (!needsOlderToFill(contentHeight, height, chat, win !== undefined || olderError !== undefined)) return;
+    filledFrom.current = mark;
+    void session.loadOlder(chatKey);
+  }, [contentHeight, height, chat.loaded, chat.hasOlder, chat.loadingOlder, win, olderError, oldestSeq, session, chatKey]);
   // Set by a send until the thread reaches the newest end, or the reader takes it with a drag.
   const following = useRef(false);
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -573,18 +604,36 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     return () => sub.remove();
   }, []);
   const [placed, setPlaced] = useState(reopened !== undefined);
+  const drawerOpenRef = useRef(drawer?.isOpen() === true);
   const reading = placed && focused && active;
   const lastSeq = chatState?.lastSeq;
   useEffect(() => {
-    if (reading && atNewest && lastSeq !== undefined && chat.loaded) dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
-  }, [reading, atNewest, lastSeq, chat.loaded, chatKey]);
+    if (reading && !drawerOpenRef.current && session.openKey === chatKey && atNewest && lastSeq !== undefined && chat.loaded) {
+      dispatchPrefs({ t: "read", key: chatKey, seq: lastSeq });
+    }
+  }, [reading, atNewest, lastSeq, chat.loaded, chatKey, session]);
   const onScreen = useRef<readonly ThreadRow[]>([]);
-  const seen = useRef({ reading, chatKey, windowed: win !== undefined });
-  seen.current = { reading, chatKey, windowed: win !== undefined };
+  const seen = useRef({ reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded });
+  seen.current = { reading, chatKey, windowed: win !== undefined, atNewest, lastSeq, loaded: chat.loaded };
   const readSeen = useCallback(() => {
+    if (drawerOpenRef.current || session.openKey !== seen.current.chatKey) return;
     const seq = seenSeq(onScreen.current);
     if (seen.current.reading && seq !== undefined) dispatchPrefs({ t: "read", key: seen.current.chatKey, seq });
-  }, []);
+  }, [session]);
+  // Pause mark-as-read while the swipe-aside drawer covers this chat, and flush reads only when returning to this
+  // chat — without re-rendering Chat or its FlatList on drawer motion.
+  useEffect(() => {
+    drawerOpenRef.current = drawer?.isOpen() === true;
+    if (drawer === null) return;
+    return drawer.subscribeOpen((open, leaving) => {
+      drawerOpenRef.current = open;
+      if (!open && !leaving && session.openKey === seen.current.chatKey) {
+        readSeen();
+        const s = seen.current;
+        if (s.reading && s.atNewest && s.lastSeq !== undefined && s.loaded) dispatchPrefs({ t: "read", key: s.chatKey, seq: s.lastSeq });
+      }
+    });
+  }, [drawer, readSeen, session]);
   // FlatList takes these once.
   const onViewable = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     onScreen.current = viewableItems.map((v) => v.item as ThreadRow);
@@ -618,6 +667,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     aimAt(at, aim.current);
     return true;
   };
+
+  // Folding can remove the cell iOS was holding. Wait for the shorter list's layout so scrollToIndex
+  // uses the line's new position instead of estimating it from the tall messages that just disappeared.
+  const folding = useRef<string | null>(null);
+  useEffect(() => {
+    const id = folding.current;
+    if (id === null) return;
+    folding.current = null;
+    scrollToRow((row) => row.id === id, 0.5, false);
+  }, [contentHeight]);
 
   // Opened with unread messages: land on the first of them, its bar just under the bar over the thread, rather than at
   // the very bottom. Opened at a message (a search hit) or an approval (its notification tapped, again too, while the
@@ -684,9 +743,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     }
     // Landed on in a window just read: drawn there at once, as the thread around it is new.
     const fresh = found !== undefined && win?.at === found;
+    const target = found;
+    if (target !== undefined) {
+      const run = foldedRunOf(newestFirst, target);
+      if (run !== undefined) {
+        openRelayRun(run);
+        return;
+      }
+    }
     const first = landed.current === null;
     landed.current = wanted;
-    const target = found;
     if (target === undefined && !first) {
       setAwayFrom(null);
       toNewest();
@@ -743,9 +809,33 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   }, [joining]);
   const hold = useMemo(() => (held === undefined ? undefined : { minIndexForVisible: held }), [held]);
   // At the newest end the rows make room for a new bubble, or the reply growing, on its spring, as it rides up with
-  // them. Not while held still: the list keeps its place there, and a row moving to its new place would slide.
+  // them. Not while held still, before the first live page is in, or while the drawer sheet is closing: otherwise
+  // switching chats or reconciling cached history would slide rows vertically during the close motion.
+  const [glideSettled, setGlideSettled] = useState(false);
+  useEffect(() => {
+    if (glideSettled || !chat.loaded) return;
+    let raf = 0;
+    const arm = () => {
+      if (raf !== 0) return;
+      raf = requestAnimationFrame(() => setGlideSettled(true));
+    };
+    if (drawer === null || !drawer.isActive()) {
+      arm();
+      return () => {
+        if (raf !== 0) cancelAnimationFrame(raf);
+      };
+    }
+    const off = drawer.subscribeActive((active) => {
+      if (!active) arm();
+    });
+    return () => {
+      off();
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
+  }, [glideSettled, chat.loaded, drawer]);
   const spring = glideOf(newestFirst);
   const rowsGlide = useMemo(() => glide(spring), [spring]);
+  const glideEnabled = shouldGlideRows({ reduce, held: hold !== undefined, loaded: chat.loaded, settled: glideSettled });
 
   // What you send shows at once, as in Messages, at the newest end; a reply from further up keeps the place, so the
   // next older bubble can be answered too. A quick answer leaves the composer's banner for what you type.
@@ -800,8 +890,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
   };
 
   // What the actions read, as of the last draw.
-  const now = useRef({ items, title, send, scrollToRow, chatKey, closeWindow, beside });
-  now.current = { items, title, send, scrollToRow, chatKey, closeWindow, beside };
+  const now = useRef({ items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside });
+  now.current = { items, newestFirst, newestEnd, title, send, scrollToRow, chatKey, closeWindow, beside };
   // A jump to a message further back than the chat holds: made once the thread has drawn it (the
   // page around it read first, chatView.ts FarWindow). One that can't be read is said, and the thread stays where it was.
   const jumping = useRef<string | null>(null);
@@ -810,6 +900,11 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
     if (to === null) return;
     const far = opening?.at === to;
     if (far && farOpening(opening)) return;
+    const run = foldedRunOf(newestFirst, to);
+    if (run !== undefined) {
+      openRelayRun(run);
+      return;
+    }
     jumping.current = null;
     const there = () => setMoving(false);
     if (scrollToRow((r) => r.t === "item" && r.item.message?.messageId === to, 0.5, !far && !reduce, far ? there : undefined)) return void setLit(to);
@@ -829,7 +924,16 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       },
       selectText: setSelecting,
       openImage: setImage,
+      folding: (rowId) => {
+        folding.current = foldScrollTarget(rowId, scrolled.current.y, now.current.newestEnd());
+      },
       jumpTo: (messageId) => {
+        const run = foldedRunOf(now.current.newestFirst, messageId);
+        if (run !== undefined) {
+          jumping.current = messageId;
+          openRelayRun(run);
+          return;
+        }
         if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === messageId, 0.5)) return setLit(messageId);
         const key = now.current.chatKey;
         const chat = session.state.chats[key];
@@ -894,6 +998,12 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
       openBot: (targetKey, targetMessageId) => {
         if (targetKey === now.current.chatKey) {
           if (targetMessageId !== undefined) {
+            const run = foldedRunOf(now.current.newestFirst, targetMessageId);
+            if (run !== undefined) {
+              jumping.current = targetMessageId;
+              openRelayRun(run);
+              return;
+            }
             if (now.current.scrollToRow((r) => r.t === "item" && r.item.message?.messageId === targetMessageId, 0.5)) return setLit(targetMessageId);
             const chatNow = session.state.chats[targetKey];
             jumping.current = targetMessageId;
@@ -1070,7 +1180,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             <Animated.FlatList
               ref={list}
               inverted
-              {...(reduce || hold !== undefined ? {} : { itemLayoutAnimation: rowsGlide })}
+              {...(glideEnabled ? { itemLayoutAnimation: rowsGlide } : {})}
               style={moving ? styles.hidden : undefined}
               onLayout={(e) => setHeight(e.nativeEvent.layout.height)}
               onContentSizeChange={onContentSize}
@@ -1093,6 +1203,9 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
               contentContainerStyle={[styles.list, { minWidth: threadLeast(paneWidth) }]}
               contentInsetAdjustmentBehavior="never"
               automaticallyAdjustKeyboardInsets={false}
+              // A chat mounted while the drawer slides away can keep iOS's inset for the offscreen part.
+              // The list already clears the Duo strip, and we inset the indicator for both bars below.
+              automaticallyAdjustsScrollIndicatorInsets={false}
               keyboardDismissMode="interactive"
               keyboardShouldPersistTaps="handled"
               scrollIndicatorInsets={{ top: composerHeight, bottom: top }}
@@ -1136,7 +1249,7 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
             fallback={<LinearGradient pointerEvents="none" colors={topFade.colors} locations={topFade.locations} style={[styles.topFade, { height: topFade.height }]} />}
           >
             {inStrip ? null : (
-              <ChatBar top={barTop} onBack={goBack} onInfo={openInfo}>
+              <ChatBar top={barTop} onBack={goBack} listButton={showListButton ? <ListBarButton chatKey={chatKey} onPress={drawer.open} /> : undefined} onInfo={openInfo}>
                 <ChatTitle chatKey={chatKey} picture={project} bot={bot} title={title} status={status} busy={busy} onStop={titleStop} onPress={openInfo} />
               </ChatBar>
             )}
@@ -1211,6 +1324,8 @@ export function Chat({ navigation, route }: NativeStackScreenProps<RootParams, "
           </EdgeEffect>
         </KeyboardDock>
       </View>
+      {Platform.OS === "ios" && inStrip && showListButton ? <StripListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} onInfo={openInfo} /> : null}
+      {Platform.OS === "android" && showListButton ? <AndroidListSync chatKey={chatKey} navigation={navigation} onPress={drawer.open} /> : null}
       {focused ? <StatusBarTap onTap={olderByAScreen} /> : null}
       <SelectText text={selecting} onClose={() => setSelecting(null)} />
       <PinnedSheet
@@ -1298,33 +1413,155 @@ function Starters({ starters, onPick, style }: { starters: readonly string[]; on
 }
 
 /**
- * iOS's bar over the thread (chatOptions): glass back and Info buttons either side of the title, as the stack's own.
- * No `onBack` beside the list (src/split.ts), where the chat has nothing behind it: its room stays, the title centred.
- * Not in the Duo's side-strip poses, where iOS's own bar holds them (stripBar).
+ * iOS's bar over the thread (chatOptions): glass list (or back) and Info buttons either side of the title, as the
+ * stack's own. No left button beside the list on wide windows (src/split.ts): its room stays, the title centred.
+ * Not in the Duo's side-strip poses, where iOS's own bar holds them (stripBar + StripListSync).
  */
-function ChatBar({ top, onBack, onInfo, children }: { top: number; onBack: (() => void) | undefined; onInfo: () => void; children: ReactNode }) {
+function ChatBar({ top, onBack, listButton, onInfo, children }: { top: number; onBack: (() => void) | undefined; listButton?: ReactNode; onInfo: () => void; children: ReactNode }) {
   return (
     <View style={[styles.bar, { top }]} pointerEvents="box-none">
-      {onBack === undefined ? <View style={styles.barButton} /> : <BarButton label="Back" symbol="chevron.left" onPress={onBack} />}
+      {listButton !== undefined ? listButton : onBack === undefined ? <View style={styles.barButton} /> : <BarButton label="Back" symbol="chevron.left" onPress={onBack} />}
       {children}
       <BarButton label="Info" symbol="info.circle" onPress={onInfo} />
     </View>
   );
 }
 
+/** Narrow subscriber for the chat bar's unread/waiting dot so other bots' activity never re-renders the chat thread. */
+const useOtherBotDot = (chatKey: Key): OtherBotDot => {
+  const prefs = usePrefs();
+  return useHubSelect((state) => otherBotDot(state, prefs, chatKey));
+};
+
+/** Glass button on normal iPhones that opens the swipe-aside bot list, with its unread/waiting dot on the lines as on the Duo. */
+function ListBarButton({ chatKey, onPress }: { chatKey: Key; onPress: () => void }) {
+  const t = useTheme();
+  const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
+  return (
+    <Glass interactive style={styles.barButton}>
+      <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} style={styles.barHit} onPress={onPress}>
+        <ListMenuIcon ink={t.label} dotColor={dotColor} />
+      </Pressable>
+    </Glass>
+  );
+}
+
+/**
+ * Keeps the folded iPhone Duo's right-hand control strip populated with the Chats list button (above Info), using a
+ * crisp SF Symbol when quiet and a synchronously decoded data: PNG when another bot's unread/waiting dot shows.
+ * Clears both right-rail items while the swipe-aside drawer is open so theme or badge updates never re-attach them
+ * over the exposed chat strip.
+ */
+function StripListSync({
+  chatKey,
+  navigation,
+  onPress,
+  onInfo,
+}: {
+  chatKey: Key;
+  navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"];
+  onPress: () => void;
+  onInfo: () => void;
+}) {
+  const t = useTheme();
+  const drawerActive = useDrawerActive();
+  const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
+  const imgKey = dotColor === undefined ? undefined : `${t.label}|${dotColor}`;
+  const [drawn, setDrawn] = useState<{ readonly key: string; readonly uri: string } | undefined>(undefined);
+  const uri = imgKey !== undefined && drawn?.key === imgKey ? drawn.uri : undefined;
+  const onImage = useCallback(
+    (next: string) => {
+      if (imgKey !== undefined) setDrawn({ key: imgKey, uri: next });
+    },
+    [imgKey],
+  );
+
+  useLayoutEffect(() => {
+    if (drawerActive) {
+      navigation.setOptions({
+        headerBackVisible: false,
+        unstable_headerLeftItems: () => [],
+        unstable_headerRightItems: () => [],
+      });
+      return;
+    }
+    const label = listButtonLabel(dot);
+    navigation.setOptions({
+      headerBackVisible: false,
+      unstable_headerLeftItems: () => [
+        {
+          type: "button",
+          label: "Chats",
+          icon: uri !== undefined ? { type: "image", source: { uri, scale: PixelRatio.get() }, tinted: false } : { type: "sfSymbol", name: "line.3.horizontal" },
+          accessibilityLabel: label,
+          onPress,
+        },
+      ],
+      unstable_headerRightItems: () => [
+        {
+          type: "button",
+          label: "Info",
+          icon: { type: "sfSymbol", name: "info.circle" },
+          accessibilityLabel: "Info",
+          onPress: onInfo,
+        },
+      ],
+    });
+  }, [navigation, drawerActive, dot, uri, onPress, onInfo]);
+
+  if (dotColor === undefined || uri !== undefined) return null;
+  return <ListBarImage ink={t.label} dotColor={dotColor} onImage={onImage} />;
+}
+
+/** Android header button to open the swipe-aside bot list, with its unread/waiting dot on the lines. */
+function AndroidListSync({ chatKey, navigation, onPress }: { chatKey: Key; navigation: NativeStackScreenProps<RootParams, "Chat">["navigation"]; onPress: () => void }) {
+  const t = useTheme();
+  const dot = useOtherBotDot(chatKey);
+  const dotColor = dot === "warning" ? t.warning : dot === "accent" ? t.accentFill : undefined;
+  useEffect(() => {
+    navigation.setOptions({
+      headerBackVisible: false,
+      headerLeft: () => (
+        <Pressable accessibilityRole="button" accessibilityLabel={listButtonLabel(dot)} hitSlop={8} onPress={onPress} style={styles.androidListBtn}>
+          <ListMenuIcon ink={t.label} dotColor={dotColor} size={26} />
+        </Pressable>
+      ),
+    });
+    return () => {
+      navigation.setOptions({ headerLeft: () => null });
+    };
+  }, [navigation, dot, dotColor, onPress, t.label]);
+  return null;
+}
+
 /**
  * The chat's bar in the Duo's side-strip poses: iOS's own, see-through over the thread, the title capsule in it, its
- * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. Beside the
- * list, App.tsx hides its Back.
+ * Back and an Info button (`onInfo`; none beside the list), which iOS stands in the strip under the status. When
+ * `managedByStripSync` is true (folded Duo drawer), `StripListSync` owns both left and right rail items so theme
+ * updates never re-attach them over an open drawer; otherwise we explicitly clear `unstable_headerLeftItems` so
+ * unfolding to wide mode removes the folded list button.
  */
-export const stripBar = (t: Palette, headerTitle: () => ReactNode, onInfo: (() => void) | undefined): NativeStackNavigationOptions => ({
+export const stripBar = (
+  t: Palette,
+  headerTitle: () => ReactNode,
+  onInfo: (() => void) | undefined,
+  managedByStripSync = false,
+): NativeStackNavigationOptions => ({
   headerShown: true,
   headerTransparent: true,
   headerShadowVisible: false,
   headerTintColor: t.label,
   headerBackButtonDisplayMode: "minimal",
   headerTitle,
-  unstable_headerRightItems: () => (onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }]),
+  ...(managedByStripSync
+    ? {}
+    : {
+        unstable_headerLeftItems: () => [],
+        unstable_headerRightItems: () =>
+          onInfo === undefined ? [] : [{ type: "button", label: "Info", icon: { type: "sfSymbol", name: "info.circle" }, accessibilityLabel: "Info", onPress: onInfo }],
+      }),
 });
 
 /** One of the bar's glass buttons. */
@@ -1460,6 +1697,7 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
     );
   }
   if (row.t === "screen") return <ScreenRow chatKey={chatKey} sessionId={row.sessionId} />;
+  if (row.t === "relayRun") return <RelayRunLine run={row.run} open={row.open} afterRelay={row.afterRelay === true} onFold={() => actions.folding(row.id)} />;
   const litStyle = lit ? [styles.litRow, { backgroundColor: t.accentSoft }] : undefined;
   if (row.side === "them" && isBotRelay(row.item)) {
     const messageId = row.item.message?.messageId;
@@ -1473,8 +1711,6 @@ const RowView = memo(function RowView({ row, chatKey, title, project, simple, me
       <BotRelayRow
         item={row.item}
         afterRelay={row.afterRelay === true}
-        relays={row.relays}
-        lit={lit}
         more={more}
         onSelectText={actions.selectText}
         onOpenArtifact={(name, version) => actions.openArtifact(name, version)}
@@ -2590,6 +2826,7 @@ const styles = StyleSheet.create({
   bar: { position: "absolute", left: 12, right: 12, height: BAR_BUTTON, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 22 - BAR_BUTTON / 2 },
   barButton: { width: BAR_BUTTON, height: BAR_BUTTON, borderRadius: BAR_BUTTON / 2 },
   barHit: { flex: 1, alignItems: "center", justifyContent: "center" },
+  androidListBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center", marginRight: space.xs },
   titleRow: { flexDirection: "row", alignItems: "stretch", gap: 6, flexShrink: 1 },
   titleShrink: { flexShrink: 1 },
   titleGlass: { borderRadius: shape.float, borderCurve: "continuous" },

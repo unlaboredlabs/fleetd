@@ -11,10 +11,15 @@ import { warnHourly } from "./warn.ts";
 
 /** The check Code Quality shows on a PR, by GitHub's docs, alone or before ` / <its job>`. */
 const QUALITY_CHECK = "CodeQL - Code Quality";
-const passed = (r: { status?: string | null; conclusion?: string | null }) => r.status === "completed" && ["success", "skipped", "neutral"].includes(r.conclusion ?? "");
+
+export function skippedChecks(runs: CheckRun[]): Checks {
+  return { kind: "red", runs: runs.map((r) => ({ ...r, name: `${r.name} (skipped)` })) };
+}
 
 /** The checks among `runs` the rules' runs come with, judged, and what of the rules hasn't passed on `sha`. Rules GitHub didn't give are waited for. */
-export async function ruledRuns(github: TrainGithub, service: Service, team: string, repo: string, base: string, sha: string, runs: CheckRun[]): Promise<{ read: Checks; missing: string[] }> {
+export async function ruledRuns(github: TrainGithub, service: Service, team: string, repo: string, base: string, sha: string, runs: CheckRun[], direct = false): Promise<{ read: Checks; missing: string[] }> {
+  const passed = (r: { status?: string | null; conclusion?: string | null }) =>
+    r.status === "completed" && (r.conclusion === "success" || (!direct && (r.conclusion === "skipped" || r.conclusion === "neutral")));
   let rules: CiRules;
   let started: HeadRun[] = [];
   try {
@@ -28,15 +33,21 @@ export async function ruledRuns(github: TrainGithub, service: Service, team: str
     return { read: { kind: "none" }, missing: [`what the rules of ${base} wait for (${hostOf(repo).name} didn't say)`] };
   }
   const found: CheckRun[] = [];
+  const skipped: CheckRun[] = [];
   const missing: string[] = [];
   for (const tool of rules.scans) {
     const scan = runs.filter((r) => r.name === tool && r.app?.slug === "github-advanced-security");
     found.push(...scan);
-    if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
+    const skips = scan.filter((r) => r.conclusion === "skipped");
+    if (direct && skips.length) skipped.push(...skips);
+    else if (scan.length === 0 || !scan.every(passed)) missing.push(`${tool} (a required scan)`);
   }
   // Each workflow's newest run for each event it started on.
   const wait = (its: HeadRun[], workflows: number, name: string) => {
     const newest = its.filter((r) => !its.some((o) => o.workflow_id === r.workflow_id && o.event === r.event && o.id > r.id));
+    for (const r of newest) {
+      if (r.conclusion === "skipped") skipped.push({ id: r.id, name, status: "completed", conclusion: "skipped" });
+    }
     found.push(...runs.filter((r) => newest.some((n) => n.id === workflowRun(r))));
     if (new Set(newest.map((r) => r.workflow_id)).size < workflows || !newest.every(passed)) missing.push(name);
   };
@@ -49,10 +60,11 @@ export async function ruledRuns(github: TrainGithub, service: Service, team: str
   if (rules.quality) {
     const quality = runs.filter((r) => r.name.startsWith(QUALITY_CHECK));
     found.push(...quality);
+    skipped.push(...quality.filter((r) => r.conclusion === "skipped"));
     if (!quality.every(passed)) missing.push(QUALITY_CHECK);
     wait(started.filter((r) => r.path === QUALITY_PATH), 1, "Code Quality (a required analysis)");
   }
   // A rule that waits for something in a shape fleetd doesn't know.
   if (rules.runs.length === 0 && rules.scans.length === 0 && !rules.quality) missing.push(`a run the rules of ${base} require`);
-  return { read: checks(found), missing };
+  return { read: direct && skipped.length ? skippedChecks(skipped) : checks(found), missing };
 }

@@ -55,6 +55,69 @@ test("a reconnect joins one operation, resumes each pipe and repeats only unconf
   expect(second.sent.at(-1)).toEqual({ t: "saved", op });
 });
 
+for (const how of ["Stop", "SIGTERM", "SIGKILL"]) for (const lost of [false, true]) test(`${how} reaches a pending command before it has taken input${lost ? ", even if its begin was lost" : ""}`, async () => {
+  const ops = new Operations();
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
+  const pipe = ops.begin(shell, () => {});
+  const begin = service.sent.at(-1)!;
+  if (begin.t !== "begin") throw new Error("no command");
+  const stopping = how === "Stop" ? ops.stop(false) : pipe.signal(how);
+  expect(service.sent.at(-1)).toMatchObject({ t: "follow", op: begin.op, interrupted: true });
+  if (lost) {
+    service.close();
+    const next = connect(ops);
+    next.send({ t: "ready", holder: 1, length: 0 });
+    expect(next.sent.at(-1)).toEqual(service.sent.at(-1));
+    next.send({ t: "unknown", op: begin.op });
+    expect(next.sent.map(m => m.t)).toEqual(["hello", "follow"]);
+  } else service.send({ t: "end", op: begin.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
+  await stopping;
+  expect(await pipe.cancelled).toBe(true);
+  expect((await pipe.end).result.how).toBe("not run");
+});
+
+test("a start that crossed the timeout still gets the signal", async () => {
+  const ops = new Operations();
+  const service = connect(ops);
+  service.send({ t: "ready", holder: 1, length: 0 });
+  const pipe = ops.begin(shell, () => {});
+  const start = service.sent.at(-1)!;
+  if (start.t !== "begin") throw new Error("no command");
+  const { op } = start;
+  pipe.signal("SIGTERM");
+  service.send({ t: "taken", op, input: 0, closed: false, seq: 0 });
+  expect(await pipe.cancelled).toBe(false);
+  expect(service.sent.slice(2)).toEqual([
+    { t: "follow", op, from: [0, 0], interrupted: true },
+    { t: "signal", op, name: "SIGTERM", seq: 1 },
+  ]);
+  service.send({ t: "end", op, output: [0, 0], result: { how: "signal", signal: "SIGTERM" } });
+  expect((await pipe.end).result).toEqual({ how: "signal", signal: "SIGTERM" });
+});
+
+test("Stop marks a pending follow without waiting for taken after reconnect", async () => {
+  const ops = new Operations();
+  const first = connect(ops);
+  first.send({ t: "ready", holder: 1, length: 0 });
+  ops.begin(shell, () => {});
+  const start = first.sent.at(-1)!;
+  if (start.t !== "begin") throw new Error("no command");
+  const { op } = start;
+  first.send({ t: "taken", op, input: 0, closed: false, seq: 0 });
+  first.send({ t: "output", op, fd: 1, at: 0 }, "done");
+  first.close();
+  const next = connect(ops);
+  next.send({ t: "ready", holder: 1, length: 0 });
+  const stopping = ops.stop(false);
+  expect(next.sent.slice(1)).toEqual([
+    { t: "follow", op, from: [4, 0] },
+    { t: "follow", op, from: [4, 0], interrupted: true },
+  ]);
+  next.send({ t: "end", op, output: [4, 0], result: { how: "exit", code: 0 } });
+  await stopping;
+});
+
 test("losing the answer to a conversation replacement repeats it from the same byte", async () => {
   const ops = new Operations();
   const first = connect(ops, (m) => m.t === "talked" ? "cut" : undefined);
@@ -125,13 +188,15 @@ test("a command exiting during input accepts a late EOF", async () => {
   expect((await pipe.end).result).toEqual({ how: "exit", code: 0 });
 });
 
-test("shutdown stops waiting for a command if the service disconnects during the stop", async () => {
+test("shutdown releases a pending timeout without retry advice if the service disconnects", async () => {
   const ops = new Operations();
   const service = connect(ops);
   service.send({ t: "ready", holder: 1, length: 0 });
-  ops.begin(shell, () => {});
+  const pipe = ops.begin(shell, () => {});
+  pipe.signal("SIGTERM");
   const shutdown = ops.stop(true);
   service.close();
   await shutdown;
+  expect(await pipe.cancelled).toBe(false);
   expect(service.sent.some(m => m.t === "saved")).toBe(false);
 });

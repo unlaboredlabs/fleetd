@@ -39,14 +39,17 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
   spec.stateFile = join(dir, "fleetd-session");
   const token = crypto.randomUUID();
   const api = new OpenCode(spec);
+  const refusalMark = crypto.randomUUID();
   return {
+    envFile: spec.opencode.commands.file,
+    refusalMark,
     conversation(privateHome, mask, ops) {
       return {
         async restore(bytes) {
           // A new server always starts empty. Never load a plugin or a database left by a previous process.
           await rm(join(privateHome, home), { recursive: true, force: true });
           await rm(spec.stateFile, { force: true });
-          const files = settings({ ...spec, systemPrompt: renderPrompt(spec) }, { url: modelUrl, token });
+          const files = settings({ ...spec, systemPrompt: renderPrompt(spec) }, { url: modelUrl, token }, refusalMark);
           for (const [file, text] of Object.entries(files)) await put(privateHome, join(home, file), text, 0o400);
           await chmod(join(privateHome, home, CONFIG_DIR), 0o500);
           if (bytes.length) {
@@ -69,7 +72,7 @@ function prepare(start: Start, dir: string, modelUrl: string): Program {
       delete env.BASH_ENV;
       // The usual endpoint relay runs on the machine. Its only destination is this pair's
       // authenticated loopback bridge to the service, after the program passed its gate.
-      const bridge = modelDoor(undefined, doors.upstream, { header: "authorization", value: "Bearer " + auth.key }, async () => true);
+      const bridge = modelDoor(undefined, doors.upstream, { header: "authorization", value: "Bearer " + auth.key }, () => ({ send: Promise.resolve(true), saved: Promise.resolve("saved") }));
       const relay = opencodeRelay({ auth, hostedRelay, managed: true, connection: { ...connection, reach: undefined, address: `http://127.0.0.1:${bridge.port}/x` } }, requestMasker);
       return {
         args: ["serve", "--stdio", "--port", String(port)],
@@ -266,11 +269,15 @@ class OpenCode {
       case "session.tool.called":
         return update({ sessionUpdate: "tool_call_update", ...this.#tools.get(data.id), rawInput: data.input, status: "in_progress" });
       case "session.tool.success":
-      case "session.tool.failed":
-        update({ sessionUpdate: "tool_call_update", ...this.#tools.get(data.id), status: data.error ? "failed" : "completed",
-          rawOutput: { metadata: data.metadata, output: data.error?.message ?? data.content?.map((c: Json) => c.text).join("\n") } });
+      case "session.tool.failed": {
+        const tool = this.#tools.get(data.id);
+        // OpenCode drops the exit metadata when our shell plugin throws.
+        const refused = tool?.name === "shell" && data.error?.message?.startsWith("Command not run: ");
+        update({ sessionUpdate: "tool_call_update", ...tool, status: type === "session.tool.failed" ? "failed" : "completed",
+          rawOutput: { exit_code: refused ? 125 : data.metadata?.exit, output: data.error?.message ?? data.content?.map((c: Json) => c.text).join("\n") } });
         this.#tools.delete(data.id);
         return;
+      }
       case "permission.asked":
         return this.#emit({ method: "session/request_permission", id: data.id, params: { toolCall: this.#tools.get(data.source?.id),
           options: [{ kind: "allow_once", optionId: "once" }, { kind: "reject_once", optionId: "reject" }] } });

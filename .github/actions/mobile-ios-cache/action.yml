@@ -1,0 +1,50 @@
+# What an iPhone build starts from, restored: Xcode's compilation cache (.xcode-cas, which release/ios-build.sh
+# builds with) and the pods' downloads. Read only, whoever runs it: the job that saves them is ci.yml's
+# `mobile (ios build)`, on main, which holds no secret, so a release restores nothing else's work (GitHub keeps a pull
+# request's caches from main's runs too). Xcode looks a compiled file up by everything that made it, so an entry of
+# other inputs is as safe as an exact one, and one that is missing or cut off only makes the build slower.
+#
+# The keys: Xcode's version (its SDKs with it), the build's settings (ios-build.sh), and what the native project is
+# made of. Not the commit: an entry of about 700 MB per commit would push every other cache out of the repository's 10 GB.
+# `ios-cas2`: the entries before it hold everything twice (`limit` in ios-build.sh), and would pass that on.
+name: iPhone build's cache
+description: Restores Xcode's compilation cache and the pods' downloads for app/mobile, and names their keys
+outputs:
+  cas-key:
+    description: The compilation cache's key
+    value: ${{ steps.cas.outputs.cache-primary-key }}
+  cas-hit:
+    description: true when that very entry was restored
+    value: ${{ steps.cas.outputs.cache-hit }}
+  pods-key:
+    description: The pods' key
+    value: ${{ steps.pods.outputs.cache-primary-key }}
+  pods-hit:
+    description: true when that very entry was restored
+    value: ${{ steps.pods.outputs.cache-hit }}
+  pods-path:
+    description: What the pods' entry holds
+    value: |
+      ~/Library/Caches/CocoaPods
+      ~/Library/Caches/ReactNative
+runs:
+  using: composite
+  steps:
+    - id: xcode
+      shell: bash
+      run: |
+        xcodebuild -version
+        echo "version=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
+    - id: cas
+      uses: actions/cache/restore@v5
+      with:
+        path: .xcode-cas
+        key: ios-cas2-${{ steps.xcode.outputs.version }}${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/release/ios-build.sh', '.github/actions/mobile-ios-cache/action.yml') }}
+        restore-keys: ios-cas2-${{ steps.xcode.outputs.version }}
+    - id: pods
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          ~/Library/Caches/CocoaPods
+          ~/Library/Caches/ReactNative
+        key: ios-pods-${{ hashFiles('app/mobile/package-lock.json') }}

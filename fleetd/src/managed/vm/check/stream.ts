@@ -5,13 +5,14 @@
 //
 // The ends are stand-ins: each says whose it is and then echoes; the program is bun. When its walls are done the
 // machine keeps serving the stream, so ./run.ts can ask the same over the machine's real port.
+import { existsSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { PassThrough } from "node:stream";
 import type { PairName, Secret, Target } from "../../../shared/managed/machine.ts";
 import { LINK_PORT } from "../hypervisor.ts";
 import { agents } from "../guest/agents.ts";
 import { link, type Link } from "../guest/link.ts";
-import { RUN, boot, listen } from "../guest/machine.ts";
+import { GROUPS, RUN, boot, listen } from "../guest/machine.ts";
 import { pairs } from "../guest/pairs.ts";
 import { BOX_ENV, MODEL_URL, type Program } from "../pair.ts";
 import { service } from "./service.ts";
@@ -127,12 +128,44 @@ await wall("a cut stream leaves the pairs running, and the next one finds them",
   open.on("error", () => {}).resume();
   s.cut();
   await Bun.sleep(200);
-  same(await call("a"), [502, "no way to the service"], "a model call while there is no stream");
+  const waiting = call("a");
+  must((await late(1000, waiting)) === "late", "a model call was answered while there is no stream");
   must(all.get("a")!.command.alive(), "the pair's command ended with the stream");
   s = dial();
   same(await s.ask({ ask: "pairs" }), [a1, b1], "the pairs on the next stream");
+  same(await waiting, [200, named(a1, "model")], "a model call made while there was no stream");
   same([await s.talk({ ...a1, to: "driver" }), await call("a")], ["a/1/driver\n", [200, named(a1, "model")]], "a channel each way on the next stream");
   command.kill(9);
+});
+
+await wall("a pair whose boxes died is no longer named, and the next making replaces it", async () => {
+  const c1 = { agent: "c", make: 1 };
+  const c2 = { agent: "c", make: 2 };
+  same(await s.ask({ ask: "make", ...c1, program: stand.name, disk: "d" }), true, "a third agent");
+  same(await s.ask({ ask: "pairs" }), [a1, b1, c1], "the pairs while all stand");
+  writeFileSync(`${GROUPS}/c/keep/cgroup.kill`, "1");
+  for (const end = Date.now() + 5000; all.get("c")!.stands() && Date.now() < end; ) await Bun.sleep(5);
+  same(await s.ask({ ask: "pairs" }), [a1, b1], "the pairs once the first processes of one are gone");
+  same(await s.ask({ ask: "make", ...c2, program: stand.name, disk: "d" }), true, "the next making");
+  same([await s.ask({ ask: "pairs" }), rooms.get("c/1")?.closed], [[a1, b1, c2], true], "the pairs after it, and the dead one's ends");
+  same((await output(all.get("c")!.command.command(["echo", "here"]))).out, "here", "a command in the new pair");
+  same(await s.ask({ ask: "end", ...c2 }), true, "its end");
+});
+
+await wall("a pair of which a box died goes by itself, but not while the service has a channel to it", async () => {
+  const c3 = { agent: "c", make: 3 };
+  same(await s.ask({ ask: "make", ...c3, program: stand.name, disk: "d" }), true, "a third agent");
+  const saving = s.open({ ...c3, to: "hands" });
+  saving.on("error", () => {}).resume();
+  writeFileSync(`${GROUPS}/c/keep/cgroup.kill`, "1");
+  for (const end = Date.now() + 5000; all.get("c")!.stands() && Date.now() < end; ) await Bun.sleep(5);
+  same(await s.ask({ ask: "pairs" }), [a1, b1], "the pairs once its first processes are gone");
+  await Bun.sleep(500);
+  same([rooms.get("c/3")?.closed, existsSync(`${GROUPS}/c`)], [false, true], "its ends and its group while a channel is open");
+  saving.destroy();
+  for (const end = Date.now() + 5000; all.get("c") && Date.now() < end; await Bun.sleep(50)) await s.ask({ ask: "pairs" });
+  same([rooms.get("c/3")?.closed, existsSync(`${GROUPS}/c`), all.get("c")], [true, false, undefined], "its ends, its group and the pair after that");
+  same(await s.ask({ ask: "pairs" }), [a1, b1], "the others");
 });
 
 await wall("a newer stream takes the older one's place", async () => {

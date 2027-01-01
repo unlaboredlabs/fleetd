@@ -1,10 +1,14 @@
 // What the workspace keeps of a finished agent (hub/tasks/kept_rules.ts, steps_kept.ts): its newest steps, read by
 // agent_work once its node is gone, and a writer's changed files and own commits on its result.
 import { expect, test } from "bun:test";
+import { slots } from "../src/hub/slots/index.ts";
 import { events } from "../src/hub/store/events.ts";
+import { store } from "../src/hub/store/hub_store.ts";
 import { KeptSteps } from "../src/hub/tasks/steps_kept.ts";
+import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../src/managed/vm/programs.ts";
 import type { Task, ThreadRef, WorkStep } from "../src/shared/contracts.ts";
-import { tasksKit, until } from "./tasks-kit.ts";
+import { commandPlace } from "../src/shared/managed/placement.ts";
+import { GIB, P, tasksKit, until } from "./tasks-kit.ts";
 import { AT, key } from "./work-kit.ts";
 
 const step = (n: number, text = `step ${n}`): WorkStep =>
@@ -60,4 +64,48 @@ test("a writer's end keeps its steps, files and commits; agent_work reads them w
   expect(rest.steps.length).toBe(10);
   expect(rest.before).toBeUndefined();
   k.hub.shutdown.abort();
+});
+
+// A managed agent's commands from the hub go by the same rule as its own (shared/managed/placement.ts). One that the
+// rule sends to the computer wakes it, at a price, only to read what the box has too.
+test("no git command the hub sends at a writer's end or for its handoff wakes a managed agent's computer", async () => {
+  const k = tasksKit();
+  try {
+    void k.t.run();
+    const writer = await k.spawn("add the page", "write");
+    const thread = writer.threadRef as ThreadRef;
+    k.ports.changesOf = { branch: "fleetd/T1-add-the-page", worktreePath: "/w/T1", paths: ["package.json", "src/a page.tsx", "docs/it's.md", "app/[id]/(tabs)/$user.tsx"] };
+    const run = k.ports.runCommand;
+    k.ports.runCommand = async (m, cwd, argv) => {
+      const out = await run(m, cwd, argv);
+      // A ref that isn't there: the hub asks again from the start's commit.
+      return argv.includes("--merge-base") ? { exitCode: 128, outputTail: "" } : out;
+    };
+    k.threadRow(thread.threadId, "completed", "Done: the page is up.");
+    k.thread("thread.completed", thread.threadId, { runId: "r1", endCause: "completed" });
+    await until(() => k.t.get(writer.taskId)?.state === "done");
+
+    // It goes on elsewhere, from a handoff read where it was.
+    k.ports.connected.add("lab-b");
+    slots(k.hub).observeMachine("lab-b", "lab-b", { cpus: 16, load1: 0.5, memTotalBytes: 32 * GIB });
+    store(k.hub).checkoutUpsert(P, "lab-b", "p1-b", "/home/runner/shop", "", Date.now());
+    k.hub.db.conn
+      .query("INSERT INTO leads (machine_id, project_id, thread_id, thread_machine, started_at, last_wake_at, session_generation) VALUES (?, ?, ?, ?, ?, ?, 1)")
+      .run(P.machineId, P.projectId, "lead-b", "lab-b", AT, AT);
+    await k.t.message(k.lead, writer.taskId, "keep going on lab-b");
+    await until(() => k.ports.launches.some((l) => l.machineId === "lab-b"));
+    await k.t.startsRecorded();
+
+    const sent = k.ports.commands.map((c) => c.argv);
+    // Each kind was really sent, so none goes unlooked at.
+    const kinds = new Set(sent.map((argv) => argv.slice(0, argv[1] === "diff" ? 5 : 3).join(" ").replace(/ [0-9a-f]{7,}$/, " <sha>")));
+    expect([...kinds].sort()).toEqual([
+      "git diff --numstat -M --merge-base", "git diff --numstat -M <sha>", "git log --format=%h%x09%<(72,trunc)%s", "git log --oneline", "git remote get-url", "git rev-list --count", "git status --short",
+    ]);
+    const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+    const line = (argv: string[]) => argv.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`)).join(" ");
+    expect(sent.map(line).filter((command) => commandPlace(command, box, new Set(), false, "/home/fleetd/work/a1") !== "box")).toEqual([]);
+  } finally {
+    k.hub.shutdown.abort();
+  }
 });

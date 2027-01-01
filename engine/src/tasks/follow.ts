@@ -57,7 +57,7 @@ import { decideAnnounceOnly, isAnnounceOnly } from "fleetd/hub/tasks/announce";
 import { claimsWaiting, decideUnarmedWait, isUnarmedWait } from "fleetd/hub/tasks/waiting";
 import * as recovery from "fleetd/hub/tasks/recovery";
 import { END_EVENTS, RUN_EVENTS } from "fleetd/hub/tasks/sweep";
-import { fullResultText, oneLine, resultText, TAIL_MAX, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
+import { oneLine, tailOf, taskParkedLines, taskRecoveredLines, taskWaitingLines } from "fleetd/hub/tasks/render";
 import { parkedOf } from "fleetd/hub/usage/classify";
 import type { Resumed } from "fleetd/hub/usage/state";
 import { ASSISTANT_TAIL } from "fleetd/box/session_state";
@@ -75,7 +75,7 @@ import { BOX_AGAIN_LINE, BOX_FAILED_LINE, BOX_GAVE_UP, markBoxFailed } from "../
 import { takesBack } from "../machines/own_runners.ts";
 import { machine, machineLink } from "../link/rows.ts";
 import { failure } from "../log.ts";
-import { endTold } from "./quiet_end.ts";
+import { endTold, resultTexts } from "./quiet_end.ts";
 import { closeEndedCommands } from "../chat/requests.ts";
 import { heldEnd, unfitStart, wakesItself, wholeReply } from "../plugs/tasks.ts";
 import * as breaker from "./breaker.ts";
@@ -94,6 +94,7 @@ import { openHelpers, reviewContinues } from "./message_wake.ts";
 import { change, countsOn } from "./slots.ts";
 import { steers } from "./steers.ts";
 import { noteRun } from "../projects/connection_follow.ts";
+import { outageWait } from "../projects/outage.ts";
 import { servedBy } from "../projects/connections.ts";
 import { closedOrder, emit, FOLLOW, type Follower, goOn, handOver, hold, locked, message, queue, resumed, retryDue, STOP, stopLease, type Whole, write } from "./tasks.ts";
 
@@ -278,7 +279,7 @@ async function recovered(tx: Tx, clock: Clock, task: Task, told: Told | null | u
   await tx`update tasks set resumed = null where n = ${numberOf("T", task.taskId) ?? null}`;
   // A continue that was no recovery says nothing of one; nor is a retry on an overloaded provider news to its lead.
   if (!task.recovery || told.doing === undefined) return;
-  if (task.recovery.signature?.startsWith(recovery.OVERLOADED_SIGNATURE)) return;
+  if (task.recovery.parkedSince !== undefined) return;
   // Its worktree, when the resume had to build it again.
   const now = tracked?.recreatedFrom;
   const rebuilt = now && !(told.before && told.before[0] === now[0] && (told.before[1] ?? undefined) === now[1]) ? now[0] : undefined;
@@ -324,7 +325,10 @@ async function onTaskEvent(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, 
     }
     if ((unsent.length || held?.pending || held?.notices.length) && task.recovery?.mode !== "compact") {
       if (event.type === "thread.completed") await runEnded(tx, task.taskId);
-      await change(tx, clock, board => [board.release(task.taskId), false]);
+      // A Monitor can fire before we follow the completion. End that turn before continuing it.
+      if (event.type === "thread.completed" && held?.notices.length && !task.helperOf) {
+        task = await end(tx, clock, task, thread, "done", undefined, "completed", undefined);
+      } else await change(tx, clock, board => [board.release(task.taskId), false]);
       await goOn(tx, clock, task);
       return;
     }
@@ -558,13 +562,14 @@ async function end(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, status: 
   const needsWhole = hostedWhole === undefined && cutReply(summaryText);
   const error = why ?? (stored && status === "failed" && stored.thread.lastError ? `[${stored.thread.lastError.class}] ${stored.thread.lastError.message}` : "");
   const escalation = escalated !== undefined ? `Not resumed automatically: ${escalated}. Decide: continue it with instructions (message_agent), split the work, or cancel it.` : "";
-  const tail = [text.trim(), error, escalation].filter((s) => s !== "").join("\n\n");
+  // A waiting turn's report belongs with the result that replaces its wake. Drop short progress notes.
+  const [waiting] = task.result && task.result.tail.length >= 500 ? await tx<{ full_result: string | null }[]>`
+    select full_result from tasks where n = ${numberOf("T", task.taskId) ?? null} and quiet_end_at = ${task.result.at}` : [];
+  const report = waiting && (waiting.full_result ?? task.result?.tail);
+  const reply = [text.trim(), error, escalation].filter(Boolean).join("\n\n");
+  const { tail: said, full } = resultTexts(report, task.result?.tail, reply, needsWhole && text.trim().startsWith("…"));
   const writer = task.kind === "write";
   const at = new Date(clock.now()).toISOString();
-  const said = resultText(tail, TAIL_MAX);
-  // If we still only have a cut summary ("…" first) plus error/escalation text that pushed length past TAIL_MAX,
-  // don't store that cut string as full_result — leave full_result null until `fill` reads the whole reply.
-  const full = needsWhole && text.trim().startsWith("…") ? undefined : fullResultText(tail);
   // Its report's blocks as a lead message's (a file it put in the chat with chat_file shows as its card on its page):
   // each checked, a file's name, type and size filled in, and the file kept as the project's.
   const parts = await show(tx, task.projectRef, partsOf(said));
@@ -704,6 +709,10 @@ async function died(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, event: 
   // as fatal).
   const signedOut = !asked && signedOutEnd(data);
   const action = signedOut ? decideSignedOut(death.text, task.recovery, clock.now()) : recovery.decide(death, task.recovery, asked, clock.now(), Math.random(), recovery.RECOVERY_MAX);
+  if (action.kind === "resume" && death.kind === "Overloaded") {
+    const wait = await outageWait(tx, event);
+    if (wait !== undefined) action.recovery.nextAt = new Date(clock.now() + wait).toISOString();
+  }
   // The watchdog's stall, which the thread row does not hold yet.
   const message = (data?.error as { message?: unknown } | undefined)?.message;
   const stalled = death.kind === "Stalled" && typeof message === "string" ? `[stalled] ${message}` : undefined;
@@ -752,7 +761,7 @@ async function died(tx: Tx, clock: Clock, task: Task, thread: ThreadRef, event: 
       if ("tell" in action && action.tell) {
         const since = Date.parse(action.recovery.parkedSince ?? "");
         const minutes = Math.trunc((clock.now() - (Number.isNaN(since) ? clock.now() : since)) / 60_000);
-        const provider = recovery.parkedOn(action.recovery) ?? "its provider";
+        const provider = recovery.parkedOn(action.recovery) ?? "fleetd";
         await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "recovery", text: taskParkedLines(task, action.recovery.lastCauseText, provider, minutes) });
       }
       const freed = await change(tx, clock, (board) => {
@@ -809,7 +818,7 @@ export async function startsOver(tx: Tx, clock: Clock, task: Task, thread: Threa
  * (`replaced`), its branch as pushed, placed by the board, which runs none on that computer while it is offline
  * (src/machines/own_runners.ts `cantRunAgents`). Its thread there is asked to stop, and is the move's to stop once the
  * computer is back. Takes the follower's turn, then each task's row, as every change of a task does. The threads it
- * moved off; run again, none.
+ * moved off; run again, none. An agent pinned to the bot's own computer keeps its thread until that computer returns.
  */
 export async function movedOff(
   tx: Tx,
@@ -821,6 +830,7 @@ export async function movedOff(
   await turn(tx, clock);
   const rows = await tx<{ n: string }[]>`select n from tasks
     where machine_id = ${r.machineId} and project_id = ${r.projectId} and state in ('running', 'queued') and data -> 'threadRef' ->> 'machineId' = ${fromMachine}
+      and data ->> 'placement' is distinct from 'own'
     order by n`;
   const moved: ThreadRef[] = [];
   for (const row of rows) {
@@ -836,7 +846,7 @@ export async function movedOff(
 /** An agent's run that failed for its first time: not its node going away, a steer's cut, a full context or its
  * provider overloaded (which uses no recoveries, so every one would look like the first). */
 export const firstFailure = (task: Task, kind: recovery.Kind): boolean =>
-  (task.recovery?.count ?? 0) === 0 && kind !== "NodeLost" && kind !== "Cut" && kind !== "ContextFull" && kind !== "NotDead" && kind !== "Overloaded";
+  (task.recovery?.count ?? 0) === 0 && kind !== "NodeLost" && kind !== "Cut" && kind !== "ContextFull" && kind !== "NotDead" && kind !== "Overloaded" && kind !== "Managed";
 
 /** The lead's line for an agent's first failed run, in plain words: why, and that fleetd resumes it by itself when. */
 export function failedLine(task: Task, r: TaskRecovery): string {
@@ -886,9 +896,11 @@ const stopping = perInstance(() => new Set<Promise<void>>());
 const STOP_HOLD_SECONDS = STOP_TIMEOUT_MS / 1000 + 20;
 const ENDED = ["done", "failed", "cancelled"];
 
+export const checkoutRequests = (tx: Tx, taskId: string) => tx`select 1 from requests where state in ('open', 'approved')
+    and data #>> '{taskGated,taskId}' = ${taskId} limit 1`;
+
 async function needsCheckout(tx: Tx, taskId: string) {
-  return (await tx`select 1 from requests where state in ('open', 'approved')
-    and data #>> '{taskGated,taskId}' = ${taskId} limit 1`).length > 0;
+  return (await checkoutRequests(tx, taskId)).length > 0;
 }
 
 export async function lockEnded(tx: Tx, task: string, releasesCheckout = true): Promise<boolean> {

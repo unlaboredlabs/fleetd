@@ -190,6 +190,7 @@ export const HOST: TrainHost = {
 
 /** A PR as the train reads it from GitHub (`GET /repos/{repo}/pulls/{n}`). */
 export type Pull = {
+  user?: { login?: string } | null;
   number: number;
   state: string;
   merged: boolean;
@@ -216,7 +217,9 @@ export type Pull = {
   closed_at?: string | null;
   /** When it merged, and who merged it: a person, or another tool, when it merged without the train. */
   merged_at?: string | null;
-  merged_by?: { login: string; type?: string } | null;
+  merged_by?: { login: string; type?: string; id?: number } | null;
+  /** Numeric user id of the configured App's bot, distinct from its App id. */
+  trainBotId?: number;
   /** GitHub's word for whether it merges into its base: false when it conflicts, null while it works it out. */
   mergeable?: boolean | null;
   /**
@@ -257,7 +260,7 @@ export type BranchMerge = { kind: "merged"; sha: string } | { kind: "conflict" }
  * The checks a base requires, as far as GitHub says: those it is known to, and whether that is all of them. The names
  * only ever add checks to wait for; whatever waits for less (a merge on the review alone, runs left out) needs `complete`.
  */
-export type RequiredChecks = { names: string[]; complete: boolean };
+export type RequiredChecks = { names: string[]; complete: boolean; sources?: { name: string; appId: number }[] };
 
 /** What decides, beside its files and required checks, whether CI runs on a PR into a base (`TrainGithub.ciRules`). */
 export type CiRules = {
@@ -278,6 +281,13 @@ export const QUALITY_PATH = "dynamic/github-code-quality/codeql";
 export type HeadRun = { id: number; event?: string; workflow_id?: number; path?: string; workflow_url?: string; status?: string | null; conclusion?: string | null; head_branch?: string | null; created_at?: string };
 /** The text of a workflow file the train doesn't read: no YAML mapping, so nothing says it doesn't run on a PR. */
 export const UNREAD_WORKFLOW = "not read";
+
+/** The merged tree (or a PR's own tree after rebasing) is identical to its base. */
+export class AlreadyOnBase extends Error {
+  constructor(readonly base: string, readonly head: string, readonly tip?: string) {
+    super(`The changes are already on ${base}.`);
+  }
+}
 
 /** GitHub didn't answer, or answered 5xx, through every try: nothing is wrong with what was asked. */
 export class GithubUnavailable extends Error {}
@@ -320,7 +330,7 @@ export type TrainGithub = {
   /** The diff of `sha` against its merge base with the branch `base` (`GET /repos/{repo}/compare/{base}...{sha}`). */
   diff(service: Service, team: string, repo: string, base: string, sha: string): Promise<string>;
   /** The check runs and commit statuses on `sha`; `base`, the branch whose rules say who may report one, where a host asks. */
-  checks(service: Service, team: string, repo: string, sha: string, base?: string): Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
+  checks(service: Service, team: string, repo: string, sha: string, base?: string, complete?: boolean): Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
   /**
    * Brings the PR's branch up to date with its base when it is behind, pinned to the head it has now: rebased onto it,
    * or with `merge` the base merged into it, which rewrites none of its commits.
@@ -333,10 +343,10 @@ export type TrainGithub = {
    * `ref`: the id of a host whose comments aren't numbered, instead of `id`.
    */
   comment(service: Service, team: string, repo: string, number: number, body: string, id: number | undefined, ref?: string): Promise<number | string>;
-  /** People's reviews on the repo's PRs `numbers`: the data of the hub's query (`peopleQuery`). */
-  people(service: Service, team: string, repo: string, numbers: number[]): Promise<unknown>;
+  /** People's reviews on the repo's PRs. A complete read asks the change adapter for findings across all pages. */
+  people(service: Service, team: string, repo: string, numbers: number[], options?: { reviews?: string; threads?: string; complete?: boolean }): Promise<unknown>;
   /** The checks the base requires: its branch protection's and its rulesets' required status checks. */
-  required(service: Service, team: string, repo: string, base: string): Promise<RequiredChecks>;
+  required(service: Service, team: string, repo: string, base: string, fresh?: boolean): Promise<RequiredChecks>;
   /**
    * What the base's rules ask of a merge beyond its checks (its rulesets' pull request rule, its branch protection's
    * reviews): neither where GitHub won't say, as the hub reads unreadable rules.
@@ -387,11 +397,13 @@ export type TrainGithub = {
   landed?(service: Service, team: string, repo: string, number: number, sha: string, checkedBase: CheckedBase): Promise<MergeOutcome | undefined>;
   /** Creates the branch `branch` at `sha`; deletes it (none there counts as deleted). The batch's scratch branch. */
   createBranch(service: Service, team: string, repo: string, branch: string, sha: string): Promise<void | Unsupported>;
-  deleteBranch(service: Service, team: string, repo: string, branch: string): Promise<void>;
+  /** For a direct change, only drop a temporary ref still at the supplied commit. */
+  deleteBranch(service: Service, team: string, repo: string, branch: string, before?: string): Promise<void>;
   /** Merges `sha` into `branch` on GitHub, a merge commit with `message`. */
   mergeInto(service: Service, team: string, repo: string, branch: string, sha: string, message: string): Promise<BranchMerge | Unsupported>;
   /** Opens a PR from `head` into `base`: its number. */
-  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string): Promise<number>;
+  openPull(service: Service, team: string, repo: string, head: string, base: string, title: string, body: string, draft?: boolean): Promise<number>;
+  reopen(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Comments `comment` on the PR, and closes it. */
   close(service: Service, team: string, repo: string, number: number, comment: string): Promise<void>;
   /** Re-runs Actions job `job` on its own; re-runs every job of finished workflow run `run`, as a new attempt. */
@@ -450,7 +462,7 @@ export type TrainGithub = {
 const unserved = async (): Promise<never> => {
   throw new Error("no GitHub client is given");
 };
-export const NO_GITHUB: TrainGithub = { pull: unserved, diff: unserved, checks: unserved, rebase: unserved, status: unserved, comment: unserved, people: unserved, required: unserved, rules: unserved, reviewDecision: unserved, branchSha: unserved, recentCommits: unserved, recentPulls: unserved, range: unserved, contains: unserved, commit: unserved, commitDiff: unserved, reach: unserved, file: unserved, addedFiles: unserved, pullFiles: unserved, fileNames: unserved, merge: unserved, createBranch: unserved, deleteBranch: unserved, mergeInto: unserved, openPull: unserved, close: unserved, rerunJob: unserved, rerunRun: unserved, cancelRun: unserved, workflowRun: unserved, jobLog: unserved, workflowFiles: unserved, ciRules: unserved, headRuns: unserved, pushes: unserved, headPush: unserved, pushedFiles: unserved, pullEvents: unserved, holdActor: unserved, issueComments: unserved, createLabel: unserved, addLabel: unserved, removeLabel: unserved, labelledPulls: unserved, openPulls: unserved, pullsFrom: unserved, retarget: unserved, editBody: unserved };
+export const NO_GITHUB: TrainGithub = { pull: unserved, diff: unserved, checks: unserved, rebase: unserved, status: unserved, comment: unserved, people: unserved, required: unserved, rules: unserved, reviewDecision: unserved, branchSha: unserved, recentCommits: unserved, recentPulls: unserved, range: unserved, contains: unserved, commit: unserved, commitDiff: unserved, reach: unserved, file: unserved, addedFiles: unserved, pullFiles: unserved, fileNames: unserved, merge: unserved, createBranch: unserved, deleteBranch: unserved, mergeInto: unserved, openPull: unserved, close: unserved, reopen: unserved, rerunJob: unserved, rerunRun: unserved, cancelRun: unserved, workflowRun: unserved, jobLog: unserved, workflowFiles: unserved, ciRules: unserved, headRuns: unserved, pushes: unserved, headPush: unserved, pushedFiles: unserved, pullEvents: unserved, holdActor: unserved, issueComments: unserved, createLabel: unserved, addLabel: unserved, removeLabel: unserved, labelledPulls: unserved, openPulls: unserved, pullsFrom: unserved, retarget: unserved, editBody: unserved };
 
 /** A review task as the gate starts it (kind "review"); `profile`, a review panel's lane's, else the default. */
 export type ReviewSpawn = {

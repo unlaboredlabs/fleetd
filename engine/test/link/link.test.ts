@@ -50,7 +50,7 @@ test("a machine joins with its code: welcomed, Starting… until its runner answ
   const t = await a("join");
   const token = await t.code("devbox");
   const node = new FakeNode(t.at(0).link, { enrollToken: token, runner: false });
-  expect(await node.tag("welcome")).toMatchObject({ hubId: `fleetd-join.${BASE_DOMAIN}`, machineId: "devbox", protocol: PROTOCOL_VERSION, capabilities: ["session_route", "link_deflate", "lead_call_once", "link_bulk", "browser_gone", "own_machines_only"], binary: false });
+  expect(await node.tag("welcome")).toMatchObject({ hubId: `fleetd-join.${BASE_DOMAIN}`, machineId: "devbox", protocol: PROTOCOL_VERSION, capabilities: ["session_route", "link_deflate", "lead_call_once", "link_bulk", "browser_gone", "own_machines_only", "task_placement"], binary: false });
   expect(await t.machine("devbox")).toEqual({
     machineId: "devbox",
     name: "devbox",

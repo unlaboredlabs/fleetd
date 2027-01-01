@@ -1,18 +1,22 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
-import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
-import { clock as hostClock, room as hostRoom } from "../src/managed/server/host.ts";
+import { clock as hostClock, disks, room as hostRoom } from "../src/managed/server/host.ts";
 import { keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
 import { vmLinks } from "../src/managed/server/vmlink.ts";
-import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, VM_MB } from "../src/managed/server/server.ts";
-import { PERMIT_MS, type Poolward, poolward, type Report, type Serverward, serverward } from "../src/shared/managed/server.ts";
+import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, START_MS, VM_MB } from "../src/managed/server/server.ts";
+import { PERMIT_MS, type Poolward, poolward, type Report, SAID_CHARS, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
 import { FakeNets, FakeVms } from "./fake-vms.ts";
+
+// A test here is hundreds of turns of the loop, each with a write of the kept file: well under a second alone, and
+// more than the usual five beside other work on a busy devbox.
+setDefaultTimeout(30_000);
 
 const dirs: string[] = [];
 const ends: (() => void)[] = [];
@@ -43,9 +47,11 @@ function rig(stayMs?: number) {
   const clock = { boot: "this-start", now: () => time.now };
   const vms = new FakeVms();
   const nets = new FakeNets();
-  const room: Room = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
+  const room: Room & { diskGb: number } = { memoryMb: 4096, availableMb: 4096, cpus: 4, freeCpus: 3.5, diskGb: 30 };
   const off: string[] = [];
   const log: string[] = [];
+  /** What the reports said of machines, each line once: `<machine> <why>`. */
+  const said: string[] = [];
   /** The machines whose own stream to the service is asked for now. */
   const linked = new Set<string>();
   const pool = new FakePool(clock, stayMs);
@@ -58,7 +64,7 @@ function rig(stayMs?: number) {
       kept: join(dir, "kept"),
       room: () => room,
       files: () => files.get(),
-      disks: { path: async (part) => `/disks/${part}`, spare() {} },
+      disks: { sizeGb: 12, path: async (part) => `/disks/${part}`, free: () => room.diskGb, spare() {} },
       stay,
       nets,
       linked: (_, name) => (linked.add(name), () => void linked.delete(name)),
@@ -71,13 +77,63 @@ function rig(stayMs?: number) {
     pool.join(theirs);
     const reader = new Reader(serverward);
     ours.listen({ bytes: (chunk) => reader.push(chunk).forEach((m) => server.order(m.message)), closed: () => server.closed() });
-    server.opened("s1", (message) => ours.send(encode(message)));
+    server.opened("s1", (message) => {
+      for (const { workspace, part, number, why } of (message.t === "report" && message.said) || []) {
+        const line = `${workspace}/${part}#${number} ${why}`;
+        if (!said.includes(line)) said.push(line);
+      }
+      ours.send(encode(message));
+    });
     return () => ours.close();
   };
   const did = (what: string) => vms.calls.filter((call) => call.startsWith(what)).length;
   const reported = (workspace: string) => pool.last?.vms.find((vm) => vm.workspace === workspace);
-  return { time, vms, nets, linked, room, off, log, pool, files, program, join: join_, did, reported };
+  return { time, vms, nets, linked, room, off, log, said, pool, files, program, join: join_, did, reported };
 }
+
+test("the server counts sparse disks at full size, making room from idle caches before a start", async () => {
+  const dir = folder();
+  const gb = 2 ** 30;
+  // 31 GiB available after the system and tools, including whatever the disk files take.
+  let installed = 0;
+  const space = () => 31 * gb - installed - readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).blocks * 512, 0);
+  const host = disks(dir, undefined, space);
+  const busy = new Set(["one"]);
+  const one = await host.path("one", busy);
+  expect(statSync(one).size).toBe(14 * gb);
+  expect(statSync(one).blocks).toBe(0);
+  expect(host.free(busy)).toBe(15);
+  installed = 200 << 20;
+  expect(host.free(busy)).toBe(14);
+  const idle = await host.path("old", new Set(["old", "one"]));
+  writeFileSync(idle, "old");
+  truncateSync(idle, 16 * gb);
+  expect(disks(dir, undefined, () => 80 * gb).sizeGb).toBe(16);
+  installed = gb; // The pinned files and logs have now taken the update allowance.
+  expect(host.free(busy)).toBe(14);
+  busy.add("two");
+  const two = await host.path("two", busy);
+  expect(existsSync(idle)).toBe(false);
+  expect(existsSync(one)).toBe(true);
+  expect(host.free(busy)).toBe(0);
+  truncateSync(two, 16 * gb);
+  expect(statSync(await host.path("two", busy)).size).toBe(14 * gb);
+});
+
+test("zero uncommitted disk refuses another machine but lets the first keep running", async () => {
+  const r = rig();
+  const server = r.program();
+  server.start();
+  r.join(server);
+  r.pool.want(W1);
+  await settle();
+  r.room.diskGb = 0;
+  r.pool.want(W2);
+  await settle();
+  expect(r.pool.refusals.at(-1)?.why).toBe("room");
+  expect(r.did("start")).toBe(1);
+  expect(r.reported("w1")?.state).toBe("ready");
+});
 
 test("an order that comes twice, or late, is done once", async () => {
   const r = rig();
@@ -342,6 +398,86 @@ test("an end doesn't wait for files that don't come or a start that doesn't answ
   expect(r.pool.last).toMatchObject({ vms: [], free: { memoryMb: 4096 - HOST_MB } });
 });
 
+test("a start waits for its files while they come and for the machine as long as its start does, and what fails is logged with its reason", async () => {
+  const r = rig();
+  const server = r.program();
+  // The files are fetched as the program starts. That download dies; the next one is slow, and comes.
+  const answer = r.files.get;
+  const slow = Promise.withResolvers<Awaited<ReturnType<typeof answer>>>();
+  let asked = 0;
+  r.files.get = () => (++asked === 1 ? Promise.reject(new Error("e423ec2bd763: nothing came for 30 s")) : slow.promise);
+  server.start();
+  r.join(server);
+  const late = async (ms: number) => {
+    r.time.now += ms;
+    server.tick();
+    await settle();
+  };
+  r.pool.want(W1);
+  await settle();
+  for (let s = 0; s < 60; s += 10) await late(10_000);
+  expect([asked, r.reported("w1")?.state, r.log.splice(0)]).toEqual([2, "starting", ["the machines' files aren't here: e423ec2bd763: nothing came for 30 s"]]);
+  // While it waits, the report says for which file and why: in the program's own words, an address only by whose it
+  // is, and no longer than a report may carry.
+  expect(r.said).toEqual([]);
+  server.missing("e423ec2bd763: nothing came for 5 s, try 7");
+  await settle();
+  expect([r.said.splice(0), r.log.splice(0)]).toEqual([["w1/1#1 files: e423ec2bd763: nothing came for 5 s, try 7"], ["a file isn't here: e423ec2bd763: nothing came for 5 s, try 7"]]);
+  server.missing(`e423ec2bd763: https://files.example/a/root.img?signature=abc was\n\0refused, ${"x".repeat(SAID_CHARS)}`);
+  await settle();
+  expect(r.said.splice(0)).toEqual([`w1/1#1 ${`files: e423ec2bd763: https://files.example was refused, ${"x".repeat(SAID_CHARS)}`.slice(0, SAID_CHARS)}`]);
+  r.log.length = 0;
+  slow.resolve(answer());
+  await settle();
+  // It is there: nothing more to say of it.
+  expect([r.reported("w1")?.state, r.pool.last?.said]).toEqual(["ready", undefined]);
+  // And a download that dies under a start is that start's reason. The service asks again, and that one has them.
+  r.pool.end(W1);
+  r.files.get = () => ((r.files.get = answer), Promise.reject(new Error("e423ec2bd763: its address answers 503")));
+  r.pool.want(W2);
+  await settle();
+  expect([r.log.splice(0).at(-1), r.reported("w2")?.state]).toEqual(["w2/1#1 didn't start: e423ec2bd763: its address answers 503", "ready"]);
+  expect(r.said.splice(0)).toEqual(["w2/1#1 files: e423ec2bd763: its address answers 503"]);
+  r.pool.end(W2);
+  await settle();
+  r.vms.calls.length = 0;
+
+  // The machine's own wait for ready is 30 s: its start then fails by itself, and says why.
+  const gaveUp = Promise.withResolvers<boolean>();
+  r.vms.fate = (what) => (what === "start" && r.did("start") === 1 ? { done: "never", answer: gaveUp.promise } : undefined);
+  const W3 = { ...W1, number: 2 };
+  r.pool.want(W3);
+  await settle();
+  for (let s = 0; s < 30; s += 10) await late(10_000);
+  expect([r.reported("w1")?.state, r.log]).toEqual(["starting", []]);
+  gaveUp.resolve(false);
+  await settle();
+  expect(r.log).toEqual(["w1/1#2 didn't start: start failed"]);
+  // What a machine's start says may hold the machine's own lines: the report names the step only.
+  expect(r.said.splice(0)).toEqual(["w1/1#2 machine: it didn't get ready"]);
+  // The service asks again, and the next start is a new one.
+  await late(10_000);
+  expect(r.reported("w1")?.state).toBe("ready");
+
+  // One whose start never answers at all is given up a while later.
+  r.pool.end(W3);
+  await settle();
+  r.log.length = 0;
+  r.vms.hangs.add("start");
+  r.pool.want({ ...W2, number: 2 });
+  await settle();
+  for (let s = 0; s < START_MS - 10_000; s += 10_000) await late(10_000);
+  expect(r.log).toEqual([]);
+  await late(10_000);
+  expect(r.log).toEqual(["w2/1#2 didn't start: no answer in time"]);
+  expect(r.said).toEqual(["w2/1#2 machine: no answer in time"]);
+  // It is said for a minute.
+  expect(r.pool.last?.said?.length).toBe(1);
+  r.pool.end({ ...W2, number: 2 });
+  for (let s = 0; s < 60; s += 10) await late(10_000);
+  expect(r.pool.last?.said).toBeUndefined();
+});
+
 test("free memory is what isn't promised, a shrink frees only what is confirmed, and no room is refused", async () => {
   const r = rig();
   const server = r.program();
@@ -428,6 +564,7 @@ test("a machine that dies by itself is no longer reported, and a server nobody s
   server.tick();
   await settle();
   expect(reports).toContainEqual([]);
+  expect(r.said).toEqual(["w1/1#1 machine: it ended by itself"]);
   expect(r.did("start")).toBe(2); // This pool orders it again; the real one gives its caller the next number.
 
   // A start that fails leaves nothing: what it left is stopped before it is reported gone. (This pool then orders it again.)
@@ -772,26 +909,41 @@ test("a pinned file counts only with its sum and size, is fetched once, and noth
   expect(asked).toBe(3);
 });
 
-test("a download that goes silent fails, and a file is fetched by one at a time though another's failure asks again", async () => {
+test("a download that goes silent, answers late or is answered with something else is begun again until the file is there, by one at a time, and says why; another file than the pinned one isn't", async () => {
+  // Let real HTTP and disk writes finish between ticks of the download clock.
+  jest.useFakeTimers();
+  ends.push(() => jest.useRealTimers());
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const waitFor = async (ready: () => boolean) => {
+    for (const end = Bun.nanoseconds() + 10e9; !ready(); await turn()) if (Bun.nanoseconds() > end) throw new Error("download didn't advance");
+  };
+  const finishBig = Promise.withResolvers<void>();
   const big = new Uint8Array(2 << 20).fill(1);
+  const other = new Uint8Array(2 << 20).fill(2);
   const small = new Uint8Array([7]);
-  const asked = { stall: 0, small: 0, big: 0 };
+  const asked = { stall: 0, small: 0, big: 0, late: 0, wrong: 0 };
   const from = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(request) {
+    fetch(request) {
       const name = new URL(request.url).pathname.slice(1) as keyof typeof asked;
       const first = ++asked[name] === 1;
-      // A start, and nothing after it.
-      if (name === "stall") return new Response(new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 3)) }));
-      if (name === "small") return first ? (await Bun.sleep(20), new Response("", { status: 503 })) : new Response(small);
+      // A start, and nothing after it: twice, then the address is back.
+      if (name === "stall") return new Response(asked.stall > 2 ? other : new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 1 << 20)) }));
+      // An address that takes longer to answer than the first try waits: it is given longer each time.
+      if (name === "late") {
+        jest.advanceTimersByTime(450);
+        return new Response(small);
+      }
+      if (name === "wrong") return new Response(new Uint8Array([8]));
+      if (name === "small") return first ? new Response("", { status: 503 }) : new Response(small);
       // Slow the first time, and wrong the second: asked again while the first still writes, it would spoil the file.
       const parts = first ? [big.slice(0, 1 << 20), big.slice(1 << 20)] : [new Uint8Array(1 << 20), new Uint8Array(1 << 20)];
       return new Response(
         new ReadableStream({
           async start(to) {
             to.enqueue(parts[0]);
-            await Bun.sleep(first ? 100 : 150);
+            await finishBig.promise;
             to.enqueue(parts[1]);
             to.close();
           },
@@ -803,22 +955,64 @@ test("a download that goes silent fails, and a file is fetched by one at a time 
   const dir = join(folder(), "files");
   const pin = (name: string, bytes: Uint8Array) => ({ url: `http://127.0.0.1:${from.port}/${name}`, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), bytes: bytes.length });
 
-  await expect(fetched(dir, pin("stall", big), 50)).rejects.toThrow("nothing came for 0.05 s");
+  const partial = (sha: string) => Bun.file(join(dir, `${sha}.${process.pid}.part`)).size === 1 << 20;
+  const stall = pin("stall", big);
+  const stopped = fetched(dir, stall, 50);
+  await waitFor(() => partial(stall.sha256));
+  jest.advanceTimersByTime(50);
+  await expect(stopped).rejects.toThrow("nothing came for 0.05 s");
   expect(readdirSync(dir)).toEqual([]);
 
-  const files = pinned(dir, { small: pin("small", small), big: pin("big", big) });
-  await expect(files()).rejects.toThrow("answers 503");
-  const paths = await files();
+  const said: string[] = [];
+  const times = { stallMs: 300, pauseMs: 1 };
+  const pins = { small: pin("small", small), big: pin("big", big), back: pin("stall", other) };
+  const files = pinned(dir, pins, (line) => said.push(line), times)();
+  await waitFor(() => said.length === 1 && partial(pins.big.sha256) && partial(pins.back.sha256));
+  jest.advanceTimersByTime(times.pauseMs);
+  await waitFor(() => existsSync(join(dir, pins.small.sha256)));
+  // A second caller joins the download while the first half is on disk.
+  const again = fetched(dir, pins.big);
+  finishBig.resolve();
+  const joined = await again;
+  jest.advanceTimersByTime(times.stallMs);
+  const paths = await files;
+  expect(joined).toBe(paths.big);
   expect(new Uint8Array(readFileSync(paths.big))).toEqual(big);
   expect(new Uint8Array(readFileSync(paths.small))).toEqual(small);
-  expect(asked).toEqual({ stall: 1, small: 2, big: 1 });
+  expect(new Uint8Array(readFileSync(paths.back))).toEqual(other);
+  expect(asked).toEqual({ stall: 3, small: 2, big: 1, late: 0, wrong: 0 });
+  expect(said.splice(0)).toEqual([`${pin("small", small).sha256.slice(0, 12)}: its address answers 503, try 1`, `${pin("stall", other).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]);
+
+  const late = join(folder(), "late");
+  await pinned(late, { late: pin("late", small) }, (line) => said.push(line), times)();
+  expect([asked.late, said.splice(0)]).toEqual([2, [`${pin("late", small).sha256.slice(0, 12)}: nothing came for 0.3 s, try 1`]]);
+  // All of it came and it is another file: that isn't asked for again, however often the service orders the machine.
+  const wrong = pinned(join(folder(), "wrong"), { wrong: pin("wrong", small) }, (line) => said.push(line), times);
+  const r = rig();
+  let starts = 0;
+  r.files.get = () => {
+    // This pool orders a machine again as soon as it is gone: three starts, then it lets go.
+    if (++starts === 3) r.pool.end(W1);
+    return wrong() as unknown as ReturnType<typeof r.files.get>;
+  };
+  const server = r.program();
+  await server.start();
+  r.join(server);
+  r.pool.want(W1);
+  await waitFor(() => starts === 3 && r.log.length === 3 && r.said.length === 1);
+  // And nothing after them.
+  jest.advanceTimersByTime(50);
+  await turn();
+  const why = `${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`;
+  expect(r.log).toEqual([`the machines' files aren't here: ${why}`, `w1/1#1 didn't start: ${why}`, `w1/1#1 didn't start: ${why}`]);
+  expect([asked.wrong, said, r.said]).toEqual([1, [], [`w1/1#1 files: ${why}`]]);
 });
 
 test.skipIf(process.platform !== "linux")("the server's own clock and room are read from its kernel", () => {
   const clock = hostClock();
   expect(clock.boot.length).toBeGreaterThan(8);
   expect(Math.abs(clock.now() - clock.now())).toBeLessThan(1_000);
-  const room = hostRoom(tmpdir())();
+  const room = hostRoom()();
   expect(room.memoryMb).toBeGreaterThan(room.availableMb);
   expect(room.availableMb).toBeGreaterThan(0);
   expect(room.cpus).toBeGreaterThanOrEqual(1);

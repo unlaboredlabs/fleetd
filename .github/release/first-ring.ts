@@ -1,4 +1,4 @@
-// The first ring's self-check (D701), run by first-ring.yml after each Edge run: a throwaway workspace and node on a
+// The first ring's self-check (D701), run by first-ring.yml once a build is listed: a throwaway workspace and node on a
 // GitHub runner (first-ring.sh sets them up from the build everyone may run) update themselves to a listed build the
 // way every workspace does (`hub_update`), and the build passes (`rollout.yml action=pass`) once the workspace came up
 // healthy on it and passed its self-check, and its node took it too. Nothing here is a machine of ours: no build waits

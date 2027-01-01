@@ -19,8 +19,8 @@ export function clock(): Clock {
 /** Processors are measured over the last seconds, not the last moment. */
 const CPU_OVER_MS = 5_000;
 
-/** Memory and processors of the server, and the disk under `dir`. */
-export function room(dir: string): () => Room {
+/** Memory and processors of the server. */
+export function room(): () => Room {
   let last = { at: -Infinity, idle: 0, all: 0, freeCpus: 0 };
   return () => {
     const meminfo = readFileSync("/proc/meminfo", "utf8");
@@ -36,49 +36,76 @@ export function room(dir: string): () => Room {
       const share = all > last.all ? (idle - last.idle) / (all - last.all) : 1;
       last = { at: now, idle, all, freeCpus: Math.round(cpus * Math.min(1, Math.max(0, share)) * 100) / 100 };
     }
-    const disk = statfsSync(dir);
-    return { memoryMb: mb("MemTotal"), availableMb: mb("MemAvailable"), cpus, freeCpus: last.freeCpus, diskGb: Math.floor((disk.bavail * disk.bsize) / 2 ** 30) };
+    return { memoryMb: mb("MemTotal"), availableMb: mb("MemAvailable"), cpus, freeCpus: last.freeCpus };
   };
 }
 
-/** The most a part's disk can grow to. It takes only what is written to it. Not measured yet. */
-const DISK_GB = 16;
-/** Kept disks go while less than this share of the disk under them is free. */
-const KEEP_FREE = 0.1;
-
+const GB = 2 ** 30;
+/** Allow 1 GiB for downloads and logs after sizing, leaving at least 2 GiB free even then. */
+const SPARE = 2 * GB;
 const fileOf = (part: string): string => `${createHash("sha256").update(part).digest("hex").slice(0, 24)}.disk`;
 
-/** One file per part under `dir`, the machines' user's. */
-export function disks(dir: string, owner?: { uid: number; gid: number }): Disks {
+function available(dir: string): number {
+  const disk = statfsSync(dir);
+  return disk.bavail * disk.bsize;
+}
+
+/** Two full machines fit beside the server's own files. Size once, counting back what the sparse files already
+ * occupy. A running machine keeps its disk across a server restart, even if the new size is different. */
+export function disks(dir: string, owner?: { uid: number; gid: number }, space = available): Disks {
   mkdirSync(dir, { recursive: true, mode: 0o711 });
+  const files = () => readdirSync(dir).filter((name) => name.endsWith(".disk")).map((name) => {
+    const path = join(dir, name);
+    const { blocks, size, mtimeMs } = statSync(path);
+    return { name, path, size, used: blocks * 512, at: mtimeMs };
+  });
+  const reusable = files().reduce((n, file) => n + file.used, 0);
+  const size = Math.min(16, Math.max(0, Math.floor((space(dir) + reusable - SPARE - GB) / (2 * GB)))) * GB;
+  const budget = (busy: Set<string>) => {
+    const active = new Set([...busy].map(fileOf));
+    const idle = [];
+    let promised = 0;
+    for (const file of files()) {
+      if (active.delete(file.name)) promised += file.size - file.used;
+      else idle.push(file);
+    }
+    // Starts count from admission, even before the file is made.
+    return { left: space(dir) - SPARE - promised - active.size * size, idle };
+  };
+  const spare = (busy: Set<string>) => {
+    let { left, idle } = budget(busy);
+    for (const file of idle.sort((a, b) => a.at - b.at)) {
+      if (left >= 0) break;
+      rmSync(file.path);
+      left += file.used;
+    }
+  };
   return {
-    async path(part) {
+    sizeGb: size / GB,
+    free(busy) {
+      const { left, idle } = budget(busy);
+      const room = left + idle.reduce((n, file) => n + file.used, 0);
+      return size && room >= size ? Math.floor(room / GB) : 0;
+    },
+    async path(part, busy) {
       const path = join(dir, fileOf(part));
+      // Only called after the previous machine on this disk has stopped. A different size needs a fresh filesystem.
+      if (existsSync(path) && statSync(path).size !== size) rmSync(path);
+      spare(busy);
+      if (!size || budget(busy).left < 0) throw new Error("no room for another machine's disk");
       if (existsSync(path)) utimesSync(path, new Date(), new Date());
       else {
         const fd = openSync(path, "wx", 0o600);
-        ftruncateSync(fd, DISK_GB * 2 ** 30);
-        closeSync(fd);
+        try {
+          ftruncateSync(fd, size);
+        } finally {
+          closeSync(fd);
+        }
         if (owner) chownSync(path, owner.uid, owner.gid);
       }
       return path;
     },
-    spare(busy) {
-      const short = () => {
-        const disk = statfsSync(dir);
-        return disk.bavail < disk.blocks * KEEP_FREE;
-      };
-      if (!short()) return;
-      const used = new Set([...busy].map(fileOf));
-      const kept = readdirSync(dir)
-        .filter((file) => file.endsWith(".disk") && !used.has(file))
-        .map((file) => ({ path: join(dir, file), at: statSync(join(dir, file)).mtimeMs }))
-        .sort((a, b) => a.at - b.at);
-      for (const { path } of kept) {
-        rmSync(path, { force: true });
-        if (!short()) return;
-      }
-    },
+    spare,
   };
 }
 

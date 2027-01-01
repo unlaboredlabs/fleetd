@@ -3,7 +3,7 @@
 // runners. Without sudo, on a Linux with Docker:
 //   docker run --rm --privileged -v /usr:/usr:ro -v "$PWD:$PWD:ro" -w "$PWD" -v "$(realpath "$(command -v bun)"):/bun:ro" \
 //     -v "$(mktemp -d -p .)":/tmp ubuntu:24.04 /bun test test/managed/repos.test.ts
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,7 +103,9 @@ if (!root) {
         const body = new Uint8Array(await req.arrayBuffer());
         const pack = url.pathname.endsWith("/git-upload-pack") && Buffer.from(body).includes("want ");
         if (pack) await hold;
-        const child = Bun.spawn(["git", "-c", "safe.directory=*", "http-backend"], {
+        // A push adds object directories. Later commits must be able to write to them too.
+        const child = Bun.spawn(plain(OWNER)(["git", "http-backend"], top), {
+          cwd: top,
           env: { ...env, GIT_PROJECT_ROOT: join(top, "host"), GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: req.method, CONTENT_TYPE: req.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.length), GIT_PROTOCOL: req.headers.get("git-protocol") ?? "", HTTP_CONTENT_ENCODING: req.headers.get("content-encoding") ?? "" },
           stdin: body,
           stdout: "pipe",
@@ -203,29 +205,44 @@ if (!root) {
     expect(git(m.work("d"), "status", "--porcelain")).toBe("");
   });
 
-  test("a fetch cut off halfway is never taken for a whole one, nor is what a killed machine program left", async () => {
-    const base = commit("github.com/acme/cut", { "a.txt": "a\n".repeat(5000), "b.bin": Array.from({ length: 4000 }, (_, i) => Bun.hash(`${i}`)).join("") });
-    const of = { repo: "github.com/acme/cut", may: ["github.com/acme/cut"] };
-    const m = await machine();
-    cut = true;
-    expect(await m.repos.folder(m.ask("a", base, of))).toMatchObject({ ok: false, why: "host" });
-    cut = false;
-    expect([copies(m.repos), readdirSync(join(m.o.dir, "new")), existsSync(m.ask("a", base).dir)]).toEqual([[], [], false]);
+  describe("a fetch cut off halfway", () => {
+    const repo = "github.com/acme/cut";
+    const of = { repo, may: [repo] };
+    let base: string;
+    let m: Awaited<ReturnType<typeof machine>>;
 
-    mkdirSync(join(m.o.dir, "new", "7", "files", "work", ".git"), { recursive: true });
-    // Git still at work on a copy when its program was killed.
-    const at = (name: string) => join(m.o.dir, "new", "1", name);
-    for (const name of ["below", "files", "work", "at"]) mkdirSync(at(name), { recursive: true });
-    overlay(at("at"), [at("below")], at("files"), at("work"));
-    const [left, open] = [Bun.spawn(["sleep", "60"], { cwd: at("at") }), openSync(join(at("at"), "held"), "w")];
-    const again = await Repos.open(m.o);
-    await left.exited;
-    expect(readdirSync(join(m.o.dir, "new"))).toEqual([]);
-    expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
-    expect(git(m.work("a"), "fsck")).toBe("");
-    const next = commit("github.com/acme/cut", { "a.txt": "b\n" });
-    expect(await again.folder(m.ask("b", next, of))).toEqual({ ok: true, base: next });
-    closeSync(open);
+    // Leave the two recovery checkouts their own clock, independent of the host setup and failed fetch.
+    beforeEach(async () => {
+      base = commit(repo, { "a.txt": "a\n".repeat(5000), "b.bin": Array.from({ length: 4000 }, (_, i) => Bun.hash(`${i}`)).join("") });
+      m = await machine();
+      cut = true;
+      try {
+        expect(await m.repos.folder(m.ask("a", base, of))).toMatchObject({ ok: false, why: "host" });
+      } finally {
+        cut = false;
+      }
+      expect([copies(m.repos), readdirSync(join(m.o.dir, "new")), existsSync(m.ask("a", base).dir)]).toEqual([[], [], false]);
+    });
+
+    test("is never taken for a whole one, nor is what a killed machine program left", async () => {
+      mkdirSync(join(m.o.dir, "new", "7", "files", "work", ".git"), { recursive: true });
+      // Git still at work on a copy when its program was killed.
+      const at = (name: string) => join(m.o.dir, "new", "1", name);
+      for (const name of ["below", "files", "work", "at"]) mkdirSync(at(name), { recursive: true });
+      overlay(at("at"), [at("below")], at("files"), at("work"));
+      const [left, open] = [Bun.spawn(["sleep", "60"], { cwd: at("at") }), openSync(join(at("at"), "held"), "w")];
+      try {
+        const again = await Repos.open(m.o);
+        await left.exited;
+        expect(readdirSync(join(m.o.dir, "new"))).toEqual([]);
+        expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
+        expect(git(m.work("a"), "fsck")).toBe("");
+        const next = commit(repo, { "a.txt": "b\n" });
+        expect(await again.folder(m.ask("b", next, of))).toEqual({ ok: true, base: next });
+      } finally {
+        closeSync(open);
+      }
+    });
   });
 
   test("an ended agent leaves nothing; a copy goes when its last agent has ended and a newer one is there", async () => {
@@ -249,7 +266,9 @@ if (!root) {
     expect(copies(m.repos).map((c) => c.commit)).toEqual([old, last]);
     // The whole one stays under the newest, which stays for the next agent.
     await m.repos.end("b");
+    expect(m.repos.reclaimable()).toBe(0);
     await m.repos.end("d");
+    expect(m.repos.reclaimable()).toBe(m.repos.used().copies.reduce((n, c) => n + c.bytes, 0));
     expect(copies(m.repos)).toEqual([{ commit: old, whole: true, agents: [] }, { commit: last, whole: false, agents: [] }]);
     asked = [];
     expect(await m.repos.folder(m.ask("e", last, of))).toEqual({ ok: true, base: last });
@@ -383,6 +402,7 @@ if (!root) {
     const host = source(repo);
     commit(repo, { "a.txt": "first\n", "b.txt": "keep\nold\n" });
     git(host, "config", "uploadpack.allowFilter", "true");
+    git(host, "config", "core.compression", "0"); // The 42 MiB of random bytes below cannot compress.
     // A deleted file whose packed contents alone are larger than the disk below.
     expect(as(host, "dd", "if=/dev/urandom", "of=old.bin", "bs=1M", "count=42").code).toBe(0);
     commit(repo, {});
@@ -486,6 +506,14 @@ if (!root) {
     await onDisk(async (at) => {
       const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024 });
       const of = (repo: string) => ({ repo, may: [repo] });
+      // Space promised to agents without repository layers can be had on a different machine.
+      m.o.pending = () => 32 << 20;
+      m.o.otherAgents = () => true;
+      expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: false, why: "room" });
+      // A fresh disk still has its own reserve, and the pack plus checkout can never fit here.
+      m.o.pending = () => 1 << 20;
+      m.o.otherAgents = () => false;
+      expect(await m.repos.folder(m.ask("e", packed, of("github.com/acme/packed")))).toMatchObject({ ok: false, why: "big" });
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
       expect(await m.repos.folder(m.ask("c", big, of("github.com/acme/big")))).toMatchObject({ ok: false, why: "big", text: expect.stringContaining("checked-out files need a larger disk") });

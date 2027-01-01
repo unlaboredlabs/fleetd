@@ -36,7 +36,7 @@ import {
 } from "./index.ts";
 import { syncVault } from "./vault_sync.ts";
 import { keptVaultValue, vaultProblem } from "./vault_values.ts";
-import { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkInput, checkScope, mayAddPlain, mayChange, mayConnect, notFound, sameTransport, signsInOnly } from "./rules.ts";
+import { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkInput, checkScope, mayAddPlain, mayChange, mayConnect, notFound, optionalSignIn, sameTransport, signsInOnly } from "./rules.ts";
 
 export { CAP_MCP_SERVERS, CAP_ONE_LEAD_MODE, checkScope, mayChange, notFound } from "./rules.ts";
 
@@ -419,6 +419,8 @@ export const DISCOVER_WAIT_MS = 5_000;
  * resource metadata); undefined when it asks no one to sign in, or doesn't say in time. */
 async function offered(t: McpServer["transport"]): Promise<McpServer["oauth"]> {
   if (t.type === "stdio") return undefined;
+  const optional = optionalSignIn(t);
+  if (optional) return optional;
   const sse = t.type === "sse";
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

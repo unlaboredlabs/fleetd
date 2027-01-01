@@ -6,6 +6,7 @@ import { uuidFrom } from "fleetd/hub/executor/ids";
 import type { RunInfo, SessionSummary, ThreadMessage } from "fleetd/shared/sessions";
 import type { Instance } from "../../src/instance.ts";
 import { acquireLease, eventsFirst, type Job, releaseLease } from "../../src/area.ts";
+import { add } from "../../src/chat/messages.ts";
 import { ports as chatPorts } from "../../src/chat/ports.ts";
 import { change, create } from "../../src/chat/requests.ts";
 import { promptAnswerJob, SWITCHED } from "../../src/chat/prompts.ts";
@@ -19,6 +20,7 @@ import { DIRECTORY_ROWS } from "../../src/leads/ports.ts";
 import { liveSince } from "../../src/tasks/executor/store.ts";
 import { flushJob } from "../../src/tasks/queue/queue.ts";
 import { OwnTurn, queueOwnTurn } from "../../src/leads/own_turn.ts";
+import { reply } from "../../src/leads/reply.ts";
 import { bindRun } from "../../src/leads/requester.ts";
 import { project, whole } from "../harness.ts";
 import { clock, NOW, until } from "../link/fixtures.ts";
@@ -518,7 +520,7 @@ test("Codex delivery bindings follow the first send and the retargeted queue, ne
   const accepted = sends.find((s) => s.sessionId === old.sessionId && s.text.includes("Carried question"))!;
   expect(await delivery("Carried question")).toBe(accepted.runId);
   await pick(opus, bot);
-  await human("Moved question", bot);
+  const first = await human("Moved question", bot);
   const another = await human("Another moved question", bot);
   await settle();
   const next = latest();
@@ -530,12 +532,51 @@ test("Codex delivery bindings follow the first send and the retargeted queue, ne
   expect(await delivery("Moved question")).toBe(moved[0]!.runId);
   expect(await delivery("Another moved question")).toBe(moved[1]!.runId);
   // The first actual send also carries replayed questions. They cannot inherit the new sender's authority.
-  expect(await originOf(moved[0]!, bot)).toEqual({ kind: "unknown", asked: expect.arrayContaining([carried]) });
+  expect(await originOf(moved[0]!, bot)).toEqual({ kind: "unknown", asked: expect.arrayContaining([carried]), sent: [first] });
   expect(await originOf(moved[1]!, bot)).toEqual({ kind: "chat", messageIds: [another] });
   expect(moved[0]).not.toHaveProperty("leadGroup");
   expect(accepted).toHaveProperty("leadGroup", expect.any(String));
   expect(moved[1]).toHaveProperty("leadGroup", (accepted as Send & { leadGroup: string }).leadGroup);
 });
+
+// A reminder for another bot can arrive last in the same round of jobs.
+const sentTo = (sessionId: string, text: string) => until(async () => {
+  await settle();
+  return sends.find((s) => s.sessionId === sessionId && s.text.includes(text));
+}, `the send of "${text}"`);
+
+for (const [from, client] of [["the app", undefined], ["a phone's Shortcut", "shortcuts"]] as const) {
+  test(`the first turn after a switch answers the message sent as it from ${from} beside the one carried over, each by name`, async () => {
+    const { projectRef: bot } = await project(db, t.id, ref.machineId, client ? "delivery-shortcut" : "delivery-reply");
+    // On a Claude model a Shortcut's message has no run of its own, and the lead is started by what is carried over.
+    await pick(client ? opus : "gpt-6.3-astra", bot);
+    if (!client) await person.call("lead_start", bot);
+    await settle();
+    const carried = await human("Carried over", bot);
+    await settle();
+    behavior.runs = Boolean(client);
+    await pick(client ? sonnet : opus, bot);
+    const moved = await human("Sent as its first turn", bot, client);
+    await settle();
+    behavior.runs = false;
+    const next = launches.findLast((call) => call.projectId === bot.projectId)!;
+    const first = sends.find((s) => s.sessionId === next.sessionId)!;
+    expect(first.text).toContain("Sent as its first turn");
+    expect(await originOf(first, bot)).toEqual({ kind: "unknown", asked: [carried], sent: [moved] });
+    report(node, { ...running(first.sessionId, first.runId), projectId: bot.projectId, model: client ? sonnet : opus, turnInputsComplete: true, turnRunIds: [first.runId] });
+    await until(async () => (await db.admin`select 1 from threads where team_id = ${t.id} and thread_id = ${first.sessionId} and tracked ->> 'activeRunId' = ${first.runId} and tracked ->> 'activeRunStarting' = 'false'`).length > 0);
+    // Neither shows as taken yet, and more messages than a reply looks through wait behind them.
+    await db.admin`update chat_messages set data = jsonb_set(data, '{delivery}', '"queued"') where team_id = ${t.id} and data ->> 'messageId' in (${carried}, ${moved})`;
+    // Store the waiting messages without leaving 50 delivery jobs for the next test.
+    await whole(two.service.db, t.id, async (tx) => {
+      for (let i = 0; i < 50; i++) await add(tx, clock, bot, { author: "human", text: `Waiting ${i}`, delivery: "queued" });
+    });
+    const say = (text: string) => reply(two.service, t.id, { projectRef: bot, by: "lead", agent: { kind: "lead" } as never, threadId: first.sessionId, via: ref.machineId } as LeadCaller, { op: "reply", text } as never);
+    await expect(say("Yes.")).rejects.toThrow(`2 of the person's messages wait on you: [${carried}] [${moved}]`);
+    await say(`[${carried}] [${moved}] Yes, both.`);
+    expect((await db.admin<{ ids: string[] }[]>`select data -> 'addressed' as ids from chat_messages where team_id = ${t.id} and project_id = ${bot.projectId} and data ->> 'author' = 'lead'`).map(({ ids }) => ids)).toEqual([[carried, moved]]);
+  }, 60_000);
+}
 
 /** The turn a message was promised for its person's word, queued as a call of the lead's background turn does. */
 const promised = async (messageId: string, bot: typeof ref, threadId: string) => {
@@ -585,8 +626,8 @@ for (const [n, [model, ends]] of ([[opus, false], ["gpt-6.3-astra", false], [opu
     const own = () => sends.filter((s) => s.text.includes(`'s own, for "${digest}"`));
     report(node, { ...completed(old.sessionId, old.runId), model });
     const wants = await human(digest, bot);
-    await until(async () => (await settle(), sends.at(-1)?.sessionId === old.sessionId));
-    report(node, { ...completed(old.sessionId, sends.at(-1)!.runId), model });
+    const sent = await sentTo(old.sessionId, digest);
+    report(node, { ...completed(old.sessionId, sent.runId), model });
     // Its background turn runs, so the request waits in the queue.
     const work = crypto.randomUUID();
     report(node, { ...running(old.sessionId, work), model });
@@ -638,8 +679,8 @@ for (const [n, went] of ["was being sent to", "runs on", "finished on", "finishe
       await until(() => has(db.admin`select 1 from threads where team_id = ${t.id} and thread_id = ${old.sessionId} and tracked ->> 'runId' = ${summary.latestRun!.id}`));
     };
     const wants = await human(backup, bot);
-    await settle();
-    await on(completed(old.sessionId, sends.at(-1)!.runId));
+    const sent = await sentTo(old.sessionId, backup);
+    await on(completed(old.sessionId, sent.runId));
     if (n === 0) {
       await on(running(old.sessionId, crypto.randomUUID()));
       await promised(wants, bot, old.sessionId);

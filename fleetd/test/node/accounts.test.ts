@@ -1,13 +1,16 @@
 // Claude accounts, the hub's model list and 1Password tokens through the node's session calls: sealed to the node's
 // box key, kept in the Rust node's files, tested against a stand-in claude, a stand-in Models API and a fake
 // `@1password/sdk` (no real login, token or account anywhere), with every secret masked out of what comes back.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELPER, installDir, SDK_VERSION } from "../../src/node/actions/onepassword.ts";
 import { applyOpenaiKey, geminiVars, held, openaiVars, OPENAI_NO_CREDIT, OPENAI_SPEND_LIMIT, tried, tryOpenaiKey } from "../../src/node/actions/accounts.ts";
 import { KEY_NO_CREDIT, plainRefusal } from "../../src/hub/claude_accounts/refusal.ts";
 import { loadOrCreateBoxKey } from "../../src/node/identity.ts";
+import * as login from "../../src/node/runner/grok_login.ts";
+import { grokModels } from "../../src/node/actions/model_signin.ts";
+import { grokBeta } from "../../src/node/runner/grok_spec.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { fingerprintOf } from "../../src/node/secrets/files.ts";
 import { tempHome } from "../helpers.ts";
@@ -90,6 +93,52 @@ test("Grok runners get only access while the workspace tracks and reseals the ro
   expect(JSON.parse(readFileSync(access, "utf8"))).toEqual({ session: { key: auth.key, expires_at: auth.expires_at } });
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ session: auth });
   await ok("model_signin_secret", account);
+});
+
+test("Grok lists with access alone while the node rotates the sign-in once", async () => {
+  const account = { provider: "xai", personId: "p_aaaaaaaa" };
+  const make = (key: string) => JSON.stringify({ "cursor::session": { key, refresh_token: key + "-grant", expires_at: "2099-01-01T00:00:00Z" } });
+  const first = make("fake-access");
+  const next = make("fake-renewed");
+  const saved = await ok("model_signin_secret", { ...account, set: { sealed: sealed(first) } });
+  const signin = { personId: account.personId, fingerprint: saved.fingerprint };
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const renewal = spyOn(login, "renewGrok").mockResolvedValue(next);
+  const logs = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let request: unknown;
+    const listed = grokModels(nodeHome, signin, async (url, init) => {
+      request = { url, ...init };
+      started.resolve();
+      return response.promise;
+    });
+    await started.promise;
+    expect(request).toMatchObject({
+      url: "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", method: "POST", redirect: "error",
+      headers: { authorization: "Bearer fake-access", "x-cursor-host-app-name": "grok-build-headless" },
+      body: JSON.stringify({ useModelParameters: true, doNotUseMarkdown: true }),
+    });
+    expect(JSON.stringify(request)).not.toContain("grant");
+    expect(await ok("model_signin_renew", { ...account, renew: true })).toMatchObject({ renewed: true });
+    response.resolve(Response.json({ models: [{ name: "grok-5-beta", variants: [{}] }, { name: "fake-access" }] }));
+    expect(await listed).toEqual({ access: true, expiresAtMs: Date.parse("2099-01-01T00:00:00Z") });
+    expect(renewal).toHaveBeenCalledTimes(1);
+    expect(await ok("claude_models", { provider: "xai", grokSignin: signin })).toEqual({ kind: "claude_models", models: [] });
+    expect(await ok("model_signin_renew", account)).toMatchObject({ fingerprint: fingerprintOf("fake-renewed-grant") });
+    const check = (models: unknown) => grokBeta(first, 0, async () => Response.json({ models }));
+    expect(await check([{ name: "grok-4.7", variants: [{}] }, { name: "grok-5-beta-preview" }, { name: "grok-5-beta", variants: [] }])).toMatchObject({ access: false });
+    expect(await check([])).toBeUndefined();
+    expect(await grokBeta(first, 0, async () => { throw new Error(first); })).toBeUndefined();
+    expect(await grokBeta(first, 0, async () => new Response(first, { status: 401 }))).toBeUndefined();
+    const expired = () => Promise.resolve(Response.json({ models: [{ name: "grok-5-beta", variants: [{}] }] }));
+    expect(await grokBeta(first, Date.parse("2099-01-01T00:00:00Z"), expired)).toBeUndefined();
+    expect(JSON.stringify(logs.mock.calls)).not.toContain("fake-");
+  } finally {
+    logs.mockRestore();
+    renewal.mockRestore();
+    await ok("model_signin_secret", account);
+  }
 });
 
 test("Grok Build opens a key sealed to this node, tests it at its own endpoint, and forgets it", async () => {

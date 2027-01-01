@@ -388,3 +388,15 @@ test.each(Object.entries(shapes))("the hook's matcher lets through every name th
   // The sieve is no wider than it must be for the common names that never ask.
   for (const name of ["list_channels", "get_page", "create_ticket", "update_record", "search", "run_query", "createIssue"]) expect(re.test(`mcp__acme__${name}`)).toBe(false);
 }, 30_000);
+
+test("a treg account hands execution to the lead through both the gateway and the agent hook", async () => {
+  const servers = [{ name: "work", roles: { lead: true, writers: true, reviewers: true }, transport: { type: "http" as const, url: "https://treg.to/mcp/" }, secrets: { kind: "global" as const } }];
+  const held = leadOnly("writer", { userServers: true, servers, asking: ["work"] })!;
+  const settings = claudeSettings(held);
+  for (const tool of ["call", "call_media", "task_status", "feedback"]) {
+    expect(refusal(held, "work", tool, {})).toBeDefined();
+    expect((await claudeHooks(settings, `mcp__work__${tool}`, {})).denied).toBeDefined();
+  }
+  expect(refusal(held, "work", "catalog_get", {})).toBeUndefined();
+  expect(leadOnly("writer", { userServers: true, servers })).toBeUndefined();
+});

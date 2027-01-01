@@ -101,13 +101,16 @@ export const BAR_GAP = 8;
 /** The gap between those bars and the window's edge where nothing is there (the Duo's status sits in its side strip). */
 const BAR_EDGE = 24;
 
-/** How far the list's own top bar sits from the window's top: under the status where it runs across the top, else BAR_EDGE. */
-export const topPad = (insetTop: number): number => (insetTop > 0 ? insetTop + BAR_GAP : BAR_EDGE);
+/** How far the list's own top bar sits from the window's top: aligned with ChatBar's center under the status bar, else BAR_EDGE. */
+export const topPad = (insetTop: number): number => (insetTop > 0 ? Math.max(0, insetTop - 2) : BAR_EDGE);
 /** How far its bottom bar sits from the window's bottom: over the home indicator, never closer than BAR_EDGE. */
 export const bottomPad = (insetBottom: number): number => Math.max(insetBottom, BAR_EDGE);
 
 /** The side of the list's own bars' buttons and the search field's height, as iOS 26's glass bar buttons. */
 export const BAR_BUTTON = 48;
+
+/** How tall the list's own top bar is, from the window's top: topPad, the buttons, and its gap under them. */
+export const besideTopBar = (insetTop: number): number => topPad(insetTop) + BAR_BUTTON + BAR_GAP;
 
 /** How tall the list's own bottom bar is, from the window's bottom: its gap over the buttons, the buttons, and bottomPad. */
 export const besideBottomBar = (insetBottom: number): number => BAR_GAP + BAR_BUTTON + bottomPad(insetBottom);

@@ -1,4 +1,4 @@
-// The chat's Connect cards (an `ask` block's `connect`: GitHub, Google, Notion, Paper), as the hub's `settleConnects`:
+// The chat's Connect cards (an `ask` block's `connect`: GitHub, Google, Notion, Paper, Context.dev, treg), as the hub's `settleConnects`:
 // once a bot has what its card asks for, the card says so in its button's place, waits for no answer, and its lead is
 // woken to carry on. Asked after whatever may give a bot a service (a sign-in that finished, a server saved, turned on
 // or given to a bot; for GitHub, a read of the team's installations that reaches something new, src/github/app.ts

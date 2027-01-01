@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { driverward, serviceward } from "../src/shared/managed/driver.ts";
 import { answer, type Got, meets, named, owner, take, under } from "../src/shared/managed/files.ts";
 import { type Begin, fresh, keeperward, placeward } from "../src/shared/managed/operation.ts";
-import { FIRST_STAY_MS, PERMIT_MS, poolward, REPLACE_AFTER_MS, serverward } from "../src/shared/managed/server.ts";
+import { FIRST_STAY_MS, PERMIT_MS, poolward, REPLACE_AFTER_MS, SAID_CHARS, serverward } from "../src/shared/managed/server.ts";
 import { BadMessage, encode, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { type Fault, type FakeCommand, FakeDisk, FakeKeeper, FakePlace, FakePool, FakeRecord, FakeServer, type Faults, link } from "./fake-managed.ts";
 
@@ -733,6 +733,16 @@ describe("what comes in", () => {
 
   test("keeps only the fields it knows", () => {
     expect(placeward({ ...begin, later: 1 }, NONE)).toEqual(begin);
+    expect(placeward({ t: "gate", n: 1, check: true }, NONE)).toEqual({ t: "gate", n: 1, check: true });
+    expect(placeward({ t: "gate", n: 1 }, NONE)).toEqual({ t: "gate", n: 1 });
+    expect(placeward({ ...lotOf(file), initial: true }, bytes("hi"))).toMatchObject({ ...lotOf(file), initial: true });
+    expect(keeperward({ t: "gated", n: 1, own: 0 }, NONE)).toEqual({ t: "gated", n: 1, own: 0 });
+    expect(keeperward({ t: "gated", n: 1, own: 0, incomplete: false }, NONE)).toEqual({ t: "gated", n: 1, own: 0, incomplete: false });
+    expect(keeperward({ t: "gated", n: 1, own: 0, incomplete: true }, NONE)).toEqual({ t: "gated", n: 1, own: 0, incomplete: true });
+    expect(keeperward({ t: "refused", why: "room" }, NONE)).toEqual({ t: "refused", why: "room" });
+    expect(() => placeward({ t: "gate", n: 1, check: 1 }, NONE)).toThrow(BadMessage);
+    expect(() => placeward({ ...lotOf(file), initial: "yes" }, bytes("hi"))).toThrow(BadMessage);
+    expect(() => keeperward({ t: "gated", n: 1, own: 0, incomplete: "yes" }, NONE)).toThrow(BadMessage);
   });
 
   test("takes / as the folder of a command, not as a file", () => {
@@ -965,5 +975,12 @@ describe("a server", () => {
     expect(() => poolward({ ...report, protocol: PROTOCOL + 1 }, NONE)).toThrow(OtherProtocol);
     expect(() => poolward({ ...report, vms: [{ ...vm, state: "asleep" }] }, NONE)).toThrow(BadMessage);
     expect(() => poolward({ ...report, free: { memoryMb: 1, cpus: -1, diskGb: 2 } }, NONE)).toThrow(BadMessage);
+    // What a server says of a machine: there or not, cut when it is long, and only a list of texts. A field a service
+    // doesn't know yet is left out, not refused: that is how one from before `said` takes a report with it.
+    const said = [{ workspace: vm.workspace, part: vm.part, number: vm.number, why: "files: e423ec2bd763: nothing came for 5 s, try 7" }];
+    expect(poolward({ ...report, said }, NONE) as unknown).toEqual({ ...report, said });
+    expect(poolward({ ...report, said: [{ ...said[0], why: "x".repeat(SAID_CHARS + 100) }] }, NONE) as unknown).toEqual({ ...report, said: [{ ...said[0], why: "x".repeat(SAID_CHARS) }] });
+    for (const wrong of ["a text", [{ ...said[0], why: 5 }], [{ why: "of no machine" }]]) expect(() => poolward({ ...report, said: wrong }, NONE)).toThrow(BadMessage);
+    expect(poolward({ ...report, later: [1] }, NONE) as unknown).toEqual(report);
   });
 });

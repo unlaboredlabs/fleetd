@@ -165,6 +165,10 @@
   padding: var(--space-4) var(--pad) 0;
 }
 
+.doc img {
+  max-width: 100%;
+}
+
 /* The page's own frame: the panel's whole width and height under the head, white unless the page paints its own. */
 .frameWrap {
   flex: 1;

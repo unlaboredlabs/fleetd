@@ -18,10 +18,12 @@
 //
 // All agents' files belong to that one user: an agent's files are apart from another's because no box is shown
 // them, not by their owner.
-import { chmodSync, chownSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, WEB_PORT, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
 import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, capture, run, spec, type Machine } from "./machine.ts";
+import { Disks } from "./disk.ts";
 import { guard } from "./seccomp.ts";
 import { serveWeb } from "./web.ts";
 
@@ -66,6 +68,31 @@ const bind = (from: string, to: string, flags: number) => [
   ["mount", from, to, "", MS.BIND, ""],
   ["mount", "", to, "", MS.BIND | MS.REMOUNT | flags, ""],
 ];
+/** A box's first process, held open: its number is another process's one day, maybe another box's. */
+class First {
+  #held?: number;
+  constructor(readonly number: string) {
+    this.#held = openSync(`/proc/${number}`, "r");
+  }
+  /** Whether it runs: one that ended has no namespaces to enter. */
+  get stands(): boolean {
+    try {
+      return this.#held !== undefined && readlinkSync(`/proc/self/fd/${this.#held}/ns/mnt`) !== "";
+    } catch {
+      return false;
+    }
+  }
+  /** What the starter enters the box by: this very process, or nothing. */
+  get enter(): string {
+    if (!this.stands) throw new Error("the agent's boxes are gone");
+    return `${process.pid}/fd/${this.#held}`;
+  }
+  /** Lets go of it, for good: what is opened next has the same descriptor. */
+  close(): void {
+    if (this.#held !== undefined) closeSync(this.#held);
+    this.#held = undefined;
+  }
+}
 const populated = (group: string) => existsSync(group) && /^populated 1$/m.test(readFileSync(`${group}/cgroup.events`, "utf8"));
 const until = async (done: () => boolean, what: string, ms = 10_000) => {
   for (const end = Date.now() + ms; !done(); await Bun.sleep(5)) if (Date.now() > end) throw new Error(`still there: ${what}`);
@@ -82,7 +109,29 @@ const ungroup = (group: string) => {
   rmdirSync(group);
 };
 
+/** Disk operations can wait seconds for writeback. They never hold up the machine's stream. */
+async function tool(...argv: string[]): Promise<string> {
+  const child = Bun.spawn([`${TOOL}/${argv[0]}`, ...argv.slice(1)], { stdio: ["ignore", "pipe", "pipe"], env: {} });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  if (code !== 0) throw new Error(`${argv[0]}: ${err.trim() || `exit ${code}`}`);
+  return out.trim();
+}
+
+/** Parallel starts can briefly report a busy mount after losetup. Keep the same device for all four retries. */
+export async function mountDisk(device: string, mount: string, runTool = tool): Promise<void> {
+  for (let delay = 60; ; delay *= 2) {
+    try {
+      await runTool("mount", "-t", "ext4", "-o", "nosuid,nodev,noatime,discard", device, mount);
+      return;
+    } catch (error) {
+      if (delay > 480 || !(error instanceof Error) || !error.message.includes("already mounted or mount point busy")) throw error;
+      await Bun.sleep(delay);
+    }
+  }
+}
+
 export type Pairs = {
+  disks: Disks;
   /** Makes an agent's pair, with a new, empty disk. Throws when it has one, or when its `fill` throws. */
   make(make: Make): Promise<Pair>;
   get(agent: string): Pair | undefined;
@@ -97,6 +146,7 @@ export type Pairs = {
 
 /** Once per machine, after `boot`. Whatever a machine that stopped hard left of its agents is cleared here. */
 export function pairs(machine: Machine): Pairs {
+  const disks = new Disks();
   const made = new Map<string, Pair>();
   const numbers = new Set<number>();
 
@@ -133,8 +183,8 @@ export function pairs(machine: Machine): Pairs {
     for (const dir of ["launch", "run/doors"]) folder(join(root, dir), 0o755);
   };
 
-  /** Starts a box's first process, and resolves with its process number once the box stands. */
-  const keeper = async (group: string, root: string, mounts: (string | number)[][]): Promise<number> => {
+  /** Starts a box's first process, and resolves with it once the box stands. */
+  const keeper = async (group: string, root: string, mounts: (string | number)[][]): Promise<First> => {
     const keeper = Bun.spawn(
       [
         STARTER,
@@ -158,12 +208,18 @@ export function pairs(machine: Machine): Pairs {
       said += Buffer.from(chunk).toString();
       // The starter says the number and the box's first process "ready", each when it gets to it: in either order.
       const number = /^\d+$/m.exec(said)?.[0];
-      if (number && /^ready$/m.test(said) && said.endsWith("\n")) return Number(number);
+      if (number && /^ready$/m.test(said) && said.endsWith("\n")) {
+        const first = new First(number);
+        // Held first, and then still in this box's group: it is the box's, not one that got its number just now.
+        if (readFileSync(`${group}/cgroup.procs`, "utf8").split("\n").includes(number)) return first;
+        first.close();
+        break;
+      }
     }
     throw new Error(`a box did not start: ${(await new Response(keeper.stderr).text()).trim()}`);
   };
   /** Runs one of the machine's tools on a box's network. */
-  const onNetwork = (pid: number, argv: string[], input?: string) => run([STARTER, spec(["enter", pid, "n"]), ...argv], input);
+  const onNetwork = (box: First, argv: string[], input?: string) => run([STARTER, spec(["enter", box.enter, "n"]), ...argv], input);
 
   const guarded: Pairs["guarded"] = (argv, where) => [
     STARTER,
@@ -211,42 +267,63 @@ export function pairs(machine: Machine): Pairs {
       tmp: `${mount}/folder/tmp`,
     };
     const doors: Pair["doors"] = { model: `${own}/model`, commands: `${own}/doors/commands`, upstream: `${own}/upstream`, ...(program.serves ? { served: `${own}/served` } : {}) };
+    const firsts: First[] = [];
     let device = "";
     let ended: Promise<void> | undefined;
+    let emptied = order.emptied;
     let web: Awaited<ReturnType<typeof serveWeb>> | undefined;
 
     const clear = async () => {
       web?.close();
+      web = undefined;
       // Everything of the agent that runs is in its group: the boxes' first processes too, and a box ends with its.
       if (existsSync(group)) {
         writeFileSync(`${group}/cgroup.kill`, "1");
         await until(() => !populated(group), `processes of agent ${agent}`);
         ungroup(group);
       }
+      // Whatever was to enter its boxes joins its group first: it has ended, or finds no group to join. Only a start
+      // held up until this agent's next pair has made the group again could still join it.
+      for (const first of firsts) first.close();
       // The command box's cable goes with its network, a moment after its last process.
       await until(() => !existsSync(`/sys/class/net/${cable}`), `the cable of agent ${agent}`);
       // The next box on a cable of this number isn't let in anywhere this one was.
       network.capture(false);
-      await order.emptied?.();
+      await emptied?.();
+      emptied = undefined;
       if (device) {
-        // A box that is just going may still hold the disk for a moment.
-        await until(() => Bun.spawnSync([`${TOOL}/umount`, mount], { env: {} }).exitCode === 0 || !readFileSync("/proc/mounts", "utf8").includes(` ${mount} `), `the disk of agent ${agent}`);
-        run([`${TOOL}/losetup`, "-d", device]);
-        await until(() => !existsSync(`/sys/block/${device.slice(5)}/loop/backing_file`), `the disk of agent ${agent}`);
+        disks.unmount(mount);
+        if (readFileSync("/proc/mounts", "utf8").includes(` ${mount} `)) await tool("umount", mount);
+        await tool("losetup", "-d", device);
+        device = "";
       }
-      for (const path of [disk, mount, own]) rmSync(path, { recursive: true, force: true });
+      for (const path of [disk, mount, own]) await rm(path, { recursive: true, force: true });
       numbers.delete(number);
       made.delete(agent);
     };
 
+    // A caller can give up on the answer, but the machine must finish. The agent's turn (./agents.ts)
+    // stays held so a late cleanup can never remove a newer pair of the same name.
+    const finish = async () => {
+      for (let delay = 50; ; delay = Math.min(delay * 2, 1000)) {
+        try {
+          return await clear();
+        } catch (error) {
+          if (delay === 50) console.warn(`retrying cleanup of ${agent}: ${error}`);
+          await Bun.sleep(delay);
+        }
+      }
+    };
+
     try {
       // The disk: a file as big as the agent may fill, which takes room only as it is filled.
-      writeFileSync(disk, "", { mode: 0o600 });
-      truncateSync(disk, order.diskGb * 2 ** 30);
-      run([`${TOOL}/mkfs.ext4`, "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk]);
+      await writeFile(disk, "", { mode: 0o600 });
+      await truncate(disk, order.diskGb * 2 ** 30);
+      await tool("mkfs.ext4", "-q", "-F", "-m", "1", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk);
       folder(mount, 0o700);
-      device = run([`${TOOL}/losetup`, "--find", "--show", "--direct-io=on", disk]).trim();
-      run([`${TOOL}/mount`, "-t", "ext4", "-o", "nosuid,nodev,noatime", device, mount]);
+      device = await tool("losetup", "--find", "--show", "--direct-io=on", disk);
+      await mountDisk(device, mount);
+      disks.mount(mount, disk, device);
       rmSync(`${mount}/lost+found`, { recursive: true, force: true });
       folder(mount, 0o700);
       for (const dir of [files.layer, files.dir]) folder(dir, 0o755);
@@ -305,6 +382,7 @@ export function pairs(machine: Machine): Pairs {
         ...program.own.flatMap((path, i) => bind(`${mount}/own/${i}`, `${own}/program${path}`, DATA_ONLY)),
         ...bind(`${own}/doors`, `${own}/program/run/doors`, READ),
       ]);
+      firsts.push(programBox);
       const commandBox = await keeper(`${group}/keep`, `${own}/command`, [
         ...bind("/usr", `${own}/command/usr`, READ),
         ...shared(`${own}/command`, PLAIN),
@@ -315,6 +393,7 @@ export function pairs(machine: Machine): Pairs {
         ...program.shares.flatMap((share) => bind(join(files.private, share), `${own}/command${HOME_IN_BOX}/${share}`, READ)),
         ...program.own.flatMap((path) => bind(EMPTY, `${own}/command${path}`, READ)),
       ]);
+      firsts.push(commandBox);
 
       // The program box's only network: its own loopback, where the model door listens and passes every
       // connection, unread, to the socket the driver serves.
@@ -322,7 +401,7 @@ export function pairs(machine: Machine): Pairs {
       Bun.spawn(
         [
           STARTER,
-          spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+          spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox.enter, "n"]),
           ...[`${TOOL}/socat`, `TCP-LISTEN:${MODEL_PORT},bind=127.0.0.1,reuseaddr,fork`, `UNIX-CONNECT:${doors.model}`],
         ],
         { stdio: ["ignore", "ignore", "ignore"], env: {} },
@@ -333,14 +412,14 @@ export function pairs(machine: Machine): Pairs {
         Bun.spawn(
           [
             STARTER,
-            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox.enter, "n"]),
             ...[`${TOOL}/socat`, `UNIX-LISTEN:${doors.served},fork`, `TCP:127.0.0.1:${program.serves}`],
           ],
           { stdio: ["ignore", "ignore", "ignore"], env: {} },
         );
       }
       // The command box's cable: one end in the machine, the other the box's only way anywhere.
-      run([`${TOOL}/ip`, "link", "add", cable, "type", "veth", "peer", "name", "eth0", "netns", String(commandBox)]);
+      run([`${TOOL}/ip`, "link", "add", cable, "type", "veth", "peer", "name", "eth0", "netns", commandBox.number]);
       run([`${TOOL}/ip`, "-batch", "-"], `addr add ${address(net + 1)}/30 dev ${cable}\nlink set ${cable} up\n`);
       onNetwork(commandBox, [`${TOOL}/ip`, "-batch", "-"], `link set lo up\naddr add ${address(net + 2)}/30 dev eth0\nlink set eth0 up\nroute add default via ${address(net + 1)}\n`);
 
@@ -355,14 +434,14 @@ export function pairs(machine: Machine): Pairs {
           if (!HOST.test(host) || !(port > 0 && port < 65536)) throw new Error(`not a host and its port: ${host}:${port}`);
           return [
             STARTER,
-            spec(["cgroup", `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox, "n"], ["user", NOBODY, NOBODY], ["cwd", "/"]),
+            spec(["cgroup", `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox.enter, "n"], ["user", NOBODY, NOBODY], ["cwd", "/"]),
             ...[`${TOOL}/socat`, "-d", "-d", "-", `TCP4:${host}:${port},connect-timeout=${REACH_S}`],
           ];
         });
         Bun.spawn(
           [
             STARTER,
-            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox, "n"]),
+            spec(["cgroup", `${group}/keep`], ["seccomp", `${GUARD}/command.bpf`], ["enter", programBox.enter, "n"]),
             ...[`${TOOL}/socat`, `TCP-LISTEN:${WEB_PORT},bind=127.0.0.1,reuseaddr,fork`, `UNIX-CONNECT:${own}/web`],
           ],
           { stdio: ["ignore", "ignore", "ignore"], env: {} },
@@ -378,7 +457,10 @@ export function pairs(machine: Machine): Pairs {
           await until(() => !populated(cgroup), `processes of agent ${agent}`);
         },
       });
-      const start = (where: Where) => [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      const start = (where: Where) => {
+        disks.active();
+        return [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      };
       const pair: Pair = {
         agent,
         files,
@@ -394,7 +476,7 @@ export function pairs(machine: Machine): Pairs {
               ["seccomp", `${GUARD}/program.bpf`],
               ["tree", LAUNCH],
               ["tree", where.helper?.files ?? program.files],
-              ["enter", programBox, "minp"],
+              ["enter", programBox.enter, "minp"],
               // A copy of the box's mounts for this start alone: the program's files come into it, and go with it.
               ["unshare", "m"],
               ["place", 0, "/launch"],
@@ -416,20 +498,21 @@ export function pairs(machine: Machine): Pairs {
             if (where.cgroup !== undefined && dirname(where.cgroup) !== `${group}/command`) throw new Error(`agent ${agent}: a group outside its command box`);
             return [
               STARTER,
-              spec(["cgroup", where.cgroup ?? `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox, "minp"], ["fork"], ...start(where)),
+              spec(["cgroup", where.cgroup ?? `${group}/command/own`], ["seccomp", `${GUARD}/command.bpf`], ["enter", commandBox.enter, "minp"], ["fork"], ...start(where)),
               ...argv,
             ];
           },
         },
-        end: () => (ended ??= clear()),
+        stands: () => firsts.every((first) => first.stands),
+        end: () => (ended ??= finish()),
       };
       made.set(agent, pair);
       return pair;
     } catch (error) {
-      await clear().catch(() => {});
+      await finish();
       throw error;
     }
   };
 
-  return { make, guarded, get: (agent) => made.get(agent), all: () => [...made.values()] };
+  return { disks, make, guarded, get: (agent) => made.get(agent), all: () => [...made.values()] };
 }

@@ -11,6 +11,7 @@
 // mode-`boundary` send steers it: its prompt goes at once, agy answers the running prompt (`end_turn`) and carries the
 // turn on as the new one. The first run completes if it already answered, otherwise the steer supersedes it.
 // A mode-`now` send cancels and supersedes the running turn.
+import { isLong } from "../../../shared/model_prices.ts";
 import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
@@ -964,7 +965,11 @@ export class AcpDriver {
         this.#queueSystemNote();
       }
     }
-    this.#end(runId, outcome, usage, now, out);
+    // Grok counts cached tokens in the prompt. Only a single call gives us its exact length.
+    const grok = result?._meta?.usage;
+    const long = this.spec.agent === "grok" && !carried && grok?.modelCalls === 1 && !grok.usageIsIncomplete &&
+      usage && isLong(this.#model ?? "", usage.inputTokens, now.ms) ? usage : undefined;
+    this.#end(runId, outcome, usage, now, out, long);
     if (this.#ranSubagent && this.#active === undefined) {
       this.#closed = true;
       out.close = true;
@@ -1004,7 +1009,7 @@ export class AcpDriver {
     return Math.max(0, total - prev);
   }
 
-  #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut): void {
+  #end(runId: string, outcome: RunOutcome, usage: RunUsage | undefined, now: Now, out: AcpOut, long?: RunUsage): void {
     // A turn that ended with its reply, or that a steer took over at its end (not one fleetd cancelled).
     const completed = typeof outcome === "object" && ("Completed" in outcome || ("Superseded" in outcome && !(this.#active === runId && this.#cancelled)));
     for (const [id, tool] of [...this.#tools]) {
@@ -1027,7 +1032,7 @@ export class AcpDriver {
       out.events.push({ Item: { ...this.#item(`${runId}-error`, "failed", firstLine(outcome.Failed.message), now.at, now, { type: "error", failure: outcome.Failed }), runId } });
     }
     const spanStatus: SpanStatus = outcome === "Interrupted" || (typeof outcome === "object" && "Superseded" in outcome) ? "cancelled" : typeof outcome === "object" && "Completed" in outcome ? "ok" : "failed";
-    const spans = this.#spans.runEnded(runId, spanStatus, [undefined, undefined], now.ms, usage, this.#model);
+    const spans = this.#spans.runEnded(runId, spanStatus, [undefined, undefined], now.ms, usage, this.#model, long);
     if (spans.length) out.events.push({ Spans: spans });
     this.#open = this.#open.filter((r) => r !== runId);
     if (this.#active === runId) {

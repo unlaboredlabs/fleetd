@@ -51,6 +51,7 @@ const all = snapshotJson as Snapshot;
 /** Tools offered only when enabled for a session or workspace. */
 const OPT_IN = new Set(["pull_request", "personal_computer"]);
 export const BUILT_IN: Snapshot = { ...all, tools: all.tools.filter((t) => !OPT_IN.has(t.name)) };
+export const LEGACY_PR = all.tools.find(t => t.name === "pull_request");
 const PERSONAL_COMPUTER_SPEC = all.tools.find((t) => t.name === "personal_computer");
 
 /** Includes `personal_computer` in a snapshot only when anyone in the workspace has a personal computer, switched on or off again. */
@@ -68,9 +69,15 @@ export function forGitHost(git: GitTools, personalComputer = false): Snapshot {
   const words = gitWords(git.host);
   const tools = all.tools.flatMap((t): ToolSpec[] => {
     if (t.name === "personal_computer") return personalComputer ? [t] : [];
+    if (t.name === "change" && git.access !== "write") {
+      if (git.access === "lead") return [];
+      const { change, job } = t.inputSchema.properties as Record<string, unknown>;
+      const properties = { action: { type: "string", enum: ["view", "log"] }, change, job };
+      return [{ ...t, description: words.view, inputSchema: { ...t.inputSchema, properties, required: ["action", "change"] } }];
+    }
     if (t.name === "pull_request") {
       if (git.access === "lead") return [];
-      if (git.access === "write") return [{ ...t, description: t.description.replace("{{open}}", words.open) }];
+      if (git.access === "write") return [{ ...t, description: t.description.replace("{{open}}", `Push your branch to ${words.name} and use \`pull_request\` with action open, branch, title and body to open a ready PR`) }];
       const { url, job } = t.inputSchema.properties as Record<string, unknown>;
       const properties = { action: { type: "string", enum: ["view", "log"] }, url, job };
       return [{ ...t, description: words.view, inputSchema: { ...t.inputSchema, properties, required: ["action", "url"] } }];

@@ -4,6 +4,7 @@
 // Pure, so it is unit-tested.
 import type { AgentRole, GlyphState } from "../../ui";
 import type { ProfileName } from "../../../shared/contracts";
+import { changeLabel } from "../../../shared/gitHost";
 import type { ProjectKey } from "../shell/routes";
 import { browserTargetName, pageName } from "../../../shared/steps";
 import { fmtElapsed, parseMs } from "../live/format";
@@ -171,12 +172,12 @@ export interface ScreenWaiting {
 /** A wait in words: what and where, then how far it is (its place in line, the build going in, or why it failed). */
 export const waitLine = (w: ScreenWaiting, machine: string): { readonly title: string; readonly place: string } => {
   const what = { browser: "Browser", android: "Android emulator", ios: "iOS simulator", linux_desktop: "Linux desktop", mac: "Agents’ Mac" }[w.kind];
-  const title = `${what} on ${machine}${w.pr === undefined ? "" : ` with #${String(w.pr)}`}`;
+  const title = `${what} on ${machine}${w.pr === undefined ? "" : ` with ${changeLabel(w.pr)}`}`;
   switch (w.stage) {
     case "starting":
-      return { title, place: w.pr === undefined ? "starting" : `starting · reading #${String(w.pr)}’s build` };
+      return { title, place: w.pr === undefined ? "starting" : `starting · reading ${changeLabel(w.pr)}’s build` };
     case "installing":
-      return { title, place: `installing #${String(w.pr ?? 0)}’s build` };
+      return { title, place: w.pr === undefined ? "installing build" : `installing ${changeLabel(w.pr)}’s build` };
     case "failed":
       return { title, place: w.error ?? "didn’t open" };
     default: {

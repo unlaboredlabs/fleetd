@@ -1,6 +1,6 @@
 // OpenCode beside the ACP driver (./acp.ts): what `opencode acp` says and expects differently, put into the words that
-// driver reads and back, line by line, so the driver runs a session on an added endpoint as it runs agy's. No I/O but
-// the message's own images; what the endpoint did comes from the session's relay (./opencode_relay.ts).
+// driver reads and back, line by line, so the driver runs a session on an added endpoint as it runs agy's.
+// What the endpoint did comes from the session's relay (./opencode_relay.ts).
 //
 // Steering: OpenCode has one prompt open at a time. A message sent while it runs goes by a request of its own, reaches
 // the model at its next call, and has no answer: the open prompt's is for both. The relay sees the call that first
@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { connectionModelName } from "../../../shared/connections.ts";
 import type { RunUsage } from "../../../shared/sessions.ts";
 import type { AcpSpec } from "../antigravity_spec.ts";
+import { importing } from "../opencode_db.ts";
 import { CONFIG_DIR, type OpencodeSpec, PROVIDER, settings, toolName } from "../opencode_spec.ts";
 import { type AcpOut, type Classify, renderPrompt } from "./acp.ts";
 import { attachedImages } from "./attached_images.ts";
@@ -80,7 +81,7 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   let stopped = false;
   let denied = false;
   /** The conversation asked for, until OpenCode opened it; then whether a new one took its place, untold. */
-  let resuming: { ask: Json; again: boolean } | undefined;
+  let resuming: { ask: Json; again: boolean; retry?: { at: number; until: number } } | undefined;
   let lost = { chat: false, model: false };
   /** Each open call as the model made it: only OpenCode's first frame has the tool's own name. */
   const tools = new Map<string, { name: string; input: Json; shown: boolean }>();
@@ -223,7 +224,7 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   };
 
   /** A line of OpenCode's, as the driver takes it: none, one, or more before it. */
-  const heard = (m: Json): Json[] => {
+  const heard = (m: Json, now: Now): Json[] => {
     if (m.method === "session/request_permission") {
       const call = (m.params?.toolCall ?? {}) as Json;
       const tool = tools.get(call.toolCallId);
@@ -272,9 +273,10 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
       const { ask, again } = resuming;
       resuming = undefined;
       if (m.error && !again) {
-        // An older OpenCode's conversation is changed to this one's shape as it is opened: a second try may find it done.
         resuming = { ask, again: true };
-        own.push(ask);
+        // Both attempts can beat the background import. Only local sessions have an old database.
+        if (!relay.managed && importing(given.opencode.home, ask.params.sessionId)) resuming.retry = { at: now.ms + 50, until: now.ms + 10_000 };
+        else own.push(ask);
         return [];
       }
       if (m.error) lost = { chat: true, model: true };
@@ -285,6 +287,17 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
   return {
     ...inner,
     start: () => put(inner.start()),
+    quietAt: () => resuming?.retry?.at ?? inner.quietAt?.(),
+    quiet(now) {
+      if (!resuming?.retry) return inner.quiet?.(now);
+      const { retry } = resuming;
+      if (now.ms < retry.until && importing(given.opencode.home, resuming.ask.params.sessionId)) {
+        retry.at = now.ms + 50;
+        return;
+      }
+      delete resuming.retry;
+      return { events: [], replies: [resuming.ask] };
+    },
     // Its own shrinking waits for the turn's end: a turn can't be steered into one.
     send: (runId, text, mode, images, group) => put(inner.send(runId, text, mode === "boundary" && isCompact(text) ? "plain" : mode, images, group)),
     stop: () => put(inner.stop()),
@@ -305,7 +318,7 @@ export function opencodeDriver(given: OpencodeSession, relay: OpencodeRelay, mak
       }
       if (m?.jsonrpc !== "2.0") return undefined;
       const all: AcpOut = { events: [], replies: [] };
-      for (const one of heard(m)) {
+      for (const one of heard(m, now)) {
         const o = inner.line(JSON.stringify(one), now);
         if (!o) continue;
         const mine = put(o);

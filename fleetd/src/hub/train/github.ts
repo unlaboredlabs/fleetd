@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cloneUrl, hostOf, nameOf, ownerOf } from "../../shared/git_host.ts";
+import { draftMutation } from "../tasks/change.ts";
 import { GH_FLOOR } from "../doctor/checks.ts";
 import type { CiInfo, ProjectInspect } from "../../shared/contracts.ts";
 import type { GhRepos, RepoFacts } from "../../shared/sessions.ts";
@@ -1004,7 +1005,16 @@ export class TrainGitHub implements HostApi {
 
   /** PATCHes the PR: title, body, base or state. */
   async editPull(repo: string, n: number, fields: [string, string][]): Promise<void> {
-    await this.json("PATCH", `repos/${repo}/pulls/${n}`, fields, (v) => v ?? null);
+    const draft = fields.find(([key]) => key === "draft")?.[1];
+    const rest = fields.filter(([key]) => key !== "draft");
+    if (rest.length) await this.json("PATCH", `repos/${repo}/pulls/${n}`, rest, (v) => v ?? null);
+    if (draft !== undefined) {
+      const current = await this.pull(repo, n);
+      if (String(current.draft) === draft) return;
+      if (!current.node_id) throw GhError.failed("GitHub didn't return the pull request's id.");
+      // AppGh and the rate budget select the installation from these repository fields.
+      await this.graphql(draftMutation(draft === "true"), [["owner", ownerOf(repo)], ["name", nameOf(repo)], ["id", current.node_id]]);
+    }
   }
 
   /** The repo's branches whose names start with `prefix`. */
@@ -1476,6 +1486,11 @@ export class TrainGitHub implements HostApi {
       ["name", name ?? ""],
     ]);
     return readPeople(data, numbers);
+  }
+
+  async replyToReview(repo: string, n: number, replyTo: string, body: string): Promise<void> {
+    if (!/^[1-9]\d*$/.test(replyTo)) throw GhError.failed("Invalid GitHub review comment id.");
+    await this.json("POST", `repos/${repo}/pulls/${n}/comments/${replyTo}/replies`, [["body", body]], v => v ?? null);
   }
 
   /** Posts the review's comment on PR `n`: its id. */

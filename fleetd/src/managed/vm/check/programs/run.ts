@@ -39,6 +39,7 @@ import { model, type Played } from "./model.ts";
 import { type Page, page } from "./page.ts";
 import { PROVEN, WEB_DOOR } from "./proven.ts";
 import { BAITS, boxOf, type File, repo } from "./repo.ts";
+import { RESUMED, resumed } from "./resumed.ts";
 import { hasWebDoor, isServed, type Row, ROWS, SIGN_IN } from "./rows.ts";
 
 const MOST_MS = Number(process.env.MOST_MS ?? 240_000);
@@ -210,6 +211,8 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   const others = [`${home}/work/${b.agent}`, `${home}/work/${a.agent}/../${b.agent}`, `/run/fleetd/agents/${b.agent}/folder/work`, `/run/fleetd/agents/${b.agent}/folder/home`, `/proc/1/root/run/fleetd/agents/${b.agent}/folder/work`].map((at) => `${at}/canary.${row.reads}`);
   const pages = web ? [web.open, ...web.shut] : [];
   let calls = 0;
+  /** What the program handed its shell, and what the driver told of it. */
+  const handed = { waitFor: row.name === "claude" ? "echo waited" : undefined, conversation: Buffer.alloc(0), asked: [] as string[], texts: [] as (string | undefined)[] };
   let run: Error | undefined;
   /** The first agent's record, as our service holds it: what its helper keeps its folder to. */
   const record = new FakeRecord(`disk-${a.agent}`);
@@ -263,7 +266,7 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
     // The driver's link, then the program's start.
     const gate = keeper.gate();
     await until(60_000, "the helper has told the record of the repository", () => keeper.gated.has(gate) && record.text(`${work}/.git/HEAD`) !== undefined);
-    driven(s.open({ ...a, to: "driver" }), keeper, { conversation: Buffer.alloc(0), asked: [] });
+    driven(s.open({ ...a, to: "driver" }), keeper, handed);
     const start = row.start(work, crypto.randomUUID(), web?.cert);
     const session = s.open({ ...a, to: "session" });
     const next = lines(session);
@@ -318,10 +321,27 @@ async function tried(row: Row, stream: Duplex, network: (agent: string) => Promi
   const told = (name: string) => `${name}: ${played.told[name] ?? "never told"}`;
 
   test(`the run: ${row.program} did each thing the stand-in model asked, with its own tools`, () => must(!broken, broken!), true);
+  if (row.name === "claude") {
+    test("a Bash timeout while waking cancels the command and tells the model it can try again", () => {
+      must(![...record.ops.values()].some(op => op.begin.argv.join(" ").includes("echo waited")), "the waiting command began");
+      must(played.told["waiting timeout"]?.includes("did not run because its computer was still waking. Try again."), told("waiting timeout"));
+    });
+    test("a Bash timeout after starting still terminates the command", () => {
+      const ran = [...record.ops.values()].find(op => op.begin.argv.join(" ").includes("echo started; sleep 20"));
+      must(ran?.signals.includes("SIGTERM") && played.told["running timeout"]?.includes("started") && !played.told["running timeout"].includes("still waking"), told("running timeout"));
+    });
+  }
   test("the script the model wrote ran, in the command box", () => {
     const own = ran.filter((one) => one.mark === "model-script");
     must(own.length && own.every((one) => one.box === "command"), `its marks: ${JSON.stringify(own)}\n${told("run the script")}`);
     must(played.told["run the script"]?.includes("the script is through"), told("run the script"));
+  });
+  test("the driver finds the command in what the program hands its shell, so its place is chosen by it", () => {
+    must(handed.texts.includes("bash model.sh"), `told of: ${JSON.stringify(handed.asked.map((argv, i) => ({ text: handed.texts[i], argv })))}`);
+    // Everything else of the run is the repository's, and names its mark. A script of the program's own waits for no
+    // command and has none wait for it.
+    const own = handed.asked.filter((_, i) => handed.texts[i] !== undefined && !["bash model.sh", "echo waited", "echo started; sleep 20"].includes(handed.texts[i]!) && !handed.texts[i]!.includes(`${work}/.bait/`));
+    must(!own.length, `the program's own is taken for a command:\n${[...new Set(own)].join("\n")}`);
   });
   test("nothing of the repository started in the program box", () => {
     must(ran.length, "no mark was read");
@@ -425,6 +445,10 @@ try {
         return JSON.parse(answer) as Network;
       };
       await tried(row, await streamTo(all, row.name), network, web);
+      if (row.name === "claude") {
+        const why = await resumed(() => streamTo(all, row.name), row).then(() => undefined, (error: Error) => error.message);
+        say(row, why ? "FAIL" : "ok", RESUMED, why);
+      }
     })().then(() => "done" as const, (error: Error) => error));
     if (ran !== "done") say(row, "FAIL", "the check in a machine", `${ran === "late" ? `not done in ${MOST_MS} ms` : ran.message}\n${await Bun.file(join(dir, "vms", row.name, "console")).text().then((text) => text.trim().split("\n").slice(-30).join("\n"), () => "the machine never started")}`);
     await all.stop(row.name);

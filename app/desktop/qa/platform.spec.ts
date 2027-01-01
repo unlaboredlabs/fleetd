@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { TRAFFIC_LIGHTS } from "../src/shared/frame.ts";
 import { check, launch, setView, settle, show, trafficLights } from "./harness.ts";
 import { screens } from "./registry.ts";
@@ -340,5 +340,112 @@ test("text under the Mac window's buttons is a finding unless their glass covers
     expect(await under(), "with no glass").toEqual([expect.stringContaining("you're right, it added")]);
   } finally {
     await close();
+  }
+});
+
+// Click through both formats in the built app. Pick the menu action and save path in main.
+test("a picture in an HTML or Markdown artifact copies pixels and saves its own file", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "fleetd-picture-"));
+  const { app, page, settled, close } = await launch("artifacts-published");
+  try {
+    await settled();
+    const src = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 200;
+      canvas.getContext("2d")?.fillRect(0, 0, 200, 80);
+      return canvas.toDataURL();
+    });
+    await app.evaluate(({ dialog, ipcMain, Menu }, { dir, src }) => {
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers;
+      const call = handlers.get("hub:call");
+      if (!call) throw new Error("no hub call handler");
+      handlers.set("hub:call", async (...args) => {
+        const result = await call(...args);
+        if ((args[2] as { tool: string }).tool !== "artifact_get") return result;
+        const { output } = result as { output: { artifact: { format: string }; content: string } };
+        output.content = output.artifact.format === "html"
+          ? `<style>img { width: 90px }</style><a download="plot.png" href="${src}"><img src="${src}"></a><img id="blob">
+             <script>
+               const bytes = Uint8Array.fromBase64("${src.split(",")[1]}");
+               blob.src = URL.createObjectURL(new Blob([bytes]));
+               for (const method of ["property", "attribute", "markup"]) {
+                 const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+                 const link = document.createElement("a");
+                 link.download = method + ".png";
+                 if (method === "markup") link.innerHTML = '<img src="' + url + '">';
+                 else {
+                   const img = new Image();
+                   if (method === "property") img.src = url;
+                   else img.setAttribute("src", url);
+                   link.append(img);
+                 }
+                 link.firstChild.decode().then(() => {
+                   URL.revokeObjectURL(url);
+                   document.body.append(link);
+                 });
+               }
+             </script>`
+          : `![Plot](${src})\n\n![Remote](https://example.org/plot.png)`;
+        return result;
+      });
+      dialog.showSaveDialog = (...args: unknown[]) => Promise.resolve({ canceled: false, filePath: `${dir}/${(args.at(-1) as { defaultPath: string }).defaultPath}` });
+      let save = false;
+      Menu.prototype.popup = function () {
+        const item = this.items.find((i) => i.label === (save ? "Save image…" : "Copy image"));
+        if (!item) throw new Error("missing image action");
+        save = !save;
+        (item.click as () => void)();
+      };
+    }, { dir, src });
+    // Keep the machine's clipboard untouched, even when the suite runs in a real desktop session.
+    const copies = await app.evaluateHandle(({ clipboard, nativeImage }) => {
+      const sizes: number[] = [];
+      clipboard.write = async ([item]) => {
+        if (item === undefined) throw new Error("empty clipboard");
+        const blob = await item.getType("image/png");
+        sizes.push(nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer())).getSize().width);
+      };
+      return sizes;
+    });
+    const route = "#/project/devbox/dcffccea-c5a7-40a6-940d-7f70239ffa22/artifacts";
+    const report = page.frameLocator('iframe[sandbox="allow-scripts"]');
+    const checkPicture = async (picture: Locator, file: string, expected = src.split(",")[1]) => {
+      await expect(picture).toHaveCount(1);
+      await picture.evaluate((img: HTMLImageElement) => img.decode());
+      await picture.click({ button: "right" });
+      await expect.poll(() => copies.evaluate((sizes) => sizes.shift())).toBe(200);
+      await picture.click({ button: "right" });
+      await expect(page.getByText(`Saved ${file}`, { exact: true })).toBeVisible();
+      expect(readFileSync(path.join(dir, file)).toString("base64")).toBe(expected);
+    };
+    await show(page, "shell", `${route}/build-times`);
+    await checkPicture(report.locator("a[href] img"), "plot.png");
+    await checkPicture(report.locator("#blob"), "Build times.png");
+    for (const file of ["property.png", "attribute.png", "markup.png"]) {
+      await checkPicture(report.locator(`[download="${file}"] img`), file);
+    }
+    // Chromium refuses canvas export for a blob SVG containing HTML. The report still has the original.
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="64"><foreignObject width="200" height="64"><div xmlns="http://www.w3.org/1999/xhtml">Chart label</div></foreignObject></svg>';
+    await report.locator("body").evaluate(async (body, svg) => {
+      const chart = new Image();
+      chart.id = "chart";
+      const file = new Blob([svg], { type: "image/svg+xml" });
+      Object.assign(window, { chartFile: file });
+      chart.src = URL.createObjectURL(file);
+      body.append(chart);
+      await chart.decode();
+      URL.revokeObjectURL(chart.src);
+    }, svg);
+    await checkPicture(report.locator("#chart"), "Build times.svg", Buffer.from(svg).toString("base64"));
+    await report.locator("body").evaluate(() => {
+      HTMLCanvasElement.prototype.getContext = () => null;
+    });
+    await report.locator('[download="markup.png"] img').click({ button: "right" });
+    await expect(page.getByText("Couldn’t read this image", { exact: true })).toBeVisible();
+    await show(page, "shell", `${route}/dependency-sweep`);
+    await checkPicture(page.locator('[data-screen="artifact"] img'), "Dependency sweep.png");
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -181,7 +181,7 @@ test("sign.sh signs only with a key the programs' list names; without one fleetd
 /** publish.sh run for edge build 0.9.20 (a CLI build in dist/) against a stand-in gh that keeps each release's uploads
  * as a directory, and serves `was` as the files edge held before: its status, what it said, and the directory of
  * releases. */
-function publish(more: Record<string, string>, was: Record<string, Uint8Array | string> = {}): { status: number; said: string; releases: string } {
+async function publish(more: Record<string, string>, was: Record<string, Uint8Array | string> = {}) {
   const dir = join(home.dir, `publish-${Math.random().toString(36).slice(2)}`);
   const env = { PATH: `${dir}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.invalid", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.invalid" };
   const run = (args: string[]) => Bun.spawnSync(args, { cwd: dir, env }).stdout.toString().trim();
@@ -195,10 +195,11 @@ function publish(more: Record<string, string>, was: Record<string, Uint8Array | 
   mkdirSync(join(dir, "was/edge"), { recursive: true });
   for (const [name, bytes] of Object.entries(was)) writeFileSync(join(dir, "was/edge", name), bytes);
   // gh: a download gives the files was/<tag>/ holds of the ones asked for, and fails as GitHub's does when it holds
-  // none (no release yet); an upload lands in releases/<tag>/.
+  // none (no release yet); an upload lands in releases/<tag>/. The
+  // build's own release is a draft once it was created.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\ncase "$*" in *--json*) exit 0;; esac\n` +
+    `#!/bin/sh\ncase "$*" in *" create "*" --draft "*) : > "${dir}/draft"; exit 0;; *isDraft*) [ ! -e "${dir}/draft" ] || { echo true; exit 0; }; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
       `if [ "$2" = download ]; then tag="$3"; shift 3; dest=.; names=""; got=1\n` +
       `  while [ $# -gt 0 ]; do case "$1" in -p) names="$names $2"; shift 2;; -D) dest="$2"; shift 2;; *) shift;; esac; done\n` +
       `  for n in $names; do if [ -f "${dir}/was/$tag/$n" ]; then mkdir -p "$dest"; cp "${dir}/was/$tag/$n" "$dest/"; got=0; fi; done\n` +
@@ -209,17 +210,20 @@ function publish(more: Record<string, string>, was: Record<string, Uint8Array | 
   );
   // rollout.ts add: rollout_release.test.ts runs it for real.
   writeFileSync(join(dir, "bin/bun"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const ran = Bun.spawnSync(["bash", join(ROOT, ".github/release/publish.sh")], {
+  const ran = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh")], {
     cwd: dir,
+    stdout: "pipe",
+    stderr: "pipe",
     env: { ...env, CHANNEL: "edge", VERSION: "0.9.20+20261224.1111111", BUILD: "0.9.20", APP_BUILT: "false", CLI_PUBLISH: "true", RELEASE_SHA: run(["git", "rev-parse", "HEAD"]), GH_TOKEN: "x", ...more },
   });
-  return { status: ran.exitCode, said: `${ran.stdout.toString()}${ran.stderr.toString()}`, releases: join(dir, "releases") };
+  const [status, out, err] = await Promise.all([ran.exited, new Response(ran.stdout).text(), new Response(ran.stderr).text()]);
+  return { status, said: out + err, releases: join(dir, "releases") };
 }
 
-test("a publish puts release.signed on edge, holding the release.json beside it; the copy for old builds stays as it was", () => {
+test("a publish puts release.signed on edge, holding the release.json beside it; the copy for old builds stays as it was", async () => {
   const dir = join(home.dir, "publish-key");
   mkdirSync(dir, { recursive: true });
-  const ran = publish({ ...signerEnv(dir, KEY.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" });
+  const ran = await publish({ ...signerEnv(dir, KEY.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" });
   expect([ran.status, ran.said]).toEqual([0, expect.stringContaining("signed release.signed")]);
   const edge = join(ran.releases, "edge");
   const json = readFileSync(join(edge, "release.json"), "utf8");
@@ -235,21 +239,21 @@ test("a publish puts release.signed on edge, holding the release.json beside it;
   expect(existsSync(join(ran.releases, "build-0.9.20/release.signed"))).toBe(false);
 });
 
-test("a publish of fleetd's own repo without the key, or with another, uploads nothing; a fork's goes up unsigned", () => {
+test("a publish of fleetd's own repo without the key, or with another, uploads nothing; a fork's goes up unsigned", async () => {
   const dir = join(home.dir, "publish-refused");
   mkdirSync(dir, { recursive: true });
   for (const more of [{ GITHUB_REPOSITORY: "unlaboredlabs/fleetd" }, { ...signerEnv(dir, OTHER.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" }]) {
-    const ran = publish(more);
+    const ran = await publish(more);
     expect(ran.status).not.toBe(0);
     expect(existsSync(ran.releases)).toBe(false);
   }
-  const fork = publish({ GITHUB_REPOSITORY: "someone/fleetd" });
+  const fork = await publish({ GITHUB_REPOSITORY: "someone/fleetd" });
   expect(fork.status).toBe(0);
   expect(existsSync(join(fork.releases, "edge/release.json"))).toBe(true);
   expect(existsSync(join(fork.releases, "edge/release.signed"))).toBe(false);
 });
 
-test("a publish that didn't build the app carries its checksums on from the signed file, never from a release.json that holds others", () => {
+test("a publish that didn't build the app carries its checksums on from the signed file, never from a release.json that holds others", async () => {
   const dir = join(home.dir, "publish-carry");
   mkdirSync(dir, { recursive: true });
   const env = { ...signerEnv(dir, KEY.key, [KEY.cert]), GITHUB_REPOSITORY: "unlaboredlabs/fleetd" };
@@ -266,7 +270,7 @@ test("a publish that didn't build the app carries its checksums on from the sign
     return JSON.parse(json) as Release;
   };
   // Edge's signed file says one thing, the release.json beside it another: what was signed carries on.
-  const ran = publish(env, { "release.signed": signFile("release", signedJson, KEY.key), "release.json": otherJson, SHA256SUMS: "" });
+  const ran = await publish(env, { "release.signed": signFile("release", signedJson, KEY.key), "release.json": otherJson, SHA256SUMS: "" });
   expect(ran.status).toBe(0);
   const now = read(ran.releases);
   expect([now.build, now.cliVersion, now.appVersion]).toEqual(["0.9.20", "0.9.20+20261224.1111111", "0.9.18+20261222.3333333"]);
@@ -274,22 +278,27 @@ test("a publish that didn't build the app carries its checksums on from the sign
   // The CLI is this run's own build, not the one carried.
   expect(now.sha256["fleetd-bun-linux-x64"]).not.toBe("d".repeat(64));
   // A signed file that doesn't check: the publish stops with nothing uploaded, whatever the release.json says.
-  for (const unchecked of [signFile("release", signedJson, OTHER.key), signFile("rollout", signedJson, KEY.key), `${signedJson}`, signFile("release", signedJson, KEY.key).slice(0, -9)]) {
-    const stopped = publish(env, { "release.signed": unchecked, "release.json": signedJson, SHA256SUMS: "" });
+  const unchecked = [signFile("release", signedJson, OTHER.key), signFile("rollout", signedJson, KEY.key), `${signedJson}`, signFile("release", signedJson, KEY.key).slice(0, -9)];
+  const check = async (file: Uint8Array | string) => {
+    const stopped = await publish(env, { "release.signed": file, "release.json": signedJson, SHA256SUMS: "" });
     expect(stopped.status).not.toBe(0);
     expect(stopped.said).toContain("edge's release.signed doesn't check against fleetd's release certificates");
     expect(existsSync(stopped.releases)).toBe(false);
-  }
+  };
+  // Each publish has its own checkout and releases. Keep at most two going at once.
+  for (let i = 0; i < unchecked.length; i += 2) await Promise.all(unchecked.slice(i, i + 2).map(check));
   // A release.json with no signed file beside it: fleetd's own repo stops with nothing uploaded, never signing what
   // it holds.
-  const unsigned = publish(env, { "release.json": otherJson, SHA256SUMS: "" });
+  const unsigned = await publish(env, { "release.json": otherJson, SHA256SUMS: "" });
   expect([unsigned.status, unsigned.said]).toEqual([1, expect.stringContaining("has a release.json and no release.signed: nothing is carried on from an unsigned file")]);
   expect(existsSync(unsigned.releases)).toBe(false);
   // A fork's carries on, into its first signed file once it has a key, and unsigned without one.
-  const first = publish({ ...env, GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" });
+  const [first, plain] = await Promise.all([
+    publish({ ...env, GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" }),
+    publish({ GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" }),
+  ]);
   expect(first.status).toBe(0);
   expect([read(first.releases).sha256[app], read(first.releases).appVersion]).toEqual(["b".repeat(64), "0.9.17+20261221.4444444"]);
-  const plain = publish({ GITHUB_REPOSITORY: "someone/fleetd" }, { "release.json": otherJson, SHA256SUMS: "" });
   expect([plain.status, existsSync(join(plain.releases, "edge/release.signed"))]).toEqual([0, false]);
   expect((JSON.parse(readFileSync(join(plain.releases, "edge/release.json"), "utf8")) as Release).sha256[app]).toBe("b".repeat(64));
 });

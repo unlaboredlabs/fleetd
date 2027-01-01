@@ -74,8 +74,9 @@ export type Folder = {
 };
 
 export type Question = { id: number } & (
-  /** Answer: every `PairName` that is there. */
-  | { ask: "pairs" }
+  /** Answer: every `PairName` that is there. With pauseModels, hold new model calls and retries for the next stream
+   * and answer { pairs, modelsPaused: true }. Older machines still answer with the list alone. */
+  | { ask: "pairs"; pauseModels?: boolean }
   /** Answer: true once the pair is there. When the folder can't be had the error has a `why`. */
   | ({ ask: "make" } & Make)
   /** Ends the pair and clears all of it. Answer: true, also when it wasn't there. */
@@ -88,7 +89,11 @@ export type Question = { id: number } & (
 );
 /** `why`: the bot hasn't the repository or the host refused the sign-in ("access"), the host hasn't the commit, the
  * host didn't answer, the machine's disk is full of what others use ("room"), or it can't fit there at all ("big"). */
-export type Answer = { id: number; ok: unknown } | { id: number; error: string; why?: "access" | "commit" | "host" | "room" | "big" };
+export type Answer = { id: number } & Space & ({ ok: unknown } | { error: string; why?: "access" | "commit" | "host" | "room" | "big" });
+
+/** Free MiB on the machine including reclaimable copies, zero if another agent won't fit. Absent on older
+ * machines. `disk` gives the raw machine and agent sizes, filesystem use and allocated blocks in MiB. */
+export type Space = { diskMb?: number; disk?: { sizeMb: number; agentMb: number; usedMb: number; freeMb: number; reposMb: number; agentsMb: number } };
 
 /** The first line on a `session` channel: start this program unless one runs, or only join the one that does. */
 export type Begin = { start: Program } | { join: true };

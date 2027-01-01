@@ -1,5 +1,5 @@
 // The text reviewers and authors get.
-import { hostOf } from "../../shared/git_host.ts";
+import { changeLabel, hostOf, isOwn } from "../../shared/git_host.ts";
 import type { Change, Decision } from "../../shared/contracts.ts";
 import { fixYourPr, type PromptSetLike } from "../train/prompts.ts";
 import { charLine as oneLine } from "../../shared/text.ts";
@@ -9,7 +9,7 @@ export { oneLine };
 function gitReviewPrompt(prompt: string, head: string, base?: string): string {
   const diff = base && /^[a-f0-9]{40,64}$/i.test(base)
     ? `fetch the base with \`git fetch origin ${base}\` if needed, then \`git diff ${base}...${head}\``
-    : `get the PR base with pull_request view, fetch that branch, then \`git diff FETCH_HEAD...${head}\``;
+    : `get the base with change view, fetch that branch, then \`git diff FETCH_HEAD...${head}\``;
   return prompt.replace(/`gh pr diff [^`]+`/g, () => diff);
 }
 
@@ -58,9 +58,12 @@ export function reviewPrompt(
   revert: RevertOf | undefined,
   opts?: { baseSha?: string; goal?: string; steps?: readonly string[]; decisions?: readonly Decision[]; earlierMustFixes?: string; noCi?: boolean },
 ): string {
-  const raw = set.render("review.reviewer", { prUrl: change.prUrl, repo: change.repo, prNumber: change.prNumber, headSha: change.headSha });
+  const local = isOwn(change.prNumber);
+  const label = changeLabel(change.prNumber);
+  const raw = set.render("review.reviewer", { prUrl: local ? `${change.repo} ${label}` : change.prUrl, repo: change.repo, prNumber: local ? label : change.prNumber, headSha: change.headSha });
   const intro = opts?.noCi ? withoutCiReview(raw) : raw;
-  const parts = [hostOf(change.repo).id === "github" ? intro : gitReviewPrompt(intro, change.headSha, opts?.baseSha)];
+  const parts = [!local && hostOf(change.repo).id === "github" ? intro : gitReviewPrompt(intro, change.headSha, opts?.baseSha)];
+  if (local) parts[0] = parts[0]!.replaceAll("pull request", "change").replaceAll("PR description", "change description");
   parts.push(...revertBar(set, revert));
   if (revert === undefined && opts?.goal !== undefined && opts.goal.trim() !== "") {
     parts.push(`The brief's goal (judge scope against this; real bugs outside it are notes with outOfScope: true, not blockers):\n${opts.goal.trim()}`);
@@ -121,6 +124,6 @@ const INTERNAL_IDS = /\s*[([]\s*[WTXDSQ]\d+(?:\s*[,/;]?\s*[WTXDSQ]\d+)*\s*[)\]]/
 /** A review task's title in plain words: what it checks, by the PR's title, or by its number. */
 export function reviewTitle(prTitle: string | undefined, prNumber: number): string {
   const plain = prTitle?.replace(INTERNAL_IDS, "").trim();
-  return plain ? oneLine(`Checking: ${plain}`, 80) : `Checking PR #${prNumber}`;
+  return plain ? oneLine(`Checking: ${plain}`, 80) : isOwn(prNumber) ? `Checking ${changeLabel(prNumber)}` : `Checking PR #${prNumber}`;
 }
 

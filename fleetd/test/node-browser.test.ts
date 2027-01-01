@@ -241,8 +241,14 @@ test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover foll
     }
     await by(shown.promise, Date.now() + 5000, `live frame for ${path}`);
   };
+  // The URL can already be on a live frame before the opener's links are laid out.
+  const loaded = Promise.withResolvers<void>();
+  const stop = browser.cdp.events((e) => {
+    if (e.sessionId === original && e.method === "Page.loadEventFired") loaded.resolve();
+  });
   await session.input({ kind: "navigate", url: shop });
-  await by(shown.promise, Date.now() + 5000, "opener");
+  await by(Promise.all([shown.promise, loaded.promise]), Date.now() + 5000, "opener");
+  stop();
   for (const [path, y] of [["/tab", 20], ["/popup", 140], [`http://widget.test:${site.port}/popup`, 250]] as const) {
     await clickTo(y, path);
     const child = session.page()![0];

@@ -10,26 +10,32 @@ export interface Link {
   listen(on: { bytes(chunk: Uint8Array): void; closed(): void }): void;
 }
 
+// The keeper's cancellation reply. Do not turn other refusals (for instance conflicting edits) into a retry.
+const STOPPED = "Stopped before it began.";
+
 type Restore = { bytes: Buffer; notice?: string };
 
 type Write = { message: Input; data: Uint8Array; taken: () => void };
+type Control = (Signal & { interrupted?: true }) | Resize;
 type Running = {
   begin: Asked;
   from: Two;
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
   waiting: boolean;
+  cancelled: PromiseWithResolvers<boolean>;
+  interrupted?: true;
   sent: number;
   writing?: Write;
   seq: number;
-  pending: (Signal | Resize)[];
+  pending: Control[];
 };
 
 export class Operations {
   #link?: Link;
   #open = new Map<string, Running>();
   #next = 0;
-  #gates = new Map<number, PromiseWithResolvers<Through>>();
+  #gates = new Map<number, PromiseWithResolvers<Through> & { interrupted?: true }>();
   #shutdown?: PromiseWithResolvers<void>;
   #ready: PromiseWithResolvers<Restore> | undefined = Promise.withResolvers<Restore>();
 
@@ -82,6 +88,7 @@ export class Operations {
   // the service for recovery. Never fabricate an end or acknowledge a pending save.
   #abandon() {
     this.#shutdown!.resolve();
+    for (const run of this.#open.values()) run.cancelled.resolve(false);
     const error = new Error("service disconnected during shutdown");
     for (const gate of this.#gates.values()) gate.reject(error);
     this.#talk?.saved.reject(error);
@@ -92,9 +99,9 @@ export class Operations {
     this.#sendTalk();
     for (const [op, run] of this.#open) {
       run.waiting = true;
-      this.#send({ t: "follow", op, from: run.from });
+      this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
     }
-    for (const n of this.#gates.keys()) this.#send({ t: "gate", n });
+    for (const [n, gate] of this.#gates) this.#send({ t: "gate", n, interrupted: gate.interrupted });
   }
 
   #send(message: Serviceward, data?: Uint8Array) {
@@ -122,11 +129,11 @@ export class Operations {
     }
   }
 
-  gate(): Promise<Through> {
+  gate(interrupted = false): Promise<Through> {
     const n = ++this.#next;
-    const gate = Promise.withResolvers<Through>();
+    const gate = { ...Promise.withResolvers<Through>(), interrupted: interrupted || undefined };
     this.#gates.set(n, gate);
-    this.#send({ t: "gate", n });
+    this.#send({ t: "gate", n, interrupted: gate.interrupted });
     if (this.#shutdown && !this.#online) this.#abandon();
     return gate.promise;
   }
@@ -138,7 +145,7 @@ export class Operations {
     const op = crypto.randomUUID();
     const run: Running = {
       begin: { ...request, t: "begin", op }, output, done: Promise.withResolvers(), from: [0, 0],
-      waiting: true, sent: 0, seq: 0, pending: [],
+      waiting: true, cancelled: Promise.withResolvers(), sent: 0, seq: 0, pending: [],
     };
     // Encode before registering it: a command too large for the wire must not be joined later.
     const begin = encode(run.begin);
@@ -147,6 +154,7 @@ export class Operations {
     if (this.#online) this.#link?.send(begin);
     return {
       end: run.done.promise,
+      cancelled: run.cancelled.promise,
       signal: (name: string) => this.#control(run, { t: "signal", op, name, seq: ++run.seq }),
       resize: (cols: number, rows: number) => this.#control(run, { t: "resize", op, cols, rows, seq: ++run.seq }),
       // The reader of stdin waits on each write, even during a disconnect.
@@ -166,10 +174,15 @@ export class Operations {
     };
   }
 
-  #control(run: Running, message: Signal | Resize) {
+  #control(run: Running, message: Control) {
     if (!this.#open.has(message.op)) return;
     run.pending.push(message);
     if (!run.waiting) this.#send(message);
+    else if (message.t === "signal" && (message.name === "SIGTERM" || message.name === "SIGKILL") && !this.#shutdown) {
+      // Cancel a pending begin now. Keep the signal queued in case the command already started.
+      run.interrupted = true;
+      this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
+    }
   }
 
   epoch = 0;
@@ -179,10 +192,18 @@ export class Operations {
     this.epoch++;
     this.stopping = true;
     if (shutdown) this.#shutdown ??= Promise.withResolvers<void>();
+    // A model call can already be waiting for the copy. Update that same gate.
+    if (!shutdown) {
+      for (const [n, gate] of this.#gates) {
+        gate.interrupted = true;
+        this.#send({ t: "gate", n, interrupted: true });
+      }
+    }
     const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
-      this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq });
+      if (!shutdown) run.interrupted = true;
+      this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
     }));
     if (this.#shutdown) {
@@ -236,9 +257,19 @@ export class Operations {
     }
     switch (m.t) {
       case "unknown":
+        // The service never got this begin. Don't start it just to interrupt it.
+        if (run.interrupted) {
+          this.#open.delete(op);
+          run.writing?.taken();
+          run.cancelled.resolve(true);
+          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: STOPPED } });
+          break;
+        }
+        run.waiting = true;
         this.#send(run.begin);
         break;
       case "taken": {
+        run.cancelled.resolve(false);
         run.pending = run.pending.filter((event) => event.seq > m.seq);
         const write = run.writing;
         if (write && m.input >= run.sent && (!write.message.last || m.closed)) {
@@ -255,7 +286,7 @@ export class Operations {
       case "output": {
         const stream = m.fd === 1 ? 0 : 1;
         const chunk = fresh(m.at, data, run.from[stream]);
-        if (!chunk) this.#send({ t: "follow", op, from: run.from });
+        if (!chunk) this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
         else if (chunk.length) {
           run.from[stream] += chunk.length;
           run.output(m.fd, chunk);
@@ -264,7 +295,7 @@ export class Operations {
       }
       case "end":
         if (m.output.some((size, i) => size > run.from[i]!)) {
-          this.#send({ t: "follow", op, from: run.from });
+          this.#send({ t: "follow", op, from: run.from, interrupted: run.interrupted });
           return;
         }
         this.#open.delete(op);
@@ -272,6 +303,7 @@ export class Operations {
         const write = run.writing;
         run.writing = undefined;
         write?.taken();
+        run.cancelled.resolve(m.result.how === "not run" && m.result.why === STOPPED);
         run.done.resolve(m);
     }
   }

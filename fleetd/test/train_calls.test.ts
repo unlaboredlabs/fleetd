@@ -231,3 +231,30 @@ for (const [host, page] of [
     }
   });
 }
+
+for (const [retry, state] of [["green", "merged"], ["red", "ci_failed"], ["running", "ci_failed"], ["held", "ready"]] as const) {
+  test(`change_enqueue sends a failed head through normal CI again when ${retry}`, async () => {
+    const { k, hub } = lab(new Kit({ ciTimeoutMs: 5000 }));
+    k.train.gate = k.gate;
+    k.db.conn.query("INSERT INTO workstreams (n, machine_id, project_id, state, data) VALUES (1, ?, ?, 'open', ?)")
+      .run(PROJECT.machineId, PROJECT.projectId, JSON.stringify(k.host.workstream("W1")));
+    registerLeadCalls(hub);
+    const prUrl = k.pr(7, "fleetd/retry", { "a.md": "a\n" });
+    k.gh.required = ["test"];
+    k.gh.runs = () => [{ id: 1, name: "test", status: "completed", conclusion: "failure" }];
+    await k.enqueue(7);
+    await k.settle();
+    const { headSha, reviews } = k.change(7);
+    expect(k.change(7).state).toBe("ci_failed");
+    if (retry === "held") k.gh.pulls.get(7)!.labels = ["hold"];
+    if (retry !== "red") k.gh.runs = () => retry === "running"
+      ? [{ id: 2, name: "test", status: "in_progress" }]
+      : [{ id: 2, name: "test", status: "completed", conclusion: "success" }];
+    const lead: LeadCaller = { projectRef: PROJECT, by: "lead:devbox/storefront", agent: { kind: "lead" } };
+    const answer = await leadCalls(hub).handler("change_enqueue")!(lead, { op: "change_enqueue", prUrl });
+    expect(answer).toMatchObject({ change: { state: "ready", headSha, reviews }, next: expect.stringContaining("read the checks again") });
+    await k.settle();
+    expect(k.change(7)).toMatchObject({ headSha, state });
+    if (retry === "running") expect(k.change(7).lastError).toContain("CI timed out");
+  }, 30_000);
+}

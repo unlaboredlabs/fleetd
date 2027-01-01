@@ -43,6 +43,7 @@ export async function listPage(
   after: join.RowKey | undefined,
   landings?: (pulls: [string, GhPull][]) => join.PageLanding[] | Promise<join.PageLanding[]>,
   pagesRead?: [string, boolean, string | undefined][],
+  drafts?: ReadonlySet<string>,
 ): Promise<{ rows: PrRow[]; more: boolean; error?: string }> {
   let error: string | undefined;
   const reads = await Promise.all(
@@ -59,7 +60,6 @@ export async function listPage(
     const page = read.value ?? { pulls: [] };
     sources.push({ repo, closed, pulls: [...page.pulls], ...(page.next !== undefined ? { next: page.next } : {}) });
   }
-  const maxPages = after !== undefined ? MAX_PAGES : 0;
   let pages = 0;
   const landed = new Map<string, join.PageLanding>();
   const pulls: [string, GhPull][] = [];
@@ -70,6 +70,8 @@ export async function listPage(
       const f = frontier(s);
       if (f !== undefined && f[1] < closedSince) delete s.next;
     }
+    // Keep the host page boundary even when every PR in it is a draft listed under its fleetd number.
+    if (drafts?.size) added = added.filter(([repo, p]) => !drafts.has(`${repo.toLowerCase()}#${p.number}`));
     pulls.push(...added);
     if (landings && added.length) {
       for (const c of await landings(added)) {
@@ -95,7 +97,9 @@ export async function listPage(
       safe = 0;
       while (safe < afterCursor.length && keyGte(join.rowKey(afterCursor[safe]!), f)) safe++;
     }
-    if (!blocking || safe > PR_LIST_MAX || pages >= maxPages) {
+    // When all visible rows were aliases there is no cursor to give back. Read through to a real row.
+    const firstPage = after === undefined && (safe > 0 || !drafts?.size);
+    if (!blocking || safe > PR_LIST_MAX || firstPage || pages >= MAX_PAGES) {
       const shown = Math.min(safe, PR_LIST_MAX);
       const more = afterCursor.length > shown || sources.some((s) => s.next !== undefined);
       return { rows: afterCursor.slice(0, shown), more, ...(error !== undefined ? { error } : {}) };
