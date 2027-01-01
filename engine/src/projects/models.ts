@@ -14,14 +14,17 @@
 //
 // What the hub keeps in memory per hub is kept here per instance and team: a droppable cache. Another instance asks
 // for itself. It is read with no transaction open: the tools that offer models read them before theirs.
-import type { AiCompany, ProfileModel } from "fleetd/contracts";
+import { accountKey } from "fleetd/hub/claude_accounts/setup";
+import { GrokLists, holder, holders, type Holder } from "fleetd/hub/projects/grok_models";
+import type { AiCompany, ClaudeAccount, ProfileModel } from "fleetd/contracts";
 import { COMPANIES, GEMINI_KEY, GROK_5_BETA, type ServedModels } from "fleetd/shared/ai_models";
-import { CAP_CLAUDE_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
+import { CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { ApiModel } from "fleetd/shared/sessions";
 import { isoMs } from "fleetd/hub/store/time";
 import { append, failure, perInstance, type Service, together } from "../area.ts";
 import { apart } from "../db.ts";
-import { machineLinks } from "../link/rows.ts";
+import { subscription, subscriptions } from "../vault/model_accounts.ts";
+import { machineLinks, type MachineLink } from "../link/rows.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { geminiKey, hubApi, openaiKey, xaiKey } from "../vault/claude_accounts.ts";
 import { hasFast, type Listed } from "./profiles.ts";
@@ -174,6 +177,56 @@ export const API_KEY: ClaudeSide = {
   },
 };
 
+const grokTeams = perInstance(() => new Map<string, GrokLists>());
+function grokLists(service: Service, team: string) {
+  const all = grokTeams(service);
+  let lists = all.get(team);
+  if (!lists) all.set(team, (lists = new GrokLists(() => service.clock.now(), MODELS_FRESH_MS, MODELS_RETRY_MS)));
+  return lists;
+}
+
+const ready = (links: Map<string, MachineLink>) => (machine: string) => {
+  const link = links.get(machine);
+  return !!link?.linked && link.capabilities.includes(CAP_GROK_MODELS);
+};
+
+function checkGrok(service: Service, team: string, h: Holder, waitMs?: number) {
+  return grokLists(service, team).check(h, async grokSignin => {
+    const out = await executors(service).call(team, h.machine, "read", { op: "claude_models", provider: "xai", grokSignin }, READ_TIMEOUT_MS);
+    return out.kind === "claude_models" ? out.grokBeta : undefined;
+  }, waitMs, () => void listedAfter(service, team, "xai", true));
+}
+
+function grokHolder(service: Service, team: string, person: string) {
+  return service.db.transaction(team, async tx => {
+    const [sub, links] = await together(subscription(tx, "xai", person), machineLinks(tx));
+    return holder(person, sub, ready(links));
+  });
+}
+
+export function grokSigninChanged(service: Service, team: string, person: string) {
+  grokLists(service, team).forget(person);
+  void apart(async () => {
+    const h = await grokHolder(service, team, person);
+    if (h) await checkGrok(service, team, h);
+  }).catch(() => {});
+}
+
+export async function grokBetaAllowed(service: Service, team: string, account: ClaudeAccount): Promise<boolean> {
+  if (account.kind === "hub") {
+    const { keys } = await providerMachines(service, team, ["xai"]);
+    const key = keys.get("xai");
+    if (!key?.machine) return false;
+    const models = await servedForProvider(service, team, "xai", key, 0, true);
+    return models?.has(GROK_5_BETA) === true && key.key === JSON.stringify(await service.db.transaction(team, xaiKey));
+  }
+  const person = accountKey(account);
+  const h = await grokHolder(service, team, person);
+  if (!h || !await checkGrok(service, team, h)) return false;
+  const current = await grokHolder(service, team, person);
+  return !!current && grokLists(service, team).allowed(current);
+}
+
 const DEFAULT_HOST: Record<AiCompany, string> = {
   claude: "api.anthropic.com",
   google: "generativelanguage.googleapis.com",
@@ -224,10 +277,10 @@ export function invalidateServed(service: Service, team: string, provider?: AiCo
 /** Synchronous snapshot of whatever served-model sets are cached for `team` on this instance. */
 export function cachedServed(service: Service, team: string): ServedModels {
   const map = servedCaches(service).get(team);
-  if (!map || map.size === 0) return {};
   const out: ServedModels = {};
-  for (const [provider, cache] of map) if (cache.models !== undefined) out[provider] = cache.models;
-  if (map.has("google")) out[GEMINI_KEY] = true;
+  for (const [provider, cache] of map ?? []) if (cache.models !== undefined) out[provider] = cache.models;
+  if (map?.has("google")) out[GEMINI_KEY] = true;
+  grokTeams(service).get(team)?.includeBeta(out);
   return out;
 }
 
@@ -252,7 +305,7 @@ type KeyOn = { key: string; endpoint?: string; machine?: string };
  * call that lists models (ai_picks_get, ai_models_get and profiles_list, all three as a bot's settings open) takes one
  * of the connections an instance keeps for people's calls once, not once a company.
  */
-async function providerMachines(service: Service, team: string, providers: readonly AiCompany[]): Promise<Map<AiCompany, KeyOn>> {
+async function providerMachines(service: Service, team: string, providers: readonly AiCompany[]) {
   return await service.db.transaction(team, async (tx) => {
     const [linkMap, ...apis] = await together(
       machineLinks(tx),
@@ -273,7 +326,8 @@ async function providerMachines(service: Service, team: string, providers: reado
       }
       out.set(provider, { key: JSON.stringify(api), ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}), ...(machine !== undefined ? { machine } : {}) });
     });
-    return out;
+    const signins = providers.includes("xai") ? holders(await subscriptions(tx, "xai"), ready(linkMap)) : [];
+    return { keys: out, signins };
   });
 }
 
@@ -400,11 +454,11 @@ const sameIds = (a: Set<string> | undefined, b: Set<string> | undefined): boolea
  * A company's list came after a read answered without it, and says otherwise: the team's apps read Settings › AI's
  * lists again (`ai_models.changed`, as a change there tells them). Past the read's answer, so none of its connections.
  */
-async function listedAfter(service: Service, team: string, provider: AiCompany): Promise<void> {
+async function listedAfter(service: Service, team: string, provider: AiCompany, signin = false): Promise<void> {
   try {
     await apart(() =>
       service.db.transaction(team, (tx) =>
-        append(tx, service.clock, { at: isoMs(service.clock.now()), type: "ai_models.changed", summary: `Models changed in Settings › AI & models (what the workspace's ${KEY_NAME[provider]} key serves)`, data: { company: provider } }),
+        append(tx, service.clock, { at: isoMs(service.clock.now()), type: "ai_models.changed", summary: signin ? "Grok models updated" : `Models changed in Settings › AI & models (what the workspace's ${KEY_NAME[provider]} key serves)`, data: { company: provider } }),
       ),
     );
   } catch (error) {
@@ -428,10 +482,17 @@ export async function servedModels(
 ): Promise<ServedModels> {
   const providers = opts?.providers ?? COMPANIES;
   const waitMs = opts?.waitMs ?? MODELS_WAIT_MS;
-  const keys = await providerMachines(service, team, providers);
-  const entries = await Promise.all(providers.map(async (p) => [p, await servedForProvider(service, team, p, keys.get(p), waitMs, opts?.checked === true)] as const));
+  const { keys, signins } = await providerMachines(service, team, providers);
   const out: ServedModels = {};
-  for (const [p, set] of entries) if (set !== undefined) out[p] = set;
+  if (providers.includes("xai") && (signins.length || grokTeams(service).has(team))) grokLists(service, team).connected = signins;
+  await Promise.all([
+    ...providers.map(async p => {
+      const listed = await servedForProvider(service, team, p, keys.get(p), waitMs, opts?.checked === true);
+      if (listed) out[p] = listed;
+    }),
+    ...signins.map(h => checkGrok(service, team, h, opts?.checked ? undefined : waitMs)),
+  ]);
   if (keys.has("google")) out[GEMINI_KEY] = true;
+  grokTeams(service).get(team)?.includeBeta(out, signins);
   return out;
 }

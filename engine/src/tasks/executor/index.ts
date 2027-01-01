@@ -23,6 +23,8 @@
 import { codexModel } from "fleetd/box/codex";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { CAP_AGENTS_MAC, CAP_CODEX, CAP_OPENCODE, CAP_XAI_KEY } from "fleetd/shared/node_link";
+import { isGrokBeta } from "fleetd/shared/ai_models";
+import { noGrokBeta } from "fleetd/hub/projects/grok_models";
 import { grokModel } from "fleetd/box/grok";
 import type { ProjectSummary, ThreadRef } from "fleetd/contracts";
 import { ExecutorError, type NodeOperation } from "fleetd/hub/executor/error";
@@ -721,17 +723,19 @@ export class Executors {
     // Check here, not only in launch(): a queued steer and a direct send can both wake an older
     // node's stopped session. Keep its stream, stop, reads and in-flight work available during upgrade.
     if (call.op === "send" || (call.op === "launch" && call.model && (codexModel(call.model) || grokModel(call.model) || isConnectionModel(call.model)))) {
+      let betaTurn = false;
       const check = async (tx: Tx) => {
         const link = await machineLink(tx, machineId);
         if (!link?.linked) return undefined;
         const codex = lacking(CAP_CODEX, link);
         const grok = lacking(CAP_XAI_KEY, link);
         const opencode = lacking(CAP_OPENCODE, link);
-        if (!codex && !grok && !opencode) return undefined;
+        if (!codex && !grok && !opencode && !(call.op === "send" && call.modelAccount?.provider === "xai")) return undefined;
         let model = call.op === "launch" ? call.model : undefined;
         if (call.op === "send") {
           const ref = { machineId, threadId: call.sessionId };
           model = this.trackedHere(team, ref)?.summary.model ?? (await store.thread(tx, ref))?.thread.model;
+          betaTurn = isGrokBeta(model ?? "");
         }
         const r = model && (isConnectionModel(model) ? opencode : grokModel(model) ? grok : codexModel(model) ? codex : undefined);
         if (!r) return undefined;
@@ -750,6 +754,12 @@ export class Executors {
               ? `Choose a model from another company, or run it on a computer with ${RUNTIME[lacks.r.capability] ?? "Codex"}.`
               : "Update fleetd on the machine if an update is offered, or choose a model from another company.";
         throw ExecutorError.failed(machineId, call.op, said.why, fix);
+      }
+      // A later turn can move to the account of the person who asked for it.
+      if (betaTurn && call.op === "send" && call.modelAccount) {
+        const { grokBetaAllowed } = await import("../../projects/models.ts");
+        if (!await grokBetaAllowed(this.service, team, call.modelAccount.account)) throw ExecutorError.failed(machineId, "send", noGrokBeta(call.modelAccount.account));
+        return this.dispatch(team, machineId, operation, { ...call, keyFallback: undefined }, session, waitMs, patienceMs, tx, trackHandoff, linkId);
       }
     }
     return this.dispatch(team, machineId, operation, call, session, waitMs, patienceMs, tx, trackHandoff, linkId);
