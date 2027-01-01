@@ -22,6 +22,7 @@ import {
   autoModel,
   columnSpeed,
   companyOf,
+  isGrokBeta,
   known,
   listModels,
   modelKey,
@@ -293,7 +294,7 @@ async function offPins(
   const all = allModels(served, custom);
   for (const p of picked) {
     if (!isPinned(p)) continue;
-    if (has(p.model)) continue;
+    if (has(p.model) || (isGrokBeta(p.model) && unservedReason(p.model, served))) continue;
     const own = await named(tx, p.model);
     if (own !== undefined) {
       out.push({ ...pickable(own.connection, own.model, refused.get(p.model)), off: true });
@@ -409,7 +410,7 @@ export function checkedPick(pick: Pick, served?: ServedModels, switched?: Models
       `Pick ${shortName(pick.model, "fast")}, or add the workspace's OpenAI API key in ${aiPage()}.`,
     );
   }
-  const custom = switched?.custom.includes(pick.model) === true;
+  const custom = !isGrokBeta(pick.model) && switched?.custom.includes(pick.model) === true;
   const why = custom ? undefined : unservedReason(pick.model, served);
   if (why !== undefined) throw new ToolError("invalid", `${why}.`, "Pick one of ai_picks_get's models.");
   if (switched !== undefined && !switched.enabled.has(key) && !same) {

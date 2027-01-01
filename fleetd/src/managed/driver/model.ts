@@ -1,3 +1,4 @@
+import { grokModelCatalog } from "../../node/runner/host/grok_relay.ts";
 import type { RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
@@ -70,6 +71,12 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       unix: relay ? undefined : upstream, method: request.method, headers, body: typeof body === "string" ? body : request.body, redirect: "manual",
       signal, timeout: false, decompress: false,
     });
+    // Managed Grok Build connects here directly, bypassing the node's relay.
+    if (signIn.grok && pathname === "/v1/models") {
+      const response = await call;
+      if (!response.ok) return response;
+      return new Response(grokModelCatalog(await response.text()), { headers: { "content-type": "application/json" } });
+    }
     if (signIn.grok && pathname.endsWith("/responses")) {
       const response = await call;
       if (response.ok) return response;

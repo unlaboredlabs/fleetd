@@ -12,6 +12,7 @@ import { args, grokModel, loginEnv, signInUrl, spec, spawnEnv } from "../../src/
 import { AcpDriver, ruleName } from "../../src/node/runner/host/acp.ts";
 import { classify } from "../../src/node/runner/host/failure.ts";
 import { microOf, runRows } from "../../src/hub/workspace_usage/tokens.ts";
+import { modelDoor } from "../../src/managed/driver/model.ts";
 import { grokRelay } from "../../src/node/runner/host/grok_relay.ts";
 
 const auth = { kind: "key" as const, key: "workspace-key" };
@@ -135,19 +136,24 @@ test("Grok Build launches its official ACP command with isolated auth, no subage
 });
 
 test("a Grok turn that says no cost has a price while none of its requests can have been a long one", () => {
-  const worth = (usage: object) => {
-    const driver = new AcpDriver(launch, undefined, classify);
+  const worth = (usage: object, model = options.model) => {
+    const driver = new AcpDriver(spec({ ...options, model }), undefined, classify);
     const now = { at: new Date(0).toISOString(), ms: 0 };
     const reply = (id: number, result: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), now)!;
     driver.start();
     reply(1, {});
     reply(2, {});
-    reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: "grok-4.7" }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] });
+    reply(3, { sessionId: "session", configOptions: [{ id: "model", currentValue: model }, { id: "reasoning_effort", category: "thought_level", currentValue: "high" }] });
     driver.send("first", "test", "plain", now);
     const span = reply(4, { stopReason: "end_turn", _meta: { usage } }).events.flatMap((e) => ("Spans" in e ? e.Spans : [])).find((x) => x.kind === "run")!;
     const [row] = runRows({ startMs: 0, endMs: 1, m: null, p: null, kind: "agent", who: [], extra: span.extra! });
     return microOf(row!);
   };
+  const beta = { inputTokens: 256_000, cachedReadTokens: 100_000, outputTokens: 1_000, modelCalls: 1 };
+  expect(worth({ ...beta, inputTokens: 255_999 }, "grok-5-beta")).toBe(168_999);
+  expect(worth(beta, "grok-5-beta")).toBe(338_000);
+  expect(worth({ ...beta, inputTokens: 300_000 }, "grok-5-beta")).toBe(426_000);
+  expect(worth({ ...beta, modelCalls: 2 }, "grok-5-beta")).toBeUndefined();
   const tokens = { inputTokens: 200_000, outputTokens: 1_000, cachedReadTokens: 0 };
   expect(worth({ ...tokens, inputTokens: 199_999 })).toBe(405_998);
   // From there on they can: one of 190,000 and one of 210,000 aren't worth what two of 200,000 are.
@@ -173,6 +179,32 @@ test("Grok pickers and launches offer only documented reasoning levels", () => {
   }
 });
 
+test("Grok 5 Beta passes max on the command line and confirms it when ACP starts at low", () => {
+  const model = "grok-5-beta";
+  const levels = ["low", "medium", "high", "max"] as const;
+  expect(effortsOf(model)).toEqual([...levels]);
+  for (const effort of levels) {
+    expect(args(`xai/${model}`, effort).slice(-6)).toEqual(["--model", model, "--reasoning-effort", effort, "agent", "stdio"]);
+  }
+  expect(args(model, "xhigh")).not.toContain("xhigh");
+  const { exactReview: _, ...lead } = options;
+  const driver = new AcpDriver(spec({ ...lead, model, effort: "max" }), undefined, classify);
+  const now = { at: new Date(0).toISOString(), ms: 0 };
+  const reply = (id: number, result: object) => driver.line(JSON.stringify({ jsonrpc: "2.0", id, result }), now)!;
+  driver.start();
+  reply(1, {});
+  reply(2, {});
+  driver.send("turn", "hello", "plain", now);
+  const configOptions = (currentValue: string) => [
+    { id: "model", currentValue: model },
+    { id: "reasoning_effort", category: "thought_level", currentValue, options: levels.map(value => ({ value })) },
+  ];
+  expect(reply(3, { sessionId: "session", configOptions: configOptions("low") }).replies[0]).toMatchObject({
+    method: "session/set_config_option", params: { configId: "reasoning_effort", value: "max" },
+  });
+  expect(reply(4, { configOptions: configOptions("max") }).replies[0]).toMatchObject({ method: "session/prompt" });
+});
+
 test("an assigned Grok review requires ACP to confirm effort only on models with effort levels", () => {
   const start = (model: string) => {
     const driver = new AcpDriver(spec({ ...options, model }), undefined, classify);
@@ -186,6 +218,23 @@ test("an assigned Grok review requires ACP to confirm effort only on models with
   };
   expect(start("grok-4.7").close).toBe(true);
   expect(start("grok-custom").replies[0]).toMatchObject({ method: "session/prompt" });
+});
+
+test("managed Grok Build receives the beta effort options even when the key lists only model IDs", async () => {
+  const home = tempHome();
+  const upstream = join(home.dir, "models.sock");
+  const api = Bun.serve({ unix: upstream, fetch: () => Response.json({ data: [{ id: "grok-5-beta" }] }) });
+  const authorization = "Bearer stand-in";
+  const door = modelDoor(undefined, upstream, { header: "authorization", value: authorization, grok: true },
+    () => ({ send: Promise.resolve(true), saved: Promise.resolve("saved") }));
+  try {
+    const response = await fetch(new URL("/v1/models", door.url), { headers: { authorization } });
+    expect(await response.json()).toEqual({ data: [{ id: "grok-5-beta", reasoning_efforts: ["low", "medium", "high", "max"] }] });
+  } finally {
+    door.stop(true);
+    api.stop(true);
+    home.done();
+  }
 });
 
 test("the session relay supplies missing model capabilities but never rewrites the CLI's reasoning", async () => {
