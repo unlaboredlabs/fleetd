@@ -290,6 +290,20 @@ test("after lost notices, a package batch runs the full walk before clearing mov
   expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "edited!" });
 });
 
+async function compareDeferred(h: Awaited<ReturnType<typeof standalone>>) {
+  // Force the 100 ms budget to expire before the scan reaches the subfolder.
+  let now = 0;
+  using clock = spyOn(performance, "now").mockImplementation(() => ++now);
+  let turns = 0;
+  while (h.state.moved && !h.notices.lost) {
+    // Even at one entry per turn, 2,049 files plus the subfolder and its retries fit.
+    expect(++turns).toBeLessThan(2_100);
+    expect(h.files.pending).toBe(true);
+    expect(await h.files.compare({ next: true })).toBe(true);
+  }
+  expect(turns).toBeGreaterThan(1);
+}
+
 test("a deferred subfolder whose watch vanishes is retried before dropping waking or clearing moved state", async () => {
   const h = await standalone();
   cleanups.push(h.close);
@@ -336,7 +350,7 @@ test("a deferred subfolder whose watch vanishes is retried before dropping wakin
     return origWatch(path, folder);
   };
 
-  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  await compareDeferred(h);
   expect(hit).toBe(true);
   expect(h.notices.lost).toBe(false);
   expect(h.notices.paths.has(pkg)).toBe(false);
@@ -379,7 +393,7 @@ test("a deferred subfolder that keeps vanishing falls back to lost notices witho
     return origWatch(path, folder);
   };
 
-  expect(await h.files.compare({ next: true })).toBe(true);
+  await compareDeferred(h);
   expect(hits).toBe(9);
   expect(h.notices.lost).toBe(true);
   expect(h.files.pending).toBe(true);
@@ -526,7 +540,7 @@ test("a deferred subfolder absent from readdir and back with a vanished watch st
     return origWatch(path, folder);
   };
 
-  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  await compareDeferred(h);
   expect([hid, hit]).toEqual([true, true]);
   expect(h.notices.lost).toBe(false);
   expect(h.notices.paths.has(pkg)).toBe(false);
