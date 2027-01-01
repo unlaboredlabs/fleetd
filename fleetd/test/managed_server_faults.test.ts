@@ -11,7 +11,7 @@ import { FREEZE_WITHIN_MS, HOST_MB, Server, VM_MB } from "../src/managed/server/
 import { PERMIT_MS, type Poolward, type Report, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Fault, FakePool, link } from "./fake-managed.ts";
-import { type Fate, FakeNets, FakeVms } from "./fake-vms.ts";
+import { type Fate, FakeNets, FakeVms } from "../fakes/vms.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
