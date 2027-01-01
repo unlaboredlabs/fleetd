@@ -928,7 +928,8 @@ while [ ! -e stop ]; do sleep .03; done`);
     await waitFor(() => a.keeper.gated.has(later), 5_000, "the source gate");
     expect(a.has("source")).toBe("changed\n");
     expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
-    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    // Only the overflow check may lstat the name itself from the parent.
+    expect(stat.mock.calls.map(([path]) => path).filter(inside)).toEqual(why === "index" ? [] : [root]);
     expect(notices.ignored.has(root)).toBe(true);
     expect(a.keeper.gated.has(next)).toBe(false);
     a.write("stop", "");
@@ -1025,6 +1026,76 @@ echo source > ${path}`);
     a.write("stop", "");
     expect((await a.end("server")).result).toEqual(OK.result);
   }, 20_000);
+
+  test("a keeper rule edit that leaves the folder ignored never opens it during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    a.begin("reinstall", "rm -rf node_modules; mkdir node_modules; echo final > node_modules/file; touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    using list = spyOn(Tree.prototype, "names");
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "the rule edit");
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(notices.paused).toBe(true);
+    expect(list.mock.calls.some(([path]) => path === root || path.startsWith(root + "/"))).toBe(false);
+    a.write("stop", "");
+    await a.end("reinstall");
+    await a.gate();
+    expect(a.has("node_modules/file")).toBe("final\n");
+  }, 20_000);
+
+  test.each(["file", "symlink"])("a real queue overflow during replacement sends the %s before the other command ends", async (kind) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 3M node_modules/big
+for i in $(seq 1 25); do mkdir -p noise/p$i; done`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    // Delay the reader until the kernel has dropped the replacement event.
+    // Creating, writing and unlinking each file queues at least four events.
+    const limit = Number(readFileSync("/proc/sys/fs/inotify/max_queued_events", "utf8"));
+    using paused = spyOn(notices, "read").mockImplementation(() => {});
+    a.begin("replace", `set -e
+${JSON.stringify(process.execPath)} -e '
+  const fs = require("node:fs");
+  for (let i = 0; i < ${Math.max(30_000, Math.ceil(limit / 4) + 1)}; ++i) {
+    const file = "noise/p" + (1 + i % 25) + "/" + i;
+    fs.writeFileSync(file, "x");
+    fs.unlinkSync(file);
+  }'
+rm -rf node_modules
+${kind === "file" ? "echo v1 > node_modules" : "ln -s target1 node_modules"}
+touch ../replaced
+while [ ! -e ../resume ]; do sleep .03; done`);
+    await waitFor(() => existsSync(join(a.dir, "replaced")), 15_000, "replacement during overflow");
+    paused.mockRestore();
+    expect(notices.lost).toBe(false);
+    expect(notices.blind).toBe(false);
+    notices.read();
+    expect(notices.lost).toBe(true);
+    expect(notices.ignored.has(root)).toBe(true);
+    writeFileSync(join(a.dir, "resume"), "");
+    expect((await a.end("replace")).result).toEqual(OK.result);
+    expect(a.op("hold").end).toBeUndefined();
+    if (kind === "file") expect(a.has("node_modules")).toBe("v1\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target1"]);
+    expect(notices.ignored.has(root)).toBe(false);
+    a.write("stop", "");
+    await a.end("hold");
+  }, 30_000);
 
   function overflowEvents(notices: Notices) {
     let active = false;
@@ -1201,6 +1272,131 @@ echo source > ${path}`);
     else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target2"]);
     a.write("stop", "");
     expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("a .gitignore inside a cached folder or sibling dir never triggers a recheck or stats it during a reinstall", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/pkg other
+echo dist/ > node_modules/pkg/.gitignore
+truncate -s 2M node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const inside = (path: string) => path === root || path.startsWith(root + "/");
+    using list = spyOn(Tree.prototype, "names");
+    using stat = spyOn(Tree.prototype, "stat");
+    using spawn = spyOn(Bun, "spawn");
+
+    a.begin("reinstall", `set -e
+rm -f node_modules/pkg/.gitignore
+rm -rf node_modules
+touch ../removed
+while [ ! -e ../make ]; do sleep .02; done
+mkdir -p node_modules/pkg
+echo installed > node_modules/pkg/index.js
+touch ../made
+while [ ! -e ../finish ]; do sleep .02; done`);
+    await waitFor(() => existsSync(join(a.dir, "removed")), 5_000, "removed");
+
+    a.begin("short1", "echo x > other/.gitignore && echo s1 > s1");
+    expect((await a.end("short1")).result).toEqual(OK.result);
+    expect(notices.recheck).toBeUndefined();
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(spawn.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+
+    writeFileSync(join(a.dir, "make"), "");
+    await waitFor(() => existsSync(join(a.dir, "made")), 5_000, "made");
+    a.begin("short2", "echo s2 > s2");
+    expect((await a.end("short2")).result).toEqual(OK.result);
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(spawn.mock.calls.some(([cmd]) => Array.isArray(cmd) && cmd.includes("check-ignore"))).toBe(false);
+
+    writeFileSync(join(a.dir, "finish"), "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/pkg/index.js")).toBe("installed\n");
+  }, 20_000);
+
+  test("a removed cached folder stays cached across lost notices and harmless rule edits", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "harmless rule edit");
+    notices.lost = true;
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    using list = spyOn(Tree.prototype, "names");
+    a.begin("reinstall", "mkdir -p node_modules/pkg && echo replacement > node_modules/pkg/file && touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live reinstall");
+    a.begin("short", "echo hi > source");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(a.has("source")).toBe("hi\n");
+    expect(list.mock.calls.some(([path]) => path === root || path.startsWith(root + "/"))).toBe(false);
+
+    a.write("stop", "");
+    expect((await a.end("reinstall")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/pkg/file")).toBe("replacement\n");
+  }, 20_000);
+
+  test("a detached writer releases an unignored cached folder once its rest cap expires", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 2M node_modules/big
+echo secret > node_modules/secret`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("bg", "sh -c 'touch ready; while [ ! -e stop ]; do sleep .05; done' </dev/null >/dev/null 2>&1 &");
+    expect((await a.end("bg")).result).toEqual(OK.result);
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "detached writer");
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "" });
+    await waitFor(() => a.record.us > us, 5_000, "rule clear");
+    expect(notices.recheck).toBe("rules");
+
+    let reads = 0;
+    const realRead = Notices.prototype.read;
+    {
+      using count = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+        if (this === notices) reads++;
+        return realRead.call(this);
+      });
+      await waitFor(() => reads >= 2, 5_000, "a paused tick");
+    }
+
+    const entry = notices.ignored.get(root)!;
+    entry.first -= 120_000;
+    entry.last -= 120_000;
+    expect(notices.resting(root)).toBe(false);
+
+    await waitFor(() => a.has("node_modules/secret") === "secret\n", 5_000, "detached release");
+    expect(notices.ignored.has(root)).toBe(false);
+
+    a.write("stop", "");
+    await a.gate();
   }, 20_000);
 });
 
