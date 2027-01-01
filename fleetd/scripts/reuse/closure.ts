@@ -14,15 +14,15 @@ const ENDS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".js", ".mjs"];
 /** A recorded fixture names no path of ours. */
 const LARGE = 2_000_000;
 
-/** What the files under `folders` name outside them, as files and folders of `tree`, the checkout at `repo`. A pattern, such as
+/** What the files under `folders`, but those in `idle`, name outside them, as files and folders of `tree`, the checkout at `repo`. A pattern, such as
  * `../a/**\/*.ts`, stands for the folder it looks in: a file that comes there is one nobody has to import. What a TypeScript
  * project names may be a folder and a module at once (`../a/` with an index.ts), and nothing shows which it means: both count. */
-export function outside(repo: string, tree: Tree, folders: string[]): string[] {
+export function outside(repo: string, tree: Tree, folders: string[], idle: string[] = []): string[] {
   const own = (path: string) => folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
   const file = (path: string) => !["none", "folder"].includes(tree.is(path));
   const found = new Set<string>();
   const taken = new Set<string>();
-  const todo = [...tree.paths()].filter((path) => own(path) && SOURCE.test(path));
+  const todo = [...tree.paths()].filter((path) => own(path) && SOURCE.test(path) && !idle.includes(path));
   const add = (path: string, whole = false) => {
     if (own(path)) return;
     // A TypeScript project checks all it takes in, and so what that imports.
