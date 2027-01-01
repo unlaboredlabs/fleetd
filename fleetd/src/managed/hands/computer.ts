@@ -203,7 +203,9 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
     let child: Bun.Subprocess<"ignore", "pipe", number>;
     try {
-      child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
+      // Bun rewrites its C headers on each start. Keep them out of the agent's synced /tmp.
+      const env = tmp ? { ...process.env, TMPDIR: own } : undefined;
+      child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", env, stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
     } finally {
       closeSync(log);
     }
