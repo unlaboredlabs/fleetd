@@ -164,6 +164,7 @@ echo done > lock`);
     a.begin("remove", remove + "; echo done > lock");
     expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
     expect(a.op("remove").end?.tools).toBe(true);
+    expect(a.op("remove").end).not.toHaveProperty("comparing");
     expect(a.has("lock")).toBe("done\n");
     expect(a.has(last)).toBe("999\n");
     expect(gone).toEqual([]);
