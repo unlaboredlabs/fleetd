@@ -331,6 +331,14 @@ export class Tree {
     }
   }
 
+  /** Whether the disk lists the folder `path` as a link, so that what trusts the listing can't delete it. */
+  listedAsLink(path: string): boolean {
+    const there = this.#at(path);
+    const name = split(path).name;
+    return !!there && this.#call(() => !!lstatSync(there.at, { throwIfNoEntry: false })?.isDirectory()
+      && readdirSync(`${self(there.folder)}/.`, { withFileTypes: true }).some((d) => d.name === name && d.isSymbolicLink()), there.folder);
+  }
+
   /** Holds a file, which opens nothing: a pipe or device has something happen when it is opened. Undefined when it is no file. */
   #file(path: string): { held: number; stat: Stats } | undefined {
     const there = this.#at(path);

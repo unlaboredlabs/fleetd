@@ -1105,6 +1105,38 @@ echo saved > node_modules/lib/file`);
     expect(searched).not.toContain(a.file("node_modules/link"));
   });
 
+  test("a delete that fails on a folder still listed as the link it replaced says what works", async () => {
+    const { a } = await installSetup();
+    const home = tempHome();
+    cleanups.push(home.done);
+    const so = join(home.dir, "stale-links.so");
+    const list = join(home.dir, "stale-links");
+    const build = Bun.spawnSync(["cc", "-shared", "-fPIC", join(import.meta.dir, "fixtures/stale-links.c"), "-o", so, "-ldl"]);
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    writeFileSync(list, a.file("node_modules/lib") + "\n");
+    const isSymbolicLink = Dirent.prototype.isSymbolicLink;
+    using _link = spyOn(Dirent.prototype, "isSymbolicLink").mockImplementation(function (this: Dirent) {
+      return (this.name === "lib" && this.parentPath.startsWith("/proc/")) || isSymbolicLink.call(this);
+    });
+    const run = async (name: string, command: string) => {
+      a.begin(name, `export STALE_LINKS='${list}' LD_PRELOAD='${so}'; ${command}`);
+      return { result: (await a.end(name)).result, output: a.record.output(name).join("") };
+    };
+    const ok = { result: OK.result, output: "" };
+    expect(await run("pnpm", "git init -q && echo node_modules/ > .gitignore && mkdir -p node_modules/.pnpm/lib && ln -s .pnpm/lib node_modules/lib")).toEqual(ok);
+    await a.gate();
+    expect(await run("bun", "rm -rf node_modules && mkdir -p node_modules/lib node_modules/other && echo saved > node_modules/lib/file")).toEqual(ok);
+    // An ordinary refusal needs no advice.
+    expect((await run("plain", "rm node_modules/other")).output).toBe("rm: cannot remove 'node_modules/other': Is a directory\n");
+    const failed = await run("rm", "rm -rf node_modules");
+    expect(failed.result).toEqual({ how: "exit", code: 1 });
+    const advice = "mv -T 'node_modules' 'node_modules.fleetd-old' && rm -rf 'node_modules.fleetd-old'";
+    expect(failed.output).toBe(`rm: cannot remove 'node_modules/lib': Is a directory
+fleetd: The disk still lists these folders as the links they replaced, so they can't be deleted where they are: node_modules/lib. Rename first, then delete: ${advice}\n`);
+    expect(await run("advice", advice)).toEqual(ok);
+    expect(readdirSync(a.work).filter((name) => name.startsWith("node_modules"))).toEqual([]);
+  });
+
   test("one budget covers the whole checkout search, then the remaining packages wait", async () => {
     const { a } = await installSetup();
     const root = a.file("node_modules");
