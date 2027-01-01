@@ -585,11 +585,11 @@ export class Files {
       }
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (all && !this.#retry) {
+      if (all && !this.#retry && !this.notices.indexChanged) {
         this.#doneWaking();
         if (!this.notices.lost && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
       }
-      if (!all || (!this.#retry && (!this.notices.lost || this.notices.blind || round >= 1))) return true;
+      if (!all || (!this.#retry && !this.notices.indexChanged && (!this.notices.lost || this.notices.blind || round >= 1))) return true;
     }
     if (this.#retry && all && !this.notices.blind) this.notices.lost = true;
     return true;
@@ -724,7 +724,10 @@ export class Files {
         return false;
       }
       if (placed) this.#inSlice.add(path);
-      if (row && row.kind !== "gone") this.#gone(path, row, lot());
+      if (row && row.kind !== "gone") {
+        this.notices.invalidate(path, false, true);
+        this.#gone(path, row, lot());
+      }
       return false;
     };
     if (!st || !kind) return vanish();
@@ -743,7 +746,15 @@ export class Files {
     if (name === ".git" && !was) {
       if (git) git.changed = true;
       // A new subdirectory may not have had a watch when Git initialized it.
-      for (const root of this.notices.ignored.keys()) if (overlaps(root, dir)) this.notices.ignored.delete(root);
+      this.notices.invalidate(path, kind !== "dir");
+    } else if (kind !== "dir" && this.notices.ignored.size) {
+      // A file or link cannot keep a cached ignored folder alive after a lost create notice.
+      for (const root of this.notices.ignored.keys()) {
+        if (root === path || root.startsWith(path + "/")) {
+          this.notices.ignored.delete(root);
+          if (root !== path) this.notices.add(root, NAMED);
+        }
+      }
     }
     const sameFile = was?.ino === st.ino && was.size === st.size;
     const mode = st.mode & 0o777;
@@ -751,6 +762,7 @@ export class Files {
     const waits = !!this.#part(path);
     const work = this.work && (kind === "dir" ? path : dir).startsWith(this.work.root.path + "/") && !path.includes("/.git/");
     if (kind === "dir") {
+      if (!was || was.ino !== st.ino) this.notices.invalidate(path);
       if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
         this.#inSlice.add(path);
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
@@ -776,7 +788,8 @@ export class Files {
     // A restore gives files new numbers and change times. Even an exact mtime can have been put back by a writer.
     // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
     const moved = this.state.moved && !into;
-    const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
+    const sameStat = sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
+    const sameTimes = !moved && sameStat;
     // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
     // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
     const touchedOnly = change === TOUCHED && !this.#waking.size && !this.notices.ignored.size;
@@ -851,6 +864,7 @@ export class Files {
         }
         this.#inSlice.add(path);
         if (row?.kind === "dir") this.drop(path, placed.seen);
+        this.notices.invalidate(path, true);
         const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
         this.#needFit();
         this.#save({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
@@ -907,6 +921,7 @@ export class Files {
     else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
     else if (work && changed && !next.held && next.lot) next.held = WAITS;
     if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
+    if (changed && (!sameStat || (!!was?.hash && !sameBytes))) this.notices.invalidate(path, true);
     this.#save(next);
     return false;
   }
@@ -997,6 +1012,7 @@ export class Files {
     this.#needFit();
     const had = this.notices.paths.has(path);
     if (like.kind !== "dir") this.notices.read();
+    this.notices.invalidate(path, like.kind !== "dir");
     const st = this.tree.stat(path);
     const is = st && kindOf(st) === like.kind && (Object.keys(like) as (keyof Like)[]).every((key) => key === "kind" || like[key] === (key === "mode" ? st.mode & 0o777 : st[key]));
     // A folder that stays here takes the keeper's file, and stays.
@@ -1033,6 +1049,7 @@ export class Files {
   /** The keeper's lot took it away, or something else takes its place. What went here past `seen` the keeper has still to hear. */
   drop(path: string, seen: number): void {
     this.#needFit();
+    this.notices.invalidate(path, false, true);
     this.state.db.query(`DELETE FROM file WHERE ${DROPPED}`).run({ path, seen, ...split(path) });
     this.#touch(path);
     this.#invalidateAncestors(path);
@@ -1270,8 +1287,9 @@ export class Files {
     const changed = (file: string) => {
       const row = this.get(file);
       const st = this.tree.stat(file);
-      if (!st) return !!row && row.kind !== "gone";
-      return !row || row.ino !== st.ino || row.size !== st.size || row.ctime !== st.ctimeMs || row.mtime !== st.mtimeMs;
+      const kind = st && kindOf(st);
+      if (!st || !kind) return !!row && row.kind !== "gone";
+      return !row || row.kind !== kind || row.ino !== st.ino || row.size !== st.size || (kind !== "link" && (st.mode & 0o777) !== row.mode) || row.ctime !== st.ctimeMs || row.mtime !== st.mtimeMs;
     };
     try {
       if (changed(work + "/.git/config") || changed(work + "/.git/info/exclude")) return true;
@@ -1287,17 +1305,28 @@ export class Files {
   }
 
   async #recheckIgnored(): Promise<void> {
-    const { ignored, lost } = this.notices;
-    this.notices.indexChanged = false;
-    if (!ignored.size || !this.#ignoreGit) return;
+    const { ignored } = this.notices;
+    if (!ignored.size || !this.#ignoreGit) {
+      this.notices.indexChanged = false;
+      return;
+    }
     const { work, owner } = this.#ignoreGit;
-    const roots = [...ignored.keys()];
-    const tracked = await trackedIn(work, owner, roots);
-    for (const root of roots) {
-      if (!tracked || tracked.some((path) => overlaps(root, path)) || (lost && this.#rulesChanged(work.path, root))) {
-        ignored.delete(root);
-        this.notices.add(root, NAMED);
+    for (let round = 0; round < 4 && ignored.size; round++) {
+      const lostBefore = this.notices.lost;
+      this.notices.indexChanged = false;
+      const roots = [...ignored.keys()];
+      const tracked = await trackedIn(work, owner, roots);
+      this.notices.read();
+      const lost = lostBefore || this.notices.lost;
+      if (lost) this.tree.forget();
+      for (const root of roots) {
+        if (!ignored.has(root)) continue;
+        if (!tracked || tracked.some((path) => overlaps(root, path)) || (lost && this.#rulesChanged(work.path, root))) {
+          ignored.delete(root);
+          this.notices.add(root, NAMED);
+        }
       }
+      if (!this.notices.indexChanged && (lostBefore || !this.notices.lost)) return;
     }
   }
 
@@ -1452,6 +1481,9 @@ export class Files {
   async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
     // An incoming edit needs the current local bytes for conflict detection.
     if (typeof when !== "string" && "edits" in when) {
+      for (const { entry } of when.edits) {
+        this.notices.invalidate(entry.path, entry.kind !== "dir" && entry.kind !== "gone", entry.kind === "gone");
+      }
       for (const path of this.notices.ignored.keys()) {
         if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.notices.ignored.delete(path);
       }

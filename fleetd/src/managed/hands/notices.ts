@@ -20,6 +20,13 @@ const HEAD = 16;
 export const FOLDER_LIMIT_MS = 10_000;
 const QUIET_MS = 200;
 
+function ruleRoot(folder: string, name: string): string | undefined {
+  if (name === ".gitignore" || name === ".git") return folder;
+  if ((name === "info" || name === "config") && folder.endsWith("/.git")) return folder.slice(0, -5);
+  if (name === "exclude" && folder.endsWith("/.git/info")) return folder.slice(0, -10);
+  return undefined;
+}
+
 export class Notices {
   readonly #fd = inotify();
   readonly #id = longFd(this.#fd);
@@ -83,18 +90,35 @@ export class Notices {
     // A rewritten index usually has nothing to do with these folders.
     // Check for tracked paths at the next full look before walking any of them.
     if (name === "index" && folder.endsWith("/.git")) this.indexChanged = true;
-    const rules = name === ".gitignore" || name === ".git" ? folder
-      : (name === "info" || name === "config") && folder.endsWith("/.git") ? folder.slice(0, -5)
-      : name === "exclude" && folder.endsWith("/.git/info") ? folder.slice(0, -10) : undefined;
+    const rules = ruleRoot(folder, name);
     for (const [root, times] of this.ignored) {
       // A changed rule, new checkout or replacement by a file invalidates the answer.
       const ruleChanged = rules && (root.startsWith(rules + "/") || rules === root || (name === ".git" && rules.startsWith(root + "/")));
-      const file = path === root && !(mask & IN.ISDIR) && mask & (IN.CREATE | IN.MOVED_TO);
+      const file = (path === root || root.startsWith(path + "/")) && !(mask & IN.ISDIR) && mask & (IN.CREATE | IN.MOVED_TO);
       const moved = root.startsWith(path + "/") && mask & (IN.MOVED_FROM | IN.MOVED_TO | IN.DELETE);
       if (ruleChanged || file || moved) {
         this.ignored.delete(root);
         this.add(root, NAMED);
       } else if (path === root || path.startsWith(root + "/")) times.last = now;
+    }
+  }
+
+  /** Invalidates cached ignored folders when SQLite or an edit learns of a rule change, index write, file replacement, or removed parent without an inotify event. */
+  invalidate(path: string, nonDir = false, removed = false): void {
+    if (!this.ignored.size) return;
+    const at = path.lastIndexOf("/");
+    const folder = at < 0 ? "" : path.slice(0, at);
+    const name = at < 0 ? path : path.slice(at + 1);
+    if (name === "index" && folder.endsWith("/.git")) this.indexChanged = true;
+    const rules = ruleRoot(folder, name);
+    for (const root of this.ignored.keys()) {
+      const ruleChanged = !!rules && (root.startsWith(rules + "/") || rules === root || (name === ".git" && rules.startsWith(root + "/")));
+      const replaced = nonDir && (root === path || root.startsWith(path + "/"));
+      const parentRemoved = removed && root.startsWith(path + "/");
+      if (ruleChanged || replaced || parentRemoved) {
+        this.ignored.delete(root);
+        if (root !== path) this.add(root, NAMED);
+      }
     }
   }
 

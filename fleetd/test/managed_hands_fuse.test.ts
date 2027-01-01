@@ -1025,6 +1025,183 @@ echo source > ${path}`);
     a.write("stop", "");
     expect((await a.end("server")).result).toEqual(OK.result);
   }, 20_000);
+
+  function overflowEvents(notices: Notices) {
+    let active = false;
+    const realRead = Notices.prototype.read;
+    const spy = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
+      if (!active || this !== notices) return realRead.call(this);
+      const fuse = [...this.fuse];
+      const kept = new Map(this.paths);
+      this.fuse.clear();
+      try {
+        realRead.call(this);
+      } finally {
+        for (const root of fuse) this.fuse.add(root);
+      }
+      this.paths.clear();
+      for (const [path, change] of kept) this.paths.set(path, change);
+      this.lost = true;
+      const now = Date.now();
+      for (const [root, times] of this.ignored) {
+        times.last = now;
+        this.add(root, NAMED);
+      }
+    });
+    return {
+      set: (on: boolean) => {
+        if (!on && active) notices.read();
+        active = on;
+      },
+      [Symbol.dispose]: () => spy.mockRestore(),
+    };
+  }
+
+  test("a keeper rule edit during lost notices clears cached ignored folders", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    overflow.set(true);
+    a.edit({ [a.file(".gitignore")]: "" });
+    await waitFor(() => readFileSync(a.file(".gitignore"), "utf8") === "", 5_000, "keeper cleared .gitignore");
+    overflow.set(false);
+
+    a.begin("edit1", "echo saved > node_modules/source");
+    expect((await a.end("edit1")).result).toEqual(OK.result);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(false);
+
+    a.begin("hold2", "touch ready2; while [ ! -e stop2 ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready2")), 5_000, "second live writer");
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop2", "");
+    expect((await a.end("hold2")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("lost notices arriving during tracked-path recheck still catch a rule edit", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    let injected = false;
+    const realSpawn = Bun.spawn;
+    using spawnSpy = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof Bun.spawn>) => {
+      const proc = realSpawn(...args);
+      const cmd = args[0];
+      if (!injected && Array.isArray(cmd) && cmd.includes("ls-files")) {
+        injected = true;
+        overflow.set(true);
+        a.write(".gitignore", "");
+        a.write("node_modules/source", "saved\n");
+        overflow.set(false);
+      }
+      return proc;
+    }) as typeof Bun.spawn);
+
+    a.begin("stage", "echo other > other && git add other");
+    expect((await a.end("stage")).result).toEqual(OK.result);
+    expect(injected).toBe(true);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test("a rule edit during a full walk with lost notices still clears cached ignored folders", async () => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+
+    using overflow = overflowEvents(notices);
+    let injected = false;
+    const realNames = Tree.prototype.names;
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path: string, before?: (folder: string) => void) {
+      const list = realNames.call(this, path, before);
+      if (!injected && path === a.work) {
+        injected = true;
+        overflow.set(true);
+        a.write(".gitignore", "");
+        a.write("node_modules/source", "saved\n");
+        overflow.set(false);
+      }
+      return list;
+    });
+
+    notices.lost = true;
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(injected).toBe(true);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(a.has("node_modules/source")).toBe("saved\n");
+
+    a.begin("edit2", "echo saved2 > node_modules/source2");
+    expect((await a.end("edit2")).result).toEqual(OK.result);
+    expect(a.has("node_modules/source2")).toBe("saved2\n");
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
+
+  test.each(["file", "symlink"] as const)("replacing a removed cached folder with a %s during lost notices clears the cache", async (kind) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules && truncate -s 2M node_modules/big");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    a.begin("remove", "rm -rf node_modules");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    using overflow = overflowEvents(notices);
+    overflow.set(true);
+    a.begin("replace", kind === "file" ? "echo v1 > node_modules" : "ln -s target1 node_modules");
+    const replaced = await a.end("replace");
+    overflow.set(false);
+    expect(replaced.result).toEqual(OK.result);
+    expect(notices.ignored.has(root)).toBe(false);
+    if (kind === "file") expect(a.has("node_modules")).toBe("v1\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target1"]);
+
+    a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+    await waitFor(() => existsSync(a.file("ready")), 5_000, "a live writer");
+    a.begin("edit", kind === "file" ? "echo v2 > node_modules" : "rm node_modules && ln -s target2 node_modules");
+    expect((await a.end("edit")).result).toEqual(OK.result);
+    if (kind === "file") expect(a.has("node_modules")).toBe("v2\n");
+    else expect(a.copy.tree()).toContainEqual(["node_modules", "link", 0, 0, "target2"]);
+    a.write("stop", "");
+    expect((await a.end("hold")).result).toEqual(OK.result);
+  }, 20_000);
 });
 
 test.skipIf(!useCgroup())("a short command waits for its new folder beside a writer and saves it before returning", async () => {
