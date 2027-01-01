@@ -75,6 +75,13 @@ export class Store {
     all[test] = [entry, ...others.filter(([, , was]) => was === 1).slice(0, EACH - 1), ...failures];
   }
 
+  /** Forgets every pass; what failed stays. */
+  unpass(): this {
+    const { results } = this.data;
+    for (const tests of Object.values(results)) for (const [test, each] of Object.entries(tests)) tests[test] = each.filter(([, , passed]) => passed === 0);
+    return this;
+  }
+
   /** Takes over what `other` has. */
   merge(other: Store): this {
     for (const [test, ms] of Object.entries(other.data.times)) this.took(test, ms);

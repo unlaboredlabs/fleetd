@@ -64,6 +64,10 @@ export class Tree {
     return this.files.has(path) || this.folders.has(path);
   }
 
+  isFolder(path: string): boolean {
+    return this.folders.has(path);
+  }
+
   paths(): Iterable<string> {
     return this.files.keys();
   }
@@ -120,6 +124,8 @@ function packages(tree: Tree, path: string): string[] | undefined {
 export function inputs(reads: Reads, tree: Tree, disk: string, suite: string, scratch: readonly string[] = []): { inputs: Inputs } | { why: string } {
   if (reads.unknown.size > 0) return { why: [...reads.unknown][0]! };
   if (reads.net.size > 0) return { why: `it reached outside this computer: ${[...reads.net].join(" ")}` };
+  // Under its other name every file in it could be read, with nothing here to show for it.
+  for (const path of reads.moved) if (tree.isFolder(path)) return { why: `a folder of the repository was moved: ${path}` };
   if (reads.git) return { inputs: ["*"] };
   const found = new Set(START.map((name) => posix.join(suite, name)));
   const above = new Set<string>();
