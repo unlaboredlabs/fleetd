@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, Dirent, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
@@ -1077,6 +1077,32 @@ echo saved > node_modules/lib/file`);
     if (why === "lost notice") expect(a.has("unnoticed")).toBe("saved");
     else expect(attempts).toBeGreaterThan(2);
     expect(a.has("node_modules/lib/file")).toBe("saved\n");
+  });
+
+  test("a checkout is found in a package folder that the disk still lists as the link it replaced", async () => {
+    const { a } = await installSetup();
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir -p node_modules/real node_modules/lib && ln -s real node_modules/link");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    const isDirectory = Dirent.prototype.isDirectory;
+    const isSymbolicLink = Dirent.prototype.isSymbolicLink;
+    using _dir = spyOn(Dirent.prototype, "isDirectory").mockImplementation(function (this: Dirent) {
+      return this.name !== "lib" && isDirectory.call(this);
+    });
+    using _link = spyOn(Dirent.prototype, "isSymbolicLink").mockImplementation(function (this: Dirent) {
+      return this.name === "lib" || isSymbolicLink.call(this);
+    });
+    const names = Tree.prototype.names;
+    const searched: string[] = [];
+    using _names = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, first, forGit) {
+      if (forGit) searched.push(path);
+      return names.call(this, path, first, forGit);
+    });
+    a.begin("new", "rm -rf node_modules && mkdir -p node_modules/real && ln -s real node_modules/link && git init -q node_modules/lib && echo saved > node_modules/lib/file");
+    expect((await a.end("new")).result).toEqual(OK.result);
+    expect(a.has("node_modules/lib/file")).toBe("saved\n");
+    expect(a.has("node_modules/lib/.git/HEAD")).toBeDefined();
+    expect(searched).not.toContain(a.file("node_modules/link"));
   });
 
   test("one budget covers the whole checkout search, then the remaining packages wait", async () => {
