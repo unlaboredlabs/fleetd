@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Waits for CI's run on a push of RELEASE_SHA to finish and passes only if it passed (build-release.yml's ci job). Edge
+# Waits for CI's run on a push of RELEASE_SHA to finish and passes only if it passed (publish.sh). Edge
 # builds a commit from its push on, beside CI, and publishes nothing until CI passed on it: what goes out is still only
 # ever a green main commit, but the build no longer waits for CI to start.
 #

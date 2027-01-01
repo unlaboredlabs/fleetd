@@ -1,7 +1,7 @@
 # Every commit on main whose CI passed updates the rolling `edge` prerelease (and `nightly`, its copy for builds from
 # before the rename, D203): edge, and the hubs that update from it, only ever take a green main commit, never one whose
-# CI failed or is still running. The build starts at the push, beside CI, and its publishing jobs wait for CI's run on
-# the commit to pass (build-release.yml's ci job): a build takes longer than CI, so that wait costs nothing, where
+# CI failed or is still running. The build starts at the push, beside CI, and its publish job waits for CI's run on
+# the commit to pass (build-release.yml's publish job): a build takes longer than CI, so that wait costs nothing, where
 # starting after CI put CI's 5 minutes before every build. A failed CI publishes nothing; CI re-run on that commit
 # and passing then builds it again (the workflow_run trigger, which takes only re-runs: a first pass's commit is
 # already building from its push), but only while that commit is still main's newest. An older one's change ships with
@@ -76,6 +76,6 @@ jobs:
       wait-for-ci: ${{ github.event_name == 'push' }}
     permissions:
       contents: write
-      # The ci job reads CI's run on the commit.
-      actions: read
+      # The publish job reads CI's run on the commit, and starts the first ring's self-check.
+      actions: write
     secrets: inherit
