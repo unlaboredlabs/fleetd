@@ -552,6 +552,55 @@ test("dressing a read-only folder re-indexes a parent marked gone instead of sav
   expect(h.files.get(ro)?.kind).toBe("gone");
 });
 
+test("dressing a read-only folder skips it and still dresses others when its parent is deleted or replaced by a file", async () => {
+  for (const kind of ["rm", "file"] as const) {
+    const h = await standalone();
+    cleanups.push(h.close);
+    await h.files.look(true);
+    const o = h.file("o");
+    const oro = join(o, "ro");
+    const e = h.file("e");
+    const ro = join(e, "ro");
+    cleanups.push(() => {
+      try {
+        chmodSync(oro, 0o755);
+      } catch {}
+    });
+    const lot: Lot = {
+      t: "lot",
+      no: 1,
+      after: 0,
+      seen: 0,
+      piece: 0,
+      last: true,
+      entries: [
+        { path: o, kind: "dir", mode: 0o755, size: 0 },
+        { path: oro, kind: "dir", mode: 0o555, size: 0 },
+        { path: e, kind: "dir", mode: 0o755, size: 0 },
+        { path: ro, kind: "dir", mode: 0o555, size: 0 },
+      ],
+    };
+    await h.incoming.add(lot, new Uint8Array());
+
+    const origCaughtUp = h.files.caughtUp.bind(h.files);
+    let stage = 0;
+    h.files.caughtUp = function* (path?: string) {
+      if (path === ro) stage++;
+      if (stage === 2) {
+        rmSync(e, { recursive: true, force: true });
+        if (kind === "file") writeFileSync(e, "x");
+      }
+      yield* origCaughtUp(path);
+    };
+
+    expect(await h.incoming.apply(lot)).toEqual([]);
+    expect(stage).toBe(2);
+    expect(lstatSync(oro).mode & 0o777).toBe(0o555);
+    expect(h.files.get(e)?.kind).toBe(kind === "rm" ? "gone" : "file");
+    expect(h.files.get(ro)?.kind).toBe("gone");
+  }
+});
+
 test("a vanished watch keeps the package comparison deferred at command end", async () => {
   const h = await deferredPackages();
   using names = spyOn(h.tree, "names");

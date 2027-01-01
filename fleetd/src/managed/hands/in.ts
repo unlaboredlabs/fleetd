@@ -207,7 +207,8 @@ export class Incoming {
     // A folder that can't be written to gets its rights last, the innermost first.
     for (const { path, mode } of last.reverse()) {
       const dress = function* (): Generator<void, boolean> {
-        const missing = files.missingDir(path);
+        if (!tree.has(path)) return true;
+        const missing = files.missingDir(split(path).dir, true);
         if (missing) {
           files.notices.add(missing, NAMED);
           throw gone(missing);
