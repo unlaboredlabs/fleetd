@@ -50,7 +50,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
 - `engine/`: the service on Postgres that holds many teams' work, moving here area by area. The self-hosted hub doesn't
   use it yet. It has its own license (FSL-1.1-MIT, `engine/LICENSE`; everything else here is MIT), its own README, which
-  says how to run its checks, and its own CI job, `fleetd engine`, which the `fleetd` check waits for. `scripts/check.sh`
+  says how to run its checks, and its tests run in CI's `fleetd tests` jobs, which the `fleetd` check waits for. `scripts/check.sh`
   doesn't run them, so run them by hand after a change there.
   Issues about it are welcome, but pull requests to it from outside aren't taken yet.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
@@ -116,6 +116,20 @@ request before it merges; `scripts/check.sh <check>` runs one part in full, 10 m
 rarely worth the wait. A check's pass still holds after a clean merge of a newer main
 whose new commits touch none of the change's files; otherwise only what the pass hasn't seen runs again, so a desktop
 fix on a branch whose fleetd check passed doesn't run it again.
+
+In CI a test file of `fleetd/` or `engine/` runs only when something it read has changed since it last passed
+(`fleetd/scripts/reuse/`). Each runs under a trace that sees every file it and the programs it starts open, look for or
+list; the result is kept with all of those, Bun's version, the runner's image and the job's own lines in `ci.yml`. The
+`fleetd plan` job says how many run. What this asks of a test:
+
+- It reaches no other computer: CI runs it on a network that leads nowhere.
+- What it gets of the environment is named in `suites.ts`, and one that starts `sudo` is too.
+- Reading `.git`, or running git in this repository, makes the whole tree its input, so it runs on every change. Make a
+  repository under `$TMPDIR` instead.
+- Listing a folder makes it run when a file is added there, and reading every file of a folder when any of them changes.
+
+A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
+The repository variable `TEST_REUSE=off` turns all of it off at once.
 
 ## The site
 

@@ -1,3 +1,4 @@
+import "../../fleetd/scripts/reuse/mark_preload.ts";
 import { afterAll } from "bun:test";
 import { testEnv } from "./env.ts";
 

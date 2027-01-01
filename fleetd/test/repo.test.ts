@@ -4,13 +4,14 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MOST } from "../scripts/reuse/plan.ts";
 import { batchSkipped, gatedName, jobChecks, labelGated } from "../src/hub/train/next.ts";
 import { needsPrLabels } from "../src/hub/train/pr_workflows.ts";
 import { parse, PATH } from "../src/hub/train/repo_checks.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const WORKFLOWS = join(ROOT, ".github/workflows");
-type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: { shard?: number[] } }; needs?: string[]; steps?: { run: string }[] };
+type Job = { name?: string; if?: string; "runs-on"?: string; uses?: string; strategy?: { matrix?: Record<string, unknown> & { shard?: number[]; include?: string } }; needs?: string[]; steps?: { run: string }[] };
 type Workflow = { name?: string; on?: Record<string, { paths?: unknown } | null>; jobs: Record<string, Job> };
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(WORKFLOWS, name), "utf8")) as Workflow;
 const settings = parse(readFileSync(join(ROOT, PATH), "utf8"));
@@ -33,23 +34,21 @@ test("desktop and QA require success from every scheduled part and a positive de
   }
 });
 
-test("the backend gate accepts skipped jobs only after scope ruled them out", () => {
+test("fleetd's check passes only when the build and every planned test job did, or had nothing to do", () => {
   const gate = workflow("ci.yml").jobs.fleetd!;
-  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-engine", "fleetd-tests"]);
-  const check = (scope: string, fleetd: string, engine: string, build: string, teams: string, tests: string) =>
+  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-plan", "fleetd-tests"]);
+  const check = (env: Partial<Record<"SCOPE" | "FLEETD" | "BUILD" | "PLAN" | "PLANNED" | "TESTS", string>>) =>
     spawnSync("bash", ["-e", "-c", gate.steps![0]!.run], {
-      env: { SCOPE: scope, FLEETD: fleetd, ENGINE: engine, BUILD: build, TEAMS: teams, TESTS: tests },
+      env: { SCOPE: "success", FLEETD: "true", BUILD: "success", PLAN: "success", PLANNED: '[{"part":1}]', TESTS: "success", ...env },
     }).status;
-  expect(check("success", "false", "false", "skipped", "skipped", "skipped")).toBe(0);
-  expect(check("success", "false", "true", "skipped", "success", "skipped")).toBe(0);
-  expect(check("success", "true", "true", "success", "success", "success")).toBe(0);
+  expect(check({})).toBe(0);
+  expect(check({ PLANNED: "[]", TESTS: "skipped" })).toBe(0);
+  expect(check({ FLEETD: "false", BUILD: "skipped", PLANNED: "[]", TESTS: "skipped" })).toBe(0);
   for (const status of ["failure", "cancelled", "skipped", ""]) {
-    expect(check(status, "false", "false", "skipped", "skipped", "skipped")).toBe(1);
-    expect(check("success", "true", "true", status, "success", "success")).toBe(1);
-    expect(check("success", "true", "true", "success", status, "success")).toBe(1);
-    expect(check("success", "true", "true", "success", "success", status)).toBe(1);
+    for (const job of ["SCOPE", "BUILD", "PLAN", "TESTS"] as const) expect(check({ [job]: status })).toBe(1);
   }
-  expect(check("success", "", "", "skipped", "skipped", "skipped")).toBe(1);
+  expect(check({ FLEETD: "", BUILD: "skipped" })).toBe(1);
+  expect(check({ PLANNED: "", TESTS: "skipped" })).toBe(1);
 });
 
 test("the train's fast checks are Linux jobs of ci.yml, including the perf budgets and every Linux QA gate", () => {
@@ -72,6 +71,32 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
     expect(job ? String(job["runs-on"]) : `${PATH} names ${check}, which no job of ci.yml is`).toMatch(/^ubuntu-/);
     expect(job?.if ?? "").not.toContain("pull_request");
   }
+});
+
+/** The checks a run of `file` reports, of a matrix an expression makes the last list, which is main's. */
+function checks(file: string): string[] {
+  return Object.entries(workflow(file).jobs).flatMap(([id, job]) => {
+    const { include, ...lists } = job.strategy?.matrix ?? {};
+    // The one matrix a job's output makes: the test files' parts.
+    if (include !== undefined) expect(include).toBe("${{ fromJSON(needs.fleetd-plan.outputs.tests) }}");
+    const all = Object.entries(include === undefined ? lists : { part: Array.from({ length: MOST }, (_, i) => i + 1) }).map(([key, values]) => {
+      const list = Array.isArray(values) ? values : JSON.parse(String(values).match(/\[[^[\]]*\](?='\))/g)!.at(-1)!);
+      return [key, list as unknown[]] as const;
+    });
+    const total = all.reduce((n, [, values]) => n * values.length, 1);
+    const name = job.name ?? (all.length > 0 ? `${id} (${all.map(([key]) => `\${{ matrix.${key} }}`).join(", ")})` : id);
+    const names = all.reduce((out, [key, values]) => out.flatMap((each) => values.map((v) => each.replace(`\${{ matrix.${key} }}`, String(v)))), [name.replace("${{ strategy.job-total }}", String(total))]);
+    return job.uses ? names.flatMap((each) => [each, ...checks(job.uses!.split("/").at(-1)!).map((inner) => `${each} / ${inner}`)]) : names;
+  });
+}
+
+test("a red check of the night's run without reuse blames no merge: the train knows each by name", () => {
+  expect(workflow("fresh.yml").jobs.fresh!.uses).toBe("./.github/workflows/ci.yml");
+  const names = checks("ci.yml");
+  expect(names).toContain("fleetd tests (9)");
+  expect(names).toContain("desktop-parts (all)");
+  expect(names).toContain("screens / qa (ubuntu-latest, 4/4)");
+  expect(names.map((name) => `fresh / ${name}`).filter((name) => !settings.afterMerge.includes(name))).toEqual([]);
 });
 
 test("no workflow gates on the label or leaves a check to each PR's own head, and every fast check is a job's", () => {
