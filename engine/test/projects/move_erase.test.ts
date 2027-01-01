@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Instance } from "../../src/instance.ts";
-import { asked } from "../../src/projects/erase.ts";
+import { asked, finishPending } from "../../src/projects/erase.ts";
 import { DELETE_JOB, deleteJob } from "../../src/projects/remove.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
+import { projectForget } from "../../src/projects/store.ts";
 import { key, mcpClient, project, startPair, stopCluster, team, type TestDb, whole } from "../harness.ts";
 import { clock, until } from "../link/fixtures.ts";
 
@@ -86,20 +87,27 @@ for (const [name, table] of [["tasks", "time_project_hours"], ["chat", "chat_mes
   });
 }
 
-test("removal can finish while the computer still owes the delete job an answer", async () => {
+test("removal can finish while the computer still owes the delete job an answer", () => delayedReply(false));
+test("loop finishes before removal and delete reply", () => delayedReply(true));
+
+async function delayedReply(loopFirst: boolean) {
   const sent = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
-  const { erase, remove, check } = await setup("moving", () => {
+  const { id, erase, remove, check } = await setup(loopFirst ? "loop" : "moving", () => {
     sent.resolve();
     return reply.promise;
   });
   const deleting = erase();
   await sent.promise;
   try {
+    if (loopFirst) {
+      await whole(one.service.db, id, (tx) => projectForget(tx, { machineId: "devbox", projectId: "gone" }));
+      expect(await finishPending((work) => whole(one.service.db, id, work), STAND_INS.erasing)).toBe(1);
+    }
     expect((await remove()).refused).toBeUndefined();
   } finally {
     reply.resolve();
     await deleting;
   }
   await check();
-});
+}

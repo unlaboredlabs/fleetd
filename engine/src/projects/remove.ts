@@ -24,7 +24,7 @@ import { jsPrefix } from "fleetd/shared/text";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, bySystem, type Caller, failure, type NewEvent, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall } from "./discover.ts";
-import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk, erasedSummary, type Leave, thin } from "./erase.ts";
+import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk, erasedSummary, type Leave, tellErased, thin } from "./erase.ts";
 import { otherCheckouts } from "./repos.ts";
 import { type Seams, STAND_INS } from "./seams.ts";
 import { settleTrains, tooOld } from "./settings.ts";
@@ -69,24 +69,6 @@ async function botPeople(tx: Tx, r: ProjectRef, except: string | undefined): Pro
   return rows.map((row) => row.p).filter((p) => p !== except);
 }
 
-/**
- * What tells the bot's other people who deleted it, once it is gone (the hub's `teller`): `project.erased`, loud, which
- * their apps and phones notify (src/automations/push.ts), with the people read before it went (kept in its ask).
- */
-function teller(c: Pick<Ctx, "clock">, r: ProjectRef, ask: EraseAsk): (tx: Tx) => Promise<void> {
-  const title = ask.title ?? r.projectId;
-  const name = ask.by?.name ?? "Someone";
-  return (later) =>
-    append(later, c.clock, {
-      at: isoMs(c.clock.now()),
-      type: "project.erased",
-      machineId: r.machineId,
-      summary: `${name} deleted the bot ${title}`,
-      attention: "loud",
-      data: { projectId: r.projectId, title, people: [...(ask.people ?? [])], ...(ask.by?.person ? { by: ask.by.person } : {}) },
-    });
-}
-
 /** The job that finishes a bot's delete after its answer: `{ machineId, projectId }`, what it asked kept with its mark. */
 export const DELETE_JOB = "projects.delete";
 // Its nodes' part starts as Delete commits, not at the next round of the jobs loop.
@@ -111,11 +93,10 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
       inTx(c, async (tx) => {
         await lockForget(tx);
         const ask = await askFor(tx, c, caller, r, { removeWorktrees: input.removeWorktrees === true, removeFolder: input.removeFolder === true });
-        const tell = teller(c, r, ask);
         // For the other computers it worked on, which the erase has told (./erase.ts).
         await asked(tx, c.clock, r, ask);
         const gone = await forgetGone(tx, c, r, ask);
-        await tell(tx);
+        await tellErased(tx, r, ask);
         return gone;
       }),
     );
@@ -358,7 +339,7 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
         await addedErased(tx, c.seams.erasing, r, ask.added);
         await settleTrains(tx, [r]);
       }
-      await teller(c, r, ask)(tx);
+      await tellErased(tx, r, ask);
     });
     return;
   }
@@ -413,17 +394,19 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   // the removal and its project.erased are told only once the bot is erased.
   await thin((work) => inTx(c, work), r);
   await inTx(c, async (tx) => {
-    if (await awaitErase(tx, r)) await erase(tx, c.seams.erasing, r);
-    // A machine removal that finished the delete also told the bot's people.
+    const ours = await awaitErase(tx, r);
+    if (ours) await erase(tx, c.seams.erasing, r);
+    // The loop or machine removal already sent project.erased. A machine still here
+    // can have checkouts left for this job to forget.
     else if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === m)) return;
-    const tell = await finishErasure(tx, c, r, ask, checkouts);
+    const tell = await finishErasure(tx, c, r, ask, checkouts, ours);
     await tell();
   });
 }
 
 // The machine may go before its delete job gets here. Finish under the original key, while the
 // rows that identify its other checkouts and stored objects are still here.
-async function finishErasure(tx: Tx, c: Pick<Ctx, "clock" | "seams">, r: ProjectRef, ask: EraseAsk, checkouts: string[]) {
+async function finishErasure(tx: Tx, c: Pick<Ctx, "clock" | "seams">, r: ProjectRef, ask: EraseAsk, checkouts: string[], notify = true) {
   const others = checkouts.map((projectId) => ({ machineId: r.machineId, projectId }));
   const events: NewEvent[] = [];
   for (const other of others) events.push(await removed(tx, c, other, false));
@@ -433,7 +416,7 @@ async function finishErasure(tx: Tx, c: Pick<Ctx, "clock" | "seams">, r: Project
   return async () => {
     for (const event of events) await append(tx, c.clock, event);
     await settleTrains(tx, [r, ...others]);
-    await teller(c, r, ask)(tx);
+    if (notify) await tellErased(tx, r, ask);
   };
 }
 

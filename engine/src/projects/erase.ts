@@ -35,9 +35,11 @@
 // in its events' order, and an erase that deleted an order's row and then waited on a span the projector held, while
 // the projector waited on that row, would deadlock with it.
 import type { ProjectRef } from "fleetd/contracts";
+import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { addJob, type Tx } from "../area.ts";
+import { addJob, append, type Tx } from "../area.ts";
+import { nowOf } from "../db.ts";
 import { movesErased } from "../plugs/leads.ts";
 import { botErased } from "../plugs/machines.ts";
 import { forgetProject as forgetMetrics } from "../status/metrics/store.ts";
@@ -138,6 +140,22 @@ export type EraseAsk = {
   /** The other computers whose node can't tell whether another bot works in the bot's folder there: it stays. */
   readonly folderStays?: readonly string[];
 };
+
+/** Whoever clears the delete mark tells the bot's other people in the same transaction,
+ * even when the node's reply has yet to reach the delete job. */
+export async function tellErased(tx: Tx, r: ProjectRef, ask: EraseAsk): Promise<void> {
+  const title = ask.title ?? r.projectId;
+  const name = ask.by?.name ?? "Someone";
+  const clock = { now: () => nowOf(tx) };
+  await append(tx, clock, {
+    at: isoMs(clock.now()),
+    type: "project.erased",
+    machineId: r.machineId,
+    summary: `${name} deleted the bot ${title}`,
+    attention: "loud",
+    data: { projectId: r.projectId, title, people: [...(ask.people ?? [])], ...(ask.by?.person ? { by: ask.by.person } : {}) },
+  });
+}
 
 /**
  * Marks the project's delete as asked for, before its node is asked: from then on no list shows it
@@ -255,6 +273,7 @@ export async function finishPending(inTx: <T>(work: (tx: Tx) => Promise<T>) => P
       await erase(tx, erasing, r);
       await addedErased(tx, erasing, r, ask?.added);
       await settleTrains(tx, [r]);
+      if (ask) await tellErased(tx, r, ask);
       return true;
     });
     if (erased) n++;
