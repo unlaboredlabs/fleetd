@@ -34,8 +34,12 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     return await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
   }
 
-  test.each(["FUSE", "copy", "reconnect", "deletion"])("a short command passes a gigabyte of ignored test files during %s", async (during) => {
-    const a = await writer(during === "FUSE");
+  test.each(["FUSE", "copy", "reconnect", "deletion", "detached", "detached FUSE", "vendor", "target", "external index", "global ignore"])("a short command passes a gigabyte of ignored test files during %s", async (during) => {
+    const detached = during.startsWith("detached");
+    const external = during === "external index" || during === "global ignore";
+    const parent = during === "vendor" || during === "target" ? during : "packages/a";
+    const paused = during.endsWith("FUSE") || parent !== "packages/a";
+    const a = await writer(paused || external);
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const stalled = Promise.withResolvers<void>();
     let pending = false, pieces = 0;
@@ -60,16 +64,24 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     }
     let computer = join();
     a.begin("tests", `set -e
-git init -q
-echo scratch/ > .gitignore
+git init -q ${during === "external index" ? "--separate-git-dir=../repo" : ""}
+${during === "global ignore" ? 'git config core.excludesFile "$PWD/../ignore"; echo scratch/ > ../ignore' : "echo scratch/ > .gitignore"}
 echo original > tracked
 git add tracked
-mkdir -p packages/a/scratch
-for n in 1 2 3 4 5 6; do truncate -s 210M packages/a/scratch/$n.db; done
-sleep 60`);
-    await waitFor(() => pending, 10_000);
-    a.keeper.gate(false, true, "next");
-    if (during !== "FUSE") await waitFor(() => pieces > 0, 5_000);
+${detached ? "(until test -f ../go; do sleep .01; done" : ""}
+mkdir -p ${parent}/scratch
+for n in 1 2 3 4 5 6; do truncate -s 210M ${parent}/scratch/$n.db; done
+touch ../ready
+sleep 60${detached ? ") >/dev/null 2>&1 &" : ""}`);
+    if (detached) {
+      expect(await a.end("tests")).toEqual({ ...OK, left: "running" });
+      writeFileSync(a.dir + "/go", "");
+      await waitFor(() => existsSync(a.dir + "/ready"), 5_000);
+    } else {
+      await waitFor(() => pending, 10_000, "the notice");
+      a.keeper.gate(false, true, "next");
+      if (!paused) await waitFor(() => pieces > 0, 5_000);
+    }
     if (during === "reconnect") {
       computer.close();
       pieces = 0;
@@ -82,9 +94,9 @@ sleep 60`);
     try {
       expect(await a.end("short", 5_000)).toEqual({ ...OK, left: "size" });
       expect(Date.now() - start).toBeLessThan(5_000);
-      if (during === "FUSE") expect(pieces).toBe(0);
+      if (paused) expect(pieces).toBe(0);
       expect(a.op("short").end?.tools).toBe(true);
-      expect(a.has("packages/a/scratch/1.db")).toBeUndefined();
+      expect(a.has(`${parent}/scratch/1.db`)).toBeUndefined();
     } finally {
       computer.close();
       stalled.resolve();
@@ -100,8 +112,27 @@ sleep 60`);
     await waitFor(() => a.record.us === a.record.lot, 5_000);
     expect(b.read("tracked")).toBe("edited\n");
     expect(b.read("result")).toBe("new\n");
-    expect(Bun.spawnSync(["git", "log", "-1", "--format=%s"], { cwd: b.work }).stdout.toString()).toBe("result\n");
+    // The separate Git directory is outside the recovered checkout.
+    if (during !== "external index") expect(Bun.spawnSync(["git", "log", "-1", "--format=%s"], { cwd: b.work }).stdout.toString()).toBe("result\n");
   }, 30_000);
+
+  test.each([false, true])("a detached writer streams source and announces ignored changes without another end (FUSE %s)", async (fuse) => {
+    const a = await writer(fuse);
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    let pending = false;
+    a.join((head) => {
+      if (head.t === "home" && head.tools) pending = true;
+      return undefined;
+    });
+    a.begin("launch", `git init -q; echo scratch/ > .gitignore
+(until test -f ../go; do sleep .01; done
+mkdir -p packages/a/scratch; truncate -s 2M packages/a/scratch/1.db
+echo source > packages/a/file; sleep 60) >/dev/null 2>&1 &`);
+    expect(await a.end("launch")).toEqual({ ...OK, left: "running" });
+    writeFileSync(a.dir + "/go", "");
+    await waitFor(() => pending && !!a.has("packages/a/file"), 5_000, "the notice and source");
+    expect(a.has("packages/a/scratch/1.db")).toBeUndefined();
+  }, 10_000);
 
   test("a growing database gets through every minute despite a short command every five seconds", async () => {
     const a = await writer(false);

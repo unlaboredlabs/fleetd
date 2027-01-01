@@ -148,6 +148,11 @@ export class Files {
   running = () => false;
   detached = () => false;
 
+  /** A launching shell can have reported its end while its children still write. */
+  get writers(): boolean {
+    return this.running() || this.detached();
+  }
+
   resting(path: string): boolean {
     return this.notices.resting(path);
   }
@@ -1203,7 +1208,7 @@ export class Files {
 
   /** Whether another package batch would make no progress until the writer stops or the folder settles. */
   get toolsPaused(): boolean {
-    if (!this.notices.ignored.size || (!this.running() && !this.detached())) return false;
+    if (!this.notices.ignored.size || !this.writers) return false;
     this.notices.read();
     if (this.notices.lost && this.notices.paused) return true;
     if (this.#waking.size) return [...this.#waking.keys()].every((path) => this.resting(path));
@@ -1352,7 +1357,7 @@ export class Files {
     if (!this.notices.fuse.has(work.path) || !git.isDirectory()) return ignored(work, owner, names(folders));
     // check-ignore itself stats the directory. Reuse a watched rule until a
     // change invalidates it, and always ask again when there are no writers.
-    const reuse = (this.running() || this.detached()) && this.notices.ignored.size > 0 && !this.notices.recheck && !this.notices.lost;
+    const reuse = this.writers && this.notices.ignored.size > 0 && !this.notices.recheck && !this.notices.lost;
     const ask = reuse ? folders.filter((path) => !this.notices.ignored.has(path)) : folders;
     const local = new Set<string>();
     const keep = await ignored(work, owner, names(ask), local);
@@ -1537,7 +1542,7 @@ export class Files {
     const postWake = new Map<string, { dir: string; name: string }[]>();
     // A folder can be large in aggregate even if each of its children is small.
     // The last command still waits for everything outside known tool folders.
-    const all = this.ignored && this.running();
+    const all = this.ignored && this.writers;
     const candidates = new Map<string, number>();
     const dirs: string[] = [];
     for (const range of outside(this.#waking.keys())) {
@@ -1545,12 +1550,17 @@ export class Files {
         .query<{ dir: string; size: number }, string[]>(`SELECT dir, sum(size) + count(*) * ${BLOCK} AS size FROM file WHERE held = ${LATER}${range.sql} GROUP BY dir`)
         .iterate(...range.params)) {
         dirs.push(dir);
-        const tool = toolFolder(work.path, dir);
         if (all) {
-          for (let path = tool ?? dir; path.startsWith(work.path + "/"); path = split(path).dir) {
+          // A familiar name like vendor may be visible with only its output ignored.
+          // Don't have Git stat descendants of a folder already paused on FUSE.
+          for (let path = dir; path.startsWith(work.path + "/"); path = split(path).dir) {
+            if (this.resting(split(path).dir)) continue;
             candidates.set(path, (candidates.get(path) ?? 0) + size);
           }
-        } else if (tool) candidates.set(tool, (candidates.get(tool) ?? 0) + size);
+        } else {
+          const tool = toolFolder(work.path, dir);
+          if (tool) candidates.set(tool, (candidates.get(tool) ?? 0) + size);
+        }
       }
     }
     if (this.#waking.size) {
@@ -1632,7 +1642,9 @@ export class Files {
         if (bytes && bytes + size > 4 << 20) break;
         bytes += size;
         update.run({ lot, dir, name });
-        if (this.ignored && !this.notices.fuse.size && kind === "file" && size > LIMITS.dataBytes) return { path: pathOf({ dir, name }), lot };
+        // Resting rows were skipped above. Track any large file we actually send,
+        // including FUSE worktrees where Git's answer cannot be cached.
+        if (this.ignored && kind === "file" && size > LIMITS.dataBytes) return { path: pathOf({ dir, name }), lot };
       }
     })();
   }

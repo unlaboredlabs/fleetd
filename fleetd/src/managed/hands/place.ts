@@ -968,7 +968,7 @@ export class Place {
     if (!this.#notices.fuse.size || this.#sleepFlushing || this.#asked?.sleep) return false;
     if (!this.#running() && this.#unended()) return true;
     this.#refreshDetached();
-    return (this.#running() || this.#hasDetached()) && this.#files.toolsPaused;
+    return this.#files.toolsPaused;
   }
 
   #noteToolStarved(): void {
@@ -1186,6 +1186,22 @@ export class Place {
     // and the look itself can reopen a command and finish its last batch.
     const stopped = wake ? undefined : this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     const { owner, files } = this.options;
+    // Interrupt before waiting for remade folders to settle on FUSE. A new piece zero
+    // replaces the unfinished lot, and the final scan checks Git before releasing rows.
+    // Even a growing file gets an uninterrupted turn a minute after its first restart.
+    const asked = this.#asked;
+    if (this.#large && !this.#large.sent) {
+      const file = this.#large;
+      this.#large = undefined;
+      const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
+      if (later && this.#files.writers && now - since < 60_000 && this.#files.rehold(file)) {
+        this.#interrupted.set(file.path, since);
+        if (asked?.lot && asked.lot.no >= file.lot) {
+          asked.lot.pieces.return();
+          asked.lot = undefined;
+        }
+      } else this.#interrupted.delete(file.path);
+    }
     if (this.#notices.fuse.size && this.#runs.size && !this.#sleepFlushing) {
       // A short command can finish beside another writer, including a background
       // process. Keep saving quiet files until the queued folders can be drained.
@@ -1203,21 +1219,6 @@ export class Place {
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
-    // A new piece zero replaces an unfinished lot. Recheck Git below before promising the
-    // result. Even a growing file gets an uninterrupted turn a minute after its first restart.
-    const asked = this.#asked;
-    if (this.#large && !this.#large.sent) {
-      const file = this.#large;
-      this.#large = undefined;
-      const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
-      if (later && this.#running() && now - since < 60_000 && this.#files.rehold(file)) {
-        this.#interrupted.set(file.path, since);
-        if (asked?.lot && asked.lot.no >= file.lot) {
-          asked.lot.pieces.return();
-          asked.lot = undefined;
-        }
-      } else this.#interrupted.delete(file.path);
-    }
     if (!(await this.#files.prioritize(owner, later))) return { incomplete: true, held: false };
     if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
@@ -1262,10 +1263,9 @@ export class Place {
           const ownBefore = this.#state.meta.own;
           if (await this.#files.look(false)) {
             if (!(await this.#files.fitWork(this.options.owner))) return;
-            if (this.#files.unchecked && this.#running()) {
+            if (this.#files.unchecked && this.#files.writers) {
               notify = await this.#files.prioritize(this.options.owner, true, true) && this.#files.pending;
-            }
-            if (startedDetached && this.#hasDetached() && !this.#unended()) {
+            } else if (startedDetached && this.#hasDetached() && !this.#unended()) {
               if (this.#notices.waiting || this.#files.toolsPaused) {
                 this.#detachedPaused = true;
               } else if (this.#files.pending) {
@@ -1428,7 +1428,7 @@ export class Place {
         pieces: fuse
           ? outgoing(this.#files, this.#tree, { no, after, seen: meta.us }, {
               slice: true,
-              pause: (path) => (this.#running() || this.#hasDetached()) && this.#files.resting(path),
+              pause: (path) => this.#files.resting(path),
               onPause: (rows) => {
                 lotState.paused = true;
                 this.#files.defer(rows, after);
