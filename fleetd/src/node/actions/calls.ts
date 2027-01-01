@@ -24,7 +24,7 @@ import { applyConnectionKey, connectionKey, connectionShown, testConnection } fr
 import { endpointFetch } from "./endpoint_fetch.ts";
 import { applyToolOptions, applyToolVariable, toolVariable, toolVariableShown, tryToolOptions } from "./tool_options.ts";
 import { landedLog } from "./landed.ts";
-import { applySignin, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
+import { applySignin, grokModels, modelSignin, renewSignin, resealSignin } from "./model_signin.ts";
 import { claudeSignin } from "./claude_signin.ts";
 import { applySecrets, MissingSecrets, resolve } from "./mcp.ts";
 import { resealBotSecrets } from "./bot_reseal.ts";
@@ -476,6 +476,7 @@ export async function nodeCall(ctx: CallContext, call: Extract<SessionCall, { op
       return { kind: "vault_import_read", items, errors };
     }
     case "claude_models":
+      if (call.provider === "xai" && call.grokSignin) return { kind: "claude_models", models: [], grokBeta: await grokModels(home, call.grokSignin) };
       try {
         return { kind: "claude_models", models: await providerModels(home, call.provider ?? "claude") };
       } catch (error) {
