@@ -99,7 +99,8 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       };
       const run = async (op: string, script: string) => {
         at.begin(op, `cd ${home}\n${script}`);
-        await at.end(op);
+        // CI traces what a test reads, which makes a script that writes ten thousand files twice as slow.
+        await at.end(op, 30_000);
         return { stays: at.op(op).end!.stays, said: at.record.output(op)[1] };
       };
       const has = () => [...at.record.files.keys()].map((path) => path.slice(HOME.length + 1)).sort();

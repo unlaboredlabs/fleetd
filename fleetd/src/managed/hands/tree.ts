@@ -318,8 +318,10 @@ export class Tree {
       if (folder === undefined) return [];
       return this.#call(() => {
         first?.(self(folder));
+        // After a rest a disk can list a folder as the link that had its name before. Only lstat knows.
+        const isFolder = (name: string) => lstatSync(`${self(folder)}/${name}`, { throwIfNoEntry: false })?.isDirectory();
         return traced("readdir", "dir", () => forGit
-          ? readdirSync(`${self(folder)}/.`, { withFileTypes: true }).filter((d) => d.isDirectory() || d.name === ".git").map((d) => d.name)
+          ? readdirSync(`${self(folder)}/.`, { withFileTypes: true }).filter((d) => d.isDirectory() || d.name === ".git" || (d.isSymbolicLink() && isFolder(d.name))).map((d) => d.name)
           : readdirSync(`${self(folder)}/.`));
       }, folder);
     } catch (e) {
