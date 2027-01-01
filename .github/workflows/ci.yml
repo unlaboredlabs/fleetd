@@ -57,7 +57,8 @@ jobs:
     # (fleetd/scripts/reuse/). The results main keeps are in GitHub's cache, which only main's own runs can write for
     # others; a pull request's own are its artifacts, taken only from runs of this repository's branches, never a fork's. So
     # main runs nothing on the tree its pull request passed on. The variable TEST_REUSE=off runs everything, as fresh.yml
-    # does each night and as a run by hand does.
+    # does each night and as a run by hand does. The Android build alone goes by no kept result on a pull request: it
+    # runs when the pull request changes a file it uses.
     name: Scope
     runs-on: ubuntu-latest
     timeout-minutes: 5

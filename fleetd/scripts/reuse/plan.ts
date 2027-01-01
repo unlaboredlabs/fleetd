@@ -6,7 +6,8 @@
 // request's earlier runs, or one of the pull requests a batch or a push to main names (adopt.ts). `<store.gz>`: main's, where
 // there is one. Writes what it took over from pull requests to `<out>`, and the jobs to $GITHUB_OUTPUT as `tests`:
 // `[{"part":1,"engine":true,"names":"a b"}]`, empty when nothing has to run. Of the whole jobs $JOBS names (jobs.ts), those
-// no kept result holds for go there as `jobs`, `["desktop"]`, and as `computer` the word for the one they were planned for. With `jobs` only those are planned. TEST_REUSE=off runs everything.
+// no kept result holds for go there as `jobs`, `["desktop"]`, and as `computer` the word for the one they were planned for. With `jobs` only those are planned. TEST_REUSE=off runs everything, but
+// a pull request's Android build, which is started by what it changes and never by a kept result.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api, github, numbers } from "./adopt.ts";
@@ -64,8 +65,8 @@ export function fixed(tests: { name: string; ms: number; engine: boolean }[]): P
 /** The tests of `tree` no result of `store` holds for. */
 export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
 
-/** Of the jobs `wanted`, those that run: no result of `store` holds for them, each with its key. `base`: the tree a pull
- * request changes, and what the sources name in that one. */
+/** Of the jobs `wanted`, those that run: no result of `store` holds for them, each with its key. A pull request starts one of
+ * main's `own` by its changes alone. `base`: the tree it changes, and what the sources name in that one. */
 export function toStart(wanted: string[], store: Store, setting: string, tree: Tree, main: boolean, outside: Outside, base?: { tree: Tree; outside: Outside }): Record<string, string> {
   const start: Record<string, string> = {};
   for (const id of wanted) {
@@ -81,9 +82,7 @@ export function toStart(wanted: string[], store: Store, setting: string, tree: T
         return false;
       }
     };
-    const mains = () => !store.failed(at) && same() && store.passed(key(id, job, setting, tree, true, outside));
-    // Main's pass answers for a pull request's own build only where it changes none of the files, and that never failed on them.
-    if (!(job.own && !main ? mains() : store.passed(at))) start[id] = at;
+    if (!(job.own && !main ? same() : store.passed(at))) start[id] = at;
   }
   return start;
 }

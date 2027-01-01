@@ -108,18 +108,17 @@ test("a job that fails is started again though another part of it ran on another
   expect(await passes("success")).toBe(true);
 });
 
-test("a pull request that changes the Android app's files builds it on every push, another only if main's build hasn't passed on them or its own failed; main keeps its own", () => {
-  const android = (main: boolean, store: Store, base = tree()) => toStart(["mobile", "android"], store, "s", tree(), main, named, { tree: base, outside: named });
+test("no kept result says whether a pull request builds the Android app, only whether it changes a file of it; main goes by its own passes alone", () => {
+  const android = (main: boolean, store: Store, base = tree()) => "android" in toStart(["android"], store, "s", tree(), main, named, { tree: base, outside: named });
   const other = tree({ "fleetd/src/shared/text.ts": "2" });
-  for (const main of [true, false]) {
-    const store = Store.empty();
-    for (const at of Object.values(android(main, store))) store.ended(at, true, Date.now());
-    expect(Object.keys(android(true, store))).toEqual(main ? [] : ["android"]);
-    expect(Object.keys(android(false, store))).toEqual(main ? [] : ["android"]);
-    // One that brings back files main passed on earlier: its newest commit has its own build too.
-    expect(Object.keys(android(false, store, other))).toEqual(["android"]);
-    store.ended(android(false, Store.empty()).android!, false, Date.now());
-    expect(Object.keys(android(false, store))).toEqual(["android"]);
+  const keys = [true, false].map((main) => toStart(["android"], Store.empty(), "s", tree(), main, named).android!);
+  const ends = [undefined, true, false];
+  for (const mains of ends) {
+    for (const pulls of ends) {
+      const store = Store.empty();
+      for (const [i, passed] of [mains, pulls].entries()) if (passed !== undefined) store.ended(keys[i]!, passed, Date.now());
+      expect([android(false, store), android(false, store, other), android(true, store)], `main's ${mains}, the pull request's ${pulls}`).toEqual([false, true, mains !== true]);
+    }
   }
 });
 
@@ -293,9 +292,7 @@ test("a pull request builds the Android app when any input of it differs from it
   await box(head, (repo, tree) => {
     const named = (at: Tree) => ({ tree: at, outside: (folders: string[]) => outside(repo, at, folders) });
     const now = named(tree());
-    const store = Store.empty();
-    store.ended(toStart(["android"], store, "s", now.tree, true, now.outside).android!, true, Date.now());
-    const starts = (base?: Record<string, string>) => "android" in toStart(["android"], store, "s", now.tree, false, now.outside, base && named(tree(base)));
+    const starts = (base?: Record<string, string>) => "android" in toStart(["android"], Store.empty(), "s", now.tree, false, now.outside, base && named(tree(base)));
     expect(starts(head)).toBe(false);
     expect(starts(but(head, [], { "docs/a.md": "other", "docs/b.md": "" }))).toBe(false);
     expect(starts()).toBe(true);
