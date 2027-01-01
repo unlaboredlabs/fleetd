@@ -8,15 +8,15 @@ import { signInUrl as printedUrl } from "./sign_in_url.ts";
 
 export { ACP_ENV } from "./antigravity_spec.ts";
 export const RUNNER = "grok";
-export const TESTED = "2.0.25";
+export const TESTED = "2.0.31";
 export const RELEASE = {
   version: TESTED,
   url: (target: string) => `https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/agent-host-${TESTED}-${target}`,
   sha256: {
-    "linux-x86_64": "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f",
-    "linux-aarch64": "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e",
-    "macos-x86_64": "f446db804e8bf2384a7cdb6d72dbd1c0974f1cdb677ecaf03e68e9eba9c20bc9",
-    "macos-aarch64": "56a61d1d2a0636ef581fa187f9e1eaf13d707576035c8bfb06453c6737428ad6",
+    "linux-x86_64": "096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc",
+    "linux-aarch64": "a862c2ddf80a818b03730a5077725f46fbe5cc1d1869e0194ceececde086ffc1",
+    "macos-x86_64": "456d45b25db31e9e6ff8213c37c5d1bf81b79467b6ac039e38d57063c8ffa830",
+    "macos-aarch64": "f2bcda2e0fa5c9a0606d3e52f75ffe0956ee2c999265bbe5273b42c9e0cbf5c0",
   } as Readonly<Record<string, string>>,
 };
 export const TRANSCRIPT_PATHS = ["agent-host/sessions", "agent-host/data.sqlite"];

@@ -195,14 +195,15 @@ async function publish(more: Record<string, string>, was: Record<string, Uint8Ar
   mkdirSync(join(dir, "was/edge"), { recursive: true });
   for (const [name, bytes] of Object.entries(was)) writeFileSync(join(dir, "was/edge", name), bytes);
   // gh: a download gives the files was/<tag>/ holds of the ones asked for, and fails as GitHub's does when it holds
-  // none (no release yet); an upload lands in releases/<tag>/.
+  // none (no release yet); an upload lands in releases/<tag>/. The
+  // build's own release is a draft once it was created.
   writeFileSync(
     join(dir, "bin/gh"),
-    `#!/bin/sh\ncase "$*" in *--json*) exit 0;; esac\n` +
+    `#!/bin/sh\ncase "$*" in *" create "*" --draft "*) : > "${dir}/draft"; exit 0;; *isDraft*) [ ! -e "${dir}/draft" ] || { echo true; exit 0; }; echo "release not found" >&2; exit 1;; *--json*) exit 0;; esac\n` +
       `if [ "$2" = download ]; then tag="$3"; shift 3; dest=.; names=""; got=1\n` +
       `  while [ $# -gt 0 ]; do case "$1" in -p) names="$names $2"; shift 2;; -D) dest="$2"; shift 2;; *) shift;; esac; done\n` +
       `  for n in $names; do if [ -f "${dir}/was/$tag/$n" ]; then mkdir -p "$dest"; cp "${dir}/was/$tag/$n" "$dest/"; got=0; fi; done\n` +
-      `  exit $got\nfi\n` +
+      `  [ $got = 0 ] || echo "no assets match the file pattern" >&2\n  exit $got\nfi\n` +
       `case "$2" in view) exit 1;; esac\n` +
       `if [ "$2" = upload ]; then mkdir -p "${dir}/releases/$3"; tag="$3"; shift 3; for f in "$@"; do case "$f" in --*) ;; *) cp "$f" "${dir}/releases/$tag/";; esac; done; fi\n`,
     { mode: 0o755 },
@@ -234,8 +235,9 @@ test("a publish puts release.signed on edge, holding the release.json beside it;
   // nightly: only builds from before the rename read it, and they read release.json and SHA256SUMS.
   expect(readdirSync(join(ran.releases, "nightly"))).toEqual(expect.arrayContaining(["SHA256SUMS", "release.json"]));
   expect(existsSync(join(ran.releases, "nightly/release.signed"))).toBe(false);
-  // The build's own release holds its files; machines take their checksums from edge's signed rollout.
-  expect(existsSync(join(ran.releases, "build-0.9.20/release.signed"))).toBe(false);
+  // The build's own release holds the same for the next publish, should this one stop before edge has it; machines take
+  // their checksums from edge's signed rollout.
+  expect(readFileSync(join(ran.releases, "build-0.9.20/release.signed"))).toEqual(readFileSync(join(edge, "release.signed")));
 });
 
 test("a publish of fleetd's own repo without the key, or with another, uploads nothing; a fork's goes up unsigned", async () => {

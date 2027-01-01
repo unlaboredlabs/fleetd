@@ -12,7 +12,7 @@ import { ModelAccountStore, providerFor } from "../model_accounts/index.ts";
 import { events } from "../store/events.ts";
 import { isoMs } from "../store/time.ts";
 import type { AiCompany, ClaudeAccount } from "../../shared/contracts.ts";
-import { COMPANIES, GROK_5_BETA, type ServedModels } from "../../shared/ai_models.ts";
+import { COMPANIES, GEMINI_KEY, GROK_5_BETA, type ServedModels } from "../../shared/ai_models.ts";
 import { CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_PROVIDER_MODELS } from "../../shared/node_link.ts";
 import type { ApiModel, GrokBeta } from "../../shared/sessions.ts";
 import type { Hub } from "../api/hub.ts";
@@ -186,6 +186,7 @@ async function ask(hub: Hub, provider: AiCompany, machine: string, host: string,
 export function cachedServed(hub: Hub): ServedModels {
   const map = caches.get(hub);
   const out: ServedModels = {};
+  if (hub.db.conn.query("SELECT 1 FROM claude_accounts WHERE account = 'gemini'").get()) out[GEMINI_KEY] = true;
   for (const [provider, cache] of map ?? []) {
     const account = accountFor(provider);
     if (account === undefined) continue;

@@ -62,7 +62,7 @@ const FAMILIES: readonly { word: RegExp; tier: Tier }[] = [
   { word: /haiku/u, tier: "fastest" },
   { word: /neon/u, tier: "strongest" },
   { word: /argon/u, tier: "strong" },
-  { word: /hydrogen/u, tier: "fast" },
+  { word: /helium|hydrogen/u, tier: "fast" },
   { word: /flash|lite/u, tier: "fastest" },
   { word: /gemini-[\d.]+-pro/u, tier: "strongest" },
   { word: /sol/u, tier: "strongest" },
@@ -110,6 +110,7 @@ const CURRENT: readonly Entry[] = [
   entry("claude-haiku-5-5", "Haiku 5.5", "claude"),
   entry("gemini-4-neon", "Gemini 4 Neon", "google"),
   entry("gemini-4-argon", "Gemini 4 Argon", "google"),
+  entry("gemini-helium", "Gemini Helium", "google"),
   entry("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google"),
   entry("gemini-4-carbon", "Gemini 4 Carbon", "google"),
   entry("gpt-6.2-sol", "GPT-6.2 Sol", "openai", OPENAI_BOTH),
@@ -279,8 +280,19 @@ export function shortName(model: string, speed?: Speed | boolean): string {
   return s === undefined ? name : `${name} ${SPEED_WORD[s]}`;
 }
 
+/** Kept separate from the provider IDs, which can be any string. A key may have no live list. */
+export const GEMINI_KEY = Symbol("geminiKey");
+
 /** What models each company's workspace endpoint actually serves, by id (omitted when not checked or unknown). */
-export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>>;
+export type ServedModels = Partial<Record<AiCompany, ReadonlySet<string>>> & { [GEMINI_KEY]?: true };
+
+/** Antigravity 1.6.7 offers Helium only on a Google sign-in. Workspace picks can run on the key even when
+ * someone has signed in, and even when the key's Models API lists Helium. */
+export function antigravityRefusal(model: string, served?: ServedModels): string | undefined {
+  if (model !== "gemini-helium" && model !== "antigravity/gemini-helium") return undefined;
+  if (served?.[GEMINI_KEY] || served?.google !== undefined) return "Gemini Helium needs a Google sign-in and cannot run on the workspace's Gemini API key";
+  return undefined;
+}
 
 /** Thinking levels a Gemini proxy may append as suffixes (`gemini-4-neon-high`), matching `gemini_relay`. */
 const GEMINI_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -322,6 +334,8 @@ export function isModelServed(company: AiCompany, model: string, served?: Readon
 
 /** Why `model` is not served by its company's workspace endpoint; undefined when served or unchecked. */
 export function unservedReason(model: string, served?: ServedModels): string | undefined {
+  const refused = antigravityRefusal(model, served);
+  if (refused) return refused;
   const company = companyOf(model);
   const set = served?.[company];
   if (isModelServed(company, model, set)) return undefined;
@@ -483,7 +497,7 @@ export function servedWithCustom(served: ServedModels, custom: readonly string[]
 export function catalogs(companies: readonly AiCompany[], served?: ServedModels, custom: readonly string[] = []): AiCatalogModel[] {
   return COMPANIES.filter((c) => companies.includes(c)).flatMap((c) => {
     const set = served?.[c];
-    return catalogOf(c, set === undefined ? undefined : [...set], custom);
+    return catalogOf(c, set === undefined ? undefined : [...set], custom).filter((m) => !antigravityRefusal(m.id, served));
   });
 }
 

@@ -731,6 +731,22 @@ describe("what comes in", () => {
     expect(() => serviceward(asked, bytes("x"))).toThrow(BadMessage);
   });
 
+  test("only a pending tool message can report a comparison", () => {
+    for (const m of [
+      { t: "ready", protocol: PROTOCOL, disk: "d", boot: "b", us: 0, own: 0, open: [], left: [] },
+      { t: "end", op: "1", result: { how: "exit", code: 0 }, output: [0, 0], lot: 0 },
+      { t: "gated", n: 1, own: 0 },
+      { t: "home", ops: [], lot: 0 },
+    ]) {
+      for (const fields of [{}, { tools: true }, { tools: true, comparing: true }]) {
+        const message = { ...m, ...fields };
+        expect(keeperward(message, NONE) as unknown).toEqual(message);
+      }
+      expect(() => keeperward({ ...m, comparing: true }, NONE)).toThrow(BadMessage);
+      expect(() => keeperward({ ...m, tools: true, comparing: false }, NONE)).toThrow(BadMessage);
+    }
+  });
+
   test("keeps only the fields it knows", () => {
     expect(placeward({ ...begin, later: 1 }, NONE)).toEqual(begin);
     expect(placeward({ t: "gate", n: 1, check: true }, NONE)).toEqual({ t: "gate", n: 1, check: true });

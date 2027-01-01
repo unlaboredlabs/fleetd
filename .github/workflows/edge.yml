@@ -1,22 +1,22 @@
 # Every commit on main whose CI passed updates the rolling `edge` prerelease (and `nightly`, its copy for builds from
 # before the rename, D203): edge, and the hubs that update from it, only ever take a green main commit, never one whose
-# CI failed or is still running. The build starts at the push, beside CI, and its publishing jobs wait for CI's run on
-# the commit to pass (build-release.yml's ci job): a build takes longer than CI, so that wait costs nothing, where
+# CI failed or is still running. The build starts at the push, beside CI, and sends its files, but waits for CI's run on
+# the commit to pass (build-release.yml's files job): a build takes longer than CI, so that wait costs nothing, where
 # starting after CI put CI's 5 minutes before every build. A failed CI publishes nothing; CI re-run on that commit
 # and passing then builds it again (the workflow_run trigger, which takes only re-runs: a first pass's commit is
-# already building from its push), but only while that commit is still main's newest. An older one's change ships with
-# the newer commit's build, and building the older one would take the one waiting place from that newer build: on
-# Dec 9 a re-run of #2589's CI built it in the place of #2591's, which then waited for the next merge.
-# A build takes longer than merges come, so a newer push never cancels a running edge build: it waits, and a still
-# newer one replaces it while it waits, so the newest builds next and the ones between are skipped. A run for a commit
-# edge already holds, or an older one, stops at its plan in seconds rather than holding the one build slot for a whole
-# build (build-release.yml).
-# The app change check compares with what the release carries, so nothing a skipped run would have shipped is lost.
+# already building from its push), but only while that commit is still main's newest: an older one's change ships with
+# the newer commit's build.
+# Every commit builds at once, beside the builds before it: a build takes longer than merges come, and while they waited
+# for each other (until Dec 29) one merge in six got no build of its own and the slowest tenth took over 23 minutes. Each
+# build's number is its commit's place in main's history (.github/release/edge-plan.sh), they go out one at a time
+# (build-release.yml's publish job), and one that a later commit's build overtook gives way, so nothing older ever takes
+# the place of something newer. A run for a commit whose build is out, or an older one, stops at its plan in seconds.
+# The app change check compares with what the release carries, so nothing of a build that gave way or failed is lost.
 # Pull requests that change the release pipeline itself get a dry run on Linux (CLI and the app's Linux packages),
 # publishing nothing. The mac app job runs only for a main push that changed app/desktop, a stable release, or a manual
 # dispatch (from a branch: a dry run that publishes nothing and builds unsigned, the signing keys being the `release`
-# environment's, which only main's jobs reach). The desktop app's renderer hot updates don't wait for this
-# workflow's one build slot or for CI's whole run: desktop-renderer.yml publishes them on its own.
+# environment's, which only main's jobs reach). The desktop app's renderer hot updates don't wait for a build or for
+# CI's whole run: desktop-renderer.yml publishes them on its own.
 name: Edge
 
 on:
@@ -42,16 +42,17 @@ on:
         default: false
 
 concurrency:
-  # A CI completion that builds nothing (a first pass, whose commit builds from its push, a failure, or a re-run of a
-  # commit main has moved past) is a run too, and in release-edge it would take the one waiting place and cancel the
-  # push build waiting there: it gets a group of its own and ends at once. Only a passing CI re-run of main's newest
-  # commit joins release-edge, as it builds.
+  # A group for each commit of main: its push's run and one of its CI's re-run never build it at the same time, and no
+  # other commit's build waits for it. A CI completion that builds nothing (a first pass, whose commit builds from its
+  # push, a failure, or a re-run of a commit main has moved past) is a run too, and would take the waiting place in its
+  # commit's group from a run that builds: it gets a group of its own and ends at once.
   group: >-
     ${{ github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' &&
     github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1 &&
     github.event.workflow_run.head_sha == github.sha) &&
     format('edge-noop-{0}', github.run_id) ||
-    github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'release-edge' ||
+    github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+    format('release-edge-{0}', github.event.workflow_run.head_sha || github.sha) ||
     format('release-dry-run-{0}', github.ref) }}
   # Only pull request dry runs and dispatches from a branch cancel the run in progress.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'pull_request' }}
@@ -76,6 +77,6 @@ jobs:
       wait-for-ci: ${{ github.event_name == 'push' }}
     permissions:
       contents: write
-      # The ci job reads CI's run on the commit.
-      actions: read
+      # The files job reads CI's run on the commit, and the publish job starts the first ring's self-check.
+      actions: write
     secrets: inherit

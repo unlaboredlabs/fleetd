@@ -195,6 +195,23 @@ trainCase("main moves just before the push, so a fresh commit is checked and lan
   expect(w.host.pulls.size).toBe(0);
 });
 
+trainCase("the lead of a change without a pull request hears in plain words what is different once it lands", async (w) => {
+  await w.write("agent-a", { a: "one\n" });
+  const id = await w.direct("agent-a", "Add a", { body: "In plain words: The page opens at once.\n\nCaches it." });
+  await w.until(async () => (await w.change(id)).state === "merged");
+  const told = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${w.teamId}`;
+  expect(told.filter((r) => r.text.includes("C1 merged")).map((r) => r.text.split("\n").at(-1))).toEqual(["  In plain words, from its writer: The page opens at once."]);
+});
+
+trainCase("a change without a pull request that a person merges opens with what is different", async (w) => {
+  await db.admin`update project_settings set merges = null, merge_mode = null where team_id = ${w.teamId}`;
+  await w.write("agent-a", { a: "one\n" });
+  await w.direct("agent-a", "Add a", { body: "In plain words: The page opens at once.\n\nCaches it." });
+  const said = async () => (await db.admin<{ text: string }[]>`select data ->> 'text' as text from chat_messages where team_id = ${w.teamId}`).filter((m) => m.text.includes("ready to merge"));
+  await w.until(async () => (await said()).length > 0);
+  expect((await said()).map((m) => m.text.split("\n```")[0]!.trim())).toEqual(["The page opens at once.\n\n“Add a” is ready to merge: it passed review and its checks."]);
+});
+
 trainCase("a refused direct write cannot authorize the owner landing that commit after a hold", async (w) => {
   await w.write("agent-a", { a: "one\n" });
   const id = await w.direct("agent-a", "Add a");

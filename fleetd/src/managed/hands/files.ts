@@ -47,7 +47,7 @@ const COMPARE_MS = 100;
 // .cache, etc.) still needs a walk before we decide which bytes can wait.
 const PACKAGE = /\/(?:node_modules|\.pnpm(?:-store)?|\.yarn\/(?:cache|unplugged)|\.venv|venv)$/;
 type Look = { changed: boolean; folders?: Set<string>; localLeft?: number };
-type Deferred = { path: string; bytes: number; things: number };
+type Deferred = { path: string; bytes: number; things: number; dirty?: boolean };
 type Range = { sql: string; params: string[] };
 const compareUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
@@ -175,6 +175,8 @@ export class Files {
   readonly #inSlice = new Set<string>();
   /** Where each comparison stopped. Only cold wake scans can release small edits before they finish. */
   readonly #waking = new Map<string, { walk: Generator<void | "entry" | "chunk">; cold: boolean }>();
+  /** Keep a clean result for queued replies and replayed ends, even after the last batch. */
+  #cleanWake = false;
   /** Already-walked deferred folders skipped by per-command `#checkSource` until the final pass before `#waking` clears. */
   readonly #deferredChecked = new Set<string>();
   /** Resumable `#checkSource` iterator paused between slices so arriving commands never wait for a full source pass. */
@@ -286,7 +288,9 @@ export class Files {
   #candidate(dir: string): boolean {
     const work = this.tools?.path;
     if (!work) return false;
-    if (!this.ignored) return !!toolFolder(work, dir);
+    const tool = !!toolFolder(work, dir);
+    if (tool) this.#cleanWake = false;
+    if (!this.ignored) return tool;
     if (!dir.startsWith(work + "/") || (dir.slice(work.length) + "/").includes("/.git/")) return false;
     this.unchecked = true;
     return true;
@@ -503,6 +507,7 @@ export class Files {
   }
 
   #clearWaking(): void {
+    this.#cleanWake = false;
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
@@ -697,6 +702,7 @@ export class Files {
           const folder = this.get(path)?.kind === "dir";
           // A lost watch can require another walk before the checkout has a .git row.
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
+            this.#cleanWake = false;
             this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
             this.#deferredChecked.delete(path);
             // A tick can find an empty folder while the installer is filling it.
@@ -1466,6 +1472,20 @@ export class Files {
     return !!this.#waking.size || this.#later || this.notices.paused;
   }
 
+  /** Whether a tools message can still describe this wake as comparison only. */
+  get comparing(): boolean {
+    if (!this.#cleanWake || this.#later || this.state.pendingOwed().length) return false;
+    // A write can arrive after the last batch while the reply waits behind a lot.
+    this.notices.read();
+    if (this.#retry || this.notices.lost || this.notices.recheck || this.notices.paused) return false;
+    for (const path of this.notices.paths.keys()) {
+      if (this.tools && toolFolder(this.tools.path, path)) return false;
+      for (const root of this.#waking.keys()) if (overlaps(root, path)) return false;
+      for (const root of this.notices.ignored.keys()) if (overlaps(root, path)) return false;
+    }
+    return true;
+  }
+
   get #later(): boolean {
     return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
   }
@@ -1474,6 +1494,7 @@ export class Files {
    * A newer row belongs to its own lot and must not be changed here. */
   defer(rows: readonly Row[], after: number): void {
     if (!rows.length) return;
+    this.#cleanWake = false;
     const { db } = this.state;
     const defer = db.query(`UPDATE file SET held = ${LATER} WHERE dir = ? AND name = ? AND lot = ? AND held = 0`);
     db.transaction(() => {
@@ -1536,7 +1557,9 @@ export class Files {
   /** Persists the large non-stayed tool folders and their counts in `meta.deferred` so cold wake avoids scanning `file`. */
   saveDeferred(work: Root): void {
     const cached = this.#cachedDeferred();
-    if (cached && !this.#deferredStale && !this.#dirtyTools.size) return;
+    // An unwalked replacement can still have the old directory's counts and no LATER rows.
+    const dirty = (path: string) => !this.#cleanWake && this.#waking.has(path);
+    if (cached && !this.#deferredStale && !this.#dirtyTools.size && cached.every((entry) => entry.dirty === dirty(entry.path))) return;
     const entries = new Map<string, Deferred>();
     if (!cached || this.#deferredStale) {
       for (const [path, { bytes, things }] of this.#candidatesWithCounts(work)) {
@@ -1561,6 +1584,7 @@ export class Files {
         else entries.delete(path);
       }
     }
+    for (const entry of entries.values()) entry.dirty = dirty(entry.path);
     this.state.set({ deferred: JSON.stringify([...entries.values()]) });
     this.#dirtyTools.clear();
     this.#deferredStale = false;
@@ -1722,6 +1746,9 @@ export class Files {
         })();
       }
     }
+    // Older caches did not record unfinished walks. In that case outstanding commands are ambiguous.
+    const left = this.state.left().length > 0;
+    this.#cleanWake = !this.#later && !(cached?.some((entry) => entry.dirty ?? left) ?? left);
     for (const path of deferred) {
       this.#waking.set(path, { walk: this.#wakeScan(path), cold: true });
       const most = sizes.get(path);
@@ -1909,6 +1936,7 @@ export class Files {
     const paths = stream ? [...candidates.keys()] : largeFolders(candidates);
     const keep = await this.#ignored(work, owner, paths, stream ? candidates : undefined);
     if (!keep) return false;
+    if (keep.size) this.#cleanWake = false;
     db.transaction(() => {
       if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
       else {

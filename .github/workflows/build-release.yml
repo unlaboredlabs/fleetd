@@ -25,7 +25,7 @@ on:
         default: ""
       wait-for-ci:
         description: >-
-          build beside CI and publish only once CI's run on the commit's push passed (the ci job). Edge's builds from a
+          build beside CI and publish only once CI's run on the commit's push passed (publish.sh). Edge's builds from a
           push to main; false for one that CI already passed on
         type: boolean
         default: false
@@ -81,8 +81,6 @@ jobs:
           build=""
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
-          # What edge holds now and the build-MINOR.* tags, fetched in parallel.
-          edge='{}'
           if [ "$CHANNEL" = stable ]; then
             # A stable release is named by the run's input and built from main (release.yml), and its tag is made by
             # the publish job on this commit: a v<version> tag that already names another commit is another release.
@@ -102,78 +100,38 @@ jobs:
               exit 1
             fi
           else
-            minor="$(tr -d '[:space:]' < .github/release/minor)"
-            (
-              raw="$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" 2>/dev/null || true)"
-              if jq -e . <<< "$raw" > /dev/null 2>&1; then printf '%s\n' "$raw"; else echo '{}'; fi
-            ) > "$tmp/edge.json" &
-            p_edge=$!
-            git ls-remote --tags --refs origin "refs/tags/build-$minor.*" > "$tmp/tags" &
-            p_tags=$!
-            wait "$p_edge"
-            if ! wait "$p_tags"; then
-              echo "::error::couldn't list the build-$minor.* tags, so the build's number is unknown; run it again"
-              exit 1
-            fi
-            edge="$(cat "$tmp/edge.json")"
-            # The build's version (release.version-scheme): 0.MINOR.PATCH. MINOR is the one line in
-            # .github/release/minor, bumped by hand (1.0 at launch); PATCH is one past the highest build-MINOR.* tag
-            # (each published build's own release, publish.sh, which is never deleted), and 0 for the first build of a
-            # new MINOR. A build that fails or isn't published leaves its number to the next; one that is published and
-            # then fails the first ring keeps it. Never from edge's release.json alone: on Nov 26 a read that crossed a
-            # publish got nothing, PATCH went back to 0, and every app on 0.9.42-0.9.49 saw each newer build as a
-            # downgrade. So a tag list that can't be read fails the build rather than guess.
-            last="$(sed -n "s|^[0-9a-f]*[[:space:]]*refs/tags/build-${minor//./\\.}\.\([0-9][0-9]*\)$|\1|p" "$tmp/tags" | sort -n | tail -1)"
-            # Edge's own build too, should its tag be missing: never below what apps already run.
-            held="$(jq -r '.build // empty' <<< "$edge")"
-            if [ "${held%.*}" = "$minor" ] && [ "${held##*.}" -gt "${last:--1}" ] 2>/dev/null; then last="${held##*.}"; fi
-            patch=$((${last:--1} + 1))
-            build="$minor.$patch"
-            echo "highest build-$minor.* tag: ${last:-none}; this build: $build"
+            # What edge holds now; nothing before its first build.
+            curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/edge/release.json" > "$tmp/edge.json" 2>/dev/null || true
+            jq -e . "$tmp/edge.json" > /dev/null 2>&1 || echo '{}' > "$tmp/edge.json"
+            # The commit's place in main's history (edge-plan.sh). It fails, and the build with it, rather than guess.
+            build="$(.github/release/edge-plan.sh number)"
             # The UTC day and the commit ride along as build metadata, which every version compare ignores: the apps
             # show "0.9.4 · Nov 23" (version.ts `buildNumber`).
             version="$build+$(date -u +%Y%m%d).${RELEASE_SHA::7}"
           fi
           has_cli=false
           if [ -f fleetd/package.json ]; then has_cli=true; fi
-          # Edge rebuilds the app only when app/desktop changed since the build the edge release carries. Comparing
-          # with that build, not the previous push, means a cancelled run never drops an app change. app/desktop is
-          # all the desktop build reads: its lockfile, the hub's contracts (src/shared/contracts, which the hub
-          # imports from there) and the icons rendered from app/icon (build/). A change to the phone app (app/mobile)
-          # or app/icon alone builds no Mac app: on Dec 9-10, 6 of 34 Mac builds changed nothing in it. Before the
-          # first edge release there is nothing to compare with, so the app is built.
+          # Edge rebuilds the app only when app/desktop changed since the commit the edge release's app was built from.
+          # Comparing with that one, not the previous push, means a build that never went out never drops an app change.
+          # app/desktop is all the desktop build reads: its lockfile, the hub's contracts (src/shared/contracts, which
+          # the hub imports from there) and the icons rendered from app/icon (build/). A change to the phone app
+          # (app/mobile) or app/icon alone builds no Mac app: on Dec 9-10, 6 of 34 Mac builds changed nothing in it.
           build_app=true
-          if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$FORCE_APP" != true ]; then
-            prev="$(jq -r '.appCommit // empty' <<< "$edge")"
-            if [ -n "$prev" ]; then
-              if ! git cat-file -e "$prev^{commit}" 2>/dev/null; then
-                git fetch -q --no-tags --depth=1 origin "$prev" 2>/dev/null || true
-              fi
-              if git cat-file -e "$prev^{commit}" 2>/dev/null && git diff --quiet "$prev" HEAD -- app/desktop; then
-                build_app=false
-              fi
-            fi
-            echo "app last built from: ${prev:-none}"
-          fi
-          # A push or a CI pass for a commit edge already holds, or an older one (a CI re-run), builds nothing: it would
-          # hold edge's one build slot for its whole build (the Mac app's runner can take a quarter of an hour) while
-          # newer commits wait, and its publish would skip it anyway. It ends here in seconds. A run started by hand
-          # (Rebuild the app among them) always builds.
           skip=false
-          if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$FORCE_APP" != true ]; then
-            held="$(jq -r '.commit // empty' <<< "$edge")"
-            if [ -n "$held" ]; then
-              if [ "$held" = "$RELEASE_SHA" ]; then
-                rel=identical
-              else
-                rel="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null || true)"
-              fi
-              if [ "$rel" = ahead ] || [ "$rel" = identical ]; then
-                echo "edge already holds $held, which has $RELEASE_SHA: nothing to build"
-                skip=true
-                has_cli=false
-                build_app=false
-              fi
+          if [ "$CHANNEL" = edge ] && [ "$PUBLISH" = true ]; then
+            verdict="$(.github/release/edge-plan.sh verdict "$build" "$tmp/edge.json")"
+            # Someone started this run for a build it can't make: it says so in red.
+            if [ "$verdict" = out ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::Build $build, of this commit, is out already, and a build is never made twice: the next merge gets a build of its own."
+              exit 1
+            fi
+            if [ "$verdict" != build ]; then
+              echo "nothing to build: this commit's build is out, or a later commit's, which has it"
+              skip=true
+              has_cli=false
+              build_app=false
+            elif [ "$FORCE_APP" != true ]; then
+              build_app="$(.github/release/edge-plan.sh app "$tmp/edge.json")"
             fi
           fi
           echo "version=$version build=$build has-cli=$has_cli build-app=$build_app skip=$skip"
@@ -202,29 +160,32 @@ jobs:
             (.areas | length > 0 and all(.[]; . == "app" or . == "hub" or . == "other")))' "$RUNNER_TEMP/changes.json"
           jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' "$RUNNER_TEMP/changes.json"
 
-  ci:
-    # Edge builds from the push on, beside CI, and publishes only once CI passed on the commit (wait-ci.sh): the build
-    # no longer waits the 5 minutes CI takes before it starts, and nothing goes out from a commit whose CI failed.
-    # Without wait-for-ci (a dispatch, a CI pass edge.yml builds again) it is skipped, and the publishing jobs go
-    # on without it.
+  cloud-pin:
+    # fleetd's cloud opens its move to this commit now, so that its checks run beside this build: only a run that really
+    # builds gets here (`skip`), and nothing of the cloud's merges before the build is out and passed its self-check
+    # (fleetd-cloud's CI). rollout.yml starts it again once the build passed. As there, it never fails.
     needs: plan
-    if: inputs.wait-for-ci && inputs.publish && needs.plan.outputs.skip != 'true'
+    if: >-
+      github.repository == 'unlaboredlabs/fleetd' && github.ref == 'refs/heads/main' && inputs.channel == 'edge' &&
+      inputs.publish && needs.plan.outputs.skip != 'true'
+    permissions: {}
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-          sparse-checkout: .github/release/wait-ci.sh
-          sparse-checkout-cone-mode: false
-      - name: CI passed on this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/release/wait-ci.sh
+      - env:
+          GH_TOKEN: ${{ secrets.CLOUD_PIN_TOKEN }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::The cloud's pin bump wasn't started: this repository has no CLOUD_PIN_TOKEN secret (rollout.yml). It starts later, on the cloud's schedule."
+          elif timeout 60 gh workflow run fleet-pin-bump.yml -R unlaboredlabs/fleetd-cloud --ref main; then
+            echo "The cloud's pin bump started, as $BUILD is being built" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The cloud's pin bump wasn't started for $BUILD: GitHub refused the dispatch (rollout.yml). It starts once the build passed."
+          fi
 
   cli:
     # The CLI (fleetd/, `bun build --compile`), as fleetd-bun-<os>-<arch>: linux x64 and arm64, macOS arm64 and x64,
@@ -781,12 +742,59 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  publish:
-    needs: [plan, ci, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
+  files:
+    # The build's files, into its own release while that is a draft nobody can reach, beside CI; then the wait for CI
+    # (publish.sh). As many builds as there are do this at once. A stable release only waits for CI here.
+    needs: [plan, cli, cli-macos, desktop-macos, desktop-macos-smoke, desktop-linux]
     # Skipped builds (no CLI yet, app unchanged) must not skip publishing; failed or cancelled ones must.
     if: >-
       always() && inputs.publish && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
       needs.plan.outputs.skip != 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    # Up to 45 for CI, and 10 for the rest.
+    timeout-minutes: 55
+    permissions:
+      contents: write
+      # It reads CI's run on the commit (wait-ci.sh).
+      actions: read
+    outputs:
+      # Empty when the build ends here though nothing failed: GitHub refused its release, and the newer commit's goes out.
+      ready: ${{ steps.files.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          sparse-checkout: .github/release
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Send the files and wait for CI
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          APP_BUILT: ${{ needs.plan.outputs.build-app }}
+          WAIT_FOR_CI: ${{ inputs.wait-for-ci }}
+          CLI_PUBLISH: ${{ vars.FLEETD_RELEASE_CLI == 'true' }}
+        run: .github/release/publish.sh files
+
+  publish:
+    # Puts the build out: one at a time, every one waiting in turn (`queue: max`: the default keeps one waiting and
+    # cancels it for the next). They come in the order their files are ready, not the commits': publish.sh lets one that
+    # a later commit's build overtook give way. A build that failed or was cancelled never gets here, so none waits for it.
+    # Edge's group is the one whole Edge runs held before builds ran side by side (edge.yml): such a run, still going or
+    # run again, publishes from its own commit's workflow and never beside one of these.
+    needs: [plan, files]
+    if: >-
+      !cancelled() && inputs.publish && github.ref == 'refs/heads/main' && needs.files.result == 'success' &&
+      needs.files.outputs.ready == 'true'
+    concurrency:
+      group: ${{ inputs.channel == 'edge' && 'release-edge' || format('release-{0}-publish', inputs.channel) }}
+      cancel-in-progress: false
+      queue: max
     # Main only, with the `release` environment's keys.
     environment:
       name: release
@@ -795,8 +803,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    outputs:
-      skipped: ${{ steps.newer.outputs.skip }}
+      # It starts the first ring's self-check.
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -808,62 +816,28 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # Edge runs one build at a time (edge.yml), but a re-run of an older one still comes after newer builds: an older
-      # build never lands over a newer one. release.json's commit is what edge holds; one off main's history (or none)
-      # doesn't stop the publish. A question GitHub never answered does: it is no sign that edge isn't newer.
-      - name: Is edge already newer
-        id: newer
-        if: inputs.channel == 'edge'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NET_TRY: "20"
-          NET_BUDGET: "90"
-        run: |
-          . .github/release/net.sh
-          unanswered() { echo "::error::GitHub never answered what edge holds, so nothing was published; run it again"; exit 1; }
-          rc=0
-          gh release download edge -p release.json -O "$RUNNER_TEMP/held.json" --clobber 2>/dev/null || rc=$?
-          [ "$rc" -ne 124 ] || unanswered
-          held="$(jq -r '.commit // empty' "$RUNNER_TEMP/held.json" 2>/dev/null || true)"
-          echo "edge holds: ${held:-nothing}, this run: $RELEASE_SHA"
-          if [ -n "$held" ] && [ "$held" != "$RELEASE_SHA" ]; then
-            newer=false
-            if git cat-file -e "$held^{commit}" 2>/dev/null && git merge-base --is-ancestor "$RELEASE_SHA" "$held"; then
-              newer=true
-            else
-              rc=0
-              status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$held" --jq .status 2>/dev/null)" || rc=$?
-              [ "$rc" -ne 124 ] || unanswered
-              if [ "$status" = ahead ]; then newer=true; fi
-            fi
-            if [ "$newer" = true ]; then
-              echo "edge already holds a newer commit; not publishing"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
       - name: One desktop shell on Mac and Linux (shadow)
         if: hashFiles('dist/fleetd-desktop-shell.json') != ''
         run: |
           .github/release/desktop-shell.sh same dist/fleetd-desktop-shell.json dist/desktop-shell-macos.json macos-linux
           rm -f dist/desktop-shell-macos.json
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: steps.newer.outputs.skip != 'true'
         with:
           # As the cli job's. publish.sh adds the build to rollout.json with it (rollout.ts).
           bun-version: 1.4.3
       - name: Publish
-        if: steps.newer.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ needs.plan.outputs.version }}
           BUILD: ${{ needs.plan.outputs.build }}
           APP_BUILT: ${{ needs.plan.outputs.build-app }}
+          FORCE_APP: ${{ inputs.force-app }}
           # The repo variable that ships the CLI; a fork without it publishes only the apps.
           CLI_PUBLISH: ${{ vars.FLEETD_RELEASE_CLI == 'true' }}
           # Signs release.json and rollout.json (.github/release/sign.sh).
           UPDATES_PRIVATE_KEY_PEM: ${{ secrets.UPDATES_PRIVATE_KEY_PEM }}
-        run: .github/release/publish.sh
+        run: .github/release/publish.sh out
 
   mobile-export:
     # The phone app's stable over-the-air updates (D219), once the tagged release they go with is out, in two jobs so
@@ -874,7 +848,7 @@ jobs:
     # them in. mobile-updates signs and publishes. Without the update certificate there is nothing to do: a fork has no
     # updates until it makes its own (fleetd.sh/docs/mobile#updates).
     needs: publish
-    if: always() && inputs.channel == 'stable' && needs.publish.result == 'success' && needs.publish.outputs.skipped != 'true' && vars.UPDATES_CERT_PEM != ''
+    if: always() && inputs.channel == 'stable' && needs.publish.result == 'success' && vars.UPDATES_CERT_PEM != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -37,8 +37,10 @@ test("Google, through Antigravity, reports input without cached tokens", () => {
   // 1M × $3 + 0.6M × $0.15 + 0.05M × $15; Gemini 4 charges for cache writes only from 2027-01-12.
   const extra = { model: "gemini-4-neon", inputTokens: 1_000_000, cacheReadTokens: 600_000, cacheWriteTokens: 100_000, runOutputTokens: 50_000 };
   expect(usd(extra)).toEqual([3.84]);
+  expect(usd({ ...extra, model: "gemini-helium" })).toEqual([1.92]);
   const later = Date.parse("2027-01-12T00:00:00Z");
   expect(usd(extra, { startMs: later, endMs: later })).toEqual([4.215]);
+  expect(usd({ ...extra, model: "gemini-helium" }, { startMs: later, endMs: later })).toEqual([2.1075]);
 });
 
 test("OpenAI and xAI count cached tokens in the input", () => {
