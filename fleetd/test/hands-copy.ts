@@ -103,7 +103,7 @@ export class Copy {
   /** The first lot for a new disk, with everything, an entry to a piece. */
   *lot(): Generator<Framed<Lot>> {
     const all = [...this.#entries.keys()].toSorted().map((path) => this.#entries.get(path)!);
-    const lot = { t: "lot" as const, no: 1, after: 0, seen: 0 };
+    const lot = { t: "lot" as const, no: 1, after: 0, seen: 0, initial: true };
     for (const [piece, { entry: { part: _, ...entry }, data }] of all.entries()) yield { message: { ...lot, piece, last: false, entries: [{ ...entry, size: data.length }] }, data };
     yield { message: { ...lot, piece: all.length, last: true, entries: [] }, data: new Uint8Array(0) };
   }

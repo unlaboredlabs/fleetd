@@ -15,6 +15,8 @@ import { tempHome, waitFor } from "./helpers.ts";
 
 let cgroup: ReturnType<typeof testCgroup>;
 let places = 0;
+/** The program of the thread that builds a new disk's folders. */
+const UNPACK = join(import.meta.dir, "../src/managed/hands/unpack.ts");
 export const done: (() => unknown)[] = [];
 export async function tidy(): Promise<void> {
   for (const one of done.splice(0).reverse()) await one();
@@ -39,7 +41,7 @@ export async function setup(more: Partial<Options> = {}, disk = "d1", path?: str
   writeFileSync(join(own, "cgroup.subtree_control"), "+memory");
   const ran = join(dir, "ran");
   mkdirSync(work);
-  const options: Options = { disk, state: join(dir, "state"), files: [{ path: path ?? work, dir: work }], cgroup: own, output: { path: join(dir, "output"), dir: join(dir, "output") }, ...more };
+  const options: Options = { disk, state: join(dir, "state"), files: [{ path: path ?? work, dir: work }], cgroup: own, output: { path: join(dir, "output"), dir: join(dir, "output") }, unpack: UNPACK, ...more };
   const at = {
     dir,
     work,

@@ -1,0 +1,294 @@
+// A new disk's first lot (src/managed/hands/in.ts): folders that aren't there are built aside by a thread (./unpack.ts)
+// and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Tree } from "../src/managed/hands/tree.ts";
+import type { Entry, Lot, Spent } from "../src/shared/managed/files.ts";
+import { keeperward } from "../src/shared/managed/operation.ts";
+import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
+import { link } from "./fake-managed.ts";
+import { tree } from "./hands-copy.ts";
+import { waitFor } from "./helpers.ts";
+import { done, setup as anew, tidy, useCgroup } from "./managed_hands_kit.ts";
+
+const cgroup = useCgroup();
+const UNPACK = join(import.meta.dir, "../src/managed/hands/unpack.ts");
+type At = Awaited<ReturnType<typeof anew>>;
+type Said = Record<string, unknown> & { t: string };
+
+async function setup(more: Parameters<typeof anew>[0] = {}) {
+  const at = await anew(more);
+  // A folder that its owner can't write to can't be emptied either.
+  done.push(() => Bun.spawnSync(["chmod", "-R", "u+rwX", at.dir]));
+  return at;
+}
+
+/** What a keeper sends: paths in the work folder, the pieces they come in. */
+const file = (path: string, text: string, mode = 0o644, part?: [number, number]): [Partial<Entry>, string] => [{ path, kind: "file", mode, mtime: 1_700_000_000_000 + text.length, ...(part && { part }) }, text];
+const dir = (path: string, mode = 0o755): [Partial<Entry>, string] => [{ path, kind: "dir", mode }, ""];
+const to = (path: string, target: string): [Partial<Entry>, string] => [{ path, kind: "link" }, target];
+const PIECES = [
+  [dir("pkg", 0o750), dir("pkg/a", 0o555), file("pkg/a/one", "one"), file("pkg/a/run", "#!/bin/sh\necho ran\n", 0o755), file("top", "top")],
+  [to("pkg/link", "a/one"), to("pkg/folder", "a"), to("pkg/nowhere", "/not/there"), file("pkg/big", "first ", 0o640, [0, 2])],
+  [file("pkg/big", "second", 0o640, [1, 2]), file("pkg/implied/deep/file", "deep"), file("pkg/empty", "", 0o444), dir("pkg/nothing", 0o700), file("other/b", "b", 0o600)],
+];
+const names = (dir: string) => tree(dir).map(([path]) => path);
+
+/** A link to the place, and all it says on it. */
+function joined(at: At, us = 0) {
+  const [mine, its] = link();
+  const said: Said[] = [];
+  let closed = false;
+  const reader = new Reader(keeperward);
+  mine.listen({ closed: () => (closed = true), bytes: (chunk) => void said.push(...reader.push(chunk).map(({ message }) => message as unknown as Said)) });
+  (at.apart ?? at.place).join(its);
+  mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us, own: 0 }));
+  return {
+    said,
+    close: () => mine.close(),
+    get closed() {
+      return closed;
+    },
+    of: (t: string) => said.filter((m) => m.t === t),
+    /** What it says changed there, by its name in the work folder. */
+    own: () => Object.fromEntries(said.filter((m) => m.t === "lot").flatMap((m) => (m as unknown as Lot).entries.map((e) => [e.path.slice(at.work.length + 1), e.kind]))),
+    async heard(t: string) {
+      await waitFor(() => said.some((m) => m.t === t), 4_000, `${t} after ${said.map((m) => m.t)}`);
+      return said.find((m) => m.t === t)!;
+    },
+    send(piece: number, pieces = PIECES, last = piece === pieces.length - 1) {
+      const some = pieces[piece]!;
+      const data = Buffer.from(some.map(([, text]) => text).join(""));
+      const entries = some.map(([entry, text]) => ({ ...entry, path: at.file(entry.path!), size: Buffer.byteLength(text) }) as Entry);
+      mine.send(encode({ t: "lot", no: 1, after: 0, seen: 0, piece, last, initial: true, entries }, data));
+    },
+    async gate(n = 1) {
+      mine.send(encode({ t: "gate", n }));
+      await waitFor(() => said.some((m) => m.t === "gated" && m.n === n), 10_000, "the gate");
+    },
+  };
+}
+async function restore(at: At, pieces = PIECES) {
+  const keeper = joined(at);
+  await keeper.heard("ready");
+  for (const i of pieces.keys()) keeper.send(i, pieces);
+  await keeper.heard("got");
+  return keeper;
+}
+const aside = (at: At) => readdirSync(join(at.options.state, "in"));
+
+describe.skipIf(!cgroup)("a new disk's first files", () => {
+  /** What a place that takes each file by itself makes of the same. */
+  let plain: ReturnType<typeof tree>;
+  beforeAll(async () => {
+    const at = await setup({ unpack: undefined });
+    await restore(at);
+    plain = tree(at.work);
+    expect(plain.length).toBe(16);
+    await tidy();
+  });
+
+  test("come as whole folders, with their rights, times and links, and nothing of them goes back", async () => {
+    const at = await setup();
+    const [move, put] = [spyOn(Tree.prototype, "move"), spyOn(Tree.prototype, "put")];
+    try {
+      const keeper = await restore(at);
+      expect(tree(at.work)).toEqual(plain);
+      // `top` is in a folder that was there.
+      expect([move.mock.calls.length, put.mock.calls.length]).toEqual([2, 1]);
+      await waitFor(() => !aside(at).length, 5_000, "nothing left aside");
+      await keeper.gate();
+      expect(keeper.own()).toEqual({});
+      const spent = keeper.of("got")[0]!.spent as Spent;
+      expect(spent).toMatchObject({ entries: 14, places: 1 });
+      expect(spent.processors).toBeGreaterThan(0);
+    } finally {
+      move.mockRestore();
+      put.mockRestore();
+    }
+  });
+
+  test("are watched from the first moment: what changes in them goes out, and only that", async () => {
+    const at = await setup();
+    const keeper = await restore(at);
+    at.write("pkg/implied/deep/file", "changed");
+    at.write("pkg/implied/new", "new");
+    at.write("pkg/nothing/in", "in");
+    rmSync(at.file("pkg/big"));
+    chmodSync(at.file("pkg/empty"), 0o600);
+    await keeper.gate();
+    expect(keeper.own()).toEqual({ "pkg/implied/deep/file": "file", "pkg/implied/new": "file", "pkg/nothing/in": "file", "pkg/big": "gone", "pkg/empty": "same" });
+  });
+
+  test("aren't there before the last piece is, and a cut connection starts them over", async () => {
+    const at = await setup();
+    const first = joined(at);
+    await first.heard("ready");
+    first.send(0);
+    first.send(1);
+    await waitFor(() => aside(at).some((name) => existsSync(join(at.options.state, "in", name, "link"))), 5_000, "a folder that is being built");
+    expect(names(at.work)).toEqual([]);
+    first.close();
+    const keeper = await restore(at);
+    expect(tree(at.work)).toEqual(plain);
+    expect(aside(at)).toEqual([]);
+    await keeper.gate();
+    expect(keeper.own()).toEqual({});
+  });
+
+  test("come one by one after the thread ended halfway", async () => {
+    const at = await setup();
+    await at.place.close();
+    const program = join(at.dir, "dies.ts");
+    writeFileSync(program, `import { parentPort } from "node:worker_threads";\nlet n = 0;\nparentPort?.prependListener("message", () => ++n === 2 && process.exit(1));\nimport ${JSON.stringify(UNPACK)};\n`);
+    await at.open({ unpack: program });
+    const first = joined(at);
+    await first.heard("ready");
+    for (const i of PIECES.keys()) first.send(i);
+    expect(await first.heard("refused")).toMatchObject({ why: "files", detail: "EWORKER" });
+    await waitFor(() => first.closed, 5_000, "the link's end");
+    expect(names(at.work)).toEqual([]);
+    const keeper = await restore(at);
+    expect(tree(at.work)).toEqual(plain);
+    await keeper.gate();
+    expect(keeper.own()).toEqual({});
+  });
+
+  test("that the disk has no room for leave nothing, and the disk isn't used", async () => {
+    const at = await setup();
+    await at.place.close();
+    const program = join(at.dir, "full.ts");
+// The first thing after a file's first part was written.
+    writeFileSync(program, `import { isMainThread } from "node:worker_threads";\nimport { ContentHash } from ${JSON.stringify(join(import.meta.dir, "../src/managed/hands/out.ts"))};\nimport ${JSON.stringify(UNPACK)};\nif (!isMainThread) ContentHash.prototype.push = () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); };\n`);
+    await at.open({ unpack: program });
+    const first = joined(at);
+    await first.heard("ready");
+    for (const i of PIECES.keys()) first.send(i);
+    expect(await first.heard("refused")).toEqual({ t: "refused", why: "room" });
+    expect(names(at.work)).toEqual([]);
+    expect(aside(at)).toEqual([]);
+    expect(await joined(at).heard("refused")).toEqual({ t: "refused", why: "room" });
+  });
+
+  for (const when of ["before the last piece", "as it is moved there"]) {
+    test(`meet a folder that came ${when}`, async () => {
+      const ends = [];
+      for (const unpack of [undefined, UNPACK]) {
+        const at = await setup({ unpack });
+        const appear = () => {
+          mkdirSync(at.file("pkg/a"), { recursive: true });
+          at.write("pkg/a/one", "theirs");
+          at.write("pkg/mine", "mine");
+        };
+        const own = Tree.prototype.move;
+        const move = spyOn(Tree.prototype, "move").mockImplementation(function (this: Tree, from, path) {
+          if (when === "as it is moved there" && path === at.file("pkg")) appear();
+          return own.call(this, from, path);
+        });
+        try {
+          const keeper = joined(at);
+          await keeper.heard("ready");
+          keeper.send(0);
+          keeper.send(1);
+          if (when === "before the last piece") appear();
+          keeper.send(2);
+          await keeper.heard("got");
+          await keeper.gate();
+          // The one by one way never meets the second moment.
+          if (unpack || when === "before the last piece") ends.push({ tree: tree(at.work), own: keeper.own() });
+          expect(at.read("pkg/a/one")).toBe("one");
+        } finally {
+          move.mockRestore();
+        }
+      }
+      if (ends.length === 2) expect(ends[1]).toEqual(ends[0]!);
+      else expect(ends[0]!.tree.filter(([path]) => path !== "pkg/mine")).toEqual(plain);
+    });
+  }
+
+  test("lose no change that is made in the moment they are there", async () => {
+    const at = await setup();
+    const own = Tree.prototype.move;
+    const move = spyOn(Tree.prototype, "move").mockImplementation(function (this: Tree, from, path) {
+      const moved = own.call(this, from, path);
+      if (path === at.file("pkg")) {
+        rmSync(at.file("pkg/big"));
+        at.write("pkg/implied/deep/file", "changed");
+        at.write("pkg/new", "new");
+      }
+      return moved;
+    });
+    try {
+      const keeper = await restore(at);
+      await keeper.gate();
+      expect(keeper.own()).toEqual({ "pkg/big": "gone", "pkg/implied/deep/file": "file", "pkg/new": "file" });
+      expect(existsSync(at.file("pkg/big"))).toBe(false);
+      expect([at.read("pkg/implied/deep/file"), at.read("pkg/new")]).toEqual(["changed", "new"]);
+    } finally {
+      move.mockRestore();
+    }
+  });
+
+  test("are put right by the same lot after the process was killed with a folder moved and not written down", async () => {
+    const at = await setup();
+    await at.place.close();
+    const helper = await at.helper({ step: "whole" });
+    const first = joined(at);
+    await first.heard("ready");
+    for (const i of PIECES.keys()) first.send(i);
+    await helper.exited;
+    expect(statSync(at.file("pkg/a/one")).size).toBe(3);
+    expect(first.of("got")).toEqual([]);
+    at.apart = undefined;
+    await at.open();
+    const keeper = await restore(at);
+    expect(tree(at.work)).toEqual(plain);
+    await keeper.gate();
+    // Nobody can say any more that they came with the lot, so they go out as the same again. None goes missing.
+    expect(keeper.own()).not.toContainValue("gone");
+  });
+
+  test("are put right by the same lot after the process was killed while a folder was built", async () => {
+    const at = await setup();
+    await at.place.close();
+    const helper = await at.helper();
+    const first = joined(at);
+    await first.heard("ready");
+    first.send(0);
+    first.send(1);
+    await waitFor(() => aside(at).some((name) => existsSync(join(at.options.state, "in", name, "link"))), 5_000, "a folder that is being built");
+    helper.kill("SIGKILL");
+    await helper.exited;
+    expect(names(at.work)).toEqual([]);
+    at.apart = undefined;
+    await at.open();
+    const keeper = await restore(at);
+    expect(tree(at.work)).toEqual(plain);
+    expect(aside(at)).toEqual([]);
+    await keeper.gate();
+    expect(keeper.own()).toEqual({});
+  });
+
+  test("end with the place while they are built", async () => {
+    const at = await setup();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    keeper.send(0);
+    await at.place.close();
+    const had = aside(at).map((name) => names(join(at.options.state, "in", name)));
+    await Bun.sleep(50);
+    expect(aside(at).map((name) => names(join(at.options.state, "in", name)))).toEqual(had);
+  });
+
+  test("that are one thing and then another come one by one", async () => {
+    const at = await setup();
+    const pieces = [[file("pkg/a", "a")], [[{ path: "pkg", kind: "gone" }, ""] as [Partial<Entry>, string], file("pkg", "a file")]];
+    const first = joined(at);
+    await first.heard("ready");
+    for (const i of pieces.keys()) first.send(i, pieces);
+    await first.heard("refused");
+    await restore(at, pieces);
+    expect(at.read("pkg")).toBe("a file");
+  });
+});
