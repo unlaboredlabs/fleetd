@@ -15,14 +15,33 @@ export function toolFolder(work: string, dir: string): string | undefined {
   return dir.slice(0, work.length + match.index + match[0].length);
 }
 
-function gitAt(work: Root, owner: Owner | undefined) {
+const GIT_MS = 15_000;
+/** One allowance of time for several questions to Git. `late`: Git didn't answer within it, and isn't asked again. */
+export type GitTime = { left: number; took: number; late?: true };
+
+function gitAt(work: Root, owner: Owner | undefined, time?: GitTime) {
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
   return async (args: string[], stdin?: string) => {
+    if (time?.late) return;
+    const from = performance.now();
+    const limit = Math.ceil(Math.min(GIT_MS, time?.left ?? GIT_MS));
     const git = Bun.spawn([...as, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
       cwd: work.dir, env: { PATH: "/usr/bin:/bin", GIT_DIR: ".git", GIT_WORK_TREE: "." },
-      stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: 15_000,
+      stdin: stdin ? Buffer.from(stdin) : "ignore", stdout: "pipe", stderr: "pipe", timeout: limit, killSignal: "SIGKILL",
     });
-    const [names, errors, code] = await Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
+    const all = Promise.all([new Response(git.stdout).text(), new Response(git.stderr).text(), git.exited]);
+    // One that waits for a disk can outlive its kill, so don't wait for it to be gone.
+    const over = Promise.withResolvers<undefined>();
+    const timer = setTimeout(over.resolve, limit, undefined);
+    const answer = await Promise.race([all, over.promise]).finally(() => clearTimeout(timer));
+    const took = performance.now() - from;
+    if (time) {
+      time.took += took;
+      time.left -= took;
+      if (time.left <= 0) time.late = true;
+    }
+    if (!answer || git.signalCode) return;
+    const [names, errors, code] = answer;
     // check-ignore can warn about a symlinked .gitignore and still report matches (0) or none (1).
     if (errors && (args[0] !== "check-ignore" || !errors.trimEnd().split("\n").every((line) => line.startsWith("warning: ")))) return;
     if (code === 0) return names.split("\0");
@@ -31,20 +50,20 @@ function gitAt(work: Root, owner: Owner | undefined) {
 }
 
 /** Unlike check-ignore, ls-files reads the index without statting folders being replaced. */
-export async function trackedIn(work: Root, owner: Owner | undefined, folders: string[]): Promise<string[] | undefined> {
+export async function trackedIn(work: Root, owner: Owner | undefined, folders: string[], time?: GitTime): Promise<string[] | undefined> {
   try {
     const paths = folders.map((path) => "./" + path.slice(work.path.length + 1));
-    const files = await gitAt(work, owner)(["--literal-pathspecs", "ls-files", "-z", "--", ...paths]);
+    const files = await gitAt(work, owner, time)(["--literal-pathspecs", "ls-files", "-z", "--", ...paths]);
     return files?.filter(Boolean).map((path) => work.path + "/" + path);
   } catch {}
 }
 
 /** Only removed folders have a trailing slash. Git needs it to recognize rules like "node_modules/"
  * once the folder is gone. For existing folders ask about the directory itself, never a child. */
-export async function ignored(work: Root, owner: Owner | undefined, folders: string[], local?: Set<string>): Promise<Set<string> | undefined> {
+export async function ignored(work: Root, owner: Owner | undefined, folders: string[], local?: Set<string>, time?: GitTime): Promise<Set<string> | undefined> {
   if (!folders.length) return new Set();
   const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
-  const run = gitAt(work, owner);
+  const run = gitAt(work, owner, time);
   try {
     const fields = await run(["check-ignore", "-v", "-z", "--stdin"], input);
     if (!fields) return;

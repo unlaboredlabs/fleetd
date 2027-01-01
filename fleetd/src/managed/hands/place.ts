@@ -15,7 +15,7 @@ import { ALSO, answer, type Lot, named, type Spent, take } from "../../shared/ma
 import { type Begin, type End, type Gate, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
-import { Files, YOUNG_MS } from "./files.ts";
+import { Files, type Limited, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
@@ -107,6 +107,9 @@ export type Options = {
 };
 
 const TICK_MS = 100;
+/** For Git in all at a command's end, and in the background look that one may have to wait for. Past it, package folders
+ * that Git said nothing of wait for the next batch. */
+const GIT_LOOK_MS = 5_000;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
@@ -220,8 +223,8 @@ export class Place {
   #lotDone: { no: number; resolve: () => void } | undefined;
   /** Those that end by and by. */
   readonly #ends = new Set<Promise<void>>();
-  #queued: { running?: string; finish: (started: number, held: boolean) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
-  readonly #times = new Map<string, { exited: number; queued: number; started: number; ready: number }>();
+  #queued: { running?: string; finish: (started: number, held: boolean, took: Limited) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
+  readonly #times = new Map<string, { exited: number; queued: number; started: number; ready: number; git: number; source: number; search: number }>();
   /** What came for operations that are over: it does nothing, but the keeper wants to hear that it came. */
   readonly #late = new Map<string, { input: number; closed: boolean; seq: number }>();
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
@@ -779,9 +782,18 @@ export class Place {
     return op.passed ? [Math.min(op.passed[0], out), Math.min(op.passed[1], err)] : [out, err];
   }
 
+  async #limited<T>(look: (took: Limited) => Promise<T>): Promise<T> {
+    const took = (this.#files.limited = { git: { left: GIT_LOOK_MS, took: 0 }, source: 0, search: 0 });
+    try {
+      return await look(took);
+    } finally {
+      this.#files.limited = undefined;
+    }
+  }
+
   /** Ends waiting for the same look can share it. Close the group before looking at even the first path:
    * anything ending after that must have a new look. Record each result while the files are still ours. */
-  #afterLook(running: string | undefined, finish: (started: number, held: boolean) => boolean): Promise<boolean> {
+  #afterLook(running: string | undefined, finish: (started: number, held: boolean, took: Limited) => boolean): Promise<boolean> {
     // Time queued behind another end counts towards the same wait limit.
     const until = performance.now() + FOLDER_LIMIT_MS;
     const group = this.#queued;
@@ -790,10 +802,10 @@ export class Place {
     if (group.length === 1) void this.#files.alone(async () => {
       this.#queued = [];
       const started = Math.round(performance.now());
-      const { incomplete, held } = await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])), true, false, until);
+      const { took, incomplete, held } = await this.#limited(async (took) => ({ took, ...(await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])), true, false, until)) }));
       for (const one of group) {
         try {
-          one.answer.resolve(one.finish(started, incomplete || held));
+          one.answer.resolve(one.finish(started, incomplete || held, took));
         } catch (error) {
           one.answer.reject(error);
         }
@@ -817,10 +829,10 @@ export class Place {
     // waiting for space that only it can free. The helper can still write in the disk's root reserve.
     for (;;) {
       try {
-        recorded = await this.#afterLook(left ? name : undefined, (started, held) => {
+        recorded = await this.#afterLook(left ? name : undefined, (started, held, { git, source, search }) => {
           this.#sayFiles(name);
           const saved = this.#recordEnd(name, this.#end(name, ended, left ? "running" : held ? "size" : undefined), left);
-          if (this.#files.tools) this.#times.set(name, { exited: ended.exited, queued, started, ready: Math.round(performance.now()) });
+          if (this.#files.tools) this.#times.set(name, { exited: ended.exited, queued, started, ready: Math.round(performance.now()), git: Math.round(git.took), source: Math.round(source), search: Math.round(search) });
           return saved;
         });
         break;
@@ -1240,8 +1252,16 @@ export class Place {
         this.#notices.read();
       }
     }
-    if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
-    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined, later && !wake ? { owner } : undefined))) return { incomplete: true, held: false };
+    if (later && !wake) {
+      // One look checks every file. Only a folder compared after it can hold what it missed, such as a hard link to source.
+      if (!(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
+      const before = this.#files.uncompared;
+      if (!(await this.#files.compare({ owner, looked: true }))) return { incomplete: true, held: false };
+      if (this.#files.uncompared !== before && !(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
+    } else {
+      if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
+      if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
+    }
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
@@ -1259,7 +1279,7 @@ export class Place {
     return { incomplete: false, held };
   }
   #settle(): Promise<{ incomplete: boolean; held: boolean }> {
-    return this.#files.alone(() => this.#look(new Set()));
+    return this.#files.alone(() => this.#limited(() => this.#look(new Set())));
   }
 
   /** While something runs: what has been left alone goes out, and what a command left is looked after. */
@@ -1281,7 +1301,7 @@ export class Place {
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) {
         let detached = false, notify = false;
-        await this.#files.alone(async () => {
+        await this.#files.alone(() => this.#limited(async () => {
           // A command that starts during this scan cannot record its end
           // until we release files.alone. Check both ends of the scan.
           const startedDetached = this.#notices.fuse.size && this.#hasDetached() && !this.#unended();
@@ -1307,7 +1327,7 @@ export class Place {
               }
             }
           }
-        });
+        }));
         const asked = this.#asked;
         if (
           this.#files.tools &&
@@ -1505,8 +1525,8 @@ export class Place {
       const time = this.#times.get(name);
       if (!time) this.#fire(asked.link, op.end);
       else {
-        const { exited, queued, started, ready } = time;
-        const timing = { closing: queued - exited, waiting: started - queued, looking: ready - started, sending: Math.round(performance.now()) - ready };
+        const { exited, queued, started, ready, ...looks } = time;
+        const timing = { closing: queued - exited, waiting: started - queued, looking: ready - started, sending: Math.round(performance.now()) - ready, ...looks };
         this.#fire(asked.link, { ...op.end, timing });
       }
     }
