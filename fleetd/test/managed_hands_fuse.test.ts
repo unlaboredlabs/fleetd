@@ -914,7 +914,7 @@ for i in $(seq 2500); do echo "$i" > node_modules/pkg/f$i; done`;
       using stat = spyOn(Tree.prototype, "stat");
       a.begin(op, install);
       expect(await a.end(op)).toEqual({ ...OK, left: "size" });
-      expect(stat.mock.calls.map(([path]) => path).filter((path) => path.startsWith(root + "/"))).toEqual([root + "/pkg/.git"]);
+      expect(stat.mock.calls.map(([path]) => path).filter((path) => path.startsWith(root + "/"))).toEqual([]);
       expect(a.op(op).end?.tools).toBe(true);
       expect(a.record.owner()).toBe("computer");
       expect(a.has("source")).toBe("source\n");
@@ -927,6 +927,52 @@ for i in $(seq 2500); do echo "$i" > node_modules/pkg/f$i; done`;
       expect(a.record.owner()).toBe("box");
     }
   }, 20_000);
+
+  test("one budget covers the whole checkout search, then the remaining packages wait", async () => {
+    const { a } = await installSetup();
+    const root = a.file("node_modules");
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    using clock = spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+    const names = Tree.prototype.names;
+    const visited: string[] = [];
+    using list = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, first, forGit) {
+      if (forGit) {
+        visited.push(path);
+        elapsed += 600;
+      }
+      return names.call(this, path, first, forGit);
+    });
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/a/deep node_modules/b/deep
+echo installed > node_modules/b/deep/file
+echo lock > bun.lock`);
+    expect(await a.end("install", 3_000)).toEqual({ ...OK, left: "size" });
+    expect(visited).toHaveLength(2);
+    expect(visited[0]).toBe(root);
+    expect([root + "/a", root + "/b"]).toContain(visited[1]!);
+    expect(a.has("bun.lock")).toBe("lock\n");
+    expect(a.has("node_modules/b/deep/file")).toBeUndefined();
+    expect(a.op("install").end?.tools).toBe(true);
+    await a.gate();
+    expect(a.has("node_modules/b/deep/file")).toBe("installed\n");
+  });
+
+  test("the checkout search visits each new directory once and leaves saved siblings alone", async () => {
+    const { a } = await installSetup();
+    a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir -p node_modules/old/nested");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    using list = spyOn(Tree.prototype, "names");
+    a.begin("more", "mkdir -p node_modules/a/inner node_modules/b/inner");
+    expect((await a.end("more")).result).toEqual(OK.result);
+    const visits = list.mock.calls.filter(([, , forGit]) => forGit).map(([path]) => path);
+    const roots = ["a", "b"].map((name) => a.file("node_modules/" + name));
+    expect(visits.slice(0, 2).sort()).toEqual(roots);
+    expect(visits.slice(2).sort()).toEqual(roots.map((root) => root + "/inner"));
+  });
 
   test("the first install can fill a package folder after a tick has already watched it", async () => {
     const { a, notices } = await installSetup();

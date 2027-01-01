@@ -48,6 +48,9 @@ export class Notices {
     return false;
   }
 
+  // New subtrees can hide a checkout even when sibling notices are coalesced.
+  // A known package root being replaced gets only a direct probe while paused.
+  packageDirs = new Map<string, boolean>();
   // Only directories Git already proved wholly ignored, including the index.
   // Keep the original debt time when another change arrives under the same name.
   readonly ignored = new Map<string, { first: number; last: number }>();
@@ -109,7 +112,13 @@ export class Notices {
       if (checkout || file || moved) {
         this.ignored.delete(root);
         this.add(root, NAMED);
-      } else if (path === root || path.startsWith(root + "/")) times.last = now;
+      } else if (path === root || path.startsWith(root + "/")) {
+        times.last = now;
+        if (mask & IN.ISDIR) {
+          if (mask & (IN.CREATE | IN.MOVED_TO)) this.packageDirs.set(path, path !== root);
+          if (mask & (IN.DELETE | IN.MOVED_FROM)) this.packageDirs.delete(path);
+        }
+      }
     }
   }
 

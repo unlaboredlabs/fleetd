@@ -2356,12 +2356,29 @@ ${kind === "temporary" ? "rm node_modules/pkg/file" : ""}`);
     expect(b.read("source")).toBe("updated\n");
   });
 
-  test.each(["vendor", "vendor/sub", ".cache/a/sub", "node_modules", "node_modules/sub"])("a new checkout in %s survives loss before any package batch", async (dir) => {
+  test.each([
+    ["vendor", "new"], ["vendor/sub", "new"], [".cache/a/sub", "new"], ["node_modules", "new"], ["node_modules/sub", "new"],
+    ["node_modules/@scope/lib", "new"], [".venv/src/lib", "new"], ["node_modules/lib", "many siblings"],
+    ["node_modules/@scope/lib", "saved"], ["node_modules/lib", "saved empty"],
+    ["node_modules", "concurrent"], ["node_modules/lib", "concurrent"], ["node_modules/lib", "saved concurrent"], ["node_modules", "saved concurrent replacement"],
+  ])("a checkout in %s (%s) survives loss before any package batch", async (dir, kind) => {
     const { a } = await fuseSetup(CHECKOUTS_MOST);
     a.join();
+    const init = `git init -q && echo ${dir.split("/")[0]}/ > .gitignore`;
+    if (kind.startsWith("saved")) {
+      a.begin("install", `${init} && mkdir node_modules${kind === "saved" ? " && mkdir node_modules/previous" : ""}`);
+      expect((await a.end("install")).result).toEqual(OK.result);
+      await a.gate();
+    }
+    if (kind.includes("concurrent")) {
+      a.begin("other", "while [ ! -e ../stop ]; do sleep .03; done");
+      await waitFor(() => a.ran().includes("other"), 5_000, "other command running");
+    }
     a.begin("init", `set -e
-git init -q
-echo ${dir.split("/")[0]}/ > .gitignore
+${kind.startsWith("saved") ? "" : init}
+${kind === "saved empty" ? "mkdir node_modules/aaa" : ""}
+${kind.endsWith("replacement") ? "rm -rf node_modules" : ""}
+${kind === "many siblings" ? "mkdir -p node_modules; for n in $(seq 64); do mkdir node_modules/pkg$n; done" : ""}
 git init -q ${dir}
 echo important > ${dir}/file
 git -C ${dir} add file
@@ -2371,8 +2388,10 @@ git -C ${dir} -c user.email=x@example.org -c user.name=x commit -qm saved`);
     expect(a.has(dir + "/.git/HEAD")).toBeDefined();
     const b = await replace(a);
     await waitFor(() => existsSync(b.file(dir + "/file")), 5_000, "restored checkout");
+    await a.gate();
     expect(b.read(dir + "/file")).toBe("important\n");
     expect(b.read(dir + "/.git/HEAD")).toBe(a.has(dir + "/.git/HEAD")!);
+    expect(Bun.spawnSync(["git", "show", "HEAD:file"], { cwd: b.file(dir) }).stdout.toString()).toBe("important\n");
   });
 
   test.each(["link", "helper", "computer"])("losing the %s before the first package lookup preserves the result", async (lost) => {

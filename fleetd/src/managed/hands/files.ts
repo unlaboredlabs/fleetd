@@ -671,14 +671,40 @@ export class Files {
     for (const _ of this.#scan(path, all, lot, defer, seen, git, skipped)) yield;
   }
 
-  #package(path: string, all: boolean): boolean {
-    if (!this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) return false;
-    if (this.running() || this.detached()) return true;
-    // Probe for a new checkout at the root and one level down when cheap. A
-    // deeper checkout created with the package tree (or one of many children)
-    // can be lost with the computer before the first background comparison.
-    const names = this.tree.names(path);
-    return !!names && !names.includes(".git") && (names.length > 64 || !names.some((name) => this.tree.stat(path + "/" + name + "/.git")));
+  /** Once per result, breadth first over newly noticed directories. In a huge new
+   * install the budget can expire before we find a checkout. Losing the computer
+   * before the first background batch can then lose that checkout. */
+  *checkPackages(): Generator<void> {
+    const queue = this.notices.packageDirs;
+    this.notices.packageDirs = new Map();
+    const until = performance.now() + 1_000;
+    for (const [path, descend] of queue) {
+      if (performance.now() >= until) break;
+      const root = this.tools && toolFolder(this.tools.path, path);
+      if (!root || !PACKAGE.test(root) || (!this.#waking.has(root) && !this.notices.ignored.has(root))) continue;
+      let found = false;
+      try {
+        // Never hold a remade package root to list it while a writer is active.
+        if (!descend && this.resting(root)) found = this.tree.has(path + "/.git");
+        else {
+          const names = this.tree.names(path, undefined, true);
+          if (names?.includes(".git")) found = true;
+          else for (const name of names ?? []) queue.set(path + "/" + name, true);
+        }
+      } catch (e) {
+        if (!denied(e)) throw e;
+      } finally {
+        this.tree.forget();
+      }
+      if (found) {
+        this.notices.ignored.delete(root);
+        this.#waking.get(root)?.return(undefined);
+        this.#waking.delete(root);
+        this.#wakingSize.delete(root);
+        yield* this.#one(root, NAMED, true, this.#changed);
+      }
+      yield;
+    }
   }
 
   *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void | "entry"> {
@@ -697,7 +723,8 @@ export class Files {
       const root = toolFolder(this.tools.path, path);
       if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
         try {
-          if (root === path ? this.#package(path, all) : !this.tree.stat(path + "/.git")) {
+          if (root !== path || this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) {
+            this.notices.packageDirs.set(path, true);
             git.folders.add(root);
             return;
           }
