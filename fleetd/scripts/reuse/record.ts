@@ -8,7 +8,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import type { Reads } from "./trace.ts";
 
-/** An input: a path as it is, `<folder>/` for its list of names, `~<module>` for the names a search for that module could
+/** An input: a path as it is, `<path>/**` for it and all under it, `<folder>/` for its list of names, `~<module>` for the names a search for that module could
  * have found instead, `*` for the whole tree. */
 export type Inputs = string[];
 
@@ -80,11 +80,11 @@ export class Tree {
   is(input: string): string {
     if (input === "*") return this.id;
     if (input.startsWith("~")) return this.twins(input.slice(1));
+    if (input.endsWith("/**")) return this.all(input.slice(0, -3));
     if (!input.endsWith("/")) {
       const file = this.files.get(input);
       if (file === undefined) return this.folders.has(input) ? "folder" : "none";
-      const by = this.attributes.filter((path) => input.startsWith(path.slice(0, -".gitattributes".length)));
-      return [file, ...by.map((path) => `${this.files.get(path)} ${path}`)].join("\0");
+      return [file, ...this.above(input)].join("\0");
     }
     let hash = this.names.get(input);
     if (hash === undefined) {
@@ -98,6 +98,17 @@ export class Tree {
   /** One hash for all of `inputs` here, in any order. */
   hash(inputs: Inputs): string {
     return sha(inputs.map((input) => `${input}\0${this.is(input)}`).sort());
+  }
+
+  /** Every file at or under `path`, in one hash. */
+  private all(path: string): string {
+    const files = [...this.files].filter(([file]) => file === path || file.startsWith(`${path}/`));
+    return files.length === 0 ? "none" : sha([...files.map(([file, is]) => `${file}\0${is}`).sort(), ...this.above(path)]);
+  }
+
+  /** Every .gitattributes in the folders above `path`, as it is. */
+  private above(path: string): string[] {
+    return this.attributes.filter((each) => path.startsWith(each.slice(0, -".gitattributes".length))).map((each) => `${this.files.get(each)} ${each}`);
   }
 
   /** The names beside `path` that differ from its only after the first dot: `x.tsx` for `x.ts`. */

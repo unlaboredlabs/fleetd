@@ -9,7 +9,7 @@ export type Ran = { code: number; ms: number; output: string; reads?: Reads };
 /**
  * `bun test <file>` in `<repo>/<suite>` with `env` and nothing else, traced; `bin`: a folder that lasts, for the tracer. Its two
  * exceptions: "sudo", for tests that start it, which gives nobody root under a trace unless the tracer is root itself: then it
- * is, and the tests are still ours. "untraced", for tests a trace slows too much: what they read is anything, anywhere.
+ * is, and the tests are still ours. "untraced", for tests a trace slows too much or never keeps: what they read is anything, anywhere.
  */
 export async function traced(repo: string, suite: string, file: string, env: Record<string, string>, bin: string, args: string[] = [], how?: "sudo" | "untraced"): Promise<Ran> {
   const box = mkdtempSync(join(tmpdir(), "reuse-"));
