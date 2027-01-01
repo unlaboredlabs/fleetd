@@ -274,7 +274,7 @@ export class LeadCalls {
       const order = callOrder(this.hub, frame.call as Record<string, unknown>, result);
       if (order !== undefined) touched(this.hub, projectRef, order);
     }
-    if (agent.kind !== "lead" || !saysWaiting(frame.call.op)) return result;
+    if (agent.kind !== "lead" || !saysWaiting(frame.call.op, result)) return result;
     try {
       const waiting = personWaiting(this.hub, caller);
       return waiting === undefined ? result : { ...result, personWaiting: waiting };

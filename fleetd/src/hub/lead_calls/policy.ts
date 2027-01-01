@@ -37,8 +37,14 @@ export const WORKER_OPS: readonly string[] = [
   // A writer's helper (tasks/helpers.ts): a read task with no fleetd tools, so it goes no deeper.
   "helper_start",
 ];
-/** Whether a lead's call's result may say that the person waits: not its words to them, nor a call its node makes. */
-export const saysWaiting = (op: string): boolean => op !== "reply" && op !== "nudge" && op !== "monitor_wake" && !NODE_OPS.includes(op);
+/** Calls whose result the agent's side reads and puts in words of its own (cli/agent_mcp, cli/mac_tool), so a field added to it never reaches the model. */
+const REWORDED_OPS: readonly string[] = ["attachment_read", "personal_computer", "vault_store", "job_key", "mac", "monitor"];
+/**
+ * Whether a lead's call's result may say that the person waits: not its words to them, a call its node makes, or a
+ * result reworded on the way, as one with a `message` is (the model sees only that: `browserResult`).
+ */
+export const saysWaiting = (op: string, result: Record<string, unknown>): boolean =>
+  op !== "reply" && op !== "nudge" && op !== "monitor_wake" && !NODE_OPS.includes(op) && !REWORDED_OPS.includes(op) && typeof result.message !== "string";
 /** The calls a task's node makes for it: its browser sessions (node/browser), and a project's purchases in them. */
 export const NODE_OPS: readonly string[] = [
   "browser_session",
