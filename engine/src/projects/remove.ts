@@ -409,14 +409,15 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
 async function finishErasure(tx: Tx, c: Pick<Ctx, "clock" | "seams">, r: ProjectRef, ask: EraseAsk, checkouts: string[], notify = true) {
   const others = checkouts.map((projectId) => ({ machineId: r.machineId, projectId }));
   const events: NewEvent[] = [];
-  for (const other of others) events.push(await removed(tx, c, other, false));
+  // As erased, the last word on each: what is left of one is then known for a deleted bot's.
+  for (const other of others) events.push(await removed(tx, c, other, true));
   events.push(await removed(tx, c, r, true));
   await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
   // A machine removal still has other bots' tasks to lock. Take the events counter after them.
   return async () => {
     for (const event of events) await append(tx, c.clock, event);
     await settleTrains(tx, [r, ...others]);
-    if (notify) await tellErased(tx, r, ask);
+    if (notify) await tellErased(tx, r, { ...ask, added: ask.added?.filter((projectId) => !checkouts.includes(projectId)) });
   };
 }
 
