@@ -434,6 +434,124 @@ test("a retried folder with a new nested .git drops affected deferred folders du
   expect(h.files.get(changed)?.lot).toBeGreaterThan(0);
 });
 
+test("a deferred subfolder absent from readdir and back with a vanished watch stays owed during wake scan", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const nm = h.file("node_modules");
+  const pkg = join(nm, "pkg");
+  const tgt = join(pkg, "data.txt");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  writeFileSync(tgt, "aaaaaaaaaa");
+  for (let i = 0; i < 2049; i++) writeFileSync(join(nm, `f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND kind = 'file'").run(hashBytes(Buffer.from("package")), nm);
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ?").run(hashBytes(Buffer.from("v1\n")), h.work, "source");
+
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", pkg, "data.txt");
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const origNames = h.tree.names.bind(h.tree);
+  let hid = false;
+  h.tree.names = (path, first) => {
+    if (!hid && path === nm) {
+      hid = true;
+      renameSync(pkg, `${pkg}.tmp`);
+      const list = origNames(path, first);
+      renameSync(`${pkg}.tmp`, pkg);
+      return list;
+    }
+    return origNames(path, first);
+  };
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === pkg) {
+      hit = true;
+      const res = origWatch(path, h.file("missing"));
+      const hl = join(pkg, "hl");
+      linkSync(src, hl);
+      writeFileSync(hl, "v2-edited!\n");
+      unlinkSync(hl);
+      return res;
+    }
+    return origWatch(path, folder);
+  };
+
+  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  expect([hid, hit]).toEqual([true, true]);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(pkg)).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+
+  expect(await h.files.look(true)).toBe(true);
+  h.files.nextTools();
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: src, kind: "file", text: "v2-edited!\n" });
+  expect(out).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("dressing a read-only folder re-indexes a parent marked gone instead of saving an orphan row", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  await h.files.look(true);
+  const e = h.file("e");
+  const ro = join(e, "ro");
+  const lot: Lot = {
+    t: "lot",
+    no: 1,
+    after: 0,
+    seen: 0,
+    piece: 0,
+    last: true,
+    entries: [
+      { path: e, kind: "dir", mode: 0o755, size: 0 },
+      { path: ro, kind: "dir", mode: 0o555, size: 0 },
+    ],
+  };
+  await h.incoming.add(lot, new Uint8Array());
+
+  const origCaughtUp = h.files.caughtUp.bind(h.files);
+  let stage = 0;
+  h.files.caughtUp = function* (path?: string) {
+    if (path === ro) stage++;
+    if (stage === 2) {
+      rmSync(e, { recursive: true, force: true });
+      yield* origCaughtUp(path);
+      mkdirSync(ro, { recursive: true });
+      return;
+    }
+    yield* origCaughtUp(path);
+  };
+
+  expect(await h.incoming.apply(lot)).toEqual([]);
+  expect(stage).toBeGreaterThanOrEqual(2);
+  expect(h.files.get(e)?.kind).toBe("dir");
+  expect(h.files.get(ro)?.kind).toBe("dir");
+
+  chmodSync(ro, 0o755);
+  rmSync(e, { recursive: true, force: true });
+  expect(await h.files.look(true)).toBe(true);
+  expect(h.files.get(e)?.kind).toBe("gone");
+  expect(h.files.get(ro)?.kind).toBe("gone");
+});
+
 test("a vanished watch keeps the package comparison deferred at command end", async () => {
   const h = await deferredPackages();
   using names = spyOn(h.tree, "names");

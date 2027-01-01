@@ -626,7 +626,7 @@ export class Files {
       yield "entry";
     }
     for (const { name } of this.#names.all(path)) if (!names.has(name)) {
-      yield* this.#one(`${path}/${name}`, NAMED, all, lot);
+      yield* this.#one(`${path}/${name}`, NAMED, all, lot, true, git, skipped);
       if ((++seen.count & 255) === 0) this.notices.read();
       yield "entry";
     }
