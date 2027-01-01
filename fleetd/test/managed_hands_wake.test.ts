@@ -47,11 +47,15 @@ function drainTools(a: Hands, ...ops: string[]) {
   return batchesUntil(a, () => ops.every((op) => !a.op(op).end?.left || a.op(op).home));
 }
 
-async function drainSlowly(a: Hands, op: string) {
-  // Force the comparison to span more than the 20 turns that used to be assumed.
+function slowClock() {
   const now = performance.now.bind(performance);
   let elapsed = 0;
-  using clock = spyOn(performance, "now").mockImplementation(() => now() + ++elapsed);
+  return spyOn(performance, "now").mockImplementation(() => now() + ++elapsed);
+}
+
+async function drainSlowly(a: Hands, op: string) {
+  // Force the comparison to span more than the 20 turns that used to be assumed.
+  using clock = slowClock();
   expect(await drainTools(a, op)).toBeGreaterThan(20);
 }
 
@@ -2695,8 +2699,18 @@ echo lock > bun.lock`);
     });
     done.push(() => openSpy.mockRestore());
 
-    const n1 = a.keeper.gate(false, true, "next");
-    await waitFor(() => cmd1Started, 5_000, "part 0 of multi-part file opened");
+    // A slow comparison can finish several gates before the first copy starts.
+    // Keep the gate that actually opens part 0 outstanding during cmd1.
+    let n1: number;
+    {
+      using clock = slowClock();
+      do {
+        expect(gatedTools.size).toBeLessThan(5_000);
+        n1 = a.keeper.gate(false, true, "next");
+        await waitFor(() => cmd1Started || a.keeper.gated.has(n1), 5_000, "part 0 or the next comparison batch");
+        if (!cmd1Started) expect(gatedTools.get(n1)).toBe(true);
+      } while (!cmd1Started);
+    }
     // gate({ tools: "later" }) must not wait on the paused tool batch.
     const nLater = a.keeper.gate(false, true, "later");
     await waitFor(() => a.keeper.gated.has(nLater), 5_000, "later gate during active command");
