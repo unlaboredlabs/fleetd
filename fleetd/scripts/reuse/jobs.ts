@@ -13,8 +13,8 @@ export type Job = {
   names: RegExp;
   /** The folders and files it starts from; `<folder>/` for that folder's names alone, `*` for the whole tree. */
   paths: string[];
-  /** Main's does more than a pull request's, whose pass so counts for nobody: it runs on every push, as people install what it
-   * built from the newest commit (screen_open), unless main's passed on the same files. */
+  /** Main's does more than a pull request's, whose pass so counts for nobody: one that changes the job's files runs it on every
+   * push, as people install what it built from the newest commit (screen_open). Another does unless main's passed on them. */
   own?: boolean;
 };
 

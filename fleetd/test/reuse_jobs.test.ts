@@ -108,13 +108,18 @@ test("a job that fails is started again though another part of it ran on another
   expect(await passes("success")).toBe(true);
 });
 
-test("a pull request builds the Android app anew each time, for whoever installs it from the newest commit, unless main built it from the same files; main keeps its own", () => {
-  const android = (main: boolean, store: Store) => toStart(["mobile", "android"], store, "s", tree(), main, named);
+test("a pull request that changes the Android app's files builds it on every push, another only if main's build hasn't passed on them or its own failed; main keeps its own", () => {
+  const android = (main: boolean, store: Store, base = tree()) => toStart(["mobile", "android"], store, "s", tree(), main, named, base);
+  const other = tree({ "fleetd/src/shared/text.ts": "2" });
   for (const main of [true, false]) {
     const store = Store.empty();
     for (const at of Object.values(android(main, store))) store.ended(at, true, Date.now());
     expect(Object.keys(android(true, store))).toEqual(main ? [] : ["android"]);
     expect(Object.keys(android(false, store))).toEqual(main ? [] : ["android"]);
+    // One that brings back files main passed on earlier: its newest commit has its own build too.
+    expect(Object.keys(android(false, store, other))).toEqual(["android"]);
+    store.ended(android(false, Store.empty()).android!, false, Date.now());
+    expect(Object.keys(android(false, store))).toEqual(["android"]);
   }
 });
 

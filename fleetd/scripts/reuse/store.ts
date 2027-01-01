@@ -117,6 +117,10 @@ export class Store {
     return this.data.jobs[key]?.[1] === 1;
   }
 
+  failed(key: string): boolean {
+    return this.data.jobs[key]?.[1] === 0;
+  }
+
   /** Keeps how a job with this key ended. A failure stays: a pass beside it is another try's luck. */
   ended(key: string, passed: boolean, nowMs: number): void {
     const before = this.data.jobs[key];
