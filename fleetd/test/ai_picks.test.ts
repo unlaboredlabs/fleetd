@@ -22,6 +22,7 @@ import { autoModel, defaultEnabled, unservedReason } from "../src/shared/ai_mode
 import { CAP_GROK_MODELS, CAP_XAI_KEY, CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
+import { setRoomReader } from "../src/hub/claude_accounts/room.ts";
 import { cachedServed, grokBetaAllowed, grokSigninChanged, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { store } from "../src/hub/store/hub_store.ts";
@@ -161,8 +162,12 @@ test("the lead's Grok subscription gates Settings and picks while each launch ne
   expect(await allowed("p-own")).toBe(true);
   expect(asks).toEqual(["first", "first", "first"]);
   expect(await allowed("p-mem")).toBe(false);
+  setRoomReader(t.hub.db, key => key === "xai:p-own" ? { limited: true } : undefined);
+  expect(accounts.setup().runsOn({ hub: true }).kind).toBe("refused");
+  expect(await picks()).toContain(model);
   expect(spawnProfile(t.hub, PROJECT, { kind: "write", model, reasoning: "max" })).toBe("grok-5-beta-max");
   for (const part of ["leads", "agents"]) await t.call("ai_picks_set", { part, pick: { model, reasoning: "low" } });
+  setRoomReader(t.hub.db, () => undefined);
   access = undefined;
   t.clock.ms += SERVED_FRESH_MS;
   expect(await picks()).not.toContain(model);

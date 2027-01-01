@@ -15,7 +15,7 @@ export function holder(personId: string, sub: ModelSubscription | undefined, rea
 }
 
 export function leadHolder(setup: Setup, ready: (machine: string) => boolean): Holder | undefined {
-  const on = setup.runsOn({ hub: true });
+  const on = setup.runsOn({ hub: true }, undefined, undefined, "gate");
   if (on.kind !== "account" || on.account.kind !== "person") return undefined;
   const person = accountKey(on.account);
   return holder(person, setup.subscriptions.get(person), ready);
