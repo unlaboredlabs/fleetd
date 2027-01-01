@@ -28,17 +28,12 @@
 //   batches or merges it, so a delivery that never came lands no draft either.
 // Any other event is answered and left alone.
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { Change } from "fleetd/contracts";
-import { TRAIN_CONTEXT } from "fleetd/hub/train/text";
 import { fromWebhook } from "fleetd/hub/issues/rules";
 import type { Asked, Service } from "../area.ts";
 import { type Deps, NOT_SET_UP, stale, suspend, testApp, unbind } from "./app.ts";
 import { cut } from "./handed.ts";
 import { deliver } from "./issue_rows.ts";
-import { LAG_MS, type Told, told } from "./told.ts";
-import { lock } from "../train/locks.ts";
-import { failedChecks } from "../train/merge.ts";
-import { schedulePass } from "../train/reviews.ts";
+import { type Told, told } from "./told.ts";
 import { draftedOnGitHub } from "../train/changes.ts";
 import { body as bodyOf } from "../web/request.ts";
 
@@ -81,19 +76,6 @@ function toldOf(event: string, payload: unknown): Told {
   return { pull: pull.number, lists: action !== "closed" ? ["open"] : pull.merged === true ? ["merged", "open"] : ["open"] };
 }
 
-/** A completed check, or release of a hold that may have outlasted it. Only the head is a hint, never the verdict. */
-function recheckHead(event: string, payload: unknown): string | undefined {
-  const { action, check_suite, context, sha, label, pull_request } = payload as {
-    action?: unknown; check_suite?: { head_sha?: unknown }; context?: unknown; sha?: unknown;
-    label?: { name?: unknown }; pull_request?: { head?: { sha?: unknown } };
-  };
-  const released = action === "ready_for_review" || (action === "unlabeled" && typeof label?.name === "string" && label.name.toLowerCase() === "hold");
-  const head = event === "check_suite" && action === "completed" ? check_suite?.head_sha
-    : event === "status" && context !== TRAIN_CONTEXT ? sha
-    : event === "pull_request" && released ? pull_request?.head?.sha : undefined;
-  return typeof head === "string" && /^[0-9a-f]{40}$/i.test(head) ? head.toLowerCase() : undefined;
-}
-
 /** `POST /github/webhook` on the accounts host. */
 export async function webhookRoute(deps: Deps, asked: Asked, service: Service): Promise<Response> {
   if (asked.request.method !== "POST") return answer(404, "Nothing is here.");
@@ -121,21 +103,9 @@ export async function webhookRoute(deps: Deps, asked: Asked, service: Service): 
     if (typeof repo !== "string") return new Response(null, { status: 204 });
     const drafted = event === "pull_request" && payload.action === "converted_to_draft" ? draftedPull(payload) : undefined;
     const changes = toldOf(event, payload);
-    const head = recheckHead(event, payload);
     for (const team of await teamsOf(service, id)) {
       await service.db.transaction(team, async (tx) => {
-        // Match inside the existing train lookup. Unrelated deliveries add no queries or jobs.
-        const rows = head
-          ? await tx<{ data: Change | null }[]>`select c.data from trains t left join changes c on c.team_id = t.team_id and c.repo = t.repo
-              and c.state = 'ci_failed' and c.data ->> 'headSha' = ${head} where t.repo = ${repo.toLowerCase()} order by c.n`
-          : await tx<{ data: null }[]>`select null as data from trains where repo = ${repo.toLowerCase()}`;
-        if (!rows.length) return;
-        for (const { data } of rows) {
-          if (!data || !failedChecks(data)) continue;
-          // A pass already writing its result must finish scheduling before we replace its next pass.
-          await lock(tx, `gate:${data.changeId}`);
-          await schedulePass(tx, data, service.clock.now(), LAG_MS / 1000, 0, head);
-        }
+        if ((await tx`select 1 from trains where repo = ${repo.toLowerCase()}`).length === 0) return;
         await tx`select fleetd_awake()`;
         await told(tx, repo, service.clock.now(), changes);
         if (drafted) await draftedOnGitHub(tx, service.clock, repo.toLowerCase(), drafted.number, drafted.head);

@@ -5,22 +5,6 @@ import { pinned, timedOut } from "./other_hosts_kit.ts";
 
 setup();
 
-each("a successful retry with a new run ID unblocks the same head", async k => {
-  const { h, time } = k;
-  let again: number | undefined;
-  h.asking = async () => void (again = time.ms + 1000);
-  h.checks = sha => [h.check(sha, "ci", "failure", again ?? time.ms - MIN)];
-  h.open(1);
-  await k.take(1);
-  await k.settle(6);
-  expect((await k.change(1)).state).toBe("ci_failed");
-  const at = time.ms + 1000;
-  h.checks = sha => [h.check(sha, "ci", "success", at)];
-  time.ms += 31 * MIN;
-  await k.settle(6);
-  expect((await k.change(1)).state).toBe("merged");
-});
-
 each("a merge whose answer is lost counts once what landed is read, on another instance too, and nothing merges before", async (k) => {
   const { h } = k;
   h.open(1);

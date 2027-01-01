@@ -143,7 +143,6 @@ export class FakeGh implements GhRunner {
   moreWorkflows: { name: string; path: string; state: string }[] = [];
   /** The workflow runs GitHub lists on a commit, beside `runEvents`. */
   shaRuns: (sha: string) => unknown[] = () => [];
-  suites = [{ status: "completed", conclusion: "success", latest_check_runs_count: 1 }];
   /** GitHub's answer to cancelling a run, instead of taking it. */
   cancelReply: (run: number) => GhOut | undefined = () => undefined;
   /** The state of the workflow `.github/workflows/ci.yml` in the repo's Actions settings. */
@@ -655,7 +654,6 @@ export class FakeGh implements GhRunner {
       const sha = git(this.origin, ["rev-parse", b!]);
       return pullsOf((p) => p.merged && p.mergeSha === sha);
     }
-    if (a === "commits" && c === "check-suites") return ok({ total_count: this.suites.length, check_suites: this.suites });
     if (a === "commits" && c === "check-runs") {
       if (this.runs) {
         // GitHub names the commit each run is on, as main's CI read takes it.

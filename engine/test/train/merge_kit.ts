@@ -69,7 +69,6 @@ type Hub = {
   /** Runs as GitHub takes a merge of PR `n`, before it answers. */
   onMerge?: (n: number) => void;
   onChecks?: (head: string) => void;
-  suites?: { status: string; conclusion: string | null; latest_check_runs_count: number }[];
   onSuccess?: (head: string) => void;
   /** Each re-run asked (`job <id>`, `run <id>`), each workflow run's state, each job's log. */
   reruns: string[];
@@ -139,10 +138,6 @@ const answers: TrainGithub = {
     return pull;
   },
   diff: async (_s, t, _repo, base, head) => diffOf(hubOf(t).heads.get(head) ?? 0) + (base === "main" ? hubOf(t).diffOnMain ?? "" : ""),
-  checkSuites: async (_s, t) => {
-    const check_suites = hubOf(t).suites ?? [{ status: "completed", conclusion: "success", latest_check_runs_count: 1 }];
-    return { total_count: check_suites.length, check_suites };
-  },
   checks: async (_s, t, _repo, head) => {
     const hub = hubOf(t);
     hub.onChecks?.(head);

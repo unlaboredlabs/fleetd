@@ -43,14 +43,6 @@ export class Fast {
   }
 }
 
-/** GitHub can omit a job while its suite reruns. Ignore empty suites created for installed apps. */
-export function suitesPassed(answer: unknown): boolean {
-  const page = answer as { total_count?: number; check_suites?: { latest_check_runs_count: number; status: string; conclusion: string }[] } | null;
-  const suites = page?.check_suites;
-  return Array.isArray(suites) && suites.length === page?.total_count && suites.every(s =>
-    s.latest_check_runs_count === 0 || (s.latest_check_runs_count > 0 && s.status === "completed" && GREEN.includes(s.conclusion)));
-}
-
 /**
  * The runs of `runs` the train waits on: those in the fast set, a cancelled one that is not required left out, and
  * any other that already failed, or did before it was asked for again, unless it is left for after the merge. An empty

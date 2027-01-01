@@ -1,10 +1,6 @@
 import { expect } from "bun:test";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { githubArea } from "../../src/github/area.ts";
-import { open, seal } from "../../src/vault/team_keys.ts";
-import { bound, deliverWebhook, standIn } from "../github/standin.ts";
-import { instance } from "../harness.ts";
-import { at, calls, clock, one, setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
+import { at, calls, hold, one, setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
 
 setup();
 
@@ -165,133 +161,23 @@ for (const [what, mac, limit, why] of [
   });
 }
 
-async function parked(team: string, required = ["unit", "lint"], other: CheckRun[] = []) {
-  const h = hubOf(team);
-  const head = sha("a", 37);
-  pr(team, 37);
-  h.required = required;
-  h.runs.set(head, [...other, run("lint", "success"), jobRun(20, "unit", "failure", 510, 610)]);
-  const id = await reviewed(team, 37);
-  await settle(team);
-  h.runs.set(head, [...other, run("lint", "success"), jobRun(21, "unit", "failure", 510, 611)]);
-  await settle(team);
-  expect(await change(team, id)).toMatchObject({ state: "ci_failed", lastError: "unit" });
-  return { h, id, head };
-}
-
-ownTest("a green rerun on a parked head returns to ready and merges without a push even if the delivery was lost", async ({ a, time }) => {
-  const { h, id, head } = await parked(a);
-  const sent = messages.length;
-  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", "success", 510, 612)]);
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect(await moves(a, id)).toContain("ci_failed→ready");
-  expect(await change(a, id)).toMatchObject({ state: "merged", headSha: head });
-  expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
-});
-
-ownTest("change_enqueue reads a parked head now and reports the result", async ({ a }) => {
-  const { h, head } = await parked(a, ["lint"]);
-  const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
-  const again = () => calls.change_enqueue!(one.service, a, caller, { prUrl: "https://github.com/acme/web/pull/37" });
-  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("unit") });
-  h.suites = [{ status: "in_progress", conclusion: null, latest_check_runs_count: 1 }];
-  h.runs.set(head, [run("lint", "success")]);
-  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("waiting") });
-  h.suites = undefined;
-  h.runs.set(head, [run("lint", "success"), run("unit", null)]);
-  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("running") });
-  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", "success", 510, 612)]);
-  expect(await again()).toMatchObject({ change: { state: "ready" }, next: expect.stringContaining("CI passed") });
-});
-
-ownTest("a check delivery only wakes its parked head and never substitutes for the current jobs, requirements or hold", async ({ a }) => {
-  const { h, id, head } = await parked(a);
-  const sent = messages.length;
-  const app = standIn();
-  const receiver = await instance(db, "receiver", { clock, areas: [githubArea({
-    endpoints: { api: app.url, web: app.url }, sealing: { open, seal }, sleep: async () => {}, app: app.app,
-  })] });
-  try {
-    await bound(db.admin, a, { id: 21, account: "acme" });
-    let reads = 0;
-    h.onChecks = sha => { if (sha === head) reads++; };
-    const deliver = async (sha: string, event = "check_suite") => {
-      const check_suite = { head_sha: sha, conclusion: "success" };
-      const response = await deliverWebhook(receiver.httpPort, event, {
-        installation: { id: 21 }, repository: { full_name: "Acme/Web" },
-        ...(event === "status" ? { sha, state: "success" }
-          : event === "pull_request" ? { action: "unlabeled", label: { name: "hold" }, pull_request: { number: 37, head: { sha } } }
-          : { action: "completed", check_suite }),
-      }, app.sign);
-      expect(response.status).toBe(204);
-      await settle(a);
-    };
-    await deliver(sha("b", 37));
-    expect(reads).toBe(0);
-    for (const lint of ["failure", null, undefined]) {
-      h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), ...(lint === undefined ? [] : [run("lint", lint)])]);
-      await deliver(head);
-      expect((await change(a, id)).state).toBe("ci_failed");
-    }
-    expect(reads).toBe(3);
-    h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), { ...run("lint", "success"), head_sha: sha("b", 37) }]);
-    await deliver(head, "status");
-    expect(reads).toBe(4);
-    expect((await change(a, id)).state).toBe("ci_failed");
-    h.runs.set(head, [jobRun(22, "unit", "success", 510, 612), run("lint", "success")]);
-    h.pulls.get(37)!.labels = [{ name: "hold" }];
-    await deliver(head);
-    expect((await change(a, id)).state).toBe("ci_failed");
-    expect(messages).toHaveLength(sent);
-    h.pulls.get(37)!.labels = [];
-    await deliver(head, "pull_request");
-    expect(await moves(a, id)).toContain("ci_failed→ready");
-    expect(await change(a, id)).toMatchObject({ state: "merged", headSha: head });
-    expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
-  } finally {
-    await receiver.stop();
-    app.stop();
-  }
-});
-
-ownTest("an older green unit workflow cannot stand in for the missing rerun", async ({ a, time }) => {
-  const other = jobRun(10, "unit", "success", 500, 600);
-  const { h, id, head } = await parked(a, ["lint"], [other]);
-  await db.admin`update train_waits set state = 'waiting' where kind = 'ci' and change_id = ${id} and team_id = ${a}`;
-  h.runs.set(head, [run("lint", "success"), other]);
-  const empty = { status: "queued", conclusion: null, latest_check_runs_count: 0 };
-  const green = { status: "completed", conclusion: "success", latest_check_runs_count: 1 };
-  for (const conclusion of [null, "failure", "cancelled", "timed_out"]) {
-    h.suites = [empty, green, { ...green, status: conclusion ? "completed" : "in_progress", conclusion }];
-    time.ms += 30 * 60_000;
+for (const [retry, state] of [["green", "merged"], ["red", "ci_failed"], ["running", "ci"], ["held", "ready"]] as const) {
+  ownTest(`change_enqueue sends a failed head through normal CI again when ${retry}`, async ({ a }) => {
+    const h = hubOf(a);
+    const headSha = sha("a", 37);
+    pr(a, 37);
+    h.required = ["unit"];
+    h.runs.set(headSha, [run("unit", "failure")]);
+    const id = await reviewed(a, 37);
     await settle(a);
-    expect((await change(a, id)).state).toBe("ci_failed");
-  }
-  expect(await moves(a, id)).not.toContain("ci_failed→ready");
-  h.suites = [empty, green, green];
-  h.runs.set(head, [run("lint", "success"), other, jobRun(22, "unit", "success", 520, 612)]);
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect((await change(a, id)).state).toBe("merged");
-});
-
-ownTest("the entire failed matrix must pass even when the displayed job list was clipped", async ({ a, time }) => {
-  const h = hubOf(a);
-  const head = sha("a", 37);
-  pr(a, 37);
-  h.required = ["lint"];
-  const jobs = (offset: number, verdict: string) => [run("lint", "success"), ...Array.from({ length: 48 }, (_, i) =>
-    jobRun(10 + offset + i, `integration test (ubuntu-latest, node-22, ${i}/48)`, verdict, 510, 610 + offset + i))];
-  h.runs.set(head, jobs(0, "failure"));
-  const id = await reviewed(a, 37);
-  await settle(a);
-  h.runs.set(head, jobs(100, "failure"));
-  await settle(a);
-  expect((await change(a, id)).lastError?.endsWith("…")).toBe(true);
-  await db.admin`update train_waits set state = 'waiting' where kind = 'ci' and change_id = ${id} and team_id = ${a}`;
-  h.runs.set(head, jobs(200, "success"));
-  time.ms += 30 * 60_000;
-  await settle(a);
-  expect((await change(a, id)).state).toBe("merged");
-});
+    const parked = await change(a, id);
+    expect(parked.state).toBe("ci_failed");
+    if (retry === "held") hold(a, 37);
+    if (retry !== "red") h.runs.set(headSha, [run("unit", retry === "running" ? null : "success")]);
+    const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
+    const answer = await calls.change_enqueue!(one.service, a, caller, { prUrl: parked.prUrl });
+    expect(answer).toMatchObject({ change: { state: "ready", headSha, reviews: parked.reviews }, next: expect.stringContaining("read the checks again") });
+    await settle(a);
+    expect(await change(a, id)).toMatchObject({ state, headSha });
+  });
+}

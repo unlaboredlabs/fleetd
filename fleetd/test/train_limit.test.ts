@@ -147,18 +147,3 @@ test.each(["acme/storefront", "Acme/Storefront"])("a finished writer's PR counts
   expect(k.change(7).state).toBe("merged");
   expect(k.train.entering(url)).toBe(false);
 });
-
-test("an unchanged failed job costs one conditional read beside the PR", async () => {
-  const { k, gh } = limitKit();
-  k.pr(7, "fleetd/retry", { "a.md": "a\n" });
-  k.gh.runs = () => [{ id: 1, name: "test", status: "completed", conclusion: "failure" }];
-  await k.enqueue(7);
-  await k.settle();
-  const { state, headSha } = k.change(7);
-  expect(state).toBe("ci_failed");
-  await k.train.refresh(REPO); // Read the PR once after the train removed its label.
-  gh.billed.length = gh.free.length = 0;
-  await k.train.refresh(REPO);
-  expect(gh.billed).toEqual([]);
-  expect(gh.free).toEqual([`GET repos/${REPO}/pulls/7`, `GET repos/${REPO}/commits/${headSha}/check-runs`]);
-});

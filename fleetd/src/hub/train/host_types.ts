@@ -277,8 +277,6 @@ export type HostChecks = {
    */
   checkRuns(repo: string, sha: string, base?: string): Promise<CheckRun[]>;
   allCheckRuns(repo: string, sha: string, base?: string): Promise<CheckRun[]>;
-  /** GitHub's suites include workflows whose rerun jobs have yet to appear. */
-  checkSuites?(repo: string, sha: string): Promise<unknown>;
   /** Every run of check `name` on `sha`, each attempt of its job too. */
   checkAttempts(repo: string, sha: string, name: string): Promise<CheckRun[]>;
   /** The newest commit status of each context on `sha`; none on a host whose check runs hold everything reported. */

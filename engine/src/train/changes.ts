@@ -19,7 +19,7 @@ import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/statu
 import { isoMs } from "fleetd/hub/store/time";
 import { loopsBackVia, upstreams } from "fleetd/hub/train/next_rules";
 import { prLeft, prRefused } from "fleetd/hub/train/events";
-import { askedToMerge, changeNext, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
+import { askedToMerge, changeNext, CLOSED, heldFor } from "fleetd/hub/train/notes";
 import { whoOf } from "fleetd/hub/api/grants";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Clock } from "fleetd/shared/clock";
@@ -39,14 +39,14 @@ import { requireReviewOrders } from "./order_account.ts";
 import { bindWriter } from "./panel.ts";
 import { askNews } from "../orders/asks.ts";
 import { looked } from "./landing.ts";
-import { ALONE_WAIT, BATCH_WAIT, ensureStep, failedChecks, healedDrop, isHeld, PARENT_HELD, recheckCi, RULE_HELD, scheduleStep } from "./merge.ts";
+import { ALONE_WAIT, BATCH_WAIT, ensureStep, healedDrop, PARENT_HELD, RULE_HELD, scheduleStep } from "./merge.ts";
 import { emit, holdChanged, holdSide, note, reviewSide, sideChanged } from "./note.ts";
 import { expect } from "../status/fresh.ts";
 import { retell } from "../chat/messages.ts";
 import { settleTrain } from "../projects/settings.ts";
 import * as records from "./records.ts";
 import { mergeOver } from "./person_chat.ts";
-import { clearReviewWaits, parked, resolve, schedulePass, setReady } from "./reviews.ts";
+import { clearReviewWaits, parked, resolve, schedulePass } from "./reviews.ts";
 import { type ChangeThreads } from "./threads.ts";
 import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
@@ -317,12 +317,15 @@ async function decide(
     if (resolved !== undefined) await note(tx, clock, added.changeId, resolved);
     // Enqueued again after it landed not as checked: its lead has looked, its repo's line goes on, and its pass reads
     // its PR as merged by hand (./landing.ts).
-    if (!result && (await looked(tx, added.changeId))) await schedulePass(tx, added, clock.now(), 0);
-    // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again. Its
-    // patch's review is looked at once more (the hub's `again`), and a clean one is ready for the train at once.
-    // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found to have
-    // none). Its review stands: ready for the train, CI's clock starting over.
-    if (!result && added.state === "ci_failed" && timedOut(added)) {
+    const landing = !result && await looked(tx, added.changeId);
+    if (landing) await schedulePass(tx, added, clock.now(), 0);
+    // Failed checks and timeouts go through the normal CI wait again, with the same review.
+    // The engine stores failed check names directly. Merge refusals and unexpected landings also use ci_failed.
+    const why = added.lastError ?? "";
+    const rule = why.endsWith(RULE_HELD) || why.endsWith(PARENT_HELD);
+    const name = hostOf(repo).name;
+    if (!result && added.state === "ci_failed" && !landing && !rule &&
+        !why.startsWith(`${name} refused the merge`) && !why.startsWith(`${name} unexpected landing:`)) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "ready" };
@@ -332,7 +335,8 @@ async function decide(
         await scheduleStep(tx, again.repo, clock.now());
       }
     }
-    if (!result && added.state === "ci_failed" && (added.lastError?.endsWith(RULE_HELD) || added.lastError?.endsWith(PARENT_HELD))) {
+    // Enqueued again after a rule refusal: check its review again too.
+    if (!result && added.state === "ci_failed" && rule) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "reviewing" };
@@ -471,31 +475,10 @@ export async function changeEnqueue(deps: TrainDeps, service: Service, team: str
     }
     throw error;
   }
-  let report = "";
-  if (failedChecks(change)) {
-    const { changeId, repo, prNumber, headSha, lastError } = change;
-    const pull = await deps.github.pull(service, team, repo, prNumber).catch(() => undefined);
-    if (!pull) return { change, next: "Could not read the PR. Try again shortly." };
-    if (pull.merged || pull.state !== "open") return { change, next: "The PR is no longer open." };
-    if (pull.head.sha.toLowerCase() !== headSha) return { change, next: "The head moved. The train will check the new head." };
-    if (pull.draft || isHeld(pull)) return { change, next: pull.draft ? "The PR is a draft." : "The PR is on hold." };
-    const checks = await recheckCi(deps, service, team, change, pull).catch(() => undefined);
-    if (!checks) return { change, next: "Could not read CI. Try again shortly." };
-    if (checks.kind === "red") return { change, next: `CI still fails on ${checks.runs.map(r => r.name).join(", ")}.` };
-    if (checks.kind !== "green") return { change, next: "CI is still running or waiting for checks to report." };
-    change = await service.db.transaction(team, async tx => {
-      await lock(tx, `gate:${changeId}`);
-      const now = await records.get(tx, changeId, true);
-      if (!now || now.headSha !== headSha || now.lastError !== lastError || !failedChecks(now)) return now ?? change;
-      const ready = await setReady({ tx, team, service, deps }, now, []);
-      return one(tx, ready ?? now);
-    });
-    if (change.headSha === headSha && change.state === "ready") report = "CI passed. ";
-  }
   // Where people merge its bot's PRs, the lead is told the train never merges it unless its rules let it.
   const whoMerges = deps.host.whoMerges;
   const people = whoMerges === undefined ? false : await service.db.transaction(team, async (tx) => (await whoMerges(tx, projectRef)).merges === "people").catch(() => false);
-  return { change, next: report + changeNext(change, people) };
+  return { change, next: changeNext(change, people) };
 }
 
 /**

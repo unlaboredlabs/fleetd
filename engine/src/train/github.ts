@@ -256,8 +256,6 @@ export function trainGithub(open: Open = TEAM_APP, trainAppId = DEPS.app?.appId,
       return pull;
     }),
     diff: (service, team, repo, base, sha) => call(service, team, repo, (g, auth) => g.text(`/repos/${repo}/compare/${encodeURIComponent(base)}...${sha}`, "application/vnd.github.diff", { auth, reads: true })),
-    checkSuites: (service, team, repo, sha) =>
-      call(service, team, repo, (g, auth) => g.rest("GET", `/repos/${repo}/commits/${sha}/check-suites?per_page=100`, { auth, reads: true })),
     checks: (service, team, repo, sha, _base, complete = false) =>
       call(service, team, repo, async (g, auth) => {
         const runs = (await g.pages(`/repos/${repo}/commits/${sha}/check-runs`, { auth, reads: true, complete }, "check_runs")) as CheckRun[];

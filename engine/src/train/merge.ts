@@ -33,7 +33,7 @@ import type { Change, ChangeReview } from "fleetd/contracts";
 import { noteFirst } from "../plugs.ts";
 import { isoMs } from "fleetd/hub/store/time";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, suitesPassed, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
+import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { train } from "fleetd/hub/status/sources";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote } from "fleetd/hub/train/events";
@@ -174,13 +174,6 @@ const MERGE_ATTEMPTS = 3;
 export const RULE_HELD = "; fleetd can't satisfy this rule, and never goes around one";
 /** How the note of a Change ends whose merge its host refused until the PR it is stacked on has merged (the hub's). */
 export const PARENT_HELD = "; it goes again once its parent has merged and it is enqueued again";
-/** Failed checks are stored as job names. Other ci_failed notes are merge refusals or an unexpected landing. */
-export function failedChecks(change: Change): boolean {
-  const why = change.lastError ?? "";
-  return change.state === "ci_failed" && !timedOut(change) && !why.endsWith(RULE_HELD) && !why.endsWith(PARENT_HELD)
-    && !why.endsWith(`; gave up after ${MERGE_ATTEMPTS} tries`) && !why.includes(" unexpected landing:");
-}
-
 /** The `train_waits` kind that keeps when a held PR was last brought up to date with its base. */
 const HELD_UPDATE_WAIT = "held_update";
 /** How often a PR a person merges is brought up to date with its base, at most (the hub's `HELD_UPDATE_EVERY_MS`). */
@@ -572,22 +565,6 @@ async function observeCi(deps: TrainDeps, service: Service, team: string, write:
   const ci = await ciOf(deps, service, team, change, base, skips);
   if (isOwn(change.prNumber)) await write(({ tx }) => saveHead(tx, change, base, { checks: evidence(ci, change.headSha) }));
   return ci;
-}
-
-/** The same CI and no-CI decisions as a late result after timeout, on the exact parked head. */
-export async function recheckCi(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<Checks> {
-  const { repo, headSha } = change;
-  const { read, own } = await ciOf(deps, service, team, change, pull.base.ref);
-  if (own.some(r => r.head_sha && r.head_sha.toLowerCase() !== headSha)) return { kind: "pending" };
-  if (read.kind === "none") {
-    if (!await withoutCi(deps.github, service, team, repo, pull, earlierHeads(change))) return read;
-  } else {
-    if (read.kind !== "green") return read;
-    const all = checks(own);
-    if (all.kind !== "green") return all;
-  }
-  if (hostOf(repo).id === "github" && !suitesPassed(await deps.github.checkSuites?.(service, team, repo, headSha))) return { kind: "pending" };
-  return { kind: "green" };
 }
 
 /**

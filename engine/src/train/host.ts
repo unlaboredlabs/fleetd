@@ -329,8 +329,6 @@ export type TrainGithub = {
   pull(service: Service, team: string, repo: string, number: number): Promise<Pull>;
   /** The diff of `sha` against its merge base with the branch `base` (`GET /repos/{repo}/compare/{base}...{sha}`). */
   diff(service: Service, team: string, repo: string, base: string, sha: string): Promise<string>;
-  /** GitHub's check suites on a parked head, including any whose jobs are being rerun. */
-  checkSuites?(service: Service, team: string, repo: string, sha: string): Promise<unknown>;
   /** The check runs and commit statuses on `sha`; `base`, the branch whose rules say who may report one, where a host asks. */
   checks(service: Service, team: string, repo: string, sha: string, base?: string, complete?: boolean): Promise<{ runs: CheckRun[]; statuses: CommitStatus[] }>;
   /**

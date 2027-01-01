@@ -589,10 +589,6 @@ export class TrainGitHub implements HostApi {
     return latest(await this.allCheckRuns(repo, sha));
   }
 
-  checkSuites(repo: string, sha: string): Promise<unknown> {
-    return this.json("GET", `repos/${repo}/commits/${sha}/check-suites?per_page=100`);
-  }
-
   /** The check runs on `sha` as GitHub lists them. */
   async allCheckRuns(repo: string, sha: string): Promise<CheckRun[]> {
     const runs = await this.json("GET", `repos/${repo}/commits/${sha}/check-runs?per_page=100`, [], (v) =>
