@@ -692,8 +692,8 @@ export class Files {
       }
       return contentHash;
     }.bind(this);
-    // A skipped outgoing file (ino = 0) may never have reached the keeper, even if it is empty again.
-    const sameBytes = touched || (!unread && was && was.ino !== 0 && was.held !== INSIDE && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
+    // A skipped outgoing file (ino <= 0) may never have reached the keeper, even if it is empty again.
+    const sameBytes = touched || (!unread && was && was.ino > 0 && was.held !== INSIDE && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
     // A restore can change all the times. Even while awake, Git freshens existing objects when adding
     // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
     if (
@@ -915,7 +915,10 @@ export class Files {
 
   /** What went out for it may not be what the row speaks of, as something else had its place in that moment, or nothing. */
   unsure(row: Row): void {
-    this.state.db.query("UPDATE file SET ino = 0 WHERE dir = ? AND name = ? AND kind != 'gone'").run(row.dir, row.name);
+    // A reconnect can resend this lot before the next scan. Keep the scanned inode for that
+    // check, negative so it cannot count as a clean match. A newer lot has its own scan.
+    const ino = this.work && row.kind === "file" ? -Math.abs(row.ino) : 0;
+    this.state.db.query("UPDATE file SET ino = ?, hash = NULL WHERE dir = ? AND name = ? AND lot = ? AND ino = ?").run(ino, row.dir, row.name, row.lot, row.ino);
     const path = pathOf(row);
     this.state.reowe(path);
     this.notices.add(path, NAMED);
