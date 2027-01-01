@@ -104,7 +104,7 @@ case "$cmd" in
   download)
     [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
     names=(); into=.; clobber=false
-    while [ $# -gt 0 ]; do case "$1" in -p) names+=("$2"); shift 2;; -D) into="$2"; shift 2;; --clobber) clobber=true; shift;; *) shift;; esac; done
+    while [ $# -gt 0 ]; do case "$1" in -p) names+=("$2"); shift 2;; --pattern=*) names+=("\${1#*=}"); shift;; -D) into="$2"; shift 2;; --clobber) clobber=true; shift;; *) shift;; esac; done
     got=false
     for n in $(cd "$dir" && for n in "\${names[@]}"; do compgen -G "$n"; done); do
       [ -f "$dir/$n" ] || continue
@@ -185,6 +185,8 @@ export function releasesAt(name: string, feeds = false) {
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
     if (app && feeds) {
       writeFileSync(join(dir, "dist/fleetd-app-linux-x64.tar.gz"), `the old CLIs' app of ${build}\n`);
+      writeFileSync(join(dir, "dist/fleetd-desktop-linux-amd64.deb"), `the Debian app of ${build}\n`);
+      writeFileSync(join(dir, "dist/fleetd-desktop-shell.json"), `the shell of ${build}\n`);
       writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.zip"), `the Mac app of ${build}, zipped${signedAt}\n`);
       for (const [feed, base, ext] of [["mac", "fleetd-desktop-macos-universal", ".zip"], ["linux", "fleetd-desktop-linux-x86_64", ".AppImage"]] as const) {
         const url = `${base}-${new Bun.CryptoHasher("sha256").update(readFileSync(join(dir, `dist/${base}${ext}`))).digest("hex").slice(0, 16)}${ext}`;

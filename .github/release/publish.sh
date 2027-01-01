@@ -51,7 +51,7 @@
 # point at, for the same reason. An edge build that didn't build the desktop app keeps the previous feeds.
 #
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
-# builds and the desktop app's packages this run built), the Mac app's disk image, its feeds and, from the mobile job, its phone bundle. Nothing
+# builds and the desktop app's packages this run built), the app's other files (the Mac's disk image, the deb), its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
 # It also keeps the build's SHA256SUMS, changes.json and signed release.json, from before the build is listed: a publish that stops
 # after that leaves edge's own behind, and the next build carries on from these.
@@ -107,6 +107,9 @@ if [ "$CHANNEL" = edge ]; then tag=edge; else tag="v$VERSION"; fi
 numbered=false
 if [ "$CHANNEL" = edge ] && [ -n "$BUILD" ]; then numbered=true; fi
 own="build-$BUILD"
+# The desktop app's files that are never pinned. A build's own release keeps them too, for a later build that carries the
+# app on before edge has it.
+app_plain=('fleetd-desktop-*.dmg' 'fleetd-desktop-*.deb' 'fleetd-desktop-*.json' 'fleetd-app-*')
 # One line for whoever updates from before the Electron app (see the retired zip above).
 upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
 
@@ -251,7 +254,7 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
       mv "$prev/app/$pin" "$name"
       if [ -f "$prev/app/$pin.blockmap" ]; then mv "$prev/app/$pin.blockmap" "$name.blockmap"; fi
     done < <(jq -r '.sha256 // {} | to_entries[] | select(.key | startswith("fleetd-desktop-")) | "\(.key) \(.value)"' "$prev/release.json")
-    held "build-$app_from" -p 'fleetd-desktop-*.dmg' -p 'fleetd-app-*' -D . || true
+    held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D . || true
   fi
   assets=(fleetd-*)
 fi
@@ -423,7 +426,8 @@ fill() {
     [[ "$APP_BUILT" = false && "$(basename "$pin")" = fleetd-desktop-* ]] || mine+=("$pin")
   done
   if [ "$APP_BUILT" = true ]; then
-    for file in fleetd-desktop-macos-*.dmg fleetd-app-*; do mine+=("$file"); done
+    # shellcheck disable=SC2068 # the patterns, each as the files it matches.
+    for file in ${app_plain[@]}; do mine+=("$file"); done
   elif [ "$step" != files ]; then
     names="$(gh release view "$own" --json assets -q '.assets[].name')"
     while read -r name; do

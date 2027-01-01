@@ -108,7 +108,7 @@ test.concurrent("the app of a build whose publish stopped before edge held it is
     expect(carried(last)).toEqual({ apps: [["0.9.13", "0.9.12"], ["0.9.12", "0.9.12"], ["0.9.11", "0.9.11"]], now: "0.9.12", pulled: ["0.9.11", "0.9.11"] });
     // Edge has the app's files now, each as the signed release says (`consistent`), and its plain copies and checksums.
     expect(consistent(last).release).toMatchObject({ build: "0.9.13", appVersion: expect.stringContaining("0.9.12+") });
-    const plain = { "fleetd-desktop-macos-universal.zip": "the Mac app of 0.9.12, zipped\n", "fleetd-desktop-macos-universal.dmg": "the Mac app of 0.9.12\n", "fleetd-desktop-linux-x86_64.AppImage": "the app of 0.9.12\n", "fleetd-app-linux-x64.tar.gz": "the old CLIs' app of 0.9.12\n", "fleetd-bun-linux-x64": "the CLI of 0.9.13\n" };
+    const plain = { "fleetd-desktop-macos-universal.zip": "the Mac app of 0.9.12, zipped\n", "fleetd-desktop-macos-universal.dmg": "the Mac app of 0.9.12\n", "fleetd-desktop-linux-x86_64.AppImage": "the app of 0.9.12\n", "fleetd-app-linux-x64.tar.gz": "the old CLIs' app of 0.9.12\n", "fleetd-desktop-linux-amd64.deb": "the Debian app of 0.9.12\n", "fleetd-desktop-shell.json": "the shell of 0.9.12\n", "fleetd-bun-linux-x64": "the CLI of 0.9.13\n" };
     expect((JSON.parse(last.releases.edge!["changes.json"]!) as { changes: { subject: string }[] }).changes.map((c) => c.subject)).toEqual(["Build 0.9.13", "Build 0.9.12", "Build 0.9.11"]);
     for (const tag of ["edge", "nightly"]) {
       for (const [file, holds] of Object.entries(plain)) expect([tag, file, last.releases[tag]![file]]).toEqual([tag, file, holds]);
