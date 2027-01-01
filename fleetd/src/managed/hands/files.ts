@@ -178,6 +178,9 @@ export class Files {
   readonly #inSlice = new Set<string>();
   /** Where each comparison stopped. Only cold wake scans can release small edits before they finish. */
   readonly #waking = new Map<string, { walk: Generator<void | "entry">; cold: boolean }>();
+  /** Since a folder went unwatched, no check has covered every file: one can have been written through a hard link there,
+   * unseen. Only a check that leaves out no folder, neither waking nor resting, settles it. */
+  #owesCheck = false;
   /** Keep a clean result for queued replies and replayed ends, even after the last batch. */
   #cleanWake = false;
   /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
@@ -501,10 +504,11 @@ export class Files {
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
+    this.#owesCheck = false;
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
+    if (!this.#owesCheck && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -557,6 +561,7 @@ export class Files {
         if ((++seen & 63) === 0) yield;
       }
     }
+    if (!skipped.length) this.#owesCheck = false;
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
@@ -611,7 +616,7 @@ export class Files {
         if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
       }
-      const checkSource = all && !walked && (this.#waking.size || this.notices.paused);
+      const checkSource = all && !walked && (this.#owesCheck || this.notices.paused);
       if (checkSource && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
@@ -630,6 +635,7 @@ export class Files {
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
             this.#cleanWake = false;
             this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
+            this.#owesCheck = true;
             // A tick can find an empty folder while the installer is filling it.
             // Group later child notices with the folder until the writer finishes.
             if (this.resting(path)) this.notices.add(path, NAMED);
@@ -673,7 +679,7 @@ export class Files {
   *caughtUp(path?: string): Iterator<void> & Iterable<void> {
     yield* this.#settled();
     this.notices.read();
-    if (path && (this.#waking.size || this.notices.paused)) this.#checkOne(path);
+    if (path && (this.#owesCheck || this.notices.paused)) this.#checkOne(path);
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
@@ -942,7 +948,7 @@ export class Files {
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
     // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
-    const touchedOnly = change === TOUCHED && !this.#waking.size && !this.notices.ignored.size;
+    const touchedOnly = change === TOUCHED && !this.#owesCheck && !this.notices.ignored.size;
     if (sameTimes && change !== MAPPED && !(was.young && !touchedOnly)) {
       if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return false;
@@ -1271,15 +1277,16 @@ export class Files {
   }
 
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
-   * Don't attach bytes to an old row if something changed after the last look. */
-  *remember(): Generator<void> {
+   * Don't attach bytes to an old row if something changed after the last look. Ends early once it `may` no longer. */
+  *remember(may = () => true): Generator<void> {
     const ranges = this.#waking.size ? outside(this.#waking.keys()) : [{ sql: "", params: [] as string[] }];
     let seen = 0;
-    for (const range of ranges) {
+    ranges: for (const range of ranges) {
       const rows = this.state.db
         .query<Row, string[]>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})${range.sql}`)
         .all(...range.params);
       for (const row of rows) {
+        if (!may()) break ranges;
         if (row.young || this.isMapped(row.ino)) continue;
         const path = pathOf(row);
         if (this.#isDeferred(path)) continue;
@@ -1328,6 +1335,12 @@ export class Files {
     if (row.held === STAYS) return "gone";
     if (row.held && (row.kind !== "dir" || row.held >= WAITS)) return;
     return row.kind === "gone" ? "gone" : "as it is";
+  }
+
+  /** Whether another batch would go on with a comparison. Once notices were lost, only a full look will do. */
+  get unwalked(): boolean {
+    this.notices.read();
+    return !!this.#waking.size && !this.notices.lost;
   }
 
   get pending(): boolean {
@@ -1612,6 +1625,7 @@ export class Files {
     this.#cleanWake = !this.#later && !(cached?.some((entry) => entry.dirty ?? left) ?? left);
     for (const path of deferred) {
       this.#waking.set(path, { walk: this.#wakeScan(path), cold: true });
+      this.#owesCheck = true;
       const most = sizes.get(path);
       if (most) this.#wakingSize.set(path, most);
     }
@@ -1638,12 +1652,11 @@ export class Files {
       }
       this.notices.read();
       if (this.notices.lost && !this.notices.blind) return;
-      // An unwatched package could have had a hard link to source. Check once before the
-      // last batch drops the guard that makes a foreground look verify those files.
-      if (this.#waking.size === 1) yield* this.#checkSource();
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
     }
+    // An unwatched package could have had a hard link to any file. What is left out now, a later look checks.
+    if (!this.#waking.size) yield* this.#checkSource();
     this.notices.read();
     this.#doneWaking();
   }
@@ -1657,7 +1670,7 @@ export class Files {
         if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.notices.ignored.delete(path);
       }
     }
-    if (!this.#waking.size) return true;
+    if (!this.#owesCheck) return true;
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
@@ -1667,11 +1680,8 @@ export class Files {
     for (const [path, { walk }] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
-      // A batch still visits the finished iterator below, including the final source check.
-      if (batch) continue;
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
-      this.#doneWaking();
     }
     if (!this.#waking.size) return true;
     let paths = [...this.#waking.keys()];
