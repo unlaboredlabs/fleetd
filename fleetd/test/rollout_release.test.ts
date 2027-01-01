@@ -23,6 +23,8 @@ test("a build number listed for one commit is never listed for another: the publ
   await expect(rollout(["add"], dist, { BUILD: "0.9.12", VERSION: "0.9.12+20261127.6c77787", RELEASE_SHA: "2".repeat(40) })).rejects.toThrow(
     `0.9.12 is already listed as ${"1".repeat(40)}'s build, not ${"2".repeat(40)}'s`,
   );
+  // Nor is an older build listed after it, whatever let it come this far (publish.sh gives way first).
+  await expect(rollout(["add"], dist, { BUILD: "0.9.3", VERSION: "0.9.3+20261125.3333333", RELEASE_SHA: "3".repeat(40) })).rejects.toThrow("0.9.12 is listed, which is newer than 0.9.3");
   expect(readFileSync(join(releases, "edge/rollout.json"), "utf8")).toBe(before);
 });
 

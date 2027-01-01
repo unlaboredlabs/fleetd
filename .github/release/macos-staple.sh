@@ -31,9 +31,10 @@ if [ -z "${NOTARY_KEY_ID:-}" ] || [ -z "${NOTARY_ISSUER:-}" ] || [ -z "${NOTARY_
   echo "no notary key; nothing to staple"
   exit 0
 fi
-# A release build may be about to replace the asset: leave it to that build's own notarization.
+# A release build may be about to replace the asset: leave it to that build's own notarization. Several run at once, and
+# a CI that ends is a run here too (edge.yml), so more than the newest few are looked at.
 building() {
-  [ -n "$(gh run list --workflow edge.yml --branch main --limit 5 --json status \
+  [ -n "$(gh run list --workflow edge.yml --branch main --limit 40 --json status \
     -q '[.[] | select(.status != "completed")] | .[0].status // empty')" ]
 }
 rolling() { [ "$TAG" = edge ]; }
