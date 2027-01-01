@@ -26,8 +26,13 @@
 # publish makes again. While GitHub refuses that, the call fails and changes nothing.
 #
 # A file made from what the release held (rollout.ts's list) must not undo what another call put there meanwhile. With
-# `--over <read>`, where <read> is the file as it was read, it takes the name only from that one: of two calls that read
-# the same file, one gets the name, and the other changes nothing and exits 3, so that its caller reads again.
+# `--over <read>`, where <read> is the file as it was read (empty: there was none), it takes the name only from that one:
+# of two calls that read the same file, one gets the name, and the other changes nothing and exits 3, so that its caller
+# reads again. GitHub renames a file whatever name it has by then, so looking first isn't enough. These calls, and the
+# giving back above, take turns: the new file first takes the one name `turn` says, which GitHub gives to one file at a
+# time, and only then does its call look and change the names; the new file's own name ends its turn. A call killed in
+# its turn has its new file deleted by the next one after TURN_S, longer than a turn can take: whatever it still asks of
+# GitHub then comes too late.
 #
 # Runs on Linux and macOS (its bash 3.2 too). Env: GH_TOKEN; GITHUB_REPOSITORY, where it isn't run in a checkout.
 set -euo pipefail
@@ -76,6 +81,7 @@ still_read() {
     { name = $1 }
     sub(/^old-[0-9]+T[0-9]+Z-[0-9]+-/, "", name) && name == n && $1 > last { last = $1; was = $2 " " $3 }
     END { print has == "" ? was : has }' "$2")"
+  if [ ! -s "$over" ]; then [ -z "$is" ]; return; fi
   [ "$is" = "sha256:$(sha "$over") $(wc -c < "$over" | tr -d ' ')" ] || [ "$is" = "- $(wc -c < "$over" | tr -d ' ')" ]
 }
 crossed() {
@@ -125,30 +131,126 @@ side_by_side() {
 }
 
 rename() { gh api -X PATCH "$1" -f "name=$2" --silent; }
+remove() { gh api -X DELETE "$1" --silent || true; }
+# refused <file>: whether what a failed call said, kept there, is GitHub's own no. After anything else it may have done it.
+refused() { grep -q 'HTTP 4[0-9][0-9]' "$1"; }
+# turn <name>: the name a new file has during its turn to become <name>. It is never due to be cleared away (3).
+turn() { echo "next-99999999T999999Z-0-$1"; }
+: "${TURN_S:=120}"
+# take_turn <name> <address of the new file>: waits for it. SECONDS then counts from when it can have begun.
+take_turn() {
+  local list="$work/$1.turn" holder seen="" since=0 free=0 asked=0 rc
+  SECONDS=0 NET_BUDGET=$((TURN_S + 120))
+  while [ "$SECONDS" -lt "$NET_BUDGET" ]; do
+    rc=0
+    rename "$2" "$(turn "$1")" 2> "$work/$1.said" || rc=$?
+    if [ "$rc" -eq 0 ]; then SECONDS=$((SECONDS - asked)); return 0; fi
+    if held "$list"; then
+      holder="$(the 4 "$(turn "$1")" "$list")"
+      if [ "$holder" = "$2" ]; then SECONDS=$((SECONDS - asked)); return 0; fi
+      if [ -z "$holder" ]; then
+        free=$((free + 1))
+        if [ "$free" -ge 4 ]; then break; fi
+      elif [ "$holder" != "$seen" ]; then
+        seen="$holder" since="$SECONDS"
+      elif [ $((SECONDS - since)) -ge "$TURN_S" ]; then
+        echo "::notice::a call was killed in its turn to replace $1 on $to: its new file goes" >&2
+        remove "$holder"
+      fi
+    fi
+    sleep 1
+    if [ "$rc" -ne 124 ] && refused "$work/$1.said"; then asked="$SECONDS"; fi
+  done
+  cat "$work/$1.said" >&2
+  echo "::error::the new $1 didn't get its turn on $to, so $1 wasn't changed" >&2
+  return 1
+}
+
 # What no one takes off a release on purpose.
-lists="release.signed release.json rollout.signed rollout.json SHA256SUMS changes.json"
-# astray <list>: `name address` of each of `lists` whose name is free, with the file that had it last.
+lists="release.signed release.json rollout.signed rollout.json phone.json SHA256SUMS changes.json"
+# astray <list>: `name old-name` of each of `lists` whose name is free, with the file that had it last.
 astray() {
   awk -v lists="$lists" '
-    { at[$1] = $4; name = $1 }
+    { at[$1] = 1; name = $1 }
     sub(/^old-[0-9]+T[0-9]+Z-[0-9]+-/, "", name) && $1 > last[name] { last[name] = $1 }
-    END { n = split(lists, all, " "); for (i = 1; i <= n; i++) if (!(all[i] in at) && all[i] in last) print all[i], at[last[all[i]]] }' "$1"
+    END { n = split(lists, all, " "); for (i = 1; i <= n; i++) if (!(all[i] in at) && all[i] in last) print all[i], last[all[i]] }' "$1"
+}
+# give_back <name> <old-name>: a copy of the old file takes the name in a turn of its own, so that one asked for too late
+# never puts an older file back.
+give_back() {
+  local name="$1" as="next-$began-${id}0-$1" over="$work/back/$1" got=0
+  rm -rf "$work/back"
+  mkdir "$work/back"
+  gh release download "$to" -p "$2" -D "$work/back" --clobber && mv "$work/back/$2" "$over" && ln -s "$over" "$work/back/$as" || return 1
+  short_try gh release upload "$to" "$work/back/$as" --clobber || return 1
+  held "$work/held" || return 1
+  swap "$name" "$as" || got=$?
+  # Another call's file is there by now.
+  [ "$got" -eq 0 ] || [ "$got" -eq 3 ]
 }
 mend() {
-  local name was try
-  for try in 1 2 3 4; do
-    [ -n "$(astray "$work/held")" ] || return 0
-    # Another call can be between the two names right now. One that still is takes the name again by itself (swap).
-    sleep 2
-    held "$work/held"
-    while read -r name was; do
-      echo "::notice::a call that was killed left $to without its $name: the last one gets its name back (try $try)"
-      rename "$was" "$name" || true
-    done < <(astray "$work/held")
-    held "$work/held"
-  done
+  local name was
+  [ -n "$(astray "$work/held")" ] || return 0
+  # Another call can be between the two names right now.
+  sleep 2
+  held "$work/held"
+  astray "$work/held" > "$work/astray"
+  while read -r name was; do
+    echo "::notice::a call that was killed left $to without its $name: the last one gets its name back"
+    # A shell of its own: the time a turn has isn't this call's.
+    (give_back "$name" "$was") < /dev/null || true
+  done < "$work/astray"
+  held "$work/held"
+  [ -n "$(astray "$work/held")" ] || return 0
+  sleep 2
+  held "$work/held"
   [ -n "$(astray "$work/held")" ] || return 0
   echo "::error::$to is still without its $(astray "$work/held" | awk '{ printf "%s%s", s, $1; s = ", " }'), so nothing there was changed; run it again" >&2
+  return 1
+}
+
+# swap <name> <next-name>: the file up as <next-name> takes <name>.
+swap() {
+  local name="$1" list="$work/held" new was="" at try stamp cut=false rc
+  new="$(the 4 "$2" "$list")"
+  if [ -n "$over" ]; then
+    take_turn "$name" "$new" || { remove "$new"; return 1; }
+    NET_BUDGET=60
+  fi
+  # Between the two names nothing stops it but GitHub.
+  trap : INT TERM
+  for try in 1 2 3 4 5 6; do
+    # Older than what the list shows, so that a rename that comes late never makes an old file the last one.
+    stamp="$(now)"
+    # Its turn has come, something failed, or another call crossed this one: what is there now.
+    if [ "$try" -gt 1 ] || [ -n "$over" ]; then
+      list="$work/$name.again"
+      held "$list" || { sleep 1; continue; }
+    fi
+    at="$(the 4 "$name" "$list")"
+    [ "$at" != "$new" ] || return 0
+    if [ -n "$over" ]; then
+      if [ "$(the 4 "$(turn "$name")" "$list")" != "$new" ] || ! still_read "$name" "$list"; then
+        # One that may have the name after all, or get it yet, is never deleted.
+        [ "$cut" = true ] || remove "$new"
+        crossed "$name" || return $?
+      fi
+      # Two of one second have no order.
+      if grep -q "^old-$stamp-[0-9]*-$name " "$list"; then sleep 1; continue; fi
+    fi
+    if [ -n "$at" ]; then
+      was="$at"
+      rename "$at" "old-$stamp-$id$try-$name" || continue
+    fi
+    rc=0
+    rename "$new" "$name" 2> "$work/$name.said" || rc=$?
+    if [ "$rc" -eq 0 ]; then return 0; fi
+    cat "$work/$name.said" >&2
+    if [ "$rc" -eq 124 ] || ! refused "$work/$name.said"; then cut=true; fi
+  done
+  echo "::error::the new $name couldn't take its name on $to; the old one gets it back" >&2
+  [ -z "$was" ] || rename "$was" "$name" || true
+  [ -z "$over" ] || [ "$cut" = true ] || remove "$new"
   return 1
 }
 
@@ -163,7 +265,7 @@ if [ "$mend_only" = true ]; then exit 0; fi
 big=() small=() taken=()
 for file in "$@"; do
   name="$(basename "$file")" as="$(basename "$file")" size="$(wc -c < "$file" | tr -d ' ')" sum="$(sha "$file")"
-  if [ -n "$(the 1 "$name" "$work/held")" ]; then
+  if [ -n "$over$(the 1 "$name" "$work/held")" ]; then
     if [ "$(the 2 "$name" "$work/held")" = "sha256:$sum" ]; then
       echo "$to holds this $name already"
       continue
@@ -193,32 +295,7 @@ if [ "$sent" -ne 0 ]; then
 fi
 
 # 2.
-swap() {
-  local name="$1" list="$work/held" new was="" at try
-  new="$(the 4 "next-$began-$id-$name" "$list")"
-  # Between the two names nothing stops it but GitHub.
-  trap : INT TERM
-  for try in 1 2 3 4 5 6; do
-    # Something failed, or another call crossed this one: what is there now.
-    if [ "$try" -gt 1 ]; then
-      list="$work/$name.again"
-      held "$list" || { sleep 1; continue; }
-    fi
-    at="$(the 4 "$name" "$list")"
-    [ "$at" != "$new" ] || return 0
-    # GitHub renames the old file whoever holds the name by now, and then refuses the new one a name that is taken: so
-    # of two calls only one gets past here, and the other finds its file there.
-    if [ -n "$over" ] && ! still_read "$name" "$list"; then crossed "$name" || return $?; fi
-    if [ -n "$at" ]; then
-      was="$at"
-      rename "$at" "old-$(now)-$id$try-$name" || continue
-    fi
-    if rename "$new" "$name"; then return 0; fi
-  done
-  echo "::error::the new $name couldn't take its name on $to; the old one gets it back" >&2
-  [ -z "$was" ] || rename "$was" "$name" || true
-  return 1
-}
+replaced() { swap "$1" "next-$began-$id-$1"; }
 if [ ${#taken[@]} -gt 0 ]; then
   # The names' own minute, whatever sending the files took.
   SECONDS=0 NET_BUDGET=60
@@ -233,11 +310,10 @@ if [ ${#taken[@]} -gt 0 ]; then
       exit 1
     fi
   done
-  if [ -n "$over" ]; then swap "${taken[0]}" || exit $?; else side_by_side swap "${taken[@]}"; fi
+  if [ -n "$over" ]; then replaced "${taken[0]}" || exit $?; else side_by_side replaced "${taken[@]}"; fi
 fi
 
 # 3.
-remove() { gh api -X DELETE "$1" --silent || true; }
 gone=()
 while read -r url; do gone+=("$url"); done < <(jq -r '
   def before($s): now - $s | strftime("%Y%m%dT%H%M%SZ");

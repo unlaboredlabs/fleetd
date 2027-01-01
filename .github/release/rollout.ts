@@ -400,8 +400,8 @@ function replace(tag: string, ...paths: string[]): void {
   }
 }
 
-/** Puts `path` on a release in place of `read`, the file it was made from; false, with nothing changed, when another
- * run's is there by now (replace.sh --over). */
+/** Puts `path` on a release in place of `read`, the file it was made from (an empty one: there was none); false, with
+ * nothing changed, when another run's is there by now (replace.sh --over). */
 function replaceRead(tag: string, path: string, read: string): boolean {
   for (let attempt = 1; ; attempt++) {
     const r = spawnSync(REPLACE, ["--over", read, tag, path], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
@@ -482,7 +482,7 @@ function writeJson(name: string, value: object): boolean {
   }
   writeFileSync(path, text);
   const read = readFrom.get(value);
-  const put = (file: string) => (read !== undefined && basename(read) === basename(file) ? replaceRead(TAG, file, read) : (replace(TAG, file), true));
+  const put = (file: string) => (read === undefined || basename(read) === basename(file) ? replaceRead(TAG, file, read ?? "/dev/null") : (replace(TAG, file), true));
   // The signed file first: a machine that reads between the two finds the newer rollout signed, never an unsigned one.
   if (name === "rollout.json") {
     const signed = join(dir, ROLLOUT_SIGNED);

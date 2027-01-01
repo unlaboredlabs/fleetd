@@ -3,7 +3,7 @@
 // before it, `gh release upload --clobber`, which on Dec 25 broke two downloads of the Mac app in the middle and had
 // its address answer 404 for two minutes.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tempHome } from "./helpers.ts";
 import { RELEASE_ASSETS } from "./release_stand_in.ts";
@@ -14,7 +14,8 @@ afterAll(home.done);
 const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
 
 /** `gh` over `$RELEASE`: each upload takes as long as `$SLOW` says, with the name it replaces gone from the start, or
- * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused, and reading it fails with `$UNREAD`. `$LOG` holds what it did, each line when it was done. */
+ * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused, and reading it fails with `$UNREAD`.
+ * A rename to a name that starts as `$HOLDS` waits first, from `$HELD` being there until `$HELD.go` is. `$LOG` holds what it did, each line when it was done. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
@@ -37,8 +38,10 @@ case "$1 $2" in
       cp "$f" "$RELEASE/.$name" && mv "$RELEASE/.$name" "$RELEASE/$name"
       did "up $name"
     done ;;
+  "release download") cp "$RELEASE/$5" "$7/" ;;
   "api -X")
     did "ask $3 $6"
+    if [ -n "\${HOLDS:-}" ] && [[ "$6" == "name=$HOLDS"* ]]; then : > "$HELD"; while [ ! -e "$HELD.go" ]; do sleep 0.01; done; fi
     if [ "$3" = PATCH ] && [ "$(grep -c "ask PATCH" "$LOG")" -le "\${REFUSED:-0}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
     shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
   *) echo "unknown $*" >&2; exit 1 ;;
@@ -50,14 +53,14 @@ let releases = 0;
 function release(files: Record<string, string>) {
   const root = join(home.dir, `release-${releases++}`);
   const dir = join(root, "edge");
-  for (const d of ["bin", "edge", "new"]) mkdirSync(join(root, d), { recursive: true });
+  for (const d of ["bin", "edge", "gone", "new"]) mkdirSync(join(root, d), { recursive: true });
   writeFileSync(join(root, "bin/gh"), GH, { mode: 0o755 });
   writeFileSync(join(root, "log"), "");
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
   const run = (cmd: string[], env: Record<string, string> = {}) => {
     const proc = Bun.spawn(cmd, {
       cwd: root,
-      env: { PATH: `${root}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, TMPDIR: process.env.TMPDIR ?? "/tmp", RELEASE: dir, LOG: join(root, "log"), SLOW: "0", ...env },
+      env: { PATH: `${root}/bin:${process.env.PATH ?? "/usr/bin:/bin"}`, TMPDIR: process.env.TMPDIR ?? "/tmp", RELEASE: dir, GONE: join(root, "gone"), LOG: join(root, "log"), SLOW: "0", ...env },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -279,6 +282,76 @@ test("of two made from the same file, one takes its name; the other changes noth
   const before = r.names();
   expect([(await over("d")).status, r.names()]).toEqual([3, before]);
   expect((await over(won)).status).toBe(0);
+});
+
+/** Runs of `replace.sh --over` on one release, each from the file it read, that a test can hold right before a rename. */
+function turns(name: string, files: Record<string, string>) {
+  const r = release(files);
+  const held = (by: string) => join(r.dir, "..", `held-${by}`);
+  const over = (by: string, read: string, holds?: string, turnS = "60") =>
+    r.run(["bash", REPLACE, "--over", r.made({ [name]: read }, `${by}-read`)[0]!, "edge", ...r.made({ [name]: `${by}\n` }, by)], { TURN_S: turnS, ...(holds === undefined ? {} : { HOLDS: holds, HELD: held(by) }) });
+  const until = async (ok: () => boolean) => { while (!ok()) await Bun.sleep(5); };
+  return { r, over, holding: (by: string) => until(() => existsSync(held(by))), go: (by: string) => writeFileSync(`${held(by)}.go`, ""), until };
+}
+/** What `name` was last, by the names the files it replaced have. */
+const lastOld = (r: ReturnType<typeof release>, name: string) => r.read(r.names().filter((n) => n.startsWith("old-") && n.endsWith(`-${name}`)).at(-1)!);
+
+for (const name of ["rollout.signed", "phone.json"])
+  test(`${name}: a write that begins while another is between the two names changes nothing once that one is through`, async () => {
+    const { r, over, holding, go, until } = turns(name, { [name]: "read\n" });
+    const halt = over("halt", "read\n", name);
+    await holding("halt");
+    expect(r.names()).not.toContain(name);
+    const stale = over("stale", "read\n");
+    // It has looked at the release, and waits: to give the name back, or for its turn.
+    await until(() => r.names().some((n) => n.startsWith("next-2")));
+    go("halt");
+    expect([(await halt).status, (await stale).status, r.read(name)]).toEqual([0, 3, "halt\n"]);
+    expect(r.names().filter((n) => n.startsWith("next-"))).toEqual([]);
+  });
+
+test("a write held up right before it changes the names, for longer than a turn, undoes nothing, whenever it goes on", async () => {
+  for (const into of ["the gap of a later write", "a list that is there"]) {
+    const { r, over, holding, go } = turns("rollout.signed", { "rollout.signed": "read\n" });
+    const late = over("late", "read\n", "old-");
+    await holding("late");
+    expect((await over("halt", "read\n", undefined, "1")).status).toBe(0);
+    const tick = over("tick", "halt\n", "rollout.signed");
+    await holding("tick");
+    if (into === "a list that is there") { go("tick"); await tick; }
+    go("late");
+    expect([into, (await late).status]).toEqual([into, 3]);
+    go("tick");
+    // The file before the last stays the last one a killed call would be given back.
+    expect([into, (await tick).status, r.read("rollout.signed"), lastOld(r, "rollout.signed")]).toEqual([into, 0, "tick\n", "halt\n"]);
+  }
+});
+
+test("a name given back late, or while another call has its turn, never puts an older list over a newer one", async () => {
+  const { r, over, holding, go } = turns("rollout.signed", { "old-20270101T000000Z-1-rollout.signed": "read\n" });
+  const mend = r.run(["bash", REPLACE, "--mend", "edge"], { TURN_S: "60", HOLDS: "rollout.signed", HELD: join(r.dir, "../held-mend") });
+  await holding("mend");
+  expect((await over("halt", "read\n", undefined, "1")).status).toBe(0);
+  const tick = over("tick", "halt\n", "rollout.signed");
+  await holding("tick");
+  go("mend");
+  // The name is free for as long as the tick is held, so this one says so; it put nothing there.
+  expect([(await mend).status, r.names().includes("rollout.signed")]).toEqual([1, false]);
+  go("tick");
+  expect([(await tick).status, r.read("rollout.signed")]).toEqual([0, "tick\n"]);
+});
+
+test("a call killed in its turn holds up the next one for as long as a turn can take, and no longer", async () => {
+  const left = { "old-20270101T000000Z-1-rollout.signed": "last\n", "next-99999999T999999Z-0-rollout.signed": "never out\n" };
+  const { r, over } = turns("rollout.signed", left);
+  expect([(await over("next", "last\n", undefined, "1")).status, r.read("rollout.signed")]).toEqual([0, "next\n"]);
+  expect(Object.keys(left).filter((n) => n.startsWith("next-") && r.names().includes(n))).toEqual([]);
+});
+
+test("a file made when the release had none goes up only while there still is none", async () => {
+  const { r, over } = turns("phone.json", {});
+  expect([(await over("first", "")).status, r.read("phone.json")]).toEqual([0, "first\n"]);
+  expect([(await over("second", "")).status, r.read("phone.json")]).toEqual([3, "first\n"]);
 });
 
 test("a slow large upload in slot 1 does not head-of-line-block the rest of a >6-file batch", async () => {
