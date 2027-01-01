@@ -1,17 +1,20 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
 import { hashOf, outgoing } from "../src/managed/hands/out.ts";
+import { TOOL_STARVE_MS } from "../src/managed/hands/place.ts";
+import { Run } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
 import { concat } from "../src/shared/bytes.ts";
-import type { Framed } from "../src/shared/managed/wire.ts";
+import { type Framed, LIMITS } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { alike, done, OK, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -66,7 +69,9 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
   return { a, rested, reads, next };
 }
 
-describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
+const hasCgroup = !!useCgroup();
+
+describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
   async function duringWalk(restoreLink = false) {
     const wake = await sleep(restoreLink ? `ln source ${last}2` : "");
     const { a, rested, next, reads } = wake;
@@ -2273,4 +2278,738 @@ truncate -s 1500000 ${folder}/pkg.bin`);
     querySpy.mockRestore();
     expect(fullCandidateScans).toBe(0);
   }, 25_000);
+});
+
+describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
+  const FUSE_SUPER_MAGIC = 0x65735546;
+
+  /** Opens a Place whose work root is detected as FUSE (`FUSE_SUPER_MAGIC`). */
+  async function fuseSetup() {
+    const a = await setup();
+    await a.place.close();
+    const origStatfs = fs.statfsSync;
+    const spy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
+      const st = origStatfs(path, options as never);
+      if (String(path) === a.work) return { ...st, type: FUSE_SUPER_MAGIC } as never;
+      return st;
+    }) as typeof fs.statfsSync);
+    done.push(() => spy.mockRestore());
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const isNm = (p: string) => p === a.file(folder) || p.startsWith(a.file(folder) + "/");
+    return { a, isNm };
+  }
+
+  /** Seeds a git repo with an ignored `packages/a/node_modules` spanning multiple 4 MiB tool batches so it enters `notices.ignored`. */
+  async function seedIgnored(a: Awaited<ReturnType<typeof setup>>, extra = "") {
+    a.begin("install", `set -e
+git init -q
+printf 'node_modules/\\nvendor/\\n' > .gitignore
+mkdir -p ${folder}/z ${folder}/bg
+echo source > source
+git add source
+echo one > ${first}
+echo last > ${last}
+${extra}
+for i in $(seq 300); do printf '%04096d' "$i" > ${folder}/f$(printf '%04d' "$i"); done
+dd if=/dev/zero bs=1048576 count=3 of=${folder}/z_pad1.bin 2>/dev/null
+dd if=/dev/zero bs=1048576 count=3 of=${folder}/z_pad2.bin 2>/dev/null`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(a.op("install").end?.tools).toBe(true);
+  }
+
+  test("pauses mid-copy tool batches (including multi-part files) on FUSE when a command starts without delaying source or losing files across restart", async () => {
+    const { a, isNm } = await fuseSetup();
+    const gatedTools = new Map<number, boolean>();
+    a.join((head, to) => {
+      if (to === 0 && head.t === "gated") gatedTools.set(head.n as number, !!head.tools);
+      return undefined;
+    });
+
+    const bigPath = `${folder}/a_big.bin`;
+    const bigSize = LIMITS.dataBytes + (128 << 10);
+    await seedIgnored(a, `dd if=/dev/zero bs=1048576 count=9 of=${bigPath} 2>/dev/null`);
+    const bigData = Buffer.alloc(bigSize, 0x62);
+    bigData[0] = 0x41;
+    bigData[bigSize - 1] = 0x5a;
+    writeFileSync(a.file(bigPath), bigData);
+    a.begin("touch_big", `echo v1 > source`);
+    expect(await a.end("touch_big")).toEqual({ ...OK, left: "size" });
+
+    // 1. Multi-part pause: start an active command right after part 0 of a_big.bin is opened.
+    const origOpen = Tree.prototype.open;
+    let cmd1Running = false;
+    let cmd1Started = false;
+    const opensDuringCmd1: string[] = [];
+    let openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (cmd1Running && isNm(path)) opensDuringCmd1.push(path);
+      if (!cmd1Started && path === a.file(bigPath)) {
+        cmd1Started = true;
+        cmd1Running = true;
+        a.begin("cmd1", `sleep 0.35 && echo after-cmd1 > source`);
+      }
+      return origOpen.call(this, path);
+    });
+    done.push(() => openSpy.mockRestore());
+
+    const n1 = a.keeper.gate(false, true, "next");
+    await waitFor(() => cmd1Started, 5_000, "part 0 of multi-part file opened");
+    // gate({ tools: "later" }) must not wait on the paused tool batch.
+    const nLater = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(nLater), 5_000, "later gate during active command");
+    expect(await a.end("cmd1")).toEqual({ ...OK, left: "size" });
+    cmd1Running = false;
+    openSpy.mockRestore();
+
+    expect(opensDuringCmd1).toEqual([]);
+    expect(a.has("source")).toBe("after-cmd1\n");
+    await waitFor(() => a.keeper.gated.has(n1), 5_000, "paused batch gated reply");
+    expect(gatedTools.get(n1)).toBe(true);
+
+    // Drain a_big.bin cleanly now that no command runs.
+    const n2 = a.keeper.gate(false, true, "next");
+    await waitFor(() => a.keeper.gated.has(n2), 5_000, "multi-part file resent whole");
+    expect(a.record.files.get(a.file(bigPath))?.length).toBe(bigSize);
+    expect(a.record.files.get(a.file(bigPath))?.[0]).toBe(0x41);
+    expect(a.record.files.get(a.file(bigPath))?.[bigSize - 1]).toBe(0x5a);
+
+    // 2. Multi-file pause: pause between files inside a small-file tool batch, then restart Place.
+    let cmd2Running = false;
+    let cmd2Started = false;
+    const opensDuringCmd2: string[] = [];
+    let openedBeforeCmd2 = 0;
+    openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) {
+        if (cmd2Running) opensDuringCmd2.push(path);
+        else if (!cmd2Started) {
+          openedBeforeCmd2++;
+          cmd2Started = true;
+          // Force the outgoing time slice to yield so cmd2's begin enters #live before the next file.
+          const until = performance.now() + 12;
+          while (performance.now() < until) {}
+          a.begin("cmd2", `sleep 0.35 && echo after-cmd2 > source`);
+          // Wait until cmd2 is recorded as open in the keeper before marking active window.
+          cmd2Running = true;
+        }
+      }
+      return origOpen.call(this, path);
+    });
+    const n3 = a.keeper.gate(false, true, "next");
+    await waitFor(() => cmd2Started, 5_000, "first file of batch 2 opened");
+    expect(await a.end("cmd2")).toEqual({ ...OK, left: "size" });
+    cmd2Running = false;
+    openSpy.mockRestore();
+
+    expect(openedBeforeCmd2).toBe(1);
+    expect(opensDuringCmd2).toEqual([]);
+    expect(a.has("source")).toBe("after-cmd2\n");
+    await waitFor(() => a.keeper.gated.has(n3), 5_000, "batch 2 gated reply");
+    expect(gatedTools.get(n3)).toBe(true);
+
+    // Restart Place and reconnect: every deferred file must still be delivered cleanly.
+    await a.place.close();
+    await a.open();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    let ready = false;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "ready") ready = true;
+      return undefined;
+    });
+    await waitFor(() => ready, 5_000, "ready after restart");
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain after restart");
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.has(last)).toBe("last\n");
+    expect(a.record.files.get(a.file(bigPath))).toEqual(bigData);
+    // a.copy.lot() in alike() puts the whole disk in one message, so remove the >8 MiB file after verifying it byte-for-byte.
+    unlinkSync(a.file(bigPath));
+    await alike(a);
+  }, 30_000);
+
+  test("parks gate(next) without spinning or blocking #turn while active, resumes on command end, and announces newly paused notices once", async () => {
+    const { a, isNm } = await fuseSetup();
+    const gatedCounts = new Map<number, number>();
+    let homeToolsCount = 0;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "gated") {
+        const n = head.n as number;
+        gatedCounts.set(n, (gatedCounts.get(n) ?? 0) + 1);
+      }
+      if (to === 0 && head.t === "home" && head.tools) homeToolsCount++;
+      return undefined;
+    });
+    await seedIgnored(a);
+
+    // Start a long-running active command controlled by a stop file.
+    const stop1 = a.file("stop1");
+    a.begin("hold", `while [ ! -f ${JSON.stringify(stop1)} ]; do sleep 0.05; done`);
+    await waitFor(() => a.ran().includes("hold"), 5_000, "hold command started");
+
+    const nmTouches: string[] = [];
+    const origOpen = Tree.prototype.open;
+    const origNames = Tree.prototype.names;
+    const origStat = Tree.prototype.stat;
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) nmTouches.push(`open:${path}`);
+      return origOpen.call(this, path);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path)) nmTouches.push(`names:${path}`);
+      return origNames.call(this, path, firstFn);
+    });
+    using statSpy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) nmTouches.push(`stat:${path}`);
+      return origStat.call(this, path);
+    });
+
+    // Park gate(next) while hold runs.
+    const nParked = a.keeper.gate(false, true, "next");
+    await Bun.sleep(250);
+    expect(gatedCounts.get(nParked) ?? 0).toBe(0);
+    expect(a.keeper.gated.has(nParked)).toBe(false);
+
+    // #turn must stay unblocked: gate(later), short command, and incoming edit all complete immediately.
+    const nLater = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(nLater), 5_000, "later gate while next is parked");
+    a.begin("short", "echo quick > source2");
+    expect(await a.end("short")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source2")).toBe("quick\n");
+    const usBefore = a.record.us;
+    a.edit({ [a.file("from_keeper")]: "hello\n" });
+    await waitFor(() => a.record.us > usBefore && existsSync(a.file("from_keeper")), 5_000, "incoming edit while next is parked");
+
+    expect(gatedCounts.get(nParked) ?? 0).toBe(0);
+    expect(nmTouches).toEqual([]);
+    openSpy.mockRestore();
+    namesSpy.mockRestore();
+    statSpy.mockRestore();
+
+    // Ending hold must automatically resume and answer the parked gate(next).
+    writeFileSync(stop1, "1");
+    expect(await a.end("hold")).toEqual({ ...OK, left: "size" });
+    await waitFor(() => a.keeper.gated.has(nParked), 5_000, "parked gate resumed automatically");
+    expect(gatedCounts.get(nParked)).toBe(1);
+
+    // Drain everything so no tool work is pending and toldTools is false.
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install");
+    }
+    expect(a.op("install").home).toBe(true);
+
+    // Newly paused notice on an existing file in a cached ignored root while a command stays active must announce home({ tools: true }) once.
+    homeToolsCount = 0;
+    const stop2 = a.file("stop2");
+    a.begin("watcher", `echo live-paused > ${first} && while [ ! -f ${JSON.stringify(stop2)} ]; do sleep 0.05; done`);
+    await waitFor(() => homeToolsCount >= 1, 5_000, "home.tools announced for paused notice");
+    await Bun.sleep(300);
+    expect(homeToolsCount).toBe(1);
+
+    // Responding with gate(next) parks until watcher ends, then delivers the edited file.
+    const nLive = a.keeper.gate(false, true, "next");
+    await Bun.sleep(200);
+    expect(a.keeper.gated.has(nLive)).toBe(false);
+    expect(a.has(first)).toBe("one\n");
+
+    writeFileSync(stop2, "1");
+    expect(await a.end("watcher")).toEqual(OK);
+    await waitFor(() => a.keeper.gated.has(nLive), 5_000, "edited ignored file gate resumed after watcher ended");
+    expect(a.has(first)).toBe("live-paused\n");
+    await alike(a);
+  }, 30_000);
+
+  test("detached dev server saves an ignored file within ~65s without ending, and a foreground reinstall beside it never opens node_modules", async () => {
+    const { a, isNm } = await fuseSetup();
+    a.join();
+    await seedIgnored(a);
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain before dev server");
+    }
+    expect(a.op("install").home).toBe(true);
+
+    // Start a detached dev server that outlives its command.
+    const stopServer = a.file("stop-server");
+    a.begin("server", `sh -c 'while [ ! -f "$1" ]; do sleep 0.05; done' _ ${JSON.stringify(stopServer)} </dev/null >/dev/null 2>&1 &`);
+    expect(await a.end("server")).toEqual({ ...OK, left: "running" });
+    done.push(() => {
+      try {
+        writeFileSync(stopServer, "1");
+      } catch {}
+    });
+
+    const realNow = Date.now;
+    let offset = 0;
+    using clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+
+    const origOpen = Tree.prototype.open;
+    const origNames = Tree.prototype.names;
+    const opened: string[] = [];
+    const listed: string[] = [];
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) opened.push(path);
+      return origOpen.call(this, path);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path)) listed.push(path);
+      return origNames.call(this, path, firstFn);
+    });
+
+    // Write an ignored file while only the detached dev server runs.
+    writeFileSync(a.file(`${folder}/dev.db`), "dev-state-1\n");
+    offset = 55_000;
+    await Bun.sleep(250);
+    expect(opened).toEqual([]);
+    expect(a.has(`${folder}/dev.db`)).toBeUndefined();
+
+    // Past 60s owed + 5s quiet: saved automatically without ending the server.
+    offset = 65_000;
+    await waitFor(() => a.has(`${folder}/dev.db`) === "dev-state-1\n", 5_000, "ignored file saved at ~65s while dev server runs");
+    expect(a.op("server").home).toBe(false);
+
+    // Now run a foreground reinstall while the dev server is still running (even at +120s).
+    offset = 120_000;
+    opened.length = 0;
+    listed.length = 0;
+    const stopReinstall = a.file("stop-reinstall");
+    a.begin(
+      "reinstall",
+      `set -e
+rm -rf ${folder}
+mkdir -p ${folder}
+for i in $(seq 60); do echo "r$i" > ${folder}/r$i; done
+while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
+    );
+    await waitFor(() => existsSync(a.file(`${folder}/r60`)), 5_000, "reinstall files written");
+    await Bun.sleep(300);
+    expect(opened).toEqual([]);
+    expect(listed).toEqual([]);
+
+    writeFileSync(stopReinstall, "1");
+    expect(await a.end("reinstall")).toEqual({ ...OK, left: "size" });
+    clock.mockRestore();
+    openSpy.mockRestore();
+    namesSpy.mockRestore();
+
+    writeFileSync(stopServer, "1");
+    for (let i = 0; i < 20 && (!a.op("reinstall").home || !a.op("server").home); i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain reinstall and server");
+      if (!a.op("server").home) await Bun.sleep(50);
+    }
+    expect(a.op("server").home).toBe(true);
+    expect(a.op("reinstall").home).toBe(true);
+    expect(a.has(`${folder}/r60`)).toBe("r60\n");
+    await alike(a);
+  }, 30_000);
+
+  test("sleep answers a parked package gate and saves each file once while a detached writer continues", async () => {
+    const { a } = await fuseSetup();
+    const replies: { n: number; tools: boolean }[] = [];
+    const sent: string[] = [];
+    const bg = a.file(`${folder}/bg`);
+    const count = () => readdirSync(bg).length;
+    a.join((head, to) => {
+      if (to === 0 && head.t === "gated") replies.push({ n: head.n as number, tools: !!head.tools });
+      if (to === 0 && head.t === "lot" && Array.isArray(head.entries)) {
+        for (const entry of head.entries as Entry[]) if (entry.path.startsWith(bg + "/w")) sent.push(entry.path);
+      }
+      return undefined;
+    });
+    await seedIgnored(a);
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before sleep test");
+    }
+    expect(a.op("install").home).toBe(true);
+
+    replies.length = 0;
+    const stopServer = a.file("stop-sleep-server");
+    a.begin("server", `sh -c 'n=0; while [ ! -f "$1" ]; do n=$((n+1)); echo "$n" > "$2/w$n"; sleep 0.05; done' _ ${JSON.stringify(stopServer)} ${JSON.stringify(bg)} </dev/null >/dev/null 2>&1 &`);
+    expect(await a.end("server")).toEqual({ ...OK, left: "running" });
+    done.push(() => {
+      try {
+        writeFileSync(stopServer, "1");
+      } catch {}
+    });
+
+    await waitFor(() => count() >= 2, 5_000, "writer started");
+    const nNext = a.keeper.gate(false, true, "next");
+    const start = count();
+    await waitFor(() => count() >= start + 3, 5_000, "writer still active with next parked");
+    expect(replies).toEqual([]);
+    expect(sent).toEqual([]);
+    mkdirSync(a.file(`${folder}/sub`), { recursive: true });
+    writeFileSync(a.file(`${folder}/fresh.db`), "must-survive-sleep\n");
+    writeFileSync(a.file(`${folder}/sub/unquiet.txt`), "fresh-subdir\n");
+
+    // The newest file may still be open. All earlier writes finished before sleep.
+    const completed = count() - 1;
+    const nSleep = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(nSleep), 5_000, "sleep gate while detached server runs");
+    expect(replies).toEqual([{ n: nNext, tools: false }, { n: nSleep, tools: false }]);
+    for (const { n } of replies) expect(a.keeper.gatedIncomplete.get(n)).toBe(false);
+    for (let i = 1; i <= completed; i++) expect(a.has(`${folder}/bg/w${i}`)).toBe(`${i}\n`);
+    expect(new Set(sent).size).toBe(sent.length);
+    expect(a.has(`${folder}/fresh.db`)).toBe("must-survive-sleep\n");
+    expect(a.has(`${folder}/sub/unquiet.txt`)).toBe("fresh-subdir\n");
+    expect(a.op("server").home).toBe(false);
+
+    writeFileSync(stopServer, "1");
+    await waitFor(() => a.op("server").home, 5_000, "detached server exited after sleep gate");
+  }, 30_000);
+
+  test("detached background install that keeps writing is never opened while it writes, even past 60s, and saves once it stops", async () => {
+    const { a, isNm } = await fuseSetup();
+    a.join();
+    await seedIgnored(a);
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before bg writer");
+    }
+    expect(a.op("install").home).toBe(true);
+
+    const stopBg = a.file("stop-bg");
+    const bgDir = a.file(`${folder}/bg`);
+    const countBg = () => readdirSync(bgDir).length;
+
+    const realNow = Date.now;
+    let offset = 0;
+    using clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+
+    const origOpen = Tree.prototype.open;
+    const origNames = Tree.prototype.names;
+    const opened: string[] = [];
+    const listed: string[] = [];
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) opened.push(path);
+      return origOpen.call(this, path);
+    });
+    using namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path)) listed.push(path);
+      return origNames.call(this, path, firstFn);
+    });
+
+    a.begin(
+      "bg",
+      `sh -c 'n=0; while [ ! -f "$1" ]; do n=$((n+1)); echo "$n" > "$2/w$n"; sleep 0.06; done' _ ${JSON.stringify(stopBg)} ${JSON.stringify(bgDir)} </dev/null >/dev/null 2>&1 &`,
+    );
+    expect(await a.end("bg")).toEqual({ ...OK, left: "running" });
+    done.push(() => {
+      try {
+        writeFileSync(stopBg, "1");
+      } catch {}
+    });
+
+    // Advance well past 60s in 2.5s steps while confirming fresh writes arrive on every step (never 5s quiet).
+    for (let step = 0; step < 26; step++) {
+      const before = countBg();
+      await waitFor(() => countBg() > before, 5_000, `bg write at step ${step}`);
+      await Bun.sleep(110);
+      offset += 2_500;
+    }
+    expect(offset).toBeGreaterThanOrEqual(65_000);
+    expect(opened).toEqual([]);
+    expect(listed).toEqual([]);
+
+    // Stop the background writer: once it finishes, all written files must be saved.
+    writeFileSync(stopBg, "1");
+    clock.mockRestore();
+    openSpy.mockRestore();
+    namesSpy.mockRestore();
+
+    await waitFor(() => a.op("bg").home, 10_000, "bg writer home after stopping");
+    const total = countBg();
+    expect(total).toBeGreaterThanOrEqual(26);
+    expect(a.has(`${folder}/bg/w${total}`)).toBe(`${total}\n`);
+    await alike(a);
+  }, 30_000);
+
+  test("2-minute starvation exception runs one batch strictly in a gap before the next begin, never under an overlapping command", async () => {
+    const { a, isNm } = await fuseSetup();
+    a.join();
+    await seedIgnored(a);
+
+    const realNow = Date.now;
+    let offset = 0;
+    using clock = spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+
+    // Part 1: overlapping commands with NO gap past TOOL_STARVE_MS must never open node_modules.
+    const stopHold = a.file("stop-hold");
+    a.begin("hold", `while [ ! -f ${JSON.stringify(stopHold)} ]; do sleep 0.05; done`);
+    await waitFor(() => a.ran().includes("hold"), 5_000, "hold running");
+
+    offset = TOOL_STARVE_MS + 5_000;
+    const origOpen = Tree.prototype.open;
+    const origNames = Tree.prototype.names;
+    const duringOverlap: string[] = [];
+    const openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) duringOverlap.push(`open:${path}`);
+      return origOpen.call(this, path);
+    });
+    const namesSpy = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, firstFn) {
+      if (isNm(path)) duringOverlap.push(`names:${path}`);
+      return origNames.call(this, path, firstFn);
+    });
+
+    a.begin("overlap", "echo ok > source2");
+    expect(await a.end("overlap")).toEqual({ ...OK, left: "size" });
+    expect(a.has("source2")).toBe("ok\n");
+    expect(duringOverlap).toEqual([]);
+    openSpy.mockRestore();
+    namesSpy.mockRestore();
+
+    // End hold so we enter a genuine gap (!running()) while past TOOL_STARVE_MS.
+    writeFileSync(stopHold, "1");
+    expect(await a.end("hold")).toEqual({ ...OK, left: "size" });
+
+    // Part 2: next begin in the gap must complete one tool batch BEFORE spawning after_gap.
+    const events: string[] = [];
+    const afterGapStarted = a.file("after-gap-started");
+    let afterGapRunning = false;
+    const opensDuringAfterGap: string[] = [];
+    using gapOpenSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (isNm(path)) {
+        if (existsSync(afterGapStarted) || afterGapRunning) opensDuringAfterGap.push(path);
+        else if (!events.includes("batch")) events.push("batch");
+      }
+      return origOpen.call(this, path);
+    });
+
+    a.begin("after_gap", `echo started > ${JSON.stringify(afterGapStarted)} && sleep 0.2 && echo done > source3`);
+    await waitFor(() => existsSync(afterGapStarted), 5_000, "after_gap started after gap batch");
+    afterGapRunning = true;
+    events.push("after_gap");
+    expect(await a.end("after_gap")).toEqual({ ...OK, left: "size" });
+    afterGapRunning = false;
+    gapOpenSpy.mockRestore();
+    clock.mockRestore();
+
+    expect(events).toEqual(["batch", "after_gap"]);
+    expect(opensDuringAfterGap).toEqual([]);
+    expect(a.has("source3")).toBe("done\n");
+    // Exactly one batch ran in the gap: batch 1 reached the keeper, later batches stayed in LATER.
+    expect(a.has(`${folder}/f0001`)).toBeDefined();
+    expect(a.has(`${folder}/z_pad2.bin`)).toBeUndefined();
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain remaining batches after gap batch");
+    }
+    await alike(a);
+  }, 30_000);
+
+  test("Files.running is O(1) without per-file Run.running checks and clears before command-end saves", async () => {
+    const { a } = await fuseSetup();
+    a.join();
+    await seedIgnored(a);
+
+    const runRunningSpy = spyOn(Run.prototype, "running");
+    done.push(() => runRunningSpy.mockRestore());
+
+    const stop = a.file("stop-o1");
+    a.begin("active", `echo edited > source && while [ ! -f ${JSON.stringify(stop)} ]; do sleep 0.05; done`);
+    await waitFor(() => existsSync(a.file("source")) && a.read("source") === "edited\n", 5_000, "active command wrote source");
+    // Send a parked gate(next) and wait a couple ticks while 300+ LATER rows sit in node_modules.
+    a.keeper.gate(false, true, "next");
+    await Bun.sleep(250);
+    const callsWhileActive = runRunningSpy.mock.calls.length;
+    // Must stay bounded by ticks/boundaries, never scaling with the 300+ files in node_modules.
+    expect(callsWhileActive).toBeLessThan(20);
+
+    writeFileSync(stop, "1");
+    expect(await a.end("active")).toEqual({ ...OK, left: "size" });
+    // running() cleared before command-end look, so source was saved with the end.
+    expect(a.has("source")).toBe("edited\n");
+    runRunningSpy.mockRestore();
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain remaining batches");
+    }
+    await alike(a);
+  }, 30_000);
+
+  test("re-checks pause after piece-cut yields before opening files or reading/statting links", async () => {
+    // 1. Deterministic outgoing() checks for all three post-yield disk-access paths.
+    const tmp = await setup();
+    await tmp.place.close();
+    const stateDir = join(tmp.dir, "out-yield-state");
+    mkdirSync(join(stateDir, "bin"), { recursive: true });
+    const tree = new Tree([{ path: tmp.work, dir: tmp.work }], join(stateDir, "bin"));
+    const notices = new Notices();
+    const state = new State(join(stateDir, "state.sqlite"), "d-yield", 0, tmp.work);
+    const files = new Files(state, tree, notices, (p) => hashOf(tree, p), () => []);
+    done.push(() => {
+      notices.close();
+      tree.close();
+      state.close();
+    });
+    await files.first();
+
+    // Case A: PIECE_BYTES yield right before tree.link(path).
+    writeFileSync(join(tmp.work, "a_full.bin"), Buffer.alloc(LIMITS.dataBytes, 0x41));
+    symlinkSync("target-a", join(tmp.work, "b_link"));
+    await files.look(true);
+    let lotNo = files.seal();
+    let paused = false;
+    const deferredA: string[] = [];
+    const linkCallsA: string[] = [];
+    const origLink = Tree.prototype.link;
+    const origStat = Tree.prototype.stat;
+    const origOpen = Tree.prototype.open;
+    let linkSpy = spyOn(Tree.prototype, "link").mockImplementation(function (this: Tree, p) {
+      linkCallsA.push(p);
+      return origLink.call(this, p);
+    });
+    done.push(() => linkSpy.mockRestore());
+    const genA = outgoing(files, tree, { no: lotNo, after: 0, seen: 0 }, {
+      slice: true,
+      pause: (p) => paused && p.endsWith("/b_link"),
+      onPause: (rows) => deferredA.push(...rows.map((r) => `${r.dir}/${r.name}`)),
+    });
+    let piecesA = 0;
+    for (const piece of genA) {
+      if (!piece) continue;
+      piecesA++;
+      if (!piece.message.last && piece.message.entries.some((e) => e.path.endsWith("/a_full.bin"))) paused = true;
+    }
+    linkSpy.mockRestore();
+    expect(piecesA).toBeGreaterThanOrEqual(2);
+    expect(linkCallsA).toEqual([]);
+    expect(deferredA).toEqual([join(tmp.work, "b_link")]);
+
+    // Case B: needsCut(path, row.size) yield right before tree.open(path).
+    rmSync(join(tmp.work, "a_full.bin"));
+    rmSync(join(tmp.work, "b_link"));
+    writeFileSync(join(tmp.work, "c_half.bin"), Buffer.alloc(5_000_000, 0x42));
+    writeFileSync(join(tmp.work, "d_cut.bin"), Buffer.alloc(4_000_000, 0x43));
+    await files.look(true);
+    const afterB = lotNo;
+    lotNo = files.seal();
+    paused = false;
+    const deferredB: string[] = [];
+    const openCallsB: string[] = [];
+    let openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, p) {
+      openCallsB.push(p);
+      return origOpen.call(this, p);
+    });
+    done.push(() => openSpy.mockRestore());
+    const genB = outgoing(files, tree, { no: lotNo, after: afterB, seen: 0 }, {
+      slice: true,
+      pause: (p) => paused && p.endsWith("/d_cut.bin"),
+      onPause: (rows) => deferredB.push(...rows.map((r) => `${r.dir}/${r.name}`)),
+    });
+    for (const piece of genB) {
+      if (!piece) continue;
+      if (!piece.message.last && piece.message.entries.some((e) => e.path.endsWith("/c_half.bin"))) paused = true;
+    }
+    openSpy.mockRestore();
+    expect(openCallsB.filter((p) => p.endsWith("/d_cut.bin"))).toEqual([]);
+    expect(deferredB).toEqual([join(tmp.work, "d_cut.bin")]);
+
+    // Case C: needsCut(path, target.length) yield between tree.link and tree.stat.
+    rmSync(join(tmp.work, "c_half.bin"));
+    rmSync(join(tmp.work, "d_cut.bin"));
+    writeFileSync(join(tmp.work, "e_almost.bin"), Buffer.alloc(LIMITS.dataBytes - 4, 0x44));
+    symlinkSync("long-target-name", join(tmp.work, "f_link"));
+    await files.look(true);
+    const afterC = lotNo;
+    lotNo = files.seal();
+    paused = false;
+    const deferredC: string[] = [];
+    const statCallsC: string[] = [];
+    const emittedLinksC: string[] = [];
+    let statSpy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, p) {
+      statCallsC.push(p);
+      return origStat.call(this, p);
+    });
+    done.push(() => statSpy.mockRestore());
+    const genC = outgoing(files, tree, { no: lotNo, after: afterC, seen: 0 }, {
+      slice: true,
+      pause: (p) => paused && p.endsWith("/f_link"),
+      onPause: (rows) => deferredC.push(...rows.map((r) => `${r.dir}/${r.name}`)),
+    });
+    for (const piece of genC) {
+      if (!piece) continue;
+      for (const e of piece.message.entries) if (e.path.endsWith("/f_link")) emittedLinksC.push(e.path);
+      if (!piece.message.last && piece.message.entries.some((e) => e.path.endsWith("/e_almost.bin"))) paused = true;
+    }
+    statSpy.mockRestore();
+    expect(statCallsC.filter((p) => p.endsWith("/f_link"))).toEqual([]);
+    expect(emittedLinksC).toEqual([]);
+    expect(deferredC).toEqual([join(tmp.work, "f_link")]);
+
+    // 2. End-to-end Place check: active command starts during a needsCut(path, row.size) piece yield -> zero opens on node_modules.
+    const { a, isNm } = await fuseSetup();
+    let cutCmdStarted = false;
+    let cutCmdRunning = false;
+    const gatedTools = new Map<number, boolean>();
+    a.join((head, to) => {
+      if (to === 0 && head.t === "gated") gatedTools.set(head.n as number, !!head.tools);
+      if (
+        to === 0 &&
+        head.t === "lot" &&
+        !head.last &&
+        !cutCmdStarted &&
+        Array.isArray(head.entries) &&
+        (head.entries as Entry[]).some((e) => e.path === a.file("a_fill.bin"))
+      ) {
+        cutCmdStarted = true;
+        cutCmdRunning = true;
+        a.begin("cut_cmd", "sleep 0.25 && echo ok > source_cut");
+      }
+      return undefined;
+    });
+    await seedIgnored(a);
+    for (let i = 0; i < 20 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before cut test");
+    }
+    expect(a.op("install").home).toBe(true);
+
+    // Stage a 3.5 MiB ignored file + symlink in LATER, then write a 5 MiB non-ignored file that sorts before it.
+    a.begin(
+      "make_cut",
+      `set -e
+dd if=/dev/zero bs=100000 count=35 of=${folder}/b_cut.bin 2>/dev/null
+ln -s one ${folder}/b_cut_link`,
+    );
+    expect(await a.end("make_cut")).toEqual({ ...OK, left: "size" });
+    writeFileSync(a.file("a_fill.bin"), Buffer.alloc(5_000_000, 0x45));
+
+    const nmDuringCut: string[] = [];
+    const e2eOpenSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, p) {
+      if (cutCmdRunning && isNm(p)) nmDuringCut.push(`open:${p}`);
+      return origOpen.call(this, p);
+    });
+    const e2eLinkSpy = spyOn(Tree.prototype, "link").mockImplementation(function (this: Tree, p) {
+      if (cutCmdRunning && isNm(p)) nmDuringCut.push(`link:${p}`);
+      return origLink.call(this, p);
+    });
+    done.push(() => {
+      e2eOpenSpy.mockRestore();
+      e2eLinkSpy.mockRestore();
+    });
+
+    const nCut = a.keeper.gate(false, true, "next");
+    await waitFor(() => cutCmdStarted, 5_000, "needsCut piece 0 started cut_cmd");
+    expect(await a.end("cut_cmd")).toEqual({ ...OK, left: "size" });
+    cutCmdRunning = false;
+    e2eOpenSpy.mockRestore();
+    e2eLinkSpy.mockRestore();
+
+    expect(nmDuringCut).toEqual([]);
+    await waitFor(() => a.keeper.gated.has(nCut), 5_000, "paused cut gate answered");
+    expect(gatedTools.get(nCut)).toBe(true);
+    expect(a.has("source_cut")).toBe("ok\n");
+
+    for (let i = 0; i < 20 && !a.op("make_cut").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain after cut pause");
+    }
+    expect(a.op("make_cut").home).toBe(true);
+    expect(a.record.files.get(a.file(`${folder}/b_cut.bin`))?.length).toBe(3_500_000);
+    await alike(a);
+  }, 30_000);
 });

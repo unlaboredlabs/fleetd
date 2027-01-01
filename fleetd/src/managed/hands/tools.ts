@@ -17,7 +17,7 @@ export function toolFolder(work: string, dir: string): string | undefined {
 
 /** Only removed folders have a trailing slash. Git needs it to recognize rules like "node_modules/"
  * once the folder is gone. For existing folders ask about the directory itself, never a child. */
-export async function ignored(work: Root, owner: Owner | undefined, folders: string[]): Promise<Set<string> | undefined> {
+export async function ignored(work: Root, owner: Owner | undefined, folders: string[], local?: Set<string>): Promise<Set<string> | undefined> {
   if (!folders.length) return new Set();
   const input = folders.map((path) => "./" + path.slice(work.path.length + 1) + "\0").join("");
   const as = owner ? ["/usr/bin/setpriv", "--reuid=" + owner.uid, "--regid=" + owner.gid, "--clear-groups", "--"] : [];
@@ -42,7 +42,13 @@ export async function ignored(work: Root, owner: Owner | undefined, folders: str
     for (let i = 0; i + 3 < fields.length; i += 4) {
       const pattern = fields[i + 2]!, name = fields[i + 3]!;
       if (pattern.startsWith("!")) continue;
-      if (!name.endsWith("/")) ignored.add(work.path + name.slice(1));
+      if (!name.endsWith("/")) {
+        const path = work.path + name.slice(1);
+        ignored.add(path);
+        // core.excludesFile can live outside our watched roots. Never reuse that answer.
+        const source = fields[i]!;
+        if (source === ".git/info/exclude" || source === ".gitignore" || (!source.startsWith("/") && !source.startsWith("../") && source.endsWith("/.gitignore"))) local?.add(path);
+      }
       else if (basename(pattern) === basename(name)) slashOnly.push(name.slice(0, -1));
     }
     // "vendor/" rules out tracked children, but not a tracked file named "vendor".

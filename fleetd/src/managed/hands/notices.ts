@@ -17,6 +17,8 @@ const CHANGED = IN.MODIFY | IN.ATTRIB | IN.CLOSE_WRITE | IN.MOVED_FROM | IN.MOVE
 const LET_GO = IN.CLOSE_WRITE | IN.CLOSE_NOWRITE | IN.MOVED_FROM | IN.DELETE;
 const EVERY = CHANGED | IN.OPEN | IN.CLOSE_NOWRITE | IN.ONLYDIR;
 const HEAD = 16;
+export const FOLDER_LIMIT_MS = 10_000;
+const QUIET_MS = 200;
 
 export class Notices {
   readonly #fd = inotify();
@@ -38,8 +40,75 @@ export class Notices {
     return this.#blind;
   }
 
+  /** A lookup alone can keep a removed FUSE directory alive across a replacement. */
+  readonly fuse = new Set<string>();
+
+  #onFuse(path: string): boolean {
+    for (const root of this.fuse) if (path === root || path.startsWith(root + "/")) return true;
+    return false;
+  }
+
+  // Only directories Git already proved wholly ignored, including the index.
+  // Keep the original debt time when another change arrives under the same name.
+  readonly ignored = new Map<string, { first: number; last: number }>();
+  running = () => false;
+  detached = () => false;
+
+  resting(path: string): boolean {
+    if (!this.ignored.size || this.lost || (!this.running() && !this.detached())) return false;
+    for (let at = path; at; at = at.slice(0, at.lastIndexOf("/"))) {
+      const entry = this.ignored.get(at);
+      if (entry) {
+        if (this.running()) return true;
+        const now = Date.now();
+        return now - entry.first < 60_000 || now - entry.last < 5_000;
+      }
+    }
+    return false;
+  }
+
+  get paused(): boolean {
+    if (this.ignored.size) for (const path of this.paths.keys()) if (this.resting(path)) return true;
+    return false;
+  }
+
+  #change(folder: string, name: string, path: string, mask: number, now: number): void {
+    // When rm descends, names in a folder disappear before its own name does.
+    if (mask & (IN.DELETE | IN.MOVED_FROM) && !this.fuse.has(folder) && this.#onFuse(folder)) {
+      this.#foldersChanged.set(folder, { first: this.#foldersChanged.get(folder)?.first ?? now, last: now });
+    }
+    if (!this.ignored.size) return;
+    const rules = name === ".gitignore" || name === ".git" ? folder
+      : (name === "index" || name === "info" || name === "config") && folder.endsWith("/.git") ? folder.slice(0, -5)
+      : name === "exclude" && folder.endsWith("/.git/info") ? folder.slice(0, -10) : undefined;
+    for (const [root, times] of this.ignored) {
+      // A changed rule, new checkout or replacement by a file invalidates the answer.
+      const ruleChanged = rules && (root.startsWith(rules + "/") || rules === root || (name === ".git" && rules.startsWith(root + "/")));
+      const file = path === root && !(mask & IN.ISDIR) && mask & (IN.CREATE | IN.MOVED_TO);
+      const moved = root.startsWith(path + "/") && mask & (IN.MOVED_FROM | IN.MOVED_TO | IN.DELETE);
+      if (ruleChanged || file || moved) {
+        this.ignored.delete(root);
+        this.add(root, NAMED);
+      } else if (path === root || path.startsWith(root + "/")) times.last = now;
+    }
+  }
+
+  get waiting(): boolean {
+    for (const path of this.#foldersChanged.keys()) if (this.#onFuse(path) && !this.resting(path)) return true;
+    return false;
+  }
+
+  queued(path: string): boolean {
+    if (this.#foldersChanged.size) {
+      for (let at = path; at; at = at.slice(0, at.lastIndexOf("/"))) {
+        if (this.#foldersChanged.has(at)) return true;
+      }
+    }
+    return false;
+  }
+
   /** Watches a folder, before what is in it is listed. A folder that moved keeps its watch, and gets its new path here. */
-  watch(path: string, folder: string): boolean {
+  watch(path: string, folder: string, background = false): boolean {
     const wd = watch(this.#fd, folder, EVERY, this.#id);
     if (wd === "gone") {
       // Recheck just this name in case a replacement arrived before the watch.
@@ -51,6 +120,13 @@ export class Notices {
       this.lost = true;
       return false;
     }
+    // A new parent had no watch to tell us which children are being replaced. Give
+    // it one quiet interval to collect their names before even looking them up.
+    if (background && this.#folders.get(wd) !== path && this.#onFuse(path)) {
+      const now = Date.now();
+      this.#foldersChanged.set(path, { first: now, last: now });
+      this.add(path, NAMED);
+    }
     this.#folders.set(wd, path);
     return true;
   }
@@ -60,19 +136,17 @@ export class Notices {
   }
 
   /** Keep notices for the entire subtree while its name is changing. At command end take everything. */
-  take(all: boolean): [string, Change][] {
+  take(all: boolean): [string, Change, boolean][] {
     const now = Date.now();
+    const due = new Set<string>();
     for (const [path, { first, last }] of this.#foldersChanged) {
-      if (all || now - last >= 200 || now - first >= 30_000) this.#foldersChanged.delete(path);
+      if (now - first >= FOLDER_LIMIT_MS && this.#onFuse(path)) due.add(path);
+      if (all || now - last >= QUIET_MS || now - first >= 30_000 || due.has(path)) this.#foldersChanged.delete(path);
     }
-    const ready: [string, Change][] = [];
-    next: for (const [path, change] of this.paths) {
-      if (this.#foldersChanged.size) {
-        for (let at = path; at; at = at.slice(0, at.lastIndexOf("/"))) {
-          if (this.#foldersChanged.has(at)) continue next;
-        }
-      }
-      ready.push([path, change]);
+    const ready: [string, Change, boolean][] = [];
+    for (const [path, change] of this.paths) {
+      if (this.queued(path) || this.resting(path)) continue;
+      ready.push([path, change, due.has(path)]);
       this.paths.delete(path);
     }
     return ready;
@@ -109,6 +183,7 @@ export class Notices {
         if (mask & IN.Q_OVERFLOW) {
           this.lost = true;
           this.#open.clear();
+          this.ignored.clear();
         } else if (mask & IN.IGNORED) this.#folders.delete(wd);
         else {
           const folder = this.#folders.get(wd);
@@ -118,6 +193,7 @@ export class Notices {
           else if (mask & LET_GO) this.#open.delete(`${wd}/${name}`);
           if (folder !== undefined && size && mask & CHANGED) {
             const path = `${folder}/${name}`;
+            if (this.fuse.size) this.#change(folder, name, path, mask, now);
             if (mask & IN.ISDIR && mask & (IN.CREATE | IN.DELETE | IN.MOVED_FROM | IN.MOVED_TO)) {
               this.#foldersChanged.set(path, { first: this.#foldersChanged.get(path)?.first ?? now, last: now });
             }
