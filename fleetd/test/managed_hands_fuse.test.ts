@@ -153,6 +153,38 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
+test.each(["HEAD", "index", "refs/heads/writer"])("a checkout accepts an incoming .git/%s over a rewrite of the same bytes, but keeps a real edit", async (name) => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const rel = `.git/${name}`;
+  const path = h.file(rel);
+  mkdirSync(h.file(".git/refs/heads"), { recursive: true });
+  const original = "ref: refs/heads/writer\n";
+  const detached = "a".repeat(40) + "\n";
+  writeFileSync(path, original);
+  utimesSync(path, 1, 1);
+  // Start with the writer's checkout already on disk. The computer detaches while the box
+  // replaces its copy with identical bytes, after the last scan but before the new files arrive.
+  h.state.set({ indexed: 0 });
+  await h.files.first();
+  h.state.took(1, []);
+  const replace = (text: string) => {
+    writeFileSync(h.file("lock"), text);
+    renameSync(h.file("lock"), path);
+  };
+  replace(original);
+  expect(await h.applyLot([h.entry(rel, detached)], { no: 2, seen: 0 })).toEqual([]);
+  expect(readFileSync(path, "utf8")).toBe(detached);
+
+  // A later timestamp change alone must not block switching back either.
+  utimesSync(path, 2, 2);
+  expect(await h.applyLot([h.entry(rel, original)], { no: 3, seen: 0 })).toEqual([]);
+  const local = "ref: refs/heads/edited\n";
+  replace(local);
+  expect(await h.applyLot([h.entry(rel, detached)], { no: 4, seen: 0 })).toEqual([path]);
+  expect(readFileSync(path, "utf8")).toBe(local);
+});
+
 const mount = process.platform === "linux" && existsSync("/dev/fuse") && Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0;
 test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node ID and generation", () => {
   const home = tempHome();

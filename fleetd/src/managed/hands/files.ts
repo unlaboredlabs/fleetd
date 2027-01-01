@@ -119,6 +119,10 @@ const TURN_MS = 8;
 
 export const pathOf = (row: { dir: string; name: string }): string => `${row.dir}/${row.name}`;
 
+// A checkout can rewrite these without changing which commit or files are checked out.
+// Refusing just HEAD would leave the new index and worktree on the old branch.
+const checkoutFile = (path: string) => /\/\.git\/(?:HEAD$|index$|refs\/)/.test(path);
+
 const kindOf = (st: Stats): Kind | undefined => (st.isFile() ? "file" : st.isDirectory() ? "dir" : st.isSymbolicLink() ? "link" : undefined);
 /** Whether a post-hash `lstat` reflects only unchanged/hydrated metadata for the bytes just hashed. */
 const hydrated = (before: Stats, after: Stats | undefined, kind: Kind, mode: number): after is Stats =>
@@ -740,7 +744,7 @@ export class Files {
       return false;
     }
     const unread = unreadable(was?.held);
-    const touched = !moved && touchedOnly && sameFile && !unread;
+    const touched = !moved && touchedOnly && sameFile && !unread && !checkoutFile(path);
     let contentHash: string | undefined;
     let hashedContent = false;
     const getHash = function* (this: Files): Generator<void, string | undefined> {
@@ -762,6 +766,7 @@ export class Files {
           ((moved && (this.state.meta.closed !== 0 || sameMtime(st.mtimeMs, was!.mtime))) ||
             (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
             sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
+            checkoutFile(path) ||
             (!was!.bytes && path.includes("/.git/objects/")))))
     ) {
       if (hashedContent) {
@@ -850,6 +855,8 @@ export class Files {
       const number = lot();
       next.lot = number;
       if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
+      // The initial walk has no outgoing lot to remember the original bytes for us.
+      if (!number && kind === "file" && checkoutFile(path)) next.hash = (yield* getHash()) ?? null;
       // Its other names have the new bytes too, and no notice says so. During a deferred walk
       // this name can still have its pre-restore inode while another already has the new one.
       if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
@@ -926,7 +933,7 @@ export class Files {
     if (kind === "file") {
       if (there.size !== st.size) return false;
       if (there.ino === st.ino && there.mtime === st.mtimeMs && (there.mtime % 1000 !== 0 || !there.hash)) return true;
-      if (!sameMtime(there.mtime, st.mtimeMs)) return false;
+      if (!sameMtime(there.mtime, st.mtimeMs) && !checkoutFile(path)) return false;
       return (there.size === 0 && sameMtimeProof(there.mtime, st.mtimeMs, there.ctime, st.ctimeMs)) || (!!there.hash && (yield* hashAt(this.tree, at)) === there.hash);
     }
     if (kind === "link") {
