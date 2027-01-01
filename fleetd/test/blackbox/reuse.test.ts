@@ -187,6 +187,11 @@ test.each([
   ["its own folder in /proc by another spelling", "cd ../shared && cat /proc//self/cwd/word.txt"],
   ["a folder it has open, from /proc", "exec 9< ../shared; cd /proc && cat self/fd/9/word.txt"],
   ["a link to a program's own folder", "ln -s /proc/self/cwd $TMPDIR/l && cd ../shared && cat $TMPDIR/l/word.txt"],
+  ["a folder that is its standard input", "cat /dev/stdin/word.txt 0< ../shared"],
+  ["a folder that is its standard error", "cat /dev/stderr/word.txt 2< ../shared"],
+  ["a link in /dev/shm", 'l=$(mktemp -u /dev/shm/reuse-XXXXXX); ln -s "$PWD/../shared" $l; cat $l/word.txt; rm $l'],
+  ["the folders above its own thread's in /proc", "cd ../shared && cat /proc/thread-self/../../cwd/word.txt"],
+  ["a link to its own thread's folder", "ln -s /proc/thread-self $TMPDIR/l && cd ../shared && cat $TMPDIR/l/../../cwd/word.txt"],
 ])("a file read through %s is one it read", async (_, how) => {
   const { read } = await reads(how);
   if ("why" in read) throw new Error(read.why);

@@ -301,7 +301,7 @@ static void listed(struct thread *t, const char *path) {
 
 /** Folders no link leads from into <folder>. */
 static int system_path(const char *path) {
-  static const char *const all[] = {"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys", "/dev"};
+  static const char *const all[] = {"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys"};
   for (size_t i = 0; i < sizeof all / sizeof *all; i++)
     if (below(path, all[i])) return 1;
   return 0;
@@ -322,7 +322,7 @@ static int text(pid_t tid, uint64_t from, char *to) {
 
 /** `path` goes through one of /proc's links to where a program is or a file it has open. */
 static int leads_out(const char *path) {
-  return below(path, "/dev/fd") || (below(path, "/proc") && (strstr(path, "/cwd") || strstr(path, "/root") || strstr(path, "/fd/")));
+  return below(path, "/proc") && (strstr(path, "/cwd") || strstr(path, "/root") || strstr(path, "/fd/"));
 }
 
 static int goes_up(const char *path) {
@@ -357,7 +357,9 @@ static int link_of(char *to, struct thread *t, const char *on) {
   char path[LONG], named[LONG];
   const char *own = below(on, "/proc/self"), *thread = below(on, "/proc/thread-self");
   errno = EINVAL;
-  if ((own && !*own) || (thread && !*thread)) return 0;
+  if (own && !*own) return 0;
+  // Unlike /proc/self, which is one folder below /proc, this is three.
+  if (thread && !*thread) return snprintf(to, LONG, "self/task/%d", t->tid) > 0;
   if (own || thread) {
     // A sandbox may count its threads from 1 again.
     if (t->elsewhere && own && strncmp(own, "task/", 5) == 0 && leads_out(on)) put('u', "a thread of a sandbox, by its number");
