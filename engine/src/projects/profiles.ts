@@ -27,7 +27,7 @@ import type { Seams } from "./seams.ts";
 import { projectGet } from "./store.ts";
 import { leadProfileChanged, profileChanged, switchDue } from "../leads/fresh.ts";
 import { leadGet } from "../leads/lead_wakes.ts";
-import { isModelServed, type ServedModels, servedModels } from "./models.ts";
+import { isModelServed, unservedReason, type ServedModels, servedModels } from "./models.ts";
 import { aiPage, autoModelFor, isPinned, offering, pickProfile, picksOf, profileFor, profileOf, runsOn, setPick } from "./picks.ts";
 
 export const PROFILES_MAX = 50;
@@ -36,6 +36,8 @@ export const PROFILES_MAX = 50;
 export const BUILTIN_MODELS: [string, string][] = [
   ["claude-opus-5-6", "Claude Opus 5.6"],
   ["claude-opus-5-5", "Claude Opus 5.5"],
+  ["claude-mythos-5-2", "Claude Mythos 5.2"],
+  ["claude-fable-5-2", "Claude Fable 5.2"],
   ["claude-fable-5-1", "Claude Fable 5.1"],
   ["claude-sonnet-5-6", "Claude Sonnet 5.6"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
@@ -51,7 +53,9 @@ export const BUILTIN_MODELS: [string, string][] = [
 export const ANTIGRAVITY_MODELS: [string, string][] = [
   ["gemini-4-neon", "Gemini 4 Neon (Antigravity)"],
   ["gemini-4-argon", "Gemini 4 Argon (Antigravity)"],
+  ["gemini-helium", "Gemini Helium (Antigravity)"],
   ["gemini-4-hydrogen", "Gemini 4 Hydrogen (Antigravity)"],
+  ["gemini-4-carbon", "Gemini 4 Carbon (Antigravity)"],
   ["gemini-3.8-flash", "Gemini 3.8 Flash (Antigravity)"],
 ];
 const antigravityModels = (): ProfileModel[] => ANTIGRAVITY_MODELS.map(([id, name]) => ({ id, displayName: name, fast: false }) as ProfileModel);
@@ -289,7 +293,7 @@ export async function modelsServed(seams: Seams, service: Service, team: string)
     seams.claude.models(service, team).then((r) => r ?? builtinModels()),
     servedModels(service, team, { providers: ["google", "openai", "xai"] }),
   ]);
-  const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
+  const google = antigravityModels().filter((m) => unservedReason(m.id, served) === undefined);
   const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
   const grok = catalogOf("xai", served.xai && [...served.xai]).map(({ id, name }) => ({ id, displayName: `${name} (Grok Build)`, fast: false }));
   return [[[...claude, ...google, ...openai, ...grok], from], served];
