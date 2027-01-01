@@ -102,6 +102,9 @@ jobs:
     # Electron, so the Electron binary isn't needed here.
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     defaults:
@@ -111,16 +114,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # The merge train's run, or the pull request's, checked these very files.
+      - id: passed
+        uses: ./.github/actions/passed
+        with:
+          job: desktop
+          reuse: ${{ vars.TEST_REUSE }}
+      - if: steps.passed.outputs.start == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - uses: actions/setup-node@v7
+      - if: steps.passed.outputs.start == 'true'
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: Typecheck and unit tests (parallel)
+      - if: steps.passed.outputs.start == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.passed.outputs.start == 'true'
+        name: Typecheck and unit tests (parallel)
         run: |
           logs="$RUNNER_TEMP/desktop-check"
           mkdir -p "$logs"

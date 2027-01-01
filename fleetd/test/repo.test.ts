@@ -2,7 +2,7 @@
 // .fleetd/regenerate.json is one the train can run, and no workflow gates on the label or leaves a check to a PR's head.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { JOBS } from "../scripts/reuse/jobs.ts";
 import { MOST } from "../scripts/reuse/plan.ts";
@@ -150,4 +150,11 @@ test("no workflow gates on the label or leaves a check to each PR's own head, an
   expect(batchSkipped(files)).toEqual([]);
   const jobs = jobChecks(files);
   for (const name of settings.fastChecks) expect(jobs.some((j) => gatedName(j, name)) ? name : `${name}: ${jobs.join(", ")}`).toBe(name);
+});
+
+test("an action of ours reads no variable or secret itself: GitHub gives it only what its caller passes", () => {
+  const folder = join(WORKFLOWS, "../actions");
+  const files = readdirSync(folder).map((name) => join(folder, name, "action.yml")).filter((path) => existsSync(path));
+  expect(files.length).toBeGreaterThan(3);
+  expect(files.filter((path) => /\$\{\{[^}]*\b(?:vars|secrets)\./.test(readFileSync(path, "utf8")))).toEqual([]);
 });
