@@ -37,7 +37,7 @@ class Run {
       addDirs: [],
       mcpServers: agy.mcpServers(JSON.stringify({ mcpServers: { fleetd: { type: "stdio", command: "fleetd", args: ["agent-mcp"], env: { FLEETD_THREAD_ID: "s1" } } } })),
       systemPrompt: "You are a fleetd agent.",
-      model: "gemini-4-argon",
+      model: "gemini-4-carbon",
       effort: "medium",
       approval: false,
       deny: [],
@@ -79,6 +79,26 @@ class Run {
 }
 
 const of = <K extends string>(events: RunnerEvent[], key: K) => events.filter((e): e is Extract<RunnerEvent, Record<K, unknown>> => typeof e === "object" && key in e);
+
+test("Helium runs at xhigh on a Google sign-in and never falls back to Neon on a key", async () => {
+  for (const auth of [{ kind: "signin" }, { kind: "key", key: "team-key" }] as const) {
+    const run = new Run();
+    const spec = agy.spec({ ...run.spec(), auth, role: "worker", mcpConfig: "{}", model: "gemini-helium", effort: "xhigh" });
+    await run.start(spec, auth.kind === "key" ? { GEMINI_API_KEY: auth.key } : {});
+    try {
+      const { outcome } = await run.turn("r1", "hi");
+      if (auth.kind === "signin") {
+        expect(outcome).toEqual({ Completed: { text: "hello" } });
+        expect(run.requests().filter(m => m.method === "session/set_config_option").map(m => m.params.value)).toEqual(["gemini-helium", "xhigh"]);
+      } else {
+        expect(outcome).toMatchObject({ Failed: { message: expect.stringContaining("cannot confirm gemini-helium") } });
+        expect(run.requests().some(m => m.method === "session/prompt")).toBe(false);
+      }
+    } finally {
+      await run.end();
+    }
+  }
+});
 
 test("agy's give-up notice ends the turn Failed as a network failure, its text kept; the next turn completes", async () => {
   const run = await Run.fresh({}, { GEMINI_API_KEY: "team-key" });
@@ -142,28 +162,28 @@ test("agy's run_workflow is refused when it asks, even where the hub allows ever
 });
 
 test("an install takes Google's manifest, checks the payload's sha512 and refuses one that doesn't match", async () => {
-  const payload = new TextEncoder().encode("#!/bin/sh\necho 1.6.4\n");
+  const payload = new TextEncoder().encode("#!/bin/sh\necho 1.6.7\n");
   const sha512 = new Bun.CryptoHasher("sha512").update(payload).digest("hex");
   const target = join(root, "bin", "agy");
   const get = (bad: boolean) => async (url: string) =>
-    url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.4", url: "https://dl.devbox.example/agy", sha512: bad ? "0" : sha512 })) : payload;
+    url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.7", url: "https://dl.devbox.example/agy", sha512: bad ? "0" : sha512 })) : payload;
   await expect(agy.install(get(true), target)).rejects.toThrow("doesn't match its checksum");
   expect(existsSync(target)).toBe(false);
   expect(await agy.install(get(false), target)).toBe(target);
-  expect(await agy.version(target)).toBe("1.6.4");
-  expect(agy.versionOk("1.6.4")).toBe(true);
+  expect(await agy.version(target)).toBe("1.6.7");
+  expect(agy.versionOk("1.6.7")).toBe(true);
   expect(agy.versionOk("1.4.9")).toBe(false);
 });
 
 test("agents that start together on a machine without agy each get it, from an archive or a plain file", async () => {
   const from = join(root, "packed");
   mkdirSync(from);
-  const program = Buffer.concat([Buffer.from("#!/bin/sh\necho 1.6.4\nexit 0\n"), Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))]);
+  const program = Buffer.concat([Buffer.from("#!/bin/sh\necho 1.6.7\nexit 0\n"), Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))]);
   writeFileSync(join(from, "antigravity"), program);
   Bun.spawnSync(["tar", "-czf", join(from, "agy.tar.gz"), "-C", from, "antigravity"]);
   for (const [name, payload] of [["agy.tar.gz", readFileSync(join(from, "agy.tar.gz"))], ["agy", program]] as const) {
     const sha512 = new Bun.CryptoHasher("sha512").update(payload).digest("hex");
-    const get = async (url: string) => (url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.4", url: `https://dl.devbox.example/${name}`, sha512 })) : payload);
+    const get = async (url: string) => (url.endsWith(".json") ? new TextEncoder().encode(JSON.stringify({ version: "1.6.7", url: `https://dl.devbox.example/${name}`, sha512 })) : payload);
     const target = join(root, `together-${name}`, "agy");
     const installs = await Promise.allSettled([agy.install(get, target), agy.install(get, target), agy.install(get, target)]);
     expect(installs.map((i) => (i.status === "fulfilled" ? i.value : String(i.reason)))).toEqual([target, target, target]);

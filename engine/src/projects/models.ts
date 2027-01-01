@@ -17,7 +17,7 @@
 import { accountKey } from "fleetd/hub/claude_accounts/setup";
 import { GrokLists, holder, holders, type Holder } from "fleetd/hub/projects/grok_models";
 import type { AiCompany, ClaudeAccount, ProfileModel } from "fleetd/contracts";
-import { COMPANIES, GROK_5_BETA, type ServedModels } from "fleetd/shared/ai_models";
+import { COMPANIES, GEMINI_KEY, GROK_5_BETA, type ServedModels } from "fleetd/shared/ai_models";
 import { CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { ApiModel } from "fleetd/shared/sessions";
 import { isoMs } from "fleetd/hub/store/time";
@@ -279,6 +279,7 @@ export function cachedServed(service: Service, team: string): ServedModels {
   const map = servedCaches(service).get(team);
   const out: ServedModels = {};
   for (const [provider, cache] of map ?? []) if (cache.models !== undefined) out[provider] = cache.models;
+  if (map?.has("google")) out[GEMINI_KEY] = true;
   grokTeams(service).get(team)?.includeBeta(out);
   return out;
 }
@@ -491,6 +492,7 @@ export async function servedModels(
     }),
     ...signins.map(h => checkGrok(service, team, h, opts?.checked ? undefined : waitMs)),
   ]);
+  if (keys.has("google")) out[GEMINI_KEY] = true;
   grokTeams(service).get(team)?.includeBeta(out, signins);
   return out;
 }

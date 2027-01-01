@@ -33,7 +33,7 @@
 // - The chat still says the lead works: a reply isn't the turn's end.
 import { createHash } from "node:crypto";
 import type { ChatMessage, ProjectRef } from "fleetd/contracts";
-import { answerMarker, bubbleMarker, markAnswers } from "fleetd/hub/chat/answers";
+import { answerMarker, bubbleMarker, markAnswers, waitHint } from "fleetd/hub/chat/answers";
 import { leadText } from "fleetd/hub/chat/history";
 import { parts as partsOf, unshown } from "fleetd/hub/chat/parts";
 import { asksQuestion } from "fleetd/hub/chat/rules";
@@ -41,7 +41,7 @@ import type { LeadCall, LeadCaller } from "fleetd/hub/lead_calls/types";
 import { ToolError } from "fleetd/shared/errors";
 import { LEAD_CALLS as PIN_LEAD_CALLS } from "fleetd/shared/wire_tags";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { eventsFirst, type Service, type Tx } from "../area.ts";
+import { eventsFirst, perInstance, type Service, type Tx } from "../area.ts";
 import { ensureChat } from "../chat/flow.ts";
 import { add, bySource, state, tellState } from "../chat/messages.ts";
 import { ports as chatPorts } from "../chat/ports.ts";
@@ -84,15 +84,17 @@ const notWaiting = (message: string) => new ToolError("invalid", message, "Answe
 /**
  * The person's messages in `r`'s chat no lead message answers yet, oldest first (ids `m<n>`): not held for a start,
  * not to another bot, not history; with whether the model was handed each (`queued` is not), and whether it is the
- * turn's (`bound`): one of `ids`. Those come before the newest others, however many wait.
+ * turn's (`bound`): one of `ids`. Those come before the newest others, however many wait. Only the turn's unless
+ * `others`: looking for an answer to every message of a long chat takes seconds.
  */
-async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: string; handed: boolean; bound: boolean }[]> {
-  const rows = await tx<{ id: string; seq: number; handed: boolean; bound: boolean }[]>`
-    select h.data ->> 'messageId' as id, h.seq::float8 as seq, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed,
+async function unanswered(tx: Tx, r: ProjectRef, ids: string[], others: boolean): Promise<{ id: string; at: string | null; handed: boolean; bound: boolean }[]> {
+  const rows = await tx<{ id: string; at: string | null; seq: number; handed: boolean; bound: boolean }[]>`
+    select h.data ->> 'messageId' as id, h.data ->> 'createdAt' as at, h.seq::float8 as seq, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed,
       h.data ->> 'messageId' = any(${tx.array(ids, "text")}) as bound
     from chat_messages h
     where h.machine_id = ${r.machineId} and h.project_id = ${r.projectId}
       and h.data ->> 'author' = 'human' and h.data -> 'history' is null and h.held = 0
+      ${others ? tx`` : tx`and h.n = any(${tx.array(ids.map((id) => (/^m[1-9]\d{0,15}$/.test(id) ? Number(id.slice(1)) : 0)), "int8")})`}
       and not (h.data -> 'mentionFrom' is null and coalesce(jsonb_typeof(h.data -> 'mentions') = 'array' and jsonb_array_length(h.data -> 'mentions') > 0, false))
       and not exists (
         select 1 from chat_messages l where l.machine_id = h.machine_id and l.project_id = h.project_id and l.seq > h.seq
@@ -105,10 +107,11 @@ async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: s
 
 /**
  * The lead's running turn on `threadId` (`turn`: its active run, the one its texts are written to, keying its replies;
- * `runs`: all of them) and the person's messages a reply in it may answer, oldest first; undefined when no turn of the
- * lead's runs.
+ * `runs`: all of them) and the person's messages a reply in it may answer, oldest first, with when each was written
+ * (`at`, by `ids`' order); undefined when no turn of the lead's runs. `boundOnly`: a recovery's too are only those
+ * its run names, never the whole chat's.
  */
-export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: string): Promise<{ turn: string; runs: string[]; ids: string[] } | undefined> {
+export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: string, boundOnly = false): Promise<{ turn: string; runs: string[]; ids: string[]; at: (string | null)[] } | undefined> {
   const turn = await active(tx, r, threadId, via);
   if (!turn) return undefined;
   const inputRuns = [...turn.ids, ...turn.prior];
@@ -118,9 +121,18 @@ export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: st
   // of the send of each: one whose first turn was never recorded still shows queued. `sent`: the message a switch
   // sent them with, the turn's too.
   const bound = inputs.flatMap(({ origin }) => (origin.kind === "chat" ? origin.messageIds : origin.kind === "unknown" ? [...origin.asked ?? [], ...origin.sent ?? []] : []));
-  const recovery = inputs.some(({ run_id, origin }) => origin.kind === "unknown" && turn.ids.includes(run_id));
-  const ids = (await unanswered(tx, r, bound)).filter((m) => m.bound || (recovery && m.handed)).map((m) => m.id);
-  return { turn: turn.run, runs: turn.ids, ids };
+  const recovery = !boundOnly && inputs.some(({ run_id, origin }) => origin.kind === "unknown" && turn.ids.includes(run_id));
+  const waiting = (await unanswered(tx, r, bound, recovery)).filter((m) => m.bound || (recovery && m.handed));
+  return { turn: turn.run, runs: turn.ids, ids: waiting.map((m) => m.id), at: waiting.map((m) => m.at) };
+}
+
+/** The messages a tool result already said wait, on this instance. */
+const hinted = perInstance(() => new Set<string>());
+
+/** What a tool result of the lead's adds while the person waits for a first word in its running turn (the hub's `waitHint`). */
+export async function personWaiting(service: Service, team: string, { projectRef: r, threadId, via }: LeadCaller): Promise<string | undefined> {
+  const now = threadId === undefined ? undefined : await service.db.transaction(team, (tx) => eligible(tx, r, threadId, via, true));
+  return now && waitHint(hinted(service), `${team}/${r.machineId}/${r.projectId}`, now.ids.map((id, i) => ({ id, sinceMs: Date.parse(now.at[i] ?? "") })), service.clock.now());
 }
 
 /** `reply`: posts the lead's answer to a waiting person now; refused unless it is the lead's and someone waits. */

@@ -4,6 +4,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
+import { WAIT_HINT_MS } from "../src/hub/chat/answers.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
@@ -367,4 +368,43 @@ test("a card that didn't show: a reply answers it to the bot in the same turn, a
 
   await finish([a.run], `The page is up:\n\n${card}`);
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("block 1 didn't show") } as never]);
+});
+
+test("a lead's tool result says once who still waits for a first word after eight seconds", async () => {
+  const { hub, say, reply, clock } = setup();
+  leadCalls(hub).register("checklist", () => ({ items: [] }));
+  leadCalls(hub).register("attachment_read", () => ({ bytes: 1 }));
+  leadCalls(hub).register("task_list", () => ({ message: "Nothing yet." }));
+  const tool = async (from = thread.threadId) => {
+    const sent = await leadCalls(hub).answer(bot.machineId, { id: "t", cwd: "/srv/shop", threadId: from, call: { op: "checklist", action: "list" } } as never);
+    return (sent as { result: Record<string, unknown> }).result;
+  };
+  const a = await say("Add a dark mode");
+  steered(hub, [a.run]);
+  clock.ms += WAIT_HINT_MS - 1;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  clock.ms += 1;
+  // A file's result is put in other words before the lead reads it, and of one with a message it reads only that: the
+  // line waits for one that reaches it.
+  for (const call of [{ op: "attachment_read", attachmentId: "F1" }, { op: "task_list" }]) {
+    const sent = await leadCalls(hub).answer(bot.machineId, { id: call.op, cwd: "/srv/shop", threadId: thread.threadId, call } as never);
+    expect(sent).toHaveProperty("result");
+    expect(sent).not.toHaveProperty("result.personWaiting");
+  }
+  expect(await tool()).toMatchObject({ items: [], personWaiting: expect.stringContaining(`[${a.message.messageId}]`) });
+  // Once per message, however long the look-up goes on.
+  clock.ms += WAIT_HINT_MS * 10;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  expect(await reply("I'll add a dark mode that follows the system setting, and start an agent on it now.")).not.toHaveProperty("result.personWaiting");
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+
+  // A newer message counts from when it was written, and one the model hasn't taken yet isn't named.
+  const b = await say("And what's blocked?");
+  clock.ms += WAIT_HINT_MS;
+  steered(hub, [a.run], [b.run]);
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  steered(hub, [a.run, b.run]);
+  const hint = (await tool()).personWaiting;
+  expect(hint).toContain(`[${b.message.messageId}]`);
+  expect(hint).not.toContain(`[${a.message.messageId}]`);
 });

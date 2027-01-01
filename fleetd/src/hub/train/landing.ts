@@ -71,7 +71,7 @@ function asked(t: Train, change: Change): Asked | undefined {
  * it is the train's own: merged as checked, or not (`stray`). `unread` while that can't be told: it counts as neither,
  * and nothing else of its repo merges. `none`: the train had asked for no merge at this head.
  */
-export async function proven(t: Train, change: Change): Promise<"none" | "settled" | "unread"> {
+export async function proven(t: Train, change: Change, body: string | null | undefined): Promise<"none" | "settled" | "unread"> {
   const base = asked(t, change);
   if (!base) return "none";
   const { changeId, repo, prNumber, headSha } = change;
@@ -91,7 +91,7 @@ export async function proven(t: Train, change: Change): Promise<"none" | "settle
   else {
     // The train's own merge, its watch not begun.
     await watchFinished(t, repo, base.ref, landing.sha, change.prUrl, headSha);
-    await t.finishMerged(change, landing.sha);
+    await t.finishMerged(change, landing.sha, body);
     answered(t, change);
   }
   return "settled";

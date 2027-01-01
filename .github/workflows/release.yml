@@ -40,6 +40,6 @@ jobs:
       wait-for-ci: true
     permissions:
       contents: write
-      # build-release.yml's ci job reads CI's run on the commit.
-      actions: read
+      # build-release.yml's publish job reads CI's run on the commit. It asks for write, which only edge's builds use.
+      actions: write
     secrets: inherit
