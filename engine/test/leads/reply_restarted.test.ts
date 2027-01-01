@@ -1,16 +1,19 @@
 // A lead started again reads the person's unanswered messages in its first turn and may answer them there mid-turn,
 // also one whose own send never showed as taken. A message still on its way to the model stays refused.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { WAIT_HINT_MS } from "fleetd/hub/chat/answers";
 import { add } from "../../src/chat/messages.ts";
 import type { Instance } from "../../src/instance.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
+import { answer, leadOps } from "../../src/leads/calls.ts";
 import { reply } from "../../src/leads/reply.ts";
 import { bindRun } from "../../src/leads/requester.ts";
 import { restart } from "../../src/leads/start.ts";
 import { asTeam, project, startTeamPair, stopCluster, type TestDb } from "../harness.ts";
 import { caughtUp } from "./turn.ts";
 
-const clock = { now: () => Date.UTC(2031, 4, 6, 7, 8, 9) };
+let now = Date.UTC(2031, 4, 6, 7, 8, 9);
+const clock = { now: () => now };
 const R = { machineId: "m1", projectId: "p1" };
 
 let db: TestDb;
@@ -58,11 +61,20 @@ test("a lead started again answers mid-turn what its first turn lists as unanswe
     await tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data, tracked) values ('m1', 'th-new', 'p1', '', ${{ status: "running" }}::jsonb, ${tracked}::jsonb)
       on conflict (team_id, machine_id, thread_id) do update set data = excluded.data, tracked = excluded.tracked`;
   });
+  // A tool result says who waits once they have waited a while, and no more after a reply.
+  leadOps(one.service).set("checklist", async () => ({ items: [] }));
+  const tool = async () => ((await answer(one.service, a, "m1", { id: "t", cwd: "/work/p1", threadId: "th-new", call: { op: "checklist" } } as never)) as { result: Record<string, unknown> }).result;
+  now += WAIT_HINT_MS - 1;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  now += 1;
+  expect((await tool()).personWaiting).toContain(`[${first}] [${second}].`);
   const later = await queued("th-new", "And the price?");
   // However many wait behind them.
   for (let n = 0; n < 49; n++) await queued("th-new", `Waiting ${n}`);
   await expect(say(`[${later}] Ten.`)).rejects.toMatchObject({ reason: "not_waiting" });
   await say(`[${first}] [${second}] Yes, it runs again.`);
+  now += WAIT_HINT_MS;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
   const answers = await asTeam(db, a, (tx) => tx<{ ids: string[] }[]>`select data -> 'addressed' as ids from chat_messages where data ->> 'author' = 'lead'`);
   expect(answers.map(({ ids }) => ids)).toEqual([[first, second]]);
 });

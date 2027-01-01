@@ -1,13 +1,14 @@
 // The chat's lead calls: the lead's `nudge`, and its `reply`: an answer to a waiting person posted mid-turn. Reading back
 // through the chat (`chat_search`, `chat_read`) is project_lead/recall.ts.
-import type { ChatMessage } from "../../shared/contracts.ts";
+import type { ChatMessage, ProjectRef } from "../../shared/contracts.ts";
 import { ToolError } from "../../shared/errors.ts";
 import type { Hub } from "../api/hub.ts";
 import { leadCalls, type LeadCaller } from "../leads/seams.ts";
 import { leadThread, settleConnects } from "./flow.ts";
 import { unanswered } from "../leads/recap.ts";
 import { turnMessages } from "../leads/inputs.ts";
-import { addressedIds, answerMarker } from "./answers.ts";
+import { parseMs } from "../store/time.ts";
+import { addressedIds, answerMarker, waitHint } from "./answers.ts";
 import { leadSource, leadText, replyHash, replySource, replyWords } from "./history.ts";
 import { chat } from "./index.ts";
 import { parts as partsOf, unshown } from "./parts.ts";
@@ -41,6 +42,34 @@ const REPLY_ROWS = 200;
 
 const notWaiting = (message: string) => new ToolError("invalid", message, "If this is refused, answer in your final text.", "not_waiting");
 
+/** The project's newest chat, and the person's messages of the running turn (`messageIds`) no lead message answers, oldest first. */
+function waitingIn(hub: Hub, r: ProjectRef, messageIds: string[]): { recent: ChatMessage[]; waiting: ChatMessage[] } {
+  const recent = hub.db
+    .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
+      r.machineId,
+      r.projectId,
+      REPLY_ROWS,
+    ])
+    .map((row) => JSON.parse(row.data) as ChatMessage);
+  const open = unanswered(recent);
+  // The turn's messages, and those a Send Now among them pushed aside: the lead read those in an earlier turn.
+  const held = new Set(messageIds);
+  for (const m of recent) if (messageIds.includes(m.messageId)) for (const id of m.interrupted ?? []) held.add(id);
+  // Oldest first, as the person wrote them.
+  const waiting = recent.filter((m) => open.has(m.messageId) && held.has(m.messageId)).reverse();
+  return { recent, waiting };
+}
+
+/** What a tool result of the lead's adds while the person waits for a first word in its running turn (`waitHint`). */
+export function personWaiting(hub: Hub, { projectRef: r, threadId, via }: LeadCaller): string | undefined {
+  const thread = leadThread(hub, r);
+  if (!thread || threadId !== thread.threadId || (via !== undefined && via !== thread.machineId)) return undefined;
+  const turn = turnMessages(hub, r, thread);
+  if (!turn?.messageIds.length) return undefined;
+  const { waiting } = waitingIn(hub, r, turn.messageIds);
+  return waitHint(waiting.map((m) => ({ id: m.messageId, sinceMs: parseMs(m.createdAt) ?? Infinity })), hub.clock.now());
+}
+
 /**
  * The lead's `reply`: its answer to the person, posted now while its turn goes on, as a final text would be (leadText;
  * opening `[m12]`s become the bubble's quote). Only the bot's current lead session calls it, mid-turn, and it answers only
@@ -67,19 +96,7 @@ export function reply(hub: Hub, caller: LeadCaller, call: Record<string, unknown
   // The same call again (its resend is answered by callId first) is the bubble it posted.
   const posted = named && c.bySource(r, replySource(thread.threadId, turn.turn, text, named));
   if (posted) return { messageId: posted.messageId, next: REPLY_NEXT };
-  const recent = hub.db
-    .all<{ data: string }>("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND held = 0 ORDER BY seq DESC LIMIT ?3", [
-      r.machineId,
-      r.projectId,
-      REPLY_ROWS,
-    ])
-    .map((row) => JSON.parse(row.data) as ChatMessage);
-  const open = unanswered(recent);
-  // The turn's messages, and those a Send Now among them pushed aside: the lead read those in an earlier turn.
-  const held = new Set(turn.messageIds);
-  for (const m of recent) if (turn.messageIds.includes(m.messageId)) for (const id of m.interrupted ?? []) held.add(id);
-  // Oldest first, as the person wrote them.
-  const waiting = recent.filter((m) => open.has(m.messageId) && held.has(m.messageId)).reverse();
+  const { recent, waiting } = waitingIn(hub, r, turn.messageIds);
   // Unmarked words this turn already posted: with nothing left waiting, the same call again gets that bubble; with a
   // newer message waiting, which one they answer is the lead's to say, so they never post for it unasked nor read as posted.
   const row = named

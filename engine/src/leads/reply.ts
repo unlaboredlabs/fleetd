@@ -33,7 +33,7 @@
 // - The chat still says the lead works: a reply isn't the turn's end.
 import { createHash } from "node:crypto";
 import type { ChatMessage, ProjectRef } from "fleetd/contracts";
-import { answerMarker, bubbleMarker, markAnswers } from "fleetd/hub/chat/answers";
+import { answerMarker, bubbleMarker, markAnswers, waitHint } from "fleetd/hub/chat/answers";
 import { leadText } from "fleetd/hub/chat/history";
 import { parts as partsOf, unshown } from "fleetd/hub/chat/parts";
 import { asksQuestion } from "fleetd/hub/chat/rules";
@@ -86,9 +86,9 @@ const notWaiting = (message: string) => new ToolError("invalid", message, "Answe
  * not to another bot, not history; with whether the model was handed each (`queued` is not), and whether it is the
  * turn's (`bound`): one of `ids`. Those come before the newest others, however many wait.
  */
-async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: string; handed: boolean; bound: boolean }[]> {
-  const rows = await tx<{ id: string; seq: number; handed: boolean; bound: boolean }[]>`
-    select h.data ->> 'messageId' as id, h.seq::float8 as seq, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed,
+async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: string; at: string | null; handed: boolean; bound: boolean }[]> {
+  const rows = await tx<{ id: string; at: string | null; seq: number; handed: boolean; bound: boolean }[]>`
+    select h.data ->> 'messageId' as id, h.data ->> 'createdAt' as at, h.seq::float8 as seq, coalesce(h.data ->> 'delivery', '') <> 'queued' as handed,
       h.data ->> 'messageId' = any(${tx.array(ids, "text")}) as bound
     from chat_messages h
     where h.machine_id = ${r.machineId} and h.project_id = ${r.projectId}
@@ -105,10 +105,10 @@ async function unanswered(tx: Tx, r: ProjectRef, ids: string[]): Promise<{ id: s
 
 /**
  * The lead's running turn on `threadId` (`turn`: its active run, the one its texts are written to, keying its replies;
- * `runs`: all of them) and the person's messages a reply in it may answer, oldest first; undefined when no turn of the
- * lead's runs.
+ * `runs`: all of them) and the person's messages a reply in it may answer, oldest first, with when each was written
+ * (`at`, by `ids`' order); undefined when no turn of the lead's runs.
  */
-export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: string): Promise<{ turn: string; runs: string[]; ids: string[] } | undefined> {
+export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: string): Promise<{ turn: string; runs: string[]; ids: string[]; at: (string | null)[] } | undefined> {
   const turn = await active(tx, r, threadId, via);
   if (!turn) return undefined;
   const inputRuns = [...turn.ids, ...turn.prior];
@@ -119,8 +119,14 @@ export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: st
   // sent them with, the turn's too.
   const bound = inputs.flatMap(({ origin }) => (origin.kind === "chat" ? origin.messageIds : origin.kind === "unknown" ? [...origin.asked ?? [], ...origin.sent ?? []] : []));
   const recovery = inputs.some(({ run_id, origin }) => origin.kind === "unknown" && turn.ids.includes(run_id));
-  const ids = (await unanswered(tx, r, bound)).filter((m) => m.bound || (recovery && m.handed)).map((m) => m.id);
-  return { turn: turn.run, runs: turn.ids, ids };
+  const waiting = (await unanswered(tx, r, bound)).filter((m) => m.bound || (recovery && m.handed));
+  return { turn: turn.run, runs: turn.ids, ids: waiting.map((m) => m.id), at: waiting.map((m) => m.at) };
+}
+
+/** What a tool result of the lead's adds while the person waits for a first word in its running turn (the hub's `waitHint`). */
+export async function personWaiting(tx: Tx, { projectRef, threadId, via }: LeadCaller, nowMs: number): Promise<string | undefined> {
+  const now = threadId === undefined ? undefined : await eligible(tx, projectRef, threadId, via);
+  return now && waitHint(now.ids.map((id, i) => ({ id, sinceMs: Date.parse(now.at[i] ?? "") })), nowMs);
 }
 
 /** `reply`: posts the lead's answer to a waiting person now; refused unless it is the lead's and someone waits. */

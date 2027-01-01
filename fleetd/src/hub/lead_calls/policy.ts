@@ -37,6 +37,8 @@ export const WORKER_OPS: readonly string[] = [
   // A writer's helper (tasks/helpers.ts): a read task with no fleetd tools, so it goes no deeper.
   "helper_start",
 ];
+/** Whether a lead's call's result may say that the person waits: not its words to them, nor a call its node makes. */
+export const saysWaiting = (op: string): boolean => op !== "reply" && op !== "nudge" && op !== "monitor_wake" && !NODE_OPS.includes(op);
 /** The calls a task's node makes for it: its browser sessions (node/browser), and a project's purchases in them. */
 export const NODE_OPS: readonly string[] = [
   "browser_session",

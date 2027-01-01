@@ -4,6 +4,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { failedHeld, mirror, reachOf, send } from "../src/hub/chat/flow.ts";
 import { replySource, type ThreadMessage } from "../src/hub/chat/history.ts";
+import { WAIT_HINT_MS } from "../src/hub/chat/answers.ts";
 import { chat } from "../src/hub/chat/index.ts";
 import { registerLeadCalls as registerChatCalls } from "../src/hub/chat/calls.ts";
 import { executors, uuidFrom } from "../src/hub/executor/index.ts";
@@ -367,4 +368,31 @@ test("a card that didn't show: a reply answers it to the bot in the same turn, a
 
   await finish([a.run], `The page is up:\n\n${card}`);
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("block 1 didn't show") } as never]);
+});
+
+test("a lead's tool result says who still waits for a first word after eight seconds, until it replies", async () => {
+  const { hub, say, reply, clock } = setup();
+  leadCalls(hub).register("checklist", () => ({ items: [] }));
+  const tool = async (from = thread.threadId) => {
+    const sent = await leadCalls(hub).answer(bot.machineId, { id: "t", cwd: "/srv/shop", threadId: from, call: { op: "checklist", action: "list" } } as never);
+    return (sent as { result: Record<string, unknown> }).result;
+  };
+  const a = await say("Add a dark mode");
+  steered(hub, [a.run]);
+  clock.ms += WAIT_HINT_MS - 1;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  clock.ms += 1;
+  // Said again on each call: nothing is kept.
+  for (let i = 0; i < 2; i++) expect(await tool()).toMatchObject({ items: [], personWaiting: expect.stringContaining(`[${a.message.messageId}]`) });
+  expect(await reply("I'll add a dark mode that follows the system setting, and start an agent on it now.")).not.toHaveProperty("result.personWaiting");
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+
+  // A newer message counts from when it was written, and one the model hasn't taken yet isn't named.
+  const b = await say("And what's blocked?");
+  clock.ms += WAIT_HINT_MS;
+  steered(hub, [a.run], [b.run]);
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
+  steered(hub, [a.run, b.run]);
+  expect((await tool()).personWaiting).toContain(`[${b.message.messageId}]`);
+  expect((await tool()).personWaiting).not.toContain(`[${a.message.messageId}]`);
 });

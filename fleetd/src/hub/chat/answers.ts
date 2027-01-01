@@ -204,3 +204,16 @@ export function unmarkedStored(m: ChatMessage, find: (messageId: string) => Chat
   if (m.author === "lead" && m.state === "final" && m.history === undefined && m.text.includes("[m")) markAnswers(m, find, true);
   return m;
 }
+
+/** How long a person waits without a word before the lead's tool results say so: past the one look-up most answers take. */
+export const WAIT_HINT_MS = 8_000;
+
+/**
+ * What a lead's tool result adds (`personWaiting`) while messages of the turn's people have no answer: a lead deep in
+ * its work otherwise answers only with the turn's last text. Undefined while each is newer than WAIT_HINT_MS.
+ */
+export function waitHint(waiting: readonly { id: string; sinceMs: number }[], nowMs: number): string | undefined {
+  const late = waiting.filter((m) => nowMs - m.sinceMs >= WAIT_HINT_MS);
+  if (late.length === 0) return undefined;
+  return `No word from you yet on ${late.map((m) => `[${m.id}]`).join(" ")}. If you have the answer, or know what work you are starting, send that with \`reply\` before any other call. Say only what you have checked.`;
+}

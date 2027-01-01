@@ -18,7 +18,7 @@ import type { MachineId, ProjectRef, Task } from "fleetd/contracts";
 import { DecodeError, decodeLeadCall } from "fleetd/hub/api/decode";
 import { launchIds } from "fleetd/hub/executor/launch_call";
 import { outsideEveryProject, projectIndexForCwd } from "fleetd/hub/lead_calls/cwd";
-import { checkCall } from "fleetd/hub/lead_calls/policy";
+import { checkCall, saysWaiting } from "fleetd/hub/lead_calls/policy";
 import type { CallerAgent, LeadCall, LeadCaller, LeadCallFrame, LeadResultFrame } from "fleetd/hub/lead_calls/types";
 import { leadSource } from "fleetd/hub/chat/history";
 import { namedIn, peopleOnly, SETUP_OPS } from "fleetd/hub/projects/people_only";
@@ -62,7 +62,7 @@ import { refused } from "../train/stranded.ts";
 import { keepMonitor, once } from "./once.ts";
 import { directTurn } from "../vault/turn_account.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
-import { LEAD_CALLS as REPLY_CALLS } from "./reply.ts";
+import { LEAD_CALLS as REPLY_CALLS, personWaiting } from "./reply.ts";
 import { taskMessage } from "./steer.ts";
 
 /**
@@ -330,7 +330,11 @@ async function run(service: Service, team: string, frame: LeadCallFrame, { calle
       })
       .catch((e: unknown) => console.warn(`lead call ${frame.call.op}: its order not noted for the chat: ${failure(e)}`));
   }
-  return done;
+  if (caller.agent.kind !== "lead" || !saysWaiting(frame.call.op)) return done;
+  const waiting = await service.db
+    .transaction(team, (tx) => personWaiting(tx, caller, service.clock.now()))
+    .catch((e: unknown) => void console.warn(`lead call ${frame.call.op}: who waits not read: ${failure(e)}`));
+  return waiting === undefined ? done : { ...done, personWaiting: waiting };
 }
 
 /** The answer to a call from `machineId`'s node in `team`: its result tagged with its op, or its refusal. */
