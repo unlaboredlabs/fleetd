@@ -501,6 +501,12 @@ export class Place {
   }
 
   #say(link: Link, message: Keeperward, data?: Uint8Array): void | Promise<void> {
+    // Queued gates and homes, and even a replayed end on a new link, may outlive the comparison.
+    if ("tools" in message && message.tools && !(message.t === "gated" && message.incomplete)) {
+      const { own, got } = this.#state.meta;
+      const sent = message.t === "ready" ? got : this.#asked?.own;
+      if (sent === own && !this.#large && this.#files.comparing) message = { ...message, comparing: true };
+    }
     return link.send(encode(message, data));
   }
   #fire(link: Link, message: Keeperward): void {
