@@ -42,7 +42,7 @@ async function presser(teamId: string, role: "read" | "operate" | "admin", perso
 ownTest("the chat says once that a change is ready, and one press merges it in the person's name", async ({ a }) => {
   const h = hubOf(a);
   await peopleMerge(a);
-  pr(a, 70, { title: "Add a `sign-up` page" });
+  pr(a, 70, { title: "Add a `sign-up` page", body: "In plain words: Visitors can now sign up by themselves.\n\nAdds the page." });
   const dana = await presser(a, "operate", "p_dana");
   const id = await reviewed(a, 70);
   // Reviewed, its checks not in: nothing is said and there is nothing to press.
@@ -56,7 +56,7 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
   for (let i = 0; i < 3; i++) await settle(a);
   const [said, ...again] = await saidReady(a);
   expect(again).toEqual([]);
-  expect(said!.text).toContain("“Add a sign-up page” is ready to merge: it passed review and its checks.");
+  expect(said!.text).toStartWith("Visitors can now sign up by themselves.\n\n“Add a sign-up page” is ready to merge: it passed review and its checks.");
   // The card the apps draw the button on, and no answer to anyone's message.
   expect(said!.parts?.some((p) => p.block?.kind === "pr" && p.block.number === 70)).toBe(true);
   expect((said as { addressed?: string[] }).addressed).toEqual([]);
@@ -96,6 +96,9 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
   for (let i = 0; i < 4; i++) await settle(a);
   expect(await change(a, id)).toMatchObject({ state: "merged" });
   expect(h.merges).toEqual([`#70 at ${sha("a", 70)}`]);
+  // Its lead hears what is different now with the merge.
+  const told = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${a}`;
+  expect(told.filter((r) => r.text.includes("#70 merged") && r.text.endsWith("In plain words, from its writer: Visitors can now sign up by themselves."))).toHaveLength(1);
   expect(await saidReady(a)).toHaveLength(1);
   expect(await needsYou(a)).toBe(false);
 
