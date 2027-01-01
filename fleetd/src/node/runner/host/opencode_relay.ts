@@ -38,6 +38,7 @@ const HEADING = "## Work State\n\n";
 const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
 export type OpencodeRelay = {
+  managed?: true;
   url: string;
   token: string;
   /** Why the last call failed; undefined once one went through, or a new turn began (`turn`). */
@@ -386,6 +387,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   });
 
   return {
+    ...(spec.managed ? { managed: true as const } : {}),
     url: `http://127.0.0.1:${server.port}`,
     token,
     failure: () => failure,

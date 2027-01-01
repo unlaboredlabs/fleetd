@@ -29,6 +29,19 @@ const has = (db: Database, table: string): boolean => db.query("SELECT 1 FROM sq
 const takenOver = (db: Database): boolean =>
   has(db, "session_v2") && (!has(db, "session") || !db.query("SELECT 1 FROM session LIMIT 1").get() || !!db.query("SELECT 1 FROM kv WHERE key = 'migration.v1-v2' AND json_extract(value, '$.phase') = 'completed'").get());
 
+/** OpenCode 2 imports 1.x sessions in the background. Until it commits this one, ACP reports it missing. */
+export function importing(home: string, id: string): boolean {
+  const path = join(home, DATABASE);
+  if (!existsSync(path)) return false;
+  try {
+    using db = new Database(path, { readonly: true });
+    return has(db, "session") && !!db.query("SELECT 1 FROM session WHERE id = ?").get(id) &&
+      !takenOver(db) && (!has(db, "session_v2") || !db.query("SELECT 1 FROM session_v2 WHERE id = ?").get(id));
+  } catch {
+    return false;
+  }
+}
+
 /** Deletes what a shrunk conversation no longer reads: all before its last summary, but the messages that one keeps. */
 function shorten(db: Database): void {
   for (const { id } of db.query<{ id: string }, []>("SELECT id FROM session_v2").all()) {
