@@ -1184,7 +1184,7 @@ export class Place {
       // process. Keep saving quiet files until the queued folders can be drained.
       this.#notices.read();
       while (this.#notices.waiting && !this.#notices.lost && performance.now() < until && [...this.#runs.values()].some((run) => run.running())) {
-        if (!(await this.#files.look(false)) || !(await this.#files.fitWork(owner))) break;
+        if (!(await this.#files.look(false, undefined, this.options)) || !(await this.#files.fitWork(owner))) break;
         this.#asked?.wake();
         const left = until - performance.now();
         if (left <= 0 || !this.#notices.waiting) break;
@@ -1193,7 +1193,7 @@ export class Place {
       }
     }
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
-    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
+    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined, later && !wake ? { owner } : undefined))) return { incomplete: true, held: false };
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
@@ -1237,7 +1237,8 @@ export class Place {
           // until we release files.alone. Check both ends of the scan.
           const startedDetached = this.#notices.fuse.size && this.#hasDetached() && !this.#unended();
           const ownBefore = this.#state.meta.own;
-          if (await this.#files.look(false)) {
+          if (startedDetached && this.#notices.recheck && !this.#files.toolsPaused && !(await this.#files.compare({ owner: this.options.owner }))) return;
+          if (await this.#files.look(false, undefined, this.options)) {
             await this.#files.fitWork(this.options.owner);
             if (startedDetached && this.#hasDetached() && !this.#unended()) {
               if (this.#notices.waiting || this.#files.toolsPaused) {

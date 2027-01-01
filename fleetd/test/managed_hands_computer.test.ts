@@ -1,7 +1,7 @@
 // `fleetd managed-commands` (src/managed/hands/computer.ts): the process that holds the place on an agent's computer.
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
@@ -33,6 +33,7 @@ function setup() {
   const dir = realpathSync(home.dir);
   const work = join(dir, "work");
   mkdirSync(work);
+  writeFileSync(join(dir, "kept.environment"), `XDG_CONFIG_HOME=${join(dir, "config")}\n`);
   const own = join(cgroup!.dir, `computer-${++computers}`);
   const helper = new Leaf(own, "helper");
   const pids = () => readFileSync(join(helper.dir, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean);
@@ -121,6 +122,62 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(await run("1.2", { PATH: "/usr/bin:/its/own", LANG: "C" })).toEqual(["/usr/bin:/its/own", homedir, username, username, "/usr/bin/bash", "C"]);
   }, 60_000);
 
+  test("defaults pnpm to copies on any filesystem, even when reusing a running helper", async () => {
+    const at = setup();
+    const pnpm = join(at.dir, "config/pnpm");
+    expect((await at.call()).code).toBe(0);
+    expect(readFileSync(join(pnpm, "rc"), "utf8")).toBe("package-import-method=copy\n");
+    expect(readFileSync(join(pnpm, "config.yaml"), "utf8")).toBe("packageImportMethod: copy\n");
+
+    writeFileSync(join(pnpm, "rc"), "color=false\n");
+    writeFileSync(join(pnpm, "config.yaml"), "packageImportMethod: hardlink\n");
+    at.helper.signal("SIGTERM");
+    expect(await at.helper.empty(10_000)).toBe(true);
+    expect((await at.call()).code).toBe(0);
+    expect(readFileSync(join(pnpm, "rc"), "utf8")).toBe("color=false\n");
+    expect(readFileSync(join(pnpm, "config.yaml"), "utf8")).toBe("packageImportMethod: hardlink\n");
+
+    // A caller without computer()'s pnpmCopy part (and with an extra fsType property) doesn't write defaults;
+    // an updated caller reusing that running helper supplies them.
+    const before = setup();
+    const beforeConfig = join(before.dir, "config");
+    writeFileSync(join(before.dir, "kept.no-pnpm"), "");
+    const first = await before.call();
+    expect(first.code).toBe(0);
+    expect(existsSync(beforeConfig)).toBe(false);
+
+    rmSync(join(before.dir, "kept.no-pnpm"));
+    expect(await before.call()).toEqual(first);
+    expect(readFileSync(join(beforeConfig, "pnpm/rc"), "utf8")).toBe("package-import-method=copy\n");
+    expect(readFileSync(join(beforeConfig, "pnpm/config.yaml"), "utf8")).toBe("packageImportMethod: copy\n");
+  }, 40_000);
+
+  test("a command's config directory gets only missing files, never through a link, and never blocks a command", async () => {
+    const at = setup();
+    const pnpm = join(at.dir, "config/pnpm");
+    mkdirSync(pnpm, { recursive: true });
+    symlinkSync(join(at.work, "target"), join(pnpm, "rc"));
+    const { line } = await at.call();
+    expect(existsSync(join(at.work, "target"))).toBe(false);
+    expect(existsSync(join(pnpm, "config.yaml"))).toBe(true);
+    const keeper = new FakeKeeper(begun());
+    keeper.join(onSocket(await at.dial(line)));
+    const other = join(at.dir, "other");
+    const link = join(at.dir, "link");
+    const blocked = join(at.dir, "blocked");
+    symlinkSync(at.work, link);
+    writeFileSync(blocked, "not a folder");
+    for (const [i, dir] of [other, link, at.work, "", blocked].entries()) {
+      const op = `1.${i + 1}`;
+      keeper.begin(op, ["/bin/true"], { cwd: at.work, env: { XDG_CONFIG_HOME: dir, HOME: at.dir } });
+      await waitFor(() => !!keeper.record.ops.get(op)!.end, 10_000, "the end");
+      expect(keeper.record.ops.get(op)!.end!.result).toEqual({ how: "exit", code: 0 });
+    }
+    expect(readFileSync(join(other, "pnpm/rc"), "utf8")).toBe("package-import-method=copy\n");
+    expect(existsSync(join(at.work, "pnpm"))).toBe(false);
+    expect(existsSync(join(at.dir, ".config/pnpm/config.yaml"))).toBe(true);
+  }, 40_000);
+
   test("gives a command what the system names for everyone, as Rust's place, after what is ours", async () => {
     const at = setup();
     const rust = join(at.dir, "cargo/bin");
@@ -128,6 +185,7 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     // `ls` is the system's too, and that one is found first.
     for (const name of ["rustdoc", "ls"]) writeFileSync(join(rust, name), "#!/bin/sh\necho rust\n", { mode: 0o755 });
     writeFileSync(join(at.dir, "kept.environment"), [
+      `XDG_CONFIG_HOME=${join(at.dir, "config")}`,
       `PATH="${rust}:/usr/sbin:/usr/bin:its/own:"`, "RUSTUP_HOME=/usr/local/rustup", "HOME=/root", "LANG=C", "QUOTED='a b'",
       "# a word", "", "no line", "=none", "RAN=$(id)", "",
     ].join("\n"));

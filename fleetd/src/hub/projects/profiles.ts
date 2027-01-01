@@ -22,7 +22,7 @@ import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { columnSpeed, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
+import { catalogOf, columnSpeed, isGrokBeta, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
 import { refreshServed } from "./served.ts";
 
 export type { Chosen } from "./chosen.ts";
@@ -334,8 +334,7 @@ export async function models(hub: Hub): Promise<Listed> {
   const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai", "xai"] })]);
   const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
   const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
-  const grok = ["grok-4.7", "grok-4.6"].filter((id) => !served.xai || isModelServed("xai", id, served.xai))
-    .map((id) => ({ id, displayName: `Grok ${id.slice(5)} (Grok Build)`, fast: false }));
+  const grok = catalogOf("xai", served.xai && [...served.xai]).map(({ id, name }) => ({ id, displayName: `${name} (Grok Build)`, fast: false }));
   return [[...claude, ...google, ...openai, ...grok], from];
 }
 
@@ -461,7 +460,7 @@ const unknown = (id: number) => new ToolError("not_found", `No profile has id ${
 async function checkModel(hub: Hub, model: string | undefined, kept: string | undefined, fast: boolean): Promise<void> {
   if (model !== undefined && model !== kept) {
     const [offered] = await models(hub);
-    if (!offered.some((m) => m.id === model) && !/^(antigravity|openai|xai)\/\S+$/.test(model)) {
+    if (!offered.some((m) => m.id === model) && (isGrokBeta(model) || !/^(antigravity|openai|xai)\/\S+$/.test(model))) {
       throw new ToolError("invalid", `${model} is not among the models this workspace offers.`, `Pick one of: ${offered.map((m) => m.id).join(", ")}.`);
     }
   }

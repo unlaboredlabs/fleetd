@@ -18,6 +18,7 @@ import { accountKey, accountOf, newAccountId, type Setup } from "../claude_accou
 import { spread } from "../claude_accounts/spread.ts";
 import { linked, nodeCan, sessionCall } from "../link/node_port.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
+import { grokSigninChanged } from "../projects/served.ts";
 import { store } from "../store/hub_store.ts";
 import { isoMs } from "../store/time.ts";
 import type { Usage } from "../usage/service.ts";
@@ -120,6 +121,7 @@ export function register(tools: Registry): void {
       ].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)),
     };
     s.putSubscription(account, subscription);
+    if (grok) grokSigninChanged(hub, account);
     if (!same && (before || account === p.personId)) await hub.peek<Usage>("usage")?.reconnected(`${s.provider.name}:${account}`);
     // A lead refused for the account it ran on carries on with this one.
     signedInAgain(hub);
@@ -135,6 +137,7 @@ export function register(tools: Registry): void {
     if (account !== p.personId && !accountOf(p.personId, account)) throw new ToolError("invalid", "That isn't one of your accounts.");
     const before = s.subscription(account);
     await disconnect(hub, s, p.personId, account);
+    if (s.provider.name === "xai") grokSigninChanged(hub, account);
     if (before) {
       accountRemoved(hub, refOf(p), `${s.provider.title} sign-in`);
       signedInAgain(hub);
