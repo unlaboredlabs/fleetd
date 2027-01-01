@@ -1,0 +1,113 @@
+// The tests CI may take a kept result for: which files, how each runs, and everything a result depends on that isn't a file
+// it reads. A test's name here is its path from the repository's root, and for the engine `#<teams>` after it.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Tree } from "./record.ts";
+import { setting } from "./store.ts";
+
+export type Suite = {
+  /** The folder its tests run in. */
+  dir: string;
+  files: RegExp;
+  /** The names' endings, one run of the file for each. */
+  variants: { ending: string; env: Record<string, string> }[];
+  args: string[];
+  /** Files its tests stand on that they don't open themselves. */
+  also: string[];
+  /** Folders in the checkout that only a run fills. */
+  scratch: string[];
+};
+
+/** What `bun test` takes for a test file. It finds one in capitals too, but starts none by such a name: testsOf refuses those. */
+const TESTS = String.raw`(?:\.test|_test|\.spec|_spec)\.(?:[cm]?[jt]s|[jt]sx)$`;
+/** What the job installs its packages by: a test may find one it doesn't open, and nothing shows it. */
+const PACKAGES = ["fleetd/bun.lock", "fleetd/package.json"];
+
+export const SUITES: Suite[] = [
+  {
+    dir: "fleetd",
+    files: new RegExp(`^fleetd/(?!test/blackbox/).*${TESTS}`),
+    variants: [{ ending: "", env: {} }],
+    // Twice Bun's own limit for a test: under the trace, one that starts many programs takes up to twice as long.
+    args: ["--timeout=10000"],
+    also: PACKAGES,
+    scratch: [],
+  },
+  {
+    dir: "engine",
+    files: new RegExp(`^engine/.*${TESTS}`),
+    // One team in every database, then two, where a neighbour's rows must stay as they were.
+    variants: [1, 2].map((teams) => ({ ending: `#${teams}`, env: { ENGINE_TEAMS: String(teams) } })),
+    args: ["--timeout=20000"],
+    // What starts the Postgres they run on.
+    also: [...PACKAGES, "engine/scripts/testdb.ts", "engine/src/self_hosted/postgres_program.ts"],
+    scratch: ["engine/.testdb"],
+  },
+];
+
+/** What a test gets of the environment, and nothing else: anything more would be an input nobody sees. */
+const ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "CI", "GITHUB_ACTIONS"];
+export const testEnv = (from: Record<string, string | undefined>): Record<string, string> =>
+  Object.fromEntries(ENV.flatMap((name) => (from[name] === undefined ? [] : [[name, from[name]]])));
+
+/** The test files that start sudo, where CI's machines have it (run.ts). tests.ts fails one that isn't named here. */
+const SUDO = new Set([
+  "engine/test/self_hosted/database.test.ts",
+  "fleetd/test/managed/repos.test.ts",
+  "fleetd/test/managed_hands.test.ts",
+  "fleetd/test/managed_hands_builds.test.ts",
+  "fleetd/test/managed_hands_changes.test.ts",
+  "fleetd/test/managed_hands_computer.test.ts",
+  "fleetd/test/managed_hands_ends.test.ts",
+  "fleetd/test/managed_hands_faults.test.ts",
+  "fleetd/test/managed_hands_files.test.ts",
+  "fleetd/test/managed_hands_folders.test.ts",
+  "fleetd/test/managed_hands_fuse.test.ts",
+  "fleetd/test/managed_hands_tools.test.ts",
+  "fleetd/test/managed_hands_user.test.ts",
+  "fleetd/test/managed_hands_wake.test.ts",
+  "fleetd/test/managed_net.test.ts",
+]);
+
+/** The test files that race a program making links as fast as it can, which a trace slows until they run out of time: these
+ * run without one, and their results hold for the very same tree alone. */
+const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts"]);
+
+export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
+
+const FOUND = new RegExp(`^(?:fleetd|engine)/.*${TESTS}`, "i");
+/** The binary's own tests, which fleetd-build runs. */
+const BINARY = "fleetd/test/blackbox/";
+
+export function testsOf(tree: Tree): Test[] {
+  const all: Test[] = [];
+  for (const file of tree.paths()) {
+    if (FOUND.test(file) && !file.startsWith(BINARY) && !SUITES.some((suite) => suite.files.test(file))) throw new Error(`${file}: no job would run this test. Write the end of its name in small letters, as in a.test.ts.`);
+    for (const suite of SUITES) {
+      if (!suite.files.test(file)) continue;
+      for (const { ending, env } of suite.variants) all.push({ name: file + ending, file, suite, env, how: SUDO.has(file) ? "sudo" : UNTRACED.has(file) ? "untraced" : undefined });
+    }
+  }
+  return all;
+}
+
+/** `job`'s own lines of the workflow, and what stands above all jobs. */
+export function jobText(workflow: string, job: string): string {
+  const [head = "", jobs = ""] = workflow.split(/^jobs:$/m);
+  const own = new RegExp(`^  ${job}:\\n(?:(?:   .*|\\s*)\\n)*`, "m").exec(jobs);
+  if (!own) throw new Error(`no job ${job} in the workflow`);
+  return head + own[0];
+}
+
+/** The word for where these tests run: Bun, the runner's image, the job's own lines in ci.yml and the code that keeps results. */
+export function where(repo: string, job: string, env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): string {
+  const code = createHash("sha256");
+  for (const name of readdirSync(import.meta.dir).sort()) code.update(name).update(readFileSync(join(import.meta.dir, name)));
+  return setting({
+    bun,
+    computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
+    job: jobText(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), job),
+    code: code.digest("hex"),
+  });
+}

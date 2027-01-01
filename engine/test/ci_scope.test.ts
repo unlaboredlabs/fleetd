@@ -1,7 +1,8 @@
-// ci.yml's `fleetd engine` job runs on a PR or the train's batch only when one of .github/fleetd-scope.sh's paths, or of
-// those the job gives it, changed, but always on main: an app file the engine reads outside them lets a PR pass and then
-// turn main red. This holds that scope to every app file engine/ names by its path, and to what those import in turn. It
-// is a test of the engine's, not of fleetd's (fleetd/test/ci_scope.test.ts), so it runs whenever one of them changes.
+// ci.yml's `fleetd build` job, which checks the engine's types, runs on a PR or the train's batch only when one of
+// .github/fleetd-scope.sh's paths, or of those the job gives it, changed, but always on main: an app file the engine reads
+// outside them lets a PR pass and then turn main red. This holds that scope to every app file engine/ names by its path,
+// and to what those import in turn. It is a test of the engine's, not of fleetd's (fleetd/test/ci_scope.test.ts), so it
+// runs whenever one of them changes.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -14,7 +15,7 @@ function scopePaths(): string[] {
   const body = /\npaths=\(\n([\s\S]*?)\n\)\n/.exec(readFileSync(join(REPO, SCOPE), "utf8"))?.[1];
   expect(body).toBeDefined();
   const ci = Bun.YAML.parse(readFileSync(join(REPO, ".github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, { steps: { id?: string; run?: string }[] }> };
-  const [script, ...adds] = ci.jobs.scope!.steps.find((s) => s.id === "engine")!.run!.trim().split(/\s+/);
+  const [script, ...adds] = ci.jobs.scope!.steps.find((s) => s.id === "fleetd")!.run!.trim().split(/\s+/);
   expect(script).toBe(SCOPE);
   return [...body!.replace(/#.*/g, "").split(/\s+/).filter(Boolean), ...adds];
 }
@@ -45,5 +46,5 @@ test("every app file the engine reads by its path is in its job's scope, so a PR
   expect(named.some(([, source]) => source.startsWith("engine/test/"))).toBe(true);
   expect(named.some(([, source]) => source.startsWith("app/"))).toBe(true);
   const covered = (rel: string) => scope.some((p) => rel === p || rel.startsWith(`${p}/`));
-  expect(named.filter(([rel]) => !covered(rel)).map(([rel, source]) => `the fleetd-engine job's scope leaves out ${rel}, which ${source} reads`)).toEqual([]);
+  expect(named.filter(([rel]) => !covered(rel)).map(([rel, source]) => `the fleetd-build job's scope leaves out ${rel}, which ${source} reads`)).toEqual([]);
 });

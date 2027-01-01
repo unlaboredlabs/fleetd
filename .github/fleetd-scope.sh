@@ -4,7 +4,7 @@
 # always runs it. HEAD^1 is the base for a PR's merge commit (the train's batch PR included); a manual run from a branch
 # compares with its merge base on main. No base to compare with runs it.
 #
-# More paths may be given: the `fleetd engine` job adds engine/ and the app files only it reads.
+# More paths may be given: the `fleetd build` job adds engine/ and the app files only it reads.
 #
 # The paths: everything its steps read. Add one here when a test starts reading a file outside them
 # (fleetd/test/ci_scope.test.ts fails until it is).
