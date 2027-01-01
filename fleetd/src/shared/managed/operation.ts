@@ -86,8 +86,15 @@ export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved
 
 // ---- Place to keeper
 
+type ToolStatus = {
+  /** Ignored tool folders await a request from the keeper, one gate at a time. */
+  tools?: boolean;
+  /** Only a comparison after rest remains. The keeper still requests the next batch as usual. */
+  comparing?: true;
+};
+
 /** The answer to `hello`: what this disk holds. After it come the answers (`got`) to our lots past hello's `us`. */
-export type Ready = {
+export type Ready = ToolStatus & {
   t: "ready";
   protocol: number;
   disk: string;
@@ -100,8 +107,6 @@ export type Ready = {
   /** Ended ones that left something here. One missing from it that the record holds as left is home,
    * with every lot up to `own`. */
   left: string[];
-  /** Ignored tool files await a request, possibly from a background writer after its command ended. */
-  tools?: boolean;
   /** The folders whose changes it takes, besides the working folder. The same for as long as its disk lives. */
   also?: string[];
 };
@@ -138,13 +143,11 @@ const LIMIT = ["time", "memory", "output"] as const;
 
 /** Sent once all its output and every lot up to `lot` were, which hold its changes except for what is left. Sent again on `begin` and
  * `follow` until `saved`. */
-export type End = Outcome & {
+export type End = Outcome & ToolStatus & {
   t: "end";
   lot: number;
   /** What stays there of `also` and ignored working folders too large to pass on: LIMITS.names of them at most. */
   stays?: string[];
-  /** Some of what was left is ignored tool output. The keeper asks for it, one gate at a time. */
-  tools?: boolean;
   /** Milliseconds from process exit to sending this end. Absent after a helper restart. */
   timing?: { closing: number; waiting: number; looking: number; sending: number };
 };
@@ -153,11 +156,11 @@ export type End = Outcome & {
 export type Unknown = { t: "unknown"; op: string };
 /** Nothing that these left is there any more, and every change is in the lots up to `lot`.
  * With empty `ops` and `tools`, a background writer left tool files for the keeper to request before it is home. */
-export type Home = { t: "home"; ops: string[]; lot: number; tools?: boolean };
+export type Home = ToolStatus & { t: "home"; ops: string[]; lot: number };
 /** Every change made there before gate `n` came is in the lots up to `own`, unless the scan was incomplete for disk room.
  * A gate with tools=later saves everything else. tools=next asks for one lot of these files. Without either
  * it waits for everything as before. The answer says whether more are pending. */
-export type Gated = { t: "gated"; n: number; own: number; incomplete?: boolean; tools?: boolean };
+export type Gated = ToolStatus & { t: "gated"; n: number; own: number; incomplete?: boolean };
 
 /** Not done:
  *  - "holder": a newer keeper holds the workspace. This link is over.
@@ -286,6 +289,15 @@ export function outcome(m: In): Outcome {
   };
 }
 
+function toolStatus(m: In): ToolStatus {
+  const status: ToolStatus = maybe(m, "tools", yes);
+  if (m.comparing !== undefined) {
+    if (!status.tools || m.comparing !== true) throw new BadMessage("comparing requires tools and must be true");
+    status.comparing = true;
+  }
+  return status;
+}
+
 /** Checks what the keeper gets. */
 export function keeperward(m: In, data: Uint8Array): Keeperward {
   if (m.t !== "output" && m.t !== "lot") noData(String(m.t), data);
@@ -300,7 +312,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         own: whole(m.own, "own"),
         open: ids(m.open, "open"),
         left: ids(m.left, "left"),
-        ...maybe(m, "tools", yes),
+        ...toolStatus(m),
         ...maybe(m, "also", paths),
       };
     case "taken":
@@ -309,7 +321,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
       return { t: "output", op: id(m.op, "op"), fd: stream(m.fd, "fd"), at: whole(m.at, "at", 0, LIMITS.outputBytes - data.length) };
     case "end":
       return {
-        t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...maybe(m, "tools", yes),
+        t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...toolStatus(m),
         ...maybe(m, "timing", (v, what) => {
           const t = record(v, what);
           return { closing: whole(t.closing, "closing"), waiting: whole(t.waiting, "waiting"), looking: whole(t.looking, "looking"), sending: whole(t.sending, "sending") };
@@ -318,9 +330,9 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "unknown":
       return { t: "unknown", op: id(m.op, "op") };
     case "home":
-      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot"), ...maybe(m, "tools", yes) };
+      return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot"), ...toolStatus(m) };
     case "gated":
-      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...maybe(m, "tools", yes) };
+      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...toolStatus(m) };
     case "refused":
       return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "detail", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
     case "lot":

@@ -1305,6 +1305,14 @@ export class Files {
     return !!this.#waking.size || this.#later || this.notices.paused;
   }
 
+  /** A new install can also be waiting for a walk. Only a cold walk with no changes or unresolved notices qualifies. */
+  get comparing(): boolean {
+    if (!this.#waking.size || this.#later || this.state.pendingOwed().length) return false;
+    if (this.#retry || this.notices.lost || this.notices.recheck || this.notices.paths.size) return false;
+    for (const scan of this.#waking.values()) if (!scan.cold) return false;
+    return true;
+  }
+
   get #later(): boolean {
     return !!this.state.db.query(`SELECT 1 FROM file WHERE held = ${LATER} LIMIT 1`).get();
   }

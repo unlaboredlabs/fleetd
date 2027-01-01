@@ -73,6 +73,64 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
 const hasCgroup = !!useCgroup();
 
 describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
+  test("an unchanged cold wake reports only a comparison until the last batch", async () => {
+    const { a, rested, next } = await sleep();
+    await a.open({ rested });
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if (head.t === "ready" || head.t === "end" || head.t === "gated") reports.push([head.t, head.tools, head.comparing]);
+      return undefined;
+    });
+    a.begin("read", "cat source");
+    await a.end("read");
+    await next();
+    expect(reports).toEqual([["ready", true, true], ["end", true, true], ["gated", true, true]]);
+    await a.gate();
+    expect(reports.at(-1)).toEqual(["gated", undefined, undefined]);
+  }, 20_000);
+
+  test("a change found during comparison reaches a queued gate and a replayed end", async () => {
+    const { a, rested } = await sleep();
+    // Change a file in the first batch before the watches return.
+    const name = readdirSync(a.file(folder)).find((name) => name.startsWith("f"))!;
+    a.write(join(folder, name), "changed\n");
+    await a.open({ rested });
+    const resume = Promise.withResolvers<void>();
+    done.push(() => resume.resolve());
+    let blocked = false;
+    const reports: unknown[] = [];
+    const [keeper, computer] = link((head) => {
+      if (head.t === "lot") blocked = true;
+      if (head.t === "gated" || head.t === "end") reports.push([head.t, head.tools, head.comparing]);
+      if (head.t === "end") return "drop";
+      return undefined;
+    });
+    a.place.join({ ...computer, send(bytes) {
+      computer.send(bytes);
+      if (blocked) return resume.promise;
+    } });
+    a.keeper.join(a.copy.beside(keeper, a.record));
+    a.begin("read", "cat source");
+    await waitFor(() => reports.length > 0, 5_000, "unsaved end");
+    expect(reports).toEqual([["end", true, true]]);
+    // Keep the first gate behind a lot while the next gate finds the change.
+    a.write("source", "new\n");
+    a.keeper.gate(false, true, "later");
+    await waitFor(() => blocked, 5_000, "source lot");
+    using batch = spyOn(Files.prototype, "nextTools");
+    const n = a.keeper.gate(false, true, "next");
+    await waitFor(() => batch.mock.calls.length > 0, 5_000, "comparison");
+    resume.resolve();
+    await waitFor(() => a.keeper.gated.has(n), 5_000, "both gate replies");
+    expect(reports.slice(1)).toEqual([["gated", true, undefined], ["gated", true, undefined]]);
+    a.join();
+    await a.end("read");
+    expect(a.op("read").end?.tools).toBe(true);
+    expect(a.op("read").end).not.toHaveProperty("comparing");
+    await a.gate();
+    expect(a.has(join(folder, name))).toBe("changed\n");
+  }, 20_000);
+
   async function duringWalk(restoreLink = false) {
     const wake = await sleep(restoreLink ? `ln source ${last}2` : "");
     const { a, rested, next, reads } = wake;
@@ -467,6 +525,8 @@ for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
     expect(a.op("install").home).toBe(false);
     a.begin("first", "cat source > answer");
     expect(await a.end("first")).toEqual({ ...OK, left: "size" });
+    expect(a.op("first").end?.tools).toBe(true);
+    expect(a.op("first").end).not.toHaveProperty("comparing");
     expect([...reads].filter(isNm)).toEqual([]);
     for (let i = 0; i < 40 && !a.op("install").home; i++) {
       const n = a.keeper.gate(false, true, "next");
@@ -2284,17 +2344,42 @@ truncate -s 1500000 ${folder}/pkg.bin`);
 describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
   const FUSE_SUPER_MAGIC = 0x65735546;
 
+  function onFuse(work: string) {
+    const origStatfs = fs.statfsSync;
+    const spy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
+      const st = origStatfs(path, options as never);
+      if (String(path) === work) return { ...st, type: FUSE_SUPER_MAGIC } as never;
+      return st;
+    }) as typeof fs.statfsSync);
+    done.push(() => spy.mockRestore());
+  }
+
+  test("a paused write during a cold comparison is pending tool output", async () => {
+    const { a, rested } = await sleep();
+    onFuse(a.work);
+    await a.open({ rested });
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if (head.t === "ready" || head.t === "gated") reports.push([head.t, head.tools, head.comparing]);
+      return undefined;
+    });
+    a.begin("writer", `echo changed > ${first}; while [ ! -f ../stop ]; do sleep .05; done`);
+    await waitFor(() => a.read(first) === "changed\n", 5_000, "write to the ignored folder");
+    const n = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(n), 5_000, "gate beside the writer");
+    expect(reports).toEqual([["ready", true, true], ["gated", true, undefined]]);
+    expect(a.has(first)).toBe("one\n");
+    writeFileSync(join(a.dir, "stop"), "");
+    await a.end("writer");
+    await a.gate();
+    expect(a.has(first)).toBe("changed\n");
+  }, 20_000);
+
   /** Opens a Place whose work root is detected as FUSE (`FUSE_SUPER_MAGIC`). */
   async function fuseSetup(workMost?: typeof CHECKOUTS_MOST) {
     const a = await setup({ workMost });
     await a.place.close();
-    const origStatfs = fs.statfsSync;
-    const spy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
-      const st = origStatfs(path, options as never);
-      if (String(path) === a.work) return { ...st, type: FUSE_SUPER_MAGIC } as never;
-      return st;
-    }) as typeof fs.statfsSync);
-    done.push(() => spy.mockRestore());
+    onFuse(a.work);
     await a.open();
     a.keeper = new FakeKeeper(a.record, { tools: true });
     const isNm = (p: string) => p === a.file(folder) || p.startsWith(a.file(folder) + "/");
@@ -2610,12 +2695,16 @@ echo lock > bun.lock`);
     const { a, isNm } = await fuseSetup();
     const gatedCounts = new Map<number, number>();
     let homeToolsCount = 0;
+    let comparing = false;
     a.join((head, to) => {
       if (to === 0 && head.t === "gated") {
         const n = head.n as number;
         gatedCounts.set(n, (gatedCounts.get(n) ?? 0) + 1);
       }
-      if (to === 0 && head.t === "home" && head.tools) homeToolsCount++;
+      if (to === 0 && head.t === "home" && head.tools) {
+        homeToolsCount++;
+        comparing ||= "comparing" in head;
+      }
       return undefined;
     });
     await seedIgnored(a);
@@ -2684,6 +2773,7 @@ echo lock > bun.lock`);
     await waitFor(() => homeToolsCount >= 1, 5_000, "home.tools announced for paused notice");
     await Bun.sleep(300);
     expect(homeToolsCount).toBe(1);
+    expect(comparing).toBe(false);
 
     // Responding with gate(next) parks until watcher ends, then delivers the edited file.
     const nLive = a.keeper.gate(false, true, "next");
