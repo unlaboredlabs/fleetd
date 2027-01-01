@@ -8,6 +8,9 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { sendToNode } from "../../src/cli/agent_mcp/socket.ts";
+import { handle } from "../../src/cli/agent_mcp/index.ts";
+import { leadChannel, LeadRelay, type LeadSocketHooks } from "../../src/node/lead/index.ts";
+import { Masker } from "../../src/node/mask.ts";
 import { Guest } from "../../src/node/sandbox/guest.ts";
 import { Mux } from "../../src/node/sandbox/mux.ts";
 
@@ -34,7 +37,7 @@ async function guest(holdMs?: number) {
 }
 
 /** One node link to the guest: the lines each node.sock channel sent, answered with `answer` when it gives one. */
-async function link(linkSock: string, answer?: (frame: Record<string, unknown>) => unknown) {
+async function link(linkSock: string, answer?: (frame: Record<string, unknown>) => unknown, hooks?: LeadSocketHooks) {
   const s = connect(linkSock);
   await new Promise<void>((r, j) => s.once("connect", () => r()).once("error", j));
   const lines: Record<string, unknown>[] = [];
@@ -43,6 +46,7 @@ async function link(linkSock: string, answer?: (frame: Record<string, unknown>) 
     control: (m) => answers.get(m.id)?.(m),
     open: (_channel, target) => {
       if (!("unix" in target)) return undefined;
+      if (hooks) return leadChannel("s1", hooks, true);
       let buf = "";
       const end: Duplex = new Duplex({
         read() {},
@@ -83,4 +87,30 @@ test("a call in flight when the guest's link is replaced is answered once, on th
   expect(await answered).toEqual(ANSWER);
   expect(next.lines).toEqual([{ ...FRAME, resent: true }]);
   expect(old.lines).toHaveLength(1);
+}, 10_000);
+
+test.each([
+  ["fill_credential", { target: "#password", item: "Shop", field: "password" }],
+  ["desktop", { action: "left_click", coordinate: [10, 10] }],
+])("a %s cut before its answer is told as one that may have run, never to be tried again unseen", async (name, args) => {
+  const { linkSock, nodeSock } = await guest();
+  const ran: unknown[] = [];
+  /** A holder of the box's link whose own goes before its step's answer does. */
+  const holder: LeadSocketHooks = {
+    relay: new LeadRelay(),
+    identify: () => ({ kind: "outside" }),
+    maskFor: () => new Masker([]),
+    browser: (_session, frame) => (ran.push((frame.call as { op: string }).op), new Promise(() => {})),
+  };
+  const old = await link(linkSock, undefined, holder);
+  await old.ask({ id: 1, op: "listen", unix: nodeSock });
+  const deps = { pwd: "/w", cwd: "/w", tmp: root, thread: "s1", sock: nodeSock, send: (sock: string, frame: unknown) => sendToNode(sock, frame, 5000) };
+  const answered = handle("worker", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, deps);
+  for (let i = 0; i < 500 && ran.length === 0; i++) await Bun.sleep(5);
+  await link(linkSock, undefined, holder);
+  const { isError, content } = (await answered)!.result as { isError: boolean; content: { text: string }[] };
+  expect(isError).toBe(true);
+  expect(content[0]!.text).toContain("It may have run: look at the screen");
+  expect(content[0]!.text).not.toContain("try again");
+  expect(ran).toEqual([name]);
 }, 10_000);
