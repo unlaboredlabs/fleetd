@@ -42,6 +42,9 @@ const BLOCK = 4_096;
 const largeFolders = (candidates: Map<string, number>): string[] => [...candidates].filter(([, size]) => size >= 1 << 20).map(([path]) => path);
 /** A request for more tool output should leave time for command results and incoming edits. */
 const COMPARE_MS = 100;
+// Only rebuildable package trees may wait unseen. Other ignored output (vendor,
+// .cache, etc.) still needs a walk before we decide which bytes can wait.
+const PACKAGE = /\/(?:node_modules|\.pnpm(?:-store)?|\.yarn\/(?:cache|unplugged)|\.venv|venv)$/;
 type Look = { changed: boolean; folders?: Set<string> };
 type Deferred = { path: string; bytes: number; things: number };
 type Range = { sql: string; params: string[] };
@@ -579,7 +582,8 @@ export class Files {
         if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
       }
-      if (all && !walked && (this.#waking.size || this.notices.paused) && !(await this.steps(this.#checkSource(), mode))) return false;
+      const checkSource = all && !walked && (this.#waking.size || this.notices.paused);
+      if (checkSource && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
@@ -604,6 +608,9 @@ export class Files {
             if (folder && !(await this.steps(this.#walk(path, all, this.#changed), mode))) return false;
           }
         }
+        // The first deferred folder can hide a write through a hard link, even
+        // one created and removed in this command. Check and drain source notices too.
+        if (all && !walked && !checkSource && this.#waking.size) this.#retry = true;
       }
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
@@ -664,6 +671,16 @@ export class Files {
     for (const _ of this.#scan(path, all, lot, defer, seen, git, skipped)) yield;
   }
 
+  #package(path: string, all: boolean): boolean {
+    if (!this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) return false;
+    if (this.running() || this.detached()) return true;
+    // Probe for a new checkout at the root and one level down when cheap. A
+    // deeper checkout created with the package tree (or one of many children)
+    // can be lost with the computer before the first background comparison.
+    const names = this.tree.names(path);
+    return !!names && !names.includes(".git") && (names.length > 64 || !names.some((name) => this.tree.stat(path + "/" + name + "/.git")));
+  }
+
   *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void | "entry"> {
     if (defer && this.#waking.has(path)) return;
     if (this.notices.ignored.size && this.detached()) this.notices.read();
@@ -678,11 +695,9 @@ export class Files {
     // Without watches every batch would restart the comparison from the top.
     if (git?.folders && this.tools && !this.notices.blind) {
       const root = toolFolder(this.tools.path, path);
-      if (root && (root === path || this.notices.ignored.has(root))) {
+      if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
         try {
-          // Watch the root before the first batch. A new child may itself be
-          // a checkout, in which case its files still go with the command.
-          if (root === path ? this.tree.has(path, (folder) => this.notices.watch(path, folder, !all)) : !this.tree.stat(path + "/.git")) {
+          if (root === path ? this.#package(path, all) : !this.tree.stat(path + "/.git")) {
             git.folders.add(root);
             return;
           }

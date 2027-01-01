@@ -914,7 +914,7 @@ for i in $(seq 2500); do echo "$i" > node_modules/pkg/f$i; done`;
       using stat = spyOn(Tree.prototype, "stat");
       a.begin(op, install);
       expect(await a.end(op)).toEqual({ ...OK, left: "size" });
-      expect(stat.mock.calls.filter(([path]) => path.startsWith(root + "/")).length).toBe(0);
+      expect(stat.mock.calls.map(([path]) => path).filter((path) => path.startsWith(root + "/"))).toEqual([root + "/pkg/.git"]);
       expect(a.op(op).end?.tools).toBe(true);
       expect(a.record.owner()).toBe("computer");
       expect(a.has("source")).toBe("source\n");
@@ -1017,6 +1017,42 @@ ${install}`);
     await a.gate();
     expect(a.has("node_modules/pkg/f2000")).toBe("2000\n");
   }, 30_000);
+
+  test("a short command returns without touching a linked pnpm tree being removed", async () => {
+    const { a, notices } = await installSetup();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/.pnpm/a node_modules/.pnpm/b
+echo data > node_modules/.pnpm/a/file
+${JSON.stringify(process.execPath)} -e 'for (let i = 1; i <= 500; i++) require("node:fs").linkSync("node_modules/.pnpm/a/file", "node_modules/.pnpm/b/f" + i)'
+ln -s .pnpm/a node_modules/a
+ln -s .pnpm/b node_modules/b`);
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/.pnpm/b/f500")).toBe("data\n");
+    const root = a.file("node_modules");
+    expect(notices.ignored.has(root)).toBe(true);
+    using list = spyOn(Tree.prototype, "names");
+    using stat = spyOn(Tree.prototype, "stat");
+    // Stop between two parts of the removal, with live links and deletion notices.
+    a.begin("remove", `set -e
+rm -rf node_modules/a node_modules/.pnpm/a
+touch ../removed
+until test -e ../go; do sleep .02; done
+rm -rf node_modules`);
+    await waitFor(() => existsSync(join(a.dir, "removed")), 5_000, "partial removal");
+    a.begin("short", "true");
+    expect((await a.end("short", 3_000)).result).toEqual(OK.result);
+    expect(a.op("short").end?.tools).toBe(true);
+    const inside = (path: string) => path === root || path.startsWith(root + "/");
+    expect(list.mock.calls.some(([path]) => inside(path))).toBe(false);
+    expect(stat.mock.calls.some(([path]) => inside(path))).toBe(false);
+    writeFileSync(join(a.dir, "go"), "");
+    expect((await a.end("remove")).result).toEqual(OK.result);
+    await a.gate();
+    expect(a.has("node_modules/.pnpm/b/f500")).toBeUndefined();
+  }, 15_000);
 
   test.each(["index", "lost notices"])("protects the reinstall across %s and saves the replacement at the end", async (why) => {
     const { a, notices } = await installSetup();

@@ -13,6 +13,7 @@ import { Run } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
+import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
 import { concat } from "../src/shared/bytes.ts";
 import { type Framed, LIMITS } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
@@ -2284,8 +2285,8 @@ describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
   const FUSE_SUPER_MAGIC = 0x65735546;
 
   /** Opens a Place whose work root is detected as FUSE (`FUSE_SUPER_MAGIC`). */
-  async function fuseSetup() {
-    const a = await setup();
+  async function fuseSetup(workMost?: typeof CHECKOUTS_MOST) {
+    const a = await setup({ workMost });
     await a.place.close();
     const origStatfs = fs.statfsSync;
     const spy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
@@ -2318,6 +2319,62 @@ dd if=/dev/zero bs=1048576 count=3 of=${folder}/z_pad2.bin 2>/dev/null`);
     expect(a.op("install").end?.tools).toBe(true);
   }
 
+  async function replace(a: Awaited<ReturnType<typeof setup>>) {
+    await a.place.close();
+    a.keeper.lost("d2");
+    const b = await setup({}, "d2", a.work);
+    const [ours, theirs] = link();
+    b.place.join(theirs);
+    a.keeper.join(ours);
+    return b;
+  }
+
+  test.each(["existing", "temporary"])("reinstall writes through %s hard links survive computer loss before the next batch", async (kind) => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+echo initial > source
+git add source
+mkdir -p node_modules/pkg
+${kind === "existing" ? "ln source node_modules/pkg/file" : ""}`);
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    a.begin("again", `set -e
+rm -rf node_modules
+mkdir -p node_modules/pkg
+ln source node_modules/pkg/file
+echo updated > node_modules/pkg/file
+${kind === "temporary" ? "rm node_modules/pkg/file" : ""}`);
+    expect((await a.end("again")).result).toEqual(OK.result);
+    expect(a.op("again").end?.tools).toBe(true);
+    expect(a.read("source")).toBe("updated\n");
+    expect(a.has("source")).toBe("updated\n");
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file("source")), 5_000, "restored source");
+    expect(b.read("source")).toBe("updated\n");
+  });
+
+  test.each(["vendor", "vendor/sub", ".cache/a/sub", "node_modules", "node_modules/sub"])("a new checkout in %s survives loss before any package batch", async (dir) => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    a.begin("init", `set -e
+git init -q
+echo ${dir.split("/")[0]}/ > .gitignore
+git init -q ${dir}
+echo important > ${dir}/file
+git -C ${dir} add file
+git -C ${dir} -c user.email=x@example.org -c user.name=x commit -qm saved`);
+    expect((await a.end("init")).result).toEqual(OK.result);
+    expect(a.has(dir + "/file")).toBe("important\n");
+    expect(a.has(dir + "/.git/HEAD")).toBeDefined();
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file(dir + "/file")), 5_000, "restored checkout");
+    expect(b.read(dir + "/file")).toBe("important\n");
+    expect(b.read(dir + "/.git/HEAD")).toBe(a.has(dir + "/.git/HEAD")!);
+  });
+
   test.each(["link", "helper", "computer"])("losing the %s before the first package lookup preserves the result", async (lost) => {
     const { a } = await fuseSetup();
     a.join();
@@ -2332,12 +2389,7 @@ echo lock > bun.lock`);
     expect(a.has("bun.lock")).toBe("lock\n");
     expect(a.has("node_modules/pkg")).toBeUndefined();
     if (lost === "computer") {
-      await a.place.close();
-      a.keeper.lost("d2");
-      const b = await setup({}, "d2", a.work);
-      const [ours, theirs] = link();
-      b.place.join(theirs);
-      a.keeper.join(ours);
+      const b = await replace(a);
       await waitFor(() => existsSync(b.file("bun.lock")), 5_000, "restored lockfile");
       expect(b.read("bun.lock")).toBe("lock\n");
       expect(existsSync(b.file("node_modules/pkg"))).toBe(false);
