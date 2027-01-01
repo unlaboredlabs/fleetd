@@ -1,0 +1,295 @@
+// CI takes a test file's kept result only when everything the file used is the same (scripts/reuse/): a small repository's
+// test runs once, traced for real, and then one thing of it changes at a time. Here, not beside the other tests: those run
+// under the trace themselves, and a traced program can't trace.
+import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type Inputs, inputs, Tree } from "../../scripts/reuse/record.ts";
+import { type Ran, traced } from "../../scripts/reuse/run.ts";
+import { Store } from "../../scripts/reuse/store.ts";
+import { testEnv, where } from "../../scripts/reuse/suites.ts";
+
+const MARKED = `import ${JSON.stringify(join(import.meta.dir, "../../scripts/reuse/mark_preload.ts"))};\n`;
+
+const FILES: Record<string, string> = {
+  ".gitignore": "node_modules\nleft.txt\n",
+  ".github/workflows/ci.yml": "env:\n  A: 1\njobs:\n  tests:\n    timeout-minutes: 5\n  other:\n    timeout-minutes: 5\n",
+  "suite/package.json": '{ "name": "suite", "type": "module", "dependencies": { "pkg": "1.0.0" } }\n',
+  "suite/bun.lock": '{ "lockfileVersion": 1 }\n',
+  "suite/tsconfig.json": "{}\n",
+  "suite/src/a.ts": 'export { b } from "./b.ts";\n',
+  "suite/src/b.ts": "export const b = 1;\n",
+  "suite/src/late.ts": "export const late = 1;\n",
+  "suite/src/unused.ts": "export const unused = 1;\n",
+  "suite/migrations/0001.sql": "create table a (id int);\n",
+  "suite/test/fixture.txt": "fixture\n",
+  "suite/src/folder/index.ts": "export const folder = 0;\n",
+  "suite/seeds/one.txt": "one\n",
+  "suite/test/preload.ts": `${MARKED}import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n`,
+  "suite/bunfig.toml": '[test]\npreload = ["./test/preload.ts"]\n',
+  "shared/word.txt": "word\n",
+  "suite/test/a.test.ts": `import { expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { pkg } from "pkg";
+import { b } from "../src/a.ts";
+import { folder } from "../src/folder";
+import sql from "../migrations/0001.sql" with { type: "text" };
+test("uses everything", async () => {
+  expect(b + pkg + folder).toBe(2);
+  expect(sql).toContain("create");
+  expect(readFileSync("test/fixture.txt", "utf8")).toBe("fixture\\n");
+  expect(readdirSync("migrations")).toContain("0001.sql");
+  expect(existsSync("settings.json")).toBe(false);
+  expect((await import("../src/" + ["la", "te"].join("") + ".ts")).late).toBe(1);
+  expect(Bun.spawnSync(["sh", "-c", "cd ../shared && cat word.txt"]).stdout.toString()).toBe("word\\n");
+});
+`,
+};
+
+const TEST = "suite/test/a.test.ts";
+const box = mkdtempSync(join(tmpdir(), "reuse-test-"));
+const base = join(box, "base");
+let ran: Ran;
+let read: Inputs;
+
+const git = (repo: string, ...args: string[]) => {
+  const run = Bun.spawnSync(["git", "-C", repo, "-c", "user.name=a", "-c", "user.email=a@example.com", ...args]);
+  if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+};
+const put = (repo: string, path: string, text: string) => {
+  mkdirSync(dirname(join(repo, path)), { recursive: true });
+  writeFileSync(join(repo, path), text);
+};
+const commit = (repo: string) => (git(repo, "add", "-A"), git(repo, "commit", "--allow-empty", "-qm", "change"));
+
+/** A repository as the first, after `change`. */
+async function changed(change: (repo: string) => void): Promise<{ repo: string; tree: Tree }> {
+  const repo = mkdtempSync(join(box, "changed-"));
+  cpSync(base, repo, { recursive: true });
+  change(repo);
+  commit(repo);
+  return { repo, tree: await Tree.read(repo) };
+}
+
+/** Runs the test of `repo` as CI does, and what it read there. */
+async function run(repo: string, how?: "untraced"): Promise<{ ran: Ran; read: ReturnType<typeof inputs> }> {
+  const tmp = mkdtempSync(join(box, "tmp-"));
+  const ran = await traced(repo, "suite", "test/a.test.ts", { ...testEnv(process.env), TMPDIR: tmp }, box, [], how);
+  if (!ran.reads) throw new Error(`no trace: ${ran.output}`);
+  return { ran, read: inputs(ran.reads, await Tree.read(repo), repo, "suite") };
+}
+
+const CI = { ImageOS: "ubuntu24", ImageVersion: "1" };
+const store = Store.empty();
+
+// The trace is Linux's own (trace.c), as every job that keeps results is.
+const test = process.platform === "linux" ? bunTest : bunTest.skip;
+beforeAll(async () => {
+  if (process.platform !== "linux") return;
+  for (const [path, text] of Object.entries(FILES)) put(base, path, text);
+  put(base, "suite/node_modules/pkg/package.json", '{ "name": "pkg", "version": "1.0.0", "main": "index.js" }');
+  put(base, "suite/node_modules/pkg/index.js", "export const pkg = 1;\n");
+  git(base, "init", "-q");
+  commit(base);
+  const first = await run(base);
+  if ("why" in first.read) throw new Error(first.read.why);
+  ran = first.ran;
+  read = first.read.inputs;
+  store.add({ test: TEST, setting: where(base, "tests", CI), passed: true, inputs: read, hash: (await Tree.read(base)).hash(read) }, Date.now());
+});
+afterAll(() => rmSync(box, { recursive: true, force: true }));
+
+const holds = async (change: (repo: string) => void, env = CI, bun?: string) => {
+  const { repo, tree } = await changed(change);
+  return store.holds(TEST, where(repo, "tests", env, bun), tree);
+};
+const write = (path: string, text: string) => (repo: string) => put(repo, path, text);
+
+test("a result holds while nothing the test used changed", async () => {
+  expect(ran.output).toContain(" 1 pass");
+  expect(ran.code).toBe(0);
+  expect(await holds(() => {})).toBe(true);
+  expect(await holds(write("suite/src/unused.ts", "export const unused = 2;\n"))).toBe(true);
+  expect(await holds(write("docs/page.md", "words\n"))).toBe(true);
+  expect(await holds(write("shared/another.txt", "word\n"))).toBe(true);
+});
+
+const changes: [string, string, string][] = [
+  ["the test itself", TEST, `${FILES[TEST]}// more\n`],
+  ["a module it imports through another", "suite/src/b.ts", "export const b = 2;\n"],
+  ["a module it imports by a name made at run time", "suite/src/late.ts", "export const late = 2;\n"],
+  ["a module that would be found instead", "suite/src/b.tsx", "export const b = 2;\n"],
+  ["a module that would be found instead of a folder", "suite/src/folder.ts", "export const folder = 1;\n"],
+  ["a file in a folder the preload lists", "suite/seeds/two.txt", "two\n"],
+  ["a fixture", "suite/test/fixture.txt", "another\n"],
+  ["a file a program it starts reads", "shared/word.txt", "another\n"],
+  ["a migration it imports", "suite/migrations/0001.sql", "create table b (id int);\n"],
+  ["a new migration in the folder it lists", "suite/migrations/0002.sql", "create table b (id int);\n"],
+  ["a file it found missing", "suite/settings.json", "{}\n"],
+  ["the lockfile", "suite/bun.lock", '{ "lockfileVersion": 2 }\n'],
+  ["the package.json", "suite/package.json", '{ "name": "suite", "type": "module" }\n'],
+  ["a package.json above", "package.json", "{}\n"],
+  ["the TypeScript settings", "suite/tsconfig.json", '{ "compilerOptions": {} }\n'],
+  ["Bun's settings", "suite/bunfig.toml", ""],
+  ["the tests' preload", "suite/test/preload.ts", "export const more = 1;\n"],
+  ["a file of settings for the environment", "suite/.env", "A=1\n"],
+  ["its job's lines in the workflow", ".github/workflows/ci.yml", FILES[".github/workflows/ci.yml"]!.replace("minutes: 5", "minutes: 6")],
+  ["what stands above the jobs in the workflow", ".github/workflows/ci.yml", FILES[".github/workflows/ci.yml"]!.replace("A: 1", "A: 2")],
+];
+test.each(changes)("the test runs again after a change of %s", async (_, path, text) => {
+  expect(await holds(write(path, text))).toBe(false);
+});
+
+test("a preload that takes no first look counts for every folder listed before it ended", async () => {
+  const { repo, tree } = await changed(write("suite/test/preload.ts", FILES["suite/test/preload.ts"]!.replace(MARKED, "")));
+  const { ran, read } = await run(repo);
+  expect(ran.code).toBe(0);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/seeds/");
+  expect(read.inputs).toContain("suite/test/");
+  expect(tree.has("suite/seeds/one.txt")).toBe(true);
+});
+
+const LISTS = 'import { readdirSync } from "node:fs";\nreaddirSync("seeds");\n';
+const other = (preload: string, bunfig: string) => (repo: string) => {
+  put(repo, "suite/other.ts", LISTS);
+  put(repo, "suite/test/preload.ts", preload);
+  put(repo, "suite/bunfig.toml", bunfig);
+};
+test.each([
+  ["another preload", other(MARKED, '[test]\npreload = ["./other.ts", "./test/preload.ts"]\n')],
+  ...["await import", "require"].map((how) => [`the preload before its ${how} of the look`, write("suite/test/preload.ts", `[...new Bun.Glob("*").scanSync("seeds")];\n${MARKED.replace(/import (.*);/, `${how}($1);`)}`)] as const),
+  ["a module the preload imports", other(`import "../other.ts";\n${MARKED}`, '[test]\npreload = ["./test/preload.ts"]\n')],
+])("a folder listed by %s before the first look counts", async (_, change) => {
+  const { read } = await run((await changed(change)).repo);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("suite/seeds/");
+});
+
+/** What the test's shell command `how` read, where it said `says`. */
+const reads = async (how: string, says = "word\n", more: (repo: string) => void = () => {}) => {
+  const { repo, tree } = await changed((repo) => {
+    more(repo);
+    put(repo, TEST, `import { expect, test } from "bun:test";\ntest("reads", () => { expect(Bun.spawnSync(["sh", "-c", ${JSON.stringify(how)}]).stdout.toString()).toBe(${JSON.stringify(says)}); });\n`);
+  });
+  const { ran, read } = await run(repo);
+  expect(ran.output).toContain(" 1 pass");
+  return { repo, tree, read };
+};
+
+test.each([
+  ["a hard link to it", "ln ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w"],
+  ["a program's own folder in /proc", "cd ../shared && cat /proc/self/cwd/word.txt"],
+  ["a folder it has open", "cat /dev/fd/9/word.txt 9< ../shared"],
+  ["the folder above where a link leads", "ln -s $PWD/src $TMPDIR/l && cat $TMPDIR/l/../../shared/word.txt"],
+  ["another name for a moment", "mv ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w && mv $TMPDIR/w ../shared/word.txt"],
+  ["its own folder in /proc by another spelling", "cd ../shared && cat /proc//self/cwd/word.txt"],
+  ["a folder it has open, from /proc", "exec 9< ../shared; cd /proc && cat self/fd/9/word.txt"],
+  ["a link to a program's own folder", "ln -s /proc/self/cwd $TMPDIR/l && cd ../shared && cat $TMPDIR/l/word.txt"],
+  ["a folder that is its standard input", "cat /dev/stdin/word.txt 0< ../shared"],
+  ["a folder that is its standard error", "cat /dev/stderr/word.txt 2< ../shared"],
+  ["a link in /dev/shm", 'l=$(mktemp -u /dev/shm/reuse-XXXXXX); ln -s "$PWD/../shared" $l; cat $l/word.txt; rm $l'],
+  ["the folders above its own thread's in /proc", "cd ../shared && cat /proc/thread-self/../../cwd/word.txt"],
+  ["a link to its own thread's folder", "ln -s /proc/thread-self $TMPDIR/l && cd ../shared && cat $TMPDIR/l/../../cwd/word.txt"],
+])("a file read through %s is one it read", async (_, how) => {
+  const { read } = await reads(how);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("shared/word.txt");
+});
+
+test("nothing is kept of a run that gave a folder of the repository another name for a moment", async () => {
+  const { read } = await reads("mv ../shared $TMPDIR/w && cat $TMPDIR/w/word.txt && mv $TMPDIR/w ../shared");
+  expect(read).toEqual({ why: "a folder of the repository was moved: shared" });
+  // One it made itself is nobody else's.
+  expect((await reads("mkdir ../mine && mv ../mine $TMPDIR/w && cat ../shared/word.txt")).read).toHaveProperty("inputs");
+});
+
+test("a link on the way to a file is an input of its own", async () => {
+  const { repo, tree, read } = await reads("cat link/../word.txt", "word\n", (repo) => {
+    put(repo, "shared/inner/a", "");
+    put(repo, "other/inner/a", "");
+    put(repo, "other/word.txt", "wrong\n");
+    symlinkSync("../shared/inner", join(repo, "suite/link"));
+  });
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain("shared/word.txt");
+  rmSync(join(repo, "suite/link"));
+  symlinkSync("../other/inner", join(repo, "suite/link"));
+  commit(repo);
+  expect((await Tree.read(repo)).hash(read.inputs)).not.toBe(tree.hash(read.inputs));
+});
+
+test.each([
+  ["past a link's ..", "ln -s $PWD/src $TMPDIR/l && test ! -e $TMPDIR/l/../../shared/optional/input", "shared/optional/input"],
+  ["through a link", "ln -s ../shared temp-link && test ! -e temp-link/optional && rm temp-link", "shared/optional"],
+])("a file found missing %s is an input", async (_, how, missing) => {
+  const { read } = await reads(`${how} && echo word`);
+  if ("why" in read) throw new Error(read.why);
+  expect(read.inputs).toContain(missing);
+});
+
+test("a new file beside a module the test or its preload imports changes nothing", async () => {
+  expect(await holds(write("suite/src/new.ts", "export {};\n"))).toBe(true);
+  expect(await holds(write("suite/test/new.test.ts", "export {};\n"))).toBe(true);
+});
+
+test("another job's lines in the workflow change nothing", async () => {
+  expect(await holds(write(".github/workflows/ci.yml", `${FILES[".github/workflows/ci.yml"]}    steps: []\n`))).toBe(true);
+});
+
+test("the test runs again on another Bun and on another image", async () => {
+  expect(await holds(() => {}, { ...CI, ImageVersion: "2" })).toBe(false);
+  expect(await holds(() => {}, CI, "9.9.9 abc")).toBe(false);
+});
+
+test("a failure is never taken for a pass, and a pass on the same inputs doesn't undo it", async () => {
+  const { repo } = await changed(write("suite/src/b.ts", "export const b = 3;\n"));
+  const failed = await run(repo);
+  expect(failed.ran.code).toBe(1);
+  if ("why" in failed.read) throw new Error(failed.read.why);
+  const tree = await Tree.read(repo);
+  const setting = where(repo, "tests", CI);
+  const own = Store.empty();
+  const result = { test: TEST, setting, inputs: failed.read.inputs, hash: tree.hash(failed.read.inputs) };
+  own.add({ ...result, passed: false }, Date.now());
+  expect(own.holds(TEST, setting, tree)).toBe(false);
+  own.add({ ...result, passed: true }, Date.now());
+  expect(own.holds(TEST, setting, tree)).toBe(false);
+  expect(Store.empty().merge(own).holds(TEST, setting, tree)).toBe(false);
+});
+
+test("nothing is kept of a run that reached outside this computer or read a file git doesn't have", async () => {
+  const outside = await changed(write(TEST, `${FILES[TEST]}test("asks", async () => { await fetch("http://192.0.2.1", { signal: AbortSignal.timeout(50) }).catch(() => {}); });\n`));
+  expect((await run(outside.repo)).read).toEqual({ why: "it reached outside this computer: 192.0.2.1" });
+  const left = await changed(write(TEST, `${FILES[TEST]}test("reads", () => { readFileSync("../left.txt"); });\n`));
+  put(left.repo, "left.txt", "x");
+  expect((await run(left.repo)).read).toEqual({ why: "a file git doesn't have: left.txt" });
+});
+
+test("a test that reads git's own files holds for that very tree alone", async () => {
+  const reads = await changed(write(TEST, `${FILES[TEST]}test("asks git", () => { Bun.spawnSync(["git", "log", "-1"]); });\n`));
+  expect((await run(reads.repo)).read).toEqual({ inputs: ["*"] });
+});
+
+test("a run without a trace is kept for that very tree alone, and only where the network leads nowhere", async () => {
+  const { ran, read } = await run(base, "untraced");
+  expect(ran.output).toContain(" 1 pass");
+  expect(read).toEqual({ why: "it reached outside this computer: wherever it leads" });
+  ran.reads!.net.clear();
+  expect(inputs(ran.reads!, await Tree.read(base), base, "suite")).toEqual({ inputs: ["*"] });
+});
+
+test("a program under the trace finds no io_uring, whose calls nobody would see", async () => {
+  const asks = `import { dlopen } from "bun:ffi";
+test("asks", () => { expect(dlopen("libc.so.6", { syscall: { args: ["i64", "i32", "ptr"], returns: "i64" } }).symbols.syscall(425n, 1, new Uint8Array(120))).toBe(-1n); });
+`;
+  const { repo } = await changed(write(TEST, `${FILES[TEST]}${asks}`));
+  expect((await run(repo)).ran.output).toContain(" 2 pass");
+});
+
+test("what the test says is all there, though a program it starts opens /dev/stderr anew", async () => {
+  const { repo } = await changed(write(TEST, `${FILES[TEST]}test("says", () => { Bun.spawnSync(["sh", "-c", "echo there > /dev/stderr"], { stderr: "inherit" }); });\n`));
+  const { output } = (await run(repo)).ran;
+  for (const line of ["(pass) uses everything", "there", " 2 pass"]) expect(output).toContain(line);
+});

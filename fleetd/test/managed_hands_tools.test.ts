@@ -97,6 +97,7 @@ sleep 60${detached ? ") >/dev/null 2>&1 &" : ""}`);
       expect(Date.now() - start).toBeLessThan(5_000);
       if (paused) expect(pieces).toBe(0);
       expect(a.op("short").end?.tools).toBe(true);
+      expect(a.op("short").end).not.toHaveProperty("comparing");
       expect(a.has(`${parent}/scratch/1.db`)).toBeUndefined();
     } finally {
       computer.close();
@@ -463,6 +464,7 @@ echo done > lock`);
     a.begin("remove", remove + "; echo done > lock");
     expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
     expect(a.op("remove").end?.tools).toBe(true);
+    expect(a.op("remove").end).not.toHaveProperty("comparing");
     expect(a.has("lock")).toBe("done\n");
     expect(a.has(last)).toBe("999\n");
     expect(gone).toEqual([]);
