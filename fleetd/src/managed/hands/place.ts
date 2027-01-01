@@ -9,7 +9,7 @@
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
 import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Gate, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import type { Most } from "../../shared/managed/parts.ts";
@@ -901,7 +901,6 @@ export class Place {
       ...(run?.diskFull ? ["fleetd: The disk is full; output was cut. Free space before trying again."] : []),
       ...(unread.length ? [`fleetd: can't be read, so not brought back: ${named(unread).join(", ")}`] : []),
       ...stayed.map(({ folder, paths }) => `fleetd: ${folder} ${this.options.stays}: ${named(paths).join(", ")}`),
-      ...this.#undeletable(name),
     ];
     if (!lines.length) return;
     const sizes = ([1, 2] as const).map((fd) => statSync(this.#output(name, fd), { throwIfNoEntry: false })?.size);
@@ -921,36 +920,6 @@ export class Place {
     } catch {
       // Leave recording the end to proceed even if the notice cannot be appended.
     }
-  }
-
-  /** After a rest the disk can list a folder as the link that had its name before. `rm -rf` of the folder around it
-   * then fails each time. It lists right under another name. */
-  #undeletable(name: string): string[] {
-    const cwd = this.#runs.get(name)?.command.cwd;
-    if (!cwd || !this.#notices.fuse.size) return [];
-    const asked = new Set<string>();
-    const found = new Map<string, string>();
-    try {
-      for (const fd of [1, 2] as const) {
-        const file = this.#output(name, fd);
-        const size = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
-        if (!size) continue;
-        const text = Buffer.from(readAt(file, Math.max(0, size - 65_536), 65_536)).toString();
-        for (const [, path] of text.matchAll(/^rm: cannot remove '([^'\n]+)': Is a directory/gm)) {
-          if (asked.size >= LIMITS.names) break;
-          if (asked.has(path!)) continue;
-          asked.add(path!);
-          if (this.#tree.listedAsLink(resolve(cwd, path!))) found.set(path!, /^(?:.*?\/)?node_modules(?=\/)/.exec(path!)?.[0] ?? path!);
-        }
-      }
-    } catch (error) {
-      if (isBadFd(error)) throw error;
-    } finally {
-      this.#tree.forget();
-    }
-    if (!found.size) return [];
-    const moves = [...new Set(found.values())].map((folder) => `mv -T '${folder}' '${folder}.fleetd-old' && rm -rf '${folder}.fleetd-old'`);
-    return [`fleetd: The disk still lists these folders as the links they replaced, so they can't be deleted where they are: ${named([...found.keys()]).join(", ")}. Rename first, then delete: ${moves.join("; ")}`];
   }
 
   /** Puts the whole of an output where commands can read it, and takes the oldest of those away. */
