@@ -795,7 +795,8 @@ async function inCi(deps: TrainDeps, service: Service, team: string, write: Writ
     if (read.kind === "red") {
       const wont = rerun.wont.length > 0 ? `; ${hostOf(head.repo).name} won't run ${rerun.wont.join(", ")} again, so ${PUSH_AGAIN}` : "";
       const names = `${read.runs.map((r) => r.name).join(", ")}${wont}`;
-      const done = await update(at.tx, service.clock, head.changeId, ["ci"], (c) => ({ ...c, state: "ci_failed", lastError: records.errorText(names) }));
+      const why = `CI failed on ${SHORT(head.headSha)}: ${names}`;
+      const done = await update(at.tx, service.clock, head.changeId, ["ci"], (c) => ({ ...c, state: "ci_failed", lastError: records.errorText(why) }));
       if (done) {
         await emit(at, done, "change.ci_failed", `${done.changeId} CI failed: ${done.repo}#${done.prNumber} (${names})`, { changeId: done.changeId, workstreamId: done.workstreamId, checks: names });
         const back = await sendBack(at.tx, done, `its CI is red at ${SHORT(head.headSha)}: ${names}`);

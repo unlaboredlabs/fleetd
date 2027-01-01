@@ -33,7 +33,7 @@ ownTest("a check that failed on a PR's own head runs again once: passing, the PR
   expect(h.reruns.filter((r) => r === "job 610")).toHaveLength(1);
   h.runs.set(sha("a", 37), [jobRun(21, "unit", "failure", 510, 611)]);
   await settle(a);
-  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: "unit" });
+  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: `CI failed on ${sha("a", 37).slice(0, 12)}: unit` });
   expect(h.reruns.filter((r) => r.startsWith("job 61"))).toHaveLength(1);
 });
 
@@ -163,8 +163,7 @@ for (const [what, mac, limit, why] of [
 
 for (const [retry, state, name = "unit"] of [
   ["green", "merged"], ["red", "ci_failed"], ["running", "ci"], ["held", "ready"],
-  ["green", "merged", "GitHub refused the merge recovery"],
-  ["green", "merged", "GitHub unexpected landing: recovery"],
+  ["green", "merged", "GitHub refused the merge (HTTP 405): x; gave up after 3 tries"],
 ] as const) {
   ownTest(`change_enqueue sends a failed head through normal CI again when ${name} is ${retry}`, async ({ a }) => {
     const h = hubOf(a);

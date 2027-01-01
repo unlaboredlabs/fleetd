@@ -19,7 +19,7 @@ import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/statu
 import { isoMs } from "fleetd/hub/store/time";
 import { loopsBackVia, upstreams } from "fleetd/hub/train/next_rules";
 import { prLeft, prRefused } from "fleetd/hub/train/events";
-import { askedToMerge, changeNext, CLOSED, heldFor } from "fleetd/hub/train/notes";
+import { askedToMerge, changeNext, CI_CANCELLED, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
 import { whoOf } from "fleetd/hub/api/grants";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Clock } from "fleetd/shared/clock";
@@ -317,17 +317,10 @@ async function decide(
     if (resolved !== undefined) await note(tx, clock, added.changeId, resolved);
     // Enqueued again after it landed not as checked: its lead has looked, its repo's line goes on, and its pass reads
     // its PR as merged by hand (./landing.ts).
-    const landing = !result && await looked(tx, added.changeId);
-    if (landing) await schedulePass(tx, added, clock.now(), 0);
+    if (!result && (await looked(tx, added.changeId))) await schedulePass(tx, added, clock.now(), 0);
     // Failed checks and timeouts go through the normal CI wait again, with the same review.
-    // The engine stores failed check names directly. Merge refusals and unexpected landings also use ci_failed.
-    const why = added.lastError ?? "";
-    const rule = why.endsWith(RULE_HELD) || why.endsWith(PARENT_HELD);
-    const refusal = `${hostOf(repo).name} refused the merge`;
-    // A check name can start the same way. Only errorText clipping can hide the final retry count.
-    const refused = (why.startsWith(`${refusal}: `) || why.startsWith(`${refusal} (HTTP `)) &&
-      (/; gave up after \d+ tries$/.test(why) || (why.endsWith("…") && [...why].length === 2000));
-    if (!result && added.state === "ci_failed" && !landing && !rule && !refused) {
+    if (!result && added.state === "ci_failed" &&
+        (timedOut(added) || added.lastError?.startsWith("CI failed on ") || added.lastError === CI_CANCELLED)) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "ready" };
@@ -338,7 +331,7 @@ async function decide(
       }
     }
     // Enqueued again after a rule refusal: check its review again too.
-    if (!result && added.state === "ci_failed" && rule) {
+    if (!result && added.state === "ci_failed" && (added.lastError?.endsWith(RULE_HELD) || added.lastError?.endsWith(PARENT_HELD))) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "reviewing" };
