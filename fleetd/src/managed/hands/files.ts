@@ -764,6 +764,7 @@ export class Files {
         this.#inSlice.add(path);
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
         this.#needFit();
+        this.notices.gitChanged(path);
         this.#save({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
         if (into) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
         return true;
@@ -777,7 +778,10 @@ export class Files {
         else if (work && next.lot && !next.held) next.held = WAITS;
         if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
       }
-      if (!was || was.mode !== mode || was.ino !== st.ino) this.#save(next);
+      if (!was || was.mode !== mode || was.ino !== st.ino) {
+        this.notices.gitChanged(path);
+        this.#save(next);
+      }
       // A new folder may well get the number of the one before it.
       if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
       return true;
@@ -862,6 +866,7 @@ export class Files {
         if (row?.kind === "dir") this.drop(path, placed.seen);
         const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
         this.#needFit();
+        this.notices.gitChanged(path);
         this.#save({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
         return false;
       }
@@ -916,6 +921,7 @@ export class Files {
     else if (!owed && !next.held && next.lot && this.tools && toolFolder(this.tools.path, dir)) next.held = LATER;
     else if (work && changed && !next.held && next.lot) next.held = WAITS;
     if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
+    if (!sameBytes && next.lot && this.notices.gitChanged(path) && next.held !== UNREAD && st.size > 0) next.hash = (yield* getHash()) ?? null;
     this.#save(next);
     return false;
   }
@@ -947,6 +953,7 @@ export class Files {
   }
 
   #gone(path: string, row: Row, lot: number): void {
+    this.notices.gitChanged(path);
     const { db } = this.state;
     const owed = this.state.isOwed(path);
     // Include the folder itself. During a long rm we may see its children disappear first.
@@ -1291,18 +1298,22 @@ export class Files {
     if (rules) {
       this.tree.forget();
       const ask: string[] = [];
-      for (const root of roots) {
-        try {
-          const st = this.tree.stat(root);
-          const parent = split(root).dir;
-          if (st) {
-            if (st.isDirectory()) ask.push(root);
-          } else if (parent === work.path || this.tree.stat(parent)?.isDirectory()) {
-            ask.push(root + "/");
+      try {
+        for (const root of roots) {
+          try {
+            const st = this.tree.stat(root);
+            const parent = split(root).dir;
+            if (st) {
+              if (st.isDirectory()) ask.push(root);
+            } else if (parent === work.path || this.tree.stat(parent)?.isDirectory()) {
+              ask.push(root + "/");
+            }
+          } catch (e) {
+            if (!denied(e)) throw e;
           }
-        } catch (e) {
-          if (!denied(e)) throw e;
         }
+      } finally {
+        this.heal();
       }
       keep = await ignored(work, owner, ask, local);
     }

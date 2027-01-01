@@ -75,8 +75,8 @@ export class Notices {
   }
 
   /** Keep the pause until Git answers, even when the change came from the keeper. */
-  gitChanged(path: string): void {
-    if (!this.ignored.size) return;
+  gitChanged(path: string): boolean {
+    if (!this.ignored.size) return false;
     const index = path.endsWith("/.git/index") ? path.slice(0, -11) : undefined;
     const rules = path.endsWith("/.gitignore") ? path.slice(0, -11)
       : path.endsWith("/.git/config") ? path.slice(0, -12)
@@ -84,14 +84,15 @@ export class Notices {
       : path.endsWith("/.git/info/exclude") ? path.slice(0, -18)
       : path.endsWith("/.git") ? path.slice(0, -5)
       : undefined;
-    if (index === undefined && rules === undefined) return;
+    if (index === undefined && rules === undefined) return false;
     const scope = (rules ?? index)! + "/";
     for (const root of this.ignored.keys()) {
       if (!root.startsWith(scope)) continue;
       if (rules !== undefined) this.recheck = "rules";
       else this.recheck ??= "index";
-      return;
+      return true;
     }
+    return false;
   }
 
   #change(folder: string, name: string, path: string, mask: number, now: number): void {

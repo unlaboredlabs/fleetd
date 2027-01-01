@@ -1398,6 +1398,107 @@ echo secret > node_modules/secret`);
     a.write("stop", "");
     await a.gate();
   }, 20_000);
+
+  test("rechecking a nested cached folder after a rule edit releases its parent descriptor", async () => {
+    const { a, notices } = await installSetup();
+    const pkg = a.file("pkg");
+    const root = a.file("pkg/node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p pkg/node_modules
+truncate -s 2M pkg/node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    const us = a.record.us;
+    a.edit({ [a.file(".gitignore")]: "node_modules/\n# comment\n" });
+    await waitFor(() => a.record.us > us, 5_000, "harmless rule edit");
+    expect(notices.recheck).toBe("rules");
+
+    const openOnParent = () =>
+      readdirSync("/proc/self/fd").flatMap((fd) => {
+        try {
+          const target = readlinkSync(`/proc/self/fd/${fd}`);
+          return target === pkg || target.startsWith(pkg + "/") ? [`${fd}->${target}`] : [];
+        } catch {
+          return [];
+        }
+      });
+    let checkedDuringIgnore = false;
+    let openDuringIgnore: string[] = [];
+    const origSpawn = Bun.spawn;
+    using _spawn = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, opts: unknown) => {
+      if (Array.isArray(cmd) && cmd.includes("check-ignore")) {
+        checkedDuringIgnore = true;
+        openDuringIgnore = openOnParent();
+      }
+      return origSpawn(cmd as Parameters<typeof Bun.spawn>[0], opts as Parameters<typeof Bun.spawn>[1]);
+    }) as typeof Bun.spawn);
+
+    await a.gate();
+    expect(checkedDuringIgnore).toBe(true);
+    expect(openDuringIgnore).toEqual([]);
+    expect(notices.ignored.has(root)).toBe(true);
+    expect(openOnParent()).toEqual([]);
+  }, 20_000);
+
+  test.each(["hard link", "mmap"] as const)("a rule change via %s without an inotify event still rechecks cached ignored folders", async (how) => {
+    const { a, notices } = await installSetup();
+    const root = a.file("node_modules");
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+truncate -s 2M node_modules/big`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    await a.gate();
+    expect(notices.ignored.has(root)).toBe(true);
+
+    if (how === "hard link") {
+      a.begin("hold", "touch ready; while [ ! -e stop ]; do sleep .03; done");
+      await waitFor(() => existsSync(a.file("ready")), 5_000, "hold");
+
+      a.begin("edit1", "set -e\nln .gitignore ../hl\n: > ../hl\nrm ../hl\necho saved > node_modules/source");
+      expect((await a.end("edit1")).result).toEqual(OK.result);
+      expect(notices.ignored.has(root)).toBe(false);
+      expect(a.has(".gitignore")).toBe("");
+      expect(a.has("node_modules/source")).toBe("saved\n");
+
+      a.write("stop", "");
+      expect((await a.end("hold")).result).toEqual(OK.result);
+      await a.gate();
+
+      a.begin("hold2", "touch ready2; while [ ! -e stop2 ]; do sleep .03; done");
+      await waitFor(() => existsSync(a.file("ready2")), 5_000, "hold2");
+      a.begin("edit2", "echo saved2 > node_modules/source2");
+      expect((await a.end("edit2")).result).toEqual(OK.result);
+      expect(a.has("node_modules/source2")).toBe("saved2\n");
+      a.write("stop2", "");
+      expect((await a.end("hold2")).result).toEqual(OK.result);
+    } else {
+      a.begin(
+        "hold",
+        `mkfifo ../go; exec '${process.execPath}' -e 'const fs = require("node:fs"); globalThis.m = Bun.mmap(".gitignore", { shared: true }); fs.writeFileSync("../ready", ""); fs.readFileSync("../go"); m[0] = 35; fs.writeFileSync("node_modules/source", "saved\\n"); fs.writeFileSync("../ready2", ""); while (!fs.existsSync("../stop")) Bun.sleepSync(30)'`,
+      );
+      await waitFor(() => existsSync(a.file("../ready")), 10_000, "mmap ready");
+      await a.gate();
+      expect(notices.ignored.has(root)).toBe(true);
+
+      writeFileSync(a.file("../go"), "");
+      await waitFor(() => existsSync(a.file("../ready2")), 10_000, "mmap write");
+
+      a.begin("short", "true");
+      expect((await a.end("short")).result).toEqual(OK.result);
+      expect(notices.ignored.has(root)).toBe(false);
+      expect(a.has(".gitignore")).toBe("#ode_modules/\n");
+      expect(a.has("node_modules/source")).toBe("saved\n");
+
+      writeFileSync(a.file("../stop"), "");
+      expect((await a.end("hold")).result).toEqual(OK.result);
+    }
+  }, 30_000);
 });
 
 test.skipIf(!useCgroup())("a short command waits for its new folder beside a writer and saves it before returning", async () => {
