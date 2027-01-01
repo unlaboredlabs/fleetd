@@ -40,6 +40,8 @@ export type Hello = {
   also?: string[];
   /** A computer may leave large ignored tool folders for the keeper to request in small lots. */
   tools?: boolean;
+  /** The keeper also warns about ignored folders while another command runs. */
+  ignored?: boolean;
 };
 
 /** What a command is, whoever asks for it. */
@@ -226,7 +228,7 @@ export function placeward(m: In, data: Uint8Array): Placeward {
   if (m.t !== "input" && m.t !== "lot") noData(String(m.t), data);
   switch (m.t as Placeward["t"]) {
     case "hello":
-      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own"), ...maybe(m, "also", paths), ...maybe(m, "tools", yes) };
+      return { t: "hello", protocol: protocol(m.protocol), holder: whole(m.holder, "holder", 1), disk: id(m.disk, "disk"), us: whole(m.us, "us"), own: whole(m.own, "own"), ...maybe(m, "also", paths), ...maybe(m, "tools", yes), ...maybe(m, "ignored", yes) };
     case "begin":
       return begin(m);
     case "follow":

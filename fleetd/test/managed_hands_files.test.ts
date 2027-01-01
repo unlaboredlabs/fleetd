@@ -103,10 +103,16 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     at.keeper.edit({ [at.file("a")]: "1", [at.file("b")]: "1", [at.file("d/a")]: "1" });
     at.begin("1.1", "true");
     await at.end("1.1");
+    // The first lot may contain only the removal of a. Keep later lots from overtaking it before the first answer.
+    const seen = at.record.own;
     let held = false;
-    at.join((head, to) => (to === 0 && head.t === "lot" && !held && (held = true) ? "late" : undefined));
-    at.begin("1.2", "rm a; printf 2 > b; rm -r d; mkdir d; sleep 60 & wait");
-    await waitFor(() => held, 5_000);
+    at.join((head, to) => {
+      if (to !== 0 || head.t !== "lot" || at.record.own !== seen) return;
+      held = true;
+      return "late";
+    });
+    at.begin("1.2", "rm a; printf 2 > b; rm -r d; mkdir d && : > ../ready; sleep 60 & wait");
+    await waitFor(() => held && existsSync(at.file("../ready")), 5_000);
     at.keeper.edit({ [at.file("a")]: null, [at.file("b")]: "2", [at.file("d/a")]: null });
     at.keeper.edit({ [at.file("a")]: "3", [at.file("b")]: "3", [at.file("d/a")]: "3" });
     // The first answer lets the lot go that was held up.

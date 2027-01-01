@@ -160,11 +160,12 @@ test("Send Now drains a consumed steer during cancellation and retries only the 
   s.start();
   s.send("taken", "boundary");
   s.send("pending", "boundary");
+  s.event("item/completed", { item: { type: "userMessage", clientId: "one", id: "brief" } });
   s.send("urgent", "now");
   const item = { type: "userMessage", clientId: "taken", id: "receipt" };
   s.event("item/completed", { item, turnId: "stale" });
   s.event("item/started", { item });
-  expect(s.events.some((e) => e.Seen)).toBe(false);
+  expect(s.events.flatMap(e => e.Seen?.run_ids ?? [])).toEqual(["one"]);
   s.event("item/completed", { item });
   s.event("item/completed", { item });
   s.finish("interrupted", [item, final]);
@@ -174,14 +175,57 @@ test("Send Now drains a consumed steer during cancellation and retries only the 
   s.event("turn/completed", { turnId: "replacement", turn: { id: "replacement", status: "completed", items: [final] } });
   expect(s.requests.at(-1)).toMatchObject({ method: "turn/start", params: { clientUserMessageId: "pending" } });
   expect(s.events.flatMap((e) => e.Joined?.run_id ?? [])).toEqual(["taken"]);
-  expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["taken"]);
+  expect(s.events.flatMap((e) => e.Seen?.run_ids ?? [])).toEqual(["one", "taken"]);
   expect(s.ends().filter((e) => e.run_id === "taken")).toMatchObject([{ outcome: "Interrupted" }]);
   expect(s.ends().find((e) => e.run_id === "one").outcome).toEqual({ Superseded: { by: "urgent" } });
+});
+
+for (const modes of [["now"], ["now", "now"], ["boundary", "now"]] as const) test(`Send Now at startup preserves input order (${modes.join(", ")})`, () => {
+  const s = session();
+  s.take(s.driver.start());
+  s.send("brief");
+  const corrections = ["use red", "use blue instead"].slice(-modes.length);
+  for (const [i, mode] of modes.entries()) s.send(corrections[i]!, mode);
+  s.line({ id: 1, result: {} });
+  s.line({ id: 2, result: opened });
+  const inputs = ["brief", ...corrections];
+  const seen = () => s.events.flatMap(e => e.Seen?.run_ids ?? []);
+  for (const [i, id] of inputs.entries()) {
+    const start = s.requests.at(-1)!;
+    expect(start).toMatchObject({ method: "turn/start", params: { clientUserMessageId: id, input: [{ text: id }] } });
+    s.line({ id: start.id, result: { turn: { id } } });
+    expect(s.requests.at(-1)).toBe(start);
+    expect(seen()).toEqual(inputs.slice(0, i));
+    s.event("item/completed", { turnId: id, item: { type: "userMessage", clientId: id, id } });
+    const next = inputs[i + 1];
+    if (next) expect(s.requests.at(-1)).toMatchObject({ method: "turn/interrupt", params: { turnId: id } });
+    s.event("turn/completed", { turnId: id, turn: { id, status: next ? "interrupted" : "completed", items: next ? [] : [final] } });
+    expect(s.ends()[i]).toMatchObject({ run_id: id, outcome: next ? { Superseded: { by: next } } : { Completed: { text: "answer" } } });
+  }
+  expect(seen()).toEqual(inputs);
+  expect(s.events.flatMap(e => e.SendNow?.run_id ?? [])).toEqual(corrections.filter((_, i) => modes[i] === "now"));
+  expect(s.ends()).toHaveLength(inputs.length);
+  expect(s.driver.hasOpenRun()).toBeFalse();
+});
+
+test("withdrawing Send Now or stopping before Codex takes the brief leaves no pending interrupt", () => {
+  for (const stop of [false, true]) {
+    const s = session();
+    s.start();
+    s.send("correction", "now");
+    s.take(stop ? s.driver.stop() : s.driver.withdraw("correction"));
+    s.event("item/completed", { item: { type: "userMessage", clientId: "one", id: "brief" } });
+    s.finish(stop ? "interrupted" : "completed", [final]);
+    expect(s.requests.filter(r => r.method === "turn/interrupt")).toHaveLength(stop ? 1 : 0);
+    expect(s.events.some(e => e.SendNow || e.Seen?.run_ids.includes("correction"))).toBeFalse();
+    expect(s.ends().map(e => [e.run_id, e.outcome])).toEqual([["correction", "Interrupted"], ["one", stop ? "Interrupted" : { Completed: { text: "answer" } }]]);
+  }
 });
 
 test("now interrupts exactly once; a stop before turn/start and a process exit settle every outstanding run", () => {
   const s = session();
   s.start();
+  s.event("item/completed", { item: { type: "userMessage", clientId: "one", id: "brief" } });
   s.send("urgent", "now");
   expect(s.requests.at(-1)).toMatchObject({ method: "turn/interrupt", params: { threadId: "t", turnId: "turn" } });
   expect(s.driver.interrupt()).toEqual([]);

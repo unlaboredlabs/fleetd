@@ -30,7 +30,8 @@ let work = join(HOME, "src/work");
 let record = Object.assign(new FakeRecord("d1"), { line: BASE, lot: BASE, us: BASE });
 let keeper = new FakeKeeper(record, { also: [HOME, TMP] });
 const call = async () => {
-  const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", record.disk, "--work", work], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+  // Use the computer's /tmp even when the test runner has a private temporary directory.
+  const child = Bun.spawn([process.execPath, import.meta.path, cgroup, dir, "--disk", record.disk, "--work", work], { env: { ...process.env, TMPDIR: TMP }, stdin: "ignore", stdout: "pipe", stderr: "inherit" });
   const line = JSON.parse(await new Response(child.stdout).text()) as { port: number; key: string };
   if (await child.exited) throw new Error(JSON.stringify(line));
   const socket = connect(line.port, "127.0.0.1");
