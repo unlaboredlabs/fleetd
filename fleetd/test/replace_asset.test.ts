@@ -14,12 +14,12 @@ afterAll(home.done);
 const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
 
 /** `gh` over `$RELEASE`: each upload takes as long as `$SLOW` says, with the name it replaces gone from the start, or
- * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused. `$LOG` holds what it did, each line when it was done. */
+ * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused, and reading it fails with `$UNREAD`. `$LOG` holds what it did, each line when it was done. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
 case "$1 $2" in
-  "release view") release_assets "$RELEASE" ;;
+  "release view") if [ -n "\${UNREAD:-}" ]; then echo "$UNREAD" >&2; exit 1; fi; release_assets "$RELEASE" ;;
   "release upload")
     shift 3
     for f in "$@"; do
@@ -202,7 +202,7 @@ test("a replaced file stays 90 minutes, a small one 20, and then goes: a release
   const ago = (minutes: number) => `${new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "")}-17`;
   const kept = [`old-${ago(85)}-${DMG}`, `next-${ago(85)}-${DMG}`, `old-${ago(15)}-release.json`];
   const due = [`old-${ago(95)}-${DMG}`, `next-${ago(95)}-${DMG}`, `old-${ago(25)}-release.json`];
-  const others = [DMG, "old-glory.txt", "next-steps.md"];
+  const others = ["old-glory.txt", "next-steps.md"];
   const r = release(Object.fromEntries([...kept, ...due, ...others, "release.json"].map((n) => [n, n.endsWith(".dmg") ? OLD : "old\n"])));
   expect((await r.replace(r.made({ "release.json": "new\n" }))).status).toBe(0);
   expect(r.names().filter((n) => n !== "release.json" && !(n.endsWith("-release.json") && !kept.includes(n) && !due.includes(n)))).toEqual([...kept, ...others].sort());
@@ -233,11 +233,10 @@ test("a name GitHub doesn't give back is asked for again, and nothing is sent or
   expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed")]).toEqual([0, "last"]);
 });
 
-test("the last copy of a file whose name a killed call left free is never cleared away, and comes back when it is asked for", async () => {
-  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
-  const r = release({ [`old-${at(200)}-11-app.tar.gz`]: "older", [`old-${at(100)}-121-app.tar.gz`]: "last" });
-  expect((await r.replace(r.made({ other: "x" }))).status).toBe(0);
-  expect([(await r.run(["bash", REPLACE, "--mend", "edge", "app.tar.gz", "never-there"])).status, r.read("app.tar.gz")]).toEqual([0, "last"]);
+test("a release that can't be read isn't taken for one with nothing to give back", async () => {
+  const r = release({});
+  expect((await r.run(["bash", REPLACE, "--mend", "edge"], { UNREAD: "release not found" })).status).toBe(0);
+  expect((await r.run(["bash", REPLACE, "--mend", "edge"], { UNREAD: "HTTP 502: Bad Gateway" })).status).toBe(1);
 });
 
 test("a pinned file goes 2 hours after the next of its kind came, however old it is, and never before", () => {

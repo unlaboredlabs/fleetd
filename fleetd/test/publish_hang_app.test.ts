@@ -89,11 +89,20 @@ test.concurrent("the checksums name the app that is carried on, wherever the pub
   }
 });
 
-test.concurrent("nightly has every package its checksums name after a publish was killed between two names of one", async () => {
-  for (const file of ["fleetd-app-linux-x64.tar.gz", "fleetd-desktop-linux-amd64.deb"]) {
-    const [, , killed, next] = await inOrder("package", [...sideBySide.slice(0, 2), `0.9.12 out before api -X PATCH */releases/nightly/* -f name=${file} `, "0.9.13 out"], undefined, { sameApp: true });
-    const files = next!.releases.nightly!;
-    expect([file, killed!.status, file in killed!.releases.nightly!, next!.status, file in files]).toEqual([file, 1, false, 0, true]);
-    for (const [, sum, name] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([file, name, sum]).toEqual([file, name, new Bun.CryptoHasher("sha256").update(Buffer.from(files[name!]!, "latin1")).digest("hex")]);
-  }
+test.concurrent("nightly gets the app its release names after a publish was killed between two names of a package, and no checksums while GitHub fails", async () => {
+  const until = (file: string) => [...sideBySide.slice(0, 2), `0.9.12 out before api -X PATCH */releases/nightly/* -f name=${file} `];
+  const right = (p: Published) => {
+    const files = p.releases.nightly!;
+    for (const [, sum, name] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([name, sum]).toEqual([name, new Bun.CryptoHasher("sha256").update(Buffer.from(files[name!] ?? "", "latin1")).digest("hex")]);
+    expect(JSON.parse(files["release.json"]!).appVersion).toStartWith("0.9.12+");
+    expect([files["fleetd-app-linux-x64.tar.gz"], files["fleetd-desktop-linux-amd64.deb"]]).toEqual(["the old CLIs' app of 0.9.12\n", "the Debian app of 0.9.12\n"]);
+  };
+  const [[, , killed, next], [, , , unread, again]] = await Promise.all([
+    inOrder("package", [...until("fleetd-app-linux-x64.tar.gz"), "0.9.13 out"], undefined, { sameApp: true }),
+    inOrder("package", [...until("fleetd-desktop-linux-amd64.deb"), "0.9.13 out 502 release view nightly --json assets", "0.9.13 out"], undefined, { sameApp: true }),
+  ]);
+  expect([killed!.status, "fleetd-app-linux-x64.tar.gz" in killed!.releases.nightly!, next!.status]).toEqual([1, false, 0]);
+  right(next!);
+  expect([unread!.status, unread!.releases.nightly!.SHA256SUMS, again!.status]).toEqual([1, killed!.releases.nightly!.SHA256SUMS, 0]);
+  right(again!);
 });

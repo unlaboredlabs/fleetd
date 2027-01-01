@@ -3,7 +3,7 @@
 # old file or the new one whole, and a download already under way ends as it began.
 #
 #   .github/release/replace.sh <tag> <file>...
-#   .github/release/replace.sh --mend <tag> [name]...   only what a killed call left (see the end of this comment)
+#   .github/release/replace.sh --mend <tag>      only what a killed call left (see the end of this comment)
 #
 # GitHub can't replace a file: `gh release upload --clobber` deletes the old one first and then sends the new, so for
 # as long as that takes the name answers 404 and every download of the old file breaks off in the middle. On Dec 25 a
@@ -15,19 +15,18 @@
 #    release);
 # 3. what was replaced stays that long that a download begun at the last moment still ends: 90 minutes, or 20 for a
 #    file under 1 MB. The next call after that deletes it, with what a call that broke off left. A release holds 1000
-#    files at most, so nothing stays longer but an old file whose name is free: it can be the last copy.
+#    files at most, so nothing stays longer.
 # A file the release doesn't hold yet just goes up, and one it holds with the same bytes is left alone. When anything
 # fails to go up, nothing is replaced. Two calls that cross end with one of the two files under the name, whole.
 #
 # A call killed between the two names leaves the name free. For a release's lists (`lists` below) that would stop every
 # later publish, which signs nothing anew without what was signed before. So each call first gives such a name back to
 # the file that had it last, as if the killed call had never begun: what it was putting there, its own retry or the next
-# publish makes again. While GitHub refuses that, the call fails and changes nothing. `--mend` does only this, for the
-# names it is given too.
+# publish makes again. While GitHub refuses that, the call fails and changes nothing.
 #
 # Runs on Linux and macOS (its bash 3.2 too). Env: GH_TOKEN; GITHUB_REPOSITORY, where it isn't run in a checkout.
 set -euo pipefail
-usage="usage: replace.sh <tag> <file>... | --mend <tag> [name]..."
+usage="usage: replace.sh <tag> <file>... | --mend <tag>"
 mend_only=false
 if [ "${1:-}" = --mend ]; then mend_only=true; shift; fi
 to="${1:?$usage}"
@@ -106,7 +105,6 @@ side_by_side() {
 rename() { gh api -X PATCH "$1" -f "name=$2" --silent; }
 # What no one takes off a release on purpose.
 lists="release.signed release.json rollout.signed rollout.json SHA256SUMS changes.json"
-if [ "$mend_only" = true ]; then lists="$lists $*"; fi
 # astray <list>: `name address` of each of `lists` whose name is free, with the file that had it last.
 astray() {
   awk -v lists="$lists" '
@@ -132,9 +130,10 @@ mend() {
   return 1
 }
 
-if ! held "$work/held"; then
-  # A release that isn't there, or can't be read, is the caller's next question.
-  [ "$mend_only" = true ] && exit 0
+if ! held "$work/held" 2> "$work/said"; then
+  cat "$work/said" >&2
+  # A release that isn't there has nothing to give back.
+  [ "$mend_only" = true ] && grep -q "release not found" "$work/said" && exit 0
   exit 1
 fi
 mend
@@ -217,8 +216,6 @@ gone=()
 while read -r url; do gone+=("$url"); done < <(jq -r '
   def before($s): now - $s | strftime("%Y%m%dT%H%M%SZ");
   before(90 * 60) as $big | before(20 * 60) as $small
-  | [.assets[]?.name] as $names
   | .assets[]? | (.name | capture("^(old|next)-(?<at>[0-9]{8}T[0-9]{6}Z)-") | .at) as $at
-  | select($at < (if .size >= 1000000 then $big else $small end))
-  | select((.name | startswith("next-")) or (.name | sub("^old-[0-9TZ]+-[0-9]+-"; "") | IN($names[]))) | .apiUrl' "$work/held.json")
+  | select($at < (if .size >= 1000000 then $big else $small end)) | .apiUrl' "$work/held.json")
 side_by_side remove ${gone[@]+"${gone[@]}"}
