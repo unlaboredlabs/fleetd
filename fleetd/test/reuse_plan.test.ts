@@ -212,6 +212,11 @@ test("main keeps no pass of a test that failed with nothing to show what on, and
   expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
+test("the two long tests of agents' files run without a trace, though they start sudo", () => {
+  const files = ["fleetd/test/managed_hands_ends.test.ts", "fleetd/test/managed_hands_wake.test.ts"];
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).map((each) => each.how)).toEqual(["untraced", "untraced"]);
+});
+
 test("every test named to run without a trace is there and does, one that starts sudo too", () => {
   const files = [...UNTRACED];
   expect(files.filter((file) => !existsSync(join(import.meta.dir, "../..", file)))).toEqual([]);

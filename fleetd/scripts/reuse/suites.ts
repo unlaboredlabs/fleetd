@@ -69,14 +69,11 @@ const SUDO = new Set([
 export const UNTRACED = new Set([
   // A trace slows them until a test comes near its time limit, or runs out of the turns it counts.
   "engine/test/tasks/landings_outages.test.ts",
-  "fleetd/test/edge_green.test.ts",
   "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_fuse.test.ts",
   "fleetd/test/managed_hands_tools.test.ts",
   "fleetd/test/managed_hands_wake.test.ts",
-  "fleetd/test/publish_hang_app.test.ts",
-  "fleetd/test/publish_hang_order.test.ts",
   "fleetd/test/publish_hang_retry.test.ts",
   "fleetd/test/release_signed.test.ts",
   "fleetd/test/sandbox/hosted_files_links.test.ts",
