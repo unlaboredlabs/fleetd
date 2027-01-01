@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import * as libc from "../src/managed/hands/libc.ts";
-import { Notices, WRITTEN } from "../src/managed/hands/notices.ts";
+import { NAMED, Notices, WRITTEN } from "../src/managed/hands/notices.ts";
 import { hashBytes, hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -164,6 +164,469 @@ test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node
   expect(build.exitCode, build.stderr.toString()).toBe(0);
   const run = Bun.spawnSync(["unshare", "-Urm", disk, mnt, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), mnt]);
   expect(run.exitCode, run.stderr.toString()).toBe(0);
+});
+
+test.each(["missing", "file"])("a watch on a folder now %s leaves other watches working", async (kind) => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const path = h.file("d");
+  if (kind === "file") writeFileSync(path, "replacement");
+  h.notices.watch(path, path);
+  writeFileSync(h.file("source"), "changed");
+  h.notices.read();
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(h.file("source"))).toBe(true);
+});
+
+async function deferredPackages(opts: { room?: (essential: boolean, extraBytes?: number) => boolean } = {}) {
+  const h = await standalone(opts);
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  mkdirSync(h.file("node_modules"));
+  for (let i = 0; i < 2049; i++) writeFileSync(h.file(`node_modules/f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  return h;
+}
+
+test("a folder replaced while the scan runs is scanned again and its live children are never marked gone", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const d = h.file("d");
+  mkdirSync(d);
+  writeFileSync(join(d, "base"), "v1");
+  await h.files.look(true);
+  h.state.set({ got: h.files.seal() });
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let replaced = false;
+  h.notices.watch = (path, folder) => {
+    if (!replaced && path === d) {
+      replaced = true;
+      rmSync(d, { recursive: true, force: true });
+      mkdirSync(d);
+      writeFileSync(join(d, "base"), "v3");
+      writeFileSync(join(d, "fresh"), "new");
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  h.notices.add(d, NAMED);
+  expect(await h.files.look(true)).toBe(true);
+  expect(replaced).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(d)).toBe(false);
+  expect(h.files.get(join(d, "base"))?.kind).toBe("file");
+  expect(h.files.get(join(d, "fresh"))?.kind).toBe("file");
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: join(d, "base"), kind: "file", text: "v3" });
+  expect(out).toContainEqual({ path: join(d, "fresh"), kind: "file", text: "new" });
+  expect(out.filter((e) => e.kind === "gone")).toEqual([]);
+});
+
+test("after lost notices, a package batch runs the full walk before clearing moved state", async () => {
+  let room = true;
+  const h = await deferredPackages({ room: () => room });
+  const oldHash = hashBytes(Buffer.from("package"));
+  h.state.db.query("UPDATE file SET hash = ?, lot = 0, bytes = 0, young = 0 WHERE dir = ?").run(oldHash, h.file("node_modules"));
+  const tgt = h.file("node_modules/f2048");
+  writeFileSync(tgt, "edited!");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, h.file("node_modules"), "f2048");
+
+  room = false;
+  expect(await h.files.compare({ next: true })).toBe(false);
+  expect(h.notices.lost).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  room = true;
+  expect(await h.files.compare({ next: true })).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  h.files.nextTools();
+  expect(h.files.pending).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "edited!" });
+});
+
+test("a deferred subfolder whose watch vanishes is retried before dropping waking or clearing moved state", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const pkg = h.file("node_modules/pkg");
+  const tgt = join(pkg, "data.txt");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  writeFileSync(tgt, "aaaaaaaaaa");
+  for (let i = 0; i < 2049; i++) writeFileSync(h.file(`node_modules/f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND kind = 'file'").run(hashBytes(Buffer.from("package")), h.file("node_modules"));
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ?").run(hashBytes(Buffer.from("v1\n")), h.work, "source");
+
+  // Overwrite a file inside the deferred subfolder with matching stat (moved-disk case).
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", pkg, "data.txt");
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === pkg) {
+      hit = true;
+      const res = origWatch(path, h.file("missing"));
+      // Edit a tracked source file via an ephemeral hard link while pkg is still unwatched.
+      const hl = join(pkg, "hl");
+      linkSync(src, hl);
+      writeFileSync(hl, "v2-edited!\n");
+      unlinkSync(hl);
+      return res;
+    }
+    return origWatch(path, folder);
+  };
+
+  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(pkg)).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+
+  expect(await h.files.look(true)).toBe(true);
+  h.files.nextTools();
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: src, kind: "file", text: "v2-edited!\n" });
+  expect(out).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("a deferred subfolder that keeps vanishing falls back to lost notices without dropping waking or moved state", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const pkg = h.file("node_modules/pkg");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  for (let i = 0; i < 1000; i++) writeFileSync(h.file(`node_modules/f${i}`), "x".repeat(1200));
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hits = 0;
+  h.notices.watch = (path, folder) => {
+    if (hits < 10 && path === pkg) {
+      hits++;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.compare({ next: true })).toBe(true);
+  expect(hits).toBe(9);
+  expect(h.notices.lost).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const hl = join(pkg, "hl");
+  linkSync(src, hl);
+  writeFileSync(hl, "after-fallback!\n");
+  unlinkSync(hl);
+
+  expect(await h.files.look(true)).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.collectOutgoing()).toContainEqual({ path: src, kind: "file", text: "after-fallback!\n" });
+});
+
+test("a full walk on a moved disk keeps moved state until a vanished folder is retried", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const sub = h.file("sub");
+  const tgt = join(sub, "data.txt");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(tgt, "aaaaaaaaaa");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", sub, "data.txt");
+
+  h.notices.lost = true;
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === sub) {
+      hit = true;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.look(true)).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.notices.lost).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+  expect(h.collectOutgoing()).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("a retried folder with a new nested .git drops affected deferred folders during wake", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  const sub = h.file("sub");
+  const nm = join(sub, "node_modules");
+  mkdirSync(nm, { recursive: true });
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  for (let i = 0; i < 1000; i++) writeFileSync(join(nm, `f${i}`), "x".repeat(1200));
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+
+  expect(Bun.spawnSync(["git", "init", "-q", sub]).exitCode).toBe(0);
+  const changed = join(nm, "f0");
+  writeFileSync(changed, "CHANGED".padEnd(1200, "x"));
+
+  h.notices.lost = true;
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === sub) {
+      hit = true;
+      return origWatch(path, h.file("missing"));
+    }
+    return origWatch(path, folder);
+  };
+
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(hit).toBe(true);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(join(sub, ".git"))?.kind).toBe("dir");
+  expect(h.files.get(changed)?.lot).toBeGreaterThan(0);
+});
+
+test("a deferred subfolder absent from readdir and back with a vanished watch stays owed during wake scan", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  expect(Bun.spawnSync(["git", "init", "-q", h.work]).exitCode).toBe(0);
+  writeFileSync(h.file(".gitignore"), "node_modules/\n");
+  const nm = h.file("node_modules");
+  const pkg = join(nm, "pkg");
+  const tgt = join(pkg, "data.txt");
+  const src = h.file("source");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(src, "v1\n");
+  writeFileSync(tgt, "aaaaaaaaaa");
+  for (let i = 0; i < 2049; i++) writeFileSync(join(nm, `f${i}`), "package");
+  await h.files.look(true);
+  h.state.set({ closed: 1, got: h.files.seal(), roots: "moving" });
+  h.state.db.query("UPDATE file SET lot = 0, bytes = 0, young = 0").run();
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND kind = 'file'").run(hashBytes(Buffer.from("package")), nm);
+  h.state.db.query("UPDATE file SET hash = ? WHERE dir = ? AND name = ?").run(hashBytes(Buffer.from("v1\n")), h.work, "source");
+
+  writeFileSync(tgt, "bbbbbbbbbb");
+  const st = lstatSync(tgt);
+  h.state.db
+    .query("UPDATE file SET ino = ?, size = ?, mode = ?, mtime = ?, ctime = ?, hash = ? WHERE dir = ? AND name = ?")
+    .run(st.ino, st.size, st.mode & 0o777, st.mtimeMs, st.ctimeMs, "oldhash", pkg, "data.txt");
+
+  h.notices.lost = true;
+  expect(await h.files.look(true, { work: { path: h.work, dir: h.work } })).toBe(true);
+  expect(h.files.pending).toBe(true);
+  expect(h.state.moved).toBe(true);
+
+  const origNames = h.tree.names.bind(h.tree);
+  let hid = false;
+  h.tree.names = (path, first) => {
+    if (!hid && path === nm) {
+      hid = true;
+      renameSync(pkg, `${pkg}.tmp`);
+      const list = origNames(path, first);
+      renameSync(`${pkg}.tmp`, pkg);
+      return list;
+    }
+    return origNames(path, first);
+  };
+
+  const origWatch = h.notices.watch.bind(h.notices);
+  let hit = false;
+  h.notices.watch = (path, folder) => {
+    if (!hit && path === pkg) {
+      hit = true;
+      const res = origWatch(path, h.file("missing"));
+      const hl = join(pkg, "hl");
+      linkSync(src, hl);
+      writeFileSync(hl, "v2-edited!\n");
+      unlinkSync(hl);
+      return res;
+    }
+    return origWatch(path, folder);
+  };
+
+  for (let i = 0; i < 6; i++) expect(await h.files.compare({ next: true })).toBe(true);
+  expect([hid, hit]).toEqual([true, true]);
+  expect(h.notices.lost).toBe(false);
+  expect(h.notices.paths.has(pkg)).toBe(false);
+  expect(h.state.moved).toBe(false);
+  expect(h.files.get(tgt)?.lot).toBeGreaterThan(0);
+  expect(h.files.get(tgt)?.hash).toBeNull();
+
+  expect(await h.files.look(true)).toBe(true);
+  h.files.nextTools();
+  const out = h.collectOutgoing();
+  expect(out).toContainEqual({ path: src, kind: "file", text: "v2-edited!\n" });
+  expect(out).toContainEqual({ path: tgt, kind: "file", text: "bbbbbbbbbb" });
+});
+
+test("dressing a read-only folder re-indexes a parent marked gone instead of saving an orphan row", async () => {
+  const h = await standalone();
+  cleanups.push(h.close);
+  await h.files.look(true);
+  const e = h.file("e");
+  const ro = join(e, "ro");
+  const lot: Lot = {
+    t: "lot",
+    no: 1,
+    after: 0,
+    seen: 0,
+    piece: 0,
+    last: true,
+    entries: [
+      { path: e, kind: "dir", mode: 0o755, size: 0 },
+      { path: ro, kind: "dir", mode: 0o555, size: 0 },
+    ],
+  };
+  await h.incoming.add(lot, new Uint8Array());
+
+  const origCaughtUp = h.files.caughtUp.bind(h.files);
+  let stage = 0;
+  h.files.caughtUp = function* (path?: string) {
+    if (path === ro) stage++;
+    if (stage === 2) {
+      rmSync(e, { recursive: true, force: true });
+      yield* origCaughtUp(path);
+      mkdirSync(ro, { recursive: true });
+      return;
+    }
+    yield* origCaughtUp(path);
+  };
+
+  expect(await h.incoming.apply(lot)).toEqual([]);
+  expect(stage).toBeGreaterThanOrEqual(2);
+  expect(h.files.get(e)?.kind).toBe("dir");
+  expect(h.files.get(ro)?.kind).toBe("dir");
+
+  chmodSync(ro, 0o755);
+  rmSync(e, { recursive: true, force: true });
+  expect(await h.files.look(true)).toBe(true);
+  expect(h.files.get(e)?.kind).toBe("gone");
+  expect(h.files.get(ro)?.kind).toBe("gone");
+});
+
+test("dressing a read-only folder skips it and still dresses others when its parent is deleted or replaced by a file", async () => {
+  for (const kind of ["rm", "file"] as const) {
+    const h = await standalone();
+    cleanups.push(h.close);
+    await h.files.look(true);
+    const o = h.file("o");
+    const oro = join(o, "ro");
+    const e = h.file("e");
+    const ro = join(e, "ro");
+    cleanups.push(() => {
+      try {
+        chmodSync(oro, 0o755);
+      } catch {}
+    });
+    const lot: Lot = {
+      t: "lot",
+      no: 1,
+      after: 0,
+      seen: 0,
+      piece: 0,
+      last: true,
+      entries: [
+        { path: o, kind: "dir", mode: 0o755, size: 0 },
+        { path: oro, kind: "dir", mode: 0o555, size: 0 },
+        { path: e, kind: "dir", mode: 0o755, size: 0 },
+        { path: ro, kind: "dir", mode: 0o555, size: 0 },
+      ],
+    };
+    await h.incoming.add(lot, new Uint8Array());
+
+    const origCaughtUp = h.files.caughtUp.bind(h.files);
+    let stage = 0;
+    h.files.caughtUp = function* (path?: string) {
+      if (path === ro) stage++;
+      if (stage === 2) {
+        rmSync(e, { recursive: true, force: true });
+        if (kind === "file") writeFileSync(e, "x");
+      }
+      yield* origCaughtUp(path);
+    };
+
+    expect(await h.incoming.apply(lot)).toEqual([]);
+    expect(stage).toBe(2);
+    expect(lstatSync(oro).mode & 0o777).toBe(0o555);
+    expect(h.files.get(e)?.kind).toBe(kind === "rm" ? "gone" : "file");
+    expect(h.files.get(ro)?.kind).toBe("gone");
+  }
+});
+
+test("a vanished watch keeps the package comparison deferred at command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  h.notices.watch(h.file("d"), h.file("d"));
+  mkdirSync(h.file("d"));
+  writeFileSync(h.file("d/base"), "new");
+  await h.files.look(true);
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(0);
+  expect(h.files.pending).toBe(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "new" });
+});
+
+test("package batches never list a folder being remade and leave its last contents for command end", async () => {
+  const h = await deferredPackages();
+  using names = spyOn(h.tree, "names");
+  for (let i = 0; i < 3; i++) {
+    rmSync(h.file("d"), { recursive: true, force: true });
+    mkdirSync(h.file("d"));
+    writeFileSync(h.file("d/base"), String(i));
+    await h.files.look(false);
+    await h.files.compare({ next: true });
+  }
+  expect(names.mock.calls.filter(([path]) => path === h.file("node_modules"))).toHaveLength(1);
+  expect(names.mock.calls.filter(([path]) => path === h.file("d"))).toHaveLength(0);
+  await h.files.look(true);
+  expect(h.collectOutgoing()).toContainEqual({ path: h.file("d/base"), kind: "file", text: "2" });
 });
 
 test("a background look leaves a remade folder and its descendants alone until quiet or command end", async () => {

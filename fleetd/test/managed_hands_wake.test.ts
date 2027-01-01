@@ -79,14 +79,28 @@ describe.skipIf(!useCgroup())("a computer after a long sleep", () => {
     await a.open({ rested });
     let pending = false;
     a.join((head) => {
-      if (head.t === "ready") pending = !!head.tools;
+      if (head.t === "ready" || head.t === "gated") pending = !!head.tools;
       return undefined;
     });
     await waitFor(() => pending, 5_000, "pending comparison on wake");
     await next();
     expect(reads.has(a.file(last))).toBe(false);
-    return wake;
+    return { ...wake, pending: () => pending };
   }
+
+  test("finishing the last package batch catches a write through a temporary hard link in an unwatched folder", async () => {
+    const { a, next, pending } = await duringWalk();
+    const source = a.file("source");
+    const link = a.file(folder + "/z/temporary");
+    chmodSync(source, 0o644);
+    linkSync(source, link);
+    writeFileSync(link, "edited\n");
+    rmSync(link);
+    // Finish the walk before another command or gate has checked the source.
+    while (pending()) await next();
+    await a.gate();
+    expect(a.has("source")).toBe("edited\n");
+  }, 20_000);
 
   test.each(["new", "restored"])("a write through a %s hard link also updates the tracked source", async (kind) => {
     const { a, next } = await duringWalk(kind === "restored");
