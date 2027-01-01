@@ -516,8 +516,7 @@ export class Files {
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size) this.#deferredChecked.clear();
-    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
+    if (!this.#waking.size && !this.#deferredChecked.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -666,12 +665,13 @@ export class Files {
         if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
       }
-      const checkSource = all && !walked && (this.#waking.size || this.notices.paused);
+      const checkSource = all && !walked && (this.#waking.size || this.notices.paused || this.#deferredChecked.size);
       if (checkSource) {
+        const includeDeferred = !this.#waking.size && this.#deferredChecked.size > 0;
         if (slice) {
           let paused = false;
           const ok = await this.steps(
-            this.#sliceSourceCheck(false, slice.stop, () => {
+            this.#sliceSourceCheck(includeDeferred, slice.stop, () => {
               paused = true;
               slice.onStop?.();
             }),
@@ -684,8 +684,9 @@ export class Files {
           if (paused) return false;
         } else {
           this.#clearSourceCheck();
-          if (!(await this.steps(this.#checkSource(false), mode))) return false;
+          if (!(await this.steps(this.#checkSource(includeDeferred), mode))) return false;
         }
+        if (includeDeferred) this.#deferredChecked.clear();
       }
       if (all) {
         this.#ask();
@@ -719,6 +720,8 @@ export class Files {
         if (all && !walked && !checkSource && this.#waking.size) this.#retry = true;
       }
       if (all && !this.#retry && this.notices.packageDirs.size && !(await this.steps(this.#checkPackages(search), mode))) return false;
+      // Removing the last waking folder outside `#compare` still owes the final source check over `#deferredChecked`.
+      if (all && !this.#waking.size && this.#deferredChecked.size) this.#retry = true;
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
         if (!(await dropUnignored())) return false;
@@ -748,7 +751,7 @@ export class Files {
   *caughtUp(path?: string): Iterator<void> & Iterable<void> {
     yield* this.#settled();
     this.notices.read();
-    if (path && (this.#waking.size || this.notices.paused)) this.#checkOne(path);
+    if (path && (this.#waking.size || this.notices.paused || this.#deferredChecked.size)) this.#checkOne(path);
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
@@ -1264,7 +1267,7 @@ export class Files {
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
     if (row.kind === "dir") {
       db.query(`${set} ${IN_IT}`).run({ lot, path });
-      for (const d of this.#deferredChecked) if (overlaps(d, path)) this.#deferredChecked.delete(d);
+      for (const d of this.#deferredChecked) if (this.#waking.size ? overlaps(d, path) : d === path || d.startsWith(path + "/")) this.#deferredChecked.delete(d);
       this.#invalidateAncestors(path);
     }
     if (owed && lot) this.state.reowe(path);
@@ -1354,7 +1357,7 @@ export class Files {
     this.notices.gitChanged(path);
     this.#needFit();
     this.state.db.query(`DELETE FROM file WHERE ${DROPPED}`).run({ path, seen, ...split(path) });
-    for (const d of this.#deferredChecked) if (overlaps(d, path)) this.#deferredChecked.delete(d);
+    for (const d of this.#deferredChecked) if (this.#waking.size ? overlaps(d, path) : d === path || d.startsWith(path + "/")) this.#deferredChecked.delete(d);
     this.#touch(path);
     this.#invalidateAncestors(path);
     const prefix = `${path}/`;
@@ -1469,7 +1472,7 @@ export class Files {
   }
 
   get pending(): boolean {
-    return !!this.#waking.size || this.#later || this.notices.paused;
+    return !!this.#waking.size || !!this.#deferredChecked.size || this.#later || this.notices.paused;
   }
 
   /** Whether a tools message can still describe this wake as comparison only. */
@@ -1595,7 +1598,7 @@ export class Files {
   async #recheckIgnored(rules: boolean): Promise<void> {
     const cache = this.notices.ignored;
     this.notices.recheck = undefined;
-    if (rules) this.#deferredChecked.clear();
+    if (rules && this.#waking.size) this.#deferredChecked.clear();
     if (!cache.size || !this.#ignoreGit) return;
     const { work, owner } = this.#ignoreGit;
     const roots = [...cache.keys()];
@@ -1762,7 +1765,7 @@ export class Files {
   /** A batch can end between files; a sleep-gate slice can also pause between chunks of a large hash or during the
    * final source check, revalidating before resuming. The watch precedes each listing as in a full walk. Changes before
    * it are in the comparison, later ones are in the notices. Forget the held folder between slices since it may have moved. */
-  *#compare(paths: string[], batch: boolean, stop?: () => boolean, onStop?: () => void): Generator<void> {
+  *#compare(paths: string[], batch: boolean, stop?: () => boolean, onStop?: () => void, deferCheck = true): Generator<void> {
     this.#compareResume++;
     this.tree.forget();
     const until = performance.now() + COMPARE_MS;
@@ -1798,7 +1801,7 @@ export class Files {
       if (this.#waking.size === 1) {
         if (!(yield* this.#sliceSourceCheck(true, stop, onStop, batch ? until : undefined))) return;
         this.#deferredChecked.clear();
-      } else {
+      } else if (deferCheck) {
         this.#deferredChecked.add(path);
       }
       this.#waking.delete(path);
@@ -1816,20 +1819,27 @@ export class Files {
     slice?: { stop: () => boolean; looked?: boolean; onStop?: () => void; onLooked?: () => void },
   ): Promise<boolean> {
     // An incoming edit needs the current local bytes for conflict detection.
-    if (typeof when !== "string" && "edits" in when) {
+    const edits = typeof when !== "string" && "edits" in when;
+    if (edits) {
       for (const path of this.notices.ignored.keys()) {
         if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.notices.ignored.delete(path);
       }
+      // Recheck completed deferred folders covered by an incoming edit before accepting a deletion or replacement.
+      if (this.#waking.size) {
+        for (const path of this.#deferredChecked) {
+          if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.#deferredChecked.delete(path);
+        }
+      }
     }
-    if (!this.#waking.size) return true;
+    if (!this.#waking.size && !this.#deferredChecked.size) return true;
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
     const stop = when === "all" ? slice?.stop : undefined;
     const onStop = when === "all" ? slice?.onStop : undefined;
-    const skipLook = batch || (when === "all" && !!slice?.looked);
+    const skipLook = batch || (when === "all" && !!slice?.looked && (this.#waking.size > 0 || !this.#deferredChecked.size));
     this.notices.read();
-    const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
+    const later = typeof when !== "string" && !edits ? when : undefined;
     if (!skipLook || this.notices.lost) {
       const lookSlice = stop ? { stop, onStop } : undefined;
       if (!(await this.look(true, undefined, later, lookSlice))) return false;
@@ -1845,10 +1855,24 @@ export class Files {
       this.#clearSourceCheck();
       this.#doneWaking();
     }
-    if (!this.#waking.size) return true;
+    if (!this.#waking.size) {
+      if (!this.#deferredChecked.size) return true;
+      const complete = await this.steps(
+        (function* (self: Files) {
+          if (!(yield* self.#sliceSourceCheck(true, undefined, undefined, performance.now() + COMPARE_MS))) return;
+          self.#deferredChecked.clear();
+          self.notices.read();
+          if (self.notices.paths.size) yield* self.#noticed(true);
+          self.#doneWaking();
+        })(this),
+        "essential",
+      );
+      this.notices.read();
+      return complete;
+    }
     let paths = [...this.#waking.keys()];
     if (typeof when !== "string" && !batch) {
-      if ("edits" in when) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
+      if (edits) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
       else {
         const keep = await this.#ignored(this.tools!, when.owner, paths);
         if (!keep) return false;
@@ -1859,10 +1883,16 @@ export class Files {
     let stopped = false;
     try {
       const complete = await this.steps(
-        this.#compare(paths, batch, stop, () => {
-          stopped = true;
-          onStop?.();
-        }),
+        this.#compare(
+          paths,
+          batch,
+          stop,
+          () => {
+            stopped = true;
+            onStop?.();
+          },
+          !edits,
+        ),
         "essential",
       );
       // The comparison opens files too. Don't let their notices overflow the queue between batches.

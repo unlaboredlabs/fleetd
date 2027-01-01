@@ -2949,6 +2949,163 @@ truncate -s 1500000 ${folder}/pkg.bin`);
     expect(await a.end("after")).toEqual(OK);
     expect(a.has("check")).toBe("ok\n");
   }, 20_000);
+
+  test.each([
+    ["ancestor folder", "packages/a"],
+    ["completed deferred folder", folder],
+    ["direct file", `${folder}/f0`],
+  ])("concurrent incoming deletion of %s after a same-size hard-link write with restored mtime is refused", async (_label, target) => {
+    const a = await setup();
+    await a.place.close();
+    const state = join(a.dir, "seed");
+    const rested = join(a.dir, "rested");
+    const dirA = `${folder}/`;
+    const dirB = "packages/b/node_modules/";
+    Bun.spawnSync(["git", "init", "-q"], { cwd: a.work });
+    a.write(".gitignore", "node_modules/\n");
+    a.write("source", "initial\n");
+    mkdirSync(a.file(dirA), { recursive: true });
+    mkdirSync(a.file(`${dirB}z`), { recursive: true });
+    for (let i = 0; i < 400; i++) a.write(`${dirA}f${i}`, `a-${i}\n`);
+    for (let i = 0; i < 400; i++) a.write(`${dirB}a${i}`, `b-${i}\n`);
+    a.write(`${dirB}z/last`, "z-last\n");
+    a.record.lot = a.record.us = 1;
+    await a.open({ state, rested, base: 1 });
+    const [x, y] = link();
+    a.place.join(y);
+    a.keeper.join(a.copy.beside(x, a.record));
+    await a.gate();
+    x.close();
+    await waitFor(() => existsSync(rested), 15_000, "initial rest");
+    await a.place.close();
+
+    const db = new Database(join(state, "state.sqlite"));
+    db.query("UPDATE meta SET kernel = 'before', deferred = ?").run(
+      JSON.stringify([dirA, dirB].map((d) => ({ path: a.file(d.slice(0, -1)), bytes: 1 << 20, things: 400 }))),
+    );
+    db.close();
+    a.record.line = 1;
+    a.record.files.set(a.file(`${dirA}f0`), Buffer.from("a-0\n"));
+
+    await a.open({ state, rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    const origStat = Tree.prototype.stat;
+    let started = false;
+    using _spy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path: string) {
+      if (!started && path === a.file(`${dirB}a0`)) {
+        started = true;
+        a.begin(
+          "probe",
+          `set -e; cd ${dirB}z; ln ../../../a/node_modules/f0 tmp; touch -r tmp ref; echo NEW > tmp; touch -r ref tmp; rm tmp ref; touch ${JSON.stringify(join(a.dir, "ready"))}; while [ ! -e ${JSON.stringify(join(a.dir, "done"))} ]; do sleep .05; done`,
+        );
+        busyWait(125);
+      }
+      return origStat.call(this, path);
+    });
+
+    a.keeper.gate(true, true);
+    await waitFor(() => started, 5_000, "B walk started after A moved to deferredChecked");
+    await waitFor(() => existsSync(join(a.dir, "ready")), 5_000, "hard-link edit finished");
+    expect(a.read(`${dirA}f0`)).toBe("NEW\n");
+
+    const beforeUs = a.record.us;
+    a.edit({ [a.file(target)]: null });
+    await waitFor(() => a.record.us > beforeUs, 10_000, "incoming deletion answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file(target)]);
+    expect(existsSync(a.file(`${dirA}f0`))).toBe(true);
+    expect(a.read(`${dirA}f0`)).toBe("NEW\n");
+
+    writeFileSync(join(a.dir, "done"), "");
+    expect((await a.end("probe")).result).toEqual(OK.result);
+    await waitFor(() => a.has(`${dirA}f0`) === "NEW\n", 10_000, "keeper received NEW");
+  }, 30_000);
+
+  test.each([
+    ["nested git checkout in #checkPackages", "git init -q packages/b/node_modules/repo"],
+    ["unignoring the last waking folder in git.folders", "mkdir -p packages/b/node_modules/sub && rm -rf .git"],
+    ["removing the last waking folder", "rm -rf packages/b/node_modules"],
+  ])("clearing the last waking folder via %s still runs the final source check over completed deferred folders", async (_label, clearLast) => {
+    const a = await setup();
+    await a.place.close();
+    const FUSE_SUPER_MAGIC = 0x65735546;
+    const origStatfs = fs.statfsSync;
+    const fuseSpy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
+      const st = origStatfs(path, options as never);
+      if (String(path) === a.work) return { ...st, type: FUSE_SUPER_MAGIC } as never;
+      return st;
+    }) as typeof fs.statfsSync);
+    done.push(() => fuseSpy.mockRestore());
+
+    const state = join(a.dir, "seed");
+    const rested = join(a.dir, "rested");
+    const dirA = `${folder}/`;
+    const dirB = "packages/b/node_modules/";
+    Bun.spawnSync(["git", "init", "-q"], { cwd: a.work });
+    a.write(".gitignore", "node_modules/\n");
+    a.write("source", "initial\n");
+    mkdirSync(a.file(dirA), { recursive: true });
+    mkdirSync(a.file(`${dirB}z`), { recursive: true });
+    for (let i = 0; i < 400; i++) a.write(`${dirA}f${i}`, `a-${i}\n`);
+    for (let i = 0; i < 400; i++) a.write(`${dirB}a${i}`, `b-${i}\n`);
+    a.write(`${dirB}z/last`, "z-last\n");
+    a.record.lot = a.record.us = 1;
+    await a.open({ state, rested, base: 1 });
+    const [x, y] = link();
+    a.place.join(y);
+    a.keeper.join(a.copy.beside(x, a.record));
+    await a.gate();
+    x.close();
+    await waitFor(() => existsSync(rested), 15_000, "initial rest");
+    await a.place.close();
+
+    const db = new Database(join(state, "state.sqlite"));
+    db.query("UPDATE meta SET kernel = 'before', deferred = ?").run(
+      JSON.stringify([dirA, dirB].map((d) => ({ path: a.file(d.slice(0, -1)), bytes: 1 << 20, things: 400 }))),
+    );
+    db.close();
+
+    await a.open({ state, rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    const origStat = Tree.prototype.stat;
+    let started = false;
+    using _spy = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path: string) {
+      if (!started && path === a.file(`${dirB}a0`)) {
+        started = true;
+        // Write to already-walked A/f0 through a temporary hard link in unwatched B/z,
+        // then clear the last waking folder B through #checkPackages or git.folders in look().
+        a.begin(
+          "clear-last",
+          `set -e; cd ${dirB}z; ln ../../../a/node_modules/f0 tmp; echo HARDLINK_SAVED > tmp; rm tmp; cd ${JSON.stringify(a.work)}; ${clearLast}`,
+        );
+        busyWait(125);
+      }
+      return origStat.call(this, path);
+    });
+
+    const firstGate = a.keeper.gate(true, true);
+    await waitFor(() => started, 5_000, "B walk started after A moved to deferredChecked");
+    expect((await a.end("clear-last")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(firstGate), 10_000, "first gate answered");
+
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate after clearing last waking folder");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen.gatedTools.get(finalGate)).toBe(false);
+    expect(a.has(`${dirA}f0`)).toBe("HARDLINK_SAVED\n");
+
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest after final source check");
+  }, 30_000);
 });
 
 describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
