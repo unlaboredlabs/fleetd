@@ -267,6 +267,20 @@ test("two that cross end with one of their files under the name, whole", async (
   expect(r.names().filter((n) => n.startsWith("old-")).map(r.read).sort().join("")).toBe(["a\n", "b\n", "c\n", "old\n"].filter((x) => x !== r.read("rollout.json")).join(""));
 });
 
+test("of two made from the same file, one takes its name; the other changes nothing and says so", async () => {
+  const r = release({ "rollout.signed": "read\n" });
+  const [read] = r.made({ "rollout.signed": "read\n" }, "read");
+  const over = (by: string) => r.run(["bash", REPLACE, "--over", read!, "edge", ...r.made({ "rollout.signed": `${by}\n` }, by)]);
+  const ran = await Promise.all(["a", "b", "c"].map(over));
+  expect(ran.map((x) => x.status).sort()).toEqual([0, 3, 3]);
+  const won = ["a", "b", "c"][ran.findIndex((x) => x.status === 0)]!;
+  expect(r.read("rollout.signed")).toBe(`${won}\n`);
+  // One that comes later with the file as it was before is refused before it sends anything; its own once more is fine.
+  const before = r.names();
+  expect([(await over("d")).status, r.names()]).toEqual([3, before]);
+  expect((await over(won)).status).toBe(0);
+});
+
 test("a slow large upload in slot 1 does not head-of-line-block the rest of a >6-file batch", async () => {
   const big = "x".repeat(1_000_005);
   const files = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`asset-${i + 1}.bin`, `${i + 1}-${big}`]));

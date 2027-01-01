@@ -400,6 +400,17 @@ function replace(tag: string, ...paths: string[]): void {
   }
 }
 
+/** Puts `path` on a release in place of `read`, the file it was made from; false, with nothing changed, when another
+ * run's is there by now (replace.sh --over). */
+function replaceRead(tag: string, path: string, read: string): boolean {
+  for (let attempt = 1; ; attempt++) {
+    const r = spawnSync(REPLACE, ["--over", read, tag, path], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+    if (r.status === 0) return true;
+    if (r.status === 3) return false;
+    Bun.sleepSync(replaceAgain(tag, [path], attempt, r.status, r.stderr ?? String(r.error)));
+  }
+}
+
 /** `replace`, beside others. */
 async function replaceAsync(tag: string, ...paths: string[]): Promise<void> {
   if (DRY) return dryReplace(tag, paths);
@@ -423,12 +434,17 @@ async function ghAsync(args: string[]): Promise<string> {
   return r.stdout;
 }
 
+/** The file each value read from edge came in: what a write made from that value may replace, and nothing else. */
+const readFrom = new WeakMap<object, string>();
+
 function parseDownloadedJson<T>(name: string, dir: string, r: { status: number | null; stderr: string }, parse: (text: string) => T, none: T): T {
   if (r.status !== 0 || !existsSync(join(dir, name))) {
     if (/no assets match|not found/i.test(r.stderr)) return none;
     throw new Error(`couldn't read ${name}: ${r.stderr.trim()}`);
   }
-  return parse(readFileSync(join(dir, name), "utf8"));
+  const value = parse(readFileSync(join(dir, name), "utf8"));
+  if (typeof value === "object" && value !== null) readFrom.set(value, join(dir, name));
+  return value;
 }
 
 /** A JSON file on the edge release (`none` while there is none). */
@@ -453,24 +469,28 @@ if (import.meta.main) delete process.env.UPDATES_PRIVATE_KEY_PEM;
 /** This run signs what it writes: sign.sh stops a write of fleetd's own repo without the key, and a fork's goes unsigned. */
 const SIGNS = !DRY && KEY !== "";
 
-function writeJson(name: string, value: unknown): void {
+/** Puts `value` up as `name`, made from what this run read (`readFrom`); false, with nothing changed, when another run
+ * wrote since. The rollout's one true copy is rollout.signed, once there is one: a write that crossed is told there. */
+function writeJson(name: string, value: object): boolean {
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   const path = join(dir, name);
   const text = `${JSON.stringify(value, null, 2)}\n`;
   if (DRY) {
     dryWritten.set(name, text);
     console.log(`dry run, not written: ${name}`);
-    return;
+    return true;
   }
   writeFileSync(path, text);
+  const read = readFrom.get(value);
+  const put = (file: string) => (read !== undefined && basename(read) === basename(file) ? replaceRead(TAG, file, read) : (replace(TAG, file), true));
   // The signed file first: a machine that reads between the two finds the newer rollout signed, never an unsigned one.
   if (name === "rollout.json") {
     const signed = join(dir, ROLLOUT_SIGNED);
     const made = spawnSync(join(import.meta.dir, "sign.sh"), ["rollout", path, signed], { stdio: "inherit", env: { ...process.env, UPDATES_PRIVATE_KEY_PEM: KEY } });
     if (made.status !== 0) throw new Error(`sign.sh rollout: exited ${made.status ?? made.signal}`);
-    if (existsSync(signed)) replace(TAG, signed);
+    if (existsSync(signed) && !put(signed)) return false;
   }
-  replace(TAG, path);
+  return put(path);
 }
 
 /** What a downloaded rollout.signed holds, once sign.sh's check took it; undefined when edge has none yet. One that
@@ -484,7 +504,9 @@ function signedRollout(dir: string, got: { status: number | null; stderr: string
   const json = join(dir, "signed.json");
   const checked = spawnSync(join(import.meta.dir, "sign.sh"), ["verify", "rollout", file, json], { stdio: ["ignore", "inherit", "inherit"] });
   if (checked.status !== 0) throw new Error(`edge's ${ROLLOUT_SIGNED} doesn't check against fleetd's release certificates: it is not read, and nothing is written from it`);
-  return parseRollout(readFileSync(json, "utf8"));
+  const rollout = parseRollout(readFileSync(json, "utf8"));
+  readFrom.set(rollout, file);
+  return rollout;
 }
 
 /** Edge's two files both hold `r`: rollout.signed, checked, and the rollout.json beside it. */
@@ -510,18 +532,23 @@ export function settleMs(raw: string | undefined): number {
 }
 const SETTLE_MS = settleMs(process.env.ROLLOUT_SETTLE_MS);
 
-/** Applies `change` to a JSON file on the edge release and writes it, until a read back holds it (`holds`); what it
- * wrote. */
-function updateJson<T>(read: () => T, name: string, change: (r: T) => boolean, holds: (r: T) => boolean, initial?: T): T {
+/** The one way anything here changes a JSON file on the edge release: applies `change` to what is there and writes it,
+ * only over the very file it read, until a read back holds it (`holds`); what it wrote. A write another run's crossed
+ * starts over from what that one wrote, so nothing of it is lost, whatever `change` took; after WRITE_TRIES it
+ * throws rather than write over it. */
+const WRITE_TRIES = 5;
+function updateJson<T extends object>(read: () => T, name: string, change: (r: T) => boolean, holds: (r: T) => boolean, initial?: T): T {
   for (let attempt = 1; ; attempt++) {
     const r = attempt === 1 && initial !== undefined ? initial : read();
     if (!change(r)) return r;
-    writeJson(name, r);
-    // A write that crossed this one lands within seconds of it.
+    const written = writeJson(name, r);
+    // Another run's rollout.json, the copy beside the signed file, may still land within seconds of this one's.
     if (!DRY) Bun.sleepSync(SETTLE_MS);
-    const back = read();
-    if (holds(back)) return back;
-    if (attempt >= 5) throw new Error("another write kept crossing this one; run it again");
+    if (written) {
+      const back = read();
+      if (holds(back)) return back;
+    }
+    if (attempt >= WRITE_TRIES) throw new Error(`another write kept crossing this one, ${WRITE_TRIES} times: ${name} doesn't hold this change; run it again`);
     console.log("another write crossed this one; trying again");
   }
 }
@@ -587,7 +614,7 @@ function apart(): Rollout | undefined {
  * With nothing to change, edge's two files are still written again when they don't both hold its rollout (a write cut
  * short or crossed, a rollout.json that isn't the signed one, a fork's first signed file): from what edge holds at that moment
  * (apart), never from what this run read earlier, so a build or a flag another run wrote meanwhile stays. */
-const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean, initial?: Rollout): Rollout =>
+const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean): Rollout =>
   updateJson(
     readRollout,
     "rollout.json",
@@ -597,12 +624,12 @@ const update = (change: (r: Rollout) => boolean, holds: (r: Rollout) => boolean,
         if (now === undefined) return false;
         for (const key of Object.keys(r)) delete (r as Record<string, unknown>)[key];
         Object.assign(r, now);
+        readFrom.set(r, readFrom.get(now)!);
       }
       r.serial = Math.max(Date.now(), (r.serial ?? 0) + 1);
       return true;
     },
     (back) => holds(back) && bothHold(back),
-    initial,
   );
 const readPhone = (): PhoneRollout => readJson("phone.json", parsePhoneRollout, { updates: [] });
 const readPhoneAsync = (): Promise<PhoneRollout> => readJsonAsync("phone.json", parsePhoneRollout, { updates: [] });
@@ -1111,7 +1138,9 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
     assetsAsync(TAG),
   ]);
   let dropped: string[] = [];
-  // A write that crosses this one (a new build, a flag) is kept: the next tick gates again.
+  // Whether the cloud runs a build may take main's whole history, up to a minute's fetch: that is done here, on a copy,
+  // so the rollout is read anew and written within seconds.
+  gate(structuredClone(initialRollout), () => cloud, now, contains, dateOf);
   const r = update(
     (r) => {
       const before = r.builds.map((b) => b.build);
@@ -1121,7 +1150,6 @@ async function tick(): Promise<{ rollout: Rollout; phone: PhoneRollout }> {
       return changed || dropped.length > 0;
     },
     () => true,
-    initialRollout,
   );
   const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "rollout-"));
   const files = new Map<string, string[]>();

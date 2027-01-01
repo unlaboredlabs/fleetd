@@ -3,6 +3,7 @@
 # old file or the new one whole, and a download already under way ends as it began.
 #
 #   .github/release/replace.sh <tag> <file>...
+#   .github/release/replace.sh --over <read> <tag> <file>      only over the file it was made from (see below)
 #   .github/release/replace.sh --mend <tag>      only what a killed call left (see the end of this comment)
 #
 # GitHub can't replace a file: `gh release upload --clobber` deletes the old one first and then sends the new, so for
@@ -24,14 +25,20 @@
 # the file that had it last, as if the killed call had never begun: what it was putting there, its own retry or the next
 # publish makes again. While GitHub refuses that, the call fails and changes nothing.
 #
+# A file made from what the release held (rollout.ts's list) must not undo what another call put there meanwhile. With
+# `--over <read>`, where <read> is the file as it was read, it takes the name only from that one: of two calls that read
+# the same file, one gets the name, and the other changes nothing and exits 3, so that its caller reads again.
+#
 # Runs on Linux and macOS (its bash 3.2 too). Env: GH_TOKEN; GITHUB_REPOSITORY, where it isn't run in a checkout.
 set -euo pipefail
-usage="usage: replace.sh <tag> <file>... | --mend <tag>"
-mend_only=false
+usage="usage: replace.sh <tag> <file>... | --over <read> <tag> <file> | --mend <tag>"
+mend_only=false over=""
 if [ "${1:-}" = --mend ]; then mend_only=true; shift; fi
+if [ "${1:-}" = --over ]; then over="${2:?$usage}"; shift 2; fi
 to="${1:?$usage}"
 shift
 [ $# -gt 0 ] || [ "$mend_only" = true ] || exit 0
+if [ -n "$over" ] && [ $# -ne 1 ]; then echo "$usage" >&2; exit 2; fi
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then export GH_REPO="${GH_REPO:-$GITHUB_REPOSITORY}"; fi
 # Every call ends (net.sh); macOS has no `timeout`, and its jobs their own limits.
 if command -v timeout >/dev/null; then
@@ -60,6 +67,21 @@ held() {
 # the <field> <name> <list>: that field of <name>'s line, empty when the release doesn't hold it.
 the() { awk -v f="$1" -v n="$2" '$1 == n { print $f }' "$3"; }
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64; }
+# still_read <name> <list>: whether <name> is still the file this call's was made from (--over), or was last, while
+# another call is between its two names.
+still_read() {
+  local is
+  is="$(awk -v n="$1" '
+    $1 == n { has = $2 " " $3 }
+    { name = $1 }
+    sub(/^old-[0-9]+T[0-9]+Z-[0-9]+-/, "", name) && name == n && $1 > last { last = $1; was = $2 " " $3 }
+    END { print has == "" ? was : has }' "$2")"
+  [ "$is" = "sha256:$(sha "$over") $(wc -c < "$over" | tr -d ' ')" ] || [ "$is" = "- $(wc -c < "$over" | tr -d ' ')" ]
+}
+crossed() {
+  echo "another write changed $1 on $to since it was read: this one changes nothing" >&2
+  return 3
+}
 # side_by_side <command> <argument>...: the command for each argument, 6 at once; fails when one did.
 side_by_side() {
   local run="$1"
@@ -150,6 +172,7 @@ for file in "$@"; do
     taken+=("$name")
     echo "$sum $size" > "$work/$name.new"
   fi
+  if [ -n "$over" ] && ! still_read "$name" "$work/held"; then crossed "$name" || exit $?; fi
   ln -s "$(cd "$(dirname "$file")" && pwd)/$name" "$work/up/$as"
   if [ "$size" -ge 1000000 ]; then big+=("$work/up/$as"); else small+=("$work/up/$as"); fi
 done
@@ -183,6 +206,9 @@ swap() {
     fi
     at="$(the 4 "$name" "$list")"
     [ "$at" != "$new" ] || return 0
+    # GitHub renames the old file whoever holds the name by now, and then refuses the new one a name that is taken: so
+    # of two calls only one gets past here, and the other finds its file there.
+    if [ -n "$over" ] && ! still_read "$name" "$list"; then crossed "$name" || return $?; fi
     if [ -n "$at" ]; then
       was="$at"
       rename "$at" "old-$(now)-$id$try-$name" || continue
@@ -207,7 +233,7 @@ if [ ${#taken[@]} -gt 0 ]; then
       exit 1
     fi
   done
-  side_by_side swap "${taken[@]}"
+  if [ -n "$over" ]; then swap "${taken[0]}" || exit $?; else side_by_side swap "${taken[@]}"; fi
 fi
 
 # 3.
