@@ -2,7 +2,7 @@
 // and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { BASE, type Entry, type Lot, type Spent } from "../src/shared/managed/files.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
@@ -359,8 +359,9 @@ describe.skipIf(!cgroup)("a checkout's first lot", () => {
     const { at, keeper } = await checkout(UNPACK, gone);
     expect(names(at.work)).toEqual(["keep", "node_modules", "node_modules/.bin", "node_modules/.bin/a", "node_modules/a", "node_modules/a/index.js"]);
     expect(tree(at.work)).toEqual(tree(one.at.work));
-    const refused = (k: typeof keeper) => k.of("got").flatMap((m) => m.refused as string[] ?? []).map((path) => path.split("/work/")[1]).toSorted();
-    expect(refused(keeper)).toEqual(refused(one.keeper));
+    const refused = (of: Pick<typeof one, "at" | "keeper">) => of.keeper.of("got").flatMap((m) => m.refused as string[] ?? []).map((path) => relative(of.at.work, path)).toSorted();
+    expect(refused({ at, keeper })).toEqual(["src/changed", "src/new/file"]);
+    expect(refused(one)).toEqual(["src/changed", "src/new/file"]);
     expect(keeper.own()).toEqual(one.keeper.own());
   });
 });
