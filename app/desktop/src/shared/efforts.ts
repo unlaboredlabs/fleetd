@@ -22,7 +22,7 @@ const UP_TO_XHIGH: Effort[] = ["low", "medium", "high", "xhigh"];
 /** Antigravity's Gemini models that think past `high`; any other it runs stops at `high`. */
 const GEMINI_XHIGH = ["gemini-4-neon", "gemini-4-hydrogen"];
 
-/** Claude Code's levels on Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
+/** Grok 5 Beta, Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
 const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
 
 /** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`, any of them
@@ -32,6 +32,7 @@ export function effortsOf(model: string): Effort[] {
   if (isConnectionModel(model)) return EFFORTS;
   if (model.startsWith("grok-") || model.startsWith("xai/")) {
     const id = model.replace(/^xai\//u, "");
+    if (id === "grok-5-beta") return NO_XHIGH;
     if (id === "grok-4.7" || id === "grok-4.6") return UP_TO_XHIGH;
     if (id === "grok-4.5") return UP_TO_HIGH;
     if (id === "grok-4.3") return ["low", "medium"];

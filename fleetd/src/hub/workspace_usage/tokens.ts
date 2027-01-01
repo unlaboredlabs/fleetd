@@ -116,8 +116,8 @@ export function runRows(run: FinishedRun): TokenRow[] {
   // On an added endpoint the run's cost is the endpoint's own, or worked out call by call at the price it publishes, a
   // free one's 0 included; without one it isn't known. Elsewhere a runner that knows no price says 0, which is no value.
   const microUsd = count((x.costUsd ?? 0) * 1_000_000);
-  // Grok tells a turn's tokens as one sum: once that is as long as a long request, no one can say which of its requests were.
-  const unsure = x.priceUnknown === true || (company === "xai" && isLong(model, all.input + all.cacheRead + all.cacheWrite, run.startMs));
+  // Grok reports a turn total. Unless the runner identified a single long call, several short ones could add up to it.
+  const unsure = x.priceUnknown === true || (company === "xai" && x.longInputTokens === undefined && isLong(model, all.input + all.cacheRead + all.cacheWrite, run.startMs));
   const reported = microUsd > 0 || (isConnectionModel(model) && x.costUsd === 0) ? 1 : unsure ? 2 : 0;
   const sums: Pick<TokenRow, (typeof SUMS)[number]> = {
     runs: 1,

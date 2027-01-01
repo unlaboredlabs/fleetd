@@ -15,7 +15,7 @@
 // What the hub keeps in memory per hub is kept here per instance and team: a droppable cache. Another instance asks
 // for itself. It is read with no transaction open: the tools that offer models read them before theirs.
 import type { AiCompany, ProfileModel } from "fleetd/contracts";
-import { COMPANIES, type ServedModels } from "fleetd/shared/ai_models";
+import { COMPANIES, GROK_5_BETA, type ServedModels } from "fleetd/shared/ai_models";
 import { CAP_CLAUDE_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { ApiModel } from "fleetd/shared/sessions";
 import { isoMs } from "fleetd/hub/store/time";
@@ -311,6 +311,12 @@ async function askServed(
 function take(cache: ServedCache, got: { models: Set<string>; chat?: Set<string> } | undefined, now: number): void {
   cache.at = now;
   cache.failed = got === undefined;
+  // Beta access needs a positive answer on each refresh, even during a proxy's grace period.
+  if (cache.models?.has(GROK_5_BETA) && !got?.models.has(GROK_5_BETA)) {
+    cache.models = new Set(cache.models);
+    cache.models.delete(GROK_5_BETA);
+    cache.chat?.delete(GROK_5_BETA);
+  }
   if (got === undefined) return;
   const gone = new Map<string, number>();
   for (const id of cache.models ?? []) {

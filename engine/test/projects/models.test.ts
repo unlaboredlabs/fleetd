@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { AiPicksGetOutput, ProfilesListOutput } from "fleetd/contracts";
 import { FakeNode, type Frame } from "fleetd/fakes/node";
-import { CAP_CLAUDE_ACCOUNTS, CAP_CLAUDE_MODELS } from "fleetd/shared/node_link";
+import { CAP_CLAUDE_ACCOUNTS, CAP_CLAUDE_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { Instance } from "../../src/instance.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
 import { CAP_PROVIDER_MODELS, invalidateServed, MODELS_FRESH_MS, MODELS_RETRY_MS, SERVED_GONE_MS, servedModels, unservedReason } from "../../src/projects/models.ts";
@@ -107,6 +107,27 @@ test("one team's key lists nothing for another whose machine shares its name", a
   });
   expect((await y.list(0)).modelsFrom).toBe("builtin");
   expect([mx.asked, my.asked]).toEqual([1, 0]);
+});
+
+test("Grok 5 Beta needs the xAI key's current list, including when a spawn checks it again", async () => {
+  const x = await a("grok-beta");
+  const mx = await new Machine(x.t, "devbox", [CAP_XAI_KEY]).link(0);
+  const model = "grok-5-beta";
+  const ref = { machineId: "devbox", projectId: "p1" };
+  await project(db, x.t.id, ref.machineId, ref.projectId);
+  await db.admin`insert into claude_accounts (team_id, account, data) values (
+    ${x.t.id}, 'xai', ${{ sealedOn: [{ machineId: "devbox", fingerprint: "ab12cd34" }], updatedAt: new Date(NOW).toISOString() }}::jsonb
+  )`;
+  await db.admin`insert into workstreams (team_id, n, machine_id, project_id, state, data) values (
+    ${x.t.id}, 99, 'devbox', 'p1', 'open', ${{ workstreamId: "W99", projectRef: ref, title: "Test", state: "open" }}::jsonb
+  )`;
+  const start = () => spawn(one.service, x.t.id, ref, { workstreamId: "W99", kind: "read", title: "Try Grok", prompt: "hi", model, reasoning: "max" });
+  mx.byProvider.xai = { models: [{ id: "grok-4.7" }, { id: model }] };
+  expect((await x.list(0)).models.find(m => m.id === model)).toMatchObject({ efforts: ["low", "medium", "high", "max"] });
+  await expect(start()).rejects.toThrow("read_file answered by no one here");
+  mx.byProvider.xai = { models: [{ id: "grok-4.7" }] };
+  clock.at += MODELS_FRESH_MS + 1;
+  await expect(start()).rejects.toThrow("Grok 5 Beta is not served");
 });
 
 test("one answer from a proxy cooling its only Codex account, or a failed ask, never refuses Astra; a model really gone drops after its grace", async () => {

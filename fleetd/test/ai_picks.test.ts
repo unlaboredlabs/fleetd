@@ -16,14 +16,14 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { defaultEnabled, unservedReason } from "../src/shared/ai_models.ts";
+import { autoModel, defaultEnabled, unservedReason } from "../src/shared/ai_models.ts";
 import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
 import { cachedServed, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import type { AiChipCatalogOutput, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput, ProjectSummary } from "../src/shared/contracts.ts";
+import type { AiChipCatalogOutput, Effort, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput, ProjectSummary } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -63,6 +63,61 @@ test("a connected Grok Build key adds Grok to bot picks and the phone's chip cat
   expect(picks.models).toContainEqual(expect.objectContaining({ company: "xai", id: "grok-4.7", name: "Grok 4.7" }));
   const catalog = await t.call<AiChipCatalogOutput>("ai_chip_catalog", {});
   expect(catalog.models).toContainEqual({ model: "grok-4.7", name: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"], speeds: [] });
+});
+
+test("only an xAI list that includes Grok 5 Beta enables it for leads, agents and phone chips", async () => {
+  const t = hub([]);
+  const model = "grok-5-beta";
+  const efforts: Effort[] = ["low", "medium", "high", "max"];
+  const stable = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
+  let answer: { id: string }[] = [];
+  t.hub.area("node_port", () => fakeNodePort({
+    linkId: () => "L-1",
+    can: (_m, cap) => cap === CAP_PROVIDER_MODELS,
+    async request() {
+      return { id: "1", result: { ok: { kind: "claude_models", models: answer } } };
+    },
+  }));
+  new ClaudeAccountStore(t.hub.db).putXaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2027-01-01T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  const settings = async () => (await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.find(c => c.company === "xai")!.models;
+  const choices = async () => (await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT)).models;
+  const chips = async () => (await t.call<AiChipCatalogOutput>("ai_chip_catalog", {})).models;
+  const hidden = async () => {
+    expect((await settings()).some(m => m.id === model)).toBe(false);
+    expect((await choices()).some(m => m.id === model)).toBe(false);
+    expect((await chips()).some(m => m.model === model)).toBe(false);
+    expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model })).toThrow("not served");
+  };
+  await hidden();
+  await expect(t.call("profile_create", { name: "beta", model: `xai/${model}`, effort: "max" })).rejects.toThrow("not among");
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "max" } })).rejects.toThrow("not served");
+  expect((await choices()).some(m => m.id === "grok-4.7")).toBe(true);
+  answer = [...stable, { id: model }];
+  t.clock.ms += SERVED_RETRY_MS;
+  const listed = await settings();
+  expect(listed).toContainEqual(expect.objectContaining({ id: model, name: "Grok 5 Beta", enabled: true }));
+  expect(listed.filter(m => m.enabled).map(m => m.id)).toEqual(["grok-4.7", model]);
+  expect(await choices()).toContainEqual(expect.objectContaining({ id: model, efforts, defaultEffort: "medium" }));
+  expect(await chips()).toContainEqual({ model, name: "Grok 5 Beta", efforts, speeds: [] });
+  expect(autoModel(["xai"], new Map(), cachedServed(t.hub)).model).toBe("grok-4.7");
+  for (const part of ["leads", "agents"] as const) {
+    await t.call("ai_picks_set", { part, pick: { model, reasoning: "max" } });
+    expect(runsOn(t.hub, PROJECT, part)).toMatchObject({ model, effort: "max" });
+  }
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model, reasoning: "max" })).toBe("grok-5-beta-max");
+  // Neither a failed refresh nor a list without the beta gets the usual proxy grace.
+  for (const missing of [[], stable]) {
+    answer = missing;
+    t.clock.ms += SERVED_FRESH_MS;
+    await hidden();
+    answer = [...stable, { id: model }];
+    t.clock.ms += SERVED_FRESH_MS;
+    expect((await choices()).some(m => m.id === model)).toBe(true);
+  }
 });
 
 test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {
