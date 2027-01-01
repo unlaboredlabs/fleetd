@@ -10,16 +10,20 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import type { Task } from "fleetd/contracts";
 import { CHECKER_PROMPT, CHECKER_TOOLS } from "fleetd/hub/reviews/screens_rules";
 import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_WORKTREE_SETUP } from "fleetd/shared/node_link";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { requestId } from "fleetd/hub/tasks/launch";
 import type { RunEnd, SessionCall, SessionChanges, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
 import type { Instance } from "../../src/instance.ts";
 import { createKey } from "../../src/keys/index.ts";
+import { createEnrollToken } from "../../src/link/enrol.ts";
+import { hostedRoom, takesTask } from "../../src/plugs/tasks.ts";
 import { settle } from "../../src/leads/failover.ts";
 import { type By, send as steerSend, withdraw } from "../../src/leads/steer.ts";
 import { sendRunId } from "../../src/tasks/executor/sessions.ts";
 import * as store from "../../src/tasks/executor/store.ts";
 import { follower, stopsSettled } from "../../src/tasks/follow.ts";
 import { linked, starts } from "../../src/tasks/launch.ts";
+import { HOSTED, observeMachine } from "../../src/tasks/slots.ts";
 import { spawn } from "../../src/tasks/spawn.ts";
 import { resumeRun } from "../../src/tasks/resume.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
@@ -55,11 +59,11 @@ afterEach(() => {
 });
 afterAll(() => stopTeamsCluster(teams, db, one, two));
 
-/** A team of its own with an order of project p1 on its `devbox`, its address in front of each instance. */
-async function a(name: string) {
+/** A team of its own with an order of project p1, its address in front of each instance. */
+async function a(name: string, machineId = "devbox") {
   const t = await fresh(db, name, [one.httpPort, two.httpPort], one);
   teams.push(t);
-  const order = await project(db, t.id, "devbox", "p1");
+  const order = await project(db, t.id, machineId, "p1");
   // The order has its brief, so the machine coming online starts no lead for it: only tasks launch here.
   await db.admin`update workstreams set data = data || ${{ brief: { goal: "Ship it", why: "It is due.", pointers: [], constraints: [], doneWhen: ["It ships."] } }}::jsonb where team_id = ${t.id}`;
   return {
@@ -369,6 +373,42 @@ async function handedOff(t: Awaited<ReturnType<typeof a>>): Promise<void> {
 
 const REFUSES = "the session can't resume: claude's conversation is gone";
 
+for (const restart of [false, true]) test(`a Full computer request survives a ${restart ? "fresh restart" : "resume"} on another instance`, async () => {
+  const team = await a(restart ? "full-restart" : "full-resume", RUNNER_ID);
+  const node = agent(restart ? { refuses: REFUSES } : {});
+  const { token } = await one.service.db.transaction(team.id, (tx) => createEnrollToken(tx, clock, RUNNER_ID, true));
+  const machine = await online(team, 0, node.answer, { machineId: RUNNER_ID, enrollToken: token });
+  try {
+    hostedRoom.fill(async () => ({ limits: [{ provider: HOSTED, max: 2 }], pick: "hosted_only", spill: true, unable: new Map() }));
+    takesTask.fill(async () => true);
+    await until(async () => (await two.service.db.transaction(team.id, (tx) => store.liveSince(tx, RUNNER_ID)))?.caughtUp);
+    await one.service.db.transaction(team.id, (tx) => observeMachine(tx, clock, RUNNER_ID, "Hosted", { cap: 0, why: "" }, undefined, { sandboxes: [HOSTED], places: {} }));
+    await db.admin`insert into leads (team_id, machine_id, project_id, thread_id, started_at, session_generation) values (${team.id}, ${RUNNER_ID}, 'p1', 'lead', '', 1)`;
+    const input = { workstreamId: team.workstreamId, title: "Test Docker", prompt: "Run Docker", kind: "read" } as const;
+    const { task } = await spawn(one.service, team.id, team.projectRef, { ...input, computer: "full" });
+    expect(task).toMatchObject({ state: "running", computer: "full" });
+    const first = launches(machine)[0]!;
+    expect(first.computer).toBe("full");
+    await team.said(1);
+    await work(two);
+    node.say(machine, ended(first.sessionId, first.runId, "failed", "exited"));
+    await team.said(2);
+    await work(two);
+    if (restart) await handedOff(team);
+    else clock.at += 2 * 60_000;
+    await starts(two.service).start(team.id, task.taskId);
+    expect(await team.task()).toMatchObject({ state: "running", computer: "full" });
+    expect(launches(machine).map((call) => call.computer)).toEqual(restart ? ["full", "full"] : ["full"]);
+    expect(sends(machine)[0]?.sessionId).toBe(first.sessionId);
+    await spawn(two.service, team.id, team.projectRef, input);
+    expect(launches(machine).at(-1)).not.toHaveProperty("computer");
+  } finally {
+    hostedRoom.fill(async () => ({ limits: [], pick: "own_only", spill: false, unable: new Map() }));
+    takesTask.fill(async () => undefined);
+    machine.node.close();
+  }
+});
+
 test("lead failover leaves running and recovering own-machine agents in their original threads", async () => {
   const team = await a("own-failover");
   const node = agent();
@@ -417,7 +457,7 @@ test("own placement follows a writer into a fresh thread after a failed resume",
   try {
     await live(team, two);
     await spawn(two.service, team.id, team.projectRef, {
-      workstreamId: team.workstreamId, title: "Check device", prompt: "Check device", kind: "write", placement: "own",
+      workstreamId: team.workstreamId, title: "Check device", prompt: "Check device", kind: "write", placement: "own", computer: "full",
     });
     const first = launches(machine)[0]!;
     await team.said(1);
@@ -428,6 +468,7 @@ test("own placement follows a writer into a fresh thread after a failed resume",
     await handedOff(team);
     await starts(two.service).start(team.id, "T1");
     expect(launches(machine)).toHaveLength(2);
+    for (const call of launches(machine)) expect(call).not.toHaveProperty("computer");
     expect(await team.task()).toMatchObject({ state: "running", placement: "own", threadRef: { machineId: "devbox" } });
   } finally {
     machine.node.close();

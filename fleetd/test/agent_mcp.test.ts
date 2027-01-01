@@ -109,6 +109,17 @@ describe("agent-mcp", () => {
     expect(() => callOf("lead", "spawn_agent", { ...input, placement: "any" })).toThrow();
   });
 
+  test("spawn_agent accepts only full as a computer request and leaves placement alone", () => {
+    const input = { workstreamId: "W1", title: "Test Docker", prompt: "Run Docker" };
+    const call = callOf("lead", "spawn_agent", input);
+    expect(decodeLeadCall(call)).not.toHaveProperty("computer");
+    const full = decodeLeadCall(callOf("lead", "spawn_agent", { ...input, computer: "full" }));
+    expect(full).toMatchObject({ computer: "full" });
+    expect(full).not.toHaveProperty("placement");
+    expect(() => callOf("lead", "spawn_agent", { ...input, computer: "light" })).toThrow();
+    expect(() => decodeLeadCall({ ...call, computer: "light" })).toThrow("unknown variant");
+  });
+
   test("spawn_agent accepts just the three computer sizes without forcing placement", () => {
     const input = { workstreamId: "W1", title: "Check the browser", prompt: "Run the benchmark" };
     expect(callOf("lead", "spawn_agent", input)).not.toHaveProperty("size");

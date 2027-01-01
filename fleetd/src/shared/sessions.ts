@@ -1,9 +1,4 @@
-// Node sessions: how the hub drives the agent sessions `fleetd node` runs, over the node link. A typed mirror of
-// crates/fleetd-contracts/src/sessions.rs and the session-side frames of node_link.rs (D346), with the same names
-// and the same serde shapes: internally tagged enums are unions on their tag (`op`, `type`, `kind`), a newtype
-// variant's fields sit beside its tag, `Option` fields are optional, and `#[serde(default)]` fields may be absent.
-// Those Rust types aren't rendered to the TypeScript contracts, so this file is kept by hand: change it with
-// sessions.rs, never apart from it. The hub's executor, the link and the node all import from here.
+// The hub's executor, the link and the node share these types for the sessions `fleetd node` runs.
 import type { ConnectionCall, ConnectionReply, SessionConnection } from "./connections.ts";
 import type { ToolOptionsCall, ToolOptionsReply, ToolOptionsStart } from "./tool_options.ts";
 import type { GitTools } from "./git_agent.ts";
@@ -41,6 +36,7 @@ import type {
   StartStep,
   SteerId,
   SteerStage,
+  Task,
   ThreadId,
   Timestamp,
   VaultImportCandidate,
@@ -272,6 +268,7 @@ export type SessionLaunch = {
    * the moved lead carries on mid-conversation. Refused when none is staged. Only nodes listing CAP_SESSION_RESTORE
    * get it. */
   restore?: true;
+  computer?: Task["computer"];
   size?: { cpu: number; memGb: number };
   fresh?: boolean;
   /** A command this machine runs in the session's worktree, on the Linux desktop the session's agent opens, as the

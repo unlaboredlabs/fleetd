@@ -220,6 +220,11 @@ test("a retry during rollout finds the older instance's unkeyed task but not a d
   const own = spawned(await t.spawn(two, { ...call, placement: "own" })).task;
   expect(own.taskId).not.toBe(first.task.taskId);
   expect(own.placement).toBe("own");
+  const full = { ...call, computer: "full" } as const;
+  const requested = spawned(await t.spawn(two, full)).task;
+  expect(requested.taskId).not.toBe(first.task.taskId);
+  expect(requested.computer).toBe("full");
+  expect(spawned(await t.spawn(one, full)).task).toEqual(requested);
   const writer = { ...call, kind: "write" as const, title: "Change cart", paths: ["cart.ts"] };
   const written = await spawn(one.service, t.id, t.projectRef, writer, t.lead);
   expect(spawned(await t.spawn(two, writer)).task.taskId).toBe(written.task.taskId);
