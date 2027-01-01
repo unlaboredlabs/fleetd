@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { Files } from "../src/managed/hands/files.ts";
+import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, alike, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -17,6 +19,131 @@ const remove = `rm -rf ${folder}`;
 const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
+  test("a partial scan of a second install holds its new files and deletions together", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const b = "packages/b/node_modules";
+    a.begin("prepare", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p packages/a ${b}/old ../first ../second
+echo old > ${b}/old/index.js
+for i in $(seq 4050); do : > ../first/f$i; done
+for i in $(seq 12000); do echo new > ../second/f$i; done`);
+    await a.end("prepare");
+    await a.gate();
+    a.begin("install", `mv ../first packages/a/node_modules && rm -rf ${b}/old && mv ../second ${b}/pkg`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    const sent = a.copy.tree().filter(([path]) => path.startsWith(b + "/pkg/")).length;
+    expect({ old: a.has(b + "/old/index.js"), sent }).toEqual({ old: "old\n", sent: 0 });
+    await a.gate();
+    expect(a.has(b + "/old/index.js")).toBeUndefined();
+    expect(a.has(b + "/pkg/f12000")).toBe("new\n");
+  }, 20_000);
+
+  test("replacing hard links on a warm disk does not restart the background comparison", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("prepare", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/pkg ../cache
+for i in $(seq 15000); do echo old > node_modules/pkg/f$i; echo new > ../cache/f$i; done
+cp -al ../cache ../next`);
+    await a.end("prepare");
+    await a.gate();
+    a.begin("install", "mv node_modules/pkg ../old && mv ../next node_modules/pkg");
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    let checked = 0;
+    const prefix = a.file("node_modules/pkg/f");
+    const stat = Tree.prototype.stat;
+    using watch = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      if (path.startsWith(prefix)) checked++;
+      return stat.call(this, path);
+    });
+    for (let i = 0; i < 200 && !a.op("install").home; i++) {
+      const n = a.keeper.gate(false, true, "next");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "package batch", 1);
+    }
+    expect(a.op("install").home).toBe(true);
+    expect(a.has("node_modules/pkg/f15000")).toBe("new\n");
+    expect(checked).toBeLessThan(3 * 15_000);
+  }, 20_000);
+
+  test.each(["tick", "end", "tracked"])("only wholly ignored large reinstalls can finish before the scan (%s)", async (when) => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    a.begin("prepare", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir -p node_modules/pkg ../ready/pkg
+echo old > node_modules/pkg/old
+${when === "tracked" ? "git add -f node_modules/pkg/old" : ""}
+for i in $(seq 12000); do echo "$i" > ../ready/pkg/f$i; done`);
+    await a.end("prepare");
+    await a.gate();
+    let checked = 0;
+    const prefix = a.file("node_modules/pkg/f");
+    const stat = Tree.prototype.stat;
+    using watch = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path) {
+      if (path.startsWith(prefix) && ++checked === 1) writeFileSync(a.dir + "/go", "");
+      return stat.call(this, path);
+    });
+    a.begin("replace", `set -e
+rm -rf node_modules
+mv ../ready node_modules
+${when === "tick" ? "until test -f ../go; do sleep .01; done" : ""}
+echo done > lock`);
+    const end = await a.end("replace");
+    expect(a.has("lock")).toBe("done\n");
+    if (when === "tracked") expect(end).toEqual(OK);
+    else {
+      expect(end).toEqual({ ...OK, left: "size" });
+      expect(a.op("replace").end?.tools).toBe(true);
+      expect(checked).toBeLessThan(12_000);
+      for (let i = 0; i < 40 && !a.op("replace").home; i++) {
+        const next = a.keeper.gate(false, true, "next");
+        await waitFor(() => a.keeper.gated.has(next), 5_000);
+      }
+      expect(a.op("replace").home).toBe(true);
+    }
+    expect(a.has("node_modules/pkg/old")).toBeUndefined();
+    expect(a.has("node_modules/pkg/f12000")).toBe("12000\n");
+  }, 20_000);
+
+  test("a command ending during a background scan keeps the whole ignored removal for later", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const look = Files.prototype.look;
+    let crossed = false;
+    using scan = spyOn(Files.prototype, "look").mockImplementation(async function (this: Files, ...args) {
+      // Exercise a filesystem where the helper can see the removal mid-command.
+      this.notices.fuse.clear();
+      const ok = await look.apply(this, args);
+      if (!args[0] && !crossed && this.get(a.file(last))?.kind === "gone") {
+        // The tick has seen the children disappear. Let the command remove
+        // their parent and queue its end before the tick decides what to send.
+        writeFileSync(a.dir + "/go", "");
+        await waitFor(() => !this.running(), 5_000, "removal exited");
+        crossed = true;
+      }
+      return ok;
+    });
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", `rm -rf ${folder}/pkg; until test -f ../go; do sleep .01; done; rmdir ${folder}`);
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    expect(crossed).toBe(true);
+    expect(a.has(last)).toBe("999\n");
+    await a.gate();
+    expect(a.has(last)).toBeUndefined();
+  }, 20_000);
+
   test("the removal returns before the box takes a single folder deletion, even across a restart", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });
@@ -376,8 +503,13 @@ mkdir .gradle; echo old > .gradle/f1`);
     a.begin("install", "git init -q; echo node_modules/ > .gitignore; mkdir node_modules; head -c 10M /dev/urandom | split -b 1024 -a 4 - node_modules/pkg; date +%s%3N > ../ended");
     await a.end("install", 20_000);
     expect(Date.now() - Number(readFileSync(a.dir + "/ended", "utf8"))).toBeLessThan(5_000);
-    const n = a.keeper.gate(false, true, "next");
-    await waitFor(() => sending, 5_000);
+    // The first batches can still be comparing files. Start the neighbour
+    // during the first batch that actually transfers bytes.
+    let n: number;
+    do {
+      n = a.keeper.gate(false, true, "next");
+      await waitFor(() => sending || a.keeper.gated.has(n), 5_000);
+    } while (!sending);
     expect(a.keeper.gated.has(n)).toBe(false);
     a.begin("small", "echo mine > edit; date +%s%3N > ../small");
     await a.end("small");

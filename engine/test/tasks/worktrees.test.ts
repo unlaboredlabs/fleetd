@@ -21,7 +21,7 @@ import * as storage from "../../src/tasks/storage.ts";
 import { message, write } from "../../src/tasks/tasks.ts";
 import { MERGED, WORKTREES } from "../../src/tasks/worktrees.ts";
 import { starts } from "../../src/tasks/launch.ts";
-import { instance, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
+import { jobsUntil, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, completed, type Machine, online, running, snapshot, settleTasks } from "./machine.ts";
 
@@ -118,9 +118,12 @@ const old = new Date(NOW - 4 * 86_400_000).toISOString();
 
 async function sweep(t: Awaited<ReturnType<typeof a>>) {
   await until(async () => (await t.nightly()).length, "the nightly sweep scheduled");
-  await work(two);
+  // The watchdog and task sweep can take both outside slots. Finish scheduling the night before
+  // making it due, then run through every page it queues for a subsequent round.
+  await jobsUntil(db, two, [WORKTREES]);
+  expect(await t.nightly()).toEqual([{ part: "closed", due: false }]);
   await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${WORKTREES}`;
-  await work(two);
+  await jobsUntil(db, two, [WORKTREES]);
   expect(await t.nightly()).toEqual([{ part: "closed", due: false }]);
 }
 

@@ -57,6 +57,73 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     expect(at.copy.heard).not.toContain("theirs");
   }, 20_000);
 
+  test("doesn't orphan a child when its folder comes back between the folder's and child's notices", async () => {
+    const at = await setup();
+    at.join();
+    at.edit({ [at.file("d/0")]: "ours" });
+    await at.gate();
+    renameSync(at.file("d"), at.file("e"));
+    await at.gate();
+    // Move e back to d while d's watch still names e, then create a child so notices carry both e and e/120.
+    renameSync(at.file("e"), at.file("d"));
+    mkdirSync(at.file("d/120"));
+    const { stat, names } = Tree.prototype;
+    done.push(() => ((Tree.prototype.stat = stat), (Tree.prototype.names = names)));
+    let swapped = false;
+    let removed = false;
+    Tree.prototype.stat = function (path) {
+      const got = stat.call(this, path);
+      if (path === at.file("e") && !got && !swapped) {
+        swapped = true;
+        renameSync(at.file("d"), at.file("e"));
+      }
+      return got;
+    };
+    Tree.prototype.names = function (path, first) {
+      const got = names.call(this, path, first);
+      if (path === at.file("e/120") && swapped && !removed) {
+        removed = true;
+        renameSync(at.file("e"), at.file("d"));
+        rmSync(at.file("d/120"), { recursive: true });
+      }
+      return got;
+    };
+    await alike(at);
+    expect([swapped, removed]).toEqual([true, true]);
+  });
+
+  test("indexes a folder created right before an incoming edit lands in it", async () => {
+    const at = await setup();
+    at.join();
+    at.edit({ [at.file("e/old")]: "old" });
+    await at.gate();
+    at.edit({ [at.file("e")]: null });
+    await at.gate();
+    const { has } = Tree.prototype;
+    const { put } = Files.prototype;
+    done.push(() => ((Tree.prototype.has = has), (Files.prototype.put = put)));
+    let made = false;
+    let removed = false;
+    Tree.prototype.has = function (folder, watch) {
+      if (folder === at.file("e") && !made) {
+        made = true;
+        mkdirSync(at.file("e"));
+      }
+      return has.call(this, folder, watch);
+    };
+    Files.prototype.put = function (path, ...rest) {
+      const got = put.call(this, path, ...rest);
+      if (path === at.file("e/ours") && made && !removed) {
+        removed = true;
+        rmSync(at.file("e"), { recursive: true });
+      }
+      return got;
+    };
+    at.edit({ [at.file("e/ours")]: "o" });
+    await alike(at);
+    expect([made, removed]).toEqual([true, true]);
+  });
+
   test.each(["../x", "d/../../x", "/etc/x", "./x", "d//x", ""])("takes no file named %p", async (name) => {
     const at = await setup();
     const [a, b] = link();

@@ -1,7 +1,7 @@
 // The few calls of the system that Bun has no name for: a pipe of our own, the notices of changed files, and as whom this
 // process is seen when it asks for a file.
 import { dlopen, FFIType, ptr, read } from "bun:ffi";
-import { closeSync, fstatSync, openSync, readlinkSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readlinkSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
 
 const { i32, i64, u32, u64, ptr: pointer } = FFIType;
@@ -17,6 +17,8 @@ const open = () =>
     capget: { args: [pointer, pointer], returns: i32 },
     capset: { args: [pointer, pointer], returns: i32 },
     renameat2: { args: [i32, pointer, i32, pointer, u32], returns: i32 },
+    mknodat: { args: [i32, pointer, u32, u64], returns: i32 },
+    statx: { args: [i32, pointer, i32, u32, pointer], returns: i32 },
     __errno_location: { args: [], returns: pointer },
     // glibc has no name for openat2 yet.
     syscall: { args: [i64, i64, pointer, pointer, u64], returns: i64 },
@@ -186,8 +188,6 @@ export const EXCHANGE = 2;
 
 /** Errnos from openat2 that genuinely mean no folder is at `path` below `fd` (never ESTALE/EIO/ENOTCONN). */
 const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EXDEV", "ENAMETOOLONG"]);
-/** Errnos from inotify_add_watch that mean watches are full or the folder is already gone. */
-const UNWATCHED = new Set(["ENOSPC", "ENOMEM", "ENOENT", "ENOTDIR"]);
 
 /** Holds the folder `path` below the folder `fd`, "." for itself. Undefined when it isn't there, isn't a folder or a link
  * is on the way: whoever works in these folders can put one there at any moment, also between a check and its use. Throws
@@ -230,6 +230,64 @@ export function rename(from: string, to: string, how: typeof NOREPLACE | typeof 
   }
 }
 
+const HEAD = new Uint32Array([0x20080522, 0]);
+const AT_EMPTY_PATH = 0x1000;
+const AT_STATX_DONT_SYNC = 0x4000;
+const STATX_NLINK = 0x4;
+const EMPTY_PATH = Buffer.from("\0");
+/** `struct statx` is 256 bytes with `stx_mask` at u32[0] and `stx_nlink` at u32[4]. */
+const PROBE_STATX = new Uint32Array(64);
+const S_IFCHR = 0o020000;
+const CAP_MKNOD = 1 << 27;
+/** Non-zero char device number: 0:0 is WHITEOUT_DEV, which bypasses CAP_MKNOD. */
+const PROBE_DEV = 259n;
+/** Exceeds FUSE_NAME_MAX (1024) and NAME_MAX (255), so living dirs fail with ENAMETOOLONG in-kernel without a lookup. */
+const PROBE_ENTRY = "a".repeat(1100);
+const PROBE_NAME = Buffer.from(`${PROBE_ENTRY}\0`);
+const PROBE_CAPS = new Uint32Array(6);
+
+/** Checks whether a held directory descriptor is S_DEAD without creating anything or hitting the filesystem:
+ * an unlinked directory has cached stx_nlink === 0 (checked with AT_STATX_DONT_SYNC so FUSE_GETATTR is not sent);
+ * otherwise mknodat checks IS_DEADDIR (ENOENT) before rejecting the overlong name (ENAMETOOLONG) or missing CAP_MKNOD (EPERM). */
+export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "alive" {
+  PROBE_STATX[0] = 0;
+  if (
+    libc().statx(fd, ptr(EMPTY_PATH), AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_NLINK, ptr(PROBE_STATX)) === 0 &&
+    (PROBE_STATX[0]! & STATX_NLINK) !== 0 &&
+    PROBE_STATX[4] === 0
+  ) {
+    return "dead";
+  }
+  if (libc().capget(ptr(HEAD), ptr(PROBE_CAPS)) !== 0) throw new Error("this process's rights can't be read");
+  let saved: Uint32Array | undefined;
+  if (PROBE_CAPS[0]! & CAP_MKNOD) {
+    saved = PROBE_CAPS.slice();
+    const without = saved.slice();
+    without[0]! &= ~CAP_MKNOD;
+    setCapabilities(without);
+  }
+  try {
+    const r = libc().mknodat(fd, ptr(PROBE_NAME), S_IFCHR | 0o600, PROBE_DEV);
+    if (r === 0) {
+      try {
+        unlinkSync(`${self(fd)}/${PROBE_ENTRY}`);
+      } catch {}
+      return "alive";
+    }
+    const err = raw.errno();
+    if (err === constants.errno.ENOENT) return "dead";
+    if (err === constants.errno.EACCES) return "denied";
+    if (err === constants.errno.EBADF) {
+      const why = tagError(failed(err, "dead-dir-probe"), "mknodat", "dir");
+      attachEbadf(why, inspectEbadf("mknodat", "dir", check ?? shortFd(fd)));
+      throw why;
+    }
+    return "alive";
+  } finally {
+    if (saved) setCapabilities(saved);
+  }
+}
+
 /** Whose this thread's calls on files are, the one before returned; -1 changes nothing. One that isn't root's any more
  * loses root's rights over files with it, and gets them back as it is root's again. */
 export const setFsUser = (uid: number): number => libc().setfsuid(uid);
@@ -245,7 +303,6 @@ export function clearGroups(): void {
 }
 
 /** This thread's rights: those it uses, may use and hands on, 32 of them to a number, and then the same of the rest. */
-const HEAD = new Uint32Array([0x20080522, 0]);
 export function capabilities(): Uint32Array {
   const have = new Uint32Array(6);
   if (libc().capget(ptr(HEAD), ptr(have)) !== 0) throw new Error("this process's rights can't be read");
@@ -297,8 +354,8 @@ export function inotify(): number {
   return fd;
 }
 
-/** The watch's number, the same for the same folder wherever it is moved. Undefined when there is no room for one more. */
-export function watch(fd: number, dir: string, mask: number, check?: FdCheck): number | undefined {
+/** A folder can vanish while being watched. Only a shortage of watches or memory returns undefined. */
+export function watch(fd: number, dir: string, mask: number, check?: FdCheck): number | "gone" | undefined {
   const path = text(dir);
   const ask = () => libc().inotify_add_watch(fd, path, mask);
   const wd = ask();
@@ -314,8 +371,9 @@ export function watch(fd: number, dir: string, mask: number, check?: FdCheck): n
       info = err === constants.errno.EBADF ? inspectEbadf("inotify_add_watch", "dir", check ?? shortFd(fd)) : undefined;
     }
   }
+  if (err === constants.errno.ENOENT || err === constants.errno.ENOTDIR) return "gone";
+  if (err === constants.errno.ENOSPC || err === constants.errno.ENOMEM) return undefined;
   const why = failed(err, dir);
-  if (UNWATCHED.has(why.code ?? "")) return undefined;
   tagError(why, "inotify_add_watch", "dir");
   if (info) attachEbadf(why, info);
   throw why;

@@ -3393,9 +3393,11 @@ export class Train {
           }
           // Enqueued again after it landed not as checked: its lead has looked, and its repo's line goes on.
           if (!result) this.records.endWait(existing.changeId, WAIT_LANDING);
-          // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found
-          // to have none). Its review stands: ready for the train, CI's clock starting over.
-          if (!result && existing.state === "ci_failed" && timedOut(existing)) this.setReady(existing, []);
+          // Failed checks and timeouts go through the normal CI wait again, with the same review.
+          if (!result && existing.state === "ci_failed" &&
+              (timedOut(existing) || existing.lastError?.startsWith("CI failed on ") || existing.lastError === CI_CANCELLED)) {
+            this.setReady(existing, []);
+          }
           // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again.
           if (!result && existing.state === "ci_failed" && (existing.lastError?.endsWith(RULE_HELD) || existing.lastError?.endsWith(PARENT_HELD))) {
             const v = await this.gate.again(existing);

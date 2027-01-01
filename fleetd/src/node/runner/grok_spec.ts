@@ -1,3 +1,6 @@
+import { GROK_5_BETA } from "../../shared/ai_models.ts";
+import type { GrokBeta } from "../../shared/sessions.ts";
+import type { Fetcher } from "../sandbox/tailnet_fetch.ts";
 import type { Effort } from "../../shared/contracts.ts";
 import { effortsOf, nearestBelow } from "../../shared/efforts.ts";
 import { type AcpSpec, spec as acpSpec } from "./antigravity_spec.ts";
@@ -65,6 +68,40 @@ export function signinExpiresAt(text: string): number | undefined {
     return value;
   });
   return expires;
+}
+
+// Grok Build's `models` and `agent stdio` both use this fixed Cursor endpoint for
+// a subscription. Never run the CLI here: it can spend the single-use refresh token.
+export async function grokBeta(text: string, now: number, fetcher: Fetcher = fetch): Promise<GrokBeta | undefined> {
+  try {
+    const session = JSON.parse(text)?.["cursor::session"];
+    if (typeof session?.key !== "string" || !session.key) return;
+    const expiresAtMs = signinExpiresAt(JSON.stringify(session));
+    if (!expiresAtMs || expiresAtMs <= now) return;
+    const response = await fetcher("https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${session.key}`,
+        "content-type": "application/json",
+        "x-cursor-client-type": "cli",
+        "x-cursor-client-version": "cli-2026.08.11",
+        "x-cursor-host-app-name": "grok-build-headless",
+        "user-agent": `grok-shell/${TESTED} (${process.platform}; ${process.arch === "x64" ? "x86_64" : "aarch64"})`,
+      },
+      body: JSON.stringify({ useModelParameters: true, doNotUseMarkdown: true }),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return;
+    const { models } = await response.json() as { models?: { name?: unknown; variants?: unknown }[] };
+    if (!Array.isArray(models) || !models.length) return;
+    // Grok omits models without any runnable variant.
+    const access = models.some(m => m?.name === GROK_5_BETA && Array.isArray(m.variants) && m.variants.some(v => v && typeof v === "object"));
+    return { access, expiresAtMs };
+  } catch {
+    // A transport error or an invalid reply can contain credentials. Return no details.
+    return undefined;
+  }
 }
 
 export const renewArgs = () => ["--no-auto-update", "usage"];

@@ -139,7 +139,7 @@ const LIMIT = ["time", "memory", "output"] as const;
 export type End = Outcome & {
   t: "end";
   lot: number;
-  /** What stays there of the folders in `also`, as all of it is too much to pass on: LIMITS.names of them at most. */
+  /** What stays there of `also` and ignored working folders too large to pass on: LIMITS.names of them at most. */
   stays?: string[];
   /** Some of what was left is ignored tool output. The keeper asks for it, one gate at a time. */
   tools?: boolean;
