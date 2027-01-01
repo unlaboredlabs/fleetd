@@ -450,7 +450,7 @@ export class Files {
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size && (!this.notices.lost || this.notices.blind)) {
+    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind)) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -502,6 +502,24 @@ export class Files {
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
   async look(all: boolean, wake?: { work: Root; owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
+    const git = { changed: false };
+    const dropUnignored = async (): Promise<boolean> => {
+      git.changed = false;
+      const keep = await this.#ignored(wake!.work, wake!.owner, [...this.#waking.keys()]);
+      if (!keep) {
+        this.notices.lost = true;
+        return false;
+      }
+      const drop = [...this.#waking.keys()].filter((path) => !keep.has(path));
+      if (!drop.length) return true;
+      try {
+        if (!(await this.steps(this.#compare(drop, false), mode))) return false;
+        this.notices.read();
+      } finally {
+        if (this.notices.lost) for (const walk of this.#waking.values()) walk.return(undefined);
+      }
+      return true;
+    };
     // A second full round only if the first found a reason to; further noticed-only rounds if the last still retried a replaced file or healed dir.
     for (let round = 0; round < 8; round++) {
       this.#retry = false;
@@ -511,6 +529,7 @@ export class Files {
       for (const path of this.notices.open()) this.notices.add(path, NAMED);
       if (this.notices.lost && all && round < 2) {
         walked = true;
+        git.changed = false;
         this.notices.lost = false;
         this.notices.take(true);
         // A lost notice during the comparison invalidates even the part already checked.
@@ -519,41 +538,32 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        const git = { changed: false };
         if (!(await this.steps(this.#walks(all, this.#changed, git), mode))) return false;
         // Drain our own walk's open/close notices before they can overflow on the next command.
         this.notices.read();
-        if (git.changed && this.#waking.size) {
-          const keep = await this.#ignored(wake!.work, wake!.owner, [...this.#waking.keys()]);
-          if (!keep) {
-            this.notices.lost = true;
-            return false;
-          }
-          const drop = [...this.#waking.keys()].filter((path) => !keep.has(path));
-          if (drop.length) {
-            try {
-              if (!(await this.steps(this.#compare(drop, false), mode))) return false;
-              this.notices.read();
-            } finally {
-              if (this.notices.lost) for (const walk of this.#waking.values()) walk.return(undefined);
-            }
-          }
-        }
+        if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
-        this.#doneWaking();
       }
       if (all && this.#waking.size && !walked && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
       }
-      if (this.notices.paths.size && !(await this.steps(this.#noticed(all), mode))) return false;
+      if (this.notices.paths.size && !(await this.steps(this.#noticed(all, wake && this.#waking.size ? git : undefined), mode))) return false;
       if (all) this.#mapped.clear();
+      if (wake && git.changed && this.#waking.size) {
+        if (!(await dropUnignored())) return false;
+        if (this.notices.paths.size) this.#retry = true;
+      }
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (all && !this.notices.lost && !this.#retry && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      if (all && !this.#retry) {
+        this.#doneWaking();
+        if (!this.notices.lost && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
+      }
       if (!all || (!this.#retry && (!this.notices.lost || this.notices.blind || round >= 1))) return true;
     }
+    if (this.#retry && all && !this.notices.blind) this.notices.lost = true;
     return true;
   }
 
@@ -569,12 +579,12 @@ export class Files {
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
-  *#noticed(all: boolean): Iterator<void> & Iterable<void> {
+  *#noticed(all: boolean, git?: { changed: boolean }): Iterator<void> & Iterable<void> {
     // A folder comes before what is in it.
     const paths = this.notices.take(all).sort(([a], [b]) => (a < b ? -1 : 1));
     this.tree.forget();
     for (const [path, change] of paths) {
-      yield* this.#one(path, change, all, this.#changed);
+      yield* this.#one(path, change, all, this.#changed, true, git);
       yield;
     }
   }
@@ -586,11 +596,11 @@ export class Files {
   }
 
   /** Everything in the folder `path`. */
-  *#walk(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }): Generator<void> {
-    for (const _ of this.#scan(path, all, lot, defer, seen, git)) yield;
+  *#walk(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }, skipped?: Set<string>): Generator<void> {
+    for (const _ of this.#scan(path, all, lot, defer, seen, git, skipped)) yield;
   }
 
-  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }): Generator<void | "entry"> {
+  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: { changed: boolean }, skipped?: Set<string>): Generator<void | "entry"> {
     if (defer && this.#waking.has(path)) return;
     // First the watch, then the list: what comes in between is in both.
     let watched: boolean | undefined;
@@ -599,7 +609,9 @@ export class Files {
     });
     if (watched === false && !this.notices.blind) {
       this.tree.forget();
-      this.#retry = true;
+      if (this.tree.roots.includes(path)) this.notices.lost = true;
+      else if (skipped) skipped.add(path);
+      else this.#retry = true;
       return;
     }
     const held = this.get(path)?.held ?? 0;
@@ -609,7 +621,7 @@ export class Files {
     const names = new Set(list);
     const folders: string[] = [];
     for (const name of names) {
-      if (yield* this.#one(`${path}/${name}`, WRITTEN, all, lot, false, git)) folders.push(name);
+      if (yield* this.#one(`${path}/${name}`, WRITTEN, all, lot, false, git, skipped)) folders.push(name);
       if ((++seen.count & 255) === 0) this.notices.read();
       yield "entry";
     }
@@ -618,15 +630,38 @@ export class Files {
       if ((++seen.count & 255) === 0) this.notices.read();
       yield "entry";
     }
-    for (const name of folders) yield* this.#scan(`${path}/${name}`, all, lot, defer, seen, git);
+    for (const name of folders) yield* this.#scan(`${path}/${name}`, all, lot, defer, seen, git, skipped);
+  }
+
+  /** Deferred folder scan: retries any subfolder whose watch vanished before reporting done,
+   * so `#waking` and `state.moved` stay intact until every surviving subfolder is watched and scanned. */
+  *#wakeScan(path: string): Generator<void | "entry"> {
+    const skipped = new Set<string>();
+    const seen = { count: 0 };
+    yield* this.#scan(path, true, this.#changed, false, seen, undefined, skipped);
+    for (let round = 0; skipped.size && round < 8; round++) {
+      const retry = [...skipped].sort((a, b) => (a < b ? -1 : 1));
+      skipped.clear();
+      this.tree.forget();
+      for (const one of retry) {
+        if (this.notices.lost && !this.notices.blind) return;
+        const change = Math.max(this.notices.paths.get(one) ?? NAMED, NAMED) as Change;
+        this.notices.paths.delete(one);
+        if (yield* this.#one(one, change, true, this.#changed, false, undefined, skipped)) {
+          yield* this.#scan(one, true, this.#changed, false, seen, undefined, skipped);
+        }
+        yield "entry";
+      }
+    }
+    if (skipped.size) this.notices.lost = true;
   }
 
   /** Compares one name with its row. Goes into a folder that may be another than it was; with `into` false it only says it is one. */
-  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: { changed: boolean }): Generator<void, boolean> {
+  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: { changed: boolean }, skipped?: Set<string>): Generator<void, boolean> {
     if (this.#leftOut(path)) return false;
     // It is there for as long as ours is: only what lies beside that is looked at.
     if (this.#around(path)) {
-      if (into) yield* this.#walk(path, all, lot);
+      if (into) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
       return true;
     }
     const { dir, name } = split(path);
@@ -659,7 +694,7 @@ export class Files {
     }
     const missing = into || (!this.tree.roots.includes(dir) && !this.#around(dir) && this.get(dir)?.kind !== "dir") ? this.missingDir(path) : undefined;
     if (missing) {
-      yield* this.#one(missing, NAMED, all, lot, true, git);
+      yield* this.#one(missing, NAMED, all, lot, true, git, skipped);
       return false;
     }
     const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
@@ -676,7 +711,7 @@ export class Files {
         const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
         this.#needFit();
         this.#save({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
-        if (into) yield* this.#walk(path, all, lot);
+        if (into) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
         return true;
       }
       if (placed) this.#inSlice.add(path);
@@ -690,7 +725,7 @@ export class Files {
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) this.#save(next);
       // A new folder may well get the number of the one before it.
-      if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot);
+      if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
       return true;
     }
     // A restore gives files new numbers and change times. Even an exact mtime can have been put back by a writer.
@@ -1239,7 +1274,7 @@ export class Files {
       }
     }
     for (const path of deferred) {
-      this.#waking.set(path, this.#scan(path, true, this.#changed));
+      this.#waking.set(path, this.#wakeScan(path));
       const most = sizes.get(path);
       if (most) this.#wakingSize.set(path, most);
     }
@@ -1263,9 +1298,11 @@ export class Files {
         if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
         yield;
       }
+      this.notices.read();
+      if (this.notices.lost && !this.notices.blind) return;
       // An unwatched package could have had a hard link to source. Check once before the
       // last batch drops the guard that makes a foreground look verify those files.
-      if (batch && this.#waking.size === 1) yield* this.#checkSource();
+      if (this.#waking.size === 1) yield* this.#checkSource();
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
     }
