@@ -22,7 +22,7 @@ import { isoMs } from "../store/time.ts";
 import type { Chosen } from "./chosen.ts";
 import { AI_PAGE, leadProfileOf, pickProfile, picks, profileOf, runsOn } from "./picks.ts";
 import { EFFORTS, effortsOf } from "../../shared/efforts.ts";
-import { catalogOf, columnSpeed, isGrokBeta, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf } from "../../shared/ai_models.ts";
+import { catalogOf, columnSpeed, isGrokBeta, isModelServed, pinned, type RunsOn, shortName, type Speed, speedColumn, speedFlags, speedOf, speedsOf, unservedReason } from "../../shared/ai_models.ts";
 import { refreshServed } from "./served.ts";
 
 export type { Chosen } from "./chosen.ts";
@@ -50,6 +50,7 @@ export const BUILTIN_MODELS: [string, string][] = [
 export const ANTIGRAVITY_MODELS: [string, string][] = [
   ["gemini-4-neon", "Gemini 4 Neon (Antigravity)"],
   ["gemini-4-argon", "Gemini 4 Argon (Antigravity)"],
+  ["gemini-helium", "Gemini Helium (Antigravity)"],
   ["gemini-4-hydrogen", "Gemini 4 Hydrogen (Antigravity)"],
   ["gemini-4-carbon", "Gemini 4 Carbon (Antigravity)"],
   ["gemini-3.8-flash", "Gemini 3.8 Flash (Antigravity)"],
@@ -332,7 +333,7 @@ const builtinModels = (): Listed => [BUILTIN_MODELS.map(([id, name]) => ({ id, d
 /** The models a profile may pick: Claude's (`claudeModels`), then Antigravity's, then OpenAI's (filtered by what their endpoints serve). */
 export async function models(hub: Hub): Promise<Listed> {
   const [[claude, from], served] = await Promise.all([claudeModels(hub), refreshServed(hub, { providers: ["google", "openai", "xai"] })]);
-  const google = antigravityModels().filter((m) => served.google === undefined || isModelServed("google", m.id, served.google));
+  const google = antigravityModels().filter((m) => unservedReason(m.id, served) === undefined);
   const openai = openaiModels().filter((m) => served.openai === undefined || isModelServed("openai", m.id, served.openai));
   const grok = catalogOf("xai", served.xai && [...served.xai]).map(({ id, name }) => ({ id, displayName: `${name} (Grok Build)`, fast: false }));
   return [[...claude, ...google, ...openai, ...grok], from];

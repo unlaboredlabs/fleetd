@@ -129,6 +129,29 @@ test("owners and admins switch models, members read", async () => {
   expect(events.length).toBe(1);
 });
 
+test("Helium needs a Google sign-in even when the Gemini key lists it as a chat model", async () => {
+  const x = await a("helium");
+  const m = await new Machine(x.t, "devbox", [CAP_MODEL_TEST, CAP_PROVIDER_MODELS]).link(0);
+  const model = "gemini-helium";
+  m.listed = [{ id: model, chat: true }];
+  await x.geminiKey(["devbox"]);
+  const owner = x.owner[0];
+  expect((await owner.call<Refused>("ai_model_add", { company: "google", model })).refused?.message).toContain("Google sign-in");
+  expect((await owner.call<Refused>("ai_model_set", { model, enabled: true })).refused?.code).toBe("invalid");
+  expect((await owner.call<Refused>("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).refused?.code).toBe("invalid");
+  expect((await owner.call<AiModelsGetOutput>("ai_models_get")).companies.find((c) => c.company === "google")?.models).toEqual([]);
+  expect(m.tested).toEqual([]);
+
+  // A member's sign-in cannot make Helium runnable on the owner's workspace key.
+  const signin = { connectedAt: new Date(NOW).toISOString(), plan: "Google AI Pro", sealedOn: [{ machineId: "devbox", fingerprint: "ab12" }] };
+  await db.admin`insert into model_accounts (team_id, provider, account, data) values (${x.t.id}, 'google', 'p-member', ${signin}::jsonb)`;
+  expect((await owner.call<Refused>("ai_model_set", { model, enabled: true })).refused?.code).toBe("invalid");
+  expect((await owner.call<Refused>("ai_model_add", { company: "google", model })).refused?.message).toContain("Google sign-in");
+  await db.admin`delete from claude_accounts where team_id = ${x.t.id} and account = 'gemini'`;
+  await db.admin`insert into model_accounts (team_id, provider, account, data) values (${x.t.id}, 'google', 'p-owner', ${signin}::jsonb)`;
+  expect(on(await owner.call<AiModelsGetOutput>("ai_model_set", { model, enabled: true }), "google")).toContain(model);
+});
+
 test("Add a model ID: a chat model on the key's own models list is added with no paid call; any other ID is tested, and a test turned down for credit says so", async () => {
   const x = await a("listed");
   const m = await new Machine(x.t, "devbox", [CAP_MODEL_TEST, CAP_PROVIDER_MODELS]).link(0);
