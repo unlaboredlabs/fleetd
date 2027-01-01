@@ -8,6 +8,8 @@ import { Files } from "../src/managed/hands/files.ts";
 import { Place } from "../src/managed/hands/place.ts";
 import { launchHere } from "../src/managed/hands/run.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
+import { keeperward } from "../src/shared/managed/operation.ts";
+import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, FakeRecord, link } from "./fake-managed.ts";
 import { tree } from "./hands-copy.ts";
 import { waitFor } from "./helpers.ts";
@@ -191,6 +193,60 @@ async function check(sudo: boolean): Promise<void> {
   }
 }
 
+/** A new disk's folders, which a thread builds: they are that user's, and nothing in them was ever anyone else's to change. */
+async function first(): Promise<void> {
+  const base = mkdtempSync(join(tmpdir(), "hands-root-"));
+  chmodSync(base, 0o711);
+  const work = join(base, "work");
+  mkdirSync(work);
+  chownSync(work, USER, USER);
+  const own = join(cgroup, "first");
+  mkdirSync(own);
+  const place = await Place.open({
+    disk: "d1",
+    state: join(base, "state"),
+    files: [{ path: work, dir: work }],
+    cgroup: own,
+    output: { path: join(base, "output"), dir: join(base, "output") },
+    owner: { uid: USER, gid: USER },
+    unpack: join(import.meta.dir, "../src/managed/hands/unpack.ts"),
+  });
+  const { move } = Tree.prototype;
+  let whole = 0;
+  Tree.prototype.move = function (...args) {
+    const moved = move.apply(this, args);
+    if (moved) whole++;
+    return moved;
+  };
+  try {
+    const [a, b] = link();
+    place.join(b);
+    const said: string[] = [];
+    const reader = new Reader(keeperward);
+    a.listen({ closed: () => {}, bytes: (chunk) => void said.push(...reader.push(chunk).map(({ message }) => message.t)) });
+    a.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 }));
+    const at = (name: string) => join(work, name);
+    a.send(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, initial: true, entries: [
+      { path: at("p/shut"), kind: "dir", mode: 0, size: 0 },
+      { path: at("p/shut/in"), kind: "file", mode: 0o400, mtime: 1_000, size: 2 },
+      { path: at("p/link"), kind: "link", size: 4 },
+      // Looked at and then kept beside the folder, in the same moment.
+      { path: at("top"), kind: "file", mode: 0o600, mtime: 1_000, size: 3 },
+    ] }, Buffer.from("inshuttop")));
+    await waitFor(() => said.includes("got"), 10_000, "the answer");
+    assert.equal(whole, 1);
+    for (const name of ["p", "p/shut", "p/shut/in", "p/link", "top"]) assert.deepEqual(theirs(at(name)), PLAIN);
+    assert.deepEqual(["p", "p/shut", "p/shut/in"].map((name) => lstatSync(at(name)).mode & 0o777), [0o755, 0, 0o400]);
+    assert.equal(statSync(join(base, "state")).uid, 0);
+  } finally {
+    Tree.prototype.move = move;
+    await place.close();
+    rmSync(base, { recursive: true });
+    Bun.spawnSync(["rmdir", own]);
+  }
+}
+
+await first();
 await check(false);
 await check(true);
 console.log("all of it");

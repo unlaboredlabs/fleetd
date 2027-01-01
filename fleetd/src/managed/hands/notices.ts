@@ -169,6 +169,12 @@ export class Notices {
     this.paths.set(path, Math.max(change, this.paths.get(path) ?? 0) as Change);
   }
 
+  /** A folder of ours got this name just now. */
+  came(path: string): void {
+    this.paths.delete(path);
+    this.#foldersChanged.delete(path);
+  }
+
   /** Keep notices for the entire subtree while its name is changing. At command end take everything. */
   take(all: boolean): [string, Change, boolean][] {
     const now = Date.now();
