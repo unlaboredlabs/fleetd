@@ -89,7 +89,7 @@ export type Placeward = Hello | Begin | Follow | Input | Signal | Resize | Saved
 type ToolStatus = {
   /** Ignored tool folders await a request from the keeper, one gate at a time. */
   tools?: boolean;
-  /** Only a comparison after rest remains. The keeper still requests the next batch as usual. */
+  /** The tool work this message reports was only a comparison after rest, with no known tool change through send time. */
   comparing?: true;
 };
 

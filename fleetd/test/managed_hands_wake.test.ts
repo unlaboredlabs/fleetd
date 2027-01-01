@@ -89,11 +89,28 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
     expect(reports.at(-1)).toEqual(["gated", undefined, undefined]);
   }, 20_000);
 
-  test("a change found during comparison reaches a queued gate and a replayed end", async () => {
+  test("a source write beside the next batch leaves a clean comparison alone", async () => {
+    const { a, rested, next } = await sleep();
+    await a.open({ rested });
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if (head.t === "gated") reports.push([head.tools, head.comparing]);
+      return undefined;
+    });
+    a.begin("write", "echo changed > source; while [ ! -f ../stop ]; do sleep .05; done");
+    await waitFor(() => a.read("source") === "changed\n", 5_000, "source write");
+    await next();
+    expect(reports).toEqual([[true, true]]);
+    writeFileSync(join(a.dir, "stop"), "");
+    await a.end("write");
+    expect(a.has("source")).toBe("changed\n");
+  }, 20_000);
+
+  test.each(["clean", "changed", "copied", "late write"])("a queued gate and a replayed detached end after comparison (%s)", async (kind) => {
     const { a, rested } = await sleep();
     // Change a file in the first batch before the watches return.
     const name = readdirSync(a.file(folder)).find((name) => name.startsWith("f"))!;
-    a.write(join(folder, name), "changed\n");
+    if (kind === "changed" || kind === "copied") a.write(join(folder, name), "changed\n");
     await a.open({ rested });
     const resume = Promise.withResolvers<void>();
     done.push(() => resume.resolve());
@@ -110,25 +127,29 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
       if (blocked) return resume.promise;
     } });
     a.keeper.join(a.copy.beside(keeper, a.record));
-    a.begin("read", "cat source");
+    a.begin("read", "(sleep 30) >/dev/null 2>&1 &");
     await waitFor(() => reports.length > 0, 5_000, "unsaved end");
     expect(reports).toEqual([["end", true, true]]);
-    // Keep the first gate behind a lot while the next gate finds the change.
+    // Keep the first gate behind a source lot until another gate has compared the files.
     a.write("source", "new\n");
     a.keeper.gate(false, true, "later");
     await waitFor(() => blocked, 5_000, "source lot");
-    using batch = spyOn(Files.prototype, "nextTools");
-    const n = a.keeper.gate(false, true, "next");
+    const partial = kind === "changed";
+    using batch = spyOn(Files.prototype, partial ? "nextTools" : "prioritize");
+    const n = a.keeper.gate(false, true, partial ? "next" : undefined);
     await waitFor(() => batch.mock.calls.length > 0, 5_000, "comparison");
+    if (kind === "late write") a.write(join(folder, name), "changed\n");
     resume.resolve();
     await waitFor(() => a.keeper.gated.has(n), 5_000, "both gate replies");
-    expect(reports.slice(1)).toEqual([["gated", true, undefined], ["gated", true, undefined]]);
+    const comparing = kind === "clean" ? true : undefined;
+    expect(reports.slice(1)).toEqual([["gated", true, comparing], ["gated", partial || undefined, undefined]]);
     a.join();
-    await a.end("read");
+    expect(await a.end("read")).toEqual({ ...OK, left: "running" });
     expect(a.op("read").end?.tools).toBe(true);
-    expect(a.op("read").end).not.toHaveProperty("comparing");
+    if (comparing) expect(a.op("read").end).toHaveProperty("comparing", true);
+    else expect(a.op("read").end).not.toHaveProperty("comparing");
     await a.gate();
-    expect(a.has(join(folder, name))).toBe("changed\n");
+    if (kind !== "clean") expect(a.has(join(folder, name))).toBe("changed\n");
   }, 20_000);
 
   async function duringWalk(restoreLink = false) {
@@ -2353,6 +2374,44 @@ describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
     }) as typeof fs.statfsSync);
     done.push(() => spy.mockRestore());
   }
+
+  test("an unscanned reinstall stays dirty across a cold wake", async () => {
+    const a = await setup();
+    await a.place.close();
+    onFuse(a.work);
+    const rested = join(a.dir, "rested");
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [keeper, computer] = link();
+    a.place.join(computer);
+    a.keeper.join(a.copy.beside(keeper, a.record));
+    a.begin("install", `git init -q; echo node_modules/ > .gitignore; mkdir -p ${folder}/z
+for i in $(seq 2500); do echo old > ${folder}/f$i; done`);
+    await a.end("install");
+    await a.gate();
+    a.begin("reinstall", `rm -rf ${folder} && mkdir -p ${folder}/z && echo new > ${last}`);
+    expect(await a.end("reinstall")).toEqual({ ...OK, left: "size" });
+    keeper.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest before the first batch");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+    await a.open({ rested });
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if (head.t === "ready" || head.t === "end" || head.t === "gated") reports.push([head.t, head.tools, head.comparing]);
+      return undefined;
+    });
+    a.begin("read", "true");
+    await a.end("read");
+    const n = a.keeper.gate(false, true, "later");
+    await waitFor(() => a.keeper.gated.has(n), 5_000, "gate before the scan");
+    expect(a.has(last)).toBeUndefined();
+    expect(reports).toEqual([["ready", true, undefined], ["end", true, undefined], ["gated", true, undefined]]);
+    await a.gate();
+    expect(a.has(last)).toBe("new\n");
+  }, 20_000);
 
   test("a paused write during a cold comparison is pending tool output", async () => {
     const { a, rested } = await sleep();
