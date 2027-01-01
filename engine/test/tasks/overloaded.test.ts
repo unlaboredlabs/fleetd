@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import type { Task } from "fleetd/contracts";
 import { OVERLOADED_ANSWERED_MS } from "fleetd/hub/tasks/recovery";
 import { CAP_CODEX } from "fleetd/shared/node_link";
-import type { RunFailure, SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
+import { MANAGED_STEP, type RunFailure, type SessionCall, type SessionLaunch, type SessionSummary } from "fleetd/shared/sessions";
 import { addJob, append } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
 import * as store from "../../src/tasks/executor/store.ts";
@@ -142,7 +142,7 @@ test("OpenAI answering only shortens its own waits, even across a managed driver
   try {
     let run = s.launch.runId;
     const failures: RunFailure[] = [
-      { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: Could not save this step or reach the model." },
+      { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: " + MANAGED_STEP },
       { class: "managed", message: "saving failed" },
     ];
     for (const [index, failure] of failures.entries()) {
@@ -173,7 +173,7 @@ test("a host from before the managed class can still read a failure during rollo
       select ${old}, 'older', address, version, '{}' from instances limit 1`;
     const parked = await s.fail(s.launch.runId, failure);
     expect(await s.lastError()).toEqual(failure);
-    expect(await last()).toEqual({ class: "overloaded", message: "Could not save this step or reach the model." });
+    expect(await last()).toEqual({ class: "overloaded", message: MANAGED_STEP });
     expect(parked.recovery?.signature).toBe("Managed");
     await db.admin`delete from instances where instance_id = ${old}`;
     const next = await s.fail(await s.retry(parked), failure);

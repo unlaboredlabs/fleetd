@@ -15,6 +15,7 @@ import { isLong } from "../../../shared/model_prices.ts";
 import { GROK_SETTINGS } from "../../../shared/settings_path.ts";
 import { createHash } from "node:crypto";
 import type { SpanStatus } from "../../../shared/contracts.ts";
+import { managedFailure } from "../../../shared/sessions.ts";
 import type { ItemKind, ItemStatus, PermissionDecision, RunFailure, RunUsage, SendMode, ThreadItem, ToolClass } from "../../../shared/sessions.ts";
 import { headUtf16, tailUtf16 } from "../../util.ts";
 import type { DecidedBy, ExitInfo, RunOutcome, RunnerEvent } from "./events.ts";
@@ -106,7 +107,7 @@ export function gaveUp(reply: string, last = "", own = true): { text: string; st
   const text =
     AGY_GAVE_UP.some((r) => r.test(line))
       ? line
-      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) || NO_CREDIT.test(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
+      : notice !== undefined && (reply.trim() === last.trim() ? FAILED_WORDS.test(notice) || NO_CREDIT.test(notice) || managedFailure(notice) : AGY_EXECUTOR.test(notice) && reply.trimEnd().endsWith(last.trimEnd()))
         ? notice
         : undefined;
   if (text === undefined) return undefined;

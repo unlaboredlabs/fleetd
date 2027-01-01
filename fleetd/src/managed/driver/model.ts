@@ -1,5 +1,5 @@
 import { grokModelCatalog } from "../../node/runner/host/grok_relay.ts";
-import type { RunUsage } from "../../shared/sessions.ts";
+import { MANAGED_STEP, type RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
 
@@ -48,6 +48,9 @@ function hold(answer: Response) {
   return { answer: new Response(passed, { status: answer.status, statusText: answer.statusText, headers }), usage: tokens(read) };
 }
 
+/** Our own failure in the form the providers give theirs, which every program reads its message from. */
+const notForwarded = (code: number, status: string) => Response.json({ error: { code, message: MANAGED_STEP, status } }, { status: code });
+
 // Each question leaves at once, and its answer waits here until everything the question rests on is saved. Several can
 // share the same connection. Only the fixed upstream socket can carry a request out of the VM, and the service supplies
 // credentials there.
@@ -79,8 +82,13 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       if (!response.ok) return response;
       return new Response(grokModelCatalog(await response.text()), { headers: { "content-type": "application/json" } });
     }
+    // Grok and agy ask again after a 5xx. This question already counts as asked, so a 400 ends the turn instead.
+    const ended = (error: unknown) => {
+      if (signal.aborted) throw error;
+      return notForwarded(400, "INVALID_ARGUMENT");
+    };
     if (signIn.grok && pathname.endsWith("/responses")) {
-      const response = await call;
+      const response = await call.catch(ended);
       if (response.ok) return response;
       // A 400 ends Grok's own retry loop. Keep the provider's refusal for ACP.
       const text = await response.text();
@@ -89,7 +97,7 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       return Response.json({ error: { message: message || "Grok refused the request." } }, { status: 400 });
     }
     if (!signIn.google && signIn.header !== "x-goog-api-key") return call;
-    const answer = await geminiAnswer(call, pathname.endsWith(":streamGenerateContent"), signal, signIn.google);
+    const answer = await geminiAnswer(call.catch(ended), pathname.endsWith(":streamGenerateContent"), signal, signIn.google);
     if (signIn.google && !answer.ok && answer.status !== 404 && !GOOGLE_MODEL.test(pathname)) {
       try {
         const { error } = JSON.parse(await answer.clone().text()) as { error: { code: number; message: string } };
@@ -130,6 +138,6 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       }
       return how === "saved" ? (await held).answer : denied();
     },
-    error: () => new Response("Could not save this step or reach the model.", { status: 502 }),
+    error: () => notForwarded(502, "UNAVAILABLE"),
   });
 }

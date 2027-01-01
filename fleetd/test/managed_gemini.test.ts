@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { geminiAnswer } from "../src/managed/driver/gemini.ts";
 import { gaveUp } from "../src/node/runner/host/acp.ts";
 import { classify, evidence } from "../src/node/runner/host/failure.ts";
+import { MANAGED_STEP } from "../src/shared/sessions.ts";
 
 const partial = 'data: {"candidates":[{"content":{"parts":[{"text":"half"}]}}]}\n\n';
 const end = 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n';
@@ -37,6 +38,13 @@ test("on a Google sign-in a dropped call ends with its error on a line of its ow
   const notice = gaveUp("half" + chunk, chunk)!;
   expect(classify(evidence({ isError: true, text: notice.text, apiErrorStatus: notice.status, nowMs: 1000 }))?.class).toBe("network");
   expect(await google(nested(partial) + 'data: {"error":{"code":429,"message":"Plan limit reached."}}\n\n')).toBe(nested(partial) + '{"error":{"code":429,"message":"Plan limit reached."}}\n\n');
+});
+
+test("a notice that is only fleetd's own failure ends the turn, and is tried again", () => {
+  const chunk = `\n⚠ ${MANAGED_STEP}\n`;
+  const notice = gaveUp(chunk, chunk);
+  expect(notice?.text).toBe(MANAGED_STEP);
+  expect(classify(evidence({ isError: true, text: notice!.text }))?.class).toBe("overloaded");
 });
 
 test("on a Google sign-in agy is never told HTTP 401, which has it renew the stand-in at Google", async () => {
