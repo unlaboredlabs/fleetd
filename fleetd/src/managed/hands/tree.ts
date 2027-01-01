@@ -310,14 +310,17 @@ export class Tree {
     }
   }
 
-  /** The names in the folder `path`, once `first` was done with it. Undefined when it says nobody may know. */
-  names(path: string, first?: (folder: string) => void): string[] | undefined {
+  /** The names in the folder `path`, once `first` was done with it. Undefined when it says nobody may know.
+   * For the checkout search keep only directories and .git (which can itself be a file). */
+  names(path: string, first?: (folder: string) => void, forGit = false): string[] | undefined {
     try {
       const folder = this.#folder(path);
       if (folder === undefined) return [];
       return this.#call(() => {
         first?.(self(folder));
-        return traced("readdir", "dir", () => readdirSync(`${self(folder)}/.`));
+        return traced("readdir", "dir", () => forGit
+          ? readdirSync(`${self(folder)}/.`, { withFileTypes: true }).filter((d) => d.isDirectory() || d.name === ".git").map((d) => d.name)
+          : readdirSync(`${self(folder)}/.`));
       }, folder);
     } catch (e) {
       if (denied(e)) return undefined;

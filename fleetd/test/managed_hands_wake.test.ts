@@ -13,6 +13,7 @@ import { Run } from "../src/managed/hands/run.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
+import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
 import { concat } from "../src/shared/bytes.ts";
 import { type Framed, LIMITS } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
@@ -2284,8 +2285,8 @@ describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
   const FUSE_SUPER_MAGIC = 0x65735546;
 
   /** Opens a Place whose work root is detected as FUSE (`FUSE_SUPER_MAGIC`). */
-  async function fuseSetup() {
-    const a = await setup();
+  async function fuseSetup(workMost?: typeof CHECKOUTS_MOST) {
+    const a = await setup({ workMost });
     await a.place.close();
     const origStatfs = fs.statfsSync;
     const spy = spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike, options?: fs.StatFsOptions) => {
@@ -2317,6 +2318,183 @@ dd if=/dev/zero bs=1048576 count=3 of=${folder}/z_pad2.bin 2>/dev/null`);
     expect(await a.end("install")).toEqual({ ...OK, left: "size" });
     expect(a.op("install").end?.tools).toBe(true);
   }
+
+  async function replace(a: Awaited<ReturnType<typeof setup>>) {
+    await a.place.close();
+    a.keeper.lost("d2");
+    const b = await setup({}, "d2", a.work);
+    const [ours, theirs] = link();
+    b.place.join(theirs);
+    a.keeper.join(ours);
+    return b;
+  }
+
+  test.each(["existing", "temporary"])("reinstall writes through %s hard links survive computer loss before the next batch", async (kind) => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+echo initial > source
+git add source
+mkdir -p node_modules/pkg
+${kind === "existing" ? "ln source node_modules/pkg/file" : ""}`);
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    a.begin("again", `set -e
+rm -rf node_modules
+mkdir -p node_modules/pkg
+ln source node_modules/pkg/file
+echo updated > node_modules/pkg/file
+${kind === "temporary" ? "rm node_modules/pkg/file" : ""}`);
+    expect((await a.end("again")).result).toEqual(OK.result);
+    expect(a.op("again").end?.tools).toBe(true);
+    expect(a.read("source")).toBe("updated\n");
+    expect(a.has("source")).toBe("updated\n");
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file("source")), 5_000, "restored source");
+    expect(b.read("source")).toBe("updated\n");
+  });
+
+  test("saving a slow checkout cannot use up the search time of another saved package folder", async () => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    a.begin("install", "git init -q && printf 'node_modules/\\n.venv/\\n' > .gitignore && mkdir node_modules .venv");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    using clock = spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+    const names = Tree.prototype.names;
+    using list = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, first, forGit) {
+      // Charge the full walk of the first checkout (25,000 files on the slow disk).
+      if (!forGit && path === a.file(".venv/a")) elapsed += 1_800;
+      return names.call(this, path, first, forGit);
+    });
+    a.begin("commit", `set -e
+git init -q .venv/a
+git init -q node_modules/lib
+echo important > node_modules/lib/file
+git -C node_modules/lib add file
+git -C node_modules/lib -c user.email=x@example.org -c user.name=x commit -qm saved`);
+    expect((await a.end("commit")).result).toEqual(OK.result);
+    expect(elapsed).toBeGreaterThan(1_000);
+    expect(a.has(".venv/a/.git/HEAD")).toBeDefined();
+    expect(a.has("node_modules/lib/file")).toBe("important\n");
+    expect(a.has("node_modules/lib/.git/HEAD")).toBeDefined();
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file(".gitignore")), 5_000, "restored checkout");
+    await a.gate();
+    expect(Bun.spawnSync(["git", "show", "HEAD:file"], { cwd: b.file("node_modules/lib") }).stdout.toString()).toBe("important\n");
+  });
+
+  test.each([
+    ["vendor", "new"], ["vendor/sub", "new"], [".cache/a/sub", "new"], ["node_modules", "new"], ["node_modules/sub", "new"],
+    ["node_modules/@scope/lib", "new"], [".venv/src/lib", "new"], ["node_modules/lib", "many siblings"],
+    ["node_modules/@scope/lib", "saved"], ["node_modules/lib", "saved empty"],
+    ["node_modules", "concurrent"], ["node_modules/lib", "concurrent"], ["node_modules/lib", "saved concurrent"], ["node_modules", "saved concurrent replacement"],
+  ])("a checkout in %s (%s) survives loss before any package batch", async (dir, kind) => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    const init = `git init -q && echo ${dir.split("/")[0]}/ > .gitignore`;
+    if (kind.startsWith("saved")) {
+      a.begin("install", `${init} && mkdir node_modules${kind === "saved" ? " && mkdir node_modules/previous" : ""}`);
+      expect((await a.end("install")).result).toEqual(OK.result);
+      await a.gate();
+    }
+    if (kind.includes("concurrent")) {
+      a.begin("other", "while [ ! -e ../stop ]; do sleep .03; done");
+      await waitFor(() => a.ran().includes("other"), 5_000, "other command running");
+    }
+    a.begin("init", `set -e
+${kind.startsWith("saved") ? "" : init}
+${kind === "saved empty" ? "mkdir node_modules/aaa" : ""}
+${kind.endsWith("replacement") ? "rm -rf node_modules" : ""}
+${kind === "many siblings" ? "mkdir -p node_modules; for n in $(seq 64); do mkdir node_modules/pkg$n; done" : ""}
+git init -q ${dir}
+echo important > ${dir}/file
+git -C ${dir} add file
+git -C ${dir} -c user.email=x@example.org -c user.name=x commit -qm saved`);
+    expect((await a.end("init")).result).toEqual(OK.result);
+    if (kind.includes("concurrent")) {
+      writeFileSync(join(a.dir, "stop"), "");
+      expect((await a.end("other")).result).toEqual(OK.result);
+    }
+    expect(a.has(dir + "/file")).toBe("important\n");
+    expect(a.has(dir + "/.git/HEAD")).toBeDefined();
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file(dir + "/file")), 5_000, "restored checkout");
+    await a.gate();
+    expect(b.read(dir + "/file")).toBe("important\n");
+    expect(b.read(dir + "/.git/HEAD")).toBe(a.has(dir + "/.git/HEAD")!);
+    expect(Bun.spawnSync(["git", "show", "HEAD:file"], { cwd: b.file(dir) }).stdout.toString()).toBe("important\n");
+  });
+
+  test.each(["link", "helper", "computer"])("losing the %s before the first package lookup preserves the result", async (lost) => {
+    const { a } = await fuseSetup();
+    a.join();
+    a.begin("install", `set -e
+git init -q
+echo node_modules/ > .gitignore
+mkdir node_modules
+echo installed > node_modules/pkg
+echo lock > bun.lock`);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
+    expect(a.op("install").end?.tools).toBe(true);
+    expect(a.has("bun.lock")).toBe("lock\n");
+    expect(a.has("node_modules/pkg")).toBeUndefined();
+    if (lost === "computer") {
+      const b = await replace(a);
+      await waitFor(() => existsSync(b.file("bun.lock")), 5_000, "restored lockfile");
+      expect(b.read("bun.lock")).toBe("lock\n");
+      expect(existsSync(b.file("node_modules/pkg"))).toBe(false);
+      expect(a.ran()).toEqual(["install"]);
+      return;
+    }
+    if (lost === "helper") {
+      await a.place.close();
+      await a.open();
+    }
+    let pending = false;
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join((head) => {
+      if (head.t === "ready" || head.t === "gated") pending = !!head.tools;
+      return undefined;
+    });
+    await waitFor(() => pending, 5_000, "pending on reconnect");
+    const gate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(gate), 5_000, "sleep after saving packages");
+    expect(a.keeper.gatedIncomplete.get(gate)).toBeFalsy();
+    expect(pending).toBe(false);
+    expect(a.has("node_modules/pkg")).toBe("installed\n");
+    expect(a.record.owner()).toBe("box");
+    expect(a.ran()).toEqual(["install"]);
+  });
+
+  test("the starvation turn advances a long package scan one batch at a time across short commands", async () => {
+    const { a, isNm } = await fuseSetup();
+    a.join();
+    await seedIgnored(a, 'for i in $(seq 5000); do echo "$i" > ' + folder + '/x$i; done');
+    const real = Date.now;
+    let offset = 0;
+    using clock = spyOn(Date, "now").mockImplementation(() => real() + offset);
+    using stat = spyOn(Tree.prototype, "stat");
+    const seen = new Set<string>();
+    for (let i = 0; i < 4; i++) {
+      offset += TOOL_STARVE_MS + 1;
+      const op = "short" + i;
+      a.begin(op, `echo ${op} > source`);
+      expect(await a.end(op)).toEqual({ ...OK, left: "size" });
+      expect(a.op(op).end?.tools).toBe(true);
+      expect(a.has("source")).toBe(op + "\n");
+      const before = seen.size;
+      for (const [path] of stat.mock.calls) if (isNm(path)) seen.add(path);
+      if (i) expect(seen.size).toBeGreaterThan(before);
+      expect(seen.size - before).toBeLessThanOrEqual(1024);
+    }
+    await a.gate();
+    expect(a.has(folder + "/x5000")).toBe("5000\n");
+  }, 20_000);
 
   test("pauses mid-copy tool batches (including multi-part files) on FUSE when a command starts without delaying source or losing files across restart", async () => {
     const { a, isNm } = await fuseSetup();
@@ -3026,7 +3204,7 @@ echo v1 > ${folder}/a_big1.bin
 echo v1 > ${folder}/a_big2.bin
 echo v1 > ${last}
 echo v1 > ${stay}`);
-    expect(await a.end("install")).toEqual(OK);
+    expect(await a.end("install")).toEqual({ ...OK, left: "size" });
     await a.gate();
 
     // Stage two 5 MiB files (forcing a 2-piece refusal lot), z/last (refused), and z/stay (2 MiB, stays LATER).
