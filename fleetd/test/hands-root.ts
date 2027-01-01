@@ -230,10 +230,12 @@ async function first(): Promise<void> {
       { path: at("p/shut"), kind: "dir", mode: 0, size: 0 },
       { path: at("p/shut/in"), kind: "file", mode: 0o400, mtime: 1_000, size: 2 },
       { path: at("p/link"), kind: "link", size: 4 },
-    ] }, Buffer.from("inshut")));
+      // Looked at and then kept beside the folder, in the same moment.
+      { path: at("top"), kind: "file", mode: 0o600, mtime: 1_000, size: 3 },
+    ] }, Buffer.from("inshuttop")));
     await waitFor(() => said.includes("got"), 10_000, "the answer");
     assert.equal(whole, 1);
-    for (const name of ["p", "p/shut", "p/shut/in", "p/link"]) assert.deepEqual(theirs(at(name)), PLAIN);
+    for (const name of ["p", "p/shut", "p/shut/in", "p/link", "top"]) assert.deepEqual(theirs(at(name)), PLAIN);
     assert.deepEqual(["p", "p/shut", "p/shut/in"].map((name) => lstatSync(at(name)).mode & 0o777), [0o755, 0, 0o400]);
     assert.equal(statSync(join(base, "state")).uid, 0);
   } finally {

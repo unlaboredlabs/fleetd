@@ -1,10 +1,10 @@
 // A new disk's first lot (src/managed/hands/in.ts): folders that aren't there are built aside by a thread (./unpack.ts)
 // and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Tree } from "../src/managed/hands/tree.ts";
-import type { Entry, Lot, Spent } from "../src/shared/managed/files.ts";
+import { BASE, type Entry, type Lot, type Spent } from "../src/shared/managed/files.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { link } from "./fake-managed.ts";
@@ -17,8 +17,11 @@ const UNPACK = join(import.meta.dir, "../src/managed/hands/unpack.ts");
 type At = Awaited<ReturnType<typeof anew>>;
 type Said = Record<string, unknown> & { t: string };
 
+/** The lot that the disk was made with: that of a checkout, as the keeper's returning agents have it, or none. */
+let after = BASE;
+
 async function setup(more: Parameters<typeof anew>[0] = {}) {
-  const at = await anew(more);
+  const at = await anew({ base: after, ...more });
   // A folder that its owner can't write to can't be emptied either.
   done.push(() => Bun.spawnSync(["chmod", "-R", "u+rwX", at.dir]));
   return at;
@@ -36,14 +39,14 @@ const PIECES = [
 const names = (dir: string) => tree(dir).map(([path]) => path);
 
 /** A link to the place, and all it says on it. */
-function joined(at: At, us = 0) {
+function joined(at: At) {
   const [mine, its] = link();
   const said: Said[] = [];
   let closed = false;
   const reader = new Reader(keeperward);
   mine.listen({ closed: () => (closed = true), bytes: (chunk) => void said.push(...reader.push(chunk).map(({ message }) => message as unknown as Said)) });
   (at.apart ?? at.place).join(its);
-  mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us, own: 0 }));
+  mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: after, own: 0 }));
   return {
     said,
     close: () => mine.close(),
@@ -57,11 +60,12 @@ function joined(at: At, us = 0) {
       await waitFor(() => said.some((m) => m.t === t), 4_000, `${t} after ${said.map((m) => m.t)}`);
       return said.find((m) => m.t === t)!;
     },
-    send(piece: number, pieces = PIECES, last = piece === pieces.length - 1) {
+    send(piece: number, pieces = PIECES, initial = true) {
+      const last = piece === pieces.length - 1;
       const some = pieces[piece]!;
       const data = Buffer.from(some.map(([, text]) => text).join(""));
       const entries = some.map(([entry, text]) => ({ ...entry, path: at.file(entry.path!), size: Buffer.byteLength(text) }) as Entry);
-      mine.send(encode({ t: "lot", no: 1, after: 0, seen: 0, piece, last, initial: true, entries }, data));
+      mine.send(encode({ t: "lot", no: after + 1, after, seen: 0, piece, last, ...(initial && { initial }), entries }, data));
     },
     async gate(n = 1) {
       mine.send(encode({ t: "gate", n }));
@@ -78,10 +82,11 @@ async function restore(at: At, pieces = PIECES) {
 }
 const aside = (at: At) => readdirSync(join(at.options.state, "in"));
 
-describe.skipIf(!cgroup)("a new disk's first files", () => {
+for (const base of [BASE, 0]) describe.skipIf(!cgroup)(`a new disk's first files after ${base ? "a checkout" : "nothing"}`, () => {
   /** What a place that takes each file by itself makes of the same. */
   let plain: ReturnType<typeof tree>;
   beforeAll(async () => {
+    after = base;
     const at = await setup({ unpack: undefined });
     await restore(at);
     plain = tree(at.work);
@@ -178,8 +183,10 @@ describe.skipIf(!cgroup)("a new disk's first files", () => {
         const at = await setup({ unpack });
         const appear = () => {
           mkdirSync(at.file("pkg/a"), { recursive: true });
-          at.write("pkg/a/one", "theirs");
-          at.write("pkg/mine", "mine");
+          for (const [path, text] of [["pkg/a/one", "theirs"], ["pkg/mine", "mine"]] as const) {
+            at.write(path, text);
+            utimesSync(at.file(path), 1, 1);
+          }
         };
         const own = Tree.prototype.move;
         const move = spyOn(Tree.prototype, "move").mockImplementation(function (this: Tree, from, path) {
@@ -196,14 +203,16 @@ describe.skipIf(!cgroup)("a new disk's first files", () => {
           await keeper.heard("got");
           await keeper.gate();
           // The one by one way never meets the second moment.
-          if (unpack || when === "before the last piece") ends.push({ tree: tree(at.work), own: keeper.own() });
-          expect(at.read("pkg/a/one")).toBe("one");
+          const met = unpack || when === "before the last piece";
+          if (met) ends.push({ tree: tree(at.work), own: keeper.own() });
+          // With nothing before it, the lot is all there is to be.
+          expect(at.read("pkg/a/one")).toBe(after && met ? "theirs" : "one");
         } finally {
           move.mockRestore();
         }
       }
       if (ends.length === 2) expect(ends[1]).toEqual(ends[0]!);
-      else expect(ends[0]!.tree.filter(([path]) => path !== "pkg/mine")).toEqual(plain);
+      else expect(ends[0]!.tree.map(([path]) => path).filter((path) => path !== "pkg/mine")).toEqual(plain.map(([path]) => path));
     });
   }
 
@@ -281,6 +290,21 @@ describe.skipIf(!cgroup)("a new disk's first files", () => {
     expect(aside(at).map((name) => names(join(at.options.state, "in", name)))).toEqual(had);
   });
 
+  test("come whole too when only the first piece says that they are the first", async () => {
+    const at = await setup();
+    const move = spyOn(Tree.prototype, "move");
+    try {
+      const keeper = joined(at);
+      await keeper.heard("ready");
+      for (const i of PIECES.keys()) keeper.send(i, PIECES, i === 0);
+      await keeper.heard("got");
+      expect(move.mock.calls.length).toBe(2);
+      expect(tree(at.work)).toEqual(plain);
+    } finally {
+      move.mockRestore();
+    }
+  });
+
   test("that are one thing and then another come one by one", async () => {
     const at = await setup();
     const pieces = [[file("pkg/a", "a")], [[{ path: "pkg", kind: "gone" }, ""] as [Partial<Entry>, string], file("pkg", "a file")]];
@@ -290,5 +314,53 @@ describe.skipIf(!cgroup)("a new disk's first files", () => {
     await first.heard("refused");
     await restore(at, pieces);
     expect(at.read("pkg")).toBe("a file");
+  });
+});
+
+describe.skipIf(!cgroup)("a checkout's first lot", () => {
+  /** A disk that was made with a checkout, and a lot that changes it and brings the packages. */
+  const LOT = [
+    [[{ path: "src/old", kind: "gone" }, ""] as [Partial<Entry>, string], file("src/changed", "theirs"), file("src/new/file", "new")],
+    [file("node_modules/a/index.js", "a"), to("node_modules/.bin/a", "../a/index.js")],
+  ];
+  async function checkout(unpack: string | undefined, before = (_: At) => {}) {
+    after = BASE;
+    const at = await setup({ unpack });
+    await at.place.close();
+    rmSync(at.options.state, { recursive: true });
+    mkdirSync(at.file("src"));
+    for (const name of ["keep", "src/old", "src/changed", "src/kept"]) at.write(name, `${name} of the checkout`);
+    for (const name of ["keep", "src/old", "src/changed", "src/kept"]) utimesSync(at.file(name), 1, 1);
+    await at.open();
+    before(at);
+    const move = spyOn(Tree.prototype, "move");
+    try {
+      const keeper = await restore(at, LOT);
+      await keeper.gate();
+      return { at, keeper, moved: move.mock.calls.map(([, path]) => path.slice(at.work.length + 1)) };
+    } finally {
+      move.mockRestore();
+    }
+  }
+
+  test("leaves what it doesn't name, and brings each folder that is new whole", async () => {
+    const one = await checkout(undefined);
+    const { at, keeper, moved } = await checkout(UNPACK);
+    expect(moved).toEqual(["src/new", "node_modules"]);
+    expect(tree(at.work)).toEqual(tree(one.at.work));
+    expect([at.read("keep"), at.read("src/kept"), at.read("src/changed")]).toEqual(["keep of the checkout", "src/kept of the checkout", "theirs"]);
+    expect(existsSync(at.file("src/old"))).toBe(false);
+    expect(keeper.own()).toEqual({});
+  });
+
+  test("brings nothing into a folder that was removed here in the meantime", async () => {
+    const gone = (at: At) => rmSync(at.file("src"), { recursive: true });
+    const one = await checkout(undefined, gone);
+    const { at, keeper } = await checkout(UNPACK, gone);
+    expect(names(at.work)).toEqual(["keep", "node_modules", "node_modules/.bin", "node_modules/.bin/a", "node_modules/a", "node_modules/a/index.js"]);
+    expect(tree(at.work)).toEqual(tree(one.at.work));
+    const refused = (k: typeof keeper) => k.of("got").flatMap((m) => m.refused as string[] ?? []).map((path) => path.split("/work/")[1]).toSorted();
+    expect(refused(keeper)).toEqual(refused(one.keeper));
+    expect(keeper.own()).toEqual(one.keeper.own());
   });
 });

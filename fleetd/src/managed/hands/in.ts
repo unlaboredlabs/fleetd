@@ -41,7 +41,7 @@ export class Incoming {
   readonly #aside: number;
   readonly #asideId: FdCheck;
   #closed = false;
-  #lot: { no: number; next: number; initial: boolean; ready: Ready[]; folders: Folder[] } | undefined;
+  #lot: { no: number; next: number; initial: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
   /** Of each folder that the lot has something in: which of `folders` it is in, if any. */
   readonly #in = new Map<string, number | undefined>();
   #unpacking: Unpacking | undefined;
@@ -120,14 +120,13 @@ export class Incoming {
   async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
       await this.drop();
-      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [], folders: [] };
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, whole: this.#unpacks && !!lot.initial, ready: [], folders: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
     if (lot.initial) have.initial = true;
     have.next++;
     let at = 0;
-    const whole = this.#unpacks && !!lot.initial && lot.after === 0;
     const apart: Apart[] = [];
     try {
       // One piece can itself hold thousands of files. Batch `tree.as` per slice and yield outside it.
@@ -139,7 +138,7 @@ export class Incoming {
             const entry = lot.entries[i++]!;
             const from = at;
             at += entry.size;
-            const folder = whole ? this.#folder(entry.kind === "dir" ? entry.path : split(entry.path).dir) : undefined;
+            const folder = have.whole ? this.#folder(entry.kind === "dir" ? entry.path : split(entry.path).dir) : undefined;
             if (folder === undefined && entry.kind !== "dir" && this.#in.get(entry.path) !== undefined) {
               this.#unpacks = false;
               throw new Error("a folder of the lot is something else later on");
@@ -247,7 +246,7 @@ export class Incoming {
     let badFd = false;
     try {
       // A first lot also removes what it doesn't name.
-      const compared = await files.compare(lot.after ? { edits: ready } : "all");
+      const compared = await files.compare(lot.after ? { edits: [...ready, ...folders.map(({ path }) => ({ entry: { path, kind: "dir" as const, size: 0 } }))] } : "all");
       if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
@@ -286,7 +285,7 @@ export class Incoming {
     for (const [i, { path, built }] of folders.entries()) {
       if (!built) continue;
       const from = `${self(this.#aside)}/${folderName(i)}`;
-      if (yield* this.#whole(path, from, built, last)) whole.push(path);
+      if (yield* this.#whole(path, from, built, lot, last)) whole.push(path);
       else for (const item of this.#one(path, from, built)) {
         ready.push(item);
         if (!(yield* this.#tried(item.entry.path, lot, () => this.#take(item, lot, last)))) keep(item.entry.path);
@@ -325,7 +324,7 @@ export class Incoming {
   }
 
   /** Moves a folder that was built aside into its place with all that is in it, if that is as empty as it was. */
-  *#whole(path: string, from: string, built: Built, last: Entry[]): Generator<void, boolean> {
+  *#whole(path: string, from: string, built: Built, lot: Lot, last: Entry[]): Generator<void, boolean> {
     const { files, tree } = this;
     let top = 0;
     // Before it is there: a command may change something in it the moment it is.
@@ -339,6 +338,8 @@ export class Incoming {
     yield* files.caughtUp(path);
     // From here on nobody else looks at the index until it has all of this.
     const { dir } = split(path);
+    // A change here on the way to it is one that each file has to be held against.
+    if (lot.after && this.#stands({ path, kind: "dir", size: 0 }, undefined, lot.seen)) return false;
     if (files.knows(path) || files.missingDir(dir, true) || !tree.has(dir) || !tree.move(from, path)) return false;
     files.arrived(path, top);
     for (const some of made(built.dirs, built.rest)) {
@@ -404,6 +405,9 @@ export class Incoming {
     const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
     if (!stands) return yield* this.#move(item, lot.seen, last);
+    // A folder of a first lot that was cut off before this one got its rights.
+    const { entry } = item;
+    if (stands === "same" && this.initial && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
     return stands !== "other";
   }
 
