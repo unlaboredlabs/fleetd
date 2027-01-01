@@ -175,6 +175,7 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
     const kept = Store.empty();
     kept.add(result("a.test.ts", now, ["a"]), 1);
     kept.add(result("b.test.ts", now, ["a"], false), 1);
+    kept.ended("a job", true, 1);
     return kept;
   };
   const all = [{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }, { id: 2, name: "passes-main-2", run: 10, of: OWN, store: Store.empty() }];
@@ -191,7 +192,7 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   // A job that died left none, and nothing says so but the plan.
   for (const [each, planned] of [...broken.map((each) => [each, [1, 2]] as const), [api, [1, 2, 3]] as const]) {
     const kept = await keep(store(), each, 10, [...planned]);
-    expect(kept.holds("a.test.ts", "s", now)).toBe(false);
+    expect(kept.holds("a.test.ts", "s", now) || kept.passed("a job")).toBe(false);
     // What failed before is still known: a pass on the same inputs doesn't undo it.
     expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
     expect(kept.size).toBe(2);
