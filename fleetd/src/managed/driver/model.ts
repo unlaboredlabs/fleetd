@@ -67,12 +67,14 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       headers.delete(signIn.header);
       headers.set("authorization", "Bearer " + relay.token);
     }
+    const grokModels = signIn.grok === true && pathname === "/v1/models";
+    if (grokModels) headers.delete("accept-encoding");
     const call = fetch((relay?.url ?? "http://localhost") + pathname + search, {
       unix: relay ? undefined : upstream, method: request.method, headers, body: typeof body === "string" ? body : request.body, redirect: "manual",
-      signal, timeout: false, decompress: false,
+      signal, timeout: false, decompress: grokModels,
     });
     // Managed Grok Build connects here directly, bypassing the node's relay.
-    if (signIn.grok && pathname === "/v1/models") {
+    if (grokModels) {
       const response = await call;
       if (!response.ok) return response;
       return new Response(grokModelCatalog(await response.text()), { headers: { "content-type": "application/json" } });

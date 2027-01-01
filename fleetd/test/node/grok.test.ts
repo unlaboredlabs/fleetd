@@ -223,12 +223,14 @@ test("an assigned Grok review requires ACP to confirm effort only on models with
 test("managed Grok Build receives the beta effort options even when the key lists only model IDs", async () => {
   const home = tempHome();
   const upstream = join(home.dir, "models.sock");
-  const api = Bun.serve({ unix: upstream, fetch: () => Response.json({ data: [{ id: "grok-5-beta" }] }) });
+  const catalog = Bun.gzipSync(JSON.stringify({ data: [{ id: "grok-5-beta" }] }));
+  const api = Bun.serve({ unix: upstream, fetch: () => new Response(catalog, { headers: { "content-encoding": "gzip", "content-type": "application/json" } }) });
   const authorization = "Bearer stand-in";
   const door = modelDoor(undefined, upstream, { header: "authorization", value: authorization, grok: true },
     () => ({ send: Promise.resolve(true), saved: Promise.resolve("saved") }));
   try {
-    const response = await fetch(new URL("/v1/models", door.url), { headers: { authorization } });
+    const response = await fetch(new URL("/v1/models", door.url), { headers: { authorization, "accept-encoding": "gzip, br, zstd, deflate" } });
+    expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ data: [{ id: "grok-5-beta", reasoning_efforts: ["low", "medium", "high", "max"] }] });
   } finally {
     door.stop(true);
