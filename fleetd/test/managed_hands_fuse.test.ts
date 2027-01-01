@@ -197,7 +197,8 @@ test.skipIf(!mount)("a watched directory can be remade when FUSE reuses its node
   expect(build.exitCode, build.stderr.toString()).toBe(0);
   const run = Bun.spawnSync(["unshare", "-Urm", disk, mnt, process.execPath, join(import.meta.dir, "hands-reused-dir.ts"), mnt]);
   expect(run.exitCode, run.stderr.toString()).toBe(0);
-});
+  // On a busy devbox the child finished in under a second, then took up to 45 s to exit in the kernel's flush_workqueue.
+}, 60_000);
 
 test.each(["missing", "file"])("a watch on a folder now %s leaves other watches working", async (kind) => {
   const h = await standalone();
