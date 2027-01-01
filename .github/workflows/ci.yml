@@ -22,6 +22,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Each night's run of it all with no kept result taken (fresh.yml).
+  workflow_call:
+    inputs:
+      fresh:
+        type: boolean
+        default: false
 
 # A newer push to a PR cancels its running CI. Runs on main and on the merge train's batch PR (<prefix>train/batch) are
 # never cancelled: each gets a group of its own.
@@ -52,7 +58,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       fleetd: ${{ steps.fleetd.outputs.run }}
-      engine: ${{ steps.engine.outputs.run }}
       desktop: ${{ steps.desktop.outputs.run }}
       screens: ${{ steps.desktop.outputs.screens }}
       split: ${{ steps.desktop.outputs.only }}
@@ -63,10 +68,8 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
       - id: fleetd
-        run: .github/fleetd-scope.sh
-      - id: engine
-        # The app files it reads: what the apps share, and the two screens' code its tests hold the service against, with
-        # what those import (engine/test/ci_scope.test.ts fails when one is left out).
+        # The app files the engine reads: what the apps share, and the two screens' code its tests hold the service against,
+        # with what those import (engine/test/ci_scope.test.ts fails when one is left out).
         run: >-
           .github/fleetd-scope.sh engine app/desktop/src/shared
           app/desktop/src/renderer/src/data/effects.ts
@@ -77,6 +80,8 @@ jobs:
           app/desktop/src/renderer/ui/primitives/profiles.ts
           app/desktop/src/renderer/ui/primitives/roles.ts
       - id: desktop
+        env:
+          FRESH: ${{ inputs.fresh || false }}
         run: |
           run=true
           base=$(git rev-parse -q --verify HEAD^1 || true)
@@ -84,7 +89,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           # The hub's feature list and default prompts are read by the app's tests and fixtures.
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml .github/desktop-lint.mjs \
             fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
@@ -92,7 +97,8 @@ jobs:
             echo "app/desktop didn't change."
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          screens=false
+          # Main's pushes have a run of their own for the screens (desktop-qa.yml).
+          screens=$FRESH
           only=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             screens=true
@@ -146,6 +152,8 @@ jobs:
           else
             echo "ios=false" | tee -a "$GITHUB_OUTPUT"
           fi
+          # The nightly run too.
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
             app/desktop/src/renderer/src/data/chat-contract.ts \
             app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
@@ -158,8 +166,8 @@ jobs:
   fleetd-build:
     # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun), all but its tests: its generated
     # files and the docs pages made from the code, the hub migrations, the type check with tsc-rs, the `bun build
-    # --compile` binary run end to end, and the factory lab's scenarios on that binary. Its tests run beside it, in
-    # fleetd-tests' shards, and the `fleetd` check below passes when both have. Only when something it reads changed
+    # --compile` binary run end to end, and the factory lab's scenarios on that binary. The engine's type check too. The tests
+    # run beside it, in fleetd-tests' jobs, and the `fleetd` check below passes when both have. Only when something it reads changed
     # (.github/fleetd-scope.sh); otherwise it is skipped. Main always runs it in full.
     name: fleetd build
     needs: scope
@@ -206,6 +214,9 @@ jobs:
       # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag.
       - name: Type check (tsc-rs, tsc)
         run: bun run typecheck
+      - name: Type check of the engine (tsc-rs, tsc)
+        working-directory: engine
+        run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
       - run: bun run compile
       - name: The binary end to end
         run: bun run smoke
@@ -253,27 +264,61 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  fleetd-plan:
+    # Which of fleetd's and the engine's test files have to run, and in how many of fleetd-tests' jobs: a file whose kept
+    # result holds for everything it read, byte for byte, has nothing to say (fleetd/scripts/reuse/). The results main keeps
+    # are in GitHub's cache, which only main's own runs can write for others; a pull request's own are its artifacts, taken only
+    # from runs of this repository's branches, never a fork's. The variable TEST_REUSE=off runs every file, as
+    # fresh.yml does each night.
+    name: fleetd plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tests: ${{ steps.plan.outputs.tests }}
+    env:
+      PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-none
+          restore-keys: fleetd-passes-
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_REUSE: ${{ inputs.fresh && 'off' || vars.TEST_REUSE }}
+        run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
+      - uses: actions/upload-artifact@v7
+        if: github.run_attempt == 1
+        with:
+          path: ${{ runner.temp }}/${{ env.PASSES }}-0
+          archive: false
+          retention-days: 7
+
   fleetd-tests:
-    # fleetd's tests (bun test), a third of the files on each of three runners side by side: one runner's 4 cores took
-    # 5-6 minutes for them all. Each shard's files by their time in fleetd/test/timings.json (`bun test
-    # --update-timings` remakes it), the slowest first; a worker per runner core, each test file in a fresh process of
-    # its own (--parallel implies --isolate). The same scope as fleetd-build's.
-    name: fleetd tests (${{ matrix.shard }}/3)
-    needs: scope
-    if: needs.scope.outputs.fleetd == 'true'
+    # The test files the plan names, fleetd's and the engine's (each of those twice: with one team in every database, and with
+    # two, where a neighbour's rows must stay as they were), four at once, each in a process of its own on a network that
+    # leads nowhere: what a test reads is traced, and a result that hung on another computer could never be kept.
+    name: fleetd tests (${{ matrix.part }})
+    needs: fleetd-plan
+    if: needs.fleetd-plan.outputs.tests != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-    defaults:
-      run:
-        working-directory: fleetd
+        include: ${{ fromJSON(needs.fleetd-plan.outputs.tests) }}
+    env:
+      PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
@@ -281,53 +326,78 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - run: bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json
-
-  fleetd-engine:
-    # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
-    # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were, each split over three runners by the files' times in engine/test/timings.json, the slowest first. Runs
-    # when engine/, something fleetd-build reads or an app file the engine reads changed.
-    name: fleetd engine (teams ${{ matrix.teams }}, ${{ matrix.shard }}/3)
-    needs: scope
-    if: needs.scope.outputs.engine == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        teams: [1, 2]
-        shard: [1, 2, 3]
-    defaults:
-      run:
-        working-directory: engine
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
         working-directory: fleetd
-      - name: Type check (tsc-rs, tsc)
-        if: matrix.teams == 1 && matrix.shard == 1
-        run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
       - name: PgBouncer
+        if: matrix.engine
         run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
       # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
+        if: matrix.engine
         uses: actions/cache@v5
         with:
           path: ~/.cache/fleetd/postgres
           key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/src/self_hosted/postgres_program.ts') }}
+      - if: matrix.engine
+        run: bun -e 'import { build, postgres } from "./engine/scripts/testdb.ts"; await postgres(build())'
       - name: Tests
         env:
-          ENGINE_TEAMS: ${{ matrix.teams }}
-        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json --timeout=20000
+          TESTS: ${{ matrix.names }}
+        run: |
+          sudo ip netns add tests
+          sudo ip -n tests link set lo up
+          sudo ip -n tests link add eth0 type dummy
+          sudo ip -n tests addr add 10.99.0.2/24 dev eth0
+          sudo ip -n tests link set eth0 up
+          # sudo keeps none of the environment: what tests.ts and the tests need of it (suites.ts) is given again.
+          given=()
+          for name in TESTS RUNNER_TEMP ImageOS ImageVersion PATH HOME USER LOGNAME SHELL LANG LC_ALL XDG_RUNTIME_DIR XDG_CACHE_HOME CI GITHUB_ACTIONS; do
+            [ -z "${!name+set}" ] || given+=("$name=${!name}")
+          done
+          sudo nsenter --net=/run/netns/tests setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups env "${given[@]}" \
+            bun fleetd/scripts/reuse/tests.ts "$RUNNER_TEMP/$PASSES-${{ matrix.part }}"
+      # Only a first try's: a test that passes when it is run again has failed on the same code.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && github.run_attempt == 1 }}
+        with:
+          path: ${{ runner.temp }}/${{ env.PASSES }}-${{ matrix.part }}
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 7
+
+  fleetd-keep:
+    # Main's results, for every later run: the only job that writes them, on main alone. The nightly run's too: a file that
+    # fails there on inputs it once passed on runs every time from then on, until one of them changes.
+    name: fleetd keep
+    needs: [fleetd-plan, fleetd-tests]
+    if: ${{ !cancelled() && needs.fleetd-plan.result == 'success' && github.run_attempt == 1 && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-none
+          restore-keys: fleetd-passes-
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun fleetd/scripts/reuse/keep.ts "$RUNNER_TEMP/store.gz"
+      - uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-${{ github.run_id }}
 
   fleetd:
-    needs: [scope, fleetd-build, fleetd-engine, fleetd-tests]
+    # fleetd's check: passes when fleetd-build and every job of fleetd-tests passed, or had nothing to start. main's required
+    # check, and one of .fleetd/train.json's fastChecks, so the train waits for it on each PR and batch: rename all three in
+    # one PR.
+    needs: [scope, fleetd-build, fleetd-plan, fleetd-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -335,14 +405,15 @@ jobs:
       - env:
           SCOPE: ${{ needs.scope.result }}
           FLEETD: ${{ needs.scope.outputs.fleetd }}
-          ENGINE: ${{ needs.scope.outputs.engine }}
           BUILD: ${{ needs.fleetd-build.result }}
+          PLAN: ${{ needs.fleetd-plan.result }}
+          PLANNED: ${{ needs.fleetd-plan.outputs.tests }}
           TESTS: ${{ needs.fleetd-tests.result }}
-          TEAMS: ${{ needs.fleetd-engine.result }}
         run: |
-          test "$SCOPE" = success
-          case "$FLEETD:$BUILD:$TESTS" in true:success:success|false:skipped:skipped) ;; *) exit 1 ;; esac
-          case "$ENGINE:$TEAMS" in true:success|false:skipped) ;; *) exit 1 ;; esac
+          echo "scope: $SCOPE; fleetd build: $BUILD; fleetd plan: $PLAN; fleetd tests: $TESTS"
+          test "$SCOPE:$PLAN" = success:success
+          case "$FLEETD:$BUILD" in true:success|false:skipped) ;; *) exit 1 ;; esac
+          case "$PLANNED:$TESTS" in "[]:skipped"|"[{"*:success) ;; *) exit 1 ;; esac
 
   site:
     # fleetd.sh may only mention what fleetd has. Check for stale terms and unknown commands; `/` is the
@@ -498,7 +569,7 @@ jobs:
   qa:
     name: qa (ubuntu-latest, ${{ matrix.shard }}/4)
     needs: [scope, screens]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && (github.event_name == 'pull_request' || inputs.fresh)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -534,7 +605,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."
@@ -648,7 +719,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."
@@ -746,7 +817,7 @@ jobs:
             base=$(git merge-base origin/main HEAD || true)
           fi
           # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
+          if [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
           if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/release/desktop-fuses-check.sh .github/workflows/ci.yml; then
             run=false
             echo "app/desktop didn't change."

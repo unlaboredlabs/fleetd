@@ -1,0 +1,59 @@
+name: Fresh
+
+# CI's checks on main's newest commit each night (02:47 UTC) with no kept result taken: every test file runs. By day a file
+# whose inputs didn't change isn't run again (fleetd/scripts/reuse/), so this is where one shows that hangs on something
+# nobody saw it read: the date, the runner, a race. Its jobs are named `fresh / <ci.yml's name>`; the merge train lists
+# them as after-merge only (.fleetd/train.json), so a red one blames no merge.
+#
+# A red run opens an issue labelled `fresh-failed` with the failed jobs and the run's link, or comments on the open one; the
+# next green one closes it. By hand: `gh workflow run fresh.yml`.
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fresh:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      fresh: true
+
+  report:
+    needs: fresh
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.fresh.result }}
+          RUN: ${{ github.run_id }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -o pipefail
+          open=$(gh issue list --label fresh-failed --state open --json number -q '.[].number')
+          if [ "$RESULT" = success ]; then
+            for n in $open; do gh issue close "$n" --comment "Green again on main (${GITHUB_SHA:0:9}): $URL"; done
+            exit 0
+          fi
+          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" \
+            -q '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | "- \(.name): \(.conclusion)"')
+          body=$(printf 'With no kept result taken, CI is red on main (%s), though it passed by day: a test hangs on something that is not among its inputs, or it is flaky.\n\n%s\n\nRun: %s\n\nThe next green run closes this issue. While in doubt, the repository variable TEST_REUSE=off runs every test in every run.' \
+            "${GITHUB_SHA:0:9}" "${failed:-"- $RESULT"}" "$URL")
+          if [ -n "$open" ]; then
+            for n in $open; do gh issue comment "$n" --body "$body"; done
+          else
+            gh label create fresh-failed --color d73a4a --description "CI failed on main with no kept result taken" 2>/dev/null || true
+            gh issue create --title "CI is red on main when every test runs" --label fresh-failed --body "$body"
+          fi

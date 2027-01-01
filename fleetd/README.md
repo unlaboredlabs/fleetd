@@ -9,7 +9,7 @@ bun install                # tsc-rs and Bun's types, pinned in bun.lock
 bun run gen                # src/gen/migrations.ts, the docs pages generated from the code, the app's setup steps
 bun run typecheck          # tsc-rs -p tsconfig.json
 bun run test               # every test file, one worker per core, slowest files first (test/timings.json)
-bun run test:shard 1/3     # a third of them on 4 workers, as each of CI's `fleetd tests` runners does (1/3, 2/3, 3/3)
+bun run test:shard 1/3     # a third of them on 4 workers
 bun run compile            # dist/fleetd, one binary: fleetd hub start, fleetd node …, every other command
 bun run smoke              # the binary end to end: version, hub start on a fresh home, /healthz, SIGTERM
 bun run blackbox           # the binary as a user runs it (test/blackbox): closed pipes, homes, the installer, restarts
