@@ -12,6 +12,7 @@ import { githubPrExample, type HostId, hostOf, parsePrUrl as parseAnyPr, prUrl a
 import { tokenHostOf } from "../../shared/git_login.ts";
 import type { Change, ChangeReview, ChangeState, KnownHubEventType, Merger, PersonRef, PrHeldFor, ProjectRef, RiskRules } from "../../shared/contracts.ts";
 import * as back from "./back.ts";
+import { baseTooOld, goesAsItIs, keepBaseIn, takeBaseIn } from "./base_in.ts";
 import * as batch from "./batch.ts";
 import { stopRuns } from "./batch_runs.ts";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote, prRefused } from "./events.ts";
@@ -35,7 +36,7 @@ import * as person from "./person.ts";
 import * as landing from "./landing.ts";
 import { CI_HISTORY, goneText, type History, lastSeen, mayLack, otherCi, reports, type Seen, seenText } from "./other_ci.ts";
 import { fixYourPr, type PromptsLike, SHIPPED_PROMPTS } from "./prompts.ts";
-import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BLOCKED, WAIT_CI, WAIT_FIXING, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
+import { ChangeRecords, DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, parsePrUrl, TERMINAL_STATES, WAIT_BACK, WAIT_BASE_IN, WAIT_BLOCKED, WAIT_CI, WAIT_FIXING, WAIT_HOLD, WAIT_LANDING, WAIT_MERGE, WAIT_OWN_RED, WAIT_PERSON, WAIT_REBASE, WAIT_REGEN, WAIT_RULES, WAIT_SCREENS, WAIT_UNSTARTED, WAITING } from "./records.ts";
 import { conflicted, forgetRegens, REGEN_RUNNING, type Regenerate, updateWithGit } from "./regen.ts";
 import { restack, waitingForBase } from "./restack.ts";
 import { type Copies, prHasWorkflow, runsOnPr } from "./pr_workflows.ts";
@@ -940,8 +941,17 @@ export class Train {
     return [head, patchId];
   }
 
-  /** Reads the PR branch's head and patch id: a new Change goes to the gate, a parked one with the same patch back. */
-  async admit(change: Change, pull: Pull): Promise<void> {
+  /**
+   * Reads the PR branch's head and patch id: a new Change goes to the gate, a parked one with the same patch back. Its
+   * base is taken in first, unless it is about to merge (restack.ts).
+   */
+  async admit(change: Change, pull: Pull, merging = false): Promise<void> {
+    if (!merging) {
+      const admitted = await takeBaseIn(this, change, pull);
+      this.invalidatePull(change.repo, change.prNumber);
+      keepBaseIn(this, change, admitted);
+      pull = admitted.pull;
+    }
     const [headSha, patchId] = await this.seen(change, pull);
     const stacked = await next.stack(this, change, pull);
     const samePatch = stacked.patchId === patchId && stacked.state !== "queued";
@@ -1695,14 +1705,14 @@ export class Train {
     });
   }
 
-  /** Active workflow files at `commit` (those switched off excluded), cached by commit. */
-  private async workflowFilesAt(repo: string, commit: string, ci: BaseConfig): Promise<[string, string][]> {
+  /** Workflow files cached by commit. With a CI config, exclude those switched off. */
+  async workflowFilesAt(repo: string, commit: string, ci?: BaseConfig): Promise<[string, string][]> {
     const key = `${repo}@${commit}`;
     const files = this.workflowsAt.get(key) ?? (await hostApi(this, repo).workflowFiles(repo, commit));
     // The oldest goes as a new one comes: a commit's files never change, and a pass asks about the same few.
     this.workflowsAt.set(key, files);
     if (this.workflowsAt.size > WORKFLOWS_KEPT) this.workflowsAt.delete(this.workflowsAt.keys().next().value!);
-    return files.filter(([path]) => !ci.disabled?.includes(path));
+    return files.filter(([path]) => !ci?.disabled?.includes(path));
   }
 
   /**
@@ -2107,18 +2117,6 @@ export class Train {
     await this.refresh(change.repo);
   }
 
-  /** The head of a ready Change moved: only verified unchanged rebases may carry an approval. */
-  async readyMoved(change: Change, pull: Pull): Promise<void> {
-    const [headSha, patchId] = await this.seen(change, pull);
-    const stacked = await next.stack(this, change, pull);
-    if (stacked.patchId === patchId && stacked.headSha === headSha) {
-      this.update(stacked.changeId, ["ready"], (c) => ({ ...c, headSha }));
-      return;
-    }
-    const reviewing = this.update(stacked.changeId, ["ready"], (c) => ({ ...c, headSha, patchId, state: "reviewing" }));
-    if (reviewing) await this.toGate(reviewing);
-  }
-
   /** The wait before the next read of a Change the train holds: `first`, then an eighth of the time waited so far. */
   private busyWait(sinceMs: number, first: number): number {
     const waited = Math.max(this.nowMs() - sinceMs, 0);
@@ -2126,7 +2124,7 @@ export class Train {
   }
 
   /** The PR after `update-branch` rebased it, once GitHub shows its new head. */
-  private async rebasedPull(change: Change): Promise<Pull> {
+  async rebasedPull(change: Change): Promise<Pull> {
     const start = this.nowMs();
     for (;;) {
       const pull = await hostApi(this, change.repo).pull(change.repo, change.prNumber);
@@ -2194,7 +2192,7 @@ export class Train {
     this.guardBase(repo, pull.base.ref);
     if (pull.merged) return void (await this.mergedOnGitHub(change, pull));
     if (pull.state !== "open") return this.closed(change);
-    if (pull.head.sha.toLowerCase() !== change.headSha) return this.readyMoved(change, pull);
+    if (pull.head.sha.toLowerCase() !== change.headSha) return this.admit(change, pull);
     if (isHeld(pull)) {
       this.update(change.changeId, ["ready"], (c) => ({ ...c, lastError: HELD }));
       return;
@@ -2215,10 +2213,12 @@ export class Train {
       console.info(`train: ${change.changeId}'s own CI already passed on the current base`);
       label = { kind: "before" };
     } else label = await next.label(this, repo, change.prNumber, hasLabel(pull, NEXT_LABEL));
+    const asItIs = await goesAsItIs(this, change, pull);
+    if (asItIs === "unknown") return this.cantRebase(rebasing, "the host is still checking whether the branch merges into its base");
     // Where a push drops a person's approval, GitHub merges the base into the branch instead: none of its commits change.
     // So it does where GitHub can't rebase the branch (merge commits in it).
     const rules = await this.rules(repo, base);
-    const update = tested ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
+    const update = tested || asItIs ? "current" : rebasesWithGit(repo) ? await updateWithGit(this, rebasing, pull) : supported(await hostApi(this, repo).updateBranch(repo, change.prNumber, !(rules.approval && rules.dismissStale) && pull.rebaseable !== false), "bring a PR's branch up to date");
     if (typeof update === "object") return this.cantRebase(rebasing, update.why);
     this.records.endWait(change.changeId, WAIT_REBASE);
     let rebased: Pull;
@@ -2237,6 +2237,8 @@ export class Train {
       [headSha, patchId] = await this.seen(change, rebased);
       this.pushed.set(change.changeId, [headSha, this.nowMs()]);
     }
+    // Only the update made before review expires. Its replacement goes through ordinary CI once, however long it takes.
+    if (!asItIs) this.records.endWait(change.changeId, WAIT_BASE_IN);
     // The gate checks whether the approved diff survived the rebase unchanged, alongside CI.
     const moved = patchId !== rebasing.patchId || headSha !== rebasing.headSha;
     let inCi = this.update(change.changeId, ["rebasing"], (c) => {
@@ -2401,6 +2403,14 @@ export class Train {
       const at = checked === NOT_CHECKED && namesBase(repo) ? await hostApi(this, repo).branchSha(repo, base) : checked;
       // Read again right before the merge: a `hold` label, a close or a push since its CI started keeps it out.
       if (await this.leftBeforeMerge(merging, base)) return;
+      if (checked === NOT_CHECKED && baseTooOld(this, merging)) {
+        const host = hostApi(this, repo);
+        const tip = at === NOT_CHECKED ? await host.branchSha(repo, base) : at;
+        if (!(await host.contains(repo, tip, headSha))) {
+          this.update(inCi.changeId, ["merging"], (c) => ({ ...c, state: "ready", lastError: errorText(`${BASE_MOVED}${base}`) }));
+          return;
+        }
+      }
       // Re-check immediately before github.merge (after all awaits) so a late blocking verdict during baseSinceCi stops the merge.
       const latest = this.records.get(merging.changeId);
       if (!latest || latest.state !== "merging" || !this.reviewReady(latest)) {
@@ -2557,7 +2567,7 @@ export class Train {
     const taken = this.records.inTrain(repo, ["rebasing", "ci", "merging"]).map((c) => c.changeId);
     person.forget(this, repo, ids, new Set(taken));
     const live = [...taken, ...ids];
-    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED, WAIT_REBASE, WAIT_RULES, WAIT_LANDING, WAIT_MERGE], live);
+    this.records.keepWaits(repo, [WAIT_CI, WAIT_SCREENS, WAIT_UNSTARTED, WAIT_EXPECTED, WAIT_REBASE, WAIT_RULES, WAIT_LANDING, WAIT_MERGE, WAIT_BASE_IN], live);
     forgetRegens(this, repo, live);
     for (const change of changes) {
       // Landed, but not as checked: never read as merged. Its lead has to look first.
@@ -3383,9 +3393,11 @@ export class Train {
           }
           // Enqueued again after it landed not as checked: its lead has looked, and its repo's line goes on.
           if (!result) this.records.endWait(existing.changeId, WAIT_LANDING);
-          // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found
-          // to have none). Its review stands: ready for the train, CI's clock starting over.
-          if (!result && existing.state === "ci_failed" && timedOut(existing)) this.setReady(existing, []);
+          // Failed checks and timeouts go through the normal CI wait again, with the same review.
+          if (!result && existing.state === "ci_failed" &&
+              (timedOut(existing) || existing.lastError?.startsWith("CI failed on ") || existing.lastError === CI_CANCELLED)) {
+            this.setReady(existing, []);
+          }
           // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again.
           if (!result && existing.state === "ci_failed" && (existing.lastError?.endsWith(RULE_HELD) || existing.lastError?.endsWith(PARENT_HELD))) {
             const v = await this.gate.again(existing);

@@ -438,11 +438,11 @@ button.open:focus-visible::after {
   line-height: var(--leading-sm);
   font-weight: var(--weight-regular);
 }
-/* Nothing connected and few to choose from: two to a line, each with what it is for. */
-.alone .tiles {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* On Add each service has a second line. Stack the tiles in a narrow Settings column. */
+.addPage .tiles {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 284px), 1fr));
 }
-.alone .tile {
+.addPage .tile {
   align-items: flex-start;
   padding-block: 10px;
 }

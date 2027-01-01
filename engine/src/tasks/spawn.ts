@@ -35,9 +35,10 @@ import type { Clock } from "fleetd/shared/clock";
 import { line as baseLine } from "fleetd/hub/tasks/base";
 import { BINDING, UNBOUND } from "fleetd/hub/tasks/duplicates";
 import { holdsPr } from "fleetd/hub/tasks/pr";
-import { known } from "fleetd/shared/ai_models";
+import { known, servedWithCustom } from "fleetd/shared/ai_models";
 import { chipMismatch } from "fleetd/shared/model_chips";
 import { type Reviewer, reviewerError } from "fleetd/hub/reviews/plan";
+import { everyInstance } from "../train/planned.ts";
 import { reviewModels } from "../train/picked.ts";
 import { chipReviewers, roster, saveWriterPlan } from "../train/plan.ts";
 import { resolveRunsOn } from "fleetd/hub/tasks/resolve";
@@ -103,6 +104,9 @@ export type SpawnInput = {
 /** A spawn's task as its start left it, with what a writer's duplicate check has to say and what it was checked with. */
 export type Spawned = { task: Task; note?: string; observed: Observed; bound?: boolean; reused?: boolean };
 
+/** Only store the request once every instance that can retry the queue honors it. */
+export const OWN_PLACEMENT = "tasks.own_placement";
+
 const SPAWN_RETRY_MS = 5 * 60_000;
 
 async function reuse(tx: Tx, task: Task) {
@@ -157,7 +161,7 @@ export async function legacySpawn(tx: Tx, clock: Clock, r: ProjectRef, input: Sp
       and data ->> 'profile' = ${profile} and data ->> 'repoId' is not distinct from ${repo?.repoId ?? null}::text
       and data ->> 'pr' is not distinct from ${input.pr ?? null}::text and coalesce((data ->> 'qa')::boolean, false) = ${input.qa ?? false}
       and data -> 'paths' is not distinct from ${input.paths ? JSON.stringify(input.paths) : null}::text::jsonb
-      and data ->> 'placement' is not distinct from ${input.placement === "hosted" ? "hosted" : null}::text
+      and data ->> 'placement' is not distinct from ${input.placement ?? null}::text
       and requested_size is not distinct from ${input.size ?? null}::text and coalesce(requested_fresh, false) = ${input.fresh ?? false}
       and reviewers is not distinct from ${reviewers}::text
       and not exists (select 1 from review_tasks where task_id = 'T' || tasks.n)
@@ -361,7 +365,7 @@ async function spawnPick(tx: Tx, clock: Clock, r: ProjectRef, input: SpawnInput,
   }
   let runs: RunsOn;
   try {
-    runs = resolveRunsOn(input, agents, models, undefined, workspace);
+    runs = resolveRunsOn(input, agents, models, servedWithCustom(served ?? {}, on.custom), workspace);
   } catch (error) {
     if (error instanceof ToolError) throw error;
     throw new ToolError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `model` out for the bot's Agents pick, or name one of those.");
@@ -439,6 +443,7 @@ export async function spawn(service: Service, team: string, r: ProjectRef, input
       const why = reviewerError(input.reviewers, available);
       if (why) throw new ToolError("invalid", why, "Choose reviewers and levels available to this order.");
     }
+    if (input.placement === "own" && !(await everyInstance(tx, OWN_PLACEMENT))) throw new ToolError("failed", "fleetd is updating. Try again in a few minutes.");
     const task = await add(
       tx,
       clock,
@@ -448,7 +453,7 @@ export async function spawn(service: Service, team: string, r: ProjectRef, input
         workstreamId: input.workstreamId,
         title: input.title,
         kind: input.kind,
-        ...(input.placement === "hosted" ? { placement: input.placement } : {}),
+        ...(input.placement && { placement: input.placement }),
         ...(input.size && { size: input.size }),
         ...(input.fresh && { fresh: true }),
         prompt: input.prompt,
@@ -464,11 +469,9 @@ export async function spawn(service: Service, team: string, r: ProjectRef, input
       },
       input.spawnKey,
     );
-    if ((input.size || input.fresh) && (await providedOn(tx))) {
-      if (task.placement !== "hosted") {
-        const held = await heldNow(tx, clock.now(), computerSize(input.size)) ?? await stoppedFor(tx, await whoseTask(tx, ws));
-        if (held && (await needsHosted(tx, clock.now(), task, linked(service)))) throw new ToolError("invalid", `Not spawned on fleetd's computers: ${held.line}`);
-      }
+    if (!task.placement && (input.size || input.fresh) && (await providedOn(tx))) {
+      const held = await heldNow(tx, clock.now(), computerSize(input.size)) ?? await stoppedFor(tx, await whoseTask(tx, ws));
+      if (held && (await needsHosted(tx, clock.now(), task, linked(service)))) throw new ToolError("invalid", `Not spawned on fleetd's computers: ${held.line}`);
     }
     if (task.placement === "hosted") {
       const why = await hostedRefusal(tx, task);

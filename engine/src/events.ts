@@ -5,11 +5,15 @@
 import { SQL } from "bun";
 import type { Clock } from "fleetd/shared/clock";
 import { type NewEvent, trim } from "fleetd/hub/store/new_event";
+import { MANAGED_STEP } from "fleetd/shared/sessions";
 import type { Tx } from "./db.ts";
+import { everyInstance } from "./train/planned.ts";
 import { missing } from "./event_bots.ts";
 
 /** A hub event before the log numbers it; also what a row's `data` holds. */
 export type { NewEvent };
+
+export const MANAGED_FAILURE = "tasks.managed_failure";
 
 /**
  * A hub event as a row, written in the transaction of the change it tells: the two commit together or not at all,
@@ -18,6 +22,14 @@ export type { NewEvent };
  * One about a bot names it (./event_bots.ts): which app gets it goes by that.
  */
 export async function append(tx: Tx, clock: Clock, event: NewEvent): Promise<void> {
+  // Any host can follow a thread failure. Older followers treat an unknown class as fatal.
+  // Keep just the event readable until they leave. The run and its summary keep their class.
+  if (event.type === "thread.failed") {
+    const data = event.data as { error?: { class?: string } } | undefined;
+    if (data?.error?.class === "managed" && !(await everyInstance(tx, MANAGED_FAILURE))) {
+      event = { ...event, data: { ...data, error: { ...data.error, class: "overloaded", message: MANAGED_STEP } } };
+    }
+  }
   const row = trim(event);
   missing(row);
   await tx`insert into events (created_ms, type, machine_id, data) values (${clock.now()}, ${event.type}, ${event.machineId ?? null}, ${row}::jsonb)`;

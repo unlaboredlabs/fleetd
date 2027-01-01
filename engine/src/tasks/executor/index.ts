@@ -23,6 +23,8 @@
 import { codexModel } from "fleetd/box/codex";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { CAP_AGENTS_MAC, CAP_CODEX, CAP_OPENCODE, CAP_XAI_KEY } from "fleetd/shared/node_link";
+import { isGrokBeta } from "fleetd/shared/ai_models";
+import { noGrokBeta } from "fleetd/hub/projects/grok_models";
 import { grokModel } from "fleetd/box/grok";
 import type { ProjectSummary, ThreadRef } from "fleetd/contracts";
 import { ExecutorError, type NodeOperation } from "fleetd/hub/executor/error";
@@ -327,6 +329,9 @@ type Slot = {
   readonly team: string;
   readonly machineId: string;
   readonly linkId: number;
+  /** Sessions quiet since before this link, by thread: when their last sign of life came, the time between links left
+   * out. One that gives another is taken out. */
+  readonly since: Map<string, number>;
   /** Aborted when the link is replaced or dropped: its supervisor stops. */
   readonly stop: AbortController;
   /** Machine events waiting for the supervisor, applied in order. */
@@ -525,14 +530,14 @@ export class Executors {
   }
 
   /** A welcomed link: its machine's stream is subscribed to and applied until the returned detach. */
-  attach(team: string, machineId: string, linkId: number): () => void {
+  attach(team: string, machineId: string, linkId: number, quiet: Record<string, number> = {}): () => void {
     const key = `${team}/${machineId}`;
     const previous = this.slots.get(key);
     // Two links of one machine can get here in either order: an older one coming late must not take over.
     if (previous && previous.linkId >= linkId) return () => {};
     if (previous) this.end(previous);
     const slot: Slot = {
-      team, machineId, linkId, stop: new AbortController(), inbox: [], live: false, shell: newShellState(),
+      team, machineId, linkId, since: new Map(Object.entries(quiet).map(([id, ms]) => [id, this.service.clock.now() - ms])), stop: new AbortController(), inbox: [], live: false, shell: newShellState(),
       originals: new Map(), receipts: new Map(),
     };
     this.slots.set(key, slot);
@@ -566,6 +571,25 @@ export class Executors {
   /** Whether this instance holds the machine's link and its node accepted the subscription on it. */
   liveHere(team: string, machineId: string): boolean {
     return this.slots.get(`${team}/${machineId}`)?.live === true;
+  }
+
+  /** When a session quiet since before the link held here gave its last sign of life. */
+  sinceHere(team: string, r: ThreadRef): number | undefined {
+    return this.slots.get(`${team}/${r.machineId}`)?.since.get(r.threadId);
+  }
+
+  /** A session gave a sign of life on this link. */
+  private heard(slot: Slot, threadId: string): void {
+    slot.since.delete(threadId);
+    this.views.touched(slot.team, { machineId: slot.machineId, threadId });
+  }
+
+  /** How long each session of link `linkId` has been quiet, for the link after it. */
+  quietHere(team: string, machineId: string, linkId: number): Record<string, number> {
+    const slot = this.slots.get(`${team}/${machineId}`);
+    if (slot?.linkId !== linkId) return {};
+    const now = this.service.clock.now();
+    return Object.fromEntries([...slot.since, ...this.views.lastFrames(team, machineId)].map(([id, at]) => [id, Math.max(0, now - at)]));
   }
 
   /** The thread as the stream of a link held here last said. */
@@ -632,7 +656,8 @@ export class Executors {
   machineEvent(team: string, machineId: string, frame: MachineEventFrame, linkId?: number): void {
     const slot = this.slots.get(`${team}/${machineId}`);
     if (!slot || (linkId !== undefined && slot.linkId !== linkId) || typeof frame.event?.type !== "string") return;
-    if (frame.event.type === "session_updated") this.views.touched(team, { machineId, threadId: frame.event.sessionId });
+    // What the node repeats as it is subscribed to says nothing new: until then `supervise` tells the two apart.
+    if (slot.live && frame.event.type === "session_updated") this.heard(slot, frame.event.sessionId);
     // SQLite stored a NUL; Postgres refuses one in text and jsonb, so none gets as far as a row.
     slot.inbox.push({ seq: frame.seq, at: frame.at, event: noNul(frame.event) as MachineEvent });
     slot.wake?.();
@@ -642,6 +667,8 @@ export class Executors {
   threadEvent(team: string, machineId: string, frame: ThreadEventFrame): void {
     if (typeof frame.sessionId !== "string" || typeof frame.event?.type !== "string") return;
     const r = { machineId, threadId: frame.sessionId };
+    const slot = this.slots.get(`${team}/${machineId}`);
+    if (slot && frame.event.type !== "snapshot") this.heard(slot, frame.sessionId);
     this.views.applyFrame(team, machineId, frame);
     this.tell(() => this.sinks.thread?.(team, machineId, frame));
     if (frame.event.type !== "item") return;
@@ -696,17 +723,19 @@ export class Executors {
     // Check here, not only in launch(): a queued steer and a direct send can both wake an older
     // node's stopped session. Keep its stream, stop, reads and in-flight work available during upgrade.
     if (call.op === "send" || (call.op === "launch" && call.model && (codexModel(call.model) || grokModel(call.model) || isConnectionModel(call.model)))) {
+      let betaTurn = false;
       const check = async (tx: Tx) => {
         const link = await machineLink(tx, machineId);
         if (!link?.linked) return undefined;
         const codex = lacking(CAP_CODEX, link);
         const grok = lacking(CAP_XAI_KEY, link);
         const opencode = lacking(CAP_OPENCODE, link);
-        if (!codex && !grok && !opencode) return undefined;
+        if (!codex && !grok && !opencode && !(call.op === "send" && call.modelAccount?.provider === "xai")) return undefined;
         let model = call.op === "launch" ? call.model : undefined;
         if (call.op === "send") {
           const ref = { machineId, threadId: call.sessionId };
           model = this.trackedHere(team, ref)?.summary.model ?? (await store.thread(tx, ref))?.thread.model;
+          betaTurn = isGrokBeta(model ?? "");
         }
         const r = model && (isConnectionModel(model) ? opencode : grokModel(model) ? grok : codexModel(model) ? codex : undefined);
         if (!r) return undefined;
@@ -725,6 +754,12 @@ export class Executors {
               ? `Choose a model from another company, or run it on a computer with ${RUNTIME[lacks.r.capability] ?? "Codex"}.`
               : "Update fleetd on the machine if an update is offered, or choose a model from another company.";
         throw ExecutorError.failed(machineId, call.op, said.why, fix);
+      }
+      // A later turn can move to the account of the person who asked for it.
+      if (betaTurn && call.op === "send" && call.modelAccount) {
+        const { grokBetaAllowed } = await import("../../projects/models.ts");
+        if (!await grokBetaAllowed(this.service, team, call.modelAccount.account)) throw ExecutorError.failed(machineId, "send", noGrokBeta(call.modelAccount.account));
+        return this.dispatch(team, machineId, operation, { ...call, keyFallback: undefined }, session, waitMs, patienceMs, tx, trackHandoff, linkId);
       }
     }
     return this.dispatch(team, machineId, operation, call, session, waitMs, patienceMs, tx, trackHandoff, linkId);
@@ -846,6 +881,8 @@ export class Executors {
         });
         if (!live) return;
         slot.live = true;
+        // What it said between the links, or since.
+        for (const { event } of slot.inbox) if (event.type === "session_updated") this.heard(slot, event.sessionId);
         accepted = performance.now();
         if (await this.stream(slot)) {
           // The link is no longer the machine's, and its socket is still open here: nothing of it is live.

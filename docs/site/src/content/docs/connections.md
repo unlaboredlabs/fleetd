@@ -1,17 +1,18 @@
 ---
 title: Connections
-description: Connect Google, Paper, Notion, Tailscale or any MCP server, so your bots' agents can use them.
+description: Connect Google, Paper, Notion, Context.dev, treg, Tailscale or any MCP server, so your bots' agents can use them.
 ---
 
-Connections gives your bots' agents other services to use: Google, Paper, Notion, your Tailscale network (tailnet), or any MCP server.
+In Connections, give your bots access to Google, Paper, Notion, Context.dev, treg, your Tailscale network
+(tailnet) or any MCP server.
 
 Open it with **Connections** at the foot of the sidebar, beside your picture.
 
 <img src="/docs/img/connections.webp" alt="The Connections window, with Google, Notion and Claude connected" width="1408" height="905" loading="lazy" decoding="async">
 
 - **Your bots can use** lists what is connected. What a row does depends on what it is:
-  - **Google, Paper and Notion**: a switch turns it off for every bot without disconnecting it. Press the row to open
-    its page: its account, **Test**, which bots have it, and **Disconnect**.
+  - For **Google, Paper, Notion, Context.dev and treg**, the switch turns the service off for every bot without
+    disconnecting it. Press the row to see the account, **Test**, which bots have it, and **Disconnect**.
   - **A custom MCP**: the same switch. Press the row to edit its settings, with its bots under **Bots**. **Test** and
     **Disconnect** are in its menu.
   - **Tailscale**: no switch and no choice of bots. Its page shows your network and its status. Only admins can
@@ -29,8 +30,8 @@ name or an account.
 A row says so when something is wrong, with a button that fixes it. One that works says nothing.
 
 A connection belongs to the whole team. Connect it once, and every bot's lead and agents can use it. To limit Google,
-Paper or Notion, pick **Choose bots** in its row's menu. For a custom MCP, pick **Edit**, then its **Bots**. The row
-then shows the faces of the bots that have it.
+Paper, Notion, Context.dev or treg, pick **Choose bots** in its row's menu. For a custom MCP, pick **Edit**, then its **Bots**.
+The row then shows the faces of the bots that have it.
 
 If the service signs in, the person who connected it or an admin can choose its bots and turn it on or off. For any
 other custom MCP, only owners and admins can.
@@ -55,9 +56,28 @@ Open the file in Paper's own app to watch an agent's edits live. Paper's free pl
 2. On Notion's page, pick the workspace and pages to share, and allow fleetd.
 3. Notion is now under **Your bots can use**.
 
+## Connect Context.dev {#context}
+
+Press **Add**, then **Context.dev**. Sign in, choose the organization whose credits the bots can use, and press
+**Connect**. Bots can search the web, scrape pages and look up companies. fleetd always asks you to sign in, even
+though Context.dev also offers a limited anonymous service.
+
+## Connect treg {#treg}
+
+Press **Add**, then **treg**. Sign in, choose the team that pays and press **Allow**. Bots can search the catalog,
+check prices and run tools, including tools that use the team's own accounts. You can also connect either service
+from a bot's **Connect** button in chat, including on the phone.
+
+A paid call uses the selected team's prepaid balance. A team admin can set daily limits per member. Check whether
+the team has automatic top-ups on. Calls on your own provider accounts can incur charges there.
+
+On a metered `call`, `max_cost_usd` caps that one request. Without it, treg defaults to $1 for a routed call and
+sets no default ceiling for a direct call. The $0.01 in treg's instructions is guidance. fleetd sets no dollar
+limit per call or per team. See [what asks for approval](#policy-custom).
+
 ## Connect more than one account {#accounts}
 
-You can connect Paper or Notion with more than one account, for example a personal and a work Notion.
+You can connect Paper, Notion, Context.dev or treg with more than one account, for example a personal and a work Notion.
 
 1. Press **Add**, then the service again. Or press **Add another account** in its row's menu.
 2. Keep the name it suggests (`notion-2`) or type your own (`notion-work`). Agents see its tools as
@@ -133,9 +153,9 @@ On **Every send** and **When unsure** a Claude Code settings file in the bot's f
 its connections first, and fleetd answers the ones that don't ask at once. A Codex settings file, such as
 `.codex/config.toml`, can't approve one past the question either.
 
-### Paper, Notion and Custom MCP servers {#policy-custom}
+### Paper, Notion, Context.dev, treg and custom MCP servers {#policy-custom}
 
-fleetd knows these servers' tools only by name. A tool asks when the verb in its name says it sends, shares, deletes
+A tool asks when the verb in its name says it sends, shares, deletes
 or spends, such as `send_message`, `message_user`, `share_document`, `delete_contact`, `buy_ticket` or
 `create_payment`.
 
@@ -145,12 +165,15 @@ or spends, such as `send_message`, `message_user`, `share_document`, `delete_con
 | When unsure | A separate model checks it, and asks you when unsure. Spending always asks you. | Runs without asking. |
 | Every send | Waits for you. | Runs without asking. |
 
+- On treg, fleetd treats `call`, `call_media` and `task_status` as spending because even a lookup or a task check
+  can cost money. A call can also send a message. Catalog searches and price checks run without asking.
+  Catalog requests, feedback, reviews and corrections count as sends.
 - Every other tool means reads (`get_message`, `list_pages`), plain writes (`update_contact`, `create_page`) and any
   name that says none of the four.
 - A thing the name only mentions doesn't count: `message_history`, `list_payments`, `create_ticket`,
   `create_payment_link` and `update_email_template` run without asking.
-- fleetd judges the name and nothing else: a tool whose name doesn't plainly say one of the four runs without
-  asking, whatever it does.
+- Outside those treg actions, fleetd judges the name alone. A tool whose name doesn't plainly say one of the four
+  runs without asking, whatever it does.
 - Spending (pay, buy, book, subscribe) shows a card marked **Costs money** that only you can answer.
 - A call that asks is refused when what it sends looks like a password or key, or is too large to show on a card.
 - On **Never** fleetd checks none of these servers' calls: nothing asks and nothing is refused, including what

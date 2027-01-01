@@ -23,6 +23,17 @@ export const CAP_RUNNER = "hosted_runner";
 /** The runner's machine id, and its name where a person reads it. */
 export const RUNNER_ID = "hosted";
 export const RUNNER_NAME = "Hosted sandboxes";
+
+/** A lead move can put an agent's checkout elsewhere. Check again at launch, after the queue gave it a slot. */
+export function ownMachineWait(task: Task, machine: string): string | undefined {
+  if (task.placement !== "own") return;
+  if (task.projectRef.machineId === RUNNER_ID) return "Waiting because this bot has no machine of its own.";
+  if (machine !== task.projectRef.machineId) return "Waiting for the checkout on the bot's own machine.";
+}
+
+export const machineOffline = (task: Task, machine: string) =>
+  task.placement === "own" ? `Waiting because ${machine} is offline.` : `machine ${machine} is offline`;
+
 /**
  * A machine as a line about one bot names it to a person: the runner's id is the bot's computer (each bot has its own
  * on fleetd's computers), never the id itself; one of the team's own machines keeps its name.

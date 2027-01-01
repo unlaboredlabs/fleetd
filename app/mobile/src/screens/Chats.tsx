@@ -16,13 +16,13 @@ import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NativeStackHeaderItem, NativeStackHeaderItemMenu, NativeStackNavigationOptions } from "@react-navigation/native-stack";
-import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, PixelRatio, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type ScrollEvent } from "react-native";
 import Animated, { cancelAnimation, Easing, FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { listSays, newBuildWords, titleFits } from "../appBuild";
 import { openNewBuild, useNewBuild } from "../appBuildDevice";
-import { besideBottomBar, capsuleKey, filterChoices, filterItems, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
+import { besideBottomBar, besideTopBar, bottomPad, capsuleKey, filterChoices, filterItems, filterLabel, meAvatar, meSymbol, stripSays, type FilterChoice } from "../chatsBar";
 import { listTime } from "../chatView";
 import { needsComputer } from "../cloud/account";
 import { firstRunShown } from "../firstRun";
@@ -34,7 +34,7 @@ import { dispatchPrefs, usePrefs } from "../prefsStore";
 import { allHits, exactKindsFirst, findShown, type FoundItem } from "../found";
 import { matchesName, queryOf, searchMessages, type MessageHit } from "../search";
 import { ownSection, sectionLines, type SectionLine } from "../sections";
-import { splitOf, type Strip } from "../split";
+import type { Strip } from "../split";
 import { diskMeImage, type MeImageDrawn } from "../cacheStore";
 import { lineWords, useRun, type ChatMessage } from "../desktop";
 import { refOf, type Key } from "../store";
@@ -46,7 +46,8 @@ import { Avatar, usePicture, type Pictured } from "../ui/Avatar";
 import { ME_DISC, MeImage } from "../ui/MeImage";
 import { useBot } from "../ui/botState";
 import { Names, useSpoken } from "../ui/Names";
-import { useBeside, useFontScale, useStrip, useWindowWidth, type SettingsAt } from "../ui/pane";
+import { useBeside, useBesideOpenKey, useFontScale, usePaneWidth, useStrip, type SettingsAt } from "../ui/pane";
+import { useDrawerListGround } from "../ui/drawerGesture";
 import { Glass, GlassGroup, liquidGlass } from "../ui/Glass";
 import { haptics } from "../ui/haptics";
 import { Icon, type IconName } from "../ui/Icon";
@@ -126,6 +127,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const own = useNavigation<NavigationProp<RootParams>>();
   // Beside the chat, the list is a navigation tree of its own: its chats, Settings and + go to the root stack beside it.
   const beside = useBeside();
+  const openKey = useBesideOpenKey();
   const root = useMemo(
     () => ({
       settings: beside?.settings ?? (() => own.navigate("Settings")),
@@ -136,8 +138,9 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     }),
     [beside, own],
   );
-  // Beside the chat on iOS the list draws its own bars (BesideBars.tsx), and iOS's bar over it stays empty and hidden.
-  const ownBars = Platform.OS === "ios" && beside !== null;
+  // Beside the chat (wide split or swipe-aside drawer) the list draws its own bars (BesideBars.tsx), keeping its controls
+  // cleanly inside its pane on normal iPhones, folded/unfolded Duo, iPad, and Android alike.
+  const ownBars = beside !== null;
   const [typed, setTyped] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const query = queryOf(typed);
@@ -147,10 +150,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const state = useHubSelect((store) => chatsState(store, query !== "" || shownQuery !== ""), shallowEqual) ?? chatsState(session.state, query !== "" || shownQuery !== "");
   const { found, asking, failed: findFailed } = useFound(session, query, findShown(state.hub));
   const noBots = state.projects !== undefined && Object.keys(state.projects).length === 0;
-  // A link's filter (Open Approvals: Needs You), each time it's opened.
+  // A link's filter (Open Approvals: Needs You), each time it's opened. Clear any active search query so the filter shows instead of stale results.
   const asked = beside === null ? route.params : beside.asked;
   useEffect(() => {
-    if (!noBots && asked?.filter !== undefined) setFilter(asked.filter);
+    if (!noBots && asked?.filter !== undefined) {
+      setTyped("");
+      setFilter(asked.filter);
+    }
   }, [asked?.filter, asked?.at, noBots]);
   const refreshing = useRefreshing(state.projects, state.hub.phase);
   // The list's stack holds the open row (App.tsx ChatsHome), so a touch on its bars closes it too. Leaving the list
@@ -221,9 +227,8 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   }, [newBuild.newest, newBuild.store]);
   // In the title where it fits between the bar's buttons; else (the folded Duo, which has no title, the unfolded Duo's
   // narrow list pane, a small phone, a large text size) in a capsule over the list's foot.
-  const winWidth = useWindowWidth();
+  const listWidth = usePaneWidth();
   const winFontScale = useFontScale();
-  const listWidth = beside === null ? winWidth : (splitOf(winWidth)?.list ?? winWidth);
   const inTitle = strip === undefined && titleFits(listWidth, winFontScale);
   const buildTitle = inTitle && titleWord === undefined ? build : undefined;
   // The capsule stays until tapped, so the list's foot makes room for it: its height and the gaps above and
@@ -235,8 +240,11 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
   const [capsuleHeight, setCapsuleHeight] = useState(0);
   // Over the safe area, which the list's own inset already leaves: the bar under the capsule (its own inset leaves only
   // part of it: the last row ended 2 pt into the capsule without this), the capsule and a gap under and over it.
-  // Beside the chat on iOS, its own bottom bar (BesideBars.tsx) stands under it, and the list already ends over that bar.
-  const insetBottom = useSafeAreaInsets().bottom;
+  // Beside the chat, its own bars float over the scroll view with soft edge fades, so the list pads for them directly.
+  const insets = useSafeAreaInsets();
+  const insetBottom = insets.bottom;
+  const ownTopPad = besideTopBar(insets.top);
+  const ownBottomPad = noBots ? bottomPad(insetBottom) : besideBottomBar(insetBottom);
   const capsuleAbove = ownBars ? besideBottomBar(insetBottom) - insetBottom : strip === undefined && bottomBar ? BOTTOM_BAR : 0;
   const capsuleRoom = wantsCapsule && capsuleHeight > 0 ? (ownBars ? 0 : capsuleAbove) + capsuleHeight + 2 * space.md : 0;
   // A tap on the word opens Settings, whose Update section says what happened (UpdateFleetd.tsx), as the avatar does.
@@ -413,9 +421,10 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
     const [read, ...rest] = rowActions(row, pin);
     return [read, ...dismissItem(row), ...rest, sectionMenus.moveItem(row), hideItem(row), archiveItem(row)];
   };
+  const { events, glideSpeed } = useMemo(trackGlide, []);
   // What a row does, as the list is now: one object for good, so a row draws again only when its own chat changed.
-  const rowActs = useRef<RowActs>({ open: () => undefined, pin, menu: () => [] });
-  rowActs.current = { open: (key, messageId) => open(key, messageId), pin, menu: holdActions };
+  const rowActs = useRef<RowActs>({ glideSpeed, open: () => undefined, pin, menu: () => [] });
+  rowActs.current = { glideSpeed, open: (key, messageId) => open(key, messageId), pin, menu: holdActions };
   // A change to the sections the hub refused is taken back: a quiet line over the list says why, for a while.
   const [refused, setRefused] = useState<string>();
   useEffect(
@@ -559,12 +568,12 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         ) : line.t === "found" ? (
           <FoundRow item={line.item} bot={state.projects?.[line.item.key]?.title ?? ""} onReport={root.report} />
         ) : (
-          <SwipingChat row={line.row} open={beside?.openKey === line.row.key} acts={rowActs} />
+          <SwipingChat row={line.row} open={openKey === line.row.key} acts={rowActs} />
         );
       if (!animateList || !arrived.has(line.key)) return inner;
       return <Animated.View entering={rowIn(reduce)}>{inner}</Animated.View>;
     },
-    [t.secondary, paired.hub, state.projects, beside?.openKey, animateList, arrived, reduce, root],
+    [t.secondary, paired.hub, state.projects, openKey, animateList, arrived, reduce, root],
   );
   const list = (
     <Animated.FlatList
@@ -580,15 +589,19 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
         if (perfOn) listDrawn(lines.length);
       }}
       contentInsetAdjustmentBehavior="automatic"
-      // Its own bars beside the chat lay it out between them: nothing of the window's edge is over it to make room for.
-      {...(ownBars ? { contentInsetAdjustmentBehavior: "never" as const } : {})}
-      {...(capsuleRoom === 0 ? {} : { contentContainerStyle: { paddingBottom: capsuleRoom } })}
+      // Its own bars beside the chat float over the scroll view with soft edge fades: pad the scroll content to clear them.
+      {...(ownBars
+        ? { contentInsetAdjustmentBehavior: "never" as const, contentContainerStyle: { paddingTop: ownTopPad, paddingBottom: ownBottomPad + capsuleRoom, flexGrow: 1 } }
+        : capsuleRoom === 0
+          ? {}
+          : { contentContainerStyle: { paddingBottom: capsuleRoom } })}
       // No scroll bar, on any device: beside the chat (the Duo unfolded) it stood as a grey rule between the list and
       // the buttons' column.
       showsVerticalScrollIndicator={false}
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
       onScrollBeginDrag={swiped.close}
+      {...events}
       {...(animateList ? { itemLayoutAnimation: rowMove } : {})}
       refreshControl={
         <RefreshControl
@@ -597,6 +610,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             haptics.tap();
             refreshing.start(() => session.refresh());
           }}
+          progressViewOffset={ownBars ? ownTopPad : undefined}
           tintColor={t.secondary}
         />
       }
@@ -622,13 +636,13 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
               {refused}
             </Text>
           )}
-          {Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
+          {!ownBars && Platform.OS === "android" && query === "" && all !== undefined && all.length > 0 ? <Filters choices={choices} value={filter} onChange={pick} counts={counts} /> : null}
           {searching && lines.length > 0 && (findFailed || found?.indexing === true) ? (
             <Text style={[type.footnote, styles.slow, { color: t.secondary }]} accessibilityLiveRegion="polite">
               {findFailed ? "Couldn’t search older messages, reports and files. Try again in a moment." : "Older messages, reports and files are still being made searchable."}
             </Text>
           ) : null}
-          {split.grid.length === 0 ? null : <PinnedGrid rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
+          {split.grid.length === 0 ? null : <PinnedGrid glideSpeed={glideSpeed} rows={split.grid} arrived={pinArrived} onOpen={(row) => open(row.key)} menu={holdActions} label={rowLabel} />}
         </>
       }
       // Every chat pinned: the grid is the list, with nothing under it.
@@ -641,6 +655,7 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
       {Platform.OS === "ios" && !ownBars && meIcon === undefined ? <MeImage initial={me.initial} photo={photo} dark={t.dark} onImage={onMeImage} /> : null}
       {ownBars ? (
         <View style={styles.fill}>
+          {list}
           <BesideTop
             initial={me.initial}
             label={me.label}
@@ -655,12 +670,12 @@ export function Chats({ navigation, route }: NativeStackScreenProps<ChatsParams,
             onMe={openSettings}
             onNew={noBots ? undefined : root.newChat}
           />
-          {list}
           {noBots ? null : <BesideBottom
             filters={filterItems(choices, filter)}
             filtered={filter !== "all"}
             filterLabel={filterLabel(filter)}
             onPick={pick}
+            search={typed}
             onSearch={setTyped}
             onFocus={() => {
               swiped.close();
@@ -975,8 +990,31 @@ const rowActions = (row: ChatRow, pin: (row: ChatRow) => void): readonly [MenuIt
 /** The swiped row's symbols: the menu's, filled, as Messages' circles draw them. */
 const FILLED: Partial<Record<IconName, IconName>> = { read: "readFill", unread: "unreadFill", pin: "pinned", unpin: "unpinFill", mute: "muteFill", unmute: "unmuteFill" };
 
+// iOS reports velocity at release only. Measure the glide itself in points per second, without
+// rendering on scroll. The last sample also covers a touch that arrives just after momentum-end
+// (when bouncing, ScrollView can send those two events in reverse order).
+function trackGlide() {
+  let y = 0;
+  let time = 0;
+  let speed = 0;
+  let until = 0;
+  const events = Platform.OS === "ios" ? {
+    scrollEventThrottle: 16,
+    onScroll: (e: ScrollEvent) => {
+      const next = e.nativeEvent.contentOffset.y;
+      if (e.timeStamp > time && next !== y) speed = 1000 * (next - y) / (e.timeStamp - time);
+      y = next;
+      time = e.timeStamp;
+    },
+    onMomentumScrollBegin: () => { until = Infinity; },
+    onMomentumScrollEnd: () => { until = performance.now() + 32; },
+  } : {};
+  return { events, glideSpeed: () => performance.now() < until ? speed : undefined };
+}
+
 /** What a row does: open its chat, pin it, and what its hold menu offers. */
 interface RowActs {
+  readonly glideSpeed: () => number | undefined;
   readonly open: (key: Key, messageId?: string) => void;
   readonly pin: (row: ChatRow) => void;
   readonly menu: (row: ChatRow) => readonly MenuItem[];
@@ -995,6 +1033,7 @@ const sameSwipingChat = (a: { row: ChatRow; open: boolean; acts: object }, b: ty
  */
 const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row: ChatRow; open: boolean; acts: { readonly current: RowActs } }) {
   const t = useTheme();
+  const ground = useDrawerListGround() ?? t.bg;
   // Opening and pinning go through the list as it is now, which a row drawn earlier doesn't hold.
   const onPress = () => latest.current.open(row.key);
   const [read, pin, mute] = rowActions(row, (r) => latest.current.pin(r));
@@ -1007,8 +1046,9 @@ const SwipingChat = memo(function SwipingChat({ row, open, acts: latest }: { row
         <HoldMenu
           items={latest.current.menu(row)}
           radius={ROW_RADIUS}
-          color={t.bg}
+          color={ground}
           onPress={tap(onPress)}
+          glideSpeed={latest.current.glideSpeed}
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityState={{ selected: open }}
@@ -1036,6 +1076,7 @@ const rowLabel = (row: ChatRow): string => {
 
 function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   const t = useTheme();
+  const inDrawer = useDrawerListGround() !== undefined;
   const now = useNow();
   // What waits, "Working…", the status line, the newest message, its agents at work, else Idle (shared/rowLine.ts);
   // empty, its place held by `bottom`'s height, only until its newest messages are read.
@@ -1048,7 +1089,7 @@ function ChatRowFace({ row, open = false }: { row: ChatRow; open?: boolean }) {
   return (
     <View style={styles.row}>
       {/* Open beside the list: a faint rounded box inset from the edges, not a slab across the row. */}
-      {open ? <View pointerEvents="none" style={[styles.open, { backgroundColor: t.fillQuiet }]} /> : null}
+      {open ? <View pointerEvents="none" style={[styles.open, { backgroundColor: inDrawer ? t.accentSoft : t.fillQuiet }]} /> : null}
       <Avatar name={row.project.title} size={AVATAR} picture={row.project} bot={bot} />
       <View style={styles.body}>
         <View style={[styles.top, big && styles.topStacked]}>

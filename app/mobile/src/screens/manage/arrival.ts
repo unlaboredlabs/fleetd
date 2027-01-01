@@ -11,9 +11,9 @@ type Sheet = NativeStackNavigationProp<RootParams, "NewProject">;
 /** A sheet's slide down, after which a screen can be pushed: a sheet that goes gets no transitionEnd of its own. */
 export const SHEET_GONE_MS = 600;
 
-/** Closes the sheet, then opens `key`'s chat. */
-export const closeThenOpen = (navigation: Sheet, key: Key): void => {
+/** Closes the sheet, then opens `key`'s chat (using `open` when beside the list so it swaps cleanly and closes the drawer). */
+export const closeThenOpen = (navigation: Sheet, key: Key, open?: (key: Key) => void): void => {
   Keyboard.dismiss();
   navigation.goBack();
-  setTimeout(() => navigation.navigate("Chat", { key }), SHEET_GONE_MS);
+  setTimeout(() => (open !== undefined ? open(key) : navigation.navigate("Chat", { key })), SHEET_GONE_MS);
 };

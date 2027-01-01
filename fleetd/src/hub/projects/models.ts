@@ -11,7 +11,8 @@ import type { AiCompany, AiModel, AiModelsEntry, AiModelsGetOutput, AiPickPart }
 import {
   aiModel,
   type AiCatalogModel,
-  catalogOf,
+  antigravityRefusal,
+  catalogs,
   COMPANIES,
   companyOf,
   enabledOf,
@@ -110,10 +111,7 @@ export const switches = (hub: Hub) =>
 /** Every company's whole list now: what its live list serves, else fleetd's own, and the IDs a person added. */
 export function allModels(hub: Hub, served: ServedModels = cachedServed(hub)): AiCatalogModel[] {
   const custom = switches(hub).custom();
-  return COMPANIES.flatMap((c) => {
-    const set = served[c];
-    return catalogOf(c, set === undefined ? undefined : [...set], custom);
-  });
+  return catalogs(COMPANIES, served, custom);
 }
 
 /** The added endpoints' models that are on (../connections), as the pickers and Auto may use them: none unless a machine
@@ -354,6 +352,8 @@ export function register(tools: Registry): void {
     const why = validModelId(company, model);
     if (why !== undefined) throw new ToolError("invalid", `Not added: ${why}`, "Type the provider's own model ID.");
     const served = await refreshServed(hub);
+    const refused = antigravityRefusal(model, served);
+    if (refused) throw new ToolError("invalid", `${refused}.`, "Choose another model.");
     const listed = allModels(hub, served).find((m) => m.id === model);
     if (listed !== undefined && listed.custom !== true) {
       switches(hub).set(model, true);

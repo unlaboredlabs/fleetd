@@ -201,8 +201,10 @@ jobs:
   mobile:
     # A Release build for the iOS simulator, its Notification Service and Share extensions embedded, signed to run
     # locally (no team: the keychain needs its entitlements even on a simulator), the JavaScript bundled in. A manual
-    # run with a Metro address builds Debug instead, which loads the JavaScript from there. First, the notification
-    # extension's crypto against the hub's sealed boxes, the share extension's decisions and the Shortcuts actions'.
+    # run with a Metro address builds Debug instead, which loads the JavaScript from there. It compiles what is new
+    # since main's last run, whose compiled files (Xcode's compilation cache, .github/release/ios-build.sh) are kept as an
+    # artifact for three days: in the repository's caches they would be pushed out before the next night. First, the notification extension's crypto against the
+    # hub's sealed boxes, the share extension's decisions and the Shortcuts actions'.
     # Its name is an after-merge check in .fleetd/train.json: rename them in one PR.
     name: mobile (ios)
     if: ${{ (inputs.only || 'all') != 'links' && inputs.only != 'screens' && inputs.only != 'properties' }}
@@ -217,6 +219,9 @@ jobs:
     # and that app runs letterboxed, phone-sized, on the iPhone Duo unfolded. The SDK step below holds it there.
     runs-on: xcode-27
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read # last night's compiled files
     env:
       METRO: ${{ inputs.metro }}
       CONFIGURATION: ${{ inputs.metro != '' && 'Debug' || 'Release' }}
@@ -230,6 +235,26 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
+      # Only from this repository's main: another branch's or a fork's run may name an artifact the same. With none, or
+      # one that doesn't unpack, everything is compiled.
+      - name: Last night's compiled files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kept="$RUNNER_TEMP/kept.zip"
+          fetch() {
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ios-simulator-compiled-2&per_page=100" --jq '
+              [.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
+                and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].id // empty') || return
+            [ -n "$id" ] || return
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$kept" || return
+            unzip -p "$kept" | tar --zstd -xf - -C "$GITHUB_WORKSPACE"
+          }
+          if ! fetch; then
+            echo "::warning::No kept build to start from: everything is compiled."
+            rm -rf "$GITHUB_WORKSPACE/.xcode-cas"
+          fi
+          rm -f "$kept"
       - name: Extension crypto
         run: |
           swiftc -O plugins/notification-service/Sealed.swift plugins/notification-service/Payload.swift \
@@ -247,14 +272,18 @@ jobs:
             -o "$RUNNER_TEMP/actions-test"
           "$RUNNER_TEMP/actions-test"
       - run: npm ci --no-audit --no-fund
+      # The pods' downloads, as main's archive saved them (.github/actions/mobile-ios-cache): only read here.
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/Library/Caches/ReactNative
+          key: ios-pods-${{ hashFiles('app/mobile/package-lock.json') }}
       # Installs the pods too.
       - run: npx expo prebuild --platform ios --clean
       - name: Build
         run: |
-          set -o pipefail
-          xcodebuild -workspace ios/fleetd.xcworkspace -scheme fleetd -configuration "$CONFIGURATION" \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build | tail -n 200
+          ../../.github/release/ios-build.sh simulator "$CONFIGURATION" CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
           app=build/Build/Products/$CONFIGURATION-iphonesimulator/fleetd.app
           appex=$app/PlugIns/FleetdNotifications.appex
           test -x "$appex/FleetdNotifications" || { echo "::error::the app has no Notification Service Extension"; exit 1; }
@@ -286,6 +315,20 @@ jobs:
           path: ${{ runner.temp }}/fleetd-ios-simulator.zip
           if-no-files-found: error
           retention-days: 14
+      # For the next night. No secret is in this job.
+      - name: Pack the compiled files
+        id: pack
+        if: github.ref == 'refs/heads/main' && inputs.metro == ''
+        continue-on-error: true
+        run: tar --zstd -cf "$RUNNER_TEMP/ios-simulator-compiled.tzst" -C "$GITHUB_WORKSPACE" .xcode-cas
+      - if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-compiled-2
+          path: ${{ runner.temp }}/ios-simulator-compiled.tzst
+          compression-level: 0
+          retention-days: 3
 
   ios-screens:
     # The phone app's screens on iOS simulators, by hand (only: screens), for judging a phone change while no agents'

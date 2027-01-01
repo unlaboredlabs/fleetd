@@ -54,7 +54,7 @@ test("a breaker probe bypasses its own pause but waits for an agent slot", async
   await kit.t.sweep();
   await kit.t.startsRecorded();
   expect(meter.gate(project.machineId)).toBeDefined();
-  expect(kit.ports.sends).toMatchObject([{ thread: probe.threadRef!, id: usageContinueId(probe.threadRef!, since) }]);
+  expect(kit.ports.sends).toMatchObject([{ thread: probe.threadRef!, id: usageContinueId(probe.threadRef!, since), message: "Continue where you left off." }]);
   kit.hub.shutdown.abort();
 });
 

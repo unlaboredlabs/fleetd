@@ -24,7 +24,7 @@ import type {
 import { redact } from "../../shared/redact.ts";
 import type { Run } from "../reviews/plan.ts";
 import { isoMs, parseMs } from "../store/time.ts";
-import { askedToMerge, BLOCKED_PREFIX, heldFor } from "../train/notes.ts";
+import { askedToMerge, BLOCKED_PREFIX, heldFor, RULES_HELD } from "../train/notes.ts";
 import { TERMINAL_STATES } from "../train/states.ts";
 import { clip, TRAIN_CONTEXT } from "../train/text.ts";
 import type { GhCheck, GhFile, GhPull } from "./shapes.ts";
@@ -94,19 +94,29 @@ export function checkState(c: GhCheck): [string, ChecksState] | undefined {
   return [name, state];
 }
 
+/** True when a completed check run didn't run (skipped or never started) rather than passing or failing. */
+const isDidntRun = (c: GhCheck): boolean => {
+  if (c.__typename === "StatusContext" || (c.state != null && c.status == null)) return false;
+  if ((c.status ?? "").toLowerCase() !== "completed") return false;
+  const s = (c.conclusion ?? "").toUpperCase();
+  return s === "SKIPPED" || s === "NOT_STARTED";
+};
+
 export function checksSummary(checks: GhCheck[]): ChecksSummary {
   let passed = 0;
   let failed = 0;
   let pending = 0;
+  let notRun = 0;
   for (const c of checks) {
     const s = checkState(c)?.[1];
     if (s === undefined) continue;
-    if (s === "passing") passed++;
+    if (isDidntRun(c)) notRun++;
+    else if (s === "passing") passed++;
     else if (s === "failing") failed++;
     else pending++;
   }
   const state: ChecksState = failed > 0 ? "failing" : pending > 0 ? "pending" : passed > 0 ? "passing" : "none";
-  return { state, passed, failed, pending };
+  return notRun > 0 ? { state, passed, failed, pending, notRun } : { state, passed, failed, pending };
 }
 
 const optText = (s: string | null | undefined, max: number) =>
@@ -232,13 +242,14 @@ const SCREENS = `${BLOCKED_PREFIX}checked on screens: `;
 export function queue(change: Change, length: number, canMerge = false): PrQueue {
   const held = change.state === "needs_rebase" || change.state === "ci_failed" || change.state === "refused";
   const out: PrQueue = { changeId: change.changeId, state: change.state, length };
-  if (change.position !== undefined) out.position = change.position;
-  if (change.mergeRule !== undefined) out.mergeRule = clip(change.mergeRule, 500);
   const waits = heldFor(change);
+  if (change.position !== undefined && waits !== "rules") out.position = change.position;
+  if (change.mergeRule !== undefined) out.mergeRule = clip(change.mergeRule, 500);
   if (waits !== undefined) out.heldFor = waits;
   if (canMerge) out.canMerge = true;
   if (askedToMerge(change) && !TERMINAL_STATES.includes(change.state)) out.askedBy = change.mergeAsked!.by;
   if (held && change.lastError !== undefined) out.reason = clip(redact(change.lastError), 2000);
+  else if (waits === "rules") out.reason = clip(redact(change.lastError!.slice(RULES_HELD.length)), 2000);
   // A PR the train holds back says why: its label, a person's approval, or a review limit choice.
   else if ((change.state === "ready" || waits === "review") && change.lastError?.startsWith(HELD)) {
     out.reason = clip(redact(change.lastError.slice(HELD.length)), 2000);

@@ -72,6 +72,12 @@ beforeAll(() => {
         return answer(request, { total_count: 2, check_runs: runs }, `runs-${m[1]}-${page}`, page === 1 ? { link: next } : {});
       }
       m = /^\/repos\/acme\/web\/commits\/([0-9a-f]{40})\/status$/.exec(url.pathname);
+      if (m && m[1] === sha(5, 1)) {
+        const second = url.searchParams.has("page");
+        const next = `<${server.url.origin}${url.pathname}?per_page=100&page=2>; rel="next"`;
+        const status = second ? { context: "build", state: "failure" } : { context: "lint", state: "success" };
+        return answer(request, { sha: m[1], statuses: [status] }, status.context, second ? {} : { link: next });
+      }
       if (m) return answer(request, { state: "success", statuses: [{ context: "lint", state: "success" }] }, `status-${m[1]}`);
       if (url.pathname === "/repos/acme/web/rules/branches/main") return answer(request, [], "rules");
       return Response.json({ message: "Not Found" }, { status: 404 });
@@ -119,6 +125,16 @@ test("a read asks again with its ETag: unchanged is a 304 GitHub doesn't count, 
   expect(asked.at(-1)).toMatchObject({ ifNoneMatch: null, auth: "Bearer ghs_two" });
   // A write is never conditional, nor kept.
   expect(kept.size).toBe(2);
+});
+
+test("a landing commit reads every page of both check runs and commit statuses, even on a 304", async () => {
+  const github = trainGithub(async () => client());
+  await expect(github.checks(service, "t1", REPO, sha(6, 1), "main", true)).rejects.toThrow("requested commit");
+  for (let i = 0; i < 2; i++) {
+    const { runs, statuses } = await github.checks(service, "t1", REPO, sha(5, 1), "main", true);
+    expect(runs.map((r) => r.name)).toEqual(["ci-1", "ci-2"]);
+    expect(statuses.map((s) => s.state)).toEqual(["success", "failure"]);
+  }
 });
 
 test("GitHub's spent rate limit is the train's to wait for: never a refusal, never read as no rules, with the time it lifts", async () => {

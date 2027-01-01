@@ -63,8 +63,11 @@ export function asFinding(f: StoredFinding): ReviewFinding {
 export function evaluateRound(verdicts: readonly LaneVerdict[], earlier: readonly StoredFinding[], run?: Run) {
   const merged: Merged[] = [];
   const open = earlier.filter(f => f.bucket === "must");
-  const answers = verdicts.map(v => new Map(v.resolved?.map(a => [a.id, a.status])));
-  const incomplete = verdicts.filter((v, i) => (v.resolved?.length ?? 0) !== open.length || open.some(f => {
+  const openIds = new Set(open.map(f => f.id));
+  // Keep unlisted "open" answers in the count: there's no finding to carry forward for them.
+  const relevant = verdicts.map(v => v.resolved?.filter(a => openIds.has(a.id) || a.status === "open") ?? []);
+  const answers = relevant.map(list => new Map(list.map(a => [a.id, a.status])));
+  const incomplete = verdicts.filter((_, i) => relevant[i]!.length !== open.length || open.some(f => {
     const status = f.id && answers[i]!.get(f.id);
     return status !== "open" && status !== "fixed" && status !== "note";
   })).map(v => v.taskId);

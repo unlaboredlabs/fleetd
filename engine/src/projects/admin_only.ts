@@ -1,5 +1,5 @@
 // Only the workspace's owners and admins change a bot's safety settings or delete it (the hub's hub/api/bot_admin.ts):
-// approval mode, who merges and how, its max agents, the card it pays with, its automations, and removing it.
+// approval mode, who merges and how, how changes land, its max agents, the card it pays with, its automations, and removing it.
 // Members keep everything else. One rule, no role per bot:
 // - A person's own key: their role in People is owner or admin (the role, not the device's grant,
 //   which the role caps).
@@ -65,7 +65,7 @@ async function guarded(tx: Tx, tool: ToolName, input: unknown): Promise<{ settin
       return { setting: "approvals", bot: at() };
     case "project_settings_set":
       if (set("ownMachinesOnly")) return { setting: "placement", bot: at() };
-      return set("merges", "mergeRules", "mergeMode", "upToDateOff") ? { setting: "merges", bot: at() } : undefined;
+      return set("merges", "mergeRules", "mergeMode", "upToDateOff", "landing") ? { setting: "merges", bot: at() } : undefined;
     case "project_set":
       return set("merges", "mergeMode") ? { setting: "merges", bot: at() } : set("cheapHelpers") ? { setting: "models", bot: at() } : undefined;
     case "project_card_set":

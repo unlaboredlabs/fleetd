@@ -21,7 +21,7 @@ const loggedOut = { runner: "claude", supported: ">=2", versionOk: true, login: 
 const followUps = ["Check the delay", "Fix it", "Tell me when it's verified", "Keep going until then"];
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a 503 recovery carries only the interrupted messages, as often as it takes, without authority: %s", async (outcome) => {
+test.each(["managed", "stop", "exhaust", "restart", "newer", "answered", "joined", "stale", "steer", "next", "pending", "offline", "reconnect", "timeout", "refused", "uncertain"])("a recovery carries only the interrupted messages, as often as it takes, without authority: %s", async (outcome) => {
   const inputs = outcome === "joined" ? ["Check the queue", ...followUps] : followUps;
   const fixture = testHub();
   const { clock } = fixture;
@@ -66,8 +66,9 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale",
   };
   const failed = async (runId: string, reason = "overloaded") => {
     status("failed", runId);
+    const error = outcome === "managed" ? { class: "managed", message: "saving failed" } : { class: reason, message: "HTTP 503: upstream reset before headers" };
     events(hub).append({ ...project, ...thread, at: at(), type: "thread.failed", summary: "503", data: {
-      runId, endCause: "failed", error: { class: reason, message: "HTTP 503: upstream reset before headers" },
+      runId, endCause: "failed", error,
     } });
     await tick();
   };
@@ -198,7 +199,7 @@ test.each(["stop", "exhaust", "restart", "newer", "answered", "joined", "stale",
       await tick();
       expect(leads(hub).wakes.pending(project)).toBe(true);
       expect(events(hub).page(0).events.filter((event) => event.type === "chat.activity").map((event) => event.summary)).toEqual([
-        expect.stringContaining("isn't answering. The bot keeps trying and goes on by itself once it does."),
+        expect.stringContaining(outcome === "managed" ? "fleetd couldn't save this step or reach the model" : "isn't answering. The bot keeps trying and goes on by itself once it does."),
       ]);
       expect(chatState(hub, project).waitEndedNotice).toBeUndefined();
       expect(chatState(hub, project).waitEndedAt).toBeUndefined();

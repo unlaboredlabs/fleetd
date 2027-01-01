@@ -5,21 +5,22 @@ import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { claude } from "../../src/managed/driver/claude.ts";
 import type { Operations } from "../../src/managed/driver/operations.ts";
+import { CUT, endOf, LONG, OLD, SESSION } from "../../src/managed/vm/check/programs/resumed.ts";
 import { tempHome } from "../helpers.ts";
 
 const REAL = readFileSync(join(import.meta.dir, "../fixtures/claude-sessions/2.1.314-tool-changed.jsonl"), "utf8");
-const homes = [tempHome(), tempHome()];
+const homes = [tempHome(), tempHome(), tempHome()];
 afterAll(() => homes.forEach((home) => home.done()));
 
 /** A program's home, and the conversation as the service has it after each save. */
-function program(n: number, saved = "") {
+function program(n: number, saved = "", sessionId = "s1", cwd = "/home/fleetd/src/app") {
   const home = realpathSync(homes[n]!.dir);
   const its = { saved, from: [] as number[] };
   const talk = async (at: number, bytes: Uint8Array) => {
     its.from.push(at);
     its.saved = Buffer.concat([Buffer.from(its.saved).subarray(0, at), bytes]).toString();
   };
-  const start = { sessionId: "s1", cwd: "/home/fleetd/src/app", program: "claude", args: [], env: {}, transcript: "", files: [] };
+  const start = { sessionId, cwd, program: "claude", args: [], env: {}, transcript: "", files: [] };
   const conversation = claude.prepare(start, "", "").conversation(home, (lines) => lines, { talk } as unknown as Operations);
   return { home, its, conversation, save: async () => (await conversation.snapshot(undefined))(true) };
 }
@@ -50,4 +51,17 @@ test("it is given its conversation without its saved tools, and the next save ha
   appendFileSync(join(plain.home, file), said(3));
   await plain.save();
   expect(plain.its.from).toEqual([Buffer.byteLength(its.saved)]);
+});
+
+// The real program goes on from it in the machine image's check (src/managed/vm/check/programs/resumed.ts).
+test("given only the end of a long conversation, whose first message names one that isn't there, its saved tools are out of that too", async () => {
+  const end = endOf(LONG, CUT).toString();
+  const [name, first] = end.split("\n");
+  expect(end.includes(`"uuid":"${(JSON.parse(first!) as { parentUuid: string }).parentUuid}"`)).toBe(false);
+  expect(end).toContain(OLD);
+  const { home, conversation } = program(2, end, SESSION, "/home/fleetd/work/claude-long");
+  await conversation.restore(Buffer.from(end));
+  const given = readFileSync(join(home, JSON.parse(name!) as string), "utf8");
+  expect(given).not.toContain(OLD);
+  expect(given.startsWith(`${first}\n`)).toBe(true);
 });

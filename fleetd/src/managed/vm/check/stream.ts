@@ -5,7 +5,7 @@
 //
 // The ends are stand-ins: each says whose it is and then echoes; the program is bun. When its walls are done the
 // machine keeps serving the stream, so ./run.ts can ask the same over the machine's real port.
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { PassThrough } from "node:stream";
 import type { PairName, Secret, Target } from "../../../shared/managed/machine.ts";
@@ -150,6 +150,22 @@ await wall("a pair whose boxes died is no longer named, and the next making repl
   same([await s.ask({ ask: "pairs" }), rooms.get("c/1")?.closed], [[a1, b1, c2], true], "the pairs after it, and the dead one's ends");
   same((await output(all.get("c")!.command.command(["echo", "here"]))).out, "here", "a command in the new pair");
   same(await s.ask({ ask: "end", ...c2 }), true, "its end");
+});
+
+await wall("a pair of which a box died goes by itself, but not while the service has a channel to it", async () => {
+  const c3 = { agent: "c", make: 3 };
+  same(await s.ask({ ask: "make", ...c3, program: stand.name, disk: "d" }), true, "a third agent");
+  const saving = s.open({ ...c3, to: "hands" });
+  saving.on("error", () => {}).resume();
+  writeFileSync(`${GROUPS}/c/keep/cgroup.kill`, "1");
+  for (const end = Date.now() + 5000; all.get("c")!.stands() && Date.now() < end; ) await Bun.sleep(5);
+  same(await s.ask({ ask: "pairs" }), [a1, b1], "the pairs once its first processes are gone");
+  await Bun.sleep(500);
+  same([rooms.get("c/3")?.closed, existsSync(`${GROUPS}/c`)], [false, true], "its ends and its group while a channel is open");
+  saving.destroy();
+  for (const end = Date.now() + 5000; all.get("c") && Date.now() < end; await Bun.sleep(50)) await s.ask({ ask: "pairs" });
+  same([rooms.get("c/3")?.closed, existsSync(`${GROUPS}/c`), all.get("c")], [true, false, undefined], "its ends, its group and the pair after that");
+  same(await s.ask({ ask: "pairs" }), [a1, b1], "the others");
 });
 
 await wall("a newer stream takes the older one's place", async () => {

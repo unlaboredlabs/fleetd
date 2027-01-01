@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkedFile, checkSockets, expectedSupervisor, runtime, supervisorCheck, verifiedHelper, watchHelper } from "../../src/managed/driver/grok-helper.ts";
+import { checkedFile, checkSockets, Ending, expectedSupervisor, runtime, supervisorCheck, verifiedHelper, watchHelper } from "../../src/managed/driver/grok-helper.ts";
 
 test("only the exact pinned Grok supervisor request is accepted, once per program", () => {
   const words = expectedSupervisor("2", "grok-4.7");
@@ -46,26 +46,47 @@ test("Grok refuses files and links at either socket and a changed or linked help
         rmSync(path);
       }
     }
+    const mkdtemp = spyOn(await import("node:fs/promises"), "mkdtemp").mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+    try {
+      await expect(verifiedHelper(home)).rejects.toThrow("disk is full");
+    } finally {
+      mkdtemp.mockRestore();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-for (const crash of ["program", "helper"]) {
-  test(`a Grok ${crash} crash ends both processes`, async () => {
+test("a killed Grok whose output is still being read when its helper's wait is over is reported as killed", async () => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  const ending = new Ending(() => child);
+  child.kill("SIGKILL");
+  await exited;
+  ending.fail("Grok Build’s helper stopped unexpectedly.", 1);
+  await Bun.sleep(50);
+  ending.exited();
+  expect(ending.why).toBeUndefined();
+});
+
+for (const crash of ["program", "helper", "program, its helper's end seen first"]) {
+  test(`a Grok crash of the ${crash} ends both processes, and says which it was`, async () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
     const helper = Bun.spawn([process.execPath, "-e", 'console.log("listening unix:///home/fleetd/.grok/agent-host/helper.sock"); setInterval(() => {}, 1000)'], { stdio: ["ignore", "pipe", "ignore"] });
     try {
-      let failure: string | undefined;
+      const ending = new Ending(() => child);
+      child.once("exit", () => ending.exited());
       let ready = 0;
       await watchHelper(child, helper, () => {
         ready++;
         (crash === "program" ? child : helper).kill("SIGKILL");
-      }, why => { failure = why; child.kill(); });
+      }, ending.fail);
+      if (crash.startsWith("program,")) child.kill("SIGKILL");
       await exited;
       expect(ready).toBe(1);
-      expect(failure).toBe(crash === "helper" ? "Grok Build’s helper stopped unexpectedly." : undefined);
+      expect(ending.why).toBe(crash === "helper" ? "Grok Build’s helper stopped unexpectedly." : undefined);
+      expect(child.signalCode).toBe(crash === "helper" ? "SIGTERM" : "SIGKILL");
       expect(helper.signalCode).toBe("SIGKILL");
     } finally {
       child.kill();

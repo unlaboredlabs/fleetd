@@ -1,9 +1,10 @@
 # What an Android build of app/mobile needs besides Node: Java, Gradle with its caches, and ccache, which keeps the
-# compiled C and C++ (React Native's libraries and the app's own glue, for each processor type). One action, so ci.yml's
-# `mobile (android)` and mobile-release.yml's `android` compile alike and one finds what the other compiled.
+# compiled C and C++ (React Native's libraries and the app's own glue, for each processor type). The JavaScript files
+# Metro has transformed travel in ccache's folder. One action, so ci.yml's `mobile (android)` and mobile-release.yml's
+# `android` compile alike and one finds what the other compiled.
 #
 # Read only unless `save` is true, which it is for ci.yml on main alone: that job holds no secret, so a release restores
-# nothing but main's work (GitHub keeps a pull request's caches from main's runs too). Both tools look a result up by
+# nothing but main's work (GitHub keeps a pull request's caches from main's runs too). Each tool looks a result up by
 # what made it, so an entry of other inputs is as safe as an exact one, and one that is missing only makes the build
 # slower. ccache itself failing to install does too: the build then compiles without it.
 #
@@ -11,14 +12,14 @@
 # is saved for a commit that changes none. An entry per commit filled the repository's 10 GB of caches and pushed out
 # the others.
 name: Android build's tools and caches
-description: Java, Gradle and ccache for app/mobile's Android build, with their caches
+description: Java, Gradle, ccache and Metro's cache for app/mobile's Android build
 inputs:
   save:
-    description: Whether Gradle's caches may be saved (ccache's entry is the job's to save)
+    description: Whether Gradle's caches may be saved (the compiled files' entry, .ccache, is the job's to save)
     default: "false"
 outputs:
   key:
-    description: ccache's key
+    description: The compiled files' key
     value: ${{ steps.ccache.outputs.cache-primary-key }}
   hit:
     description: true when that very entry was restored
@@ -65,9 +66,18 @@ runs:
         path: .ccache
         key: ccache-android-${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/actions/mobile-android/action.yml') }}
         restore-keys: ccache-android-
-    # The entry holds the counts of the run that made it.
+    # The entry holds the counts of the run that made it. Metro reads the restored files and writes all it used to a
+    # folder of its own, which is what a saving job keeps: nothing that is no longer used stays. Its own keys miss two
+    # things, so the folder's name has them: the version of every package that transforms, and an image's other sizes
+    # (@2x), whose hashes are written into the image's module. File names count (hashFiles leaves them out): a size
+    # renamed to @2x.ios is gone from Android.
     - shell: bash
-      run: if [ -n "${CCACHE_DIR:-}" ]; then ccache --zero-stats; fi
+      run: |
+        if [ -n "${CCACHE_DIR:-}" ]; then ccache --zero-stats; fi
+        mkdir -p "$RUNNER_TEMP/metro"
+        js="$(cd "$GITHUB_WORKSPACE/app/mobile" && git ls-files -s package-lock.json metro.config.js patches assets | sha256sum | cut -c1-64)"
+        echo "EXPO_METRO_CACHE_RESTORE_DIR=$GITHUB_WORKSPACE/.ccache/metro-$js" >> "$GITHUB_ENV"
+        echo "EXPO_METRO_CACHE_OUTPUT_DIR=$RUNNER_TEMP/metro" >> "$GITHUB_ENV"
     - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       with:
         cache-read-only: ${{ inputs.save != 'true' || steps.ccache.outputs.cache-hit == 'true' }}

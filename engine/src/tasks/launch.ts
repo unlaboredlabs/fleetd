@@ -30,7 +30,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { modelAccountKey as keyOf } from "fleetd/hub/claude_accounts/setup";
 import { repoOfKey } from "fleetd/shared/git_host";
 import { isConnectionModel } from "fleetd/shared/connections";
-import { isProvider, RUNNER_ID } from "fleetd/shared/sandbox";
+import { isProvider, ownMachineWait, RUNNER_ID } from "fleetd/shared/sandbox";
 import { CAP_ACCOUNT_SLOTS, CAP_DETACHED, CAP_EXACT_MODEL, CAP_REPO_ACCESS, CAP_USAGE_TAGS, CAP_WORKTREE_SETUP } from "fleetd/shared/node_link";
 import { accessOf, type RepoAccess } from "fleetd/shared/repo_access";
 import type { McpSessionConfig, SessionWorkspace } from "fleetd/shared/sessions";
@@ -39,6 +39,8 @@ import { numberOf, perInstance, type Service, type Tx } from "../area.ts";
 import { taskMemory } from "../artifacts/memory.ts";
 import { deliverAtLaunch } from "../github/index.ts";
 import { prompts } from "../leads/prompts.ts";
+import { howLands } from "../train/how_lands.ts";
+import { agentRepo, gitTools } from "fleetd/shared/git_agent";
 import { requireOrderAccount } from "../leads/requester.ts";
 import { nowhereYet } from "../leads/place.ts";
 import { worksIn } from "../leads/runs_on.ts";
@@ -189,7 +191,7 @@ const ms = (t: number) => Math.round(t);
  * restart, which takes over the task's thread and its worktree, and whose agent gets the handoff after its brief.
  * `on`: the computer its start was checked for and its slot taken on.
  */
-async function launchTask(service: Service, team: string, task: Task, holder: string, on: string, handoff?: string, steer?: HeldSteer): Promise<Launched> {
+async function launchTask(service: Service, team: string, task: Task, holder: string, on: string, handoff?: string, steer?: HeldSteer, hasBrief?: boolean): Promise<Launched> {
   const { db, clock } = service;
   const filled = seams(service);
   const r = task.projectRef;
@@ -210,6 +212,8 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
   const got = await timed("reads", () => db.transaction(team, async (tx) => {
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout.
     const { checkout, path, repo, home } = await checkoutOf(tx, task);
+    const nowhere = ownMachineWait(task, checkout.machineId);
+    if (nowhere) throw new Waits(nowhere);
     if (r.machineId === RUNNER_ID && checkout.machineId !== on) throw leadMoved();
     if (await outsideHome(tx, r, checkout.machineId)) throw new Waits(homeOnly(r));
     if (task.placement === "hosted" && checkout.machineId !== RUNNER_ID) throw new Waits("Waiting for a slot on fleetd's computers.");
@@ -241,8 +245,13 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
     if (account && "message" in account) throw new StartError(!(await machineLink(tx, m))?.linked, `${account.message} ${account.fix}`);
     const pr = task.pr !== undefined ? parsePrUrl(task.pr) : undefined;
     // Queueing, spill and restart must not silently change a gate review's model, effort or checkout.
+    const list = write ? await repos.of(tx, r) : [];
+    const assigned = agentRepo(list, task);
     const review = reviewChoices ? await assignment(tx, task, m, reviewChoices) : undefined;
     return {
+      // A replacement session must keep the original hand-in's backup pause even after a settings flip.
+      submitted: assigned && task.branch && (await tx`select 1 from own_changes where repo = ${assigned.toLowerCase()} and branch = ${task.branch} limit 1`).length > 0,
+      git: assigned && await howLands(tx, assigned) === "fleetd" ? "fleetd" as const : gitTools(list, task),
       personal: order?.startedBy ? order : undefined,
       checkout,
       folder: m === RUNNER_ID && await folderReader(tx, task),
@@ -375,6 +384,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
     : renderTaskPrompt(set, {
         task,
         projectTitle: got.title,
+        ...(got.git && { git: got.git }),
         ...(brief ? { brief, doneWhen: doneWhenText(brief.doneWhen, 2000) } : {}),
         decisions: got.decisions,
         ...(branch !== undefined ? { branch } : {}),
@@ -385,7 +395,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
         ...(got.helpers ? { helpers: true } : {}),
       });
   let prompt = rendered.first;
-  if (handoff !== undefined) prompt = `${prompt}\n\n${handoff}`;
+  if (handoff !== undefined) prompt = hasBrief ? handoff : `${prompt}\n\n${handoff}`;
   const from = handoff !== undefined ? task.threadRef?.threadId : undefined;
   let workspace: SessionWorkspace | undefined;
   if (baseBranch !== undefined) {
@@ -393,6 +403,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       { baseRef: baseBranch, ...(branch !== undefined ? { branch } : {}), ...(task.pr !== undefined ? { pr: task.pr } : {}), ...(from !== undefined ? { from } : {}) },
       () => got.head,
     );
+    if (got.submitted && workspace.type === "worktree") workspace.stopAutoPush = true;
   }
   if (pending !== undefined) prompt = `${prompt}\n\n${pending}`;
   let initial: Launched["initial"];
@@ -578,7 +589,7 @@ export const linked = (service: Service): Machines => ({
     return waitWords(tx, task, machineId, reason);
   },
   // Its slot is taken for the workspace (`starts`); from here on it is its bot's.
-  launch: (team, task, handoff, steer, holder, on) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, on, handoff, steer))),
+  launch: (team, task, handoff, steer, holder, on, hasBrief) => viewing(byBot(task.projectRef), () => reached(() => launchTask(service, team, task, holder, on, handoff, steer, hasBrief))),
   handoff: ready,
   since: store.liveSince,
   resume: { run: resumeRun, send: (team, task, monitor) => viewing(byBot(task.projectRef), () => reached(() => resumeTask(service, team, task, monitor))) },

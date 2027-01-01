@@ -5,7 +5,7 @@
 // saved by hand at an entry's URL is an account of it too. Another service is one more record in NAMED.
 import type { McpScope, McpServer, McpServerSetInput, McpValue, McpValueSet } from "../../../shared/contracts";
 import { CONNECTS, urlKey } from "../../../shared/contracts/connect";
-import { NOTION_MARK } from "../connections/logos";
+import { CONTEXT_MARK, NOTION_MARK, TREG_MARK } from "../connections/logos";
 
 export interface Named {
   readonly id: string;
@@ -44,6 +44,26 @@ export const NAMED: ReadonlyArray<Named> = [
     kind: "Documents",
     agents: true,
     mark: NOTION_MARK,
+  },
+  {
+    id: "context",
+    label: CONNECTS.context.label,
+    url: CONNECTS.context.url,
+    name: "context",
+    what: "Search the web and scrape pages",
+    kind: "Research",
+    agents: true,
+    mark: CONTEXT_MARK,
+  },
+  {
+    id: "treg",
+    label: CONNECTS.treg.label,
+    url: CONNECTS.treg.url,
+    name: "treg",
+    what: "Find and run tools, including paid ones",
+    kind: "Tools",
+    agents: true,
+    mark: TREG_MARK,
   },
 ];
 

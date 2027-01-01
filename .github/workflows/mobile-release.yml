@@ -192,13 +192,18 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/mobile/package-lock.json
-      - uses: actions/cache@v5
+      # The JavaScript files Metro has transformed, by what made each: an update transforms only what is new. The files
+      # an export used are written to a folder of their own, and saved from there on main. Metro's own keys miss the
+      # version of every package that transforms, and an image's other sizes (@2x), whose hashes are written into the
+      # image's module: so an entry is reused only while all of those are the same, names included (hashFiles leaves
+      # them out, and a size renamed to @2x.android is gone from iOS).
+      - id: javascript
+        run: echo "key=$(git ls-files -s package-lock.json metro.config.js patches assets | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: metro
         with:
-          path: |
-            ~/.cache/metro
-            app/mobile/.expo
-          key: ${{ runner.os }}-metro-${{ hashFiles('app/mobile/package-lock.json') }}
-          restore-keys: ${{ runner.os }}-metro-
+          path: .metro
+          key: metro-export-${{ steps.javascript.outputs.key }}
       - run: npm ci --no-audit --no-fund
       - name: Build settings
         env:
@@ -211,12 +216,21 @@ jobs:
         if: needs.signing.outputs.updates == 'true' && inputs.only_if_changed
         run: |
           out="$RUNNER_TEMP/export"
+          mkdir -p "$RUNNER_TEMP/metro"
+          export EXPO_METRO_CACHE_RESTORE_DIR="$GITHUB_WORKSPACE/.metro" EXPO_METRO_CACHE_OUTPUT_DIR="$RUNNER_TEMP/metro"
           npx expo export --platform ios --platform android --output-dir "$out/dist" ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+--source-maps}
           if [ -n "${EXPO_PUBLIC_FLEETD_SHARE_USAGE:-}" ]; then
             node ../../.github/release/mobile-maps.mjs export "$out/dist" "$RUNNER_TEMP/maps"
           fi
           npx expo config --type public --json > "$out/expo-config.json"
           printf 'ios=%s\nandroid=%s\n' "$RUNTIME_IOS" "$RUNTIME_ANDROID" > "$out/runtimes"
+          rm -rf "$GITHUB_WORKSPACE/.metro"
+          mv "$RUNNER_TEMP/metro" "$GITHUB_WORKSPACE/.metro"
+      - if: github.ref == 'refs/heads/main' && needs.signing.outputs.updates == 'true' && inputs.only_if_changed && steps.metro.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .metro
+          key: ${{ steps.metro.outputs.cache-primary-key }}
       - if: needs.signing.outputs.updates == 'true' && inputs.only_if_changed
         uses: actions/upload-artifact@v7
         with:
@@ -405,7 +419,7 @@ jobs:
           ../../.github/release/mobile-sign.sh ios-project
       - name: Archive
         run: >-
-          ../../.workflow/.github/release/ios-archive.sh "$RUNNER_TEMP/fleetd.xcarchive"
+          ../../.workflow/.github/release/ios-build.sh archive "$RUNNER_TEMP/fleetd.xcarchive"
           ${EXPO_PUBLIC_FLEETD_SHARE_USAGE:+"SOURCEMAP_FILE=$RUNNER_TEMP/ios.map"}
       - name: Source map
         if: env.EXPO_PUBLIC_FLEETD_SHARE_USAGE != ''

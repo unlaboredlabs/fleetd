@@ -13,13 +13,13 @@
 // A Change is stored `queued`, with the job that reads its patch and hands it to the review gate (./reviews.ts,
 // `train.admit`) in the same transaction. A re-enqueue of a blocked Change asks for independent confirmation of the
 // open findings; one after a merge GitHub refused by a rule tries it again.
-import { githubPrExample, HOSTS, hostOf, prUrl as pullUrl } from "fleetd/shared/git_host";
+import { changeLabel, githubPrExample, HOSTS, hostOf, isOwn, prUrl as pullUrl } from "fleetd/shared/git_host";
 import type { Change, ChangesListInput, ChangesListOutput, ChangeState, PersonRef, ProjectRef } from "fleetd/contracts";
 import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/status/sources";
 import { isoMs } from "fleetd/hub/store/time";
 import { loopsBackVia, upstreams } from "fleetd/hub/train/next_rules";
 import { prLeft, prRefused } from "fleetd/hub/train/events";
-import { askedToMerge, changeNext, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
+import { askedToMerge, changeNext, CI_CANCELLED, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
 import { whoOf } from "fleetd/hub/api/grants";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Clock } from "fleetd/shared/clock";
@@ -29,6 +29,9 @@ import { addJob, allows, type Caller, eventsFirst, isHuman, outsideJob, requireR
 import { connected } from "../hosts/index.ts";
 import { GithubRateLimited, GithubSignedOut, GithubUnavailable, type Pull, type ReviewTasks, type TrainGithub, type TrainHost } from "./host.ts";
 import { closeLabelled } from "./label.ts";
+import { canonical, openThread } from "./own.ts";
+import { pendingDraft } from "./draft.ts";
+import { written } from "./history.ts";
 import { lock } from "./locks.ts";
 import { queued as issueQueued } from "../github/issue_rows.ts";
 import { orderSender, type OrderSenders } from "../leads/requester.ts";
@@ -44,14 +47,21 @@ import { settleTrain } from "../projects/settings.ts";
 import * as records from "./records.ts";
 import { mergeOver } from "./person_chat.ts";
 import { clearReviewWaits, parked, resolve, schedulePass } from "./reviews.ts";
+import { type ChangeThreads } from "./threads.ts";
 import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
 
 /** `change_enqueue`'s call (contracts `ChangeEnqueueCall`). */
-export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
+export type EnqueueCall = { fromWriter?: boolean; taskId?: string; prUrl: string; workstreamId?: string; after?: string[] };
 type EnqueueSource = { direct?: OrderSenders };
 
-export type TrainDeps = { readonly host: TrainHost; readonly github: TrainGithub; readonly reviewers: ReviewTasks };
+export type TrainDeps = {
+  readonly host: TrainHost;
+  readonly github: TrainGithub;
+  readonly reviewers: ReviewTasks;
+  readonly undoGit?: Pick<import("./own_git.ts").OwnGit, "make" | "drop" | "files">;
+  readonly threads?: ChangeThreads;
+};
 
 /** The job that takes a queued Change to review (./reviews.ts `admitJob`). */
 export const ADMIT_JOB = "train.admit";
@@ -112,10 +122,10 @@ export async function update(tx: Tx, clock: Clock, changeId: string, from: Chang
 }
 
 /** Only a confirmed close without a merge lets a queued PR go. The state guard makes concurrent reads tell the lead once. */
-async function closedQueued(tx: Tx, clock: Clock, change: Change, closingOrder?: string): Promise<Change | undefined> {
+export async function closedQueued(tx: Tx, clock: Clock, change: Change, closingOrder?: string, from = records.QUEUED_STATES): Promise<Change | undefined> {
   await lock(tx, `gate:${change.changeId}`);
   const why = (await healedDrop(tx, change)) ?? CLOSED;
-  const done = await update(tx, clock, change.changeId, records.QUEUED_STATES, (c) => ({ ...c, state: "abandoned", lastError: why }), closingOrder);
+  const done = await update(tx, clock, change.changeId, from, (c) => ({ ...c, state: "abandoned", lastError: why }), closingOrder);
   if (done) {
     await clearReviewWaits(tx, done.changeId);
     await wake(tx, clock, done.projectRef, prLeft(done.changeId, done.prUrl, why), done);
@@ -210,7 +220,7 @@ async function loopsBack(tx: Tx, prUrl: string, after: string[]): Promise<string
  * What one pass of the checks came to: a Change, a refusal to throw once its events are in, or the PR to read (for a
  * Change already queued, `again`: a read that fails leaves it as it is).
  */
-type Decided = { change: Change } | { error: Error } | { read: true; again?: true };
+type Decided = { redirect: string } | { change: Change } | { error: Error } | { read: true; again?: true };
 
 /**
  * The enqueue's checks and, with the PR read, its write: in one transaction, under the PR's lock (and the team's
@@ -231,6 +241,8 @@ async function decide(
   const parsed = records.parsePrUrl(input.prUrl)!;
   const repo = parsed.repo.toLowerCase();
   const prNumber = parsed.number;
+  const linked = (pull && await pendingDraft(tx, of.service, repo, pull)) ?? await canonical(tx, repo, prNumber);
+  if (linked !== prNumber) return { redirect: pullUrl(repo, linked) };
   const prUrl = pullUrl(repo, prNumber);
   const refuse = async (refusal: Refusal, row?: Change): Promise<Decided> => {
     if (row) {
@@ -242,7 +254,12 @@ async function decide(
     await emit(tx, clock, projectRef, "change.refused", `Refused ${prUrl}: ${refusal.message}`, { prUrl, fix: refusal.fix });
     return { error: err("invalid", `The train refused ${prUrl}: ${refusal.message}`, refusal.fix) };
   };
-  const after = upstreams(input.after ?? []);
+  const after: string[] = [];
+  for (const url of upstreams(input.after ?? [])) {
+    const ref = records.parsePrUrl(url)!;
+    const upstream = pullUrl(ref.repo, await canonical(tx, ref.repo, ref.number));
+    if (!after.includes(upstream)) after.push(upstream);
+  }
   if (after.includes(prUrl)) return refuse({ message: "It names itself in `after`.", fix: "drop it from `after`" });
   // One enqueue with `after` at a time, from the loop check until its Change records them.
   if (after.length > 0) await lock(tx, "after");
@@ -259,6 +276,9 @@ async function decide(
     // Another project's Change is its lead's alone.
     if (!sameRef(existing0.projectRef, projectRef)) {
       return { error: err("invalid", `${prUrl} is already on the merge train for another bot.`, "leave it to that bot's lead; enqueue a PR of your own bot's work") };
+    }
+    if (input.fromWriter && (task?.workstreamId !== existing0.workstreamId || task?.taskId !== await records.currentWriter(tx, existing0))) {
+      throw new ToolError("forbidden", "That change belongs to another writer or order.");
     }
     if (result && task?.taskId !== existing0.taskId) await records.currentWriter(tx, existing0);
     if (source) await requireReviewOrders(tx, projectRef, (await records.get(tx, existing0.changeId)) ?? existing0, source.direct);
@@ -298,11 +318,9 @@ async function decide(
     // Enqueued again after it landed not as checked: its lead has looked, its repo's line goes on, and its pass reads
     // its PR as merged by hand (./landing.ts).
     if (!result && (await looked(tx, added.changeId))) await schedulePass(tx, added, clock.now(), 0);
-    // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again. Its
-    // patch's review is looked at once more (the hub's `again`), and a clean one is ready for the train at once.
-    // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found to have
-    // none). Its review stands: ready for the train, CI's clock starting over.
-    if (!result && added.state === "ci_failed" && timedOut(added)) {
+    // Failed checks and timeouts go through the normal CI wait again, with the same review.
+    if (!result && added.state === "ci_failed" &&
+        (timedOut(added) || added.lastError?.startsWith("CI failed on ") || added.lastError === CI_CANCELLED)) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "ready" };
@@ -312,6 +330,7 @@ async function decide(
         await scheduleStep(tx, again.repo, clock.now());
       }
     }
+    // Enqueued again after a rule refusal: check its review again too.
     if (!result && added.state === "ci_failed" && (added.lastError?.endsWith(RULE_HELD) || added.lastError?.endsWith(PARENT_HELD))) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
@@ -369,6 +388,7 @@ async function decide(
   await expect(tx, github(repo), GITHUB_STALE_MS, clock.now());
   await expect(tx, train(repo), TRAIN_STALE_MS, clock.now());
   const change = await records.create(tx, row);
+  await written(tx, change, pull);
   await emit(tx, clock, projectRef, "change.queued", `${change.changeId} queued: ${repo}#${change.prNumber}`, { changeId: change.changeId, workstreamId: change.workstreamId, repo, prNumber: change.prNumber, ...reviewSide(change) });
   // A PR of a GitHub issue's order: its description gets the issue's `Fixes` line (src/github/issues.ts).
   await issueQueued(tx, change);
@@ -426,6 +446,7 @@ export async function enqueue(deps: TrainDeps, service: Service, team: string, p
     }
     decided = await pass(pull, pull === undefined);
   }
+  if ("redirect" in decided) return enqueue(deps, service, team, projectRef, { ...input, prUrl: decided.redirect }, result, source);
   if ("error" in decided) throw decided.error;
   if ("read" in decided) throw new Error("the PR was read and the enqueue still asked for it");
   return decided.change;
@@ -475,6 +496,7 @@ export const enqueueJob = (deps: TrainDeps) =>
  * The row lock serializes toggles with each other and train writes. The next step, audit and flag commit together. */
 export const prPriority: Tool<"pr_priority"> = async ({ tx, clock, caller }, { repo, number, urgent }) => {
   if (!isHuman(caller) || !caller.person) throw new ToolError("forbidden", "Only a person may mark a PR urgent.", "Sign in to the app and change the PR's priority in the queue.");
+  number = await canonical(tx, repo, number);
   // Several bots can share a repo; its train may also have been handed on when a bot was archived.
   const train = await records.train(tx, repo);
   if (train) requireRole(caller, "operate", train.projectRef.machineId);
@@ -496,7 +518,7 @@ export const prPriority: Tool<"pr_priority"> = async ({ tx, clock, caller }, { r
  * makes. Pressed twice is pressed once: its row is locked from the look to the write.
  */
 async function askMerge(tx: Tx, clock: Clock, repo: string, number: number, by: PersonRef): Promise<void> {
-  const name = `${repo}#${number}`;
+  const name = isOwn(number) ? `${repo} ${changeLabel(number)}` : `${repo}#${number}`;
   const open = await records.openFor(tx, repo, number);
   const change = open && (await records.get(tx, open.changeId, true));
   if (!change || records.TERMINAL_STATES.includes(change.state)) throw err("not_found", `${name} isn't waiting to be merged.`, "It may have been merged or closed: reload it.");
@@ -509,6 +531,7 @@ async function askMerge(tx: Tx, clock: Clock, repo: string, number: number, by: 
     if (held === "hold") throw err("failed", `${name} is on hold.`, `Take the \`hold\` label off it on ${host} first.`);
     throw err("failed", `${name} isn't ready to merge yet.`, "The chat says when it is.");
   }
+  if (await openThread(tx, repo, number)) throw err("failed", `${name} has an open review thread.`, "Wait for the writer’s reply and resolve the thread first.");
   if (!(await records.mergeReady(tx, [change])).has(change.changeId)) throw err("failed", `${name}'s checks haven't passed yet.`, "The chat says when it is ready to merge.");
   await update(tx, clock, change.changeId, ["ready"], (c) => {
     const { lastError: _, mergeRule: _rule, ...rest } = c;
@@ -522,6 +545,7 @@ export const mayMerge = (caller: Caller, project: ProjectRef): boolean => isHuma
 
 /** `pr_merge`: the person's press, on the PR's own bot (several may share a repo). */
 export const prMerge: Tool<"pr_merge"> = async ({ tx, clock, caller }, { repo, number }) => {
+  number = await canonical(tx, repo, number);
   const project = (await records.openFor(tx, repo, number))?.projectRef ?? (await records.train(tx, repo))?.projectRef;
   if (!project) throw err("not_found", `No bot of this workspace lands PRs on ${repo}.`, "pr_list shows a bot's PRs.");
   requireRole(caller, "operate", project.machineId);
@@ -529,7 +553,7 @@ export const prMerge: Tool<"pr_merge"> = async ({ tx, clock, caller }, { repo, n
     throw new ToolError("forbidden", "Only a person may merge this PR.", "Don't merge it or ask another agent to: the person presses Merge in the chat or on the PR.");
   }
   await askMerge(tx, clock, repo, number, { personId: caller.person.personId, name: whoOf(caller) });
-  return { asked: true, next: `fleetd is merging ${repo}#${number}.` };
+  return { asked: true, next: `fleetd is merging ${repo}${isOwn(number) ? " " : ""}${changeLabel(number)}.` };
 };
 
 /** `changes_list`: newest first, each with its place in its queue, what the caller may read. */

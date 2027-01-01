@@ -37,7 +37,7 @@ function bare() {
   let order = 0;
   let server!: Server;
   const make = () => {
-    server = new Server({ vms, clock: { boot: "b", now: () => at.now }, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: 3500, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, stay: null, nets: new FakeNets(), linked: () => () => {}, powerOff() {}, log() {} });
+    server = new Server({ vms, clock: { boot: "b", now: () => at.now }, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: 3500, cpus: 4, freeCpus: 4 }), files: async () => FILES, disks: { sizeGb: 12, path: async (part) => part, free: () => 30, spare() {} }, stay: null, nets: new FakeNets(), linked: () => () => {}, powerOff() {}, log() {} });
     server.start();
     return server;
   };
@@ -308,7 +308,7 @@ async function wander(seed: number, steps: number): Promise<void> {
   let server!: Server;
   let cut: (() => void) | undefined;
   const make = () => {
-    server = new Server({ vms, clock, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: TOTAL_MB, cpus: 4, freeCpus: 4, diskGb: 30 }), files: async () => FILES, disks: { path: async (part) => part, spare() {} }, stay: null, nets: new FakeNets(), linked: () => () => {}, powerOff() {}, log() {} });
+    server = new Server({ vms, clock, kept, room: () => ({ memoryMb: TOTAL_MB, availableMb: TOTAL_MB, cpus: 4, freeCpus: 4 }), files: async () => FILES, disks: { sizeGb: 12, path: async (part) => part, free: () => 30, spare() {} }, stay: null, nets: new FakeNets(), linked: () => () => {}, powerOff() {}, log() {} });
     server.start();
   };
   const join_ = () => {
