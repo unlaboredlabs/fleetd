@@ -3,7 +3,7 @@
 # old file or the new one whole, and a download already under way ends as it began.
 #
 #   .github/release/replace.sh <tag> <file>...
-#   .github/release/replace.sh --mend <tag>      only what a killed call left (see the end of this comment)
+#   .github/release/replace.sh --mend <tag> [name]...   only what a killed call left (see the end of this comment)
 #
 # GitHub can't replace a file: `gh release upload --clobber` deletes the old one first and then sends the new, so for
 # as long as that takes the name answers 404 and every download of the old file breaks off in the middle. On Dec 25 a
@@ -15,18 +15,19 @@
 #    release);
 # 3. what was replaced stays that long that a download begun at the last moment still ends: 90 minutes, or 20 for a
 #    file under 1 MB. The next call after that deletes it, with what a call that broke off left. A release holds 1000
-#    files at most, so nothing stays longer.
+#    files at most, so nothing stays longer but an old file whose name is free: it can be the last copy.
 # A file the release doesn't hold yet just goes up, and one it holds with the same bytes is left alone. When anything
 # fails to go up, nothing is replaced. Two calls that cross end with one of the two files under the name, whole.
 #
 # A call killed between the two names leaves the name free. For a release's lists (`lists` below) that would stop every
 # later publish, which signs nothing anew without what was signed before. So each call first gives such a name back to
 # the file that had it last, as if the killed call had never begun: what it was putting there, its own retry or the next
-# publish makes again.
+# publish makes again. While GitHub refuses that, the call fails and changes nothing. `--mend` does only this, for the
+# names it is given too.
 #
 # Runs on Linux and macOS (its bash 3.2 too). Env: GH_TOKEN; GITHUB_REPOSITORY, where it isn't run in a checkout.
 set -euo pipefail
-usage="usage: replace.sh <tag> <file>... | --mend <tag>"
+usage="usage: replace.sh <tag> <file>... | --mend <tag> [name]..."
 mend_only=false
 if [ "${1:-}" = --mend ]; then mend_only=true; shift; fi
 to="${1:?$usage}"
@@ -105,6 +106,7 @@ side_by_side() {
 rename() { gh api -X PATCH "$1" -f "name=$2" --silent; }
 # What no one takes off a release on purpose.
 lists="release.signed release.json rollout.signed rollout.json SHA256SUMS changes.json"
+if [ "$mend_only" = true ]; then lists="$lists $*"; fi
 # astray <list>: `name address` of each of `lists` whose name is free, with the file that had it last.
 astray() {
   awk -v lists="$lists" '
@@ -113,16 +115,21 @@ astray() {
     END { n = split(lists, all, " "); for (i = 1; i <= n; i++) if (!(all[i] in at) && all[i] in last) print all[i], at[last[all[i]]] }' "$1"
 }
 mend() {
-  local name was
+  local name was try
+  for try in 1 2 3 4; do
+    [ -n "$(astray "$work/held")" ] || return 0
+    # Another call can be between the two names right now. One that still is takes the name again by itself (swap).
+    sleep 2
+    held "$work/held"
+    while read -r name was; do
+      echo "::notice::a call that was killed left $to without its $name: the last one gets its name back (try $try)"
+      rename "$was" "$name" || true
+    done < <(astray "$work/held")
+    held "$work/held"
+  done
   [ -n "$(astray "$work/held")" ] || return 0
-  # Another call can be between the two names right now. One that still is takes the name again by itself (swap).
-  sleep 2
-  held "$work/held"
-  while read -r name was; do
-    echo "::notice::a call that was killed left $to without its $name: the last one gets its name back"
-    rename "$was" "$name" || true
-  done < <(astray "$work/held")
-  held "$work/held"
+  echo "::error::$to is still without its $(astray "$work/held" | awk '{ printf "%s%s", s, $1; s = ", " }'), so nothing there was changed; run it again" >&2
+  return 1
 }
 
 if ! held "$work/held"; then
@@ -210,6 +217,8 @@ gone=()
 while read -r url; do gone+=("$url"); done < <(jq -r '
   def before($s): now - $s | strftime("%Y%m%dT%H%M%SZ");
   before(90 * 60) as $big | before(20 * 60) as $small
+  | [.assets[]?.name] as $names
   | .assets[]? | (.name | capture("^(old|next)-(?<at>[0-9]{8}T[0-9]{6}Z)-") | .at) as $at
-  | select($at < (if .size >= 1000000 then $big else $small end)) | .apiUrl' "$work/held.json")
+  | select($at < (if .size >= 1000000 then $big else $small end))
+  | select((.name | startswith("next-")) or (.name | sub("^old-[0-9TZ]+-[0-9]+-"; "") | IN($names[]))) | .apiUrl' "$work/held.json")
 side_by_side remove ${gone[@]+"${gone[@]}"}

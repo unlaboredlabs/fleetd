@@ -147,7 +147,7 @@ elif [ "$CHANNEL" = edge ]; then
   ) &
   fetch_pids+=("$!")
   mkdir -p "$prev/nightly-was"
-  ("$here/replace.sh" --mend nightly; held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
+  ("$here/replace.sh" --mend nightly || true; held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
   fetch_pids+=("$!")
   since="$prev"
 else
@@ -564,7 +564,9 @@ if [ "$CHANNEL" = edge ]; then
     # Without pins, which nightly doesn't hold.
     jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
     if [ -f "$prev/nightly-was/SHA256SUMS" ]; then
-      # A publish that stopped here can have left files newer than their checksums: GitHub's own say what is there.
+      # A publish that stopped here can have left a package this build doesn't make without its name, and files newer
+      # than their checksums: GitHub's own say what is there.
+      awk '{ print $2 }' "$prev/nightly-was/SHA256SUMS" | xargs "$here/replace.sh" --mend nightly
       gh release view nightly --json assets | jq -r '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$prev/nightly-was/held"
       awk 'FILENAME == ARGV[1] { is[$2] = $1; next } { print ($2 in is ? is[$2] : $1) "  " $2 }' \
         "$prev/nightly-was/held" "$prev/nightly-was/SHA256SUMS" > "$prev/nightly-was/sums"

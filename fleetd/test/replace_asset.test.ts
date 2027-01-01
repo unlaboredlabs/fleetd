@@ -14,7 +14,7 @@ afterAll(home.done);
 const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
 
 /** `gh` over `$RELEASE`: each upload takes as long as `$SLOW` says, with the name it replaces gone from the start, or
- * fails for the file named `$FAILS`. `$LOG` holds what it did, each line when it was done. */
+ * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused. `$LOG` holds what it did, each line when it was done. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
@@ -37,7 +37,10 @@ case "$1 $2" in
       cp "$f" "$RELEASE/.$name" && mv "$RELEASE/.$name" "$RELEASE/$name"
       did "up $name"
     done ;;
-  "api -X") did "ask $3 $6"; shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
+  "api -X")
+    did "ask $3 $6"
+    if [ "$3" = PATCH ] && [ "$(grep -c "ask PATCH" "$LOG")" -le "\${REFUSED:-0}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+    shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
   *) echo "unknown $*" >&2; exit 1 ;;
 esac
 `;
@@ -199,7 +202,7 @@ test("a replaced file stays 90 minutes, a small one 20, and then goes: a release
   const ago = (minutes: number) => `${new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "")}-17`;
   const kept = [`old-${ago(85)}-${DMG}`, `next-${ago(85)}-${DMG}`, `old-${ago(15)}-release.json`];
   const due = [`old-${ago(95)}-${DMG}`, `next-${ago(95)}-${DMG}`, `old-${ago(25)}-release.json`];
-  const others = ["old-glory.txt", "next-steps.md"];
+  const others = [DMG, "old-glory.txt", "next-steps.md"];
   const r = release(Object.fromEntries([...kept, ...due, ...others, "release.json"].map((n) => [n, n.endsWith(".dmg") ? OLD : "old\n"])));
   expect((await r.replace(r.made({ "release.json": "new\n" }))).status).toBe(0);
   expect(r.names().filter((n) => n !== "release.json" && !(n.endsWith("-release.json") && !kept.includes(n) && !due.includes(n)))).toEqual([...kept, ...others].sort());
@@ -217,6 +220,24 @@ test("a list whose name a killed call left free gets it back from whichever call
   // One that is there stays as it is, and so does a release with none.
   const r = release({ ...left, "rollout.signed": "now" });
   expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed"), r.log()]).toEqual([0, "now", []]);
+});
+
+test("a name GitHub doesn't give back is asked for again, and nothing is sent or cleared away while it is free", async () => {
+  const at = new Date(Date.now() - 30 * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const left = { "rollout.json": "last", [`old-${at}-121-rollout.signed`]: "last", [`next-${at}-12-rollout.signed`]: "never out" };
+  const once = release(left);
+  expect([(await once.replace(once.made({ other: "x" }), { REFUSED: "1" })).status, once.read("rollout.signed"), once.read("other")]).toEqual([0, "last", "x"]);
+  const r = release(left);
+  const ran = await r.replace(r.made({ other: "x" }), { REFUSED: "99" });
+  expect([ran.status, ran.said, r.names()]).toEqual([1, expect.stringContaining("edge is still without its rollout.signed"), Object.keys(left).sort()]);
+  expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed")]).toEqual([0, "last"]);
+});
+
+test("the last copy of a file whose name a killed call left free is never cleared away, and comes back when it is asked for", async () => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const r = release({ [`old-${at(200)}-11-app.tar.gz`]: "older", [`old-${at(100)}-121-app.tar.gz`]: "last" });
+  expect((await r.replace(r.made({ other: "x" }))).status).toBe(0);
+  expect([(await r.run(["bash", REPLACE, "--mend", "edge", "app.tar.gz", "never-there"])).status, r.read("app.tar.gz")]).toEqual([0, "last"]);
 });
 
 test("a pinned file goes 2 hours after the next of its kind came, however old it is, and never before", () => {

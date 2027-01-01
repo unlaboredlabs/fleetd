@@ -88,3 +88,12 @@ test.concurrent("the checksums name the app that is carried on, wherever the pub
     }
   }
 });
+
+test.concurrent("nightly has every package its checksums name after a publish was killed between two names of one", async () => {
+  for (const file of ["fleetd-app-linux-x64.tar.gz", "fleetd-desktop-linux-amd64.deb"]) {
+    const [, , killed, next] = await inOrder("package", [...sideBySide.slice(0, 2), `0.9.12 out before api -X PATCH */releases/nightly/* -f name=${file} `, "0.9.13 out"], undefined, { sameApp: true });
+    const files = next!.releases.nightly!;
+    expect([file, killed!.status, file in killed!.releases.nightly!, next!.status, file in files]).toEqual([file, 1, false, 0, true]);
+    for (const [, sum, name] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([file, name, sum]).toEqual([file, name, new Bun.CryptoHasher("sha256").update(Buffer.from(files[name!]!, "latin1")).digest("hex")]);
+  }
+});
