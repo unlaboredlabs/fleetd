@@ -265,9 +265,14 @@ for await (const raw of console) {
     emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
       id: params.clientUserMessageId, type: "userMessage", clientId: params.clientUserMessageId,
     } } });
-    if (text.includes("hold patch")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
-      id: "patch", type: "fileChange", status: "completed", changes: ["/work/a", "/work/b"].map(path => ({ path, kind: { type: "update" } })),
-    } } });
+    if (text.includes("hold patch")) {
+      emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
+        id: "patch", type: "fileChange", status: "completed", changes: ["/work/a", "/work/b"].map(path => ({ path, kind: { type: "update" } })),
+      } } });
+      emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: {
+        id: "after-patch", type: "agentMessage", phase: "commentary", text: "Checking the patch",
+      } } });
+    }
     if (text.includes("compact")) emit({ method: "item/completed", params: { threadId: thread, turnId: "turn", item: { id: "compact", type: "contextCompaction" } } });
     if (!text.includes("hold")) emit({ method: "turn/completed", params: { threadId: thread, turnId: "turn", turn: {
       id: "turn", status: text.includes("failure") ? "failed" : "completed", items: [{ type: "agentMessage", id: "result", phase: "final_answer", text: "done" }],

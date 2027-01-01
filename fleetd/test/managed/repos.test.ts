@@ -3,7 +3,7 @@
 // runners. Without sudo, on a Linux with Docker:
 //   docker run --rm --privileged -v /usr:/usr:ro -v "$PWD:$PWD:ro" -w "$PWD" -v "$(realpath "$(command -v bun)"):/bun:ro" \
 //     -v "$(mktemp -d -p .)":/tmp ubuntu:24.04 /bun test test/managed/repos.test.ts
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -205,29 +205,44 @@ if (!root) {
     expect(git(m.work("d"), "status", "--porcelain")).toBe("");
   });
 
-  test("a fetch cut off halfway is never taken for a whole one, nor is what a killed machine program left", async () => {
-    const base = commit("github.com/acme/cut", { "a.txt": "a\n".repeat(5000), "b.bin": Array.from({ length: 4000 }, (_, i) => Bun.hash(`${i}`)).join("") });
-    const of = { repo: "github.com/acme/cut", may: ["github.com/acme/cut"] };
-    const m = await machine();
-    cut = true;
-    expect(await m.repos.folder(m.ask("a", base, of))).toMatchObject({ ok: false, why: "host" });
-    cut = false;
-    expect([copies(m.repos), readdirSync(join(m.o.dir, "new")), existsSync(m.ask("a", base).dir)]).toEqual([[], [], false]);
+  describe("a fetch cut off halfway", () => {
+    const repo = "github.com/acme/cut";
+    const of = { repo, may: [repo] };
+    let base: string;
+    let m: Awaited<ReturnType<typeof machine>>;
 
-    mkdirSync(join(m.o.dir, "new", "7", "files", "work", ".git"), { recursive: true });
-    // Git still at work on a copy when its program was killed.
-    const at = (name: string) => join(m.o.dir, "new", "1", name);
-    for (const name of ["below", "files", "work", "at"]) mkdirSync(at(name), { recursive: true });
-    overlay(at("at"), [at("below")], at("files"), at("work"));
-    const [left, open] = [Bun.spawn(["sleep", "60"], { cwd: at("at") }), openSync(join(at("at"), "held"), "w")];
-    const again = await Repos.open(m.o);
-    await left.exited;
-    expect(readdirSync(join(m.o.dir, "new"))).toEqual([]);
-    expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
-    expect(git(m.work("a"), "fsck")).toBe("");
-    const next = commit("github.com/acme/cut", { "a.txt": "b\n" });
-    expect(await again.folder(m.ask("b", next, of))).toEqual({ ok: true, base: next });
-    closeSync(open);
+    // Leave the two recovery checkouts their own clock, independent of the host setup and failed fetch.
+    beforeEach(async () => {
+      base = commit(repo, { "a.txt": "a\n".repeat(5000), "b.bin": Array.from({ length: 4000 }, (_, i) => Bun.hash(`${i}`)).join("") });
+      m = await machine();
+      cut = true;
+      try {
+        expect(await m.repos.folder(m.ask("a", base, of))).toMatchObject({ ok: false, why: "host" });
+      } finally {
+        cut = false;
+      }
+      expect([copies(m.repos), readdirSync(join(m.o.dir, "new")), existsSync(m.ask("a", base).dir)]).toEqual([[], [], false]);
+    });
+
+    test("is never taken for a whole one, nor is what a killed machine program left", async () => {
+      mkdirSync(join(m.o.dir, "new", "7", "files", "work", ".git"), { recursive: true });
+      // Git still at work on a copy when its program was killed.
+      const at = (name: string) => join(m.o.dir, "new", "1", name);
+      for (const name of ["below", "files", "work", "at"]) mkdirSync(at(name), { recursive: true });
+      overlay(at("at"), [at("below")], at("files"), at("work"));
+      const [left, open] = [Bun.spawn(["sleep", "60"], { cwd: at("at") }), openSync(join(at("at"), "held"), "w")];
+      try {
+        const again = await Repos.open(m.o);
+        await left.exited;
+        expect(readdirSync(join(m.o.dir, "new"))).toEqual([]);
+        expect(await again.folder(m.ask("a", base, of))).toEqual({ ok: true, base });
+        expect(git(m.work("a"), "fsck")).toBe("");
+        const next = commit(repo, { "a.txt": "b\n" });
+        expect(await again.folder(m.ask("b", next, of))).toEqual({ ok: true, base: next });
+      } finally {
+        closeSync(open);
+      }
+    });
   });
 
   test("an ended agent leaves nothing; a copy goes when its last agent has ended and a newer one is there", async () => {
