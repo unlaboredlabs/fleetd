@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { inputs, Tree } from "./record.ts";
-import { traced } from "./run.ts";
+import { type Ran, traced } from "./run.ts";
 import { Store } from "./store.ts";
 import { type Test, testEnv, testsOf, where } from "./suites.ts";
 
@@ -20,6 +20,19 @@ function leadsOut(): boolean {
   const lines = (file: string) => readFileSync(file, "utf8").split("\n").map((line) => line.trim().split(/\s+/));
   const v4 = lines("/proc/net/route").some(([, to, , , , , , mask]) => to === "00000000" && mask === "00000000");
   return v4 || lines("/proc/net/ipv6_route").some(([to, bits, ...rest]) => /^0+$/.test(to ?? "") && bits === "00" && rest.at(-1) !== "lo");
+}
+
+/** Adds to `kept` how `test` ended in `repo`, or says why that can't be kept. */
+export function add(kept: Store, test: Pick<Test, "name" | "suite">, setting: string, ran: Ran, tree: Tree, repo: string): string | undefined {
+  kept.took(test.name, ran.ms);
+  const read = ran.reads ? inputs(ran.reads, tree, repo, test.suite.dir, test.suite.scratch) : { why: "its trace has no end" };
+  if ("why" in read) {
+    if (ran.code !== 0) kept.fail(test.name);
+    return `${test.name}: ${read.why}`;
+  }
+  const all = [...new Set([...read.inputs, ...test.suite.also])];
+  kept.add({ test: test.name, setting, passed: ran.code === 0, inputs: all, hash: tree.hash(all) }, Date.now());
+  return undefined;
 }
 
 async function main(names: string[], out: string): Promise<number> {
@@ -62,7 +75,9 @@ async function main(names: string[], out: string): Promise<number> {
             ran.code ||= 1;
           }
           if (ran.code !== 0) failed.push(test.name);
-          const why = keep(test, ran);
+          // A look for another computer that finds none ends the same way each time.
+          if (alone) ran.reads?.net.clear();
+          const why = add(kept, test, setting, ran, tree, repo);
           if (why) notKept.push(why);
         }
       }),
@@ -70,18 +85,6 @@ async function main(names: string[], out: string): Promise<number> {
   } finally {
     stop?.();
     rmSync(tmp, { recursive: true, force: true });
-  }
-
-  function keep(test: Test, ran: Awaited<ReturnType<typeof traced>>): string | undefined {
-    kept.took(test.name, ran.ms);
-    if (!ran.reads) return `${test.name}: its trace has no end`;
-    // A look for another computer that finds none ends the same way each time.
-    if (alone) ran.reads.net.clear();
-    const read = inputs(ran.reads, tree, repo, test.suite.dir, test.suite.scratch);
-    if ("why" in read) return `${test.name}: ${read.why}`;
-    const all = [...new Set([...read.inputs, ...test.suite.also])];
-    kept.add({ test: test.name, setting, passed: ran.code === 0, inputs: all, hash: tree.hash(all) }, Date.now());
-    return undefined;
   }
 
   for (const why of notKept) console.log(`not kept: ${why}`);

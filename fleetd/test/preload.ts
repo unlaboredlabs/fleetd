@@ -3,7 +3,6 @@
 // A test hub gives its doctor stand-ins; one that doesn't fails at once, rather than now and then.
 //
 // Import only small modules here (test/preload.test.ts): each file's run loads them all first.
-import "../scripts/reuse/mark_preload.ts";
 import { afterAll, mock } from "bun:test";
 import * as sqlite from "bun:sqlite";
 import * as command from "../src/hub/doctor/run_cmd.ts";

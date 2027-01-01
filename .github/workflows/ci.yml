@@ -164,11 +164,10 @@ jobs:
             site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
 
   fleetd-build:
-    # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun), all but its tests: its generated
-    # files and the docs pages made from the code, the hub migrations, the type check with tsc-rs, the `bun build
-    # --compile` binary run end to end, and the factory lab's scenarios on that binary. The engine's type check too. The tests
-    # run beside it, in fleetd-tests' jobs, and the `fleetd` check below passes when both have. Only when something it reads changed
-    # (.github/fleetd-scope.sh); otherwise it is skipped. Main always runs it in full.
+    # fleetd's and the engine's code, checked without running their tests: the generated files and the docs pages made from the
+    # code, the hub migrations, both type checks, and the pinned OpenCode. The compiled program is checked beside it, in
+    # fleetd-binary, and the tests in fleetd-tests' jobs; the `fleetd` check below passes when all have. Only when something it
+    # reads changed (.github/fleetd-scope.sh); otherwise it is skipped. Main always runs it in full.
     name: fleetd build
     needs: scope
     if: needs.scope.outputs.fleetd == 'true'
@@ -180,16 +179,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+          # The commit before too, whose migrations a pull request's are compared with.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: tests/lab/package-lock.json
       # tsc-rs comes from npm, pinned in bun.lock (its native binary is the @tsc-rs/<platform> package).
       - run: bun install --frozen-lockfile
       - name: Hub migrations only add new files, after the base's, none repeating another
@@ -211,12 +205,48 @@ jobs:
         env:
           FLEETD_OLD_SQLITE_DIR: ${{ runner.temp }}/old-sqlite
         run: bun scripts/old-sqlite-check.ts
-      # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag.
-      - name: Type check (tsc-rs, tsc)
-        run: bun run typecheck
-      - name: Type check of the engine (tsc-rs, tsc)
-        working-directory: engine
-        run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
+      # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag. fleetd's
+      # and the engine's side by side; the engine's words are printed once fleetd's are.
+      - name: Type checks of fleetd and the engine (tsc-rs, tsc)
+        run: |
+          (cd ../engine && ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json) > "$RUNNER_TEMP/engine-types" 2>&1 &
+          fleetd=0; bun run typecheck || fleetd=$?
+          engine=0; wait $! || engine=$?
+          echo "The engine:"; cat "$RUNNER_TEMP/engine-types"
+          [ "$fleetd" = 0 ] && [ "$engine" = 0 ]
+      # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
+      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. And it goes on
+      # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
+      # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
+      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
+        run: |
+          bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
+
+  fleetd-binary:
+    # fleetd as people run it: the `bun build --compile` binary run end to end, the factory lab's scenarios on it, and the
+    # pinned agent-browser. The same scope as fleetd-build's.
+    name: fleetd binary
+    needs: scope
+    if: needs.scope.outputs.fleetd == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/lab/package-lock.json
+      - run: bun install --frozen-lockfile
       - run: bun run compile
       - name: The binary end to end
         run: bun run smoke
@@ -235,16 +265,6 @@ jobs:
           "$bin" --version | grep -F "$version"
           FLEETD_TEST_AGENT_BROWSER="$bin" FLEETD_TEST_CHROME="$(command -v google-chrome)" FLEETD_REQUIRE_AGENT_BROWSER=1 \
             bun test test/agent-browser-shapes.test.ts
-      # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
-      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. And it goes on
-      # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
-      # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
-      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
-        run: |
-          bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
       - run: npm ci --prefix tests/lab --no-audit --no-fund
         working-directory: ${{ github.workspace }}
       - name: Lab scenarios on a project that isn't fleetd
@@ -293,7 +313,7 @@ jobs:
       - id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TEST_REUSE: 'off' # Temporary: off until a kept result names every input it has. Was: inputs.fresh && 'off' || vars.TEST_REUSE
+          TEST_REUSE: ${{ inputs.fresh && 'off' || vars.TEST_REUSE }}
         run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
       - uses: actions/upload-artifact@v7
         if: github.run_attempt == 1
@@ -327,9 +347,27 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
         working-directory: fleetd
+      # Its packages are the runner image's own, so a new image has them fetched again.
+      - id: image
+        if: matrix.engine
+        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: PgBouncer's packages, kept between runs
+        if: matrix.engine
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/fleetd/pgbouncer
+          key: engine-pgbouncer-${{ runner.arch }}-${{ steps.image.outputs.name }}
       - name: PgBouncer
         if: matrix.engine
-        run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
+        run: |
+          debs="$HOME/.cache/fleetd/pgbouncer"
+          if ! ls "$debs"/*.deb; then
+            mkdir -p "$debs"
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends --download-only -o Dir::Cache::archives="$debs" pgbouncer
+            sudo rm -rf "$debs/partial" "$debs/lock"
+          fi
+          sudo dpkg -i "$debs"/*.deb
       # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
         if: matrix.engine
@@ -387,6 +425,7 @@ jobs:
           restore-keys: fleetd-passes-
       - env:
           GITHUB_TOKEN: ${{ github.token }}
+          PLANNED: ${{ needs.fleetd-plan.outputs.tests }}
         run: bun fleetd/scripts/reuse/keep.ts "$RUNNER_TEMP/store.gz"
       - uses: actions/cache/save@v5
         with:
@@ -394,10 +433,10 @@ jobs:
           key: fleetd-passes-${{ github.run_id }}
 
   fleetd:
-    # fleetd's check: passes when fleetd-build and every job of fleetd-tests passed, or had nothing to start. main's required
-    # check, and one of .fleetd/train.json's fastChecks, so the train waits for it on each PR and batch: rename all three in
-    # one PR.
-    needs: [scope, fleetd-build, fleetd-plan, fleetd-tests]
+    # fleetd's check: passes when fleetd-build, fleetd-binary and every job of fleetd-tests passed, or had nothing to start.
+    # main's required check, and one of .fleetd/train.json's fastChecks, so the train waits for it on each PR and batch:
+    # rename all three in one PR.
+    needs: [scope, fleetd-build, fleetd-binary, fleetd-plan, fleetd-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -406,13 +445,14 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           FLEETD: ${{ needs.scope.outputs.fleetd }}
           BUILD: ${{ needs.fleetd-build.result }}
+          BINARY: ${{ needs.fleetd-binary.result }}
           PLAN: ${{ needs.fleetd-plan.result }}
           PLANNED: ${{ needs.fleetd-plan.outputs.tests }}
           TESTS: ${{ needs.fleetd-tests.result }}
         run: |
-          echo "scope: $SCOPE; fleetd build: $BUILD; fleetd plan: $PLAN; fleetd tests: $TESTS"
+          echo "scope: $SCOPE; fleetd build: $BUILD; fleetd binary: $BINARY; fleetd plan: $PLAN; fleetd tests: $TESTS"
           test "$SCOPE:$PLAN" = success:success
-          case "$FLEETD:$BUILD" in true:success|false:skipped) ;; *) exit 1 ;; esac
+          case "$FLEETD:$BUILD:$BINARY" in true:success:success|false:skipped:skipped) ;; *) exit 1 ;; esac
           case "$PLANNED:$TESTS" in "[]:skipped"|"[{"*:success) ;; *) exit 1 ;; esac
 
   site:

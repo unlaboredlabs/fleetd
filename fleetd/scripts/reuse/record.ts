@@ -1,9 +1,10 @@
 // What a passed test holds for, and whether it still does: each input's name with its content in one tree, hashed.
 //
 // A tree is a commit's (or the worktree's, written as one): the same names give the same hash in another tree only when
-// every file read is the same byte for byte, every folder listed has the same names and what was missing still is.
+// every file read is the same byte for byte and checked out by the same .gitattributes, every folder listed has the same
+// names and what was missing still is.
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import type { Reads } from "./trace.ts";
 
@@ -22,9 +23,11 @@ const LOCKFILES = ["bun.lock", "pnpm-lock.yaml", "package-lock.json"];
 
 export class Tree {
   private readonly files = new Map<string, string>();
-  /** Each folder's own names, with what each is. */
-  private readonly folders = new Map<string, Map<string, "file" | "folder">>([["", new Map()]]);
+  /** Each folder's own names, with what each is: "folder", or git's mode, and for a link where it leads. */
+  private readonly folders = new Map<string, Map<string, string>>([["", new Map()]]);
   private readonly names = new Map<string, string>();
+  /** Every .gitattributes: git writes each file under its folder out by it, with other line ends for one. */
+  private readonly attributes: string[] = [];
 
   /** `listing`: `git ls-tree -r -z <tree>`. `id`: the tree's own hash. */
   constructor(
@@ -37,7 +40,8 @@ export class Tree {
       const [mode, , sha] = line.slice(0, tab).split(" ");
       const path = line.slice(tab + 1);
       this.files.set(path, `${mode} ${sha}`);
-      let kind: "file" | "folder" = "file";
+      if (posix.basename(path) === ".gitattributes") this.attributes.push(path);
+      let kind = mode === "120000" ? `${mode} ${sha}` : mode!;
       for (let at = path; at !== ""; kind = "folder") {
         const up = at.includes("/") ? posix.dirname(at) : "";
         let names = this.folders.get(up);
@@ -76,7 +80,12 @@ export class Tree {
   is(input: string): string {
     if (input === "*") return this.id;
     if (input.startsWith("~")) return this.twins(input.slice(1));
-    if (!input.endsWith("/")) return this.files.get(input) ?? (this.folders.has(input) ? "folder" : "none");
+    if (!input.endsWith("/")) {
+      const file = this.files.get(input);
+      if (file === undefined) return this.folders.has(input) ? "folder" : "none";
+      const by = this.attributes.filter((path) => input.startsWith(path.slice(0, -".gitattributes".length)));
+      return [file, ...by.map((path) => `${this.files.get(path)} ${path}`)].join("\0");
+    }
     let hash = this.names.get(input);
     if (hash === undefined) {
       const names = this.folders.get(input === "/" ? "" : input.slice(0, -1));
@@ -94,11 +103,11 @@ export class Tree {
   /** The names beside `path` that differ from its only after the first dot: `x.tsx` for `x.ts`. */
   private twins(path: string): string {
     const at = path.lastIndexOf("/") + 1;
-    const stem = `${path.slice(at).split(".")[0]!}.`;
-    const key = `~${path.slice(0, at)}${stem}`;
+    const start = `${path.slice(at).split(".")[0]!.toLowerCase()}.`;
+    const key = `~${path.slice(0, at)}${start}`;
     let names = this.names.get(key);
     if (names === undefined) {
-      names = [...(this.folders.get(path.slice(0, Math.max(0, at - 1)))?.keys() ?? [])].filter((name) => name.startsWith(stem)).sort().join(" ");
+      names = [...(this.folders.get(path.slice(0, Math.max(0, at - 1)))?.keys() ?? [])].filter((name) => name.toLowerCase().startsWith(start)).sort().join(" ");
       this.names.set(key, names);
     }
     return names;
@@ -155,8 +164,15 @@ export function inputs(reads: Reads, tree: Tree, disk: string, suite: string, sc
       if (up !== "" && tree.has(posix.join(up, "package.json"))) found.add(`~${up}`);
     }
   }
+  // Bun answers from such a list whenever a file is asked for by its name, and no look at that file shows it. Which names it
+  // would take instead is its own long story, so any other name counts.
   for (const dir of reads.lists) {
     if (skip(dir) || /(?:^|\/)node_modules(?:\/|$)/.test(dir)) continue;
+    const at = posix.join(disk, dir);
+    for (const entry of existsSync(at) ? readdirSync(at, { withFileTypes: true }) : []) {
+      const path = posix.join(dir, entry.name);
+      if (!entry.isDirectory() && path !== ".git" && !tree.has(path) && !reads.made.has(path)) return { why: `a file git doesn't have: ${path}` };
+    }
     found.add(`${dir}/`);
   }
   return { inputs: [...found] };

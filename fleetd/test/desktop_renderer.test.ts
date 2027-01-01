@@ -1,5 +1,5 @@
 // The desktop app's renderer hot update goes out on its own (.github/workflows/desktop-renderer.yml), never behind
-// edge.yml's one build slot or CI's whole run, gated only on the checks the page needs; renderer-plan.sh gives it the
+// an edge build or CI's whole run, gated only on the checks the page needs; renderer-plan.sh gives it the
 // number edge's next build takes, never above that of the build that carries it, and never lets it replace a newer
 // commit's page. The build that carries it lists its commit (rollout.ts `add`, rollout_release.test.ts).
 import { afterAll, expect, test } from "bun:test";

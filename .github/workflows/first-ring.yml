@@ -26,6 +26,7 @@ on:
       - .github/release/first-ring.sh
       - .github/release/first-ring.ts
       - .github/release/net.sh
+      - .github/release/sign.sh
   workflow_dispatch:
     inputs:
       build:
@@ -84,7 +85,10 @@ jobs:
           set -o pipefail
           . .github/release/net.sh
           cd "$RUNNER_TEMP"
-          gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -O rollout.json --clobber
+          gh release download edge -R "$GITHUB_REPOSITORY" -p rollout.json -p rollout.signed --clobber
+          # The signed list goes up first (rollout.ts), so a build whose publish failed right after is only in there. A
+          # fork without the key has the plain one alone.
+          if [ -f rollout.signed ]; then "$GITHUB_WORKSPACE/.github/release/sign.sh" verify rollout rollout.signed rollout.json; fi
           # The failed steps of the last day's failed runs; without an answer nothing is checked, and the next build's
           # run looks again: a build that failed is never tried until it passes.
           since="$(date -u -d '25 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
