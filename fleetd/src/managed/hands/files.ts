@@ -46,7 +46,7 @@ const COMPARE_MS = 100;
 // Only rebuildable package trees may wait unseen. Other ignored output (vendor,
 // .cache, etc.) still needs a walk before we decide which bytes can wait.
 const PACKAGE = /\/(?:node_modules|\.pnpm(?:-store)?|\.yarn\/(?:cache|unplugged)|\.venv|venv)$/;
-type Look = { changed: boolean; folders?: Set<string> };
+type Look = { changed: boolean; folders?: Set<string>; localLeft?: number };
 type Deferred = { path: string; bytes: number; things: number };
 type Range = { sql: string; params: string[] };
 const compareUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -173,8 +173,8 @@ export class Files {
   readonly #placed = new Map<string, Placed>();
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
-  /** Where the cold walk stopped, between complete entries. A restart always walks from the beginning. */
-  readonly #waking = new Map<string, Generator<void | "entry">>();
+  /** Where each comparison stopped. Only cold wake scans can release small edits before they finish. */
+  readonly #waking = new Map<string, { walk: Generator<void | "entry">; cold: boolean }>();
   /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
   readonly #wakingSize = new Map<string, Most>();
   /** Outermost tool folders whose rows changed since `saveDeferred`; refreshed incrementally before sleep. */
@@ -490,7 +490,7 @@ export class Files {
   }
 
   #clearWaking(): void {
-    for (const walk of this.#waking.values()) walk.return(undefined);
+    for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
   }
@@ -554,8 +554,9 @@ export class Files {
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
   async look(all: boolean, wake?: { work: Root; owner?: Owner }, later?: { owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
-    const work = later && this.tools && this.notices.fuse.has(this.tools.path) ? this.tools : undefined;
+    const work = later && this.tools;
     const git: Look = { changed: false, folders: work ? new Set() : undefined };
+    if (work && !this.notices.fuse.has(work.path)) git.localLeft = 4_096;
     const search = { seen: new Set<string>(), checkouts: new Set<string>(), left: 1_000 };
     const dropUnignored = async (): Promise<boolean> => {
       git.changed = false;
@@ -570,7 +571,7 @@ export class Files {
         if (!(await this.steps(this.#compare(drop, false), mode))) return false;
         this.notices.read();
       } finally {
-        if (this.notices.lost) for (const walk of this.#waking.values()) walk.return(undefined);
+        if (this.notices.lost) for (const { walk } of this.#waking.values()) walk.return(undefined);
       }
       return true;
     };
@@ -615,11 +616,11 @@ export class Files {
         const keep = await this.#ignored(work, later?.owner, folders);
         for (const path of folders) {
           // A replacement invalidates the old iterator, even if FUSE reused the inode.
-          this.#waking.get(path)?.return(undefined);
+          this.#waking.get(path)?.walk.return(undefined);
           const folder = this.get(path)?.kind === "dir";
           // A lost watch can require another walk before the checkout has a .git row.
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
-            this.#waking.set(path, this.#wakeScan(path));
+            this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
             // A tick can find an empty folder while the installer is filling it.
             // Group later child notices with the folder until the writer finishes.
             if (this.resting(path)) this.notices.add(path, NAMED);
@@ -737,7 +738,7 @@ export class Files {
       }
       search.checkouts.add(root);
       this.notices.ignored.delete(root);
-      this.#waking.get(root)?.return(undefined);
+      this.#waking.get(root)?.walk.return(undefined);
       this.#waking.delete(root);
       this.#wakingSize.delete(root);
       yield* this.#one(root, NAMED, true, this.#changed);
@@ -758,7 +759,9 @@ export class Files {
     // Without watches every batch would restart the comparison from the top.
     if (git?.folders && this.tools && !this.notices.blind) {
       const root = toolFolder(this.tools.path, path);
-      if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
+      if (git.localLeft !== undefined) {
+        if (root && git.folders.has(root)) return;
+      } else if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
         try {
           if (root !== path || this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) {
             this.notices.packageDir(path, root);
@@ -839,6 +842,20 @@ export class Files {
       return true;
     }
     const { dir, name } = split(path);
+    // On local disks keep small edits immediate, but bound both a tick and
+    // the final look. A replacement can arrive as a walk, thousands of old
+    // child notices, or both. Compare the entire root later if Git agrees.
+    if (git?.folders && git.localLeft !== undefined && this.tools && change !== MAPPED && !this.notices.blind) {
+      const root = toolFolder(this.tools.path, dir);
+      if (root && PACKAGE.test(root) && --git.localLeft < 0) {
+        if (git.folders.has(root)) return false;
+        if (this.get(root)?.kind === "dir") {
+          this.notices.packageDir(root, root);
+          git.folders.add(root);
+          return false;
+        }
+      }
+    }
     const row = this.#get.get(dir, name) ?? undefined;
     let st: Stats | undefined;
     try {
@@ -1038,7 +1055,7 @@ export class Files {
       if (!number && kind === "file" && checkoutFile(path)) next.hash = (yield* getHash()) ?? null;
       // Its other names have the new bytes too, and no notice says so. During a deferred walk
       // this name can still have its pre-restore inode while another already has the new one.
-      if (kind === "file" && st.nlink > 1 && was && (this.#waking.size || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
+      if (kind === "file" && st.nlink > 1 && was && ((this.#waking.size && this.state.moved) || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
     const owed = this.state.isOwed(path);
     if (waits && next.held !== UNREAD) next.held = WAITS;
@@ -1544,7 +1561,7 @@ export class Files {
       }
     }
     for (const path of deferred) {
-      this.#waking.set(path, this.#wakeScan(path));
+      this.#waking.set(path, { walk: this.#wakeScan(path), cold: true });
       const most = sizes.get(path);
       if (most) this.#wakingSize.set(path, most);
     }
@@ -1561,7 +1578,7 @@ export class Files {
     const until = performance.now() + COMPARE_MS;
     let entries = 0;
     folders: for (const path of paths) {
-      const walk = this.#waking.get(path)!;
+      const { walk } = this.#waking.get(path)!;
       for (;;) {
         if (this.resting(path) || (batch && this.notices.fuse.size && this.running())) continue folders;
         const part = walk.next();
@@ -1597,7 +1614,7 @@ export class Files {
     this.notices.read();
     const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
     if ((!batch || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
-    for (const [path, walk] of this.#waking) {
+    for (const [path, { walk }] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
       // A batch still visits the finished iterator below, including the final source check.
@@ -1624,7 +1641,7 @@ export class Files {
       return complete;
     } finally {
       // If steps stopped for disk space mid-hash, close its file. The next look walks everything.
-      if (this.notices.lost) for (const walk of this.#waking.values()) walk.return(undefined);
+      if (this.notices.lost) for (const { walk } of this.#waking.values()) walk.return(undefined);
     }
   }
 
@@ -1670,13 +1687,13 @@ export class Files {
     }
     if (this.#waking.size) {
       // A partial install scan is not a small edit. Keep its rows together until the scan finishes.
-      if (!this.notices.fuse.has(work.path)) for (const row of db
+      if (!this.notices.fuse.has(work.path) && [...this.#waking.values()].some((scan) => scan.cold)) for (const row of db
         .query<{ dir: string; name: string; size: number }, { wakeLot: number }>(
           `SELECT dir, name, size FROM file WHERE lot > $wakeLot AND lot > 0 AND held = ${LATER}`,
         )
         .iterate({ wakeLot: this.#wakeLot })) {
         const path = toolFolder(work.path, row.dir) ?? toolFolder(work.path, pathOf(row));
-        if (!path || !this.#waking.has(path)) continue;
+        if (!path || !this.#waking.get(path)?.cold) continue;
         candidates.set(path, (candidates.get(path) ?? 0) + row.size + BLOCK);
         const list = postWake.get(path) ?? [];
         list.push({ dir: row.dir, name: row.name });
