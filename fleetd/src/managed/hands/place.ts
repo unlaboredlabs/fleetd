@@ -11,13 +11,14 @@
 import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
-import { type Begin, type End, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
+import { type Begin, type End, type Gate, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
+import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
-import { Notices } from "./notices.ts";
+import { FOLDER_LIMIT_MS, Notices } from "./notices.ts";
 import { hashOf, outgoing } from "./out.ts";
 import { type Launch, launchHere, Run } from "./run.ts";
 import { type Op, State } from "./state.ts";
@@ -85,7 +86,9 @@ export type Options = {
   /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
   returnBytes?: number;
   /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
-  part?: { bytes: number; things: number };
+  part?: Most;
+  /** On the computer, leave whole ignored folders there to keep the saved files within this much. */
+  workMost?: Most;
   /** What the agent is told of the rest, between the name of the folder and the paths. */
   stays?: string;
   /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
@@ -93,6 +96,8 @@ export type Options = {
 };
 
 const TICK_MS = 100;
+/** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
+export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
 const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
@@ -161,16 +166,21 @@ type Asked = {
   sleep?: boolean;
   /** The newest of our lots it has, and the one on its way. */
   own: number;
-  lot?: { no: number; pieces: Generator<Framed<Lot>, void> };
+  lot?: { no: number; after: number; paused: boolean; pieces: Generator<Framed<Lot> | undefined, void> };
   /** Operations it follows, up to where. */
   ops: Map<string, { sent: Two; ended: boolean }>;
   /** Said once our lots up to `lot` went out. */
   after: { lot: number; message: Keeperward }[];
+  /** `gate({ tools: "next" })` requests parked while ignored folders are resting on FUSE. */
+  nextGates: Gate[];
+  /** Whether this link was last told that tool work is pending (`tools: true`). */
+  toldTools: boolean;
   wake: () => void;
 };
 
 export class Place {
   readonly #state: State;
+  readonly #rested: boolean;
   readonly #tree: Tree;
   readonly #notices = new Notices();
   readonly #files: Files;
@@ -181,6 +191,22 @@ export class Place {
   readonly #wholeId: FdCheck;
   /** Those that run, or left something that does. */
   readonly #runs = new Map<string, Run>();
+  /** Commands whose processes are still running (O(1) check for `Files.running`). */
+  readonly #live = new Set<string>();
+  /** Ended commands with detached processes still alive (refreshed on ticks and boundaries). */
+  readonly #detached = new Set<string>();
+  /** True while a sleep gate with no active command is scanning so detached resting is bypassed. */
+  #sleepFlushing = false;
+  /** True after a detached-only tick observed `toolsPaused` so the first unpaused tick runs `prioritize`. */
+  #detachedPaused = false;
+  /** When tool work on FUSE first waited under running commands. */
+  #toolStarvedAt: number | undefined;
+  /** Lot number of the most recent tool batch on FUSE, cleared when it finishes unpaused. */
+  #toolLot: number | undefined;
+  #drainingNext = false;
+  #activeNext: Promise<number | undefined> | undefined;
+  #gapBatch = false;
+  #lotDone: { no: number; resolve: () => void } | undefined;
   /** Those that end by and by. */
   readonly #ends = new Set<Promise<void>>();
   #queued: { running?: string; finish: (started: number, held: boolean) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
@@ -190,6 +216,9 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
+  /** A released background file belongs to the disk until acknowledged, even across a new link. */
+  #large?: { path: string; lot: number; sent?: boolean };
+  readonly #interrupted = new Map<string, number>();
   #applying = false;
   #turn: Promise<void> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
@@ -227,6 +256,9 @@ export class Place {
     let tree: Tree | undefined;
     let incoming: Incoming | undefined;
     try {
+      // A nonempty marker names a boot that could still have writers. Consume it before doing any work.
+      const marker = options.rested && lstatSync(options.rested, { throwIfNoEntry: false });
+      this.#rested = !!marker && marker.isFile() && marker.size === 0;
       if (options.rested) rmSync(options.rested, { force: true });
       mkdirSync(state, { recursive: true, mode: 0o700 });
       this.#out = join(state, "output");
@@ -235,6 +267,9 @@ export class Place {
       whole = openSync(options.output.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
       this.#whole = whole;
       this.#wholeId = longFd(whole);
+      for (const { path, dir } of files) {
+        if (statfsSync(dir).type === 0x65735546) this.#notices.fuse.add(path); // FUSE_SUPER_MAGIC
+      }
       const roots = files.map(({ dir }) => statSync(dir)).map(({ dev, ino }) => `${dev}:${ino}`);
       st = new State(join(state, "state.sqlite"), disk, base, roots.join(" "));
       this.#state = st;
@@ -274,6 +309,9 @@ export class Place {
         lowSpacePages ??= pages;
         return (pages - lowSpacePages) * pageSize < SAVE_INDEX_BUDGET;
       });
+      this.#files.running = () => this.#running();
+      this.#files.detached = () => this.#hasDetached();
+      if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
       incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
       this.#in = incoming;
     } catch (e) {
@@ -302,12 +340,14 @@ export class Place {
       if (!(await this.#files.first())) this.#notices.lost = true;
       // A replacement process may open a disk between two requests for tool output.
       if (this.#files.pending || this.#state.left().length) this.#files.tools = this.options.files[0];
-      await this.#look(new Set());
+      const { closed } = this.#state.meta;
+      const wake = this.#rested && closed === 1;
+      await this.#look(new Set(), true, wake);
     });
-    const size = this.#state.left().length > 0 || this.#files.pending;
+    const size = this.#state.left().length > 0 || this.#files.pending || this.#notices.lost;
     for (const op of this.#state.open()) {
       if (op.ended) continue;
-      this.#sayFiles(op.op);
+      this.#sayFiles(op.op, true);
       this.#state.ended(this.#end(op.op, { result: { how: "unknown" } }, size ? "size" : undefined));
     }
   }
@@ -342,7 +382,18 @@ export class Place {
       await this.#files.alone(async () => {});
       for (const run of this.#runs.values()) run.over();
       try {
-        this.#state.close(await this.#sync());
+        let saved = false;
+        try {
+          if (!this.#badFds.size && !this.#poisoned) this.#files.saveDeferred(this.options.files[0]!);
+          else this.#state.set({ deferred: "" });
+          saved = true;
+        } catch (error) {
+          if (!isDiskFull(error)) {
+            this.#state.close(false);
+            throw error;
+          }
+        }
+        this.#state.close(saved && (await this.#sync()));
       } catch (error) {
         if (!isDiskFull(error)) throw error;
       } finally {
@@ -381,6 +432,19 @@ export class Place {
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
       if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
+      if (!incomplete) {
+        try {
+          this.#state.ensureIndexes();
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+        }
+        try {
+          this.#files.saveDeferred(this.options.files[0]!);
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+          incomplete = true;
+        }
+      }
     });
     if (incomplete || !may() || !(await this.#sync()) || !may()) return;
     // Only a deliberate cutoff may leave writers behind. Their last writes may not survive a cold wake.
@@ -428,7 +492,9 @@ export class Place {
         const { wake, sleep } = this.#asked;
         this.#cutoff = !!sleep && !!this.options.rested;
         this.#asked = undefined;
+        this.#resolveLotDone();
         wake();
+        this.#maybeIdle();
         this.#idle();
       },
     });
@@ -465,28 +531,32 @@ export class Place {
           await this.#say(link, { t: "refused", why: "room" });
           return;
         }
-        let incomplete = false;
-        try {
-          await this.#files.alone(async () => {
-            if (m.tools === "next" && this.#files.tools) {
-              this.#files.nextTools();
-              if (this.#files.pending) return;
-            }
-            ({ incomplete } = await this.#look(new Set(), !!m.tools));
-          });
-        } catch (error) {
-          if (!isDiskFull(error)) throw error;
-          this.#notices.lost = true;
-          incomplete = true;
+        if (!m.sleep && m.tools === "next" && this.#files.tools && this.#pauseNextGate()) {
+          asked.nextGates.push(m);
+          this.#noteToolStarved();
+          this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
+          return;
         }
-        if (incomplete) {
-          asked.sleep = false;
-          if (!m.check) return disconnect(link, "incomplete file scan");
-        } else {
-          asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
+        if (m.sleep && !this.#running()) {
+          this.#refreshDetached();
+          const parked = asked.nextGates.splice(0);
+          this.#sleepFlushing = true;
+          try {
+            await this.#handleGate(link, asked, m, parked);
+          } finally {
+            this.#sleepFlushing = false;
+          }
+          return;
         }
-        asked.after.push({ lot: this.#state.meta.own, message: { t: "gated", n: m.n, own: this.#state.meta.own, incomplete, ...(this.#files.pending && { tools: true }) } });
-        return asked.wake();
+        if (m.tools !== "later" && asked.nextGates.length && !this.#pauseNextGate()) {
+          while (asked.nextGates.length && this.#asked === asked && !this.#closed && !ended() && !this.#pauseNextGate()) {
+            const next = asked.nextGates.shift()!;
+            await this.#handleGate(link, asked, next);
+          }
+          if (this.#asked !== asked || this.#closed || ended()) return;
+        }
+        await this.#handleGate(link, asked, m);
+        return;
       }
       case "begin":
         if (this.#poisoned) {
@@ -494,6 +564,10 @@ export class Place {
           return;
         }
         asked.sleep = false;
+        if (m.disk === this.#state.meta.disk && !this.#state.op(m.op) && m.edits.to <= this.#state.meta.us && this.#needGapBatch()) {
+          await this.#runGapBatch(asked, ended);
+          if (this.#asked !== asked || this.#closed || ended()) return;
+        }
         return this.#begin(asked, m);
     }
     const op = this.#state.op(m.op);
@@ -536,27 +610,36 @@ export class Place {
     this.#flushEnds();
     this.#files.also(m.also ?? []);
     const tools = m.tools ? this.options.files[0] : undefined;
-    if (tools !== this.#files.tools) {
+    const ignored = !!tools && !!m.ignored;
+    if (tools !== this.#files.tools || ignored !== this.#files.ignored) {
       await this.#files.alone(async () => {
+        const downgrade = this.#files.ignored && !ignored;
         this.#files.tools = tools;
-        if (!tools) await this.#look(new Set(), false);
+        this.#files.ignored = ignored;
+        if (!tools || downgrade) await this.#look(new Set(), !!tools);
       });
     }
     if (ended() || this.#closed) return link.close();
-    const { meta } = this.#state;
-    const mine = m.disk === meta.disk;
+    const mine = m.disk === this.#state.meta.disk;
     const open = this.#state.open().map(({ op }) => op);
     const left = this.#state.left();
     const refusedLots = mine ? this.#state.refused(m.us) : [];
-    if (mine) this.#got(m.own);
+    if (mine) {
+      this.#got(m.own);
+      if (this.#large) this.#large.sent = false;
+      if (this.#files.owedReady) this.#files.lot();
+    }
+    const { meta } = this.#state;
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
     this.#cutoff = false;
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
-    const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], wake: resolve };
+    const pendingTools = !!(m.tools && (this.#large || this.#files.pending));
+    const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], nextGates: [], toldTools: pendingTools, wake: resolve };
     this.#asked = asked;
     if (old && old.link !== link) disconnect(old.link, "replaced by another connection");
+    this.#resolveLotDone();
     old?.wake();
     const also = ALSO.filter((path) => this.#tree.roots.includes(path));
     this.#fire(link, {
@@ -568,7 +651,7 @@ export class Place {
       own: meta.own,
       open,
       left,
-      ...(m.tools && this.#files.pending && { tools: true }),
+      ...(pendingTools && { tools: true }),
       ...(also.length ? { also } : {}),
     });
     // One that means another disk gets nothing but that answer.
@@ -631,6 +714,7 @@ export class Place {
       env[name] = value;
     }
     let run: Run;
+    this.#live.add(command.op);
     try {
       run = new Run(
         { ...command, env },
@@ -648,9 +732,11 @@ export class Place {
         },
       );
     } catch (e) {
+      this.#live.delete(command.op);
       return this.#notRun(command.op, (e as Error).message);
     }
     this.#runs.set(command.op, run);
+    if (this.#notices.fuse.size && this.#files.pending) this.#noteToolStarved();
     const over = this.#ended(command.op, run)
       .catch((e) => console.error("command end failed", e))
       .finally(() => this.#ends.delete(over));
@@ -671,13 +757,15 @@ export class Place {
   /** Ends waiting for the same look can share it. Close the group before looking at even the first path:
    * anything ending after that must have a new look. Record each result while the files are still ours. */
   #afterLook(running: string | undefined, finish: (started: number, held: boolean) => boolean): Promise<boolean> {
+    // Time queued behind another end counts towards the same wait limit.
+    const until = performance.now() + FOLDER_LIMIT_MS;
     const group = this.#queued;
     const answer = Promise.withResolvers<boolean>();
     group.push({ running, finish, answer });
     if (group.length === 1) void this.#files.alone(async () => {
       this.#queued = [];
       const started = Math.round(performance.now());
-      const { incomplete, held } = await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])));
+      const { incomplete, held } = await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])), true, false, until);
       for (const one of group) {
         try {
           one.answer.resolve(one.finish(started, incomplete || held));
@@ -695,6 +783,9 @@ export class Place {
     const ended = await run.ended;
     // What still runs before the look may change more after it.
     const left = await run.left();
+    this.#live.delete(name);
+    if (left) this.#detached.add(name);
+    this.#refreshDetached();
     let recorded = false;
     const queued = Math.round(performance.now());
     // A later scan can bring these changes back, as for files too big to send. Don't keep the agent
@@ -737,6 +828,7 @@ export class Place {
     }
     if (recorded && !left) this.#over(name, run);
     this.#asked?.wake();
+    this.#maybeDrainNext();
   }
 
   #recordEnd(name: string, end: End, left: boolean): boolean {
@@ -795,9 +887,9 @@ export class Place {
 
   /** What changed and isn't passed on is said at the end of the output, as the agent would think it is: what nobody but
    * another user may read, and what is too much of a folder that is kept in part. */
-  #sayFiles(name: string): void {
+  #sayFiles(name: string, interrupted = false): void {
     const unread = this.#files.unread();
-    const stayed = this.#files.stayed();
+    const stayed = this.#files.stayed(interrupted);
     const run = this.#runs.get(name);
     const lines = [
       ...(run?.diskFull ? ["fleetd: The disk is full; output was cut. Free space before trying again."] : []),
@@ -839,15 +931,240 @@ export class Place {
   #over(name: string, run: Run): void {
     run.over();
     this.#runs.delete(name);
+    this.#live.delete(name);
+    this.#detached.delete(name);
     this.#maybeIdle();
   }
 
   #maybeIdle(): void {
-    if (this.#runs.size || this.#pendingEnds.size || !this.#ticker) return;
+    if (this.#runs.size || this.#pendingEnds.size || this.#asked?.nextGates.length || !this.#ticker) return;
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#streamed = 0;
     if (!this.#cutoff) this.#idle();
+  }
+
+  #running(): boolean {
+    return this.#live.size > 0;
+  }
+
+  // The process can exit during a background scan. Its final look still has
+  // to group the changes before any of them can be released as a tool batch.
+  #unended(): boolean {
+    return this.#running() || [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
+  }
+
+  #hasDetached(): boolean {
+    return !this.#sleepFlushing && !this.#asked?.sleep && this.#detached.size > 0;
+  }
+
+  #refreshDetached(): void {
+    for (const op of this.#detached) {
+      if (!this.#runs.get(op)?.running()) this.#detached.delete(op);
+    }
+  }
+
+  #pauseNextGate(): boolean {
+    if (!this.#notices.fuse.size || this.#sleepFlushing || this.#asked?.sleep) return false;
+    if (!this.#running() && this.#unended()) return true;
+    this.#refreshDetached();
+    return (this.#running() || this.#hasDetached()) && this.#files.toolsPaused;
+  }
+
+  #noteToolStarved(): void {
+    if (this.#notices.fuse.size && this.#files.pending) this.#toolStarvedAt ??= Date.now();
+  }
+
+  #resetToolStarved(): void {
+    this.#toolStarvedAt = undefined;
+    this.#toolLot = undefined;
+  }
+
+  #needGapBatch(): boolean {
+    if (!this.#notices.fuse.size || this.#unended() || !this.#files.pending || this.#toolStarvedAt === undefined) return false;
+    this.#refreshDetached();
+    if (this.#files.toolsPaused) return false;
+    return Date.now() - this.#toolStarvedAt >= TOOL_STARVE_MS;
+  }
+
+  #queueAfter(asked: Asked, lot: number, message: Keeperward): void {
+    const at = asked.after.findIndex((entry) => entry.lot > lot);
+    if (at < 0) asked.after.push({ lot, message });
+    else asked.after.splice(at, 0, { lot, message });
+  }
+
+  async #handleGate(link: Link, asked: Asked, m: Gate, also: readonly Gate[] = []): Promise<number | undefined> {
+    let incomplete = false;
+    let reparked = false;
+    let isToolBatch = false;
+    try {
+      await this.#files.alone(async () => {
+        if (this.#asked !== asked || this.#closed) return;
+        if (!m.sleep && m.tools === "next" && this.#files.tools) {
+          if (this.#pauseNextGate()) {
+            asked.nextGates.unshift(m);
+            this.#noteToolStarved();
+            this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
+            reparked = true;
+            return;
+          }
+          isToolBatch = true;
+          incomplete = !(await this.#files.compare({ next: true, owner: this.options.owner }));
+          if (incomplete) return;
+          incomplete = !(await this.#files.fitWork(this.options.owner));
+          if (incomplete) return;
+          if (this.#pauseNextGate()) {
+            asked.nextGates.unshift(m);
+            this.#noteToolStarved();
+            this.#ticker ??= setInterval(() => void this.#tick(), TICK_MS);
+            reparked = true;
+            return;
+          }
+          this.#large ??= this.#files.nextTools();
+          if ((this.#large || this.#files.pending) && !this.#notices.lost) return;
+        }
+        ({ incomplete } = await this.#look(new Set(), !m.sleep && !!m.tools));
+      });
+    } catch (error) {
+      if (!isDiskFull(error)) throw error;
+      this.#notices.lost = true;
+      incomplete = true;
+    }
+    if (reparked || this.#asked !== asked || this.#closed) return undefined;
+    if (incomplete) {
+      asked.sleep = false;
+      if (!m.check) {
+        disconnect(link, "incomplete file scan");
+        return undefined;
+      }
+    } else {
+      asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
+    }
+    const { own } = this.#state.meta;
+    const tools = !!this.#large || this.#files.pending;
+    if (isToolBatch) this.#toolLot = own;
+    asked.toldTools = tools;
+    for (const prev of also) {
+      this.#queueAfter(asked, own, { t: "gated", n: prev.n, own, incomplete, ...(tools && { tools: true }) });
+    }
+    this.#queueAfter(asked, own, { t: "gated", n: m.n, own, incomplete, ...(tools && { tools: true }) });
+    asked.wake();
+    return own;
+  }
+
+  #maybeDrainNext(): void {
+    const asked = this.#asked;
+    if (!asked || !asked.nextGates.length || this.#drainingNext || this.#gapBatch || this.#closed || this.#poisoned) return;
+    if (this.#pauseNextGate()) return;
+    this.#drainingNext = true;
+    void this.#runNextGates(asked).finally(() => {
+      this.#drainingNext = false;
+      this.#maybeIdle();
+    });
+  }
+
+  async #runNextGates(asked: Asked): Promise<void> {
+    while (this.#asked === asked && !this.#closed && !this.#poisoned && asked.nextGates.length && !this.#gapBatch && !this.#pauseNextGate()) {
+      const m = asked.nextGates.shift()!;
+      const run = this.#handleGate(asked.link, asked, m);
+      this.#activeNext = run;
+      try {
+        await run;
+      } catch (e) {
+        if (isBadFd(e)) this.#failClose(e);
+        disconnect(asked.link, "handling a gate", e);
+        return;
+      } finally {
+        if (this.#activeNext === run) this.#activeNext = undefined;
+      }
+    }
+  }
+
+  async #runGapBatch(asked: Asked, ended: () => boolean): Promise<void> {
+    this.#gapBatch = true;
+    try {
+      let targetLot: number | undefined;
+      if (this.#activeNext) {
+        targetLot = await this.#activeNext;
+      } else if (asked.nextGates.length) {
+        const gate = asked.nextGates.shift()!;
+        targetLot = await this.#handleGate(asked.link, asked, gate);
+      } else {
+        let incomplete = false;
+        try {
+          await this.#files.alone(async () => {
+            if (this.#asked !== asked || this.#closed || ended() || this.#running() || this.#files.toolsPaused) return;
+            if (this.#files.tools) {
+              incomplete = !(await this.#files.compare({ next: true, owner: this.options.owner }));
+              if (incomplete) return;
+              incomplete = !(await this.#files.fitWork(this.options.owner));
+              if (incomplete) return;
+              if (this.#running() || this.#files.toolsPaused) return;
+              this.#files.nextTools();
+              if (this.#files.pending && !this.#notices.lost) return;
+            }
+            ({ incomplete } = await this.#look(new Set(), !!this.#files.tools));
+          });
+        } catch (error) {
+          if (!isDiskFull(error)) throw error;
+          this.#notices.lost = true;
+          incomplete = true;
+        }
+        if (!incomplete && this.#asked === asked && !this.#closed && !ended()) {
+          targetLot = this.#state.meta.own;
+          this.#toolLot = targetLot;
+          asked.wake();
+        }
+      }
+      if (targetLot !== undefined && this.#asked === asked && !this.#closed && !ended()) {
+        await this.#waitForLot(asked, targetLot);
+      }
+      this.#resetToolStarved();
+    } finally {
+      this.#gapBatch = false;
+    }
+  }
+
+  #waitForLot(asked: Asked, no: number): Promise<void> {
+    if (this.#asked !== asked || this.#closed || asked.own >= no) return Promise.resolve();
+    asked.wake();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#lotDone = { no, resolve };
+    return promise;
+  }
+
+  #resolveLotDone(): void {
+    const done = this.#lotDone;
+    if (!done) return;
+    this.#lotDone = undefined;
+    done.resolve();
+  }
+
+  #onLotFinished(no: number, paused: boolean): void {
+    if (this.#lotDone && no >= this.#lotDone.no) this.#resolveLotDone();
+    if (!this.#files.pending || (!paused && this.#toolLot !== undefined && no >= this.#toolLot)) {
+      this.#resetToolStarved();
+    }
+  }
+
+  #onLotDeferred(asked: Asked, after: number, no: number): void {
+    let notified = false;
+    for (const entry of asked.after) {
+      if (entry.lot <= after) continue;
+      if (entry.message.t === "gated") {
+        entry.message = { ...entry.message, tools: true };
+        notified = true;
+      } else if (entry.message.t === "home") {
+        entry.message = { t: "home", ops: [], lot: entry.message.lot, tools: true };
+        notified = true;
+      }
+    }
+    if (notified) {
+      asked.toldTools = true;
+    } else if (this.#files.tools && !asked.toldTools) {
+      this.#queueAfter(asked, no, { t: "home", ops: [], lot: no, tools: true });
+      asked.toldTools = true;
+    }
   }
 
   #saved(op: Op): void {
@@ -864,17 +1181,56 @@ export class Place {
 
   /** Everything that changed up to now is in our lots after this, but for what is too large, and those that left something
    * hear when it is gone. `running`: what is still at work here. */
-  async #look(running: ReadonlySet<string>, later = true): Promise<{ incomplete: boolean; held: boolean }> {
-    const waiting = this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
-    if (!(await this.#files.look(true))) return { incomplete: true, held: false };
-    this.#files.fit(this.options.part);
-    await this.#files.prioritize(this.options.owner, later);
+  async #look(running: ReadonlySet<string>, later = true, wake = false, until = performance.now() + FOLDER_LIMIT_MS): Promise<{ incomplete: boolean; held: boolean }> {
+    // A writer that stops during the look needs another one. At boot there are no writers,
+    // and the look itself can reopen a command and finish its last batch.
+    const stopped = wake ? undefined : this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
+    const { owner, files } = this.options;
+    // Interrupt before waiting for remade folders to settle on FUSE. A new piece zero
+    // replaces the unfinished lot, and the final scan checks Git before releasing rows.
+    // Even a growing file gets an uninterrupted turn a minute after its first restart.
+    const asked = this.#asked;
+    if (this.#large && !this.#large.sent) {
+      const file = this.#large;
+      this.#large = undefined;
+      const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
+      if (later && this.#files.writers && now - since < 60_000 && this.#files.rehold(file)) {
+        this.#interrupted.set(file.path, since);
+        if (asked?.lot && asked.lot.no >= file.lot) {
+          asked.lot.pieces.return();
+          asked.lot = undefined;
+        }
+      } else this.#interrupted.delete(file.path);
+    }
+    if (this.#notices.fuse.size && this.#runs.size && !this.#sleepFlushing) {
+      // A short command can finish beside another writer, including a background
+      // process. Keep saving quiet files until the queued folders can be drained.
+      this.#notices.read();
+      while (this.#notices.waiting && !this.#notices.lost && performance.now() < until && [...this.#runs.values()].some((run) => run.running())) {
+        if (!(await this.#files.look(false, undefined, this.options)) || !(await this.#files.fitWork(owner))) break;
+        this.#asked?.wake();
+        const left = until - performance.now();
+        if (left <= 0 || !this.#notices.waiting) break;
+        await Bun.sleep(Math.min(TICK_MS, left));
+        this.#notices.read();
+      }
+    }
+    if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
+    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined, later && !wake ? { owner } : undefined))) return { incomplete: true, held: false };
+    if (!this.#files.work) this.#files.fit(this.options.part);
+    else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
+    if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
+    if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
+    const waiting = stopped ?? this.#state.left();
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
     for (const op of waiting) this.#state.home(op, own);
-    this.#asked?.after.push({ lot: own, message: { t: "home", ops: waiting, lot: own } });
-    this.#asked?.wake();
+    if (this.#asked) {
+      this.#queueAfter(this.#asked, own, { t: "home", ops: waiting, lot: own });
+      this.#asked.toldTools = false;
+      this.#asked.wake();
+    }
     return { incomplete: false, held };
   }
   #settle(): Promise<{ incomplete: boolean; held: boolean }> {
@@ -887,16 +1243,63 @@ export class Place {
     this.#ticking = true;
     try {
       this.#flushEnds();
+      this.#refreshDetached();
       const gone = [...this.#runs].filter(([op, run]) => this.#state.op(op)?.ended && !run.running());
       if (gone.length) {
         await this.#settle();
         // These files may have appeared after the command already sent its end.
-        if (this.#files.pending) {
+        if (this.#files.pending && this.#asked) {
           const { own } = this.#state.meta;
-          this.#asked?.after.push({ lot: own, message: { t: "home", ops: [], lot: own, tools: true } });
+          this.#queueAfter(this.#asked, own, { t: "home", ops: [], lot: own, tools: true });
+          this.#asked.toldTools = true;
         }
         for (const [op, run] of gone) this.#over(op, run);
-      } else if (this.#runs.size) await this.#files.alone(() => this.#files.look(false));
+      } else if (this.#runs.size) {
+        let detached = false, notify = false;
+        await this.#files.alone(async () => {
+          // A command that starts during this scan cannot record its end
+          // until we release files.alone. Check both ends of the scan.
+          const startedDetached = this.#notices.fuse.size && this.#hasDetached() && !this.#unended();
+          const ownBefore = this.#state.meta.own;
+          if (startedDetached && this.#notices.recheck && !this.#files.toolsPaused && !(await this.#files.compare({ owner: this.options.owner }))) return;
+          if (await this.#files.look(false, undefined, this.options)) {
+            if (!(await this.#files.fitWork(this.options.owner))) return;
+            if (this.#files.unchecked && this.#files.writers) {
+              notify = await this.#files.prioritize(this.options.owner, true, true) && this.#files.pending;
+            } else if (startedDetached && this.#hasDetached() && !this.#unended()) {
+              if (this.#notices.waiting || this.#files.toolsPaused) {
+                this.#detachedPaused = true;
+              } else if (this.#files.pending) {
+                const unpaused = this.#detachedPaused;
+                this.#detachedPaused = false;
+                if (!this.#files.tools || unpaused || this.#state.meta.own !== ownBefore) {
+                  await this.#files.prioritize(this.options.owner, true);
+                }
+                detached = true;
+              } else {
+                this.#detachedPaused = false;
+                if (!this.#notices.paths.size && this.#files.owedReady) this.#files.lot();
+              }
+            }
+          }
+        });
+        const asked = this.#asked;
+        if (
+          this.#files.tools &&
+          asked &&
+          !asked.nextGates.length &&
+          !asked.toldTools &&
+          (notify || (this.#notices.paused ? this.#files.toolsPaused : detached && !this.#unended() && this.#files.pending && !this.#files.toolsPaused))
+        ) {
+          const { own } = this.#state.meta;
+          this.#queueAfter(asked, own, { t: "home", ops: [], lot: own, tools: true });
+          asked.toldTools = true;
+        }
+      } else {
+        this.#detachedPaused = false;
+      }
+      this.#maybeDrainNext();
+      this.#maybeIdle();
       this.#asked?.wake();
     } catch (e) {
       if (isBadFd(e)) this.#failClose(e);
@@ -947,8 +1350,11 @@ export class Place {
 
   /** The keeper has our lots up to `no`. */
   #got(no: number): void {
-    const { got, own } = this.#state.meta;
-    if (no > got) this.#state.set({ got: Math.min(no, own) });
+    this.#state.got(no);
+    if (this.#large && no >= this.#large.lot) {
+      this.#interrupted.delete(this.#large.path);
+      this.#large = undefined;
+    }
   }
 
   // ---- What goes out
@@ -982,6 +1388,7 @@ export class Place {
     } finally {
       // It may have a file open.
       asked.lot?.pieces.return();
+      this.#resolveLotDone();
     }
   }
 
@@ -1009,19 +1416,44 @@ export class Place {
     if (!asked.lot) {
       // Cleanup can yield after the commit. The answer must precede any new lot reporting its refusals.
       if (this.#applying || meta.own <= asked.own) return false;
-      const running = [...this.#runs.keys()].some((op) => !this.#state.op(op)?.ended);
+      const running = this.#running();
       const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
       if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
       const no = this.#files.seal();
-      asked.lot = { no, pieces: outgoing(this.#files, this.#tree, { no, after: asked.own, seen: meta.us }) };
+      const after = asked.own;
+      const fuse = this.#notices.fuse.size > 0;
+      const lotState: NonNullable<Asked["lot"]> = {
+        no,
+        after,
+        paused: false,
+        pieces: fuse
+          ? outgoing(this.#files, this.#tree, { no, after, seen: meta.us }, {
+              slice: true,
+              pause: (path) => (this.#running() || this.#hasDetached()) && this.#files.resting(path),
+              onPause: (rows) => {
+                lotState.paused = true;
+                this.#files.defer(rows, after);
+                this.#noteToolStarved();
+                this.#onLotDeferred(asked, after, no);
+              },
+            })
+          : outgoing(this.#files, this.#tree, { no, after, seen: meta.us }),
+      };
+      asked.lot = lotState;
     }
     this.#tree.forget();
     const { value, done } = asked.lot.pieces.next();
-    if (done || !value) {
-      asked.own = asked.lot.no;
+    if (done) {
+      const { no, paused } = asked.lot;
+      asked.own = no;
       asked.lot = undefined;
+      this.#onLotFinished(no, paused);
       return true;
     }
+    if (!value) return true;
+    // Once the last piece goes on the wire the keeper may already have committed this lot.
+    if (value.message.last && this.#large && asked.lot.no >= this.#large.lot) this.#large.sent = true;
+
     if (this.#runs.size) this.#streamed += value.data.length;
     await this.#say(asked.link, value.message, value.data);
     return true;
@@ -1033,6 +1465,7 @@ export class Place {
       const op = this.#state.op(name);
       if (have.ended || !op?.end || op.end.lot > asked.own || have.sent[0] < op.end.output[0] || have.sent[1] < op.end.output[1]) continue;
       have.ended = true;
+      if (op.end.tools) asked.toldTools = true;
       const time = this.#times.get(name);
       if (!time) this.#fire(asked.link, op.end);
       else {

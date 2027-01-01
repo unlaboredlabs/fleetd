@@ -10,6 +10,8 @@ import type { End, Two } from "../../shared/managed/operation.ts";
 /** This disk isn't what it was when its place last ran, or is another's: it can't be used under this name again. */
 export class Lost extends Error {}
 
+export const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta(
   one INTEGER PRIMARY KEY CHECK(one = 1),
@@ -23,7 +25,9 @@ CREATE TABLE IF NOT EXISTS meta(
   own INTEGER NOT NULL DEFAULT 0,
   got INTEGER NOT NULL DEFAULT 0,
   also INTEGER NOT NULL DEFAULT 1,
-  roots TEXT NOT NULL DEFAULT ''
+  roots TEXT NOT NULL DEFAULT '',
+  deferred TEXT NOT NULL DEFAULT '',
+  fit INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 CREATE TABLE IF NOT EXISTS op(
   op TEXT PRIMARY KEY,
@@ -35,7 +39,7 @@ CREATE TABLE IF NOT EXISTS op(
   left INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused(no INTEGER PRIMARY KEY, paths TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY, lot INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS file(
   dir TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -60,12 +64,19 @@ CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
 CREATE INDEX IF NOT EXISTS file_later ON file(dir, name) WHERE held = 8;
 CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;
 `;
+/** Created on brand-new databases and lazily before sleep on existing ones so the first command never waits for a full-table index build. */
+const LAZY_INDEXES = `
+CREATE INDEX IF NOT EXISTS file_git ON file(dir) WHERE name = '.git';
+CREATE INDEX IF NOT EXISTS file_stays ON file(dir, name) WHERE held = 5;
+CREATE INDEX IF NOT EXISTS file_gone ON file(lot) WHERE kind = 'gone' AND lot > 0;
+`;
 
 /** `closed`: 0 in use, 1 synced and at rest, 2 synced at the cutoff with only background writers left. `us` and `own`: the newest lot of ours it holds, and of
  * its own. `got`: the newest of its own that the keeper has. `also`: which folders kept in part the keeper of those
- * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. A disk that was
- * made before there was one of these has its default. */
-type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string };
+ * took the changes of too, a bit for each (./files.ts). `roots`: which the folders were for the system. `fit`: 1 while
+ * `fitWork()` is still owed since the last change to `file` or `also`. A disk that was made before there was one of
+ * these has its default. */
+type Meta = { disk: string; kernel: string; closed: number; boot: number; indexed: number; holder: number; us: number; own: number; got: number; also: number; roots: string; deferred: string; fit: number };
 /** An operation, by the hash of what was asked. `passed`: how much of its output goes out, once that is less than all.
  * `end`: until that is saved; `ended` stays true. */
 export type Op = { op: string; asked: string; passed?: Two; ended: boolean; end?: End; saved: boolean; left: boolean };
@@ -105,8 +116,13 @@ export function busy(file: string): boolean {
 export class State {
   readonly db: Database;
   readonly #readMeta;
+  readonly #readOwed;
+  readonly #reowe;
+  readonly #pendingOwed;
   #meta: Meta;
   #dirty = false;
+  #owed: readonly string[];
+  #owedDirty = false;
   /** The disk is on another machine than before, or seen another way: each file has another number and time of its last
    * change there, though nothing was done to it. Until all of it was looked at once. */
   get moved(): boolean {
@@ -124,9 +140,13 @@ export class State {
     this.db.run("PRAGMA synchronous = FULL");
     this.db.run(SCHEMA);
     if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'roots'").get()) this.db.run("ALTER TABLE meta ADD COLUMN roots TEXT NOT NULL DEFAULT ''");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('owed') WHERE name = 'lot'").get()) this.db.run("ALTER TABLE owed ADD COLUMN lot INTEGER NOT NULL DEFAULT 0");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'deferred'").get()) this.db.run("ALTER TABLE meta ADD COLUMN deferred TEXT NOT NULL DEFAULT ''");
+    if (!this.db.query("SELECT 1 FROM pragma_table_info('meta') WHERE name = 'fit'").get()) this.db.run("ALTER TABLE meta ADD COLUMN fit INTEGER NOT NULL DEFAULT 1");
     this.db.query("INSERT OR IGNORE INTO meta(one, disk, kernel, us) VALUES (1, ?, ?, ?)").run(disk, kernel(), base);
     this.#readMeta = this.db.query<Meta, []>("SELECT * FROM meta");
     this.#meta = this.#readMeta.get()!;
+    if (!this.#meta.indexed) this.db.run(LAZY_INDEXES);
     const cold = this.#meta.kernel !== kernel();
     const unsafe = cold && (!this.#meta.closed || this.open().some((op) => !op.ended));
     const why = this.#meta.disk !== disk ? `this disk is ${this.#meta.disk}` : unsafe ? "its machine went down while it was in use" : undefined;
@@ -134,6 +154,10 @@ export class State {
       this.db.close();
       throw new Lost(why);
     }
+    this.#readOwed = this.db.query<{ path: string }, []>("SELECT path FROM owed ORDER BY path");
+    this.#reowe = this.db.query<null, [string]>("UPDATE owed SET lot = 0 WHERE path = ? AND lot > 0");
+    this.#pendingOwed = this.db.query<{ path: string }, []>("SELECT path FROM owed WHERE lot = 0 ORDER BY path");
+    this.#owed = this.#readOwed.all().map(({ path }) => path);
     const moved = cold || (this.#meta.roots !== "" && this.#meta.roots !== roots);
     // Reopening a rested disk does not put it in use. Only a successful greeting does.
     // A restart mid-walk must still compare the remaining files by content, even on the same kernel and mounts.
@@ -182,8 +206,64 @@ export class State {
   /** What it left is gone, and what it changed is in the lots up to `lot`. An end that isn't saved yet says so. */
   home(name: string, lot: number): void {
     const { end } = this.op(name)!;
-    this.db.query("UPDATE op SET left = 0 WHERE op = ?").run(name);
-    if (end) this.ended({ ...end, left: undefined, tools: undefined, lot });
+    // Keep negative `-lot` until the keeper acknowledges `lot` so re-holding unacked files on wake can reopen it.
+    const left = lot > this.meta.got ? -lot : 0;
+    if (end) {
+      const next: End = { ...end, left: undefined, tools: undefined, lot };
+      this.db.query("UPDATE op SET end = ?, left = ? WHERE op = ?").run(JSON.stringify(next), left, name);
+    } else {
+      this.db.query("UPDATE op SET left = ? WHERE op = ?").run(left, name);
+    }
+  }
+  /** Refused paths whose present state the keeper still has to acknowledge. */
+  owed(): readonly string[] {
+    if (this.#owedDirty) {
+      this.#owed = this.#readOwed.all().map(({ path }) => path);
+      if (!this.db.inTransaction) this.#owedDirty = false;
+    }
+    return this.#owed;
+  }
+  /** Whether `path` equals, contains, or lies inside an unacknowledged owed path. */
+  isOwed(path: string): boolean {
+    const owed = this.owed();
+    return owed.length > 0 && owed.some((one) => overlaps(path, one));
+  }
+  owe(path: string): void {
+    this.db.query("INSERT OR REPLACE INTO owed(path, lot) VALUES (?, 0)").run(path);
+    this.#owedDirty = true;
+  }
+  /** Marks any overlapping owed row unsealed so the next `seal()` stamps it with the lot carrying its new state. */
+  reowe(path: string): void {
+    const owed = this.owed();
+    if (!owed.length) return;
+    for (const one of owed) if (overlaps(path, one)) this.#reowe.run(one);
+  }
+  pendingOwed(): string[] {
+    if (!this.owed().length) return [];
+    return this.#pendingOwed.all().map(({ path }) => path);
+  }
+  sealOwed(path: string, lot: number): void {
+    this.db.query("UPDATE owed SET lot = ? WHERE path = ? AND lot = 0").run(lot, path);
+  }
+  /** The keeper has our lots up to `no`. */
+  got(no: number): void {
+    const { got, own } = this.meta;
+    const next = Math.min(no, own);
+    if (next <= got) return;
+    this.db.transaction(() => {
+      this.db.query("UPDATE op SET left = 0 WHERE left < 0 AND -left <= ?").run(next);
+      if (this.db.query("DELETE FROM owed WHERE lot > 0 AND lot <= ?").run(next).changes) this.#owedDirty = true;
+      this.set({ got: next });
+    })();
+  }
+  /** Unacknowledged files were put back in `LATER`: reopen ops that waited on lots past `got`. */
+  rehold(got: number): void {
+    this.db.transaction(() => {
+      this.db.query("UPDATE op SET left = 1 WHERE left < 0 AND -left > ?").run(got);
+      for (const one of this.open()) {
+        if (one.end && !one.end.left && one.end.lot > got) this.ended({ ...one.end, left: "size", tools: true });
+      }
+    })();
   }
 
   /** The keeper's lot `no` is in its place, but for these paths. They are kept: a command may ask for it again long after. */
@@ -196,6 +276,12 @@ export class State {
   refused(after: number, to = Number.MAX_SAFE_INTEGER): { no: number; refused: string[] }[] {
     const rows = this.db.query("SELECT no, paths FROM refused WHERE no > ? AND no <= ? ORDER BY no").all(after, to) as { no: number; paths: string }[];
     return rows.map(({ no, paths }) => ({ no, refused: JSON.parse(paths) as string[] }));
+  }
+
+  /** Builds partial indexes used by cold wakes and command ends once, while idle before sleep. */
+  ensureIndexes(): void {
+    const have = this.db.query<{ c: number }, []>("SELECT count(*) AS c FROM sqlite_schema WHERE type = 'index' AND name IN ('file_git', 'file_stays', 'file_gone')").get()!.c;
+    if (have < 3) this.db.run(LAZY_INDEXES);
   }
 
   /** Only when the whole disk is written: the next machine may use it, until this one does again. */

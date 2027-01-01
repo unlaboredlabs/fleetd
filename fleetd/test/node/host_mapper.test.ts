@@ -95,6 +95,24 @@ test("a waiting person's message goes into a waiting wake's turn as soon as that
   expect(out.replies).toMatchObject([{ uuid: "1" }, { uuid: "2" }, { uuid: "3" }, { uuid: "4" }]);
 });
 
+test("Claude targets each startup interrupt on its queued receipt unless withdrawn or stopped", () => {
+  const host = claudeDriver(new StreamMapper("worker", classify));
+  const life = (id: string, state: string) => host.line(JSON.stringify({ type: "command_lifecycle", command_uuid: id, state }), now())!;
+  host.send("brief", "task", "plain");
+  for (const id of ["one", "withdrawn", "two", "stopped"]) {
+    expect(host.send(id, id, "now").replies).toMatchObject([{ uuid: id }]);
+  }
+  host.withdraw("withdrawn");
+  life("brief", "started");
+  expect(life("one", "queued").replies).toMatchObject([{ request: { send_now: true, message_uuid: "one" } }]);
+  expect(life("withdrawn", "queued").replies).toEqual([]);
+  expect(life("withdrawn", "cancelled").events).toContainEqual({ Withdrawn: { run_id: "withdrawn", cancelled: true, by_stop: false } });
+  expect(life("two", "queued").replies).toMatchObject([{ request: { send_now: true, message_uuid: "two" } }]);
+  host.stop();
+  expect(life("stopped", "queued").replies).toEqual([]);
+  expect(life("stopped", "cancelled").events).toContainEqual({ Withdrawn: { run_id: "stopped", cancelled: true, by_stop: true } });
+});
+
 for (const stopped of [true, false]) test(`Send Now interrupts a cold compaction without joining its held wake (stopped: ${stopped})`, () => {
   const host = claudeDriver(new StreamMapper("lead", classify, () => {}, { minTokens: 100_000, ttlMs: 3_600_000 }, { ms: 0, context: 150_000 }));
   const line = (message: object) => host.line(JSON.stringify(message), now())!;

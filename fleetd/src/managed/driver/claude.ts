@@ -1,4 +1,5 @@
 import { TESTED } from "../../node/runner/claude_pins.ts";
+import { WORKER_BASH_MAX_MS } from "../../node/runner/claude/explained.ts";
 import { join } from "node:path";
 import { withoutSavedRequest } from "../../node/sessions/saved_request.ts";
 import { sessionFileAt } from "../../shared/session_copy.ts";
@@ -29,7 +30,44 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
   const { sessionId, cwd, env } = options;
   const file = sessionFileAt(".claude", cwd, sessionId);
   if (!file) throw new Error("Claude Code needs a shorter working directory");
+  // Bash reports its own timeout immediately after SIGTERM, ignoring the shell's eventual stderr.
+  // Match that result to the cancelled shell, then keep the correction by tool id for retries and history.
+  const pending = new Map<string, Promise<boolean>>();
+  const cancelled = new Set<string>();
   return {
+    waiting(command, neverRan) {
+      pending.set(command, neverRan);
+      void neverRan.then(before => {
+        if (!before && pending.get(command) === neverRan) pending.delete(command);
+      });
+    },
+    async explain(body: any) {
+      const messages = body?.messages;
+      if ((!pending.size && !cancelled.size) || !Array.isArray(messages)) return false;
+      const last = messages.at(-1)?.content;
+      const calls = messages.at(-2)?.content;
+      if (pending.size && Array.isArray(last) && Array.isArray(calls)) {
+        const bash = calls.filter(b => b.type === "tool_use" && b.name === "Bash");
+        for (const result of last) {
+          if (result.type !== "tool_result" || !/^Exit code 143\nCommand timed out after /.test(result.content)) continue;
+          const command = bash.find(b => b.id === result.tool_use_id)?.input?.command;
+          const neverRan = pending.get(command);
+          if (!neverRan) continue;
+          pending.delete(command);
+          // Parallel copies of the same command have no shell-side tool id to tell them apart.
+          if (bash.filter(b => b.input?.command === command).length === 1 && await neverRan) cancelled.add(result.tool_use_id);
+        }
+      }
+      let changed = false;
+      if (cancelled.size) for (const { content } of messages) {
+        if (!Array.isArray(content)) continue;
+        for (const block of content) if (block.type === "tool_result" && cancelled.has(block.tool_use_id)) {
+          block.content = "The command did not run because its computer was still waking. Try again.";
+          changed = true;
+        }
+      }
+      return changed;
+    },
     conversation: jsonLines({
       accepts: (name) => name === file,
       file: async (home) => await Bun.file(join(home, file)).exists() ? file : undefined,
@@ -60,7 +98,8 @@ function claudeCode(options: Start, attachments: string, modelUrl: string): Prog
         return out;
       };
       return {
-        args, env: { ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
+        // Bash's clock includes waking the computer, for a lead as well as a worker.
+        args, env: { BASH_DEFAULT_TIMEOUT_MS: WORKER_BASH_MAX_MS, ...env, ANTHROPIC_BASE_URL: modelUrl, ...WEB_ENV },
         // With an account Claude also sets beta headers the API requires. Never switch it to key mode.
         signIn: env.CLAUDE_CODE_OAUTH_TOKEN
           ? { header: "authorization", value: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}` }

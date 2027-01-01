@@ -294,6 +294,9 @@ export type PermissionDecision = { behavior: "allow"; updatedInput?: unknown } |
 /** How a send reaches a session whose turn is running. */
 export type SendMode = "plain" | "boundary" | "now";
 
+export type GrokSignin = { personId: string; fingerprint: string };
+export type GrokBeta = { access: boolean; expiresAtMs: number };
+
 /** Hub -> node operations (sessions.rs `SessionCall`), tagged by `op`. */
 export type SessionCall =
   | { op: "project_upsert"; projectId: ProjectId; title: string; workspaceRoot: string }
@@ -350,8 +353,8 @@ export type SessionCall =
   | { op: "vault_adopt"; to: BoxPublicKey }
   | { op: "vault_import_read"; personId: PersonId; refs: OpItemReference[]; to: BoxPublicKey }
   | { op: "vault_import_search"; personId: PersonId; query: string; kinds?: VaultKind[] }
-  /** The models the workspace's key for `provider` (default `"claude"`) lists at its endpoint. */
-  | { op: "claude_models"; provider?: AiCompany }
+  /** The workspace key's models, or beta access on a Grok sign-in (CAP_GROK_MODELS). */
+  | { op: "claude_models"; provider?: AiCompany; grokSignin?: GrokSignin }
   /** One tiny call on `model` (Add a model ID): on the workspace's key for `provider`, else Claude's own login; OpenAI's
    * with `personId` on that person's ChatGPT sign-in held there (CAP_MODEL_TEST_SIGNIN). */
   | { op: "model_test"; provider: AiCompany; model: string; personId?: PersonId }
@@ -674,7 +677,7 @@ export type SessionOutput =
   | { kind: "vault_adopted"; vars: VaultAdoptVar[]; sinks: VaultAdoptSink[] }
   | { kind: "vault_import_read"; items: VaultImportRead[]; errors: VaultImportError[] }
   | { kind: "vault_import_found"; items: VaultImportCandidate[]; error?: string }
-  | { kind: "claude_models"; models: ApiModel[]; error?: string }
+  | { kind: "claude_models"; models: ApiModel[]; grokBeta?: GrokBeta; error?: string }
   | { kind: "model_test"; ok: boolean; error?: string }
   | { kind: "skills"; skills: RepoSkill[] }
   | { kind: "image"; name: string; mime: AttachmentMime; bytes: number; dataB64: string }
@@ -754,6 +757,8 @@ export type FailureClass =
   | "pool_exhausted"
   | "auth"
   | "overloaded"
+  /** fleetd failed to save a managed step or forward its model call. */
+  | "managed"
   | "network"
   | "invalid_request"
   | "process_exited"
@@ -768,6 +773,12 @@ export type FailureClass =
    * go on on there (SessionLaunch.keyFallback): it goes on once a sign-in or the key is back. */
   | "signed_out"
   | "other";
+
+// A driver can outlive a host release. Send "overloaded" with this marker so older hosts retry
+// instead of treating an unknown class as fatal. Updated hosts recognize it even with a Codex prefix.
+export const MANAGED_STEP = "Could not save this step or reach the model.";
+export const managedFailure = (message: unknown, klass?: unknown) =>
+  klass === "managed" || (typeof message === "string" && message.includes(MANAGED_STEP));
 
 /** What a node retry sends, with `--resume`, so the agent picks the turn back up. */
 export const RETRY_MESSAGE = "Continue where you left off.";

@@ -534,23 +534,29 @@ async function realRemote(...older: string[]) {
 
 const NOT_PUSHED = "box-a is offline and moving this bot to box-b failed: nothing was pushed to its repo's default branch yet";
 
-test.each([
+// Give the first failed move and the retry after the push independent clocks. Both clone for real.
+describe.each([
   ["", []],
   [", on a machine with an older fleetd", ["box-b"]],
-])("repo that has not had a first push: the bot doesn't move into an empty clone, and moves once it is pushed%s", async (_name, older): Promise<void> => {
-  const k = await realRemote(...older);
-  expect(await k.lose("box-a")).toBe(0);
-  expect(k.leadOn(k.shop)).toBe("box-a");
-  expect((await k.rowOf(k.shop)).blockedReason).toBe(NOT_PUSHED);
-  // No empty folder is left behind for each try.
-  if (!older.length) expect(k.clones()).toEqual([]);
+])("repo that has not had a first push%s", (_name, older) => {
+  let k: Awaited<ReturnType<typeof realRemote>>;
+  beforeEach(async () => {
+    k = await realRemote(...older);
+    expect(await k.lose("box-a")).toBe(0);
+    expect(k.leadOn(k.shop)).toBe("box-a");
+    expect((await k.rowOf(k.shop)).blockedReason).toBe(NOT_PUSHED);
+    // No empty folder is left behind for each try.
+    if (!older.length) expect(k.clones()).toEqual([]);
+  });
 
-  k.push("master");
-  expect(await k.later(60_000)).toBe(1);
-  expect(k.leadOn(k.shop)).toBe("box-b");
-  const root = store(k.hub).workspaceRootOn(k.shop, "box-b")!;
-  expect(await hasHead(root)).toBe(true);
-  expect(existsSync(join(root, "app.ts"))).toBe(true);
+  test("the bot doesn't move into an empty clone, and moves once it is pushed", async () => {
+    k.push("master");
+    expect(await k.later(60_000)).toBe(1);
+    expect(k.leadOn(k.shop)).toBe("box-b");
+    const root = store(k.hub).workspaceRootOn(k.shop, "box-b")!;
+    expect(await hasHead(root)).toBe(true);
+    expect(existsSync(join(root, "app.ts"))).toBe(true);
+  });
 });
 
 test.each([

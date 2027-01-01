@@ -70,6 +70,19 @@ test("a proxy cooldown that names its reset is a rate limit until then, whatever
   expect([bare.class, bare.resetAt]).toEqual(["rate_limit", iso(NOW + 4 * MIN + 15_000)]);
 });
 
+test("auth_unavailable distinguishes the provider's failure from the gateway's own 503", () => {
+  const failure = (cause: string) => classify(make({
+    isError: true,
+    text: `503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: ${cause})`,
+  }))!;
+  expect(failure("read: connection reset by peer").class).toBe("network");
+  expect(failure("dial tcp: i/o timeout").class).toBe("network");
+  expect(failure("HTTP 502 Bad Gateway").class).toBe("overloaded");
+  expect(failure("504 Gateway Timeout").class).toBe("overloaded");
+  expect(failure("HTTP 503: rate_limit_error").class).toBe("rate_limit");
+  expect(failure("401 invalid credentials").class).toBe("pool_exhausted");
+});
+
 test("auth_unavailable with an upstream rate or usage limit classifies as that limit, not pool_exhausted", () => {
   const rateText =
     "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.)";
@@ -111,7 +124,7 @@ test("auth_unavailable with an upstream rate or usage limit classifies as that l
     "503 auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: HTTP 429 Too Many Requests)";
   expect(gatewayLimit(http429Text, NOW)).toEqual({ class: "rate_limit", model: "claude-opus-5-5" });
 
-  // Without an upstream rate/usage limit, auth_unavailable stays pool_exhausted with no refused model,
+  // Without an upstream error, auth_unavailable stays pool_exhausted with no refused model,
   // even when claude tags the model unknown, so it parks/rechecks instead of falling back and flagging profiles refused.
   const poolText = "503 auth_unavailable: no auth available (providers=claude, model=claude-sonnet-5-5)";
   expect(gatewayLimit(poolText, NOW)).toEqual({ class: "pool_exhausted" });

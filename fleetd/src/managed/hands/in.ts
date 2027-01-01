@@ -155,7 +155,9 @@ export class Incoming {
     const { ready } = this.#lot!;
     let badFd = false;
     try {
-      if (!(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      // A first lot also removes what it doesn't name.
+      const compared = await files.compare(lot.after ? { edits: ready } : "all");
+      if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
         // Removed here past what the sender had seen: that is refused below, as any other change is.
@@ -164,6 +166,8 @@ export class Incoming {
       const refused: string[] = [];
       const kept: string[] = [];
       await files.steps(this.#moves(lot, ready, refused, kept), false, true);
+      // The refusal promises our version in the next lot, even when no command is running to finish the scan.
+      if (kept.length && !(await files.fitWork(this.owner))) throw new Error("could not check ignored folders before refusing an edit");
       files.state.db.transaction(() => {
         for (const path of kept) files.keep(path);
         files.forgetGone(lot.seen);
@@ -203,6 +207,12 @@ export class Incoming {
     // A folder that can't be written to gets its rights last, the innermost first.
     for (const { path, mode } of last.reverse()) {
       const dress = function* (): Generator<void, boolean> {
+        if (!tree.has(path)) return true;
+        const missing = files.missingDir(split(path).dir, true);
+        if (missing) {
+          files.notices.add(missing, NAMED);
+          throw gone(missing);
+        }
         tree.mode(path, mode!);
         files.placed(path, { kind: "dir", mode: mode!, seen: lot.seen });
         files.put(path, { kind: "dir", mode });
@@ -240,13 +250,13 @@ export class Incoming {
     for (let tries = 1; ; tries++) {
       yield;
       // Whatever runs here may have changed something since the last one.
-      yield* this.files.caughtUp();
+      yield* this.files.caughtUp(path);
       try {
         return yield* work();
       } catch (e) {
         if (isBadFd(e)) throw e;
         // A folder on the way may have gone in this moment: then the notices have it now.
-        this.tree.forget();
+        this.files.heal();
         if (denied(e) && this.#barred(path)) return false;
         if (tries === TRIES || !MOVED.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
         this.files.notices.add(path, NAMED);
@@ -342,7 +352,12 @@ export class Incoming {
 
   /** The folders to `dir`: the lot's sender has them, or it wouldn't have something in them. */
   *#way(dir: string, seen: number): Generator<void> {
-    if (this.tree.has(dir)) return;
+    if (this.tree.has(dir)) {
+      const missing = this.files.missingDir(dir, true);
+      if (!missing) return;
+      this.files.notices.add(missing, NAMED);
+      throw gone(missing);
+    }
     yield* this.#way(split(dir).dir, seen);
     yield* this.#make(dir, seen);
     this.tree.mode(dir, 0o755);

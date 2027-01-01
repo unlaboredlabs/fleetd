@@ -128,8 +128,8 @@ export class StreamMapper {
   #capabilities: string[] | undefined;
   /** Steers (`boundary`, `now`) sent while a turn ran and not yet started: an aborted `result` then supersedes. */
   #steersWaiting: string[] = [];
-  /** A mode-`now` send waiting for its `queued` before fleetd asks claude to send it now. */
-  #sendNow: string | undefined;
+  /** Mode-`now` sends waiting for their `queued` before fleetd asks claude to send them now. */
+  #sendNow = new Set<string>();
   #controls = new Map<string, Control>();
   /** Steers that waited on a turn a person stopped: claude drops them, and they end withdrawn, not failed. */
   #droppedByStop: string[] = [];
@@ -205,11 +205,13 @@ export class StreamMapper {
       return [userLine(uuid, "/compact")];
     }
     const out: Input[] = [];
-    const running = this.#activeRun;
+    // Before the first started/init Claude already has the brief. Target the correction
+    // on its queued receipt, never interrupt blindly while the brief is still starting.
+    const running = this.#activeRun ?? (mode === "now" ? this.#openRuns[0] : undefined);
     if (mode !== "plain" && running !== undefined) this.#steersWaiting.push(runId);
     if (mode === "now" && running !== undefined) {
       const caps = this.#capabilities ?? [];
-      if (caps.includes(SEND_NOW_CAPABILITY) && caps.includes("msg_lifecycle_v1")) this.#sendNow = runId;
+      if (this.#activeRun === undefined || (caps.includes(SEND_NOW_CAPABILITY) && caps.includes("msg_lifecycle_v1"))) this.#sendNow.add(runId);
       else {
         const request = caps.includes("interrupt_receipt_v1") ? { for_user_message_uuids: [running], subtype: "interrupt" } : { subtype: "interrupt" };
         out.push(this.#stopRequest(runId, request));
@@ -287,7 +289,7 @@ export class StreamMapper {
     const held = new Set(this.#cold?.held.flatMap((l) => (l.type === "user" ? [l.uuid] : [])));
     const waiting = this.#openRuns.filter((r) => r !== this.#activeRun && !held.has(r) && !this.#joined.includes(r) && !this.#droppedByStop.includes(r));
     this.#steersWaiting = [];
-    this.#sendNow = undefined;
+    this.#sendNow.clear();
     const out = [this.interrupt()];
     for (const runId of waiting) {
       this.#droppedByStop.push(runId);
@@ -588,8 +590,7 @@ export class StreamMapper {
     const open = this.#openRuns.includes(runId);
     const state = lifecycle.state;
     if (state === "queued" && open) {
-      if (this.#sendNow === runId) {
-        this.#sendNow = undefined;
+      if (this.#sendNow.delete(runId) && !this.#withdrawing(runId)) {
         out.replies.push(this.#stopRequest(runId, { message_uuid: runId, send_now: true, subtype: "interrupt" }));
       }
       out.events.push({ Queued: { run_id: runId } });
@@ -967,7 +968,7 @@ export class StreamMapper {
     remove(this.#steersWaiting, runId);
     remove(this.#droppedByStop, runId);
     remove(this.#joined, runId);
-    if (this.#sendNow === runId) this.#sendNow = undefined;
+    this.#sendNow.delete(runId);
     if (this.#activeRun === runId) this.#activeRun = undefined;
     if (this.#woken === runId) this.#woken = undefined;
     if (this.#afterCold === runId) this.#afterCold = undefined;

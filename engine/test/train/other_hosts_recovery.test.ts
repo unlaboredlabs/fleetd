@@ -45,8 +45,12 @@ each("what landed not as checked stops the repo's line and is told once, until i
   expect(h.merges).toHaveLength(1);
   expect(await k.state(2)).toContain("held: the line is stopped: X1 (#1) landed, but not as checked");
   expect((await k.toLead()).filter((x) => x.includes("unexpected landing"))).toHaveLength(1);
-  // Its lead looked at it and enqueues it again: the line goes on.
-  await k.enqueue(1).catch(() => {});
+  // Even a second enqueue before the pass runs keeps the warning until the landing is read.
+  const warning = (await k.change(1)).lastError;
+  for (let i = 0; i < 2; i++) {
+    await k.enqueue(1);
+    expect(await k.change(1)).toMatchObject({ state: "ci_failed", lastError: warning });
+  }
   await k.settle(5);
   expect(h.landed).toEqual([1, 2]);
   expect(h.merges.map((m) => m.n)).toEqual([1, 2]);

@@ -118,9 +118,9 @@ export function toAction(item: ThreadItem): Action | undefined {
       return base("other", `API retry ${k.attempt}/${k.maxRetries}:${s} ${k.error}`, undefined, undefined);
     }
     case "node_retry":
-      return base("other", nodeRetrySummary(k.attempt, k.of, k.delayMs, failureClass(k.reason.class)), undefined, undefined);
+      return base("other", nodeRetrySummary(k.attempt, k.of, k.delayMs, failureClass(k.reason.class, k.reason.message)), undefined, undefined);
     case "error":
-      return { ...base("other", `${failureClass(k.failure.class)}: ${k.failure.message}`, undefined, undefined), status: "failed", failed: true };
+      return { ...base("other", `${failureClass(k.failure.class, k.failure.message)}: ${k.failure.message}`, undefined, undefined), status: "failed", failed: true };
     // Where its start is (a hosted computer starting, or a try that failed with why and when it goes again): the
     // person's agent panel shows it, not "Nothing yet" over a start that keeps failing.
     case "starting":

@@ -12,7 +12,7 @@ import type {
   SessionSummary,
   WorktreeSource,
 } from "../../shared/sessions.ts";
-import { runActive } from "../../shared/sessions.ts";
+import { managedFailure, runActive } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { ToolOptionsStart } from "../../shared/tool_options.ts";
 import { MAX_DATA_BYTES, type KnownEvent } from "../store/new_event.ts";
@@ -240,7 +240,7 @@ export function threadStatus(s: SessionSummary): string {
 }
 
 /** The failure class as the hub's events and usage area name it. */
-export const failureClass = (c: FailureClass) => c;
+export const failureClass = (c: FailureClass, message?: string) => managedFailure(message) ? "managed" : c;
 
 const firstLine = (text: string) => jsPrefix(text.trim().split("\n")[0] ?? "", 280);
 
@@ -270,7 +270,7 @@ export function toThreadSummary(machineId: string, s: SessionSummary, prev: Summ
     ...(failure
       ? {
           lastError: {
-            class: failureClass(failure.class),
+            class: failureClass(failure.class, failure.message),
             message: jsPrefix(failure.message, 2000),
             ...(failure.model !== undefined ? { model: failure.model } : {}),
           },

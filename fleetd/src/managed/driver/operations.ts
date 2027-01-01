@@ -10,6 +10,9 @@ export interface Link {
   listen(on: { bytes(chunk: Uint8Array): void; closed(): void }): void;
 }
 
+// The keeper's cancellation reply. Do not turn other refusals (for instance conflicting edits) into a retry.
+const STOPPED = "Stopped before it began.";
+
 type Restore = { bytes: Buffer; notice?: string };
 
 type Write = { message: Input; data: Uint8Array; taken: () => void };
@@ -20,6 +23,7 @@ type Running = {
   output(fd: 1 | 2, data: Uint8Array): void;
   done: PromiseWithResolvers<Ended>;
   waiting: boolean;
+  cancelled: PromiseWithResolvers<boolean>;
   interrupted?: true;
   sent: number;
   writing?: Write;
@@ -84,6 +88,7 @@ export class Operations {
   // the service for recovery. Never fabricate an end or acknowledge a pending save.
   #abandon() {
     this.#shutdown!.resolve();
+    for (const run of this.#open.values()) run.cancelled.resolve(false);
     const error = new Error("service disconnected during shutdown");
     for (const gate of this.#gates.values()) gate.reject(error);
     this.#talk?.saved.reject(error);
@@ -140,7 +145,7 @@ export class Operations {
     const op = crypto.randomUUID();
     const run: Running = {
       begin: { ...request, t: "begin", op }, output, done: Promise.withResolvers(), from: [0, 0],
-      waiting: true, sent: 0, seq: 0, pending: [],
+      waiting: true, cancelled: Promise.withResolvers(), sent: 0, seq: 0, pending: [],
     };
     // Encode before registering it: a command too large for the wire must not be joined later.
     const begin = encode(run.begin);
@@ -149,6 +154,7 @@ export class Operations {
     if (this.#online) this.#link?.send(begin);
     return {
       end: run.done.promise,
+      cancelled: run.cancelled.promise,
       signal: (name: string) => this.#control(run, { t: "signal", op, name, seq: ++run.seq }),
       resize: (cols: number, rows: number) => this.#control(run, { t: "resize", op, cols, rows, seq: ++run.seq }),
       // The reader of stdin waits on each write, even during a disconnect.
@@ -172,6 +178,11 @@ export class Operations {
     if (!this.#open.has(message.op)) return;
     run.pending.push(message);
     if (!run.waiting) this.#send(message);
+    else if (message.t === "signal" && (message.name === "SIGTERM" || message.name === "SIGKILL") && !this.#shutdown) {
+      // Cancel a pending begin now. Keep the signal queued in case the command already started.
+      run.interrupted = true;
+      this.#send({ t: "follow", op: message.op, from: run.from, interrupted: true });
+    }
   }
 
   epoch = 0;
@@ -191,11 +202,7 @@ export class Operations {
     const ended = Promise.all([...this.#open.values()].map((run) => {
       // A turn interrupt must leave the program's tool servers up for the next turn.
       if (run.begin.by && !shutdown) return;
-      if (!shutdown) {
-        run.interrupted = true;
-        // A command waiting for files may not have begun yet. Stop it before it can take signals.
-        if (run.waiting) this.#send({ t: "follow", op: run.begin.op, from: run.from, interrupted: true });
-      }
+      if (!shutdown) run.interrupted = true;
       this.#control(run, { t: "signal", op: run.begin.op, name: "SIGKILL", seq: ++run.seq, interrupted: run.interrupted });
       return run.done.promise;
     }));
@@ -254,13 +261,15 @@ export class Operations {
         if (run.interrupted) {
           this.#open.delete(op);
           run.writing?.taken();
-          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: "stopped before it began" } });
+          run.cancelled.resolve(true);
+          run.done.resolve({ t: "end", op, output: run.from, result: { how: "not run", why: STOPPED } });
           break;
         }
         run.waiting = true;
         this.#send(run.begin);
         break;
       case "taken": {
+        run.cancelled.resolve(false);
         run.pending = run.pending.filter((event) => event.seq > m.seq);
         const write = run.writing;
         if (write && m.input >= run.sent && (!write.message.last || m.closed)) {
@@ -294,6 +303,7 @@ export class Operations {
         const write = run.writing;
         run.writing = undefined;
         write?.taken();
+        run.cancelled.resolve(m.result.how === "not run" && m.result.why === STOPPED);
         run.done.resolve(m);
     }
   }

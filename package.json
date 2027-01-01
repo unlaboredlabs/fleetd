@@ -104,6 +104,7 @@
     "./fakes/train": "./fleetd/test/train_cases.ts",
     "./hub/find/doc_rules": "./fleetd/src/hub/find/doc_rules.ts",
     "./gen/migrations": "./fleetd/src/gen/migrations.ts",
+    "./hub/projects/grok_models": "./fleetd/src/hub/projects/grok_models.ts",
     "./shared/ai_models": "./fleetd/src/shared/ai_models.ts",
     "./shared/model_setups": "./fleetd/src/shared/model_setups.ts",
     "./shared/model_chips": "./fleetd/src/shared/model_chips.ts",

@@ -214,6 +214,8 @@ ownTest("a merge GitHub refuses goes back to its place in line, and is given up 
   for (let i = 0; i < 10 && (await change(a, refused)).state !== "ci_failed"; i++) await settle(a);
   const why = "GitHub refused the merge (HTTP 405): Base branch was modified. Review and try the merge again.";
   expect(await change(a, refused)).toMatchObject({ state: "ci_failed", lastError: `${why}; gave up after 3 tries` });
+  const again = await enqueue(deps, one.service, a, at[a]!.projectRef, { prUrl: "https://github.com/acme/web/pull/5" });
+  expect(again.state).toBe("ci_failed");
   expect(h.tried - tried).toBeGreaterThanOrEqual(3);
   const told = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${a}`;
   expect(told.filter((t) => t.text.includes(`not merged: ${why}; the train gave up after 3 tries`))).toHaveLength(1);

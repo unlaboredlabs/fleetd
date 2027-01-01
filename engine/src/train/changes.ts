@@ -19,7 +19,7 @@ import { GITHUB_STALE_MS, github, TRAIN_STALE_MS, train } from "fleetd/hub/statu
 import { isoMs } from "fleetd/hub/store/time";
 import { loopsBackVia, upstreams } from "fleetd/hub/train/next_rules";
 import { prLeft, prRefused } from "fleetd/hub/train/events";
-import { askedToMerge, changeNext, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
+import { askedToMerge, changeNext, CI_CANCELLED, CLOSED, heldFor, timedOut } from "fleetd/hub/train/notes";
 import { whoOf } from "fleetd/hub/api/grants";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Clock } from "fleetd/shared/clock";
@@ -318,11 +318,9 @@ async function decide(
     // Enqueued again after it landed not as checked: its lead has looked, its repo's line goes on, and its pass reads
     // its PR as merged by hand (./landing.ts).
     if (!result && (await looked(tx, added.changeId))) await schedulePass(tx, added, clock.now(), 0);
-    // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again. Its
-    // patch's review is looked at once more (the hub's `again`), and a clean one is ready for the train at once.
-    // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found to have
-    // none). Its review stands: ready for the train, CI's clock starting over.
-    if (!result && added.state === "ci_failed" && timedOut(added)) {
+    // Failed checks and timeouts go through the normal CI wait again, with the same review.
+    if (!result && added.state === "ci_failed" &&
+        (timedOut(added) || added.lastError?.startsWith("CI failed on ") || added.lastError === CI_CANCELLED)) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "ready" };
@@ -332,6 +330,7 @@ async function decide(
         await scheduleStep(tx, again.repo, clock.now());
       }
     }
+    // Enqueued again after a rule refusal: check its review again too.
     if (!result && added.state === "ci_failed" && (added.lastError?.endsWith(RULE_HELD) || added.lastError?.endsWith(PARENT_HELD))) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
