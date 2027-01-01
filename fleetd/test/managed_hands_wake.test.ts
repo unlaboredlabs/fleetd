@@ -3109,6 +3109,12 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     expect(await a.end("hold")).toEqual({ ...OK, left: "size" });
 
     // Part 2: next begin in the gap must complete one tool batch BEFORE spawning after_gap.
+    // Keep this small scan within one comparison turn so the gap reaches the copy.
+    const compare = Files.prototype.compare;
+    using gapCompare = spyOn(Files.prototype, "compare").mockImplementationOnce(async function (this: Files, when) {
+      using scanClock = spyOn(performance, "now").mockReturnValue(performance.now());
+      return await compare.call(this, when);
+    });
     const events: string[] = [];
     const afterGapStarted = a.file("after-gap-started");
     let afterGapRunning = false;
