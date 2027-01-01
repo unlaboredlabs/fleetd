@@ -210,12 +210,13 @@ export async function setupMoved(tx: Tx, from: string, to: string): Promise<void
 
 /** Bot `r` is deleted: the setup keeps none of its memory's lines. Before any event of its transaction. */
 export async function setupErased(tx: Tx, r: ProjectRef): Promise<void> {
-  const names = (on: On | undefined) => touched(on).some((t) => sameProject(t.project, r));
-  if (!names(await current(tx))) return;
+  // Like machineRemove, take this before tasks or chat even with no setup. A bot can
+  // also have a lead or tasks running on a computer other than its own.
   await lockSettings(tx);
   const on = await current(tx);
+  if (!on || !touched(on).some((t) => sameProject(t.project, r))) return;
   const others = (x: { target: Target }) => !sameProject(x.target.project, r);
-  if (on && names(on)) await save(tx, { ...on, given: on.given.filter(others), taken: on.taken.filter(others) });
+  await save(tx, { ...on, given: on.given.filter(others), taken: on.taken.filter(others) });
 }
 
 async function requireAdmin(call: Pick<Call, "tx" | "caller">): Promise<void> {

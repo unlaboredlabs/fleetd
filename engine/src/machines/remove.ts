@@ -22,6 +22,7 @@ import { bring, type Brought, cameSince, leftBehind, wouldLose } from "./bring.t
 import { forget } from "./forget.ts";
 import { admin } from "./join.ts";
 import { moveBots, sayMoved } from "./move.ts";
+import { finishDeletes, lockDeletes } from "../projects/remove.ts";
 import { lockSettings } from "../projects/picks.ts";
 import { hiddenFrom } from "../seeing.ts";
 import { botKey } from "../viewer.ts";
@@ -53,11 +54,13 @@ export async function machineRemove({ tx, caller, clock, service }: Call, input:
       `Disconnect every provider in ${settingsPath()} › Machines › Providers and delete the bots that run there; the workspace then stops running them.`,
     );
   }
+  const pending = await lockDeletes(tx, m);
   // Before any row or event: a change of the AI settings holds this, then takes the leads' rows, as this does below.
   await lockSettings(tx);
   const said = off ? [...off.said] : [`${m} was not set up by fleetd machine add from this workspace, so only its key is revoked here; stop its node by hand.`];
   const { revoked } = await removeMachine(tx, m, clock.now());
   if (brought) await sameBots(tx, m, brought);
+  const notices = await finishDeletes(tx, clock, pending);
 
   // Capture every lead currently running on `m` (both bots keyed under `m` and bots keyed elsewhere via `thread_machine`).
   const displaced = await tx<{ machine_id: string; project_id: string; thread_id: string; survives: boolean }[]>`
@@ -109,6 +112,7 @@ export async function machineRemove({ tx, caller, clock, service }: Call, input:
     }
   }
 
+  for (const tell of notices) await tell();
   // The variables it still has, with what other machines hold of them (src/vault/deliver.ts), before its other rows.
   await variablesGone(tx, m);
   const rows = await forget(tx, m);

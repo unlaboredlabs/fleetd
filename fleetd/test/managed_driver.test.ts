@@ -22,7 +22,9 @@ import * as agy from "../src/node/runner/antigravity_spec.ts";
 import { Masker } from "../src/node/mask.ts";
 import * as claude from "../src/node/runner/claude_spec.ts";
 import * as codex from "../src/node/runner/codex_spec.ts";
+import { death } from "../src/hub/tasks/recovery.ts";
 import { type Asked as WatchRequest, type Driverward, serviceward } from "../src/shared/managed/driver.ts";
+import { MANAGED_STEP } from "../src/shared/sessions.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { FakeDisk, FakeKeeper, FakePlace, FakeRecord, link } from "./fake-managed.ts";
 
@@ -67,6 +69,8 @@ class Service {
   readonly saved: Buffer[] = [];
   /** The link breaks at the next save. */
   lost = false;
+  /** The next step's conversation can't be saved. */
+  unsaved = false;
   notice?: string;
   hold = false;
   through?: () => void;
@@ -266,6 +270,18 @@ async function fixture(kind: Kind, service = new Service(), auth: "key" | "accou
     })) }];
   }
   const program = programs[kind].prepare(start, dir, endpoint);
+  const conversation = program.conversation;
+  program.conversation = (...args) => {
+    const saves = conversation(...args);
+    const snapshot = saves.snapshot.bind(saves);
+    saves.snapshot = async body => {
+      const save = await snapshot(body);
+      if (!service.unsaved) return save;
+      service.unsaved = false;
+      return async () => { throw new Error("no room"); };
+    };
+    return saves;
+  };
   const launch = program.start;
   program.start = (...args) => {
     const prepared = launch(...args);
@@ -1830,7 +1846,7 @@ test("Codex: a model call refused for too long fails in plain words, one given u
   await until(() => f.seen().includes("hold"));
   between.refuse = Infinity;
   const answer = await f.request(long);
-  expect([answer.status, await answer.text()]).toEqual([502, "Could not save this step or reach the model."]);
+  expect([answer.status, (await answer.json() as { error: { message: string } }).error.message]).toEqual([502, MANAGED_STEP]);
   expect(between.refused).toBeGreaterThan(2);
   expect(models(f.service)).toBe(0);
   between.refused = 0;
@@ -1864,12 +1880,43 @@ for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, f
     await until(() => f.events.some(e => e.RunEnded));
     const { outcome } = f.events.find(e => e.RunEnded)!.RunEnded;
     if (refuse === 2) expect(outcome.Failed).toBeUndefined();
-    else expect(outcome.Failed).toMatchObject({ class: "network", message: expect.stringContaining("A network issue interrupted the Gemini response.") });
+    else expect(outcome.Failed).toMatchObject(cut ? { class: "network", message: expect.stringContaining("A network issue interrupted the Gemini response.") }
+      : { class: "overloaded", message: expect.stringContaining(MANAGED_STEP) });
     await Bun.sleep(700);
     expect(between.cut).toBe(false);
     expect(models(service)).toBe(refuse === Infinity ? 0 : 1);
     if (refuse) expect(between.refused).toBeGreaterThanOrEqual(2);
   }, 15000);
+
+for (const [name, kind, auth, model] of [
+  ["Grok Build", "grok", "key", "grok-4.7"],
+  ["OpenCode", "opencode", "key", "conn:abcdefgh:model-1"],
+  ["Antigravity", "antigravity", "key", "gemini-4-neon"],
+  ["Antigravity on a Google sign-in", "antigravity", "account", "gemini-4-neon"],
+] as const)
+  test(`${name}: a step fleetd couldn't save or forward is named as fleetd's own, and waits`, async () => {
+    for (const how of ["save", "forward"]) {
+      const between = new Between();
+      const service = new Service();
+      const fail = () => { how === "save" ? service.unsaved = true : between.refuse = Infinity; };
+      service.plan = () => {
+        fail();
+        return Response.json({}, { headers: { connection: "close" } });
+      };
+      const f = await fixture(kind, service, auth, between);
+      if (auth === "key") fail();
+      f.send("first");
+      await until(() => f.events.some(e => e.PermissionRequest || e.RunEnded));
+      const ask = f.events.find(e => e.PermissionRequest)?.PermissionRequest;
+      if (ask) f.client.send({ Answer: { request_id: ask.request_id, decision: { behavior: "allow" }, by: null } });
+      await until(() => f.events.some(e => e.RunEnded));
+      const error = f.events.find(e => e.RunEnded)!.RunEnded.outcome.Failed;
+      expect([how, error?.class, error?.message]).toEqual([how, "overloaded", expect.stringContaining(MANAGED_STEP)]);
+      const { kind: died, text } = death("thread.failed", { endCause: "failed", error, model }, "devbox", undefined);
+      expect([how, died, text]).toEqual([how, "Managed", "fleetd couldn't save the step or reach the model"]);
+      if (how === "forward") expect(models(service)).toBe(0);
+    }
+  }, 20000);
 
 async function monitorFixture() {
   const { host, service, events, client } = await fixture("codex");

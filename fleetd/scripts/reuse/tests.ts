@@ -69,7 +69,8 @@ async function main(names: string[], out: string): Promise<number> {
       Array.from({ length: Math.min(4, availableParallelism()) }, async () => {
         for (let test; (test = queue.shift()); ) {
           const ran = await traced(repo, test.suite.dir, test.file.slice(test.suite.dir.length + 1), { ...env, ...test.env }, tmp, test.suite.args, test.how === "sudo" && !sudo ? undefined : test.how);
-          process.stdout.write(`${test.name}: ${ran.code === 0 ? "passed" : `failed (exit ${ran.code})`} in ${Math.round(ran.ms)} ms\n${ran.output}\n`);
+          // Not process.stdout.write: what a slow reader hasn't taken of that yet is lost at process.exit.
+          console.log(`${test.name}: ${ran.code === 0 ? "passed" : `failed (exit ${ran.code})`} in ${Math.round(ran.ms)} ms\n${ran.output}`);
           if (ran.reads?.sudo && test.how !== "sudo") {
             console.log(`${test.name} starts sudo, which does nothing under a trace: name it in SUDO (suites.ts)`);
             ran.code ||= 1;

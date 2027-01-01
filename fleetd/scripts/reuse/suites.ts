@@ -74,6 +74,7 @@ export const UNTRACED = new Set([
   "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_fuse.test.ts",
+  "fleetd/test/managed_hands_sleep.test.ts",
   "fleetd/test/managed_hands_throughput.test.ts",
   "fleetd/test/managed_hands_tools.test.ts",
   "fleetd/test/managed_hands_wake.test.ts",

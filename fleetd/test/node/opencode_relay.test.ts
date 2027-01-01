@@ -351,7 +351,7 @@ const managed = { ...hosted, managed: true };
 
 const cutThenDone = (n: number): Reply => n === 1 ? { lines: ['{"type":"content_block_delta","delta":{"text":"half"}}'] } : { text: "done" };
 
-test("managed OpenCode preserves the model bridge's plain-text 502 for the host", async () => {
+test("managed OpenCode preserves the model bridge's JSON 502 for the host", async () => {
   const bridge = modelDoor(undefined, "missing-" + crypto.randomUUID(), { header: "authorization", value: "Bearer " + KEY },
     () => ({ send: Promise.resolve(true), saved: Promise.resolve("saved") }));
   done.push(() => void bridge.stop(true));

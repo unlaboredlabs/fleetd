@@ -374,6 +374,7 @@ test("a bot whose node's word that it is gone lands while its erase runs is eras
     erasing = undefined;
     removing = undefined;
   }
+  expect(await db.admin`select 1 from events where team_id = ${a} and type = 'project.erased' and data #>> '{data,projectId}' = ${r.projectId}`).toHaveLength(1);
   expect(erasedOf.filter((e) => e.projectId === r.projectId)).toHaveLength(1);
   expect(await db.admin`select 1 from project_erases where team_id = ${a}`).toEqual([]);
   expect(await db.admin`select 1 from projects where team_id = ${a} and project_id = ${r.projectId}`).toEqual([]);

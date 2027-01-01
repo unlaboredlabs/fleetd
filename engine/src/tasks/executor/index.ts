@@ -699,9 +699,11 @@ export class Executors {
     return this.ask(team, machineId, operation, call, waitMs, waitMs, options.tx, options.trackHandoff);
   }
 
+  /** What a start asks of its machine before the launch. On either kind of machine a link that drops means the machine is
+   * away and the start waits for it: nothing was launched yet. */
   launchRead(team: string, machineId: string, call: Extract<SessionCall, { op: "default_branch" | "read_file" }>): Promise<SessionOutput> {
     return machineId === RUNNER_ID
-      ? this.call(team, machineId, "read", call, this.timings.readMs)
+      ? this.ask(team, machineId, "read", call, this.timings.readMs, this.timings.readMs, undefined, false, undefined, true)
       : this.callPatient(team, machineId, "read", call, this.timings.readMs);
   }
 
@@ -718,7 +720,7 @@ export class Executors {
     return this.ask(team, machineId, operation, call, waitMs, Math.max(this.timings.patienceMs, waitMs), options.tx, false, options.linkId);
   }
 
-  private async ask(team: string, machineId: string, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number, tx: Tx | undefined, trackHandoff = false, linkId?: number): Promise<SessionOutput> {
+  private async ask(team: string, machineId: string, operation: NodeOperation, call: SessionCall, waitMs: number, patienceMs: number, tx: Tx | undefined, trackHandoff = false, linkId?: number, lostIsAway = false): Promise<SessionOutput> {
     const session = "sessionId" in call && call.op !== "launch" && call.op !== "read_image" && call.op !== "read_download" && call.op !== "window" && call.op !== "release" && call.op !== "withdraw" ? call.sessionId : undefined;
     // Check here, not only in launch(): a queued steer and a direct send can both wake an older
     // node's stopped session. Keep its stream, stop, reads and in-flight work available during upgrade.
@@ -762,10 +764,10 @@ export class Executors {
         return this.dispatch(team, machineId, operation, { ...call, keyFallback: undefined }, session, waitMs, patienceMs, tx, trackHandoff, linkId);
       }
     }
-    return this.dispatch(team, machineId, operation, call, session, waitMs, patienceMs, tx, trackHandoff, linkId);
+    return this.dispatch(team, machineId, operation, call, session, waitMs, patienceMs, tx, trackHandoff, linkId, lostIsAway);
   }
 
-  private dispatch(team: string, machineId: string, operation: NodeOperation, call: SessionCall, session: string | undefined, waitMs: number, patienceMs: number, tx: Tx | undefined, trackHandoff: boolean, linkId?: number): Promise<SessionOutput> {
+  private dispatch(team: string, machineId: string, operation: NodeOperation, call: SessionCall, session: string | undefined, waitMs: number, patienceMs: number, tx: Tx | undefined, trackHandoff: boolean, linkId?: number, lostIsAway = false): Promise<SessionOutput> {
     const patient = patienceMs > waitMs;
     const started = performance.now();
     const until = started + patienceMs;
@@ -794,10 +796,10 @@ export class Executors {
         if (trackHandoff && (reason === "no_reply" || (reason === "lost" && !refusedFrame(error)))) return reject(ExecutorError.notConnected(machineId, true));
         // Every copy waits until the patience is up, so the first to hear nothing says nobody did.
         if (reason === "no_reply") reject(ExecutorError.failed(machineId, operation, `no answer within ${Math.floor(patienceMs / 1000)} s`));
-        // Not linked, or a link that refused the frame (no live link, as the hub's failed send); or, for a patient call,
-        // its link dropped: the machine is offline, and its caller waits for it as for any. A request that went out (a
+        // Not linked, or a link that refused the frame (no live link, as the hub's failed send); or, for a patient call or
+        // one before a launch, its link dropped: the machine is offline, and its caller waits for it as for any. A request that went out (a
         // frame the link took, or an earlier copy of it) may have reached the node: `handed`, as the hub's executor says.
-        else if (reason === "offline" || (reason === "lost" && (patient || refusedFrame(error)))) {
+        else if (reason === "offline" || (reason === "lost" && (patient || lostIsAway || refusedFrame(error)))) {
           reject(ExecutorError.notConnected(machineId, copies > 1 || (reason === "lost" && !refusedFrame(error))));
         }
         // A plain call's link dropped after the frame went out, in the hub's words.

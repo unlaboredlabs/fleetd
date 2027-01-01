@@ -1,6 +1,6 @@
 // How ordinary fleetd carries on a failed turn in its own thread: the waits and the words. carried_on.test.ts holds the
 // hub's own tasks to them.
-import type { RunFailure } from "../src/shared/sessions.ts";
+import { MANAGED_STEP, type RunFailure } from "../src/shared/sessions.ts";
 
 /** What each turn that is carried on did last. */
 export const LAST = "bun test greeting";
@@ -19,7 +19,7 @@ export const limited = {
 type Recovered = { failure: RunFailure; minutes: number[]; texts: string[] };
 /** The failures the hub's own recovery carries on: the minutes before each next turn, within a tenth, and its input. */
 export const recovered = {
-  "managed step interrupted": { failure: { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: Could not save this step or reach the model.", apiStatus: 502 },
+  "managed step interrupted": { failure: { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: " + MANAGED_STEP, apiStatus: 502 },
     minutes: [1], texts: [note("fleetd couldn't save the step or reach the model", 0)] },
   "503 past the node's tries": { failure: { class: "overloaded", message: "unexpected status 503 Service Unavailable", apiStatus: 503, retries: 30 },
     minutes: [1, 2], texts: [note("OpenAI was overloaded", 0), note("OpenAI was overloaded", 0)] },
