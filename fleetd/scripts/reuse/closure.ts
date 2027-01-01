@@ -15,18 +15,24 @@ const ENDS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".js", ".mjs"];
 const LARGE = 2_000_000;
 
 /** What the files under `folders` name outside them, as files and folders of `tree`, the checkout at `repo`. A pattern, such as
- * `../a/**\/*.ts`, stands for the folder it looks in: a file that comes there is one nobody has to import. */
+ * `../a/**\/*.ts`, stands for the folder it looks in: a file that comes there is one nobody has to import. What a TypeScript
+ * project names may be a folder and a module at once (`../a/` with an index.ts), and nothing shows which it means: both count. */
 export function outside(repo: string, tree: Tree, folders: string[]): string[] {
   const own = (path: string) => folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
   const file = (path: string) => !["none", "folder"].includes(tree.is(path));
   const found = new Set<string>();
+  const taken = new Set<string>();
   const todo = [...tree.paths()].filter((path) => own(path) && SOURCE.test(path));
   const add = (path: string, whole = false) => {
-    if (own(path) || found.has(path)) return;
+    if (own(path)) return;
+    // A TypeScript project checks all it takes in, and so what that imports.
+    if (whole && !taken.has(path)) {
+      taken.add(path);
+      todo.push(...[...tree.paths()].filter((file) => file.startsWith(`${path}/`) && CODE.test(file)));
+    }
+    if (found.has(path)) return;
     found.add(path);
     if (CODE.test(path)) todo.push(path);
-    // A TypeScript project checks all it takes in, and so what that imports.
-    if (whole && tree.isFolder(path)) todo.push(...[...tree.paths()].filter((file) => file.startsWith(`${path}/`) && CODE.test(file)));
     // What each folder above it sets for it.
     for (let folder = path; folder; ) {
       folder = folder.includes("/") ? dirname(folder) : "";
@@ -36,10 +42,13 @@ export function outside(repo: string, tree: Tree, folders: string[]): string[] {
   for (let source = todo.pop(); source; source = todo.pop()) {
     const text = readFileSync(join(repo, source), "utf8");
     if (text.length > LARGE) continue;
+    const project = PROJECT.test(source);
     for (const [, named] of text.matchAll(NAMED)) {
       const at = join(dirname(source), named!.replace(/[^/]*[*?].*$/, "")).replace(/\/$/, "");
-      const path = at === "." && PROJECT.test(source) ? "*" : at.startsWith("..") ? undefined : (ENDS.map((end) => at + end).find(file) ?? (tree.has(at) ? at : undefined));
-      if (path) add(path, PROJECT.test(source));
+      if (at.startsWith("..")) continue;
+      const module = ENDS.map((end) => at + end).find(file);
+      const folder = at === "." && project ? "*" : tree.isFolder(at) ? at : undefined;
+      for (const path of project ? [folder, module] : [module ?? folder]) if (path) add(path, project);
     }
   }
   return [...found].sort();

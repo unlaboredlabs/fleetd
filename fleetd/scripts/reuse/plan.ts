@@ -64,17 +64,24 @@ export function fixed(tests: { name: string; ms: number; engine: boolean }[]): P
 /** The tests of `tree` no result of `store` holds for. */
 export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
 
-/** Of the jobs `wanted`, those that run: no result of `store` holds for them, each with its key. `base`: the tree a pull request changes. */
-export function toStart(wanted: string[], store: Store, setting: string, tree: Tree, main: boolean, outside: Outside, base?: Tree): Record<string, string> {
+/** Of the jobs `wanted`, those that run: no result of `store` holds for them, each with its key. `base`: the tree a pull
+ * request changes, and what the sources name in that one. */
+export function toStart(wanted: string[], store: Store, setting: string, tree: Tree, main: boolean, outside: Outside, base?: { tree: Tree; outside: Outside }): Record<string, string> {
   const start: Record<string, string> = {};
   for (const id of wanted) {
     const job = JOBS[id];
     if (!job) throw new Error(`no such job: ${id}`);
     const at = key(id, job, setting, tree, main, outside);
-    const mains = () => {
-      const uses = inputs(job, outside);
-      return !store.failed(at) && base?.hash(uses) === tree.hash(uses) && store.passed(key(id, job, setting, tree, true, outside));
+    // Each tree by its own list: what only the base has, or only its sources name, is on none of this one's.
+    const same = () => {
+      try {
+        return base?.tree.hash(inputs(job, base.outside)) === tree.hash(inputs(job, outside));
+      } catch {
+        // A source of the base's that this checkout doesn't have.
+        return false;
+      }
     };
+    const mains = () => !store.failed(at) && same() && store.passed(key(id, job, setting, tree, true, outside));
     // Main's pass answers for a pull request's own build only where it changes none of the files, and that never failed on them.
     if (!(job.own && !main ? mains() : store.passed(at))) start[id] = at;
   }
@@ -120,8 +127,9 @@ if (import.meta.main) {
   const run = off ? tests : toRun(tests, store, where(repo, JOB), tree);
   const wanted = (env.JOBS ?? "").split(/\s+/).filter(Boolean);
   const here = word(computer());
-  const base = event.pull_request && (await Tree.read(repo, "HEAD^1").catch(() => undefined));
-  const start = toStart(wanted, off ? Store.empty() : store, here, tree, main, (folders) => outside(repo, tree, folders), base);
+  const before = event.pull_request && (await Tree.read(repo, "HEAD^1").catch(() => undefined));
+  const named = (tree: Tree) => ({ tree, outside: (folders: string[]) => outside(repo, tree, folders) });
+  const start = toStart(wanted, off ? Store.empty() : store, here, tree, main, named(tree).outside, before && named(before));
   theirs.ask(start);
   writeFileSync(out, theirs.bytes());
   const jobs = (main ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));

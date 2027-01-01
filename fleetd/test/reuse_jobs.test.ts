@@ -109,7 +109,7 @@ test("a job that fails is started again though another part of it ran on another
 });
 
 test("a pull request that changes the Android app's files builds it on every push, another only if main's build hasn't passed on them or its own failed; main keeps its own", () => {
-  const android = (main: boolean, store: Store, base = tree()) => toStart(["mobile", "android"], store, "s", tree(), main, named, base);
+  const android = (main: boolean, store: Store, base = tree()) => toStart(["mobile", "android"], store, "s", tree(), main, named, { tree: base, outside: named });
   const other = tree({ "fleetd/src/shared/text.ts": "2" });
   for (const main of [true, false]) {
     const store = Store.empty();
@@ -230,6 +230,88 @@ test("a job depends on every file a pattern of its TypeScript project may take i
   } finally {
     rmSync(repo, { recursive: true });
   }
+});
+
+/** A checkout of `files`, and a tree of `others`, or of the same. */
+async function box<T>(files: Record<string, string>, of: (repo: string, tree: (others?: Record<string, string>) => Tree) => Promise<T> | T): Promise<T> {
+  const repo = mkdtempSync(join(tmpdir(), "closure-"));
+  try {
+    for (const [path, text] of Object.entries(files)) await Bun.write(join(repo, path), text);
+    return await of(repo, (others = files) => new Tree("t", Object.entries(others).map(([path, text]) => `100644 blob ${Bun.hash(text)}\t${path}\0`).join("")));
+  } finally {
+    rmSync(repo, { recursive: true });
+  }
+}
+/** `files` without `gone`, and with `more`. */
+const but = (files: Record<string, string>, gone: string[], more: Record<string, string> = {}) => ({ ...Object.fromEntries(Object.entries(files).filter(([path]) => !gone.some((each) => path === each || path.startsWith(`${each}/`)))), ...more });
+
+test("any change under what a TypeScript project's pattern or path names starts its job again, whatever else has that name", async () => {
+  const desktop = async (files: Record<string, string>) => box(files, (repo, tree) => toStart(["desktop"], Store.empty(), "s", tree(), true, (folders) => outside(repo, tree(), folders)).desktop!);
+  const files: Record<string, string> = {
+    // Another source names the folder first or last: what the project takes in from it counts all the same.
+    "app/desktop/a.ts": `const where = "../../lib/sub"; import "../../lib/sub/one";`,
+    "app/desktop/z.ts": `const where = "../../lib/sub";`,
+    "app/desktop/tsconfig.json": `{ "include": ["../../lib/sub/**/*", "../../whole", "../../named/c.ts", "../../later/**/*", "../../later/d.ts"] }`,
+    "lib/sub/one.ts": "",
+    "lib/sub/two.ts": `import "../../far";`,
+    "lib/sub.ts": "",
+    "whole/e.ts": "",
+    "whole.ts": "",
+    "named/c.ts": "",
+    "far.ts": "",
+  };
+  const indexes: Record<string, string>[] = [{}, { "lib/sub/index.ts": "", "whole/index.ts": "" }];
+  for (const index of indexes) {
+    const all = { ...files, ...index };
+    const before = await desktop(all);
+    for (const [what, changed] of Object.entries({
+      "a new file": but(all, [], { "lib/sub/new.ts": "" }),
+      "a new file in a folder named without a pattern": but(all, [], { "whole/new.ts": "" }),
+      "a renamed file": but(all, ["lib/sub/two.ts"], { "lib/sub/three.ts": files["lib/sub/two.ts"]! }),
+      "a deleted file": but(all, ["lib/sub/two.ts"]),
+      "a deleted folder": but(all, ["lib/sub"]),
+      "what a file nobody names imports": but(all, [], { "far.ts": "changed" }),
+      "a folder that wasn't there": but(all, [], { "later/x.ts": "" }),
+      "a file named alone": but(all, [], { "named/c.ts": "changed" }),
+      "a file named alone that is gone": but(all, ["named/c.ts"]),
+      "a file named alone that wasn't there": but(all, [], { "later/d.ts": "" }),
+    })) expect(await desktop(changed), what).not.toBe(before);
+    expect(await desktop(but(all, [], { "named/other.ts": "" }))).toBe(before);
+  }
+});
+
+test("a pull request builds the Android app when any input of it differs from its base's, one that only the base has too", async () => {
+  const head = {
+    "app/mobile/a.ts": `import "../../lib/b"; import "../../lib/gone"; import "../../lib/dir"; import "../desktop/shared";`,
+    "app/desktop/shared.ts": "",
+    "app/mobile/tsconfig.json": `{ "include": ["../../typed/**/*"] }`,
+    "lib/b.ts": "",
+    "lib/dir.ts": "",
+    "typed/c.ts": "",
+    "docs/a.md": "",
+  };
+  await box(head, (repo, tree) => {
+    const named = (at: Tree) => ({ tree: at, outside: (folders: string[]) => outside(repo, at, folders) });
+    const now = named(tree());
+    const store = Store.empty();
+    store.ended(toStart(["android"], store, "s", now.tree, true, now.outside).android!, true, Date.now());
+    const starts = (base?: Record<string, string>) => "android" in toStart(["android"], store, "s", now.tree, false, now.outside, base && named(tree(base)));
+    expect(starts(head)).toBe(false);
+    expect(starts(but(head, [], { "docs/a.md": "other", "docs/b.md": "" }))).toBe(false);
+    expect(starts()).toBe(true);
+    for (const [what, base] of Object.entries({
+      "a changed input": but(head, [], { "lib/b.ts": "other" }),
+      "a new input": but(head, ["lib/b.ts"]),
+      "a deleted input": but(head, [], { "lib/gone.ts": "" }),
+      "a deleted setting of a folder above": but(head, [], { "app/package.json": "{}" }),
+      "a deleted project of a folder above": but(head, [], { "app/tsconfig.json": "{}" }),
+      "a deleted file of its own": but(head, [], { "app/mobile/b.ts": "" }),
+      "a renamed input": but(head, ["lib/b.ts"], { "lib/b.tsx": "" }),
+      "an import that went to another file": but(head, ["lib/dir.ts"], { "lib/dir/index.ts": "" }),
+      "a deleted file under a pattern": but(head, [], { "typed/d.ts": "" }),
+      "a pattern whose folder wasn't there": but(head, ["typed"]),
+    })) expect(starts(base), what).toBe(true);
+  });
 });
 
 test("the files a list in ci.yml once left out start the jobs that read them", async () => {
