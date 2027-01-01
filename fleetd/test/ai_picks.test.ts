@@ -123,7 +123,7 @@ test("only an xAI list that includes Grok 5 Beta enables it for leads, agents an
   }
 });
 
-test("the lead's Grok subscription gates Settings and picks while each launch needs its own grant", async () => {
+test("any Grok subscription enables shared picks while each launch needs its own grant", async () => {
   const t = hub([]);
   const accounts = new ModelAccountStore(t.hub.db, providerFor("xai")!);
   store(t.hub).machineUpsert({ machineId: PROJECT.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: new Date(t.clock.ms).toISOString() });
@@ -134,13 +134,14 @@ test("the lead's Grok subscription gates Settings and picks while each launch ne
   connect("p-mem", "member");
   const model = "grok-5-beta";
   let access: boolean | undefined;
+  let keyAccess = false;
   const asks: string[] = [];
   t.hub.area("node_port", () => fakeNodePort({
     linkId: () => "L-1",
     can: (_m, cap) => cap === CAP_GROK_MODELS || cap === CAP_PROVIDER_MODELS || cap === CAP_XAI_KEY,
     async request(_m, frame) {
       const { grokSignin } = frame.call as { grokSignin?: { fingerprint: string } };
-      if (!grokSignin) return { ok: { kind: "claude_models", models: [{ id: model }] } };
+      if (!grokSignin) return { ok: { kind: "claude_models", models: [{ id: keyAccess ? model : "grok-4.7" }] } };
       asks.push(grokSignin.fingerprint);
       if (access === undefined) throw new Error("offline");
       const grokBeta = { access: access && grokSignin.fingerprint === "first", expiresAtMs: t.clock.ms + SERVED_FRESH_MS };
@@ -160,7 +161,7 @@ test("the lead's Grok subscription gates Settings and picks while each launch ne
   expect(list.find(m => m.id === model)?.enabled).toBe(true);
   expect(offered).toContain(model);
   expect(await allowed("p-own")).toBe(true);
-  expect(asks).toEqual(["first", "first", "first"]);
+  expect(asks.filter(f => f === "first")).toHaveLength(3);
   expect(await allowed("p-mem")).toBe(false);
   setRoomReader(t.hub.db, key => key === "xai:p-own" ? { limited: true } : undefined);
   expect(accounts.setup().runsOn({ hub: true }).kind).toBe("refused");
@@ -177,16 +178,29 @@ test("the lead's Grok subscription gates Settings and picks while each launch ne
   connect("p-own", "second");
   expect(cachedServed(t.hub).xai).toBeUndefined();
   expect(await picks()).not.toContain(model);
+  // Only a member has beta access. Neither the owner nor the workspace key may borrow it.
+  connect("p-mem", "first");
   new ClaudeAccountStore(t.hub.db).putXaiKey({
     sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "key" }],
     updatedAt: new Date(t.clock.ms).toISOString(), updatedBy: { personId: "p-own", name: "Own" },
   });
   expect(await picks()).toContain(model);
   expect(await allowed("p-own")).toBe(false);
+  expect(await allowed("p-mem")).toBe(true);
+  expect(await grokBetaAllowed(t.hub, { kind: "hub" })).toBe(false);
   link(t.hub).can = () => true;
-  await expect(launch(t.hub, PROJECT.machineId, {
+  const start = (payer: { hub: true } | { person: string }) => launch(t.hub, PROJECT.machineId, {
     projectId: PROJECT.projectId, prompt: "hello", profile: "medium", runtimeMode: "approval-required", clientRequestId: "beta",
-  }, { model: [model, "max"], payer: { person: "p-own" } })).rejects.toThrow(/no access/i);
+  }, { model: [model, "max"], payer });
+  await expect(start({ hub: true })).rejects.toThrow(/xAI key.*no access/i);
+
+  // Now only the key lists the beta. A personal start must still be refused.
+  connect("p-mem", "member");
+  keyAccess = true;
+  t.clock.ms += SERVED_FRESH_MS;
+  expect(await picks()).toContain(model);
+  expect(await grokBetaAllowed(t.hub, { kind: "hub" })).toBe(true);
+  await expect(start({ person: "p-own" })).rejects.toThrow(/sign-in.*no access/i);
 });
 
 test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {

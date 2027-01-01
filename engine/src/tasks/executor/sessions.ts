@@ -21,7 +21,7 @@ import { sendRunId } from "./run_id.ts";
 import { accountKey, modelAccountKey } from "fleetd/hub/claude_accounts/setup";
 import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type SessionRules } from "fleetd/hub/executor/launch_call";
 import type { Chosen } from "fleetd/hub/projects/chosen";
-import { NO_GROK_BETA } from "fleetd/hub/projects/grok_models";
+import { noGrokBeta } from "fleetd/hub/projects/grok_models";
 import { grokBetaAllowed } from "../../projects/models.ts";
 import { isGrokBeta, type Speed, speedOf } from "fleetd/shared/ai_models";
 import type { SessionConnection } from "fleetd/shared/connections";
@@ -216,7 +216,7 @@ export async function launch(
   const modelAccount = got.model !== undefined && !("message" in got.model) ? got.model : undefined;
   const selected = options.model?.[0] ?? got.chosen?.model;
   if (selected && isGrokBeta(selected) && (!modelAccount || !await grokBetaAllowed(service, team, modelAccount.account))) {
-    throw ExecutorError.failed(m, "launch", NO_GROK_BETA);
+    throw ExecutorError.failed(m, "launch", noGrokBeta(modelAccount?.account));
   }
   if (offClaude(selected)) options = { ...options, claudeAccount: undefined, modelAccount };
   else if (modelAccount) options = { ...options, modelAccount };

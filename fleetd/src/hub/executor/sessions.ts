@@ -2,7 +2,7 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { ClaudeAccount, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { NO_GROK_BETA } from "../projects/grok_models.ts";
+import { noGrokBeta } from "../projects/grok_models.ts";
 import { grokBetaAllowed } from "../projects/served.ts";
 import { isGrokBeta, speedOf } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
@@ -221,7 +221,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     options = rest;
     const on = forLaunch(hub.db, model, options.orderId, m, () => (link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline"), options.payer);
     if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
-    if (model && isGrokBeta(model) && (!on || !await grokBetaAllowed(hub, on.account))) throw ExecutorError.failed(m, "launch", NO_GROK_BETA);
+    if (model && isGrokBeta(model) && (!on || !await grokBetaAllowed(hub, on.account))) throw ExecutorError.failed(m, "launch", noGrokBeta(on?.account));
     if (on !== undefined) options = { ...options, modelAccount: on };
   }
   // An added endpoint's model runs on that endpoint's own key: on no account, and never on another endpoint's.
@@ -528,7 +528,7 @@ async function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | un
     if (why) throw ExecutorError.failed(r.machineId, "send", why.message, why.fix);
     return undefined;
   }
-  if (model && isGrokBeta(model) && !await grokBetaAllowed(hub, on.account)) throw ExecutorError.failed(r.machineId, "send", NO_GROK_BETA);
+  if (model && isGrokBeta(model) && !await grokBetaAllowed(hub, on.account)) throw ExecutorError.failed(r.machineId, "send", noGrokBeta(on.account));
   requireSlot(hub, r.machineId, "send", on.account);
   if (modelThreadKey(on) === key) return asked || task ? on : undefined;
   if (!nodeCan(hub, r.machineId, CAP_MODEL_TURN_ACCOUNT)) {

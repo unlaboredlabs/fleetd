@@ -152,6 +152,12 @@ test("a Grok sign-in lists the beta per team and instance and loses it immediate
   expect(await launch()).toBe(true);
   expect(await list(1)).toContain(model);
   expect(mx.asked).toBe(3);
+  await db.admin`insert into claude_accounts (team_id, account, data) values (
+    ${x.t.id}, 'xai', ${{ sealedOn: [{ machineId: "devbox", fingerprint: "key" }], updatedAt: new Date(clock.now()).toISOString() }}::jsonb
+  )`;
+  mx.byProvider.xai.models = [{ id: "grok-4.7" }];
+  expect(await list(0)).toContain(model);
+  expect(await grokBetaAllowed(one.service, x.t.id, { kind: "hub" })).toBe(false);
   clock.at = expiresAtMs;
   expect(await launch()).toBe(false);
   await connect("next");

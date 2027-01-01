@@ -1,34 +1,29 @@
 // Subscription access is per sign-in, even when a workspace also has an xAI key.
-// The shared list uses the lead's account. A start checks the actual payer separately.
-import type { Setup } from "../claude_accounts/setup.ts";
-import { accountKey } from "../../shared/account_key.ts";
-import { catalogOf, GROK_5_BETA } from "../../shared/ai_models.ts";
-import type { ModelSubscription } from "../../shared/contracts.ts";
+// The shared list includes the beta if any account has it. A start checks the actual payer separately.
+import { catalogOf, GROK_5_BETA, type ServedModels } from "../../shared/ai_models.ts";
+import type { ClaudeAccount, ModelSubscription } from "../../shared/contracts.ts";
 import type { GrokBeta, GrokSignin } from "../../shared/sessions.ts";
 
 export type Holder = GrokSignin & { machine: string; connectedAt: string };
-export const NO_GROK_BETA = "This account has no access to Grok 5 Beta.";
+export function noGrokBeta(account?: ClaudeAccount) {
+  const login = account?.kind === "hub" ? "The workspace xAI key" : "The selected Grok sign-in";
+  return `${login} has no access to Grok 5 Beta — pick another model or use a login with access.`;
+}
 
 export function holder(personId: string, sub: ModelSubscription | undefined, ready: (machine: string) => boolean): Holder | undefined {
   const copy = sub?.sealedOn.find(s => ready(s.machineId));
   return sub && copy && { personId, fingerprint: copy.fingerprint, machine: copy.machineId, connectedAt: sub.connectedAt };
 }
 
-export function leadHolder(setup: Setup, ready: (machine: string) => boolean): Holder | undefined {
-  const on = setup.runsOn({ hub: true }, undefined, undefined, "gate");
-  if (on.kind !== "account" || on.account.kind !== "person") return undefined;
-  const person = accountKey(on.account);
-  return holder(person, setup.subscriptions.get(person), ready);
+export function holders(subs: Map<string, ModelSubscription>, ready: (machine: string) => boolean): Holder[] {
+  return [...subs].flatMap(([person, sub]) => holder(person, sub, ready) ?? []);
 }
 
 type Entry = { fingerprint: string; connectedAt: string; until: number; access?: boolean; late?: boolean; asking?: Promise<void> };
 
-// A subscription only gates the beta. Keep the rest of the built-in catalog unchanged.
-const withBeta = () => new Set([...catalogOf("xai").map(m => m.id), GROK_5_BETA]);
-
 export class GrokLists {
   private entries = new Map<string, Entry>();
-  lead?: Holder;
+  connected: Holder[] = [];
 
   constructor(private now: () => number, private fresh: number, private retry: number) {}
 
@@ -41,9 +36,16 @@ export class GrokLists {
     return entry?.fingerprint === h.fingerprint && entry.connectedAt === h.connectedAt ? entry : undefined;
   }
 
-  models(h = this.lead) {
-    const entry = h && this.match(h);
-    return entry?.access && entry.until > this.now() ? withBeta() : undefined;
+  allowed(h: Holder) {
+    const entry = this.match(h);
+    return entry?.access === true && entry.until > this.now();
+  }
+
+  includeBeta(out: ServedModels, signins = this.connected) {
+    if (!signins.some(h => this.allowed(h))) return;
+    // Never add a subscription's grant to the key's own cached set.
+    const models = out.xai ?? catalogOf("xai").map(m => m.id);
+    out.xai = new Set([...models, GROK_5_BETA]);
   }
 
   async check(h: Holder, ask: (signin: GrokSignin) => Promise<GrokBeta | undefined>, waitMs?: number, changed?: () => void) {
@@ -73,6 +75,6 @@ export class GrokLists {
         clearTimeout(timer);
       } else cached.late = true;
     }
-    return this.models(h);
+    return this.allowed(h);
   }
 }

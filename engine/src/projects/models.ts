@@ -15,7 +15,7 @@
 // What the hub keeps in memory per hub is kept here per instance and team: a droppable cache. Another instance asks
 // for itself. It is read with no transaction open: the tools that offer models read them before theirs.
 import { accountKey } from "fleetd/hub/claude_accounts/setup";
-import { GrokLists, holder, leadHolder, type Holder } from "fleetd/hub/projects/grok_models";
+import { GrokLists, holder, holders, type Holder } from "fleetd/hub/projects/grok_models";
 import type { AiCompany, ClaudeAccount, ProfileModel } from "fleetd/contracts";
 import { COMPANIES, GROK_5_BETA, type ServedModels } from "fleetd/shared/ai_models";
 import { CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
@@ -23,7 +23,7 @@ import type { ApiModel } from "fleetd/shared/sessions";
 import { isoMs } from "fleetd/hub/store/time";
 import { append, failure, perInstance, type Service, together } from "../area.ts";
 import { apart } from "../db.ts";
-import { setup, subscription } from "../vault/model_accounts.ts";
+import { subscription, subscriptions } from "../vault/model_accounts.ts";
 import { machineLinks, type MachineLink } from "../link/rows.ts";
 import { executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
 import { geminiKey, hubApi, openaiKey, xaiKey } from "../vault/claude_accounts.ts";
@@ -224,7 +224,7 @@ export async function grokBetaAllowed(service: Service, team: string, account: C
   const h = await grokHolder(service, team, person);
   if (!h || !await checkGrok(service, team, h)) return false;
   const current = await grokHolder(service, team, person);
-  return !!current && !!grokLists(service, team).models(current);
+  return !!current && grokLists(service, team).allowed(current);
 }
 
 const DEFAULT_HOST: Record<AiCompany, string> = {
@@ -278,10 +278,8 @@ export function invalidateServed(service: Service, team: string, provider?: AiCo
 export function cachedServed(service: Service, team: string): ServedModels {
   const map = servedCaches(service).get(team);
   const out: ServedModels = {};
-  const models = grokTeams(service).get(team)?.models();
-  if (models) out.xai = models;
-  if (!map || map.size === 0) return out;
-  for (const [provider, cache] of map) if (cache.models !== undefined) out[provider] = cache.models;
+  for (const [provider, cache] of map ?? []) if (cache.models !== undefined) out[provider] = cache.models;
+  grokTeams(service).get(team)?.includeBeta(out);
   return out;
 }
 
@@ -327,9 +325,8 @@ async function providerMachines(service: Service, team: string, providers: reado
       }
       out.set(provider, { key: JSON.stringify(api), ...(api.endpoint !== undefined ? { endpoint: api.endpoint } : {}), ...(machine !== undefined ? { machine } : {}) });
     });
-    const lead = providers.includes("xai") && !out.has("xai") && (await tx`select 1 from model_accounts where provider = 'xai' limit 1`).length
-      ? leadHolder(await setup(tx, "xai"), ready(linkMap)) : undefined;
-    return { keys: out, lead };
+    const signins = providers.includes("xai") ? holders(await subscriptions(tx, "xai"), ready(linkMap)) : [];
+    return { keys: out, signins };
   });
 }
 
@@ -484,13 +481,16 @@ export async function servedModels(
 ): Promise<ServedModels> {
   const providers = opts?.providers ?? COMPANIES;
   const waitMs = opts?.waitMs ?? MODELS_WAIT_MS;
-  const { keys, lead } = await providerMachines(service, team, providers);
-  if (providers.includes("xai") && (lead || grokTeams(service).has(team))) grokLists(service, team).lead = lead;
-  const entries = await Promise.all(providers.map(async (p) => {
-    const listed = await servedForProvider(service, team, p, keys.get(p), waitMs, opts?.checked === true);
-    return [p, p === "xai" && lead ? await checkGrok(service, team, lead, opts?.checked ? undefined : waitMs) : listed] as const;
-  }));
+  const { keys, signins } = await providerMachines(service, team, providers);
   const out: ServedModels = {};
-  for (const [p, set] of entries) if (set !== undefined) out[p] = set;
+  if (providers.includes("xai") && (signins.length || grokTeams(service).has(team))) grokLists(service, team).connected = signins;
+  await Promise.all([
+    ...providers.map(async p => {
+      const listed = await servedForProvider(service, team, p, keys.get(p), waitMs, opts?.checked === true);
+      if (listed) out[p] = listed;
+    }),
+    ...signins.map(h => checkGrok(service, team, h, opts?.checked ? undefined : waitMs)),
+  ]);
+  grokTeams(service).get(team)?.includeBeta(out, signins);
   return out;
 }

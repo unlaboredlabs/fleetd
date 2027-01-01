@@ -24,7 +24,7 @@ import { codexModel } from "fleetd/box/codex";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { CAP_AGENTS_MAC, CAP_CODEX, CAP_OPENCODE, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import { isGrokBeta } from "fleetd/shared/ai_models";
-import { NO_GROK_BETA } from "fleetd/hub/projects/grok_models";
+import { noGrokBeta } from "fleetd/hub/projects/grok_models";
 import { grokModel } from "fleetd/box/grok";
 import type { ProjectSummary, ThreadRef } from "fleetd/contracts";
 import { ExecutorError, type NodeOperation } from "fleetd/hub/executor/error";
@@ -758,7 +758,7 @@ export class Executors {
       // A later turn can move to the account of the person who asked for it.
       if (betaTurn && call.op === "send" && call.modelAccount) {
         const { grokBetaAllowed } = await import("../../projects/models.ts");
-        if (!await grokBetaAllowed(this.service, team, call.modelAccount.account)) throw ExecutorError.failed(machineId, "send", NO_GROK_BETA);
+        if (!await grokBetaAllowed(this.service, team, call.modelAccount.account)) throw ExecutorError.failed(machineId, "send", noGrokBeta(call.modelAccount.account));
         return this.dispatch(team, machineId, operation, { ...call, keyFallback: undefined }, session, waitMs, patienceMs, tx, trackHandoff, linkId);
       }
     }
