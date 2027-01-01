@@ -14,7 +14,7 @@
 // only ever answered as plain bytes to save: a page someone stored never runs as the workspace's own.
 import { createHmac, hkdfSync, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { ToolError } from "fleetd/shared/errors";
 import { failed, Overtaken, PLAIN_NAME, type Store, type StoredObject } from "./store.ts";
@@ -143,7 +143,16 @@ export function diskStore(dir: string, secret: string): Store {
       await inTurn(path, async () => {
         await first?.();
         for (let tries = 1; ; tries++) {
-          const made = await mkdir(folder, { recursive: true, mode: 0o700 });
+          let made: string | undefined;
+          try {
+            made = await mkdir(folder, { recursive: true, mode: 0o700 });
+          } catch (error) {
+            // A delete can remove the folder between recursive mkdir finding it and checking it's a directory.
+            if (tries >= 10) throw error;
+            if (codeOf(error) === "ENOENT") continue;
+            if (codeOf(error) === "EEXIST" && await lstat(folder).then((s) => s.isDirectory(), (e: unknown) => codeOf(e) === "ENOENT")) continue;
+            throw error;
+          }
           try {
             await rename(temp, path);
           } catch (error) {
