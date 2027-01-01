@@ -21,7 +21,9 @@ import { sendRunId } from "./run_id.ts";
 import { accountKey, modelAccountKey } from "fleetd/hub/claude_accounts/setup";
 import { type LaunchInput, type LaunchOptions, launchCall, oldNodeLaunch, type SessionRules } from "fleetd/hub/executor/launch_call";
 import type { Chosen } from "fleetd/hub/projects/chosen";
-import { type Speed, speedOf } from "fleetd/shared/ai_models";
+import { NO_GROK_BETA } from "fleetd/hub/projects/grok_models";
+import { grokBetaAllowed } from "../../projects/models.ts";
+import { isGrokBeta, type Speed, speedOf } from "fleetd/shared/ai_models";
 import type { SessionConnection } from "fleetd/shared/connections";
 import { ToolError } from "fleetd/shared/errors";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -191,7 +193,7 @@ export async function launch(
       throw new Waits("Update fleetd on this computer to run work on this account.");
     }
     const fallback =
-      plan?.kind === "person" && (link?.capabilities ?? []).includes(CAP_KEY_FALLBACK)
+      plan?.kind === "person" && !isGrokBeta(requested ?? "") && (link?.capabilities ?? []).includes(CAP_KEY_FALLBACK)
         ? await readOr(tx, "whether the workspace's key takes over at the plan's limit was not read", () => keyFallback(tx, provider, plan.personId, m), false)
         : false;
     return {
@@ -213,6 +215,9 @@ export async function launch(
   if (got.model !== undefined && "message" in got.model) throw ExecutorError.failed(m, "launch", got.model.message, got.model.fix);
   const modelAccount = got.model !== undefined && !("message" in got.model) ? got.model : undefined;
   const selected = options.model?.[0] ?? got.chosen?.model;
+  if (selected && isGrokBeta(selected) && (!modelAccount || !await grokBetaAllowed(service, team, modelAccount.account))) {
+    throw ExecutorError.failed(m, "launch", NO_GROK_BETA);
+  }
   if (offClaude(selected)) options = { ...options, claudeAccount: undefined, modelAccount };
   else if (modelAccount) options = { ...options, modelAccount };
   if (got.keyFallback) options = { ...options, keyFallback: true };

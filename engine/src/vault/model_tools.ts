@@ -30,6 +30,7 @@ import { BEAT_MS } from "../liveness.ts";
 import { lacking } from "../machines/node_requires.ts";
 import { ownRunners } from "../machines/own_runners.ts";
 import { machineSignins } from "../plugs/own.ts";
+import { grokSigninChanged } from "../projects/models.ts";
 import { resumeLater } from "../projects/intro.ts";
 import { signedInAgain } from "../leads/signed_in.ts";
 import { signinsChanged } from "../tasks/signed_out.ts";
@@ -218,6 +219,7 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["model_signi
       const gone = m === RUNNER_ID ? [] : before.map((x) => x.machineId).filter((x) => x !== RUNNER_ID && x !== m && !after.includes(x));
       return { mine: await personModel(tx, p, who), gone };
     });
+    if (p === "xai") grokSigninChanged(out.service, out.team, slot);
     // The team's computers that held another sign-in forget it; the new one goes on to them all, off the caller's way.
     await forgetSecret(out, signinSecret(p, slot), gone, `${who.personId}'s ${p} sign-in`);
     // A lead this sign-in's refusal stopped carries on with the new one.
@@ -242,6 +244,7 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["model_signi
       return { who, slot, held: [...held], mine: await personModel(tx, p, who) };
     });
     // The team's computers it was sealed on forget it too; one offline keeps it unused.
+    if (p === "xai") grokSigninChanged(out.service, out.team, slot);
     await forgetSecret(out, signinSecret(p, slot), held, `${who.personId}'s ${p} sign-in`);
     void signedInAgain(out);
     return { me: mine, next: mine.accounts?.length ? "Your other sign-ins stay connected." : "Your work runs on the workspace's key from your next start, if you may use it; else it waits for you to sign in again." };

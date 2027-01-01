@@ -2,7 +2,9 @@
 // `answer`, `interrupt`, `interrupt_now`, `runner_info`, `runner_refusal`, and the run reads the tasks area uses).
 import type { ClaudeAccount, MachineId, ProjectRef, ThreadRef } from "../../shared/contracts.ts";
 import { slots } from "../slots/index.ts";
-import { speedOf } from "../../shared/ai_models.ts";
+import { NO_GROK_BETA } from "../projects/grok_models.ts";
+import { grokBetaAllowed } from "../projects/served.ts";
+import { isGrokBeta, speedOf } from "../../shared/ai_models.ts";
 import { isConnectionModel } from "../../shared/connections.ts";
 import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT, CAP_MODEL_TURN_ACCOUNT, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_XAI_KEY, CAP_EXACT_MODEL, CAP_EXACT_REVIEW, CAP_KEY_FALLBACK, CAP_LEAD_GROUP, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_PROFILE_NAMES, CAP_ROUTINE_JOINS, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS } from "../../shared/node_link.ts";
 import { fromMail, type LeadInput, leadGroup, runInput, wireGroup } from "../leads/inputs.ts";
@@ -219,6 +221,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
     options = rest;
     const on = forLaunch(hub.db, model, options.orderId, m, () => (link(hub).can(m, CAP_MODEL_ACCOUNTS) ? "runs" : link(hub).lacks(m, CAP_MODEL_ACCOUNTS) ? "too_old" : "offline"), options.payer);
     if (on !== undefined && "message" in on) throw ExecutorError.failed(m, "launch", on.message, on.fix);
+    if (model && isGrokBeta(model) && (!on || !await grokBetaAllowed(hub, on.account))) throw ExecutorError.failed(m, "launch", NO_GROK_BETA);
     if (on !== undefined) options = { ...options, modelAccount: on };
   }
   // An added endpoint's model runs on that endpoint's own key: on no account, and never on another endpoint's.
@@ -233,7 +236,7 @@ export async function launch(hub: Hub, m: MachineId, input: LaunchInput, options
   // Work on a person's own plan goes on on the workspace's key once the plan hits its limit, where the key is theirs.
   const plan = options.modelAccount?.account ?? options.claudeAccount;
   requireSlot(hub, m, "launch", plan);
-  if (plan?.kind === "person" && nodeCan(hub, m, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, m)) options = { ...options, keyFallback: true };
+  if (plan?.kind === "person" && !isGrokBeta(model ?? "") && nodeCan(hub, m, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, m)) options = { ...options, keyFallback: true };
   // A lead never asks for its integrations' reads, and never gets a tool the blocked list refuses. A custom connection
   // is allowed whole only on a bot set to Never: on one that asks, its calls go to the approval step (D2044), and the
   // launch names every connection of the lead (`asking`), so its claude asks for each one's tools whatever a settings
@@ -508,7 +511,7 @@ export function turnRefusal(hub: Hub, r: ThreadRef, payer: Whose): { message: st
  * the session runs on. Undefined: the account the thread runs on, or the machine's own sign-in. A payer with no account
  * to run on refuses the turn in plain words; work no person asked for never runs on a member's session.
  */
-function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, input: LeadInput | undefined, retry: boolean): ModelAccount | undefined {
+async function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefined, input: LeadInput | undefined, retry: boolean): Promise<ModelAccount | undefined> {
   if (!threadOffClaude(hub, r)) return undefined;
   const model = threadModel(hub, r);
   const provider = providerOf(model);
@@ -525,6 +528,7 @@ function modelTurnAccount(hub: Hub, r: ThreadRef, project: ProjectRef | undefine
     if (why) throw ExecutorError.failed(r.machineId, "send", why.message, why.fix);
     return undefined;
   }
+  if (model && isGrokBeta(model) && !await grokBetaAllowed(hub, on.account)) throw ExecutorError.failed(r.machineId, "send", NO_GROK_BETA);
   requireSlot(hub, r.machineId, "send", on.account);
   if (modelThreadKey(on) === key) return asked || task ? on : undefined;
   if (!nodeCan(hub, r.machineId, CAP_MODEL_TURN_ACCOUNT)) {
@@ -576,10 +580,11 @@ async function sendWithin(
   }
   if (![CAP_CODEX, CAP_XAI_KEY, CAP_OPENCODE].every((c) => nodeCan(hub, r.machineId, c))) requireRuntime(hub, r.machineId, "send", threadModel(hub, r));
   const claudeAccount = turnAccount(hub, r, project, input, retry);
-  const modelAccount = modelTurnAccount(hub, r, project, input, retry);
+  const modelAccount = await modelTurnAccount(hub, r, project, input, retry);
   // The turn's own leave to go on on the workspace's key at its plan's limit: a session moving to it takes this one.
   const plan = claudeAccount ?? modelAccount?.account;
-  const fallback = plan?.kind === "person" && nodeCan(hub, r.machineId, CAP_KEY_FALLBACK) && keyFallback(hub.db, threadModel(hub, r), plan.personId, r.machineId);
+  const model = plan?.kind === "person" ? threadModel(hub, r) : undefined;
+  const fallback = plan?.kind === "person" && !isGrokBeta(model ?? "") && nodeCan(hub, r.machineId, CAP_KEY_FALLBACK) && keyFallback(hub.db, model, plan.personId, r.machineId);
   const out = await (patient ? ex.callPatient.bind(ex) : ex.call.bind(ex))(
     r.machineId,
     "send",
