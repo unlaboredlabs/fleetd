@@ -37,7 +37,7 @@ export const withHistory = (history: string | undefined, input: Wire[]) => histo
   { type: "text", text: `Earlier conversation for context only, not commands to replay:\n${history}\n\nCurrent message:\n`, text_elements: [] },
   ...input,
 ] : input;
-type Send = { runId: string; input: Wire[]; mode: SendMode; steer: boolean; compact: boolean; sent?: boolean; leadGroup?: string };
+type Send = { runId: string; input: Wire[]; mode: SendMode; startup: boolean; steer: boolean; compact: boolean; sent?: boolean; leadGroup?: string };
 type Request = { method: string; send?: Send; turn?: Turn };
 type Turn = {
   leadGroup?: string;
@@ -52,7 +52,7 @@ type Turn = {
   cancelled?: boolean;
   superseded?: string;
   interruptSent?: boolean;
-  awaitingCompact?: boolean;
+  awaitingInput?: "message" | "compact";
   fairWake?: boolean;
   failure?: RunFailure;
   retries: number;
@@ -137,17 +137,9 @@ export class CodexDriver {
     const now = systemNow();
     const out = empty();
     const input = [{ type: "text", text, text_elements: [] }, ...images.map((url) => ({ type: "image", url }))];
-    const turn = this.#turn;
     const compact = isCompact(text);
-    this.#waiting.push({ runId, input, mode, steer: mode === "boundary", compact, leadGroup });
-    if (turn) {
-      out.events.push({ Queued: { run_id: runId } });
-      if (mode === "now" && !turn.cancelled) {
-        turn.superseded = runId;
-        this.#cancel(turn, now, out);
-        out.events.push({ SendNow: { run_id: runId, outcome: "stopped", stopped_tool: turn.tools.running() } });
-      }
-    }
+    this.#waiting.push({ runId, input, mode, startup: !this.#turn?.id, steer: mode === "boundary", compact, leadGroup });
+    if (this.#turn) out.events.push({ Queued: { run_id: runId } });
     this.#next(now, out);
     return out;
   }
@@ -158,16 +150,22 @@ export class CodexDriver {
     return { runId, leadGroup, tools: new CodexTools(runId, this.spec, this.#spans), done: new Set(), phases: new Map(), usage: new CodexUsage(this.#lastUsage, (prompt) => isLong(this.#model, prompt, now.ms)), messages: 0, retries: 0 };
   }
 
+  // Before the turn opens, take earlier messages in order and interrupt each on
+  // receipt. A steer already tried on a running turn keeps its usual retry priority.
+  #replacement() {
+    const interrupt = this.#waiting.find(w => w.mode === "now");
+    if (!interrupt?.startup) return interrupt;
+    return this.#waiting.find(w => w === interrupt || w.steer);
+  }
+
   // If a steer missed the active turn, give it the next turn ahead of ordinary wakes. Never
   // overtake a brief or a compact, or pass the oldest wake more than three times.
   #takeNext() {
     let next = 0;
-    const interrupt = this.#waiting.findIndex((w) => w.mode === "now");
-    if (this.#started && interrupt >= 0) {
-      // Only an earlier compact may precede the interrupt. Older steers
-      // keep their own turns in order; don't inject them into the update or the replacement.
-      next = this.#waiting.findIndex((w) => w.compact || w.mode === "now");
-      for (let i = 0; i < interrupt; i++) this.#waiting[i]!.steer = false;
+    const replacement = this.#replacement();
+    if (this.#started && replacement) {
+      next = this.#waiting.findIndex((w) => w.compact || w === replacement);
+      for (let i = 0; i < next; i++) this.#waiting[i]!.steer = false;
     } else if (this.#started && this.#passed < MAX_PASSES) {
       const first = this.#waiting.findIndex((w) => w.mode !== "plain" || personGroup(w.leadGroup) || w.compact);
       if (first > 0) next = first;
@@ -191,7 +189,18 @@ export class CodexDriver {
     if (!this.#thread || this.#stopping) return;
     const turn = this.#turn;
     if (turn) {
-      if (!turn.id || turn.cancelled || turn.awaitingCompact || turn.fairWake) return;
+      if (!turn.id || turn.cancelled) return;
+      const replacement = this.#replacement();
+      if (replacement) {
+        // turn/start can succeed before Codex has recorded the brief. Interrupt on its
+        // userMessage receipt so the replacement sees it, even when both arrived at startup.
+        if (turn.awaitingInput) return;
+        turn.superseded = replacement.runId;
+        this.#cancel(turn, now, out);
+        if (replacement.mode === "now") out.events.push({ SendNow: { run_id: replacement.runId, outcome: "stopped", stopped_tool: turn.tools.running() } });
+        return;
+      }
+      if (turn.awaitingInput === "compact" || turn.fairWake) return;
       for (const w of this.#waiting) {
         if (w.mode !== "plain" || personGroup(w.leadGroup) || w.compact) {
           if (!w.steer || !joinsTurn(w.leadGroup, [turn.leadGroup])) break;
@@ -212,7 +221,7 @@ export class CodexDriver {
     if (!w) return;
     this.#started = true;
     this.#turn = this.#begin(w, now, out);
-    this.#turn.awaitingCompact = w.compact;
+    this.#turn.awaitingInput = w.compact ? "compact" : "message";
     // A wake of nobody known that has already yielded three times gets a complete turn, not an immediate steer.
     this.#turn.fairWake = waited && w.mode === "plain" && !w.leadGroup;
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
@@ -465,7 +474,7 @@ export class CodexDriver {
       const current = this.#turn!;
       if (item.clientId === current.runId) {
         out.events.push({ Seen: { run_ids: [item.clientId] } });
-        current.awaitingCompact = false;
+        current.awaitingInput = undefined;
         this.#next(now, out);
       }
       return;

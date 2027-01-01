@@ -254,6 +254,22 @@ test("a person's no reaches the agent as their no, with a teammate's message wai
   expect(r.readAfterResults(1)).toBe(true);
 }, 30_000);
 
+test("an interrupting message during startup reaches Claude before the first command runs on", async () => {
+  const r = await turn([HELD], false, async (t) => {
+    await t.message("now");
+    try {
+      // The first request may have been cancelled before it reached the model.
+      const request = await until("the correction before releasing the call", () =>
+        t.requests.find(req => JSON.stringify(req.messages).includes("a teammate's note")));
+      expect(JSON.stringify(request.messages).match(/the task|a teammate's note/g)).toEqual(["the task", "a teammate's note"]);
+    } finally {
+      go(t);
+    }
+  });
+  expect(r.of("SendNow")).toMatchObject([{ run_id: NOTE, outcome: "stopped" }]);
+  expect(r.ended).toEqual([[FIRST, "Superseded"], [NOTE, "Completed"]]);
+}, 30_000);
+
 test("an interrupting message stops the running call and gets a turn of its own", async () => {
   const r = await turn([HELD, TWO], false, async (t) => {
     await started(t);
