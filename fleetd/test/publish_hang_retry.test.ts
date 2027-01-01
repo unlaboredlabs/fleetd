@@ -1,10 +1,8 @@
 // An edge build whose publish was cut off or couldn't read what is out, and is run again: published for real as
 // publish_hang.test.ts does it.
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
-import { afterSigned, consistent, drafts, inOrder, offers, setup, signed, with11, type Published, type Step } from "./publish_hang_kit.ts";
+import { afterSigned, consistent, drafts, inOrder, inTurn, offers, setup, signed, type Published, type Step } from "./publish_hang_kit.ts";
 
 setup();
 
@@ -25,26 +23,19 @@ test.concurrent("a publish that can't read what is out stops before it changes a
   }
 });
 
-/** 0.9.11 is out, and then each step of 0.9.12 with its calls to GitHub that hang, and when its Mac files were signed. */
-async function again(name: string, steps: [Step, string?, string?][]) {
-  const { dir, one, now } = await with11(name, true);
-  const after: Published[] = [];
-  for (const [step, hang, at] of steps) {
-    writeFileSync(join(dir, "hangs"), hang === undefined ? "" : `${hang}\n`);
-    after.push(now(await one("0.9.12", true, { SIM_HANG: "1", ...(at === undefined ? {} : { SIGNED_AT: at }) }, step)));
-  }
-  return after;
-}
+/** 0.9.11 is out, and then what each step of 0.9.12 with its calls to GitHub that hang, and when its Mac files were signed, left. */
+const again = (steps: [Step, string?, string?][]) =>
+  inTurn("again", () => {}, steps.map(([step, hang, at]) => ({ build: "0.9.12", step, env: { SIGNED_AT: at ?? "" }, hangs: hang === undefined ? [] : [hang] })));
 
 test.concurrent("a build made again after its publish failed between its release and the list goes out", async () => {
-  const [, failed, , out] = await again("unlisted", [["files"], ["out", "before 99 release upload edge */next-*-rollout.signed"], ["files"], ["out"]]);
+  const [, failed, , out] = await again([["files"], ["out", "before 99 release upload edge */next-*-rollout.signed"], ["files"], ["out"]]);
   expect([failed!.status, consistent(failed!).builds, drafts(failed!)]).toEqual([1, ["0.9.11"], []]);
   expect(out!.status).toBe(0);
   offers(out!, "0.9.12");
 });
 
 test.concurrent("a build whose draft another run of its commit made anew and left empty goes out with all its files", async () => {
-  const [files, cut, out] = await again("anew", [["files"], ["files", "before 99 release upload build-0.9.12 "], ["out"]]);
+  const [files, cut, out] = await again([["files"], ["files", "before 99 release upload build-0.9.12 "], ["out"]]);
   expect([files!.status, cut!.status, Object.keys(cut!.releases["build-0.9.12"]!)]).toEqual([0, 1, []]);
   expect(out!.status).toBe(0);
   offers(out!, "0.9.12");
@@ -55,7 +46,7 @@ test.concurrent("a build whose draft another run of its commit made anew and lef
 });
 
 test.concurrent("a build whose release another run of its commit put out, unlisted, is listed only with its own files there", async () => {
-  const [, , failed, first, second] = await again("two-runs", [
+  const [, , failed, first, second] = await again([
     ["files", undefined, " at 1"],
     ["files", undefined, " at 2"],
     ["out", "before 99 release upload edge */next-*-rollout.signed", " at 2"],
@@ -73,7 +64,7 @@ test.concurrent("a build whose release another run of its commit put out, unlist
 });
 
 test.concurrent("a retry after only the signed list went up refuses different Mac files and finishes with the original ones", async () => {
-  const [, failed, files, changed, recovered] = await again("finish-signed", [
+  const [, failed, files, changed, recovered] = await again([
     ["files", undefined, " at 1"],
     ["out", afterSigned, " at 1"],
     ["files", undefined, " at 2"],
@@ -90,7 +81,7 @@ test.concurrent("a retry after only the signed list went up refuses different Ma
 });
 
 test.concurrent("a retry finishes edge when its release.signed went up but release.json stayed behind", async () => {
-  const [, failed, recovered] = await again("finish-copy", [["files"], ["out", "before 99 api -X PATCH */releases/edge/* -f name=old-*-release.json "], ["out"]]);
+  const [, failed, recovered] = await again([["files"], ["out", "before 99 api -X PATCH */releases/edge/* -f name=old-*-release.json "], ["out"]]);
   expect([failed!.status, JSON.parse(signed(failed!, "release")).build, JSON.parse(failed!.releases.edge!["release.json"]!).build]).toEqual([1, "0.9.12", "0.9.11"]);
   expect(recovered!.status).toBe(0);
   offers(recovered!, "0.9.12");
@@ -102,7 +93,7 @@ for (const [name, hang] of [
   ["nightly", "before 99 release upload nightly */next-*-fleetd-bun-linux-x64 "],
 ] as const) {
   test.concurrent(`a retry repairs ${name} even when both edge release files are current`, async () => {
-    const [, failed, retry] = await again(name, [["files"], ["out", hang], ["out"]]);
+    const [, failed, retry] = await again([["files"], ["out", hang], ["out"]]);
     expect([failed!.status, consistent(failed!).release.build, retry!.status]).toEqual([1, "0.9.12", 0]);
     offers(retry!, "0.9.12");
     for (const tag of ["edge", "nightly"]) {
@@ -115,7 +106,7 @@ for (const [name, hang] of [
 }
 
 test.concurrent("a build whose files don't all go up stays a draft, unlisted", async () => {
-  const [, , out] = await again("short", [["files"], ["files", "before 99 release upload build-0.9.12 "], ["out", "before 99 release upload build-0.9.12 "]]);
+  const [, , out] = await again([["files"], ["files", "before 99 release upload build-0.9.12 "], ["out", "before 99 release upload build-0.9.12 "]]);
   expect([out!.status, drafts(out!)]).toEqual([1, ["build-0.9.12"]]);
   offers(out!, "0.9.11");
 });

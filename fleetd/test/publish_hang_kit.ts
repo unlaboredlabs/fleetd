@@ -13,8 +13,9 @@ import { RELEASE_ASSETS } from "./release_stand_in.ts";
 
 export let home: ReturnType<typeof tempHome>;
 export function setup() {
-  // Publishes side by side share a CI machine's 4 cores; one that hangs is killed at 30 s, whatever this says.
-  setDefaultTimeout(120_000);
+  // A file's tests start together and wait for each other's publishes, so this is the whole file's time; one publish that
+  // hangs is killed at 30 s.
+  setDefaultTimeout(240_000);
   home = tempHome();
   afterAll(home.done);
 }
@@ -161,8 +162,8 @@ export function releasesAt(name: string, feeds = false) {
   git("remote", "add", "origin", `${dir}/origin.git`);
   git("remote", "set-url", "origin", `${dir}/origin.git`);
   const commits = new Map<string, string>();
-  const copied = git("log", "-1", "--format=%H");
-  if (copied !== "") commits.set("0.9.11", copied);
+  // A copy of another's (`with11`, `inTurn`) has its commits.
+  for (const [, sha, build] of git("log", "--format=%H %s").matchAll(/^(\S+) Build (\S+)$/gm)) commits.set(build!, sha!);
   const commit = (build: string, app = true) => {
     if (!commits.has(build)) {
       mkdirSync(join(dir, "app/desktop"), { recursive: true });
@@ -220,8 +221,9 @@ export function releasesAt(name: string, feeds = false) {
   return { dir, commit, one, now };
 }
 
-// A publish is some hundred processes: a few at once, or the other tests of a CI machine run into their limits.
-let free = 4;
+// A publish is about a thousand processes, and CI runs four files at once on 4 cores, each process traced: two at once, or
+// the tests beside them run into their limits.
+let free = 2;
 const waiting: (() => void)[] = [];
 const turn = async () => {
   if (free > 0) free--;
@@ -276,25 +278,60 @@ export function consistent(p: Published) {
 }
 
 /** The releases still drafts: GitHub has no tag for one, and answers 404 for its files to who can't write to the repo. */
-export const drafts = (p: Published) => readdirSync(join(p.dir, "drafts"));
+export const drafts = (p: Published) => readdirSync(join(p.dir, "drafts")).sort();
 
 // Two builds side by side (edge.yml): each sends its files (`files`) when they are ready, and goes out (`out`) one at a
 // time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed. `… <kind> <call>`
 // has calls to GitHub fail in that step (the kit's `hangs`). 0.9.13 changes the app as 0.9.12 does, or not (`sameApp`).
 export async function inOrder(name: string, steps: string[], first?: (dir: string) => void, { sameApp = false, more = {} }: { sameApp?: boolean; more?: Record<string, string> } = {}) {
-  const { dir, commit, one, now } = await with11(name, true);
-  commit("0.9.12");
-  commit("0.9.13", !sameApp);
-  writeFileSync(join(dir, "log"), "");
-  first?.(dir);
-  const after: Published[] = [];
-  for (const line of steps) {
+  const start = first === undefined ? `in-order-${sameApp}` : name;
+  const begin = ({ dir, commit }: ReturnType<typeof releasesAt>) => {
+    commit("0.9.12");
+    commit("0.9.13", !sameApp);
+    first?.(dir);
+  };
+  const runs = steps.map((line) => {
     const [build, step, red, ...call] = line.split(" ") as [string, Step, string | undefined, ...string[]];
-    if (call.length > 0) writeFileSync(join(dir, "hangs"), call.join(" ").split(" + ").map((c) => `${red} 99 ${c}\n`).join(""));
-    after.push(now(await one(build, true, { WAIT_FOR_CI: "true", CI: red === "red" ? "failure" : "success", SIM_HANG: "1", ...more }, step)));
-    if (call.length > 0) writeFileSync(join(dir, "hangs"), "");
-  }
-  return after;
+    const env = { WAIT_FOR_CI: "true", CI: red === "red" ? "failure" : "success", ...(step === "out" ? more : {}) };
+    return { build, step, env, hangs: call.length > 0 ? call.join(" ").split(" + ").map((c) => `${red} 99 ${c}`) : [] };
+  });
+  return inTurn(start, begin, runs);
+}
+
+export type Run = { build: string; step: Step; env: Record<string, string>; hangs: string[] };
+const left = new Map<string, Promise<Published>>();
+const begun = new Map<string, Promise<string>>();
+/** What each of these runs left, one after the other, from 0.9.11 and what `begin` adds (`start` names it). A run starts
+ * from a copy of what the one before it left, so a file's tests that begin alike share those runs. */
+export function inTurn(start: string, begin: (at: ReturnType<typeof releasesAt>) => void, runs: Run[]): Promise<Published[]> {
+  let key = start;
+  const first = begun.get(start) ?? with11(`${start}-first`, true).then((at) => {
+    begin(at);
+    writeFileSync(join(at.dir, "log"), "");
+    return at.dir;
+  });
+  begun.set(start, first);
+  let before = first;
+  return Promise.all(
+    runs.map((run) => {
+      key += `\n${JSON.stringify(run)}`;
+      const from = before;
+      let state = left.get(key);
+      if (state === undefined) {
+        const name = `run-${left.size}`;
+        state = (async () => {
+          Bun.spawnSync(["cp", "-a", await from, join(home.dir, name)]);
+          const { dir, one, now } = releasesAt(name, true);
+          writeFileSync(join(dir, "hangs"), run.hangs.map((h) => `${h}\n`).join(""));
+          return now(await one(run.build, true, { SIM_HANG: "1", ...run.env }, run.step));
+        })();
+        left.set(key, state);
+      }
+      const ran = state;
+      before = ran.then((p) => p.dir);
+      return ran;
+    }),
+  );
 }
 /** Everything an install can read says one build: edge's and nightly's own files and lists, the desktop app's feeds for
  * every stage, and what a hub of the first ring is offered. */

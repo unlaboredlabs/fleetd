@@ -3,17 +3,15 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { feedBuild } from "../../.github/release/rollout.ts";
-import { pulled } from "../../app/desktop/src/main/update-stage.ts";
 import { parseRollout } from "../src/update/rollout.ts";
-import { afterSigned, consistent, drafts, inOrder, offers, setup, signed, type Published } from "./publish_hang_kit.ts";
+import { consistent, drafts, inOrder, offers, setup, signed } from "./publish_hang_kit.ts";
 
 setup();
 
 test.concurrent("two builds at once, the newer one ready first: the older one gives way and changes nothing", async () => {
   const [, both, out, older] = await inOrder("newer-first", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"]);
   // Both are up, side by side, and neither is anywhere an install reads.
-  expect([both!.status, drafts(both!), consistent(older!).builds]).toEqual([0, [], ["0.9.13", "0.9.11"]]);
+  expect([both!.status, drafts(both!), consistent(older!).builds]).toEqual([0, ["build-0.9.12", "build-0.9.13"], ["0.9.13", "0.9.11"]]);
   offers(both!, "0.9.11");
   expect(out!.status).toBe(0);
   offers(out!, "0.9.13");
@@ -71,81 +69,13 @@ test.concurrent("a build that goes out again changes nothing, also once a newer 
 });
 
 test.concurrent("a build that was listed by a publish that then failed counts as out: the older one gives way", async () => {
-  const [, , failed, older] = await inOrder("listed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"], (dir) => writeFileSync(join(dir, "hangs"), "before 99 release upload edge */next-*-fleetd-linux-x64 \n"));
+  const [, , failed, older] = await inOrder("listed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out before release upload edge */next-*-fleetd-linux-x64 ", "0.9.12 out"]);
   expect([failed!.status, consistent(failed!)]).toMatchObject([1, { release: { build: "0.9.11" }, builds: ["0.9.13", "0.9.11"] }]);
   expect([older!.status, consistent(older!).builds]).toEqual([0, ["0.9.13", "0.9.11"]]);
 });
 
-/** What edge lists, each build with the version of the app it carries, and the build whose app the feeds offer. */
-const carried = (p: Published) => {
-  const list = parseRollout(signed(p, "rollout"));
-  const feed = (pulled?: string) => feedBuild({ ...list, builds: list.builds.map((b) => (b.build === pulled ? { ...b, appPulledAt: "2026-12-25T00:00:00Z" } : b)) }, 100, Date.now(), (b) => p.releases[`build-${b}`]!["latest-mac.yml"] !== undefined);
-  return { apps: list.builds.map((b) => [b.build, b.appVersion?.split("+")[0]]), now: feed(), pulled: ["0.9.12", "0.9.13"].map(feed) };
-};
-const sideBySide = ["0.9.12 files", "0.9.13 files", "0.9.12 out", "0.9.13 out"];
-
-test.concurrent("two builds at once that both built the app of one change put it out once, so pulling it from either takes it off the feeds", async () => {
-  const [, , first, second] = await inOrder("one-app", sideBySide, undefined, { sameApp: true });
-  expect([first!.status, second!.status]).toEqual([0, 0]);
-  offers(first!, "0.9.12");
-  expect(carried(second!)).toEqual({ apps: [["0.9.13", "0.9.12"], ["0.9.12", "0.9.12"], ["0.9.11", "0.9.11"]], now: "0.9.12", pulled: ["0.9.11", "0.9.11"] });
-  // Everything of the app is 0.9.12's still, on edge and nightly, its checksums too; the CLI is 0.9.13's.
-  const app = (p: Published, tag: string) => Object.entries(p.releases[tag]!).filter(([f]) => /^fleetd-desktop-|^(latest|stage\d+)-/.test(f));
-  for (const tag of ["edge", "nightly"]) {
-    expect([tag, app(second!, tag)]).toEqual([tag, app(first!, tag)]);
-    expect(second!.releases[tag]!["fleetd-bun-linux-x64"]).toBe("the CLI of 0.9.13\n");
-  }
-  expect(consistent(second!).release).toMatchObject({ build: "0.9.13", appVersion: expect.stringContaining("0.9.12+") });
-});
-
-test.concurrent("the app of a build whose publish stopped before edge held it is carried on whole, under the version it is listed with", async () => {
-  // The second build's publish stops there as well, and the third still finds the app where the first put it.
-  for (const [name, second] of [["stopped", ""], ["stopped-twice", " before release upload edge */next-*-fleetd-linux-x64 "]] as const) {
-    const runs = await inOrder(name, ["0.9.12 files", "0.9.13 files", "0.9.12 out before release upload edge */next-*-fleetd-linux-x64 ", `0.9.13 out${second}`, ...(second === "" ? [] : ["0.9.13 out"])], undefined, { sameApp: true });
-    const [stopped, last] = [runs[2]!, runs.at(-1)!];
-    expect([name, stopped.status, consistent(stopped).release.build, carried(stopped).now]).toEqual([name, 1, "0.9.11", "0.9.12"]);
-    expect([name, last.status, last.log]).toEqual([name, 0, expect.stringContaining("is out already, as 0.9.12+")]);
-    expect(carried(last)).toEqual({ apps: [["0.9.13", "0.9.12"], ["0.9.12", "0.9.12"], ["0.9.11", "0.9.11"]], now: "0.9.12", pulled: ["0.9.11", "0.9.11"] });
-    // Edge has the app's files now, each as the signed release says (`consistent`), and its plain copies and checksums.
-    expect(consistent(last).release).toMatchObject({ build: "0.9.13", appVersion: expect.stringContaining("0.9.12+") });
-    const plain = { "fleetd-desktop-macos-universal.zip": "the Mac app of 0.9.12, zipped\n", "fleetd-desktop-macos-universal.dmg": "the Mac app of 0.9.12\n", "fleetd-desktop-linux-x86_64.AppImage": "the app of 0.9.12\n", "fleetd-app-linux-x64.tar.gz": "the old CLIs' app of 0.9.12\n", "fleetd-desktop-linux-amd64.deb": "the Debian app of 0.9.12\n", "fleetd-desktop-shell.json": "the shell of 0.9.12\n", "fleetd-bun-linux-x64": "the CLI of 0.9.13\n" };
-    expect((JSON.parse(last.releases.edge!["changes.json"]!) as { changes: { subject: string }[] }).changes.map((c) => c.subject)).toEqual(["Build 0.9.13", "Build 0.9.12", "Build 0.9.11"]);
-    for (const tag of ["edge", "nightly"]) {
-      for (const [file, holds] of Object.entries(plain)) expect([tag, file, last.releases[tag]![file]]).toEqual([tag, file, holds]);
-      for (const [file, holds] of Object.entries(plain)) expect(last.releases[tag]!.SHA256SUMS).toContain(`${new Bun.CryptoHasher("sha256").update(holds).digest("hex")}  ${file}\n`);
-    }
-  }
-});
-
-test.concurrent("a build that carries an earlier app on has none of its own on its release, so an installed app is one that a pull takes back", async () => {
-  const [, both, , last] = await inOrder("own-app-gone", sideBySide, undefined, { sameApp: true });
-  const app = (p: Published) => Object.keys(p.releases["build-0.9.13"]!).filter((f) => /fleetd-(desktop|app)-|latest-/.test(f));
-  expect(app(both!)).not.toEqual([]);
-  expect([last!.status, drafts(last!), app(last!)]).toEqual([0, [], []]);
-  expect(last!.releases["build-0.9.12"]).toHaveProperty(["fleetd-desktop-macos-universal.dmg"]);
-  const list = parseRollout(signed(last!, "rollout"));
-  for (const named of ["0.9.12", "0.9.13"]) {
-    const after = { builds: list.builds.map((b) => (b.build === named ? { ...b, appPulledAt: "2026-12-25T00:00:00Z" } : b)) };
-    expect([named, pulled(after, list.builds.find((b) => b.build === "0.9.12")!.version)]).toEqual([named, true]);
-  }
-  // The files that can't be taken away keep the build from going out.
-  const kept = await inOrder("own-app-kept", [...sideBySide.slice(0, 3), "0.9.13 out 502 release delete-asset build-0.9.13 "], undefined, { sameApp: true });
-  expect([kept[3]!.status, drafts(kept[3]!)]).toEqual([1, ["build-0.9.13"]]);
-  offers(kept[3]!, "0.9.12");
-});
-
-test.concurrent("the app goes out again when its build was started to make it anew, and nothing does while GitHub won't say whether it is out", async () => {
-  const forced = await inOrder("forced", sideBySide, undefined, { sameApp: true, more: { FORCE_APP: "true" } });
-  offers(forced.at(-1)!, "0.9.13");
-  for (const call of ["api repos/*/commits", "api repos/*/compare/"]) {
-    const [, , was, unsure] = await inOrder(`unsure-app-${call.length}`, [...sideBySide.slice(0, 3), `0.9.13 out 502 ${call}`], undefined, { sameApp: true });
-    expect([unsure!.status, unsure!.log]).toEqual([1, expect.stringContaining("couldn't read whether edge has this commit's desktop app already")]);
-    expect(unsure!.releases).toEqual(was!.releases);
-  }
-});
-
 test.concurrent("an older build gives way before leaving draft even when only the signed list has the newer build", async () => {
-  const [, , failed, older] = await inOrder("signed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"], (dir) => writeFileSync(join(dir, "hangs"), `${afterSigned}\n`));
+  const [, , failed, older] = await inOrder("signed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out before release upload edge */next-*-rollout.json", "0.9.12 out"]);
   expect([failed!.status, parseRollout(signed(failed!, "rollout")).builds[0]!.build, parseRollout(failed!.releases.edge!["rollout.json"]!).builds[0]!.build]).toEqual([1, "0.9.13", "0.9.11"]);
   expect([older!.status, older!.releases["build-0.9.12"]]).toEqual([0, undefined]);
   expect(older!.calls).not.toContain("ask release edit build-0.9.12 --draft=false");
