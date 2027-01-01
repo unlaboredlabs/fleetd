@@ -12,7 +12,8 @@ export type Result = { test: string; setting: string; passed: boolean; inputs: I
 
 /** By setting then test, newest first: the hash, the inputs as steps between places in `names`, and 1 for a pass, 0 for a failure. */
 type Results = Record<string, Record<string, [string, number[], 0 | 1][]>>;
-type Data = { version: number; names: string[]; at: Record<string, number>; times: Record<string, number>; results: Results };
+/** `failed`: the tests `fail` was told of. */
+type Data = { version: number; names: string[]; at: Record<string, number>; times: Record<string, number>; results: Results; failed?: string[] };
 
 /** Bumped when a kept result no longer means what it did. */
 const VERSION = 1;
@@ -81,16 +82,28 @@ export class Store {
     all[test] = [entry, ...others.filter(([, , was]) => was === 1).slice(0, EACH - 1), ...failures];
   }
 
-  /** Forgets every pass; what failed stays. */
-  unpass(): this {
-    const { results } = this.data;
-    for (const tests of Object.values(results)) for (const [test, each] of Object.entries(tests)) tests[test] = each.filter(([, , passed]) => passed === 0);
+  /** Notes that `test` failed and nothing shows on which inputs: until it runs again, any pass of it may be on the same. */
+  fail(test: string): void {
+    this.data.failed = [...new Set([...(this.data.failed ?? []), test])];
+  }
+
+  /** Forgets every pass of the tests `fail` named, here or in a store merged since, and then those names. */
+  settle(): this {
+    const failed = new Set(this.data.failed);
+    delete this.data.failed;
+    return this.unpass((test) => failed.has(test));
+  }
+
+  /** Forgets every pass, or those of the tests `of` picks; what failed stays. */
+  unpass(of: (test: string) => boolean = () => true): this {
+    for (const tests of Object.values(this.data.results)) for (const [test, each] of Object.entries(tests)) if (of(test)) tests[test] = each.filter(([, , passed]) => passed === 0);
     return this;
   }
 
   /** Takes over what `other` has. */
   merge(other: Store): this {
     for (const [test, ms] of Object.entries(other.data.times)) this.took(test, ms);
+    for (const test of other.data.failed ?? []) this.fail(test);
     for (const [setting, tests] of Object.entries(other.data.results)) {
       for (const [test, results] of Object.entries(tests)) {
         for (const [hash, steps, passed] of results.toReversed()) this.add({ test, setting, passed: passed === 1, hash, inputs: other.inputs(steps) }, other.data.at[setting]!);

@@ -8,10 +8,12 @@ import { dirname, join } from "node:path";
 import { type Inputs, inputs, Tree } from "../../scripts/reuse/record.ts";
 import { type Ran, traced } from "../../scripts/reuse/run.ts";
 import { Store } from "../../scripts/reuse/store.ts";
-import { testEnv, where } from "../../scripts/reuse/suites.ts";
+import { type Suite, testEnv, where } from "../../scripts/reuse/suites.ts";
+import { add } from "../../scripts/reuse/tests.ts";
 
 const FILES: Record<string, string> = {
   ".gitignore": "node_modules\nleft.txt\n",
+  ".gitattributes": "/docs/** linguist-generated\n",
   ".github/workflows/ci.yml": "env:\n  A: 1\njobs:\n  tests:\n    timeout-minutes: 5\n  other:\n    timeout-minutes: 5\n",
   "suite/package.json": '{ "name": "suite", "type": "module", "dependencies": { "pkg": "1.0.0" } }\n',
   "suite/bun.lock": '{ "lockfileVersion": 1 }\n',
@@ -112,6 +114,7 @@ test("a result holds while nothing the test used changed", async () => {
   expect(await holds(write("suite/src/unused.ts", "export const unused = 2;\n"))).toBe(true);
   expect(await holds(write("docs/page.md", "words\n"))).toBe(true);
   expect(await holds(write("shared/another.txt", "word\n"))).toBe(true);
+  expect(await holds(write("docs/.gitattributes", "*.md text eol=crlf\n"))).toBe(true);
 });
 
 const changes: [string, string, string][] = [
@@ -128,6 +131,8 @@ const changes: [string, string, string][] = [
   ["a new migration in the folder it lists", "suite/migrations/0002.sql", "create table b (id int);\n"],
   ["a file it found missing", "suite/settings.json", "{}\n"],
   ["the lockfile", "suite/bun.lock", '{ "lockfileVersion": 2 }\n'],
+  ["how git writes the files out", ".gitattributes", "/suite/test/fixture.txt text eol=crlf\n"],
+  ["how git writes them out, said in a folder that had no word on it", "shared/.gitattributes", "*.txt text eol=crlf\n"],
   ["the package.json", "suite/package.json", '{ "name": "suite", "type": "module" }\n'],
   ["a package.json above", "package.json", "{}\n"],
   ["the TypeScript settings", "suite/tsconfig.json", '{ "compilerOptions": {} }\n'],
@@ -206,7 +211,7 @@ test("a file on a mount that a sandbox made after it had looked around is an inp
     'mount --bind "$REPO/../far/one" in/at && read x < in/at/first.txt && echo $x',
     // Its own set of mounts, where the same name leads elsewhere.
     `unshare --mount sh -c 'mount --bind "$REPO/../far/two" in/at && read x < in/at/first.txt && echo $x; umount in/at && read x < in/at/second.txt && echo $x'`,
-    "mv in out && read x < out/at/third.txt && echo $x; umount out/at",
+    "mv in out && read x < out/at/third.txt && echo $x; umount out/at; rmdir out/at out",
   ].join("\n");
   const names = ["one/first", "two/first", "one/second", "one/third"];
   const { repo } = await changed((to) => {
@@ -401,6 +406,32 @@ test("a failure is never taken for a pass, and a pass on the same inputs doesn't
   own.add({ ...result, passed: true }, Date.now());
   expect(own.holds(TEST, setting, tree)).toBe(false);
   expect(Store.empty().merge(own).holds(TEST, setting, tree)).toBe(false);
+});
+
+test("a failure takes the test's earlier passes along where nothing shows what it failed on", async () => {
+  const setting = where(base, "tests", CI);
+  const tree = await Tree.read(base);
+  const suite: Suite = { dir: "suite", files: /test/, variants: [], args: [], also: [], scratch: [] };
+  // Beside the passes of another image, and of a pull request taken over in the same run.
+  const after = (code: number, reads?: Ran["reads"]) => {
+    const [main, part] = [Store.empty().merge(store), Store.empty()];
+    main.add({ test: TEST, setting: "another", passed: true, inputs: read, hash: tree.hash(read) }, Date.now());
+    const why = add(part, { name: TEST, suite }, setting, { code, ms: 1, output: "", ...(reads && { reads }) }, tree, base);
+    const all = main.merge(Store.read(part.bytes())).merge(store).settle();
+    return [why, all.holds(TEST, setting, tree), all.holds(TEST, "another", tree)];
+  };
+  expect(after(0)).toEqual([`${TEST}: its trace has no end`, true, true]);
+  expect(after(1)).toEqual([`${TEST}: its trace has no end`, false, false]);
+  const left = await changed(write(TEST, `${FILES[TEST]}test("reads", () => { expect(readFileSync("../left.txt", "utf8")).toBe("y"); });\n`));
+  put(left.repo, "left.txt", "x");
+  const failed = await run(left.repo);
+  expect(failed.read).toEqual({ why: "a file git doesn't have: left.txt" });
+  const part = Store.empty();
+  add(part, { name: TEST, suite }, setting, failed.ran, await Tree.read(left.repo), left.repo);
+  const all = Store.empty().merge(store).merge(part).settle();
+  expect(all.holds(TEST, setting, tree)).toBe(false);
+  // Its next pass counts again.
+  expect(all.merge(store).settle().holds(TEST, setting, tree)).toBe(true);
 });
 
 test("nothing is kept of a run that reached outside this computer or read a file git doesn't have", async () => {

@@ -15,7 +15,7 @@ import { testsOf } from "./suites.ts";
  * pass is kept and the next run runs every test: nothing for main to be red over. */
 export async function keep(store: Store, api: Api, run: number, planned: number[] = []): Promise<Store> {
   try {
-    return store.merge(await left(api, run, "main", planned));
+    return store.merge(await left(api, run, "main", planned)).settle();
   } catch (error) {
     console.log(`::warning::no pass kept, as this run's results can't all be read: ${error}`);
     return store.unpass();

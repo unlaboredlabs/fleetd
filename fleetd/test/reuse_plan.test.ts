@@ -198,6 +198,20 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   }
 });
 
+test("main keeps no pass of a test that failed with nothing to show what on, and keeps the others'", async () => {
+  const now = tree({ a: "1" });
+  const [store, part] = [Store.empty(), Store.empty()];
+  for (const name of ["a.test.ts", "b.test.ts"]) store.add(result(name, now, ["a"]), 1);
+  part.fail("a.test.ts");
+  const { api } = github([{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: part }]);
+  const kept = await keep(store, api, 10, [1]);
+  expect(["a.test.ts", "b.test.ts"].map((name) => kept.holds(name, "s", now))).toEqual([false, true]);
+  const passed = Store.empty();
+  passed.add(result("a.test.ts", now, ["a"]), 2);
+  const next = github([{ id: 1, name: "passes-main-1", run: 11, of: OWN, store: passed }]);
+  expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
+});
+
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
   const repo = join(import.meta.dir, "../..");
   const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
