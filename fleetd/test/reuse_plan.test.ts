@@ -1,14 +1,14 @@
 // CI's plan (scripts/reuse/): whose results it takes, which tests it runs and in how many jobs. That a result holds only for
 // the same inputs is shown on a real run in test/blackbox/reuse.test.ts.
 import { expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { keep } from "../scripts/reuse/keep.ts";
 import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
 import { Store } from "../scripts/reuse/store.ts";
-import { SUITES, testsOf } from "../scripts/reuse/suites.ts";
+import { SUITES, testsOf, UNTRACED } from "../scripts/reuse/suites.ts";
 import { JOB } from "../scripts/reuse/tests.ts";
 
 const tree = (files: Record<string, string>) => new Tree("t", Object.entries(files).map(([path, sha]) => `100644 blob ${sha}\t${path}\0`).join(""));
@@ -212,9 +212,10 @@ test("main keeps no pass of a test that failed with nothing to show what on, and
   expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
-test("the two long tests of agents' files run without a trace, though they start sudo", () => {
-  const files = ["fleetd/test/managed_hands_ends.test.ts", "fleetd/test/managed_hands_wake.test.ts"];
-  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).map((each) => each.how)).toEqual(["untraced", "untraced"]);
+test("every test named to run without a trace is there and does, one that starts sudo too", () => {
+  const files = [...UNTRACED];
+  expect(files.filter((file) => !existsSync(join(import.meta.dir, "../..", file)))).toEqual([]);
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).filter((each) => each.how !== "untraced").map((each) => each.name)).toEqual([]);
 });
 
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
