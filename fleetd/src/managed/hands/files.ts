@@ -45,7 +45,7 @@ const COMPARE_MS = 100;
 // Only rebuildable package trees may wait unseen. Other ignored output (vendor,
 // .cache, etc.) still needs a walk before we decide which bytes can wait.
 const PACKAGE = /\/(?:node_modules|\.pnpm(?:-store)?|\.yarn\/(?:cache|unplugged)|\.venv|venv)$/;
-type Look = { changed: boolean; folders?: Set<string> };
+type Look = { changed: boolean; folders?: Set<string>; localLeft?: number };
 type Deferred = { path: string; bytes: number; things: number };
 type Range = { sql: string; params: string[] };
 const compareUtf8 = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -535,8 +535,9 @@ export class Files {
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
   async look(all: boolean, wake?: { work: Root; owner?: Owner }, later?: { owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
-    const work = later && this.tools && this.notices.fuse.has(this.tools.path) ? this.tools : undefined;
+    const work = later && this.tools;
     const git: Look = { changed: false, folders: work ? new Set() : undefined };
+    if (work && !this.notices.fuse.has(work.path)) git.localLeft = 4_096;
     const search = { seen: new Set<string>(), checkouts: new Set<string>(), left: 1_000 };
     const dropUnignored = async (): Promise<boolean> => {
       git.changed = false;
@@ -740,7 +741,9 @@ export class Files {
     // Without watches every batch would restart the comparison from the top.
     if (git?.folders && this.tools && !this.notices.blind) {
       const root = toolFolder(this.tools.path, path);
-      if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
+      if (git.localLeft !== undefined) {
+        if (root && git.folders.has(root)) return;
+      } else if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
         try {
           if (root !== path || this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) {
             this.notices.packageDir(path, root);
@@ -821,6 +824,20 @@ export class Files {
       return true;
     }
     const { dir, name } = split(path);
+    // On local disks keep small edits immediate, but bound both a tick and
+    // the final look. A replacement can arrive as a walk, thousands of old
+    // child notices, or both. Compare the entire root later if Git agrees.
+    if (git?.folders && git.localLeft !== undefined && this.tools && change !== MAPPED && !this.notices.blind) {
+      const root = toolFolder(this.tools.path, dir);
+      if (root && PACKAGE.test(root) && --git.localLeft < 0) {
+        if (git.folders.has(root)) return false;
+        if (this.get(root)?.kind === "dir") {
+          this.notices.packageDir(root, root);
+          git.folders.add(root);
+          return false;
+        }
+      }
+    }
     const row = this.#get.get(dir, name) ?? undefined;
     let st: Stats | undefined;
     try {
