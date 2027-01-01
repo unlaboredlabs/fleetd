@@ -468,3 +468,23 @@ test("what the test says is all there, though a program it starts opens /dev/std
   const { output } = (await run(repo)).ran;
   for (const line of ["(pass) uses everything", "there", " 2 pass"]) expect(output).toContain(line);
 });
+
+test("a failed test's log is all there and in order, however slowly it is read", async () => {
+  const repo = mkdtempSync(join(box, "loud-"));
+  cpSync(join(import.meta.dir, "../../scripts/reuse"), join(repo, "fleetd/scripts/reuse"), { recursive: true });
+  put(repo, ".github/workflows/ci.yml", "jobs:\n  fleetd-tests:\n    timeout-minutes: 5\n");
+  // More than a pipe holds.
+  put(repo, "fleetd/test/loud.test.ts", `import { expect, test } from "bun:test";\ntest("loud", () => { console.log("a line\\n".repeat(50_000)); expect("the end").toBe("another"); });\n`);
+  git(repo, "init", "-q");
+  commit(repo);
+  const ci = Bun.spawn(["sh", "-c", '"$0" fleetd/scripts/reuse/tests.ts "$1" | (sleep 2; cat)', process.execPath, join(box, "loud.gz")], {
+    cwd: repo,
+    env: { ...testEnv(process.env), RUNNER_TEMP: box, TESTS: "fleetd/test/loud.test.ts" },
+    stdout: "pipe",
+  });
+  const lines = (await ci.stdout.text()).split("\n");
+  const at = ["(fail) loud", "1 test files, 1 failed", "::error::fleetd/test/loud.test.ts failed"].map((start) => lines.findIndex((line) => line.startsWith(start)));
+  expect(lines.filter((line) => line === "a line")).toHaveLength(50_000);
+  expect(at[0]).toBeGreaterThan(50_000);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+});
