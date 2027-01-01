@@ -63,6 +63,7 @@ const SUDO = new Set([
   "fleetd/test/managed_hands_faults.test.ts",
   "fleetd/test/managed_hands_files.test.ts",
   "fleetd/test/managed_hands_folders.test.ts",
+  "fleetd/test/managed_hands_restore.test.ts",
   "fleetd/test/managed_hands_user.test.ts",
   "fleetd/test/managed_net.test.ts",
 ]);

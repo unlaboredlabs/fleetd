@@ -126,7 +126,11 @@ list; the result is kept with all of those, Bun's version, the runner's image an
 - What it gets of the environment is named in `suites.ts`, and one that starts `sudo` is too.
 - Reading `.git`, or running git in this repository, makes the whole tree its input, so it runs on every change. Make a
   repository under `$TMPDIR` instead.
-- Listing a folder makes it run when a file is added there, and reading every file of a folder when any of them changes.
+- A folder the run listed or searched counts with all its names and what each one is: a folder, a file, a program, or a
+  link and where it leads. Bun finds a module by its name in such a list, and nothing shows which name it would take
+  instead, so no rule here guesses it: when any name comes, goes or changes its kind, the test runs again. If such a folder
+  holds a file that git doesn't have and the run didn't make, nothing is kept.
+- What many tests import has a folder of its own, as `fleetd/fakes/`: beside the tests, each new test file would run them all.
 
 A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
 Nor does a whole job (the build, the compiled program, the site, the desktop and phone apps' checks) start again on files it passed on:
@@ -182,7 +186,7 @@ imported.
 | `fleetd/update/signed` | a release's signed files (`src/update/signed.ts`): `verifySigned` gives the JSON of a `release.signed` or `rollout.signed` once a certificate of `RELEASE_CERTS` signed it, the list built into the programs (`release-certs.pem`), so a server reads a rollout as `fleetd update` does |
 | `fleetd/engine/<path>` | the engine's files, each at its own path under `engine/`, extension included (`fleetd/engine/src/db.ts`). They use a database and the network, so the rule that an exported module is pure doesn't hold there. Under FSL-1.1-MIT, not MIT |
 | `fleetd/shared/managed/<module>` | the messages for running a coding program's commands somewhere other than the program, each with the check of what comes in: one numbered operation (`operation`), the files both sides keep in step (`files`), what the program's driver says (`driver`), what a server is asked and reports (`server`), and how they travel, with every size and the protocol's number (`wire`) |
-| `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`test/fake-app.ts`, `test/fake-node.ts`) |
+| `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`fleetd/fakes`: not in `fleetd/test`, where each new test file would make every test that uses them run again) |
 | `fleetd/fakes/managed` | both ends of `fleetd/shared/managed` in memory, on a link that can drop, repeat, delay or cut any message (`test/fake-managed.ts`) |
 | `fleetd/gen/migrations` | the hub's migrations in order, each with its SQL |
 | `fleetd/hub/<area>/<module>` | the hub's pure modules, each at its own path under `src/hub` |

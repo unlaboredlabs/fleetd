@@ -15,7 +15,7 @@ import { Tasks } from "../src/hub/tasks/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import type { EventsListOutput, MemoryChange } from "../src/shared/contracts.ts";
-import { FakeApp } from "./fake-app.ts";
+import { FakeApp } from "../fakes/app.ts";
 import { insertKey } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 import { answering } from "./lead-input.ts";

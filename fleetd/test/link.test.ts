@@ -7,7 +7,7 @@ import { link, NodeCommandError } from "../src/hub/link/index.ts";
 import { build } from "../src/hub/serve/index.ts";
 import { events } from "../src/hub/store/events.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import { FakeNode, nodeKey } from "./fake-node.ts";
+import { FakeNode, nodeKey } from "../fakes/node.ts";
 import { NodeIdentity } from "../src/node/identity.ts";
 import { runNode, type LinkContext } from "../src/node/link/index.ts";
 import { deflateBomb, hubHome, waitFor } from "./helpers.ts";
