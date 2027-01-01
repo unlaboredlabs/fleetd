@@ -236,7 +236,7 @@ test("a conversation OpenCode no longer has goes on in a new one with what was s
   const host = readRegistration(join(devbox.dir, "node/hosts/lost"))!;
   for (const p of [host.hostPid, ...descendants(table(), host.hostPid).map((p) => p.pid)]) process.kill(p, "SIGKILL");
   await until("its host is gone", () => !table().some((p) => p.pid === host.hostPid));
-  rmSync(dirname(join(devbox.dir, "node/sessions/lost/opencode", opencodeSpec.DATABASE)), { recursive: true });
+  rmSync(dirname(join(devbox.dir, "node/sessions/lost/opencode", opencodeSpec.DATABASE)), { recursive: true, force: true });
   await devbox.send("lost", 2, "Which code?");
   expect(await devbox.ended("lost", 2)).toMatchObject({ status: "completed" });
   for (const kept of ["The code is heron.", "Noted.", "Which code?"]) expect(end.asked.at(-1)!.text).toContain(kept);
