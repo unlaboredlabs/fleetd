@@ -9,6 +9,7 @@
 // either, which would send the same again: its node dropped that turn from the lead's conversation, the person reads so,
 // and their next message is answered (`declined`).
 import type { ClaudeAccount, HubEvent, HubEventType, ProjectRef } from "../../shared/contracts.ts";
+import { managedFailure } from "../../shared/sessions.ts";
 import { ASIDE_MS, providerName, RATE_MS, RATE_WORDS, RUNNER_ID } from "../../shared/sandbox.ts";
 import { oneLine } from "./text.ts";
 import { type StoredLead, threadMachineOf } from "./stored.ts";
@@ -34,7 +35,7 @@ export function death(type: HubEventType, data: Record<string, unknown> | undefi
   const stalled = field("reason") === "stalled";
   const node = (how: string) => `the node on ${machine} ${how}`;
   const byClass = (): DeathKind =>
-    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" || cls === "signed_out" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
+    cls === "process_exited" ? "exited" : cls === "network" || cls === "overloaded" || managedFailure(message, cls) ? "unreachable" : cls === "sandbox" ? "no_sandbox" : cls === "auth" || cls === "signed_out" ? "signed_out" : cls === "refused" ? "declined" : "fatal";
   const nodeEnd =
     reported === "node_stopping" || reported === "node_restarted"
       ? reported
@@ -180,9 +181,11 @@ export function machineSignedOutLine(title: string, why?: string): string {
   return `${said}${fix} The bot goes on by itself once that's done.`;
 }
 
-/** The chat's one line for a lead whose provider doesn't answer, however long that lasts. */
-export const unansweredLine = (provider: string): string =>
-  `${provider} isn't answering. The bot keeps trying and goes on by itself once it does.`;
+/** The chat's line for a lead waiting on fleetd itself or on a provider. */
+export const unansweredLine = (provider: string | undefined): string =>
+  provider === undefined
+    ? "fleetd couldn't save this step or reach the model. The bot keeps trying."
+    : `${provider} isn't answering. The bot keeps trying and goes on by itself once it does.`;
 
 /** The chat's line when the model declined to answer a turn of the lead's (the API's stop reason `refusal`): its node
  * took that turn out of the lead's conversation, which would otherwise have every later turn declined too. */
