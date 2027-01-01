@@ -5,7 +5,7 @@
 import { afterAll, expect, setDefaultTimeout } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseRollout } from "../src/update/rollout.ts";
+import { parseRollout, pick } from "../src/update/rollout.ts";
 import { verifySigned } from "../src/update/signed.ts";
 import { tempHome } from "./helpers.ts";
 import { signerEnv, testKey } from "./release_signing.ts";
@@ -13,7 +13,8 @@ import { RELEASE_ASSETS } from "./release_stand_in.ts";
 
 export let home: ReturnType<typeof tempHome>;
 export function setup() {
-  setDefaultTimeout(60_000);
+  // Publishes side by side share a CI machine's 4 cores; one that hangs is killed at 30 s, whatever this says.
+  setDefaultTimeout(120_000);
   home = tempHome();
   afterAll(home.done);
 }
@@ -242,3 +243,46 @@ export function consistent(p: Published) {
 
 /** The releases still drafts: GitHub has no tag for one, and answers 404 for its files to who can't write to the repo. */
 export const drafts = (p: Published) => readdirSync(join(p.dir, "drafts"));
+
+// Two builds side by side (edge.yml): each sends its files (`files`) when they are ready, and goes out (`out`) one at a
+// time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed. `… <kind> <call>`
+// has calls to GitHub fail in that step (the kit's `hangs`). 0.9.13 changes the app as 0.9.12 does, or not (`sameApp`).
+export async function inOrder(name: string, steps: string[], first?: (dir: string) => void, { sameApp = false, more = {} }: { sameApp?: boolean; more?: Record<string, string> } = {}) {
+  const { dir, commit, one, now } = releasesAt(name, true);
+  const before = await one("0.9.11", true);
+  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  commit("0.9.12");
+  commit("0.9.13", !sameApp);
+  writeFileSync(join(dir, "log"), "");
+  first?.(dir);
+  const after: Published[] = [];
+  for (const line of steps) {
+    const [build, step, red, ...call] = line.split(" ") as [string, Step, string | undefined, ...string[]];
+    if (call.length > 0) writeFileSync(join(dir, "hangs"), call.join(" ").split(" + ").map((c) => `${red} 99 ${c}\n`).join(""));
+    after.push(now(await one(build, true, { WAIT_FOR_CI: "true", CI: red === "red" ? "failure" : "success", SIM_HANG: "1", ...more }, step)));
+    if (call.length > 0) writeFileSync(join(dir, "hangs"), "");
+  }
+  return after;
+}
+/** Everything an install can read says one build: edge's and nightly's own files and lists, the desktop app's feeds for
+ * every stage, and what a hub of the first ring is offered. */
+export function offers(p: Published, build: string) {
+  const edge = p.releases.edge!;
+  const feeds = Object.keys(edge).filter((f) => /^(latest|stage\d+)-(mac|linux)\.yml$/.test(f)).sort();
+  expect(feeds).toEqual(["latest-linux.yml", "latest-mac.yml", "stage10-linux.yml", "stage10-mac.yml", "stage50-linux.yml", "stage50-mac.yml"]);
+  for (const feed of feeds) expect([feed, edge[feed]!.split("\n")[0], edge[feed]]).toEqual([feed, `version: ${build}`, expect.stringContaining(`build-${build}/`)]);
+  for (const to of ["edge", "nightly"]) {
+    for (const feed of ["latest-linux.yml", "latest-mac.yml"]) expect([to, p.releases[to]![feed]]).toEqual([to, edge[feed]]);
+    expect([to, p.releases[to]!["fleetd-bun-linux-x64"], p.releases[to]!["fleetd-desktop-macos-universal.dmg"]]).toEqual([to, `the CLI of ${build}\n`, `the Mac app of ${build}\n`]);
+    expect((JSON.parse(p.releases[to]!["release.json"]!) as { build: string }).build).toBe(build);
+  }
+  const { release, builds } = consistent(p);
+  expect([release.build, builds[0]]).toEqual([build, build]);
+  const list = parseRollout(signed(p, "rollout"));
+  const on = (version: string) => pick(list, { ring: "first", bucket: 0, speed: "fast" }, `${version}+20261225.abcdef0`, Date.now());
+  expect(on(build).kind).toBe("stay");
+  if (build !== "0.9.11") expect(on("0.9.11")).toMatchObject({ kind: "move", back: false, build: { build } });
+}
+
+/** A call that never comes back once the signed list is up and the plain one isn't. */
+export const afterSigned = "before 99 release upload edge */next-*-rollout.json";
