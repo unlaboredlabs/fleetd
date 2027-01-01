@@ -20,20 +20,17 @@
 #       run reserved a generation since, so none can have published above it. Run right before the upload: a re-run of
 #       only failed jobs keeps its first attempt's generation, and the tags last when edge's renderer.json doesn't.
 #
-# The version is the build number edge's next build takes (build-release.yml's plan: one past the highest
-# build-MINOR.* tag, or edge's own build when its tag is missing) with the same `+day.commit` metadata. Every build after
-# this commit's merge takes that number or a higher one, so the page's number is never above that of the build that
-# carries it: the app takes the page as newer than what it runs (app/desktop/src/main/renderer-store.ts `refusal`)
-# and drops it once it runs that build. The two versions can still differ: an edge build of an older commit already
-# running takes the number first (the page then shows on that older build's number until its own build), a newer
-# commit's build can carry this one (edge builds the newest waiting commit only), or the day turns between the two
-# plans, and several pages can go out before one build. So the build that carries the page lists the app commits of its
-# range (rollout.ts `add`: `appCommits`), and the app matches a page to the builds that hold its commit, its version's
-# last part: a pull of that build, or an app-pull of any build carrying its app, pulls the page too
+# The version is the number of this commit's own build (edge-plan.sh `number`: its place in main's history) with the same
+# `+day.commit` metadata. Every later commit's build has a higher one, so the page's number is never above that of the
+# build that carries it: the app takes the page as newer than what it runs (app/desktop/src/main/renderer-store.ts `refusal`)
+# and drops it once it runs that build. The two versions can still differ: a later commit's build can carry this one, when
+# this commit's own failed or gave way, or the day turns between the two plans. So the build that carries the page lists
+# the app commits of its range (rollout.ts `add`: `appCommits`), and the app matches a page to the builds that hold its
+# commit, its version's last part: a pull of that build, or an app-pull of any build carrying its app, pulls the page too
 # (app/desktop/src/main/update-stage.ts `pulled`). Nor does the page go out once a build that holds its commit has a
 # tag (publish.sh tags a build before it lists it): that build's app carries it already.
 #
-# Commits are compared through GitHub (the compare API), so the checkout needs no history beyond RELEASE_SHA.
+# Commits are compared through GitHub (the compare API); `version` fetches main's history if the checkout lacks it.
 #
 # Env: RELEASE_SHA, GITHUB_REPOSITORY, GH_TOKEN (contents and actions: read; `generation`: contents: write).
 set -euo pipefail
@@ -86,12 +83,8 @@ case "${1:-}" in
       echo skip
       exit 0
     fi
-    tags="$(build_tags)"
-    last="$(tail -1 <<< "$tags" | cut -s -d' ' -f2)"
-    held="$(jq -r '.build // empty' <<< "$edge")"
-    if [ "${held%.*}" = "$minor" ] && [ "${held##*.}" -gt "${last:--1}" ] 2>/dev/null; then last="${held##*.}"; fi
-    patch=$((${last:--1} + 1))
-    echo "$minor.$patch+$(date -u +%Y%m%d).${RELEASE_SHA::7}"
+    number="$("$here/edge-plan.sh" number)"
+    echo "$number+$(date -u +%Y%m%d).${RELEASE_SHA::7}"
     ;;
   publishable)
     held_file="${2:?usage: renderer-plan.sh publishable <held renderer.json>}"
