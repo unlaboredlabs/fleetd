@@ -2,15 +2,20 @@
 // changed nothing, and then every file is moved into its place, whole. A place decides one thing: a path with a change
 // of its own that the lot's sender hadn't seen stays as it is, and is said to be `refused`. What goes wrong halfway
 // leaves nothing behind that the same lot, sent again, doesn't put right.
+//
+// On a new disk most of the files are in folders that aren't there at all. Those are built whole beside the pieces, by a
+// thread (./unpack.ts), and come into their place with one rename each. Where something is there by then, what is in
+// such a folder goes the way of any other entry.
 import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
-import { type Files, pathOf, type Placed, type Row } from "./files.ts";
+import { type Files, type Here, pathOf, type Placed, type Row } from "./files.ts";
 import { attachEbadf, closeAfter, closeLongFd, denied, type FdCheck, inspectEbadf, isBadFd, longFd, O_CLOEXEC, self, shortFd, tagError, traced } from "./libc.ts";
 import { NAMED } from "./notices.ts";
 import { ContentHash, hashBytes } from "./out.ts";
 import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
+import { type Apart, type Built, folderName, type Made, Unpacking } from "./unpack.ts";
 import type { Owner } from "./user.ts";
 
 /** What the system says when a folder isn't there any more, or something else is. */
@@ -22,6 +27,13 @@ const TURN_MS = 8;
 /** An entry, and where its content or link is ready to be moved from. */
 type Ready = { entry: Entry; from?: string; hash?: string | null; hasher?: ContentHash };
 
+/** A folder that is built aside, and what the thread says it holds. */
+type Folder = { path: string; built?: Built };
+
+const made = function* (...lists: string[][]): Generator<Made[]> {
+  for (const list of lists) for (const some of list) yield JSON.parse(some) as Made[];
+};
+
 export class MissingFile extends BadMessage {}
 
 export class Incoming {
@@ -29,7 +41,11 @@ export class Incoming {
   readonly #aside: number;
   readonly #asideId: FdCheck;
   #closed = false;
-  #lot: { no: number; next: number; initial: boolean; ready: Ready[] } | undefined;
+  #lot: { no: number; next: number; initial: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
+  /** Of each folder that the lot has something in: which of `folders` it is in, if any. */
+  readonly #in = new Map<string, number | undefined>();
+  #unpacking: Unpacking | undefined;
+  #unpacks: boolean;
 
   get initial(): boolean {
     return !!this.#lot?.initial;
@@ -42,7 +58,10 @@ export class Incoming {
     readonly aside: string,
     /** Whose what is made there is to be. */
     readonly owner: Owner | undefined,
+    /** The program of the thread that builds whole folders. Without one, every file goes by itself. */
+    readonly program?: string,
   ) {
+    this.#unpacks = !!program && !files.notices.fuse.size;
     mkdirSync(aside, { recursive: true, mode: 0o700 });
     this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
     this.#asideId = longFd(this.#aside);
@@ -59,6 +78,8 @@ export class Incoming {
   /** Forgets a lot that isn't whole. */
   async drop(): Promise<void> {
     this.#lot = undefined;
+    this.#in.clear();
+    await this.stop();
     // A restore can leave the old mount seeing the folder even after removing it. Keep the
     // folder open and discard just its contents, including pieces left by a previous process.
     const dir = self(this.#aside);
@@ -69,12 +90,24 @@ export class Incoming {
     });
     let until = performance.now() + TURN_MS;
     for (const name of names) {
+      // A whole folder, with maybe tens of thousands of files in it.
+      if (name.startsWith("t")) {
+        await rm(`${dir}/${name}`, { recursive: true, force: true });
+        continue;
+      }
       traced("rm", "aside", () => rmSync(`${dir}/${name}`, { recursive: true, force: true }), this.#asideId);
       if (performance.now() >= until) {
         await new Promise(setImmediate);
         until = performance.now() + TURN_MS;
       }
     }
+  }
+
+  /** Nothing is built any more once it returns. */
+  async stop(): Promise<void> {
+    const unpacking = this.#unpacking;
+    this.#unpacking = undefined;
+    await unpacking?.stop();
   }
 
   close(skip?: ReadonlySet<number>): void {
@@ -87,13 +120,14 @@ export class Incoming {
   async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
       await this.drop();
-      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, ready: [] };
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, whole: this.#unpacks && !!lot.initial, ready: [], folders: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
     if (lot.initial) have.initial = true;
     have.next++;
     let at = 0;
+    const apart: Apart[] = [];
     try {
       // One piece can itself hold thousands of files. Batch `tree.as` per slice and yield outside it.
       let i = 0;
@@ -102,17 +136,73 @@ export class Incoming {
         this.tree.as(() => {
           while (i < lot.entries.length) {
             const entry = lot.entries[i++]!;
-            this.#keep(have.ready, entry, data.subarray(at, (at += entry.size)));
+            const from = at;
+            at += entry.size;
+            const folder = have.whole ? this.#folder(entry.kind === "dir" ? entry.path : split(entry.path).dir) : undefined;
+            if (folder === undefined && entry.kind !== "dir" && this.#in.get(entry.path) !== undefined) {
+              this.#unpacks = false;
+              throw new Error("a folder of the lot is something else later on");
+            }
+            // Nothing is there that could go, and one of which only the time comes is missing.
+            if (folder === undefined || entry.kind === "same") this.#keep(have.ready, entry, data.subarray(from, at));
+            else if (entry.kind !== "gone") apart.push({ folder, at: entry.path.slice(have.folders[folder]!.path.length), entry, from });
             if (performance.now() >= until) break;
           }
         });
         if (i < lot.entries.length) await new Promise(setImmediate);
+      }
+      if (apart.length) await this.#apart(apart, data);
+      if (lot.last && this.#unpacking) {
+        const built = await this.#unpacked(this.#unpacking.finish());
+        have.folders.forEach((folder, i) => (folder.built = built[i]));
       }
     } catch (e) {
       if (!isBadFd(e)) await this.drop();
       throw e;
     }
     return lot.last;
+  }
+
+  /** Which of the lot's folders that aren't here `dir` is, or is in. */
+  #folder(dir: string): number | undefined {
+    if (this.#in.has(dir)) return this.#in.get(dir);
+    const { files, tree } = this;
+    const { folders } = this.#lot!;
+    let folder: number | undefined;
+    if (under(dir, tree.roots) && !tree.roots.includes(dir)) {
+      folder = this.#folder(split(dir).dir);
+      if (folder === undefined && !files.knows(dir) && !tree.roots.some((root) => under(root, [dir])) && !this.#there(dir)) folder = folders.push({ path: dir }) - 1;
+    }
+    this.#in.set(dir, folder);
+    return folder;
+  }
+
+  /** Something is, or nobody can say: then each file finds out for itself. */
+  #there(path: string): boolean {
+    try {
+      return !!this.tree.stat(path);
+    } catch (e) {
+      if (denied(e)) return true;
+      throw e;
+    }
+  }
+
+  async #apart(entries: Apart[], data: Uint8Array): Promise<void> {
+    if (!this.#unpacking) {
+      const fd = openSync(self(this.#aside), constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
+      this.#unpacking = new Unpacking(this.program!, fd, this.owner);
+    }
+    await this.#unpacked(this.#unpacking.add(entries, data));
+  }
+
+  /** One that failed isn't asked again: the lot comes once more, and every file of it by itself. */
+  async #unpacked<T>(work: Promise<T>): Promise<T> {
+    try {
+      return await work;
+    } catch (e) {
+      this.#unpacks = false;
+      throw e;
+    }
   }
 
   #keep(ready: Ready[], entry: Entry, content: Uint8Array): void {
@@ -152,11 +242,11 @@ export class Incoming {
   /** Moves the whole lot into place, but for the paths it returns. Those and its number are the caller's to keep. */
   async apply(lot: Lot, took?: (refused: string[]) => void): Promise<string[]> {
     const { files } = this;
-    const { ready } = this.#lot!;
+    const { ready, folders } = this.#lot!;
     let badFd = false;
     try {
       // A first lot also removes what it doesn't name.
-      const compared = await files.compare(lot.after ? { edits: ready } : "all");
+      const compared = await files.compare(lot.after ? { edits: [...ready, ...folders.map(({ path }) => ({ entry: { path, kind: "dir" as const, size: 0 } }))] } : "all");
       if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
@@ -165,7 +255,7 @@ export class Incoming {
       }
       const refused: string[] = [];
       const kept: string[] = [];
-      await files.steps(this.#moves(lot, ready, refused, kept), false, true);
+      await files.steps(this.#moves(lot, ready, folders, refused, kept), false, true);
       // The refusal promises our version in the next lot, even when no command is running to finish the scan.
       if (kept.length && !(await files.fitWork(this.owner))) throw new Error("could not check ignored folders before refusing an edit");
       files.state.db.transaction(() => {
@@ -183,7 +273,7 @@ export class Incoming {
     }
   }
 
-  *#moves(lot: Lot, ready: Ready[], refused: string[], kept: string[]): Generator<void> {
+  *#moves(lot: Lot, ready: Ready[], folders: Folder[], refused: string[], kept: string[]): Generator<void> {
     const { files, tree } = this;
     const last: Entry[] = [];
     const keep = (path: string): void => {
@@ -191,11 +281,22 @@ export class Incoming {
       kept.push(path);
     };
     for (const item of ready) if (!(yield* this.#tried(item.entry.path, lot, () => this.#take(item, lot, last)))) keep(item.entry.path);
+    const whole: string[] = [];
+    for (const [i, { path, built }] of folders.entries()) {
+      if (!built) continue;
+      const from = `${self(this.#aside)}/${folderName(i)}`;
+      if (yield* this.#whole(path, from, built, lot, last)) whole.push(path);
+      else for (const item of this.#one(path, from, built)) {
+        ready.push(item);
+        if (!(yield* this.#tried(item.entry.path, lot, () => this.#take(item, lot, last)))) keep(item.entry.path);
+      }
+    }
     if (lot.after === 0) {
       const names = new Set<string>();
       // With a file come the folders it is in.
-      for (const { entry } of ready) for (let { path } = entry; path && !names.has(path); path = split(path).dir) names.add(path);
+      for (const some of [whole, ready.map(({ entry }) => entry.path)]) for (let path of some) for (; path && !names.has(path); path = split(path).dir) names.add(path);
       for (const path of files.others(names)) {
+        if (under(path, whole)) continue;
         const clear = function* (this: Incoming): Generator<void, boolean> {
           if (files.get(path)) yield* this.#clear(path, lot.seen);
           return true;
@@ -219,6 +320,41 @@ export class Incoming {
         return true;
       };
       if (!(yield* this.#tried(path, lot, dress))) keep(path);
+    }
+  }
+
+  /** Moves a folder that was built aside into its place with all that is in it, if that is as empty as it was. */
+  *#whole(path: string, from: string, built: Built, lot: Lot, last: Entry[]): Generator<void, boolean> {
+    const { files, tree } = this;
+    let top = 0;
+    // Before it is there: a command may change something in it the moment it is.
+    for (const some of made(built.dirs)) {
+      for (const { at, ino } of some) {
+        if (!at) top = ino;
+        files.notices.watch(path + at, from + at);
+      }
+      yield;
+    }
+    yield* files.caughtUp(path);
+    // From here on nobody else looks at the index until it has all of this.
+    const { dir } = split(path);
+    // A change here on the way to it is one that each file has to be held against.
+    if (lot.after && this.#stands({ path, kind: "dir", size: 0 }, undefined, lot.seen)) return false;
+    if (files.knows(path) || files.missingDir(dir, true) || !tree.has(dir) || !tree.move(from, path)) return false;
+    files.arrived(path, top);
+    for (const some of made(built.dirs, built.rest)) {
+      files.putAll(path, some satisfies Here[]);
+      for (const { at, kind, mode, want } of some) if (kind === "dir" && want !== undefined && want !== mode) last.push({ path: path + at, kind, mode: want, size: 0 });
+      yield;
+    }
+    return true;
+  }
+
+  /** What is in such a folder, as if each thing had come by itself. */
+  *#one(path: string, from: string, built: Built): Generator<Ready> {
+    for (const some of made(built.dirs, built.rest)) for (const { at, kind, mode, want, mtime, size, hash } of some) {
+      if (kind !== "dir") yield { entry: { path: path + at, kind, mode, mtime, size }, from: from + at, hash };
+      else if (want !== undefined) yield { entry: { path: path + at, kind, mode: want, size: 0 } };
     }
   }
 
@@ -269,6 +405,9 @@ export class Incoming {
     const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
     if (!stands) return yield* this.#move(item, lot.seen, last);
+    // A folder of a first lot that was cut off before this one got its rights.
+    const { entry } = item;
+    if (stands === "same" && this.initial && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
     return stands !== "other";
   }
 
