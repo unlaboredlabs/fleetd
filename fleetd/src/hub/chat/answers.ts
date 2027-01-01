@@ -208,12 +208,21 @@ export function unmarkedStored(m: ChatMessage, find: (messageId: string) => Chat
 /** How long a person waits without a word before the lead's tool results say so: past the one look-up most answers take. */
 export const WAIT_HINT_MS = 8_000;
 
+/** How many messages `waitHint` remembers having named. */
+const HINTS_KEPT = 1_000;
+
 /**
- * What a lead's tool result adds (`personWaiting`) while messages of the turn's people have no answer: a lead deep in
- * its work otherwise answers only with the turn's last text. Undefined while each is newer than WAIT_HINT_MS.
+ * What a lead's tool result adds (`personWaiting`) once messages of the turn's people have waited WAIT_HINT_MS with no
+ * answer: a lead deep in its work otherwise answers only with the turn's last text. Each message is named once: `said`
+ * holds those named (`scope`: whose chat), in memory, so only a restart between can name one again.
  */
-export function waitHint(waiting: readonly { id: string; sinceMs: number }[], nowMs: number): string | undefined {
-  const late = waiting.filter((m) => nowMs - m.sinceMs >= WAIT_HINT_MS);
+export function waitHint(said: Set<string>, scope: string, waiting: readonly { id: string; sinceMs: number }[], nowMs: number): string | undefined {
+  const late = waiting.filter((m) => nowMs - m.sinceMs >= WAIT_HINT_MS && !said.has(`${scope}/${m.id}`));
   if (late.length === 0) return undefined;
-  return `No word from you yet on ${late.map((m) => `[${m.id}]`).join(" ")}. If you have the answer, or know what work you are starting, send that with \`reply\` before any other call. Say only what you have checked.`;
+  for (const m of late) said.add(`${scope}/${m.id}`);
+  for (const old of said) {
+    if (said.size <= HINTS_KEPT) break;
+    said.delete(old);
+  }
+  return `No word from you yet on ${late.map((m) => `[${m.id}]`).join(" ")}. A question: send the answer, or the part you know for sure, with \`reply\` before any other call. Work: send what you understood and are starting. With nothing sure yet, carry on and reply once you have it.`;
 }

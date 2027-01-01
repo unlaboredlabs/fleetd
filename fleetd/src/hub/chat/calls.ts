@@ -60,6 +60,9 @@ function waitingIn(hub: Hub, r: ProjectRef, messageIds: string[]): { recent: Cha
   return { recent, waiting };
 }
 
+/** The messages a tool result already said wait. */
+const hinted = (hub: Hub) => hub.area<Set<string>>("chat_wait_hints", () => new Set());
+
 /** What a tool result of the lead's adds while the person waits for a first word in its running turn (`waitHint`). */
 export function personWaiting(hub: Hub, { projectRef: r, threadId, via }: LeadCaller): string | undefined {
   const thread = leadThread(hub, r);
@@ -67,7 +70,7 @@ export function personWaiting(hub: Hub, { projectRef: r, threadId, via }: LeadCa
   const turn = turnMessages(hub, r, thread);
   if (!turn?.messageIds.length) return undefined;
   const { waiting } = waitingIn(hub, r, turn.messageIds);
-  return waitHint(waiting.map((m) => ({ id: m.messageId, sinceMs: parseMs(m.createdAt) ?? Infinity })), hub.clock.now());
+  return waitHint(hinted(hub), `${r.machineId}/${r.projectId}`, waiting.map((m) => ({ id: m.messageId, sinceMs: parseMs(m.createdAt) ?? Infinity })), hub.clock.now());
 }
 
 /**

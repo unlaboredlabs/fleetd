@@ -61,13 +61,14 @@ test("a lead started again answers mid-turn what its first turn lists as unanswe
     await tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data, tracked) values ('m1', 'th-new', 'p1', '', ${{ status: "running" }}::jsonb, ${tracked}::jsonb)
       on conflict (team_id, machine_id, thread_id) do update set data = excluded.data, tracked = excluded.tracked`;
   });
-  // A tool result says who waits once they have waited a while, and no more after a reply.
+  // A tool result says who waits once, when they have waited a while.
   leadOps(one.service).set("checklist", async () => ({ items: [] }));
   const tool = async () => ((await answer(one.service, a, "m1", { id: "t", cwd: "/work/p1", threadId: "th-new", call: { op: "checklist" } } as never)) as { result: Record<string, unknown> }).result;
   now += WAIT_HINT_MS - 1;
   expect(await tool()).toEqual({ op: "checklist", items: [] });
   now += 1;
   expect((await tool()).personWaiting).toContain(`[${first}] [${second}].`);
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
   const later = await queued("th-new", "And the price?");
   // However many wait behind them.
   for (let n = 0; n < 49; n++) await queued("th-new", `Waiting ${n}`);

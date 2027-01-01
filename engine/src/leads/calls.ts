@@ -331,9 +331,7 @@ async function run(service: Service, team: string, frame: LeadCallFrame, { calle
       .catch((e: unknown) => console.warn(`lead call ${frame.call.op}: its order not noted for the chat: ${failure(e)}`));
   }
   if (caller.agent.kind !== "lead" || !saysWaiting(frame.call.op)) return done;
-  const waiting = await service.db
-    .transaction(team, (tx) => personWaiting(tx, caller, service.clock.now()))
-    .catch((e: unknown) => void console.warn(`lead call ${frame.call.op}: who waits not read: ${failure(e)}`));
+  const waiting = await personWaiting(service, team, caller).catch((e: unknown) => void console.warn(`lead call ${frame.call.op}: who waits not read: ${failure(e)}`));
   return waiting === undefined ? done : { ...done, personWaiting: waiting };
 }
 

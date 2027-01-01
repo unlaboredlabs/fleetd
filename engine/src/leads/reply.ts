@@ -41,7 +41,7 @@ import type { LeadCall, LeadCaller } from "fleetd/hub/lead_calls/types";
 import { ToolError } from "fleetd/shared/errors";
 import { LEAD_CALLS as PIN_LEAD_CALLS } from "fleetd/shared/wire_tags";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { eventsFirst, type Service, type Tx } from "../area.ts";
+import { eventsFirst, perInstance, type Service, type Tx } from "../area.ts";
 import { ensureChat } from "../chat/flow.ts";
 import { add, bySource, state, tellState } from "../chat/messages.ts";
 import { ports as chatPorts } from "../chat/ports.ts";
@@ -123,10 +123,13 @@ export async function eligible(tx: Tx, r: ProjectRef, threadId: string, via?: st
   return { turn: turn.run, runs: turn.ids, ids: waiting.map((m) => m.id), at: waiting.map((m) => m.at) };
 }
 
+/** The messages a tool result already said wait, on this instance. */
+const hinted = perInstance(() => new Set<string>());
+
 /** What a tool result of the lead's adds while the person waits for a first word in its running turn (the hub's `waitHint`). */
-export async function personWaiting(tx: Tx, { projectRef, threadId, via }: LeadCaller, nowMs: number): Promise<string | undefined> {
-  const now = threadId === undefined ? undefined : await eligible(tx, projectRef, threadId, via);
-  return now && waitHint(now.ids.map((id, i) => ({ id, sinceMs: Date.parse(now.at[i] ?? "") })), nowMs);
+export async function personWaiting(service: Service, team: string, { projectRef: r, threadId, via }: LeadCaller): Promise<string | undefined> {
+  const now = threadId === undefined ? undefined : await service.db.transaction(team, (tx) => eligible(tx, r, threadId, via));
+  return now && waitHint(hinted(service), `${team}/${r.machineId}/${r.projectId}`, now.ids.map((id, i) => ({ id, sinceMs: Date.parse(now.at[i] ?? "") })), service.clock.now());
 }
 
 /** `reply`: posts the lead's answer to a waiting person now; refused unless it is the lead's and someone waits. */

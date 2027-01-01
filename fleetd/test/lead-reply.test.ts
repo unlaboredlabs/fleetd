@@ -370,7 +370,7 @@ test("a card that didn't show: a reply answers it to the bot in the same turn, a
   expect(wakes).toEqual([{ kind: "line", line: "event", text: expect.stringContaining("block 1 didn't show") } as never]);
 });
 
-test("a lead's tool result says who still waits for a first word after eight seconds, until it replies", async () => {
+test("a lead's tool result says once who still waits for a first word after eight seconds", async () => {
   const { hub, say, reply, clock } = setup();
   leadCalls(hub).register("checklist", () => ({ items: [] }));
   const tool = async (from = thread.threadId) => {
@@ -382,8 +382,10 @@ test("a lead's tool result says who still waits for a first word after eight sec
   clock.ms += WAIT_HINT_MS - 1;
   expect(await tool()).toEqual({ op: "checklist", items: [] });
   clock.ms += 1;
-  // Said again on each call: nothing is kept.
-  for (let i = 0; i < 2; i++) expect(await tool()).toMatchObject({ items: [], personWaiting: expect.stringContaining(`[${a.message.messageId}]`) });
+  expect(await tool()).toMatchObject({ items: [], personWaiting: expect.stringContaining(`[${a.message.messageId}]`) });
+  // Once per message, however long the look-up goes on.
+  clock.ms += WAIT_HINT_MS * 10;
+  expect(await tool()).toEqual({ op: "checklist", items: [] });
   expect(await reply("I'll add a dark mode that follows the system setting, and start an agent on it now.")).not.toHaveProperty("result.personWaiting");
   expect(await tool()).toEqual({ op: "checklist", items: [] });
 
@@ -393,6 +395,7 @@ test("a lead's tool result says who still waits for a first word after eight sec
   steered(hub, [a.run], [b.run]);
   expect(await tool()).toEqual({ op: "checklist", items: [] });
   steered(hub, [a.run, b.run]);
-  expect((await tool()).personWaiting).toContain(`[${b.message.messageId}]`);
-  expect((await tool()).personWaiting).not.toContain(`[${a.message.messageId}]`);
+  const hint = (await tool()).personWaiting;
+  expect(hint).toContain(`[${b.message.messageId}]`);
+  expect(hint).not.toContain(`[${a.message.messageId}]`);
 });
