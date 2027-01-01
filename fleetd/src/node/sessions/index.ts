@@ -578,6 +578,9 @@ async function within(done: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
+/** Ahead of a message a stopped turn was for, which its agent's program was handed and never said it took in. */
+const MAYBE_GOT = "fleetd: This was sent to you just before you were stopped, and it isn't known whether you got it. Check first what of it is done, never do a step twice, and work on the rest:\n\n";
+
 /** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
 const preservesQueued = (cause: state.EndCause | undefined) =>
   cause !== undefined &&
@@ -1004,6 +1007,8 @@ export class SessionService {
   #settleRestarted(id: string): void {
     this.update(id, (c) => {
       const runs = this.#hostRuns(c, { kind: "node_restarted" });
+      // With no process recorded, its start never came to handing it over.
+      for (const run of runs) this.#preserveUntaken(id, c, run, c.row.local.pid !== undefined);
       this.#preserveQueuedRuns(id, { ...c, runs }, { kind: "node_restarted" });
       state.closeOut(runs, { kind: "node_restarted" }, c.at);
       this.#cancelPending(c);
@@ -1037,6 +1042,13 @@ export class SessionService {
   #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
     const text = this.#unreadInput(id, run.id);
     if (text) this.#keepUnsent(c, run, text);
+  }
+
+  /** The same for a worker's run stopped before its program said it took the message in. `handed`: it may have. A lead's
+   * goes again from its own hub (hub/leads/follow.ts). */
+  #preserveUntaken(id: string, c: Change, run: RunInfo, handed: boolean): void {
+    const text = c.row.local.role === "worker" && run.status === "starting" && run.startedAt === undefined ? this.#unreadInput(id, run.id) : undefined;
+    if (text) this.#keepUnsent(c, run, handed && !text.startsWith(MAYBE_GOT) ? `${MAYBE_GOT}${text}` : text);
   }
 
   /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
@@ -3745,7 +3757,7 @@ exec /bin/sh "$@"
             : outcome === "Interrupted" && preservesQueued(cause))
         ) {
           this.#preserveQueuedRun(id, c, run);
-        }
+        } else if (outcome === "Interrupted" && preservesQueued(cause)) this.#preserveUntaken(id, c, run, true);
         live.withdrawn.delete(run.id);
         delete run.failure;
         if (typeof outcome === "object" && "Completed" in outcome) run.status = "completed";
@@ -3811,6 +3823,8 @@ exec /bin/sh "$@"
           // process has no timer to bring it back, even if it had previously retried itself.
           const runs = this.#hostRuns(c, cause);
           const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.joinedTo ?? r.id) && !this.#dispatching.has(r.joinedTo ?? r.id));
+          // Killed for a stop it never answered.
+          if (live.ending && preservesQueued(cause)) for (const run of lostRuns) this.#preserveUntaken(id, c, run, true);
           this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
           closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
@@ -4630,6 +4644,11 @@ exec /bin/sh "$@"
       }
       if (!active) return { kind: "done" };
     }
+    // Stopped before its program took it in, the turn is the session's latest all the same: never the one before it.
+    if (active.status === "starting") {
+      const { id: stopped } = active;
+      this.update(id, (c) => void (c.runs.find((r) => r.id === stopped)!.stopped = true));
+    }
     // A run still in its worktree's setup: the setup ends, its command killed, and no claude starts for it.
     const settingUp = this.#cancelSetup(id, active.id);
     const live = this.#live.get(id);
@@ -4637,6 +4656,8 @@ exec /bin/sh "$@"
     if (!live || live.between) {
       this.update(id, (c) => {
         const runs = this.#hostRuns(c, cause);
+        const first = runs.find((r) => r.id === active.id);
+        if (first && preservesQueued(cause)) this.#preserveUntaken(id, c, first, false);
         this.#preserveQueuedRuns(id, { ...c, runs }, cause);
         state.closeOut(runs, cause, c.at);
         this.#cancelPending(c);

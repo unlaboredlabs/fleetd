@@ -841,6 +841,8 @@ export type RunInfo = {
   supersededByStop?: true;
   end?: RunEnd;
   endedBy?: string;
+  /** Stopped as the session's turn before its program took it in: still the session's latest turn. */
+  stopped?: true;
   /** Number of tool calls made during this run, when reported by the runner. */
   toolCalls?: number;
 };

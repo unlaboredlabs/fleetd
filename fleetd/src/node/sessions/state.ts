@@ -34,7 +34,7 @@ export function started(runs: RunInfo[], run: RunInfo, at: string): void {
 
 /** Recomputes what a summary derives from its runs: the latest run, the active one, and the status. */
 export function settle(summary: SessionSummary, runs: RunInfo[], at: string): void {
-  const neverRan = (r: RunInfo) => r.status === "interrupted" && r.startedAt === undefined;
+  const neverRan = (r: RunInfo) => r.status === "interrupted" && r.startedAt === undefined && !r.stopped;
   const byOrdinal = (rs: RunInfo[]) => rs.reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal >= m.ordinal ? r : m), undefined);
   const latest = byOrdinal(runs.filter((r) => !neverRan(r))) ?? byOrdinal(runs);
   if (latest) summary.latestRun = { ...latest };
