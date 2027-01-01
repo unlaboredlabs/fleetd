@@ -185,8 +185,8 @@ export class World {
     return (await this.ask(({ instance, deps }) => ready(deps, instance.service, this.teamId, this.projectRef, input))).changeId;
   }
   /** A direct submission through the service. */
-  async direct(branch: string, title: string, { base = "main" } = {}): Promise<string> {
-    const input = { repo: REPO, branch, title, base, body: "", taskId: this.author };
+  async direct(branch: string, title: string, { base = "main", body = "" } = {}): Promise<string> {
+    const input = { repo: REPO, branch, title, base, body, taskId: this.author };
     return (await this.ask(({ instance, deps }) => handIn(deps, instance.service, this.teamId, this.projectRef, input))).changeId;
   }
   /** An outside contributor has no writer task. Their PR joins the same order. */
