@@ -136,7 +136,7 @@ export async function waits(t: Train, change: Change, pull: Pull, note: string):
   t.records.startWait(change, WAIT_PERSON, change.patchId, now, as);
   // From now it can be merged in the app: a PR page already open reads it again on this.
   if (as === READY_TO_MERGE) t.sayHeld(change, "person");
-  const inChat = as === READY_TO_MERGE && t.host.readyToMerge?.(change, pull.title, !unchecked) === true;
+  const inChat = as === READY_TO_MERGE && t.host.readyToMerge?.(change, pull.title, !unchecked, pull.body) === true;
   const at = unchecked ? `reviewed at ${short(change.headSha)} (no checks run on it: never say its tests or checks passed)` : `reviewed and green at ${short(change.headSha)}`;
   const text =
     as === READY_TO_MERGE
