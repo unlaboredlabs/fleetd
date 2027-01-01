@@ -24,6 +24,41 @@ const folder = "packages/a/node_modules";
 const first = folder + "/one";
 const last = folder + "/z/last";
 
+type Hands = Awaited<ReturnType<typeof setup>>;
+
+async function nextBatch(a: Hands) {
+  const n = a.keeper.gate(false, true, "next");
+  await waitFor(() => a.keeper.gated.has(n), 5_000, "a batch of tool files");
+}
+
+// The 100 ms comparison budget can expire after any entry. Even one entry
+// per batch leaves room for the 2,500 files and subsequent transfers.
+async function batchesUntil(a: Hands, finished: () => boolean) {
+  let turns = 0;
+  while (!finished()) {
+    if (++turns > 5_000) throw new Error("tool batches never finished");
+    await nextBatch(a);
+  }
+  return turns;
+}
+
+function drainTools(a: Hands, ...ops: string[]) {
+  // A command that saved everything at exit never gets a separate home message.
+  return batchesUntil(a, () => ops.every((op) => !a.op(op).end?.left || a.op(op).home));
+}
+
+function slowClock() {
+  const now = performance.now.bind(performance);
+  let elapsed = 0;
+  return spyOn(performance, "now").mockImplementation(() => now() + ++elapsed);
+}
+
+async function drainSlowly(a: Hands, op: string) {
+  // Force the comparison to span more than the 20 turns that used to be assumed.
+  using clock = slowClock();
+  expect(await drainTools(a, op)).toBeGreaterThan(20);
+}
+
 /** A real sleep, then a different boot with all the old inode numbers still plausible. */
 async function sleep(extra = "") {
   const a = await setup();
@@ -63,11 +98,7 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
   });
   done.push(() => spy.mockRestore());
   a.keeper = new FakeKeeper(a.record, { tools: true });
-  const next = async () => {
-    const n = a.keeper.gate(false, true, "next");
-    await waitFor(() => a.keeper.gated.has(n), 5_000, "a batch of tool files");
-  };
-  return { a, rested, reads, next };
+  return { a, rested, reads, next: () => nextBatch(a) };
 }
 
 const hasCgroup = !!useCgroup();
@@ -174,7 +205,7 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
   }
 
   test("finishing the last package batch catches a write through a temporary hard link in an unwatched folder", async () => {
-    const { a, next, pending } = await duringWalk();
+    const { a, pending } = await duringWalk();
     const source = a.file("source");
     const link = a.file(folder + "/z/temporary");
     chmodSync(source, 0o644);
@@ -182,27 +213,27 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
     writeFileSync(link, "edited\n");
     rmSync(link);
     // Finish the walk before another command or gate has checked the source.
-    while (pending()) await next();
+    await batchesUntil(a, () => !pending());
     await a.gate();
     expect(a.has("source")).toBe("edited\n");
   }, 20_000);
 
   test.each(["new", "restored"])("a write through a %s hard link also updates the tracked source", async (kind) => {
-    const { a, next } = await duringWalk(kind === "restored");
+    const { a } = await duringWalk(kind === "restored");
     if (kind === "new") {
       a.begin("link", `ln source ${last}2`);
       await a.end("link");
     }
     a.begin("write", `echo EDITED > ${last}2`);
     await a.end("write");
-    for (let i = 0; i < 20 && !a.op("write").home; i++) await next();
+    await drainTools(a, "write");
     await a.gate();
     expect(a.has("source")).toBe("EDITED\n");
     expect(a.has(last + "2")).toBe("EDITED\n");
   }, 20_000);
 
   test.each(["intact", "lost"])("a touch before comparison is saved with notices %s", async (notices) => {
-    const { a, next } = await duringWalk();
+    const { a } = await duringWalk();
     const read = Notices.prototype.read;
     using loss = spyOn(Notices.prototype, "read").mockImplementation(function (this: Notices) {
       read.call(this);
@@ -211,14 +242,14 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
     });
     a.begin("touch", `touch -d @1600000000 source ${last}`);
     await a.end("touch");
-    for (let i = 0; i < 20 && !a.op("touch").home; i++) await next();
+    await drainTools(a, "touch");
     await a.gate();
     const saved = a.copy.tree();
     for (const name of ["source", last]) expect(saved.find(([path]) => path === name)?.[3]).toBe(statSync(a.file(name)).mtimeMs);
   }, 20_000);
 
   test.each([folder + "/z", "packages/a"])("a new checkout in %s brings its files forward", async (dir) => {
-    const { a, next } = await duringWalk();
+    const { a } = await duringWalk();
     const add = dir === "packages/a" ? "" : `git -C ${dir} add last`;
     a.begin("change", `set -e; git init -q ${dir}; echo EDITED > ${last}; ${add}`);
     if (dir === "packages/a") {
@@ -227,7 +258,7 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
     } else {
       expect(await a.end("change")).toEqual({ ...OK, left: "size" });
       expect(a.op("change").end?.tools).toBe(true);
-      for (let i = 0; i < 20 && !a.op("change").home; i++) await next();
+      await drainSlowly(a, "change");
       expect(a.op("change").home).toBe(true);
       expect(a.has(last)).toBe("EDITED\n");
     }
@@ -254,7 +285,7 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
   }, 20_000);
 
   test("a command starts and returns during the comparison, with edits on both sides of the walk", async () => {
-    const { a, rested, reads, next } = await sleep();
+    const { a, rested, reads } = await sleep();
     await a.open({ rested });
     expect(reads.has(a.file("source"))).toBe(true);
     expect(reads.has(a.file("vendor/tracked"))).toBe(true);
@@ -267,8 +298,9 @@ describe.skipIf(!hasCgroup)("a computer after a long sleep", () => {
       return undefined;
     });
     await waitFor(() => pending, 5_000, "pending comparison on wake");
-    await next();
-    const scanned = [...reads].find((path) => path.startsWith(a.file(folder + "/f")))!;
+    const scannedFile = () => [...reads].find((path) => path.startsWith(a.file(folder + "/f")));
+    await batchesUntil(a, () => !!scannedFile());
+    const scanned = scannedFile()!;
     expect(scanned).toBeDefined();
     expect(reads.has(a.file(last))).toBe(false);
     a.edit({ [a.file("source")]: "fresh" });
@@ -283,7 +315,7 @@ rm ${folder}/z/remove`);
     expect(a.has("answer")).toBe("fresh");
     expect(reads.has(a.file(folder + "/z/unchanged"))).toBe(false);
     expect(a.ran()).toEqual(["install", "work"]);
-    for (let i = 0; i < 20 && !a.op("work").home; i++) await next();
+    await drainSlowly(a, "work");
     expect(a.op("work").home).toBe(true);
     expect(a.record.text(scanned)).toBe("ONE\n");
     expect(a.has(last)).toBe("LAST\n");
@@ -472,10 +504,7 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
     namesSpy.mockRestore();
 
     // Finish comparison and transfer; no pre-sleep file or asleep edit may be lost.
-    for (let i = 0; i < 40 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
     expect(a.op("first").home).toBe(true);
     expect(a.has(last)).toBe("ASLEEP\n");
@@ -509,10 +538,7 @@ echo one > ${first}
 echo last > ${last}
 for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
     expect(await a.end("install")).toEqual({ ...OK, left: "size" });
-    for (let i = 0; i < batches; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
-    }
+    for (let i = 0; i < batches; i++) await nextBatch(a);
     // Sleep gate runs state.home("install", own) before the lot is acknowledged, then link cuts.
     sleeping = true;
     a.keeper.gate(true, true);
@@ -549,10 +575,7 @@ for i in $(seq ${count}); do echo "$i" > ${folder}/f$i; done`);
     expect(a.op("first").end?.tools).toBe(true);
     expect(a.op("first").end).not.toHaveProperty("comparing");
     expect([...reads].filter(isNm)).toEqual([]);
-    for (let i = 0; i < 40 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "next batch");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
     expect(a.has(last)).toBe("last\n");
     await alike(a);
@@ -795,9 +818,11 @@ for i in $(seq 1500); do : > ${folder}/z/x/sub/deep/p$i; done`);
       return undefined;
     });
     await waitFor(() => pending, 5_000, "pending comparison on wake");
-    // Advance one comparison batch so lazy watches reach z/x/sub while node_modules stays deferred in #waking.
-    const n1 = a.keeper.gate(false, true, "next");
-    await waitFor(() => a.keeper.gated.has(n1), 5_000, "first wake compare batch");
+    // Reach z/x/sub while the 1,500 deeper files still keep node_modules deferred.
+    const sub = a.file(folder + "/z/x/sub");
+    using watch = spyOn(Notices.prototype, "watch");
+    await batchesUntil(a, () => watch.mock.calls.some(([path]) => path === sub));
+    watch.mockRestore();
     expect(gatedTools).toBe(true);
     expect(a.has(folder + "/z/x")).toBe("iamfile\n");
     // Create a post-wake file inside the now-watched pre-wake LATER directory tree z/x/sub.
@@ -813,7 +838,7 @@ for i in $(seq 1500); do : > ${folder}/z/x/sub/deep/p$i; done`);
   }, 30_000);
 
   test("slow git check-ignore over 1s still defers on wake, and unknown git never reads as empty", async () => {
-    const { a, rested, reads, next } = await sleep();
+    const { a, rested, reads } = await sleep();
     const origSpawn = Bun.spawn;
     let delayed = false;
     using slowGit = spyOn(Bun, "spawn").mockImplementation(((cmd: unknown, options: unknown) => {
@@ -837,7 +862,7 @@ for i in $(seq 1500); do : > ${folder}/z/x/sub/deep/p$i; done`);
     a.begin("fix", "rm .git/index");
     expect(await a.end("fix")).toEqual({ ...OK, left: "size" });
     expect(a.has("source")).toBe("edited\n");
-    for (let i = 0; i < 30 && !a.op("fix").home; i++) await next();
+    await drainTools(a, "fix");
     expect(a.op("fix").home).toBe(true);
     await alike(a);
   }, 25_000);
@@ -1613,7 +1638,7 @@ echo LOCAL_V1 > ${last}`);
   }, 30_000);
 
   test("deferred subfolders are watched only when the comparison reaches them, and each watch precedes listing it", async () => {
-    const { a, rested, next } = await sleep();
+    const { a, rested } = await sleep();
     const nmRoot = a.file(folder);
     const nmSub = a.file(folder + "/z");
     const isNm = (p: string) => p === nmRoot || p.startsWith(nmRoot + "/");
@@ -1648,7 +1673,7 @@ echo LOCAL_V1 > ${last}`);
     expect(subEvents).toEqual([]);
 
     // Stepping the background comparison watches `z` right before listing it.
-    for (let i = 0; i < 30 && !a.op("first").home; i++) await next();
+    await drainTools(a, "first");
     expect(a.op("first").home).toBe(true);
     expect(subEvents).toEqual(["watch", "listed"]);
     hasSpy.mockRestore();
@@ -1658,7 +1683,7 @@ echo LOCAL_V1 > ${last}`);
   }, 20_000);
 
   test("writing to a source file through a hard link in an unwatched deferred subfolder is caught at command end and blocks stale incoming edits", async () => {
-    const { a, rested, next } = await sleep();
+    const { a, rested } = await sleep();
     await a.open({ rested });
     a.join();
 
@@ -1688,13 +1713,13 @@ while [ ! -f ${releaseFlag} ]; do sleep 0.02; done`);
     writeFileSync(releaseFlag, "");
     expect(await a.end("concurrent")).toEqual({ ...OK, left: "size" });
     expect(a.has("source")).toBe("FROM_CMD\n");
-    for (let i = 0; i < 30 && !a.op("concurrent").home; i++) await next();
+    await drainTools(a, "concurrent");
     expect(a.op("concurrent").home).toBe(true);
     await alike(a);
   }, 25_000);
 
   test("existing databases build lazy indexes and cached deferred metadata before sleep without blocking the first command", async () => {
-    const { a, rested, next } = await sleep();
+    const { a, rested } = await sleep();
     const dbPath = join(a.options.state, "state.sqlite");
     const workMost = { bytes: 1 << 30, things: 500_000 };
     // Simulate a pre-upgrade cold database with none of the lazy indexes and no cached deferred list.
@@ -1780,7 +1805,7 @@ while [ ! -f ${releaseFlag} ]; do sleep 0.02; done`);
     querySpy.mockRestore();
     expect(fullScans).toEqual([]);
 
-    for (let i = 0; i < 30 && !a.op("second").home; i++) await next();
+    await drainTools(a, "second");
     expect(a.op("second").home).toBe(true);
     await alike(a);
   }, 25_000);
@@ -2004,7 +2029,7 @@ truncate -s 300000 build/b.bin`);
 
   test.each(["restored", "ephemeral"])("same-size write through a %s hard link in an unwatched deferred subfolder paired with chmod on source is not lost", async (kind) => {
     const extra = kind === "restored" ? `printf 'HELLO\\n' > source; ln source ${folder}/z/hl` : `printf 'HELLO\\n' > source`;
-    const { a, rested, next } = await sleep(extra);
+    const { a, rested } = await sleep(extra);
     if (kind === "restored") {
       renameSync(a.work, a.work + ".old");
       expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
@@ -2024,7 +2049,7 @@ truncate -s 300000 build/b.bin`);
     expect(await a.end("edit")).toEqual(kind === "restored" ? OK : { ...OK, left: "size" });
     expect(a.has("source")).toBe("WORLD\n");
     if (kind === "ephemeral") {
-      for (let i = 0; i < 30 && !a.op("edit").home; i++) await next();
+      await drainTools(a, "edit");
       expect(a.op("edit").home).toBe(true);
     }
     await a.gate();
@@ -2034,7 +2059,7 @@ truncate -s 300000 build/b.bin`);
 
   test.each(["restored", "ephemeral"])("concurrent same-size write through a %s hard link in an unwatched deferred subfolder paired with chmod on source refuses stale incoming edits", async (kind) => {
     const extra = kind === "restored" ? `printf 'HELLO\\n' > source; ln source ${folder}/z/hl` : `printf 'HELLO\\n' > source`;
-    const { a, rested, next } = await sleep(extra);
+    const { a, rested } = await sleep(extra);
     if (kind === "restored") {
       renameSync(a.work, a.work + ".old");
       expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
@@ -2060,7 +2085,7 @@ truncate -s 300000 build/b.bin`);
     expect(await a.end("concurrent")).toEqual(kind === "restored" ? OK : { ...OK, left: "size" });
     expect(a.has("source")).toBe("CONCR\n");
     if (kind === "ephemeral") {
-      for (let i = 0; i < 30 && !a.op("concurrent").home; i++) await next();
+      await drainTools(a, "concurrent");
       expect(a.op("concurrent").home).toBe(true);
     }
     await a.gate();
@@ -2072,7 +2097,7 @@ truncate -s 300000 build/b.bin`);
     "long-running command (%s) writing same-size bytes via an unwatched deferred hard link after chmod is not lost to #tick",
     async (kind) => {
       const extra = kind === "ephemeral" ? `printf 'HELLO\\n' > source` : `printf 'HELLO\\n' > source; ln source ${folder}/z/hl`;
-      const { a, rested, next } = await sleep(extra);
+      const { a, rested } = await sleep(extra);
       if (kind !== "ephemeral") {
         renameSync(a.work, a.work + ".old");
         expect(Bun.spawnSync(["cp", "-a", a.work + ".old", a.work]).exitCode).toBe(0);
@@ -2093,7 +2118,7 @@ truncate -s 300000 build/b.bin`);
       expect(await a.end("long")).toEqual(kind === "restored_kept" ? OK : { ...OK, left: "size" });
       expect(a.has("source")).toBe("WORLD\n");
       if (kind !== "restored_kept") {
-        for (let i = 0; i < 30 && !a.op("long").home; i++) await next();
+        await drainTools(a, "long");
         expect(a.op("long").home).toBe(true);
       }
       await a.gate();
@@ -2104,7 +2129,7 @@ truncate -s 300000 build/b.bin`);
   );
 
   test("unrelated incoming edit (caughtUp) during a same-size unwatched deferred hard-link write after chmod does not lose source", async () => {
-    const { a, rested, next } = await sleep(`printf 'HELLO\\n' > source; printf 'other\\n' > other`);
+    const { a, rested } = await sleep(`printf 'HELLO\\n' > source; printf 'other\\n' > other`);
     await a.open({ rested });
     a.join();
     a.begin("noop", "true");
@@ -2134,7 +2159,7 @@ truncate -s 300000 build/b.bin`);
     a.begin("after", "true");
     expect(await a.end("after")).toEqual({ ...OK, left: "size" });
     expect(a.has("source")).toBe("WORLD\n");
-    for (let i = 0; i < 30 && !a.op("after").home; i++) await next();
+    await drainTools(a, "after");
     expect(a.op("after").home).toBe(true);
     await a.gate();
     expect(a.has("source")).toBe("WORLD\n");
@@ -2674,8 +2699,18 @@ echo lock > bun.lock`);
     });
     done.push(() => openSpy.mockRestore());
 
-    const n1 = a.keeper.gate(false, true, "next");
-    await waitFor(() => cmd1Started, 5_000, "part 0 of multi-part file opened");
+    // A slow comparison can finish several gates before the first copy starts.
+    // Keep the gate that actually opens part 0 outstanding during cmd1.
+    let n1: number;
+    {
+      using clock = slowClock();
+      do {
+        expect(gatedTools.size).toBeLessThan(5_000);
+        n1 = a.keeper.gate(false, true, "next");
+        await waitFor(() => cmd1Started || a.keeper.gated.has(n1), 5_000, "part 0 or the next comparison batch");
+        if (!cmd1Started) expect(gatedTools.get(n1)).toBe(true);
+      } while (!cmd1Started);
+    }
     // gate({ tools: "later" }) must not wait on the paused tool batch.
     const nLater = a.keeper.gate(false, true, "later");
     await waitFor(() => a.keeper.gated.has(nLater), 5_000, "later gate during active command");
@@ -2738,10 +2773,7 @@ echo lock > bun.lock`);
       return undefined;
     });
     await waitFor(() => ready, 5_000, "ready after restart");
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain after restart");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
     expect(a.has(last)).toBe("last\n");
     expect(a.record.files.get(a.file(bigPath))).toEqual(bigData);
@@ -2819,10 +2851,7 @@ echo lock > bun.lock`);
     expect(gatedCounts.get(nParked)).toBe(1);
 
     // Drain everything so no tool work is pending and toldTools is false.
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
 
     // Newly paused notice on an existing file in a cached ignored root while a command stays active must announce home({ tools: true }) once.
@@ -2851,10 +2880,7 @@ echo lock > bun.lock`);
     const { a, isNm } = await fuseSetup();
     a.join();
     await seedIgnored(a);
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain before dev server");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
 
     // Start a detached dev server that outlives its command.
@@ -2921,11 +2947,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     namesSpy.mockRestore();
 
     writeFileSync(stopServer, "1");
-    for (let i = 0; i < 20 && (!a.op("reinstall").home || !a.op("server").home); i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain reinstall and server");
-      if (!a.op("server").home) await Bun.sleep(50);
-    }
+    await drainTools(a, "reinstall", "server");
     expect(a.op("server").home).toBe(true);
     expect(a.op("reinstall").home).toBe(true);
     expect(a.has(`${folder}/r60`)).toBe("r60\n");
@@ -2946,10 +2968,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
       return undefined;
     });
     await seedIgnored(a);
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before sleep test");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
 
     replies.length = 0;
@@ -2992,10 +3011,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     const { a, isNm } = await fuseSetup();
     a.join();
     await seedIgnored(a);
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before bg writer");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
 
     const stopBg = a.file("stop-bg");
@@ -3093,6 +3109,12 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     expect(await a.end("hold")).toEqual({ ...OK, left: "size" });
 
     // Part 2: next begin in the gap must complete one tool batch BEFORE spawning after_gap.
+    // Keep this small scan within one comparison turn so the gap reaches the copy.
+    const compare = Files.prototype.compare;
+    using gapCompare = spyOn(Files.prototype, "compare").mockImplementationOnce(async function (this: Files, when) {
+      using scanClock = spyOn(performance, "now").mockReturnValue(performance.now());
+      return await compare.call(this, when);
+    });
     const events: string[] = [];
     const afterGapStarted = a.file("after-gap-started");
     let afterGapRunning = false;
@@ -3120,10 +3142,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     // Exactly one batch ran in the gap: batch 1 reached the keeper, later batches stayed in LATER.
     expect(a.has(`${folder}/f0001`)).toBeDefined();
     expect(a.has(`${folder}/z_pad2.bin`)).toBeUndefined();
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain remaining batches after gap batch");
-    }
+    await drainTools(a, "install");
     await alike(a);
   }, 30_000);
 
@@ -3150,10 +3169,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
     // running() cleared before command-end look, so source was saved with the end.
     expect(a.has("source")).toBe("edited\n");
     runRunningSpy.mockRestore();
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain remaining batches");
-    }
+    await drainTools(a, "install");
     await alike(a);
   }, 30_000);
 
@@ -3289,10 +3305,7 @@ while [ ! -f ${JSON.stringify(stopReinstall)} ]; do sleep 0.05; done`,
       return undefined;
     });
     await seedIgnored(a);
-    for (let i = 0; i < 20 && !a.op("install").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain install before cut test");
-    }
+    await drainTools(a, "install");
     expect(a.op("install").home).toBe(true);
 
     // Stage a 3.5 MiB ignored file + symlink in LATER, then write a 5 MiB non-ignored file that sorts before it.
@@ -3331,10 +3344,7 @@ ln -s one ${folder}/b_cut_link`,
     expect(gatedTools.get(nCut)).toBe(true);
     expect(a.has("source_cut")).toBe("ok\n");
 
-    for (let i = 0; i < 20 && !a.op("make_cut").home; i++) {
-      const n = a.keeper.gate(false, true, "next");
-      await waitFor(() => a.keeper.gated.has(n), 5_000, "drain after cut pause");
-    }
+    await drainTools(a, "make_cut");
     expect(a.op("make_cut").home).toBe(true);
     expect(a.record.files.get(a.file(`${folder}/b_cut.bin`))?.length).toBe(3_500_000);
     await alike(a);
