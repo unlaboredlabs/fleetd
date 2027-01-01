@@ -323,9 +323,11 @@ async function decide(
     // The engine stores failed check names directly. Merge refusals and unexpected landings also use ci_failed.
     const why = added.lastError ?? "";
     const rule = why.endsWith(RULE_HELD) || why.endsWith(PARENT_HELD);
-    const name = hostOf(repo).name;
-    if (!result && added.state === "ci_failed" && !landing && !rule &&
-        !why.startsWith(`${name} refused the merge`) && !why.startsWith(`${name} unexpected landing:`)) {
+    const refusal = `${hostOf(repo).name} refused the merge`;
+    // A check name can start the same way. Only errorText clipping can hide the final retry count.
+    const refused = (why.startsWith(`${refusal}: `) || why.startsWith(`${refusal} (HTTP `)) &&
+      (/; gave up after \d+ tries$/.test(why) || (why.endsWith("…") && [...why].length === 2000));
+    if (!result && added.state === "ci_failed" && !landing && !rule && !refused) {
       const again = await update(tx, clock, added.changeId, ["ci_failed"], (c) => {
         const { lastError: _, ...rest } = c;
         return { ...rest, state: "ready" };

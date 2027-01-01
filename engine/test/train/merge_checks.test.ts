@@ -161,19 +161,23 @@ for (const [what, mac, limit, why] of [
   });
 }
 
-for (const [retry, state] of [["green", "merged"], ["red", "ci_failed"], ["running", "ci"], ["held", "ready"]] as const) {
-  ownTest(`change_enqueue sends a failed head through normal CI again when ${retry}`, async ({ a }) => {
+for (const [retry, state, name = "unit"] of [
+  ["green", "merged"], ["red", "ci_failed"], ["running", "ci"], ["held", "ready"],
+  ["green", "merged", "GitHub refused the merge recovery"],
+  ["green", "merged", "GitHub unexpected landing: recovery"],
+] as const) {
+  ownTest(`change_enqueue sends a failed head through normal CI again when ${name} is ${retry}`, async ({ a }) => {
     const h = hubOf(a);
     const headSha = sha("a", 37);
     pr(a, 37);
-    h.required = ["unit"];
-    h.runs.set(headSha, [run("unit", "failure")]);
+    h.required = [name];
+    h.runs.set(headSha, [run(name, "failure")]);
     const id = await reviewed(a, 37);
     await settle(a);
     const parked = await change(a, id);
     expect(parked.state).toBe("ci_failed");
     if (retry === "held") hold(a, 37);
-    if (retry !== "red") h.runs.set(headSha, [run("unit", retry === "running" ? null : "success")]);
+    if (retry !== "red") h.runs.set(headSha, [{ ...run(name, retry === "running" ? null : "success"), id: 2 }]);
     const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
     const answer = await calls.change_enqueue!(one.service, a, caller, { prUrl: parked.prUrl });
     expect(answer).toMatchObject({ change: { state: "ready", headSha, reviews: parked.reviews }, next: expect.stringContaining("read the checks again") });
