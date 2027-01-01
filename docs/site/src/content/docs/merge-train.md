@@ -24,8 +24,8 @@ You can also set it from a terminal after `fleetd login`: `fleetd project set <m
 ### When you merge {#people-merge}
 
 - fleetd's reviewer still reviews each PR, and problems go back to the agent that wrote it.
-- Once a PR is reviewed and green, the chat says so, once: what is different for you, in its agent's plain words,
-  then its name and a **Merge** button. The PR has the same button under **Shipping**, in **Needs a look**.
+- Once a PR is reviewed and green, the chat says so, once, with a **Merge** button. The PR has the same button under
+  **Shipping**, in **Needs a look**.
 - Press **Merge** and the merge train merges it for you, with its usual checks. New work on the PR waits for you again.
 - Anyone who can give the bot work can merge. A viewer gets a link to the PR on GitHub instead.
 - While it waits, fleetd brings it up to date with the base branch at most once an hour.
