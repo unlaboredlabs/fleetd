@@ -1,14 +1,14 @@
-import { constants } from "node:fs";
+import { constants, statfsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { BOX_ENV, PROGRAM_IN_BOX } from "../vm/pair.ts";
 import type { Program } from "./program.ts";
 
-// Grok Build 2.0.25 unpacks these in its private home. Neither that copy nor its compile
+// Grok Build 2.0.31 unpacks these in its private home. Neither that copy nor its compile
 // cache is executable. Only the files here go into a fresh, read-only /program for Node.
-export const runtime = ".grok/runtime/c465c84182e387a6ca04504d7a5237662061210e6299c51edd224312ea5bfd7d";
-const manifest = "af2917975c8b99b101d63febdc2a474296bbb60436661589d2d527a54dd213c4";
+export const runtime = ".grok/runtime/be3d96ea0d997906e4c1bd69db63206f05b45640ef5033d5efcec316095b6310";
+const manifest = "d221201ab1a796fba4f6d0c792134de3f870b3c09a6b8f4407252b0f87f7636f";
 
 export async function checkedFile(home: string, file: string, sum: string) {
   const path = join(home, runtime, file);
@@ -25,20 +25,24 @@ export async function checkedFile(home: string, file: string, sum: string) {
 }
 
 export async function verifiedHelper(home: string) {
-  const target = await mkdtemp(join(dirname(home), "grok-"));
+  let target: string | undefined;
   try {
+    target = await mkdtemp(join(dirname(home), "grok-"));
     const sums = await checkedFile(home, "SHA256SUMS", manifest);
     for (const line of sums.toString().trim().split("\n")) {
       const [sum, file] = line.split("  ./");
       if (!file || !sum || !/^(node\/bin\/node$|grok-host-server\.node$|host-dist\/)/.test(file)) continue;
       const data = await checkedFile(home, file, sum);
+      const { bavail, bsize } = statfsSync(target);
+      if (bavail * bsize < data.byteLength + 4 * bsize) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       await mkdir(dirname(join(target, file)), { recursive: true });
       await writeFile(join(target, file), data, { mode: file === "node/bin/node" ? 0o755 : 0o644 });
     }
     await chmod(target, 0o755);
     return target;
-  } catch {
-    await rm(target, { force: true, recursive: true });
+  } catch (error) {
+    if (target) await rm(target, { force: true, recursive: true });
+    if ((error as NodeJS.ErrnoException)?.code === "ENOSPC") throw new Error("Grok Build’s helper could not be unpacked because the disk is full.");
     throw new Error("Grok Build’s helper files did not match the checked version.");
   }
 }
@@ -50,7 +54,7 @@ const helperSocket = join(host, "helper.sock");
 const supervisor = "grok-agent-host-supervisor";
 const script = "462d60e8b5083ac8610f439eac226d0bc028d93d45e7988cbe207cdd52cb902a";
 
-// This is the whole /bin/sh request from 2.0.25, including its script by hash. Only
+// This is the whole /bin/sh request from 2.0.31, including its script by hash. Only
 // the CLI's pid and selected model vary. No part of the request goes into the launch.
 export function expectedSupervisor(pid: string, model: string) {
   return [

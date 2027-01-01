@@ -532,7 +532,7 @@ export async function start(at: At, change: Change, patchId: string, pull: Pull,
   const { tx, service } = at;
   const old = await runOf(tx, change.changeId);
   if (!old || (old.waitingForWorkspaceKey !== undefined && (old.headSha !== change.headSha || old.patchId !== patchId))) return [];
-  if (old.pending && (pull.labels?.some((label) => label.name === "hold") || !await retryAccountRefusal(tx, change, old))) return [];
+  if (old.pending && (pull.labels?.some((label) => label.name.toLowerCase() === "hold") || !await retryAccountRefusal(tx, change, old))) return [];
   // The earlier writer's required reviewers are in the roster before a run starts its own.
   await inherit(tx, service.clock.now(), change, old);
   if (runHeld(old)) return [];

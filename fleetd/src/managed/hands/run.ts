@@ -5,7 +5,7 @@
 // A command has ended when its first process has, though something it started may still hold the pipes open. What was
 // written by then is its output: as the process ends, a mark that nobody else knows is put into each pipe, and what
 // comes before it is the command's. The rest is read on, so that the one who writes it isn't stopped, and dropped.
-import { closeSync, fchownSync, fstatSync, openSync, readdirSync, readlinkSync, statSync, writeSync } from "node:fs";
+import { closeSync, fchownSync, fstatSync, openSync, readdirSync, readlinkSync, statfsSync, statSync, writeSync } from "node:fs";
 import { concat } from "../../shared/bytes.ts";
 import { type Command, fresh, type Result, type Two } from "../../shared/managed/operation.ts";
 import { LIMITS } from "../../shared/managed/wire.ts";
@@ -32,8 +32,10 @@ const TERM_MS = 3_000;
 /** For what is on its way out as the command ends. */
 const GRACE_MS = 50;
 const END_OF_INPUT = 4;
+/** Fixed output budget per command when user space is full, both streams together. */
+export const FULL_OUTPUT = 256 << 10;
 
-export type Ended = { result: Result; limit?: "time" | "memory" | "output" };
+export type Ended = { result: Result; limit?: "time" | "memory" | "output"; exited: number };
 
 export class Run {
   readonly leaf: Leaf;
@@ -46,6 +48,8 @@ export class Run {
   input = 0;
   closed: boolean;
   seq = 0;
+  diskFull = false;
+  #seen = 0;
   #limit: Ended["limit"];
   #stdin: Stdin | undefined;
   #terminal: Bun.Terminal | undefined;
@@ -138,64 +142,116 @@ export class Run {
   /** The file for a stream, as one that takes its bytes. */
   #file(i: 0 | 1): Sink {
     const fd = openSync(this.options.files[i], "a", 0o600);
+    let closed = false;
     const { sizes, passed, options } = this;
     return {
       take: (bytes) => {
         if (!bytes.length || this.#limit === "output") return;
-        const room = LIMITS.outputBytes - passed[0] - passed[1];
-        const some = Math.min(bytes.length, room);
-        const full = some < bytes.length && sizes[0] === passed[0] && sizes[1] === passed[1];
+        this.#seen += bytes.length;
+        if (this.#seen > options.outputBytes) return this.#stop("output");
+        if (this.diskFull) return;
+        let write = bytes;
+        let cut = false;
+        let some = 0;
         try {
+          // We own the file as root, but command output must stop at the user's limit. Leave the
+          // reserved blocks for records while still giving each command a small fixed budget so
+          // every command runs on to its own end and can still be read.
+          const { bavail, bsize } = statfsSync(options.files[i]);
+          const block = bsize || 4096;
+          if (bavail * block < bytes.length + 4 * block) {
+            const allow = Math.min(bytes.length, Math.max(0, FULL_OUTPUT - sizes[0] - sizes[1]));
+            cut = allow < bytes.length;
+            if (!allow) {
+              this.diskFull = true;
+              return;
+            }
+            write = bytes.subarray(0, allow);
+          }
+          const room = LIMITS.outputBytes - passed[0] - passed[1];
+          some = Math.min(write.length, room);
+          const full = some < write.length && sizes[0] === passed[0] && sizes[1] === passed[1];
           if (full) options.full(i ? [passed[0], passed[1] + some] : [passed[0] + some, passed[1]]);
-          for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
+          for (let at = 0; at < write.length; ) at += writeSync(fd, write, at);
         } catch {
-          // The disk is full.
-          this.#stop("output");
+          this.diskFull = true;
         }
         sizes[i] = fstatSync(fd).size;
         passed[i] = Math.min(passed[i] + some, sizes[i]);
-        if (sizes[0] + sizes[1] > options.outputBytes) this.#stop("output");
+        if (cut) this.diskFull = true;
         options.more();
       },
-      end: () => closeSync(fd),
+      end: () => {
+        if (closed) return;
+        closed = true;
+        closeSync(fd);
+      },
     };
   }
 
   #onPipes(): Promise<Ended> {
     const { merge, input } = this.command;
-    const mine: number[] = [];
+    const reads: number[] = [];
     const theirs: number[] = [];
+    const ends: number[] = [];
+    const sinks: Sink[] = [];
+    let stdinFd: number | undefined;
     try {
-      const make = (toCommand: boolean): number => {
+      const count = merge ? 1 : 2;
+      for (let i = 0; i < count; i++) sinks.push(this.#file(i as 0 | 1));
+      const make = (toCommand: boolean): { here: number; there: number } => {
         const { read, write } = pipe();
         const [here, there] = toCommand ? [write, read] : [read, write];
-        mine.push(here);
         theirs.push(there);
         // It opens /dev/stdout and the like anew, by its own right.
-        if (this.options.owner) fchownSync(there, this.options.owner.uid, this.options.owner.gid);
-        return there;
+        if (this.options.owner) {
+          try {
+            fchownSync(there, this.options.owner.uid, this.options.owner.gid);
+          } catch (e) {
+            closeQuietly(here);
+            throw e;
+          }
+        }
+        return { here, there };
       };
       const out = make(false);
+      reads.push(out.here);
       const err = merge ? out : make(false);
-      const outputs = merge ? [out] : [out, err];
-      const stdin = input ? make(true) : ("ignore" as const);
-      const ends = outputs.map((fd) => another(fd));
-      mine.push(...ends);
-      const child = this.#start({ stdio: [stdin, out, err] });
+      if (!merge) reads.push(err.here);
+      const outputs = merge ? [out.there] : [out.there, err.there];
+      let stdin: "ignore" | number = "ignore";
       if (input) {
+        const pair = make(true);
+        stdin = pair.there;
         // One that never waits, whatever the command does with its own end.
-        const write = mine[outputs.length]!;
-        this.#stdin = new Stdin(another(write), this.options.room);
-        closeSync(write);
+        try {
+          stdinFd = another(pair.here);
+        } finally {
+          closeQuietly(pair.here);
+        }
       }
-      const marks = outputs.map((_, i) => {
-        const cut = new Cut(this.#file(i as 0 | 1));
-        void cut.read(mine[i]!);
-        return cut.markBy((mark) => putMark(ends[i]!, mark), child.exited);
+      for (const fd of outputs) ends.push(another(fd));
+      const cuts = sinks.map((sink) => new Cut(sink));
+      const child = this.#start({ stdio: [stdin, out.there, err.there] });
+      // Every descriptor now transfers to its single owner; nothing below throws.
+      if (stdinFd !== undefined) {
+        const fd = stdinFd;
+        stdinFd = undefined;
+        this.#stdin = new Stdin(fd, this.options.room);
+      }
+      const ownedReads = reads.splice(0);
+      const ownedEnds = ends.splice(0);
+      sinks.splice(0);
+      const marks = cuts.map((cut, i) => {
+        void cut.read(ownedReads[i]!);
+        return cut.markBy((mark) => putMark(ownedEnds[i]!, mark), child.exited);
       });
       return this.#end(child, marks);
     } catch (e) {
-      for (const fd of mine) closeQuietly(fd);
+      closeQuietly(stdinFd);
+      for (const fd of ends) closeQuietly(fd);
+      for (const fd of reads) closeQuietly(fd);
+      for (const sink of sinks) sink.end();
       throw e;
     } finally {
       for (const fd of theirs) closeQuietly(fd);
@@ -204,31 +260,37 @@ export class Run {
 
   #onTerminal({ cols, rows }: { cols: number; rows: number }): Promise<Ended> {
     const cut = new Cut(this.#file(0));
-    const before = new Set(terminals());
-    const terminal = new Bun.Terminal({ cols, rows, data: (_, bytes) => cut.push(bytes.slice()), exit: () => cut.end() });
-    this.#terminal = terminal;
+    let terminal: Bun.Terminal | undefined;
     // Its own end, to put the mark there: the command may have something else in its streams by the time it ends.
     let end: number | undefined;
     try {
+      const before = new Set(terminals());
+      terminal = new Bun.Terminal({ cols, rows, data: (_, bytes) => cut.push(bytes.slice()), exit: () => cut.end() });
+      this.#terminal = terminal;
       end = another(terminals().find((one) => !before.has(one))!);
       const child = this.#start({ terminal });
-      return this.#end(child, [cut.markBy((mark, came) => putMark(end!, mark, came), child.exited)]);
+      const ownedEnd = end;
+      end = undefined;
+      return this.#end(child, [cut.markBy((mark, came) => putMark(ownedEnd, mark, came), child.exited)]);
     } catch (e) {
       closeQuietly(end);
-      terminal.close();
+      this.#terminal = undefined;
+      terminal?.close();
+      cut.end();
       throw e;
     }
   }
 
   async #end(child: Bun.Subprocess, marks: Promise<void>[]): Promise<Ended> {
     await child.exited;
+    const exited = Math.round(performance.now());
     clearTimeout(this.#timer);
     this.#stdin?.close();
     if (this.leaf.outOfMemory()) this.#limit ??= "memory";
     if (this.#limit) await this.kill();
     await Promise.all(marks);
     const { signalCode, exitCode } = child;
-    return { result: signalCode ? { how: "signal", signal: typeof signalCode === "number" ? `SIG${signalCode}` : signalCode } : { how: "exit", code: exitCode ?? 255 }, ...(this.#limit ? { limit: this.#limit } : {}) };
+    return { exited, result: signalCode ? { how: "signal", signal: typeof signalCode === "number" ? `SIG${signalCode}` : signalCode } : { how: "exit", code: exitCode ?? 255 }, ...(this.#limit ? { limit: this.#limit } : {}) };
   }
 
   /** Whether something it started is still there, a moment after its end. */
@@ -334,9 +396,12 @@ class Cut {
   end(): void {
     if (this.#over) return;
     this.#over = true;
-    this.sink.take(this.#held);
-    this.sink.end();
-    this.#found.resolve();
+    try {
+      this.sink.take(this.#held);
+    } finally {
+      this.sink.end();
+      this.#found.resolve();
+    }
   }
 
   /** Once `when` is: puts the mark in, and waits until it came through. */

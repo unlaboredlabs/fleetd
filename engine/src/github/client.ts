@@ -45,7 +45,7 @@ export class GithubError extends Error {
   constructor(
     message: string,
     readonly status?: number,
-    /** GitHub's `error` code on its OAuth endpoint (`bad_refresh_token`). */
+    /** GitHub's OAuth error code, or `graphql_refused` for an explicit GraphQL error in a successful HTTP response. */
     readonly code?: string,
     /** A refusal for GitHub's rate limit: when it lifts (ms since the epoch), to ask again then. */
     readonly retryAtMs?: number,
@@ -423,12 +423,13 @@ export class Github {
    * An answer without the list is thrown, never read as an empty one; with `complete`, a truncated list too, before it
    * can replace known branch requirements.
    */
-  async pages(path: string, call: Call & { complete?: boolean } = {}, key?: string, maxPages = 10): Promise<unknown[]> {
+  async pages(path: string, call: Call & { complete?: boolean; expectedSha?: string } = {}, key?: string, maxPages = 10): Promise<unknown[]> {
     const items: unknown[] = [];
     let url: string | undefined = `${this.endpoints.api}${path}${path.includes("?") ? "&" : "?"}per_page=100`;
     for (let page = 0; url !== undefined && page < maxPages; page++) {
       const answer = await this.send("GET", url, call);
       if (answer.status < 200 || answer.status >= 300) throw new GithubError(`GitHub refused (${answer.status}): ${said(answer.status, answer.body)}`, answer.status);
+      if (call.expectedSha && (answer.body as { sha?: string } | null)?.sha !== call.expectedSha) throw new Error("GitHub did not confirm the requested commit");
       const list = key === undefined ? answer.body : (answer.body as Record<string, unknown> | null)?.[key];
       if (!Array.isArray(list)) throw new Error("GitHub omitted the requested list");
       items.push(...list);
@@ -441,12 +442,12 @@ export class Github {
   }
 
   /**
-   * A GraphQL query: its `data`, or GitHub's first error (thrown). A query's partial answer is its `data`; a mutation
+   * A GraphQL query: its `data`, or GitHub's first error (thrown). A query's partial answer calls `onPartial` and returns its `data`; a mutation
    * GitHub refused answers its field null beside the error (`{ updatePullRequestBranch: null }`), and is thrown too,
    * never taken for an answer that said nothing. GraphQL's own spent limit is said with a 200 and the type
    * `RATE_LIMITED`: a refusal for the rate limit as REST's is, with when it lifts.
    */
-  async graphql(query: string, variables: Record<string, unknown>, auth: Auth): Promise<unknown> {
+  async graphql(query: string, variables: Record<string, unknown>, auth: Auth, onPartial?: () => void): Promise<unknown> {
     const mutation = /^\s*mutation\b/.test(query);
     const answer = await this.send("POST", `${this.endpoints.api}/graphql`, { auth, body: { query, variables }, reads: !mutation });
     if (answer.status < 200 || answer.status >= 300) throw new GithubError(`GitHub refused (${answer.status}): ${said(answer.status, answer.body)}`, answer.status);
@@ -456,12 +457,13 @@ export class Github {
     const empty = data === undefined || data === null || (mutation && typeof data === "object" && Object.values(data).some((field) => field === null || field === undefined));
     if (typeof first === "string" && empty) {
       const nowMs = this.options.clock.now();
-      if (body?.errors?.[0]?.type !== "RATE_LIMITED") throw new GithubError(`GitHub refused: ${first}`, 200);
+      if (body?.errors?.[0]?.type !== "RATE_LIMITED") throw new GithubError(`GitHub refused: ${first}`, 200, "graphql_refused");
       const reset = Number(answer.headers.get("x-ratelimit-reset"));
       const wait = reset > 0 ? Math.max(reset * 1000 - nowMs, 0) : 60_000;
       (this.options.tally ?? TALLY).spent(this.options.team ?? NO_TEAM, nowMs + wait, nowMs);
       throw new GithubError(`GitHub refused: ${first} (its rate limit; ask again in ${Math.ceil(wait / 60_000)} min)`, 429, undefined, nowMs + wait);
     }
+    if (body?.errors?.length) onPartial?.();
     return data;
   }
 

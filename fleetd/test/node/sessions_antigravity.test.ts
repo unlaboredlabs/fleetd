@@ -244,7 +244,7 @@ test("Bo's turn sent with leave to fall back, on his Google plan at its limit, f
       .filter((m) => m.method === "session/prompt").map((m) => m.params?.prompt?.[0]?.text as string);
   const done = (run: string) => () => (summary("gf1")?.latestRun?.id === run && summary("gf1")?.latestRun?.status === "completed" ? true : undefined);
   try {
-    await ok("launch", { sessionId: "gf1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa") });
+    await ok("launch", { sessionId: "gf1", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "lead the bot", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-carbon", effort: "high", modelAccount: google("p_aaaaaaaa") });
     await until("Ada's turn", done("r1"));
     writeFileSync(agyLog, "");
     await ok("send", { sessionId: "gf1", runId: "r2", text: "plan-limit: Bo asks", keyFallback: true, modelAccount: google("p_bbbbbbbb") });
@@ -280,7 +280,7 @@ function twoSignins(id: string) {
 test("a turn for Bo queued behind Ada's waits for her turn's end, then runs on his sign-in with his own key leave, never on her process", async () => {
   const { folder, google, prompts, done, on } = twoSignins("gq1");
   try {
-    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: google("p_aaaaaaaa"), keyFallback: true });
+    await ok("launch", { sessionId: "gq1", projectId: "p1", runtimeMode: "approval-required", workspace: { type: "root" }, prompt: "cmd echo first", runId: "r1", role: "lead", profile: "gemini", model: "gemini-4-carbon", effort: "high", modelAccount: google("p_aaaaaaaa"), keyFallback: true });
     const pending = await until("Ada's turn waits on a permission", () => summary("gq1")?.pendingPermission);
     expect(service.store.session("gq1")?.local.keyFallback).toBe(true);
     writeFileSync(agyLog, "");
@@ -311,7 +311,7 @@ test("without the workspace's leave, an agent whose person removed their sign-in
   };
   signIn();
   try {
-    await ok("launch", { sessionId: "gs2", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-argon", effort: "high", modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
+    await ok("launch", { sessionId: "gs2", projectId: "p1", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "hi", runId: "r1", role: "worker", profile: "gemini", model: "gemini-4-carbon", effort: "high", modelAccount: { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } } });
     await until("the first run to complete", () => summary("gs2")?.latestRun?.status === "completed");
     rmSync(token);
     await call("send", { sessionId: "gs2", runId: "r2", text: "carry on" });

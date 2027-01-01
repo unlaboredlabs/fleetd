@@ -2,7 +2,7 @@
 // it, and the page with that script put first. Shared by the desktop's fleetd-artifact:// pages (main/artifactFrames.ts),
 // the web app's (src/web/shell.ts, served by fleetd cloud on the team's own address, never the web app's) and the
 // cloud's frames route (the fleetd package's `apps/artifact_page`), so every one runs the same fence. No Node or DOM here.
-import { ARTIFACT_LINK, ARTIFACT_SAVE, ARTIFACT_USED } from "./artifactLink";
+import { ARTIFACT_IMAGE, ARTIFACT_LINK, ARTIFACT_SAVE, ARTIFACT_USED, PAGE_FILE_MAX } from "./artifactLink";
 
 /** What an artifact's page may do: run its own scripts and styles; load nothing. */
 export const ARTIFACT_CSP = [
@@ -110,7 +110,46 @@ export const first = (key: string): string => `<script>(() => {
   const blobs = new Map();
   const { createObjectURL, revokeObjectURL } = URL;
   URL.createObjectURL = (o) => { const url = createObjectURL.call(URL, o); if (o instanceof Blob) blobs.set(url, o); return url; };
-  URL.revokeObjectURL = (url) => { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  // Chromium blocks canvas export for blob SVGs with HTML labels. Reuse an SVG the page still
+  // holds after revocation, without keeping it alive or letting download links use a revoked URL.
+  const revokedSvgs = new Map();
+  const collected = location.protocol === "fleetd-artifact:" ? new FinalizationRegistry((src) => revokedSvgs.delete(src)) : null;
+  URL.revokeObjectURL = (url) => {
+    const src = String(url);
+    const file = blobs.get(src);
+    if (collected && file?.type.split(";")[0].trim() === "image/svg+xml") {
+      revokedSvgs.set(src, new WeakRef(file));
+      collected.register(file, src);
+    }
+    blobs.delete(src);
+    revokeObjectURL.call(URL, url);
+  };
+  // Desktop only. Electron drops long data: URLs from context-menu and copyImageAt misses subframes.
+  // Hand the picture to the app for its menu. Only a choice there can save or copy it.
+  if (location.protocol === "fleetd-artifact:") window.addEventListener("contextmenu", async (e) => {
+    const img = e.target;
+    if (!e.isTrusted || !(img instanceof HTMLImageElement) || !img.naturalWidth || img.isContentEditable) return;
+    const src = img.currentSrc;
+    if (!/^(data|blob):/iu.test(src)) return;
+    e.preventDefault();
+    const file = blobs.get(src) ?? revokedSvgs.get(src)?.deref() ?? (/^data:/iu.test(src) ? src : undefined);
+    const name = img.closest("a[download]")?.download || file?.name || "";
+    const send = (file) => post({ ${ARTIFACT_IMAGE}: file ? { name, file } : null, key: "${key}" }, "*");
+    if (file !== undefined) return send(file);
+    // A revoked blob URL can still have decoded pixels. Take a still PNG of the picture as it stands.
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return send(null);
+      context.drawImage(img, 0, 0);
+      const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      send(png && png.size <= ${PAGE_FILE_MAX} ? png : null);
+    } catch {
+      send(null);
+    }
+  }, true);
   let files = 0;
   let until = 0;
   for (const type of ["click", "keydown"]) window.addEventListener(type, (e) => { if (e.isTrusted) { files = 10; until = now() + 30000; } }, true);

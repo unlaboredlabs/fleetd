@@ -138,9 +138,10 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
     const origin = program.command(argv);
     const epoch = ops.epoch;
     let closed = false;
+    let terminated = false;
     const start = async () => {
       const hooked = await differs(box, cwd, origin.command);
-      if (closed || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
+      if (closed || terminated || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
         if (!closed) answer.exit(130);
         return;
       }
@@ -160,11 +161,13 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
     };
     const begun = start().catch(() => { if (!closed) answer.exit(125); });
+    // Claude may ask its model about the timeout before the shell's signal reaches this door.
+    if (origin.command) program.waiting?.(origin.command, begun.then(pipe => pipe ? pipe.cancelled : terminated));
     void begun.then(async pipe => {
       if (!pipe) return;
       const end = await pipe.end;
       if (end.result.how === "not run") refused(end.refused ?? []);
-      if (!closed) finish(answer, end);
+      if (!closed) finish(answer, end, program.refusalMark);
     });
     // EOF can arrive while a hook lookup or the last input acknowledgement is pending.
     let writes = Promise.resolve();
@@ -177,6 +180,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       end: () => write(new Uint8Array(), true),
       async signal(number) {
         const name = Object.entries(constants.signals).find(([, n]) => n === number)?.[0];
+        if (name === "SIGTERM") terminated = true;
         const pipe = await begun;
         if (name && pipe) pipe.signal(name);
       },
@@ -192,7 +196,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
   };
 }
 
-function finish(shell: Answer, { result, limit, over, refused }: Ended) {
+function finish(shell: Answer, { result, limit, over, refused }: Ended, refusalMark = "") {
   const say = (text: string) => shell.err(Buffer.from(text + "\n"));
   if (limit === "memory") say("Memory limit reached. Run the command on the computer by saving it as a script and running the file.");
   for (const { path } of over ?? []) say(`Full output saved at ${path}`);
@@ -200,8 +204,9 @@ function finish(shell: Answer, { result, limit, over, refused }: Ended) {
     case "exit": return shell.exit(result.code);
     case "signal": return shell.exit(128 + (constants.signals[result.signal as NodeJS.Signals] ?? 1));
     case "not run":
-      say(`Command not run: ${result.why} ${(refused ?? []).join(", ")}`);
-      break;
+      say(`${refusalMark}Command not run: ${result.why} ${(refused ?? []).join(", ")}`);
+      // Claude Code treats exit 1 from grep as a successful search with no matches.
+      return shell.exit(125);
     case "unknown": say("Command outcome unknown, not run again. Check what changed first.");
   }
   shell.exit(1);

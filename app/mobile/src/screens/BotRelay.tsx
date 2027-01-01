@@ -4,7 +4,7 @@
 // collapses it back to the label. Texts back to back with the same bot show as one line, "3 messages with [avatar] Shop",
 // that opens to every text, each one open (chatView.ts relayRuns); tapping it again folds them back to the one line.
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { bubble as metrics } from "../bubble";
@@ -30,17 +30,16 @@ const RELAY_RADIUS = shape.block;
 /** Expanded state that survives inverted-list recycling while the app runs. */
 const opened = new Set<string>();
 
-/**
- * Runs of texts open, by their first text's row: every row of the run draws by it (the run's line on its first, each
- * text on its own row), so a tap on the line shows them all.
- */
-const runsOpen = new Set<string>();
+/** The list subscribes once so it can leave folded messages out of its data. */
+let runsOpen = new Set<string>();
 const runListeners = new Set<() => void>();
 const onRuns = (l: () => void) => {
   runListeners.add(l);
   return () => void runListeners.delete(l);
 };
 const setRunOpen = (run: RelayRun, open: boolean) => {
+  if (open === runsOpen.has(run.key)) return;
+  runsOpen = new Set(runsOpen);
   if (open) {
     runsOpen.add(run.key);
     // Its texts mount open: tapped to read them, the person shouldn't tap each again.
@@ -48,7 +47,8 @@ const setRunOpen = (run: RelayRun, open: boolean) => {
   } else runsOpen.delete(run.key);
   for (const l of runListeners) l();
 };
-const useRunOpen = (run: RelayRun | undefined): boolean => useSyncExternalStore(onRuns, () => run !== undefined && runsOpen.has(run.key));
+export const useOpenRelayRuns = (): ReadonlySet<string> => useSyncExternalStore(onRuns, () => runsOpen);
+export const openRelayRun = (run: RelayRun): void => setRunOpen(run, true);
 
 /** The label's words before the bot's name; `count`, a run's: "3 messages with". */
 const relayWords = (way: "from" | "to", count?: number): string =>
@@ -94,35 +94,8 @@ interface RelayProps {
   media?: ReactNode;
 }
 
-/**
- * A text with another bot, or one of a run of them (`relays`): the run's first row draws its one line, and each row its
- * text once the line is opened. `lit`: the chat went to this text (a search, a link), which opens its run.
- */
-export function BotRelayRow({ relays, lit, ...text }: RelayProps & { relays?: RelayRun | undefined; lit?: boolean | undefined }) {
-  const open = useRunOpen(relays);
-  // Once per time it is lit: folded again while still lit, it stays folded.
-  const litOnce = useRef(false);
-  useEffect(() => {
-    if (lit !== true) {
-      litOnce.current = false;
-      return;
-    }
-    if (litOnce.current || relays === undefined) return;
-    litOnce.current = true;
-    if (!open) setRunOpen(relays, true);
-  }, [lit, relays, open]);
-  if (relays === undefined) return <RelayText {...text} />;
-  if (!relays.head) return open ? <RelayText {...text} afterRelay /> : null;
-  return (
-    <>
-      <RelayRunLine run={relays} open={open} afterRelay={text.afterRelay} />
-      {open ? <RelayText {...text} afterRelay /> : null}
-    </>
-  );
-}
-
 /** A run's one line: "3 messages with [avatar] Shop", opening to every text. */
-function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean; afterRelay: boolean }) {
+export function RelayRunLine({ run, open, afterRelay, onFold }: { run: RelayRun; open: boolean; afterRelay: boolean; onFold: () => void }) {
   const bot = useHubSelect((s) => {
     if (s.projects === undefined) return undefined;
     const bots = Object.values(s.projects);
@@ -134,6 +107,7 @@ function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean;
       <Pressable
         onPress={() => {
           haptics.tap();
+          if (open) onFold();
           setRunOpen(run, !open);
         }}
         hitSlop={8}
@@ -149,7 +123,7 @@ function RelayRunLine({ run, open, afterRelay }: { run: RelayRun; open: boolean;
   );
 }
 
-function RelayText({ item, afterRelay, more, onSelectText, onOpenArtifact, media }: RelayProps) {
+export function BotRelayRow({ item, afterRelay, more, onSelectText, onOpenArtifact, media }: RelayProps) {
   const t = useTheme();
   const now = useNow();
   const reduce = useReduceMotion();

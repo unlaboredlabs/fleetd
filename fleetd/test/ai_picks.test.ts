@@ -4,6 +4,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { MIGRATIONS } from "../src/gen/migrations.ts";
+import { launch } from "../src/hub/executor/sessions.ts";
+import { link } from "../src/hub/link/index.ts";
 import { Registry } from "../src/hub/api/registry.ts";
 import { renderLeadStart } from "../src/hub/leads/prompt.ts";
 import { PromptSet } from "../src/hub/prompts/set.ts";
@@ -16,14 +18,15 @@ import { events } from "../src/hub/store/events.ts";
 import { migrate } from "../src/hub/store/migrations.ts";
 import { spawnProfile } from "../src/hub/tasks/ports.ts";
 import { resolveRunsOn } from "../src/hub/tasks/resolve.ts";
-import { defaultEnabled, unservedReason } from "../src/shared/ai_models.ts";
-import { CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
+import { autoModel, defaultEnabled, unservedReason } from "../src/shared/ai_models.ts";
+import { CAP_GROK_MODELS, CAP_XAI_KEY, CAP_CODEX, CAP_CLAUDE_MODELS, CAP_MODEL_TEST, CAP_PROVIDER_MODELS } from "../src/shared/node_link.ts";
 import { fakeNodePort } from "../src/hub/link/node_port.ts";
 import { ClaudeAccountStore } from "../src/hub/claude_accounts/index.ts";
-import { cachedServed, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
+import { setRoomReader } from "../src/hub/claude_accounts/room.ts";
+import { cachedServed, grokBetaAllowed, grokSigninChanged, refreshServed, SERVED_FRESH_MS, SERVED_GONE_MS, SERVED_RETRY_MS } from "../src/hub/projects/served.ts";
 import { switches } from "../src/hub/projects/models.ts";
 import { store } from "../src/hub/store/hub_store.ts";
-import type { AiChipCatalogOutput, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput, ProjectSummary } from "../src/shared/contracts.ts";
+import type { AiChipCatalogOutput, Effort, AiModelsGetOutput, AiPicksGetOutput, AiPicksSetOutput, ProjectSummary } from "../src/shared/contracts.ts";
 import { effortsOf } from "../src/shared/efforts.ts";
 import { caller, PROJECT, testHub } from "./hub-helpers.ts";
 
@@ -63,6 +66,141 @@ test("a connected Grok Build key adds Grok to bot picks and the phone's chip cat
   expect(picks.models).toContainEqual(expect.objectContaining({ company: "xai", id: "grok-4.7", name: "Grok 4.7" }));
   const catalog = await t.call<AiChipCatalogOutput>("ai_chip_catalog", {});
   expect(catalog.models).toContainEqual({ model: "grok-4.7", name: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"], speeds: [] });
+});
+
+test("only an xAI list that includes Grok 5 Beta enables it for leads, agents and phone chips", async () => {
+  const t = hub([]);
+  const model = "grok-5-beta";
+  const efforts: Effort[] = ["low", "medium", "high", "max"];
+  const stable = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
+  let answer: { id: string }[] = [];
+  t.hub.area("node_port", () => fakeNodePort({
+    linkId: () => "L-1",
+    can: (_m, cap) => cap === CAP_PROVIDER_MODELS,
+    async request() {
+      return { id: "1", result: { ok: { kind: "claude_models", models: answer } } };
+    },
+  }));
+  new ClaudeAccountStore(t.hub.db).putXaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "ab12cd34" }],
+    updatedAt: "2027-01-01T10:00:00.000Z",
+    updatedBy: { personId: "p-own", name: "Own" },
+  });
+  const settings = async () => (await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.find(c => c.company === "xai")!.models;
+  const choices = async () => (await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT)).models;
+  const chips = async () => (await t.call<AiChipCatalogOutput>("ai_chip_catalog", {})).models;
+  const hidden = async () => {
+    expect((await settings()).some(m => m.id === model)).toBe(false);
+    expect((await choices()).some(m => m.id === model)).toBe(false);
+    expect((await chips()).some(m => m.model === model)).toBe(false);
+    expect(() => spawnProfile(t.hub, PROJECT, { kind: "write", model })).toThrow("not served");
+  };
+  await hidden();
+  await expect(t.call("profile_create", { name: "beta", model: `xai/${model}`, effort: "max" })).rejects.toThrow("not among");
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "max" } })).rejects.toThrow("not served");
+  expect((await choices()).some(m => m.id === "grok-4.7")).toBe(true);
+  answer = [...stable, { id: model }];
+  t.clock.ms += SERVED_RETRY_MS;
+  const listed = await settings();
+  expect(listed).toContainEqual(expect.objectContaining({ id: model, name: "Grok 5 Beta", enabled: true }));
+  expect(listed.filter(m => m.enabled).map(m => m.id)).toEqual(["grok-4.7", model]);
+  expect(await choices()).toContainEqual(expect.objectContaining({ id: model, efforts, defaultEffort: "medium" }));
+  expect(await chips()).toContainEqual({ model, name: "Grok 5 Beta", efforts, speeds: [] });
+  expect(autoModel(["xai"], new Map(), cachedServed(t.hub)).model).toBe("grok-4.7");
+  for (const part of ["leads", "agents"] as const) {
+    await t.call("ai_picks_set", { part, pick: { model, reasoning: "max" } });
+    expect(runsOn(t.hub, PROJECT, part)).toMatchObject({ model, effort: "max" });
+  }
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model, reasoning: "max" })).toBe("grok-5-beta-max");
+  // Neither a failed refresh nor a list without the beta gets the usual proxy grace.
+  for (const missing of [[], stable]) {
+    answer = missing;
+    t.clock.ms += SERVED_FRESH_MS;
+    await hidden();
+    answer = [...stable, { id: model }];
+    t.clock.ms += SERVED_FRESH_MS;
+    expect((await choices()).some(m => m.id === model)).toBe(true);
+  }
+});
+
+test("any Grok subscription enables shared picks while each launch needs its own grant", async () => {
+  const t = hub([]);
+  const accounts = new ModelAccountStore(t.hub.db, providerFor("xai")!);
+  store(t.hub).machineUpsert({ machineId: PROJECT.machineId, name: "devbox", nodeVersion: "1", status: "online", lastSeenAt: new Date(t.clock.ms).toISOString() });
+  const connect = (person: string, fingerprint: string) => accounts.putSubscription(person, {
+    connectedAt: new Date(t.clock.ms).toISOString(), plan: "Grok Build", sealedOn: [{ machineId: PROJECT.machineId, fingerprint }],
+  });
+  connect("p-own", "first");
+  connect("p-mem", "member");
+  const model = "grok-5-beta";
+  let access: boolean | undefined;
+  let keyAccess = false;
+  const asks: string[] = [];
+  t.hub.area("node_port", () => fakeNodePort({
+    linkId: () => "L-1",
+    can: (_m, cap) => cap === CAP_GROK_MODELS || cap === CAP_PROVIDER_MODELS || cap === CAP_XAI_KEY,
+    async request(_m, frame) {
+      const { grokSignin } = frame.call as { grokSignin?: { fingerprint: string } };
+      if (!grokSignin) return { ok: { kind: "claude_models", models: [{ id: keyAccess ? model : "grok-4.7" }] } };
+      asks.push(grokSignin.fingerprint);
+      if (access === undefined) throw new Error("offline");
+      const grokBeta = { access: access && grokSignin.fingerprint === "first", expiresAtMs: t.clock.ms + SERVED_FRESH_MS };
+      return { ok: { kind: "claude_models", models: [], grokBeta } };
+    },
+  }));
+  const settings = async () => (await t.call<AiModelsGetOutput>("ai_models_get", {})).companies.find(c => c.company === "xai")!.models;
+  const picks = async () => (await t.call<AiPicksGetOutput>("ai_picks_get", PROJECT)).models.map(m => m.id);
+  const allowed = (personId: string) => grokBetaAllowed(t.hub, { kind: "person", personId });
+  expect((await settings()).map(m => m.id)).toEqual(["grok-4.7", "grok-4.6"]);
+  access = false;
+  t.clock.ms += SERVED_RETRY_MS;
+  expect(await picks()).not.toContain(model);
+  access = true;
+  t.clock.ms += SERVED_FRESH_MS;
+  const [list, offered] = await Promise.all([settings(), picks()]);
+  expect(list.find(m => m.id === model)?.enabled).toBe(true);
+  expect(offered).toContain(model);
+  expect(await allowed("p-own")).toBe(true);
+  expect(asks.filter(f => f === "first")).toHaveLength(3);
+  expect(await allowed("p-mem")).toBe(false);
+  setRoomReader(t.hub.db, key => key === "xai:p-own" ? { limited: true } : undefined);
+  expect(accounts.setup().runsOn({ hub: true }).kind).toBe("refused");
+  expect(await picks()).toContain(model);
+  expect(spawnProfile(t.hub, PROJECT, { kind: "write", model, reasoning: "max" })).toBe("grok-5-beta-max");
+  for (const part of ["leads", "agents"]) await t.call("ai_picks_set", { part, pick: { model, reasoning: "low" } });
+  setRoomReader(t.hub.db, () => undefined);
+  access = undefined;
+  t.clock.ms += SERVED_FRESH_MS;
+  expect(await picks()).not.toContain(model);
+  access = true;
+  grokSigninChanged(t.hub, "p-own");
+  expect(await picks()).toContain(model);
+  connect("p-own", "second");
+  expect(cachedServed(t.hub).xai).toBeUndefined();
+  expect(await picks()).not.toContain(model);
+  // Only a member has beta access. Neither the owner nor the workspace key may borrow it.
+  connect("p-mem", "first");
+  new ClaudeAccountStore(t.hub.db).putXaiKey({
+    sealedOn: [{ machineId: PROJECT.machineId, fingerprint: "key" }],
+    updatedAt: new Date(t.clock.ms).toISOString(), updatedBy: { personId: "p-own", name: "Own" },
+  });
+  expect(await picks()).toContain(model);
+  expect(await allowed("p-own")).toBe(false);
+  expect(await allowed("p-mem")).toBe(true);
+  expect(await grokBetaAllowed(t.hub, { kind: "hub" })).toBe(false);
+  link(t.hub).can = () => true;
+  const start = (payer: { hub: true } | { person: string }) => launch(t.hub, PROJECT.machineId, {
+    projectId: PROJECT.projectId, prompt: "hello", profile: "medium", runtimeMode: "approval-required", clientRequestId: "beta",
+  }, { model: [model, "max"], payer });
+  await expect(start({ hub: true })).rejects.toThrow(/xAI key.*no access/i);
+
+  // Now only the key lists the beta. A personal start must still be refused.
+  connect("p-mem", "member");
+  keyAccess = true;
+  t.clock.ms += SERVED_FRESH_MS;
+  expect(await picks()).toContain(model);
+  expect(await grokBetaAllowed(t.hub, { kind: "hub" })).toBe(true);
+  await expect(start({ person: "p-own" })).rejects.toThrow(/sign-in.*no access/i);
 });
 
 test("the chip catalogue follows enabled models and speeds; presets belong to one person", async () => {
@@ -195,6 +333,34 @@ test("the migration: a changed default with no lead mark pins Leads too, as lead
   conn.run("UPDATE profiles SET is_default = (name = 'medium')");
   migrate(conn, MIGRATIONS);
   expect(rows(conn)).toEqual(["workspace/- agents: claude-opus-5-5 medium", "workspace/- leads: claude-opus-5-5 medium"]);
+});
+
+test("a Gemini key cannot offer Helium or move Auto off Astra, even if its API lists Helium", async () => {
+  const t = hub([]);
+  const model = "gemini-helium";
+  const key = { sealedOn: [], updatedAt: "2026-12-31T10:00:00.000Z", updatedBy: { personId: "p-own", name: "Own" } };
+  const accounts = new ClaudeAccountStore(t.hub.db);
+  accounts.putGeminiKey(key);
+  accounts.putOpenaiKey(key);
+  const served = { claude: new Set<string>(), google: new Set([model]) };
+  expect(runsOn(t.hub, undefined, "leads", served).model).toBe("gpt-6.3-astra");
+  switches(t.hub).add(model);
+  expect(offering(t.hub, served).models.some((m) => m.id === model)).toBe(false);
+  // A key without a live list still runs Antigravity in key mode.
+  await expect(t.call("ai_model_set", { model, enabled: true })).rejects.toThrow();
+  await expect(t.call("ai_model_add", { company: "google", model })).rejects.toThrow("Google sign-in");
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).rejects.toThrow();
+
+  // Another person's sign-in doesn't change the account the workspace's lead runs on.
+  const google = new ModelAccountStore(t.hub.db, providerFor("google")!);
+  const signin = { connectedAt: key.updatedAt, plan: "Google AI Pro", sealedOn: [] };
+  google.putSubscription("p-mem", signin);
+  expect(runsOn(t.hub, undefined, "leads", { ...cachedServed(t.hub), ...served }).model).toBe("gpt-6.3-astra");
+  await expect(t.call("ai_model_set", { model, enabled: true })).rejects.toThrow();
+  await expect(t.call("ai_picks_set", { part: "leads", pick: { model, reasoning: "high" } })).rejects.toThrow();
+  google.putSubscription("p-own", signin);
+  accounts.removeGeminiKey();
+  expect((await t.call<AiPicksGetOutput>("ai_picks_get", {})).models.some((m) => m.id === model)).toBe(true);
 });
 
 test("OpenAI's speeds: Fast on a sign-in or a key, Ultrafast only on the workspace's key, an Ultrafast pin without one runs in Fast", async () => {

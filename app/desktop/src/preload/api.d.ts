@@ -168,6 +168,11 @@ export interface FleetdApi {
     saveReport(request: ReportRequest): Promise<SaveOutcome>;
     /** Saves a file a bot's page made, under the page's name for it. */
     savePageFile(request: PageFileRequest): Promise<SaveOutcome>;
+    /** Embedded pictures use the browser's own menu on the web. */
+    readonly pageImage?: {
+      menu(): Promise<"save" | "copy" | null>;
+      copyPng(bytes: Uint8Array): Promise<void>;
+    };
     /** Listens to a transfer's progress; returns the way to stop. */
     progress(transfer: string, listener: (done: number, total: number) => void): () => void;
     cancel(transfer: string): Promise<void>;

@@ -34,7 +34,7 @@ import type { Caller } from "./auth.ts";
 import { callTool, limitRefusal, refusal, refusedResponse } from "./call.ts";
 import type { Config } from "./config.ts";
 import { connect, unnamedLine, upFront } from "./db.ts";
-import { type Listener, listen } from "./events.ts";
+import { type Listener, listen, MANAGED_FAILURE } from "./events.ts";
 import { callerIn } from "./keys/index.ts";
 import { freeClaims, jobsLoop } from "./jobs.ts";
 import { awakeBeat } from "./awake.ts";
@@ -588,7 +588,7 @@ export async function start(config: Config, options: Options): Promise<Instance>
       if (options.alone) await tx`delete from instances`;
       else await tx`delete from instances where name = ${config.name} and (address = ${peerAddress} or seen_at < now() - make_interval(secs => ${nameHeldMs / 1000}))`;
       const mine = await tx`insert into instances (instance_id, name, address, version, abilities)
-        values (${id}, ${config.name}, ${peerAddress}, ${built.version}, ${tx.array([...registry.areas.flatMap((area) => area.abilities ?? []), ...abilities()], "text")}::text[])
+        values (${id}, ${config.name}, ${peerAddress}, ${built.version}, ${tx.array([MANAGED_FAILURE, ...registry.areas.flatMap((area) => area.abilities ?? []), ...abilities()], "text")}::text[])
         on conflict (name) do nothing returning 1`;
       return mine.length === 1;
     }));

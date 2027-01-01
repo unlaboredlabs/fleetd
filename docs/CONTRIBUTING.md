@@ -50,7 +50,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
   without a cost, which no reader makes up from the tokens it did tell, and an explicit 0 is a known cost.
 - `engine/`: the service on Postgres that holds many teams' work, moving here area by area. The self-hosted hub doesn't
   use it yet. It has its own license (FSL-1.1-MIT, `engine/LICENSE`; everything else here is MIT), its own README, which
-  says how to run its checks, and its own CI job, `fleetd engine`, which the `fleetd` check waits for. `scripts/check.sh`
+  says how to run its checks, and its tests run in CI's `fleetd tests` jobs, which the `fleetd` check waits for. `scripts/check.sh`
   doesn't run them, so run them by hand after a change there.
   Issues about it are welcome, but pull requests to it from outside aren't taken yet.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
@@ -117,6 +117,29 @@ rarely worth the wait. A check's pass still holds after a clean merge of a newer
 whose new commits touch none of the change's files; otherwise only what the pass hasn't seen runs again, so a desktop
 fix on a branch whose fleetd check passed doesn't run it again.
 
+In CI a test file of `fleetd/` or `engine/` runs only when something it read has changed since it last passed
+(`fleetd/scripts/reuse/`). Each runs under a trace that sees every file it and the programs it starts open, look for or
+list; the result is kept with all of those, Bun's version, the runner's image and the job's own lines in `ci.yml`. The
+`Scope` job says how many run. What this asks of a test:
+
+- It reaches no other computer: CI runs it on a network that leads nowhere.
+- What it gets of the environment is named in `suites.ts`, and one that starts `sudo` is too.
+- Reading `.git`, or running git in this repository, makes the whole tree its input, so it runs on every change. Make a
+  repository under `$TMPDIR` instead.
+- A folder the run listed or searched counts with all its names and what each one is: a folder, a file, a program, or a
+  link and where it leads. Bun finds a module by its name in such a list, and nothing shows which name it would take
+  instead, so no rule here guesses it: when any name comes, goes or changes its kind, the test runs again. If such a folder
+  holds a file that git doesn't have and the run didn't make, nothing is kept.
+- What many tests import has a folder of its own, as `fleetd/fakes/`: beside the tests, each new test file would run them all.
+
+A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
+Nor does a whole job (the build, the compiled program, the site, the desktop and phone apps' checks) start again on files it passed on:
+its folders in `fleetd/scripts/reuse/jobs.ts`, every file outside them that their sources name by a relative path, all of `.github`,
+Bun's version and the runner's image. That list alone says whether a job runs. A job that reads a file in another way needs its folder there. So main starts nothing on the tree its
+pull request just passed on. A run started by hand and each night's (`fresh.yml`) take no kept result.
+
+The repository variable `TEST_REUSE=off` turns all of it off at once.
+
 ## The site
 
 `site/` is fleetd.sh and its docs: `site/README.md` says how to build, capture and check them.
@@ -163,7 +186,7 @@ imported.
 | `fleetd/update/signed` | a release's signed files (`src/update/signed.ts`): `verifySigned` gives the JSON of a `release.signed` or `rollout.signed` once a certificate of `RELEASE_CERTS` signed it, the list built into the programs (`release-certs.pem`), so a server reads a rollout as `fleetd update` does |
 | `fleetd/engine/<path>` | the engine's files, each at its own path under `engine/`, extension included (`fleetd/engine/src/db.ts`). They use a database and the network, so the rule that an exported module is pure doesn't hold there. Under FSL-1.1-MIT, not MIT |
 | `fleetd/shared/managed/<module>` | the messages for running a coding program's commands somewhere other than the program, each with the check of what comes in: one numbered operation (`operation`), the files both sides keep in step (`files`), what the program's driver says (`driver`), what a server is asked and reports (`server`), and how they travel, with every size and the protocol's number (`wire`) |
-| `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`test/fake-app.ts`, `test/fake-node.ts`) |
+| `fleetd/fakes/app`, `fleetd/fakes/node` | the stand-in app and node the hub's tests drive (`fleetd/fakes`: not in `fleetd/test`, where each new test file would make every test that uses them run again) |
 | `fleetd/fakes/managed` | both ends of `fleetd/shared/managed` in memory, on a link that can drop, repeat, delay or cut any message (`test/fake-managed.ts`) |
 | `fleetd/gen/migrations` | the hub's migrations in order, each with its SQL |
 | `fleetd/hub/<area>/<module>` | the hub's pure modules, each at its own path under `src/hub` |

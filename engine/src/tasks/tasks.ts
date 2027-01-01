@@ -119,7 +119,7 @@ export type Launched = { threadId: string; machineId?: string; branch?: string; 
  * A fresh restart's handoff: what its agent reads after its brief, and for its lead's line what the earlier thread
  * did last and what its worktree was last rebuilt from.
  */
-export type Handoff = { text: string; input?: string; doing: string; before?: Told["before"] };
+export type Handoff = { text: string; hasBrief?: boolean; doing: string; before?: Told["before"] };
 
 /** Thrown by `launch` when the machine went away meanwhile: the task waits for it, where any other error fails it. */
 export class Offline extends Error {}
@@ -167,7 +167,7 @@ export type Machines = {
    * `handoff`: a fresh restart, which takes over the task's thread and its worktree, and whose agent gets the handoff
    * after its brief. `on`: the machine it was checked for and has its slot on.
    */
-  launch(team: string, task: Task, handoff: string | undefined, steer: HeldSteer | undefined, holder: string, on: string): Promise<Launched>;
+  launch(team: string, task: Task, handoff: string | undefined, steer: HeldSteer | undefined, holder: string, on: string, hasBrief?: boolean): Promise<Launched>;
   /**
    * The handoff of a task whose recovery restarts it in a fresh thread, for its attempt; undefined while it is read
    * off the earlier thread's node, after which the queue is tried. Without it such a task stays queued.
@@ -852,7 +852,7 @@ export function tasks(
       const machineId = (await machines.runsOn?.(tx, task)) ?? machine;
       const { told, steer } = await launchMessages(tx, task, machineId, held!, handoff);
       return { task, go: true, machine, runs, fresh, resumes: false, handoff: withPending(handoff.text, told.carried), steer,
-        switched: capacity && capacity.thread === thread?.threadId ? { line: capacity.line, instructions: withPending(handoff.input, told.carried) } : undefined };
+        hasBrief: handoff.hasBrief, switched: capacity && capacity.thread === thread?.threadId ? capacity.line : undefined };
     });
     // The stop it waits for may be its worktree's removal: that ends early, and what is left stays for it.
     if ("stops" in reserved && reserved.stops && reserved.stops.machineId !== RUNNER_ID) {
@@ -867,7 +867,7 @@ export function tasks(
     const keep = setInterval(() => {
       kept = db.transaction(team, (tx) => tx`update leases set expires_at = now() + make_interval(secs => ${START_SECONDS}) where name = ${lease} and holder = ${holder}`).catch(() => {});
     }, options.keepMs ?? KEEP_MS);
-    const started = await (reserved.resumes && resume ? resume.send(team, reservedTask, reserved.monitor).then(() => undefined) : machines.launch(team, reservedTask, reserved.handoff, reserved.steer, holder, reserved.machine)).catch((error: unknown) =>
+    const started = await (reserved.resumes && resume ? resume.send(team, reservedTask, reserved.monitor).then(() => undefined) : machines.launch(team, reservedTask, reserved.handoff, reserved.steer, holder, reserved.machine, reserved.hasBrief)).catch((error: unknown) =>
       error instanceof Error ? error : new Error(String(error)),
     );
     clearInterval(keep);
@@ -977,9 +977,7 @@ export function tasks(
       if (running.threadRef) {
         if (reserved.switched) {
           const { recordActivity } = await import("../chat/activity.ts");
-          const { line, instructions } = reserved.switched;
-          if (instructions) await tx`update tasks set capacity_switch = capacity_switch || ${{ instructions }}::jsonb where n = ${n}`;
-          await recordActivity(tx, clock, task.projectRef, { kind: "agent", label: line, text: `${task.title}: ${line}` });
+          await recordActivity(tx, clock, task.projectRef, { kind: "agent", label: reserved.switched, text: `${task.title}: ${reserved.switched}` });
         }
         const steerId = reserved.steer?.id ?? started.initial?.steer;
         if (steerId) await steers.launched(tx, clock, steerId);

@@ -52,6 +52,8 @@ class Service {
     if (c.signals().length) this.stopped = () => c.exit({ how: "signal", signal: "SIGKILL" });
   });
   readonly order: string[] = [];
+  readonly gates: boolean[] = [];
+  readonly kills: boolean[] = [];
   grokReply?: "cut" | "refuse";
   cut = false;
   plan?: () => Response;
@@ -94,6 +96,7 @@ class Service {
               send({ t: "ready", holder: 1, length: this.conversation.length, notice: this.notice });
               break;
             case "gate": {
+              this.gates.push(!!m.interrupted);
               const gate = this.keeper.gate();
               expect(this.keeper.gated.has(gate)).toBe(true);
               this.through = () => send({ t: "gated", n: m.n, refused: [...this.refused], kept: [] });
@@ -137,6 +140,7 @@ class Service {
               this.take = () => send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
               break;
             case "signal":
+              this.kills.push(!!m.interrupted);
               this.keeper.signal(m.op, m.name);
               break;
           }
@@ -185,6 +189,12 @@ class Between {
     });
     this.#line.join(machine);
     void this.#service.ask({ ask: "pairs" }).catch(() => {});
+  }
+  async pauseModels() {
+    const reply = await this.#service!.ask({ ask: "pairs", pauseModels: true });
+    // Ordinary questions still work and cannot undo the pause.
+    expect(await this.#service!.ask({ ask: "pairs" })).toEqual([]);
+    return reply;
   }
   /** A stream that reaches no instance: nothing on it is read until it is cut. */
   async nobody(ms: number) {
@@ -591,9 +601,10 @@ for (const kind of ["claude", "codex"] as const) {
   test(`${kind}: stop during the save gives up the question, and its answer goes nowhere`, async () => {
     const service = new Service();
     const given = Promise.withResolvers<void>();
+    const chunk = Buffer.from(await spent[kind]().text());
     service.reply = request => {
       request.signal.addEventListener("abort", () => given.resolve());
-      return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+      return new Response(new ReadableStream({ start(c) { c.enqueue(chunk); } }));
     };
     const f = await question(kind, service, "run");
     await Bun.sleep(50);
@@ -662,12 +673,13 @@ for (const kind of ["claude", "codex"] as const) {
   }, 15000);
 
   test(`${kind}: a thrown-away answer that is still coming ends with a stop and with the session`, async () => {
+    const chunk = Buffer.from(await spent[kind]().text());
     for (const end of ["stop", "session"]) {
       const service = new Service();
       let ended = false;
       service.reply = request => {
         request.signal.addEventListener("abort", () => ended = true);
-        return new Response(new ReadableStream({ async start(c) { c.enqueue(Buffer.from(await spent[kind]().text())); } }));
+        return new Response(new ReadableStream({ start(c) { c.enqueue(chunk); } }));
       };
       service.refused.push("/work/a");
       const f = await question(kind, service, "run");
@@ -682,6 +694,324 @@ for (const kind of ["claude", "codex"] as const) {
     }
   }, 15000);
 }
+
+test("claude: a model call that beats RunStarted still counts a thrown-away answer and retries a conflict", async () => {
+  const service = new Service();
+  service.reply = spent.claude;
+  service.refused.push("/work/a");
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "run", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "run"));
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["run", took.claude]]);
+  expect(f.seen()).toContain("Read them again: /work/a");
+}, 15000);
+
+test("claude: a queued send whose model call beats RunStarted counts its own thrown-away answer and retries a conflict", async () => {
+  const service = new Service();
+  const allow = Promise.withResolvers<void>();
+  service.reply = async () => { await allow.promise; return spent.claude(); };
+  const f = await fixture("claude", service);
+  const event = f.server.event.bind(f.server);
+  f.server.event = e => {
+    if ("RunEnded" in e && e.RunEnded.run_id === "first") service.refused.push("/work/a");
+    event(e);
+  };
+  f.client.send({ Send: { text: "try model", run_id: "first", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunStarted?.run_id === "first") && models(service) === 1);
+  f.client.send({ Send: { text: "late start try model", run_id: "second", mode: "boundary" } });
+  await Bun.sleep(50);
+  allow.resolve();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "second"));
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["second", took.claude]]);
+  expect(f.seen()).toContain("Read them again: /work/a");
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`${how} marks only the interrupted turn, even when the next Read beats RunStarted`, async () => {
+  const f = await fixture("claude");
+  const { service, client, events } = f;
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const command = f.command();
+  await until(() => !!service.end);
+  const next = { text: "late start try model to Read", run_id: "next" };
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { ...next, mode: "now" } });
+  await until(() => !!service.stopped);
+  service.hold = true;
+  service.stopped!();
+  service.end!();
+  await command;
+  await until(() => service.gates.length > 0);
+  expect(service.kills).toEqual([true]);
+  if (how === "Stop") {
+    expect(service.gates).toEqual([true]);
+    service.through!();
+    await until(() => events.some(e => e.RunEnded?.run_id === "old"));
+    client.send({ Send: { ...next, mode: "plain" } });
+  }
+  await until(() => service.gates.at(-1) === false);
+  expect(events.some(e => e.RunStarted?.run_id === "next")).toBe(false);
+  service.hold = false;
+  service.through!();
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.gates.slice(-2)).toEqual([false, false]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) for (const first of ["old", "new"]) test(`claude: after ${how} the ${first} turn asks first before the old result arrives`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: first === "old" ? "hold late end extra request" : "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (how === "Stop") client.send("Interrupt");
+  const text = first === "new" ? "late start try model before extra request slow stdout" : "late start try model";
+  client.send({ Send: { text, run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
+  expect(seen().match(/retry false/g)).toHaveLength(1);
+  expect(events.flatMap(e => e.RunEnded ?? [])).toMatchObject([
+    { run_id: "old", outcome: how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } } },
+    { run_id: "next", outcome: { Completed: { text: "done" } } },
+  ]);
+}, 15000);
+
+test("claude: Send now counts a discarded answer for the new turn when both turns' stdout is late", async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  service.refused.push("/work/a");
+  client.send({ Send: { text: "late start try model", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  await until(() => counted(events).length > 0);
+  expect(counted(events)).toEqual([["next", took.claude]]);
+  expect(models(service)).toBe(2); // The question and the conflict warning.
+}, 15000);
+
+test("claude: two Send now messages can both overtake the interrupted turns' stdout", async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  client.send({ Send: { text: "hold late end middle", run_id: "middle", mode: "now" } });
+  const text = "late start try model last";
+  client.send({ Send: { text, run_id: "last", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "last"));
+  expect(events.flatMap(e => e.RunStarted?.run_id ?? [])).toEqual(["old", "middle", "last"]);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual([text]);
+}, 15000);
+
+for (const conflict of [false, true]) test(`claude: a superseded Send now cannot ask after the next one arrives${conflict ? " with a file conflict" : ""}`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (conflict) service.refused.push("/work/a");
+  client.send({ Send: { text: "hold delayed question", run_id: "middle", mode: "now" } });
+  await until(() => seen().includes("input middle"));
+  const text = "try model last";
+  client.send({ Send: { text, run_id: "last", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "last"));
+  expect(seen()).toContain("middle 409");
+  expect(events.find(e => e.RunEnded?.run_id === "middle")?.RunEnded.outcome).toEqual({ Superseded: { by: "last" } });
+  expect(events.some(e => e.Item?.runId === "middle" && e.Item.kind.type === "error")).toBe(false);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(conflict ? [text, expect.stringContaining("Read them again")] : [text]);
+  expect(events.find(e => e.RunEnded?.run_id === "last")?.RunEnded.outcome).toEqual({ Completed: { text: "done" } });
+}, 15000);
+
+for (const late of [false, true]) test(`claude: a queued boundary can ask before Send now, with the old result ${late ? "late" : "already read"}`, async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: late ? "hold late end" : "hold", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted));
+  client.send({ Send: { text: "Review changes", run_id: "queued", mode: "boundary" } });
+  await until(() => events.some(e => e.Queued?.run_id === "queued"));
+  client.send({ Send: { text: "late start try model next", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(["Review changes", "late start try model next"]);
+  expect(events.filter(e => e.RunEnded?.outcome.Completed).map(e => e.RunEnded.run_id)).toEqual(["queued", "next"]);
+}, 15000);
+
+for (const how of ["Stop", "Send now", "Send now with conflict"]) test(`claude: a title request cannot take a short message after ${how}`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold title", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  if (how === "Stop") {
+    // Even an exact match for a send awaiting withdrawal must be refused.
+    client.send({ Send: { text: "Generate a short title", run_id: "queued", mode: "boundary" } });
+    await until(() => events.some(e => e.Queued?.run_id === "queued"));
+    client.send("Interrupt");
+  }
+  const conflict = how === "Send now with conflict";
+  if (conflict) service.refused.push("/work/a");
+  client.send({ Send: { text: "short", run_id: "next", mode: how === "Stop" ? "plain" : "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(seen()).toContain("before end 409");
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(conflict ? ["short", expect.stringContaining("Read them again")] : ["short"]);
+}, 15000);
+
+test("claude: a reminder beside a tool result cannot hold up Send now for no", async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold reminder", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted));
+  client.send({ Send: { text: "no", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  expect(seen()).toContain("reminder 409");
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(["no"]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) for (const waiting of [false, true]) test(`claude: ${how} ${waiting ? "while the request waits" : "before the request arrives"} cancels the turn without a 409 error item`, async () => {
+  const { client, service, events, seen } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold late end", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const text = "late start try model slow stdout";
+  client.send({ Send: { text, run_id: "waiting", mode: "now" } });
+  if (waiting) {
+    await until(() => seen().includes(text));
+    await Bun.sleep(100);
+  }
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { text: "late start try model final", run_id: "final", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === (how === "Stop" ? "waiting" : "final")));
+  expect(events.find(e => e.RunEnded?.run_id === "waiting")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } });
+  expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(service.requests.map(r => JSON.parse(r).messages[0].content)).toEqual(how === "Stop" ? [] : ["late start try model final"]);
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: ${how} cancels both messages when Joined trails the model request`, async () => {
+  const { client, service, events } = await fixture("claude");
+  service.reply = spent.claude;
+  client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  client.send({ Send: { text: "join this send late join", run_id: "next", mode: "now" } });
+  await until(() => events.some(e => e.SendNow?.outcome === "delivering"));
+  await Bun.sleep(30);
+  if (how === "Stop") client.send("Interrupt");
+  else client.send({ Send: { text: "finish", run_id: "final", mode: "now" } });
+  await until(() => events.some(e => e.RunEnded?.run_id === "next"));
+  const outcome = how === "Stop" ? "Interrupted" : { Superseded: { by: "final" } };
+  for (const id of ["old", "next"]) expect(events.find(e => e.RunEnded?.run_id === id)?.RunEnded.outcome).toEqual(outcome);
+  expect(events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(service.requests).toEqual([]);
+}, 15000);
+
+test("Stop marks a model gate already waiting for files, including its replay on reconnect", async () => {
+  const f = await question("claude");
+  f.client.send("Interrupt");
+  await until(() => f.seen().includes("interrupt"));
+  f.service.connect(f.host);
+  expect(f.service.gates).toEqual([false, true, true]);
+  f.save();
+  expect((await f.answer).status).toBe(409);
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.service.gates.at(-1)).toBe(true);
+}, 15000);
+
+for (const conflict of [false, true]) for (const how of ["Stop", "Send now"]) test(`claude: a local 409 after ${how} cancels the ${conflict ? "conflict warning" : "turn"} without an API error`, async () => {
+  const f = await fixture("claude");
+  f.service.hold = true;
+  f.service.reply = spent.claude;
+  f.client.send({ Send: { text: conflict ? "finish" : "hold for joined send try model", run_id: "old", mode: "plain" } });
+  await until(() => !!f.service.through && f.events.some(e => e.RunStarted));
+  if (conflict) {
+    f.service.refused.push("/work/a");
+    const first = f.service.through!;
+    first();
+    await until(() => f.service.through !== first && models(f.service) === 1);
+  }
+  if (how === "Stop") f.client.send("Interrupt");
+  else f.client.send({ Send: { text: "finish", run_id: "next", mode: "now" } });
+  await until(() => f.service.gates.includes(true));
+  f.service.hold = false;
+  f.service.through!();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "old"));
+  if (!conflict) expect(f.seen()).toContain("retry false");
+  expect(f.events.some(e => e.Item?.kind.type === "error")).toBe(false);
+  expect(f.events.find(e => e.RunEnded)?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } });
+}, 15000);
+
+for (const text of ["join this send", "join this send late join"]) test(`claude: Send now joined to the current turn still waits for the files and answers both messages (${text})`, async () => {
+  const f = await fixture("claude");
+  f.service.reply = spent.claude;
+  f.client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => f.events.some(e => e.RunStarted?.run_id === "old"));
+  f.client.send({ Send: { text, run_id: "next", mode: "now" } });
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
+  expect(f.events.some(e => e.Joined?.run_id === "next")).toBe(true);
+  expect(f.events.some(e => e.SendNow?.outcome === "delivering")).toBe(true);
+  expect(models(f.service)).toBe(1);
+  expect(f.service.gates).toEqual([false, false]);
+  expect(f.events.flatMap(e => e.RunEnded ?? [])).toMatchObject([
+    { run_id: "old", outcome: { Completed: { text: "done" } } },
+    { run_id: "next", outcome: { Completed: { text: "done" } } },
+  ]);
+}, 15000);
+
+test("claude: an interrupted background request does not cancel an edit warning after Send now joins", async () => {
+  const f = await fixture("claude");
+  const { service, client, events } = f;
+  service.reply = spent.claude;
+  service.hold = true;
+  client.send({ Send: { text: "hold for joined send", run_id: "old", mode: "plain" } });
+  await until(() => events.some(e => e.RunStarted?.run_id === "old"));
+  const background = f.request({ messages: [{ role: "user", content: "title" }] });
+  await until(() => !!service.through);
+  client.send({ Send: { text: "join this send", run_id: "next", mode: "now" } });
+  await until(() => service.gates.includes(true));
+  service.through!();
+  expect((await background).status).toBe(409);
+  await until(() => events.some(e => e.Joined?.run_id === "next") && service.gates.length === 3);
+  service.refused.push("/work/a");
+  service.hold = false;
+  service.through!();
+  await until(() => events.some(e => e.RunEnded?.run_id === "old"));
+  expect(f.seen()).toContain("Read them again: /work/a");
+  expect(events.find(e => e.RunEnded?.run_id === "old")?.RunEnded.outcome).toEqual({ Completed: { text: "done" } });
+}, 15000);
+
+for (const how of ["Stop", "Send now"]) test(`claude: ${how} during the first edit check before RunStarted marks only the old run`, async () => {
+  const service = new Service();
+  service.hold = true;
+  service.reply = spent.claude;
+  if (how === "Stop") service.refused.push("/work/a");
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "run", mode: "plain" } });
+  await until(() => !!service.through && models(service) === 1);
+  if (how === "Stop") f.client.send("Interrupt");
+  else f.client.send({ Send: { text: "finish", run_id: "next", mode: "now" } });
+  await until(() => service.gates.length === 2);
+  service.hold = false;
+  service.through!();
+  await until(() => f.events.some(e => e.RunEnded?.run_id === "run"));
+  expect(f.seen()).not.toContain("Read them again:");
+  expect(models(service)).toBe(1);
+  if (how === "Send now") await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
+  // A superseded run hands off to the replacement without a separate end-of-run edit check.
+  expect(f.events.find(e => e.RunEnded?.run_id === "run")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } });
+  expect(service.gates).toEqual(how === "Stop" ? [false, true, true] : [false, true, false]);
+}, 15000);
+
+test("claude: shutdown before RunStarted after a later Send now still counts the first run", async () => {
+  const service = new Service();
+  service.reply = spent.claude;
+  service.hold = true;
+  const f = await fixture("claude", service);
+  f.client.send({ Send: { text: "late start try model", run_id: "first", mode: "plain" } });
+  await until(() => !!service.through && models(service) === 1);
+  f.client.send({ Send: { text: "finish", run_id: "second", mode: "now" } });
+  await Bun.sleep(50);
+  f.client.send({ Shutdown: { grace: { secs: 2, nanos: 0 } } });
+  await Bun.sleep(50);
+  service.hold = false;
+  service.through!();
+  await until(() => counted(f.events).length > 0);
+  expect(counted(f.events)).toEqual([["first", took.claude]]);
+}, 15000);
 
 test("a thrown-away answer is counted at the price of a long request, and without Google's cached tokens in its input", async () => {
   const usage = [
@@ -716,11 +1046,31 @@ test("a message given again stops nothing and is read once", async () => {
   f.service.end!();
 }, 15000);
 
+for (const kind of ["claude", "codex", "grok", "antigravity", "opencode"] as const) {
+  test(`${kind}: a refused grep is an error even where exit 1 means no matches`, async () => {
+    const f = await fixture(kind);
+    f.service.refused.push("/work/one");
+    const result = await f.command(["bash", "-c", "cd ~ && grep -c 7 /work/one"]);
+    expect(result.output).toContain("Command not run: edit conflict /work/one");
+    expect(result.code).toBe(125);
+    expect(f.service.place.ran).toHaveLength(0);
+  });
+}
+
+test("a lost command still reports an unknown outcome with exit 1", async () => {
+  const f = await fixture("claude");
+  const command = f.command();
+  await until(() => !!f.service.end);
+  f.service.place.running(f.service.place.ran[0]!).exit({ how: "unknown" });
+  f.service.end!();
+  expect(await command).toEqual({ code: 1, output: "Command outcome unknown, not run again. Check what changed first.\n" });
+});
+
 test("a conflicting edit prevents a command and reaches the program even when no command follows", async () => {
   const f = await fixture("claude");
   f.service.refused.push("/work/one");
   const result = await f.command();
-  expect(result.code).toBe(1);
+  expect(result.code).toBe(125);
   expect(result.output).toContain("/work/one");
   expect(f.service.place.ran).toHaveLength(0);
   f.service.refused.push("/work/two");
@@ -807,7 +1157,7 @@ test("the chat and model wait for the same edit gate, and a refused edit is repo
   f.service.refused.push("/work/a");
   const run_id = crypto.randomUUID();
   f.client.send({ Send: { text: "hold edit, try model", run_id, mode: "plain" } });
-  await until(() => !!f.service.through && statuses().length > 0);
+  await until(() => !!f.service.through && statuses().length > 0 && models(f.service) > 0);
   expect(statuses()).toEqual(["running"]);
   expect(models(f.service)).toBe(1);
   const first = f.service.through!;
@@ -942,8 +1292,9 @@ test("a link that leads out of the folders kept in step, and a repository with a
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "links-")));
   const tools = realpathSync(mkdtempSync(join(homedir(), "tools-")));
   const work = "/home/fleetd/work/a1", programs = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  const saved = "/home/fleetd/.claude/projects/-work/one/tool-results";
   // The command box, whose working folder is `dir` here: its paths go in and come out under their names there.
-  const command = { command: (argv: string[]) => ["/bin/bash", "-c", `cd "${dir}"; a=("\${@//"${work}"/"${dir}"}"); PATH=/usr/bin:/bin "\${a[@]}" | sed "s|^${dir}|${work}|"; exit "\${PIPESTATUS[0]}"`, "box", ...argv] };
+  const command = { command: (argv: string[]) => ["/bin/bash", "-c", `cd "${dir}"; a=("\${@//"${work}"/"${dir}"}"); PATH=/usr/bin:/bin "\${a[@]}" | sed "s|^${dir}|${work}|"; exit "\${PIPESTATUS[0]}"`, "box", ...argv.map(arg => arg.replaceAll(saved, work))] };
   const place = async (text: string) => {
     const hooked = await differs({ command }, work, text);
     return commandPlace(text, programs, new Set(hooked ?? ["commit"]), false, work);
@@ -965,12 +1316,12 @@ test("a link that leads out of the folders kept in step, and a repository with a
     symlinkSync(join(tools, "bin"), join(dir, "docs", "bin"));
     git("init", "-q");
     for (const text of [
-      "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
+      `cd ~ && grep -c 7 ${saved}/current.txt`, "cat current.txt", "cat 'current.txt'", `cat ${work}/current.txt`, "cat tools/file.txt", "ls tools/", "cd docs && cat ../current.txt", "cd tools && ls", "cat docs/deep/on/file.txt", "cat *.txt", "cat {a,current}.txt", "wc -l docs/*/on/*",
       "for f in *.txt; do cat $f; done", "f=current.txt; cat $f", `cat "$PWD/current.txt"`, 'cat "$(pwd)/current.txt"', 'cd "$(git rev-parse --show-toplevel)" && cat current.txt', 'cd docs; root=$(git rev-parse --show-toplevel); cat "$root/current.txt"',
       "d=docs/deep; cat $d/on/file.txt", 'd=docs/deep; echo "$(cat ${d}/on/file.txt)"', "for d in docs docs/deep; do cat $d/on/file.txt; done", `d=${work}/docs; cd $d && cat deep/on/file.txt`, "x=$PWD; cd docs; cat $x/current.txt", 'cd docs && echo "$(cat deep/on/file.txt)"', 'echo x > "$PWD/tools/new.txt"', "ls | while read d; do cat $d/file.txt; done", "[ -f current.txt ] && echo yes", "grep -c x < current.txt", "echo x > tools/new", "node -p 'require(\"fs\").readFileSync(\"current.txt\", \"utf8\")'", "python3 -c 'print(open(\"tools/file.txt\").read())'", "git -C tools status", "cat missing current.txt",
       "cat node_modules/@team/tool/file.txt", "f=node_modules/@team/tool; cat $f/file.txt", "sort --output=node_modules/@team/tool/x a.txt", "cat <node_modules/@team/tool/file.txt", "cat docs/bin/../file.txt", "cd docs && cat ./bin/../file.txt",
     ]) expect(await place(text), text).toBe("computer");
-    const same = ["cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat node_modules/@team/own/package.json", "cat docs/deep/../b.txt", "git show HEAD:docs/b.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
+    const same = [`cd ~ && grep -c 7 ${saved}/inside.txt`, "cat a.txt", 'cat "$PWD/a.txt"', "d=docs; cat $d/b.txt", 'cd "$(git rev-parse --show-toplevel)/docs" && cat b.txt', "for f in a.txt docs/b.txt; do wc -l $f; done", "cat inside.txt", "cat docs/*.txt", "cat docs/{b,c}.txt", "cat node_modules/@team/own/package.json", "cat docs/deep/../b.txt", "git show HEAD:docs/b.txt", "cat missing.txt", "ls", "ls -la", "cat none", "echo current.txt", "grep -rn current.txt docs", "git status", "git add -A && git commit -qm current.txt", "cd docs && git log --oneline -3"];
     for (const text of same) expect(await place(text), text).toBe("box");
 
     // The names git knows need no program, others do, wherever in the repository they are.
@@ -1061,7 +1412,10 @@ test("Codex keeps the same turn through a steer and a queued withdrawal", async 
 test("a multi-file patch fails as a whole when its second path is refused", async () => {
   const f = await fixture("codex");
   f.send("hold patch");
-  await until(() => f.seen().includes("hold patch"));
+  // The host queues the patch until the next model request. The following item on the same
+  // stream proves it has read the patch. The input log is written before either item is sent.
+  await until(() => f.events.some(e => e.Item?.id.endsWith(":after-patch")));
+  expect(f.seen()).toContain("hold patch");
   f.service.refused.push("/work/b");
   expect((await f.request({ input: [] })).status).toBe(409);
   await until(() => f.events.some(e => e.Item?.id === "patch"));
@@ -1237,6 +1591,17 @@ test("Antigravity refuses a database link and an invalid conversation id", async
   const bytes = f.service.conversation;
   const bad = Buffer.concat([Buffer.from('{"id":"../../outside"}\n'), bytes.subarray(bytes.indexOf(10) + 1)]);
   await expect(conversation.restore(bad)).rejects.toThrow("invalid Antigravity conversation id");
+});
+
+test("OpenCode reports a refused shell tool as failed with its reason and exit code", async () => {
+  const f = await fixture("opencode");
+  f.service.refused.push("/work/one");
+  const { code, output } = await f.command(["bash", "-c", "cd ~ && grep -c 7 /work/one"]);
+  f.send("shell:" + JSON.stringify({ metadata: { exit: code }, content: [{ type: "text", text: output }] }));
+  await until(() => f.events.some(e => e.RunEnded));
+  expect(f.events.find(e => e.Item?.status === "failed")?.Item.kind).toMatchObject({
+    type: "command", exitCode: 125, output: "Command not run: edit conflict /work/one\n",
+  });
 });
 
 test("OpenCode starts the server once, waits for the recorded edit and restores the masked export", async () => {
@@ -1437,6 +1802,25 @@ test("Codex: a model call the service refuses, or that finds no stream or one no
     expect(models(f.service)).toBe(1);
   }
   expect(between.refused).toBe(2);
+});
+
+test("Codex: a draining stream holds retries and new calls until the next stream takes them", async () => {
+  const between = new Between();
+  const f = await fixture("codex", undefined, "key", between);
+  f.send("hold");
+  await until(() => f.seen().includes("hold"));
+  f.service.reply = () => new Response("ok");
+  between.refuse = 1;
+  const retry = f.request(long);
+  await until(() => between.refused === 1);
+  const reply = await between.pauseModels();
+  const next = f.request({ input: [] });
+  await Bun.sleep(400);
+  expect(f.service.requests).toEqual([]);
+  expect(reply).toEqual({ pairs: [], modelsPaused: true });
+  between.join();
+  expect((await Promise.all([retry, next])).map(r => r.status)).toEqual([200, 200]);
+  expect(f.service.requests.sort()).toEqual([JSON.stringify(long), JSON.stringify({ input: [] })].sort());
 });
 
 test("Codex: a model call refused for too long fails in plain words, one given up isn't sent, and one cut in its answer isn't repeated", async () => {

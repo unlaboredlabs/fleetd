@@ -19,7 +19,10 @@ const row = (queue: Partial<NonNullable<PrRow["queue"]>>, checks: "passing" | "p
   queue: { changeId: "X31", state: "ready", length: 1, ...queue },
 });
 
+const rule = "GitHub's rules for main only accept pull requests.";
 it.each([
+  ["on hold", rule, row({ state: "queued", heldFor: "rules", reason: rule })],
+  ["on hold", rule, row({ state: "ready", heldFor: "rules", reason: rule })],
   ["yours to merge", "Ready for you to merge.", row({ heldFor: "person", canMerge: true })],
   ["ready to merge", "Ready, waiting for someone to merge it.", row({ heldFor: "person" })],
   ["waiting for checks", "Reviewed. Waiting for its checks to finish.", row({ heldFor: "person" }, "pending")],

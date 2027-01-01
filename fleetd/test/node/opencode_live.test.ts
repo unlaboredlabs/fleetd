@@ -55,7 +55,7 @@ class Run {
   static at(dir = join(root, `run-${++n}`)): Run {
     return new Run(dir);
   }
-  async start(kind: EndpointKind, address: string, over: Over = {}, env: Record<string, string> = {}): Promise<this> {
+  setup(kind: EndpointKind, address: string, over: Over = {}, env: Record<string, string> = {}) {
     const { model, address: _, ...rest } = over;
     const given = { PATH: process.env.PATH!, HOME: join(this.dir, "home"), TMPDIR: this.dir, ...env };
     const spec = oc.spec({
@@ -76,6 +76,10 @@ class Run {
       connection: { id: "abcdefgh", name: "Stand-in", address, kind, keyHeader: "bearer", hasKey: true, model: { id: "maker/model-1", name: "Model One", context: 131_072, images: true, levels: ["low", "high"], price: { input: 2, output: 10, cacheRead: 0.5 }, ...model } },
       ...rest,
     } as Parameters<typeof oc.spec>[0]);
+    return { spec, given };
+  }
+  async start(kind: EndpointKind, address: string, over: Over = {}, env: Record<string, string> = {}): Promise<this> {
+    const { spec, given } = this.setup(kind, address, over, env);
     const file = join(this.dir, "acp.json");
     writeFileSync(file, JSON.stringify(spec));
     const saved = { ...process.env };
@@ -125,6 +129,30 @@ async function on(kind: EndpointKind, reply: (a: Asked, n: number) => Reply | Pr
     end.stop();
   }
 }
+
+live("a managed shell refusal reaches the model as a tool error, unlike a command that returned 125", async () => {
+  const run = Run.at();
+  const mark = crypto.randomUUID();
+  const reason = "Command not run: edit conflict /work/one";
+  const end = fakeEndpoint("messages", (_, n) => n > 2 ? { text: "Done." } : {
+    tool: "shell", input: { command: `printf '%s' '${n === 1 ? mark : ""}${reason}' >&2; exit 125` },
+  });
+  try {
+    const { spec, given } = run.setup("messages", end.url);
+    for (const [file, text] of Object.entries(oc.settings(spec, { url: end.url, token: KEY }, mark))) {
+      mkdirSync(dirname(join(run.home, file)), { recursive: true });
+      writeFileSync(join(run.home, file), text);
+    }
+    const child = Bun.spawn([bin!, "run", "--model", spec.model, "Try both"], {
+      cwd: run.cwd, env: oc.spawnEnv(given, run.home), stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 20_000,
+    });
+    expect(await child.exited).toBe(0);
+    const results = end.asked.slice(1).map(a => a.body.messages.at(-1).content[0]);
+    expect(results.map(r => [r.type, !!r.is_error])).toEqual([["tool_result", true], ["tool_result", false]]);
+    expect(results[0].content).toContain(reason);
+    expect(results[0].content).not.toContain(mark);
+  } finally { end.stop(); }
+}, 30_000);
 
 for (const kind of KINDS) {
   live(`${kind}: a turn with a tool, its prompt, level, image, tokens and cost`, () =>
@@ -443,6 +471,11 @@ function oldConversation(home: string, dir: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
   db.run(readFileSync(join(import.meta.dir, "opencode-1.19.6.sql"), "utf8").replaceAll("{DIR}", dir));
+  // OpenCode imports in descending id order, in the background. Give it work ahead of OLD so that
+  // session/resume can arrive before OLD has reached session_v2, even on a fast machine.
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 200)
+    INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)
+    SELECT printf('ses_f%025d', i), project_id, slug, directory, title, version, i, i FROM session, n`);
   db.close();
 }
 

@@ -57,10 +57,12 @@ import { locked } from "../leads/start.ts";
 import { requireHostedIdle } from "../machines/own.ts";
 import { change } from "../tasks/slots.ts";
 import { retryDue } from "../tasks/tasks.ts";
+import { mayAdminBot } from "./admin_only.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall, READ_TIMEOUT_MS, unknownMachine } from "./discover.ts";
 import { imageFrom } from "./image.ts";
 import { MachineError } from "./seams.ts";
 import { rebindTrain, train as trainOf } from "../train/records.ts";
+import { choice, keptLandings, landingsShown, setLanding } from "../train/how_lands.ts";
 import { applyUpToDate, readUpToDateIn, upToDateOff } from "../train/up_to_date.ts";
 import { scheduleStep } from "../train/merge.ts";
 import {
@@ -247,7 +249,7 @@ const linkHandle = (l: { linked: boolean; capabilities: readonly string[] } | un
  * workspace's rows alone, at once: none of what only its machine says (its working copies, its computer image, a
  * profile it keeps from before saved sign-ins), which can take seconds.
  */
-async function settingsOf(c: Ctx, r: ProjectRef, repo: ProjectRepo | undefined, repoName?: RepoName, machine = true): Promise<ProjectSettings> {
+async function settingsOf(c: Ctx, caller: Caller, r: ProjectRef, repo: ProjectRepo | undefined, repoName?: RepoName, machine = true): Promise<ProjectSettings> {
   const m = r.machineId;
   // Read every DB fact in one transaction (two parallel waves at most), then run any node reads in parallel with no TX open.
   const loaded = await inTx(c, async (tx) => {
@@ -279,11 +281,15 @@ async function settingsOf(c: Ctx, r: ProjectRef, repo: ProjectRepo | undefined, 
     const checkout = resolvedRepo?.checkout ?? r;
     const isOtherRepo = resolvedRepo !== undefined && !(resolvedRepo.checkout.machineId === r.machineId && resolvedRepo.checkout.projectId === r.projectId);
     const ownRepo = resolvedRepo ?? projectRepos.find((x) => x.checkout.machineId === r.machineId && x.checkout.projectId === r.projectId);
-    const [setupVal, checkoutLinkRow, shared, upToDateKept] = await together(
+    const sharing = sharerRows(tx, r, projectRepos);
+    const [setupVal, checkoutLinkRow, shared, upToDateKept, landing] = await together(
       isOtherRepo && resolvedRepo ? setupIn(tx, r, resolvedRepo.repoId) : Promise.resolve(parseSetup(proj.setup)),
       checkout.machineId === m ? Promise.resolve(linkRow) : c.seams.machines.link(tx, checkout.machineId),
-      mergeShared(tx, r, projectRepos),
+      mergeShared(tx, r, sharing),
       readUpToDateIn(tx, r, proj.merge_mode),
+      choice(c.service).offered
+        ? together(keptLandings(tx, projectRepos), sharing, isHuman(caller) && caller.person && allows(caller, "operate", m) ? mayAdminBot(tx, caller, m) : Promise.resolve(false))
+        : Promise.resolve(undefined),
     );
     return {
       title: proj.data.title ?? r.projectId,
@@ -301,6 +307,8 @@ async function settingsOf(c: Ctx, r: ProjectRef, repo: ProjectRepo | undefined, 
       ownMachinesOnly: proj.own_machines_only === true,
       shared,
       upToDateKept,
+      landing,
+      verifies: (shared?.mode ?? proj.merge_mode) === "verify_after",
     };
   });
 
@@ -322,6 +330,8 @@ async function settingsOf(c: Ctx, r: ProjectRef, repo: ProjectRepo | undefined, 
   if (worktrees) delete worktrees.signinsKept;
   // Only while the bot merges, then verifies: the line under How it merges, as last read (GitHub's read goes beside).
   const upToDate = applyUpToDate(c.service, c.team, r, loaded.upToDateKept);
+  const [landings, sharing, canSet] = loaded.landing ?? [];
+  const landing = landings && landingsShown(c.service, c.team, r, landings, { sharedWith: sharing!.byRepo, canSet: canSet!, verifies: loaded.verifies });
   return {
     machineId: r.machineId,
     projectId: r.projectId,
@@ -332,6 +342,7 @@ async function settingsOf(c: Ctx, r: ProjectRef, repo: ProjectRepo | undefined, 
     mergeRules: loaded.mergeRules,
     ...(upToDate.length > 0 ? { upToDate } : {}),
     ...(loaded.shared ? { mergeShared: loaded.shared } : {}),
+    ...(landing ? { landing } : {}),
     setup: loaded.setup,
     ...(image ? { image } : {}),
     ...(worktrees ? { worktrees } : {}),
@@ -499,17 +510,16 @@ async function setMode(tx: Tx, clock: Clock, r: ProjectRef, mode: MergeMode): Pr
   await announce(tx, clock, r, mode === "verify_after" ? `${title}'s PRs merge, then verify now` : `${title}'s PRs are tested, then merged now`, { mergeMode: mode });
 }
 
+/** The bots `sharerRows` finds, each once, and the titles of those with each repo. */
+type Sharers = { others: { ref: ProjectRef; title: string }[]; firstKey?: string; byRepo: Map<string, string[]> };
 /**
  * The other live bots that hold one of the project's GitHub repos (the hub's `sharers`): never a checkout one of them
  * holds, nor an archived bot. They share that repo's merge train, so its merge mode.
  */
-async function sharerRows(
-  tx: Tx,
-  r: ProjectRef,
-  knownRepos?: ProjectRepo[],
-): Promise<{ others: { ref: ProjectRef; title: string }[]; firstKey?: string }> {
+async function sharerRows(tx: Tx, r: ProjectRef, knownRepos?: ProjectRepo[]): Promise<Sharers> {
   const keys = hostKeysFrom(knownRepos ?? (await repos.of(tx, r)));
-  if (keys.length === 0) return { others: [] };
+  const byRepo = new Map<string, string[]>();
+  if (keys.length === 0) return { others: [], byRepo };
   const rows = await tx<{ machine_id: string; project_id: string; repo_key: string; first_n: string; title: string | null }[]>`
     select r.machine_id, r.project_id, lower(r.repo_key) as repo_key, min(r.n) as first_n, p.data ->> 'title' as title
     from repos r
@@ -532,13 +542,21 @@ async function sharerRows(
     for (const row of rows) {
       if (row.repo_key !== key) continue;
       if (firstKey === undefined) firstKey = key;
+      const repo = repoOfKey(key)!;
+      byRepo.set(repo, [...(byRepo.get(repo) ?? []), row.title ?? row.project_id]);
       const k = `${row.machine_id}/${row.project_id}`;
       if (seen.has(k)) continue;
       seen.add(k);
       others.push({ ref: { machineId: row.machine_id, projectId: row.project_id }, title: row.title ?? row.project_id });
     }
   }
-  return { others, firstKey };
+  return { others, firstKey, byRepo };
+}
+
+/** The bot and every other live one with `repo`, by its name on its host. */
+async function botsWith(tx: Tx, r: ProjectRef, repo: string): Promise<ProjectRef[]> {
+  const its = (await repos.of(tx, r)).filter((x) => x.repoKey && repoOfKey(x.repoKey.toLowerCase()) === repo);
+  return [r, ...(await sharerRows(tx, r, its)).others.map((o) => o.ref)];
 }
 
 export async function sharers(tx: Tx, r: ProjectRef): Promise<ProjectRef[]> {
@@ -630,8 +648,8 @@ export async function adoptSharedMode(tx: Tx, clock: Clock, r: ProjectRef): Prom
  * How it merges while another bot shares one of its repos: that repo's train's mode, the one its PRs go by
  * (./train/lanes.ts `verifying` reads the train's bot), and those bots' titles. Undefined while no other bot does.
  */
-async function mergeShared(tx: Tx, r: ProjectRef, knownRepos?: ProjectRepo[]): Promise<MergeShared | undefined> {
-  const { others, firstKey } = await sharerRows(tx, r, knownRepos);
+async function mergeShared(tx: Tx, r: ProjectRef, sharing: Promise<Sharers> = sharerRows(tx, r)): Promise<MergeShared | undefined> {
+  const { others, firstKey } = await sharing;
   if (others.length === 0) return undefined;
   // No train yet: the bots that had the repo first, whose modes a pick keeps as one.
   const first = others[0]!.ref;
@@ -694,13 +712,14 @@ export async function settingsGet(c: Ctx, caller: Caller, input: ProjectSettings
   requireRole(caller, "read", input.machineId);
   const r = { machineId: input.machineId, projectId: input.projectId };
   // The app shows the bot's settings read-only to a caller `project_settings_set` would refuse.
-  return { settings: await settingsOf(c, r, undefined, input.repo, input.machine !== false), ...(allows(caller, "operate", input.machineId) ? {} : { readOnly: true }) };
+  return { settings: await settingsOf(c, caller, r, undefined, input.repo, input.machine !== false), ...(allows(caller, "operate", input.machineId) ? {} : { readOnly: true }) };
 }
 
 export async function settingsSet(c: Ctx, caller: Caller, input: ProjectSettingsSetInput): Promise<ProjectSettingsSetOutput> {
   const m = input.machineId;
   requireRole(caller, "operate", m);
   const r = { machineId: m, projectId: input.projectId };
+  if (input.landing && !choice(c.service).offered) throw new ToolError("invalid", "How changes land can't be chosen yet.");
   const [project, repo] = await target(c, r, input.repo);
   const { simpleMode, ownMachinesOnly } = input;
   if (ownMachinesOnly !== undefined) {
@@ -713,6 +732,7 @@ export async function settingsSet(c: Ctx, caller: Caller, input: ProjectSettings
     [input.merges, "Who merges"],
     [input.mergeRules, "which PRs merge themselves"],
     [input.mergeMode, "how its PRs merge"],
+    [input.landing, "how its changes land"],
     [input.issueOrders, "whether its GitHub issues open orders"],
     [ownMachinesOnly, "where its agents can run"],
   ];
@@ -788,7 +808,9 @@ export async function settingsSet(c: Ctx, caller: Caller, input: ProjectSettings
     const name = await upToDateOff(c.service, c.team, r, input.upToDateOff);
     await inTx(c, (tx) => announce(tx, c.clock, r, `${name} no longer requires branches to be up to date`, { upToDateOff: name }));
   }
-  const settings = await settingsOf(c, r, repo);
+  // Its repo is looked at on its host before the choice is kept, so with no transaction open either.
+  const landingSaid = input.landing && (await setLanding(c.service, c.team, caller, input.landing, await inTx(c, (tx) => repos.of(tx, r)), (tx, name) => botsWith(tx, r, name)));
+  const settings = await settingsOf(c, caller, r, repo);
   let next = "New tasks of the bot use these settings.";
   if (input.avatarShape !== undefined && input.avatarColor === undefined && input.setup === undefined && input.title === undefined) {
     next = `Its bot is a ${input.avatarShape} on every device now.`;
@@ -803,7 +825,7 @@ export async function settingsSet(c: Ctx, caller: Caller, input: ProjectSettings
   else if (input.setup !== undefined && !isEmptySetup(input.setup) && !(await linkOf(c, m)).can(CAP_WORKTREE_SETUP)) {
     next = `New tasks of the bot use these settings. ${m}'s node is too old to run setup commands: update fleetd there.`;
   }
-  return { settings, next };
+  return { settings, next: landingSaid ?? next };
 }
 
 export async function envSet(c: Ctx, caller: Caller, input: ProjectEnvSetInput): Promise<ProjectEnvSetOutput> {

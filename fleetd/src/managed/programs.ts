@@ -35,10 +35,10 @@ export async function ensureProgram(name: "claude" | "codex" | "antigravity" | "
 
 // Google's linux_amd64 release, pinned independently of the auto-updater's current manifest.
 const agy = {
-  version: "1.6.4",
-  url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz",
-  archive: "67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0",
-  binary: "043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9",
+  version: "1.6.7",
+  url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz",
+  archive: "5b977614001ccb9463753b89073c78ad2a38cb1f28f411512f9f1764e8d7f597",
+  binary: "aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6",
 };
 const claudeUrl = `${CLAUDE_DOWNLOADS}/${TESTED}/linux-x64/claude`;
 

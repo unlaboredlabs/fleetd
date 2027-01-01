@@ -58,6 +58,7 @@ import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, wri
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseRollout, percentAt, STAGES, type Rollout, type RolloutBuild } from "../../fleetd/src/update/rollout.ts";
+import { versionCmp } from "../../fleetd/src/update/version.ts";
 import { httpStatus, transient } from "../../fleetd/src/hub/train/github.ts";
 import { cloudPulls, packageOf, parsePhoneRollout, phoneMoving, PLATFORMS as PHONE_PLATFORMS, prunePhone, served, servedText, updateOf, writeServed, type CloudErrors, type PhoneRollout, type PhoneUpdate } from "./phone-rollout.ts";
 
@@ -536,12 +537,19 @@ const OWN = process.env.GITHUB_REPOSITORY === "unlaboredlabs/fleetd";
 const SIGNED_TRIES = 3;
 /** Edge's rollout while it has no rollout.signed: a fork's rollout.json, or nothing listed where there is none. In
  * fleetd's own repo a rollout.json is never read in its place, so nothing but what an earlier run signed is signed
- * again: the run waits for the signed file, and stops when it doesn't come. */
+ * again: the run waits for the signed file, has the last one put back where a killed write left it under its old name
+ * (replace.sh; not in a dry run), and stops when there is none. */
 function unsigned(): Rollout {
   const plain = readJson<Rollout | undefined>("rollout.json", parseRollout, undefined);
   if (plain === undefined || !OWN || dryWritten.has("rollout.json")) return plain ?? { builds: [] };
   for (let n = 0; n < SIGNED_TRIES; n++) {
     Bun.sleepSync(SETTLE_MS);
+    const signed = readSigned();
+    if (signed !== undefined) return signed;
+  }
+  if (!DRY) {
+    const mended = spawnSync(REPLACE, ["--mend", TAG], { encoding: "utf8" });
+    console.log(`${mended.stdout}${mended.stderr}`.trim());
     const signed = readSigned();
     if (signed !== undefined) return signed;
   }
@@ -831,6 +839,9 @@ async function add(): Promise<void> {
       const listed = r.builds.find((b) => b.build === build);
       if (listed !== undefined && listed.commit !== commit) throw new Error(`${build} is already listed as ${listed.commit}'s build, not ${commit}'s`);
       if (listed !== undefined) return false;
+      // publish.sh gives way to a newer build before it comes here. The list has its newest build first, for good.
+      const newer = r.builds.find((b) => !DAY_NUMBERED_BUILD.test(b.build) && versionCmp(b.build, build) === 1);
+      if (newer !== undefined) throw new Error(`${newer.build} is listed, which is newer than ${build}: an older build is never listed after it`);
       const since = r.builds[0]?.commit;
       const fresh: { commit: string; subject: string; areas?: string[] }[] = [];
       for (const c of changes) {

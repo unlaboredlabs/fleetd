@@ -99,7 +99,7 @@ export function tailOf(text: string, max: number): string {
 /** What `renderTaskPrompt` reads. */
 export type PromptInput = {
   task: Task;
-  git?: GitTools;
+  git?: GitTools | "fleetd";
   projectTitle: string;
   /** Absent while the workstream is a draft. */
   brief?: Brief;

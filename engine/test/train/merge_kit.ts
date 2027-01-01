@@ -20,7 +20,7 @@ import { forgetRules } from "../../src/train/merge.ts";
 import { GithubRateLimited, GithubUnavailable, type HeadRun, MERGE_MODE, type Pull, type RepoFile, REVIEW_TASKS, type TrainGithub, WHO_MERGES } from "../../src/train/host.ts";
 import { leadCalls } from "../../src/train/lead_calls.ts";
 import { AREAS, database, instance, key, project, socket, type TestDb, team } from "../harness.ts";
-import { drain, ownTests, planned, simulated } from "./standin.ts";
+import { allowLanding, drain, ownTests, planned, simulated } from "./standin.ts";
 
 export const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
 export const sha = (c: string, n: number) => `${c}${String(n).padStart(39, "0")}`;
@@ -32,6 +32,7 @@ export const diffOf = (n: number) => `diff --git a/f${n}.ts b/f${n}.ts\nindex 1.
 /** GitHub as the stand-in holds it, per team: each PR, the PR each head belongs to, the checks on a head, what was done. */
 type Hub = {
   pulls: Map<number, Pull>;
+  readMerged?: TrainGithub["pull"];
   heads: Map<string, number>;
   diffOnMain?: string;
   runs: Map<string, CheckRun[]>;
@@ -131,6 +132,8 @@ const answers: TrainGithub = {
   pull: async (_s, t, _repo, n) => {
     hubOf(t).pullsRead.push(n);
     const pull = structuredClone(hubOf(t).pulls.get(n)!);
+    const read = hubOf(t).readMerged;
+    if (pull.merged && read) return read(_s, t, _repo, n);
     pull.base.repo ??= { default_branch: "main" };
     return pull;
   },
@@ -247,6 +250,7 @@ const answers: TrainGithub = {
     h.branchPrs.set(head, n);
     return n;
   },
+  reopen: async () => { throw new Error("unexpected reopen"); },
   close: async (_s, t, _repo, n, comment) => {
     const h = hubOf(t);
     if (h.closeFails) throw new GithubError("GitHub refused (403): Resource not accessible by integration", 403);
@@ -364,6 +368,7 @@ export function setup() {
     const areas = AREAS.map((area) => (area.name === "train" ? trainArea(deps) : area.name === "tasks" ? merged : area));
     one = await instance(db, "one", { clock, areas });
     two = await instance(db, "two", { clock, areas });
+    allowLanding(one, two);
   });
   afterAll(async () => {
     await Promise.all([one.stop(), two.stop()]);

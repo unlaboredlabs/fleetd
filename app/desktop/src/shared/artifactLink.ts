@@ -21,6 +21,7 @@ export const usedIn = (data: unknown, key: string): "read" | "entered" | undefin
 };
 
 export const ARTIFACT_SAVE = "fleetdArtifactSave";
+export const ARTIFACT_IMAGE = "fleetdArtifactImage";
 
 /** The largest file a page may save. */
 export const PAGE_FILE_MAX = 64_000_000;
@@ -28,13 +29,20 @@ export const PAGE_FILE_TOO_BIG = "It’s over 64 MB.";
 export const PAGE_FILE_UNREADABLE = "The page made a file that can’t be read.";
 
 /** The file a frame's message hands over with the page's `key`: the name the page gave it, and its bytes, as a Blob or a data: URL. */
-export const saveOf = (data: unknown, key: string): { readonly name: string; readonly file: Blob | string } | undefined => {
+export const saveOf = (data: unknown, key: string, kind: typeof ARTIFACT_SAVE | typeof ARTIFACT_IMAGE = ARTIFACT_SAVE): { readonly name: string; readonly file: Blob | string } | undefined => {
   if (typeof data !== "object" || data === null) return undefined;
-  const { [ARTIFACT_SAVE]: saved, key: carried } = data as Record<string, unknown>;
+  const { [kind]: saved, key: carried } = data as Record<string, unknown>;
   if (carried !== key || typeof saved !== "object" || saved === null) return undefined;
   const { name, file } = saved as Record<string, unknown>;
   if (typeof name !== "string" || !(typeof file === "string" || file instanceof Blob)) return undefined;
   return { name, file };
+};
+
+/** A null picture means the frame couldn't draw the decoded image at its original size. */
+export const imageOf = (data: unknown, key: string): ReturnType<typeof saveOf> | null => {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { [ARTIFACT_IMAGE]: image, key: carried } = data as Record<string, unknown>;
+  return carried === key && image === null ? null : saveOf(data, key, ARTIFACT_IMAGE);
 };
 
 /** What a data: URL holds, as a browser reads it; undefined for one it can't. */

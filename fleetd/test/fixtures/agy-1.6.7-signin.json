@@ -1,7 +1,7 @@
 {
   "agentInfo": {
     "name": "Antigravity ACP Server",
-    "version": "1.6.4"
+    "version": "1.6.7"
   },
   "configOptions": [
     {
@@ -13,35 +13,35 @@
       "options": [
         {
           "value": "gemini-4-neon",
-          "name": "Gemini 4 Neon"
+          "name": "Gemini Neon"
         },
         {
           "value": "gemini-4-carbon",
-          "name": "Gemini 4 Carbon"
+          "name": "Gemini Carbon"
+        },
+        {
+          "value": "gemini-helium",
+          "name": "Gemini Helium"
         },
         {
           "value": "gemini-4-hydrogen",
-          "name": "Gemini 4 Hydrogen"
+          "name": "Gemini Hydrogen"
         },
         {
-          "value": "gemini-4-argon",
-          "name": "Gemini 4 Argon"
+          "value": "gemini-pro-orchestrator-neon",
+          "name": "Orchestrator (Neon)"
         },
         {
-          "value": "gemini-3.8-flash",
-          "name": "Gemini 3.8 Flash"
+          "value": "gemini-pro-orchestrator",
+          "name": "Orchestrator (Carbon)"
         },
         {
-          "value": "gemini-3.7-flash",
-          "name": "Gemini 3.7 Flash"
+          "value": "claude-opus-5-5",
+          "name": "Claude Opus 5.5"
         },
         {
-          "value": "gemini-3.6-flash",
-          "name": "Gemini 3.6 Flash"
-        },
-        {
-          "value": "gemini-3.1-pro",
-          "name": "Gemini 3.1 Pro"
+          "value": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5"
         }
       ]
     },
@@ -86,6 +86,11 @@
           "value": "accept-edits",
           "name": "Accept edits",
           "description": "Approve file edits in the workspace without asking."
+        },
+        {
+          "value": "auto",
+          "name": "Auto",
+          "description": "Approve edits and safe commands; ask before irreversible actions."
         },
         {
           "value": "plan",

@@ -3,14 +3,14 @@
 // the file stands for a disk that never answers.
 import { Database } from "bun:sqlite";
 import { expect, jest, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LeadRelay } from "../../src/node/lead/index.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { NodeStore } from "../../src/node/sessions/store.ts";
 import type { RunInfo, SessionSummary, ThreadItem, ThreadMessage } from "../../src/node/sessions/types.ts";
 import { refusal, tempHome } from "../helpers.ts";
-import { gitRepo, hubCalls, sessionConfig } from "./session-kit.ts";
+import { gitRepo, hubCalls, procAlive, sessionConfig, until } from "./session-kit.ts";
 
 const at = "2026-12-25T06:30:00.000Z";
 const message = (id: string) => ({ id, role: "user", text: `said ${id}`, createdAt: at }) as ThreadMessage;
@@ -473,3 +473,94 @@ test("an agent's call goes behind the start of the turn it is made in while the 
     home.done();
   }
 });
+
+test("claude_login_code answers behind the runner_info event its reprobe queued while the disk is busy", async () => {
+  const home = tempHome();
+  const nodeDir = join(home.dir, "node");
+  const binDir = join(home.dir, "bin");
+  mkdirSync(nodeDir, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const putBin = (name: string, body: string) => {
+    const file = join(binDir, name);
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+  };
+  putBin(
+    "claude",
+    `case "$*" in
+  "auth login") echo "Open https://claude.ai/oauth/authorize?code=true&client_id=x&state=s"; printf "Paste code here if prompted > "; read -r code; : > "$HOME/signed-in"; echo "Login successful" ;;
+  *--input-format*) read -r _; [ -e "$HOME/signed-in" ] && account='"tokenSource":"claude.ai","subscriptionType":"max"'
+    echo '{"type":"control_response","response":{"subtype":"success","request_id":"fleetd-probe-1","response":{"account":{'"$account"'}}}}'; cat >/dev/null ;;
+  *) echo "2.1.358 (Claude Code)" ;;
+esac`,
+  );
+  putBin("npm", "exit 1");
+
+  type InFrame = { t: string; id?: string; ok?: boolean; event?: { type?: string; login?: string } };
+  const frames: InFrame[] = [];
+  let peer: { send(text: string): void } | undefined;
+  const server = Bun.serve({
+    port: 0,
+    fetch: (req, s) => (s.upgrade(req) ? undefined : new Response("no", { status: 400 })),
+    websocket: {
+      open: (ws) => void ws.send(JSON.stringify({ t: "challenge", nonce: "nonce-1" })),
+      message(ws, data) {
+        if (typeof data !== "string") return;
+        const frame = JSON.parse(data) as InFrame;
+        if (frame.t === "hello") {
+          peer = ws;
+          ws.send(JSON.stringify({ t: "welcome", hubId: "fleetd-team", protocol: 1, capabilities: [] }));
+          ws.send(JSON.stringify({ t: "session_call", id: "sub", call: { op: "subscribe", after: 0 } }));
+          return;
+        }
+        frames.push(frame);
+      },
+    },
+  });
+  const url = `http://127.0.0.1:${server.port}`;
+  const src = join(import.meta.dir, "../../src/node/index.ts");
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+    globalThis.fetch = async () => { throw new Error("no downloads in tests"); };
+    const { startNode } = await import(${JSON.stringify(src)});
+    const running = await startNode(${JSON.stringify(nodeDir)}, ${JSON.stringify({ hub: url, machineId: "devbox", name: "devbox", enrolled: true })});
+    process.on("SIGTERM", async () => { await running.stop(); process.exit(0); });
+    process.exit(await running.done);
+  `,
+    ],
+    { env: { HOME: home.dir, TMPDIR: home.dir, PATH: `${binDir}:/usr/bin:/bin` }, stdout: "ignore", stderr: "pipe" },
+  );
+  let free: (() => void) | undefined;
+  try {
+    await until("initial runner_info", () => frames.some((f) => f.t === "machine_event" && f.event?.type === "runner_info" && f.event.login === "logged_out") || undefined, 15_000);
+    peer!.send(JSON.stringify({ t: "node_action", id: "start", action: "claude_login" }));
+    await until("claude_login started", () => frames.find((f) => f.t === "node_action_result" && f.id === "start" && f.ok === true), 10_000);
+
+    frames.length = 0;
+    free = holdFile(join(nodeDir, "sessions.sqlite"));
+    peer!.send(JSON.stringify({ t: "node_action", id: "finish", action: "claude_login_code", code: "ok-code" }));
+    await until("claude auth login finished", () => existsSync(join(home.dir, "signed-in")) || undefined, 10_000);
+    // Give reprobe() time to finish and queue both runner_info and node_action_result.
+    await Bun.sleep(400);
+    const relevant = () => frames.filter((f) => (f.t === "node_action_result" && f.id === "finish") || (f.t === "machine_event" && f.event?.type === "runner_info"));
+    const whileHeld = relevant();
+    free();
+    free = undefined;
+
+    await until("both frames after disk frees", () => (relevant().length >= 2 ? true : undefined), 10_000);
+    expect(whileHeld).toEqual([]);
+    expect(relevant().map((f) => (f.t === "machine_event" ? `runner_info:${f.event?.login}` : f.t))).toEqual(["runner_info:logged_in", "node_action_result"]);
+  } finally {
+    free?.();
+    if (procAlive(child.pid)) process.kill(child.pid, "SIGTERM");
+    await Promise.race([child.exited, Bun.sleep(2_000)]).then(() => {
+      if (procAlive(child.pid)) process.kill(child.pid, "SIGKILL");
+    });
+    await child.exited;
+    server.stop(true);
+    home.done();
+  }
+}, 30_000);

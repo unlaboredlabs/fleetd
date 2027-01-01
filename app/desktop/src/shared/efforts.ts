@@ -6,7 +6,7 @@
 // - Claude, through Claude Code's `--effort` (https://code.claude.com/docs/en/model-config, "Adjust effort level"):
 //   Fable, and Opus, Sonnet and Haiku from 5 on and Opus 4.7 and 4.8, take all five; Opus 4.6 and Sonnet 4.6 all but
 //   xhigh; any older Claude model (Haiku 4.5, Sonnet 4.5 and the like, which a workspace's API key lists) none.
-// - Gemini, through `agy acp`'s `thought_level`: Gemini 4 Neon and Hydrogen take low to xhigh, Argon, Carbon and
+// - Gemini, through `agy acp`'s `thought_level`: Neon, Helium and Hydrogen take low to xhigh, Argon, Carbon and
 //   3.8 Flash low to high; none has a `max` (https://aistudio.google.com/docs/thinking). A Claude model through
 //   agy takes low to high.
 // - OpenAI, through the Codex app-server turn’s `effort` field: low to max.
@@ -20,9 +20,9 @@ const UP_TO_HIGH: Effort[] = ["low", "medium", "high"];
 const UP_TO_XHIGH: Effort[] = ["low", "medium", "high", "xhigh"];
 
 /** Antigravity's Gemini models that think past `high`; any other it runs stops at `high`. */
-const GEMINI_XHIGH = ["gemini-4-neon", "gemini-4-hydrogen"];
+const GEMINI_XHIGH = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"];
 
-/** Claude Code's levels on Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
+/** Grok 5 Beta, Opus 4.6 and Sonnet 4.6: no xhigh (it runs as high there). */
 const NO_XHIGH: Effort[] = ["low", "medium", "high", "max"];
 
 /** The levels `model` (a profile's model: `claude-…`, `gemini-…`, `antigravity/…`, `gpt-…`, `openai/…`, any of them
@@ -32,6 +32,7 @@ export function effortsOf(model: string): Effort[] {
   if (isConnectionModel(model)) return EFFORTS;
   if (model.startsWith("grok-") || model.startsWith("xai/")) {
     const id = model.replace(/^xai\//u, "");
+    if (id === "grok-5-beta") return NO_XHIGH;
     if (id === "grok-4.7" || id === "grok-4.6") return UP_TO_XHIGH;
     if (id === "grok-4.5") return UP_TO_HIGH;
     if (id === "grok-4.3") return ["low", "medium"];

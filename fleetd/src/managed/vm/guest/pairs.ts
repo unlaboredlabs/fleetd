@@ -18,10 +18,12 @@
 //
 // All agents' files belong to that one user: an agent's files are apart from another's because no box is shown
 // them, not by their owner.
-import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BOX_USER, HOME_IN_BOX, MODEL_PORT, OUTPUT_IN_BOX, PROGRAM_IN_BOX, TOOLS_IN_BOX, WEB_PORT, workInBox, type Files, type Make, type Pair, type Where } from "../pair.ts";
 import { DATA, GROUPS, RUN, SHELL, STARTER, TOOL, TOOLS, capture, run, spec, type Machine } from "./machine.ts";
+import { Disks } from "./disk.ts";
 import { guard } from "./seccomp.ts";
 import { serveWeb } from "./web.ts";
 
@@ -107,7 +109,29 @@ const ungroup = (group: string) => {
   rmdirSync(group);
 };
 
+/** Disk operations can wait seconds for writeback. They never hold up the machine's stream. */
+async function tool(...argv: string[]): Promise<string> {
+  const child = Bun.spawn([`${TOOL}/${argv[0]}`, ...argv.slice(1)], { stdio: ["ignore", "pipe", "pipe"], env: {} });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  if (code !== 0) throw new Error(`${argv[0]}: ${err.trim() || `exit ${code}`}`);
+  return out.trim();
+}
+
+/** Parallel starts can briefly report a busy mount after losetup. Keep the same device for all four retries. */
+export async function mountDisk(device: string, mount: string, runTool = tool): Promise<void> {
+  for (let delay = 60; ; delay *= 2) {
+    try {
+      await runTool("mount", "-t", "ext4", "-o", "nosuid,nodev,noatime,discard", device, mount);
+      return;
+    } catch (error) {
+      if (delay > 480 || !(error instanceof Error) || !error.message.includes("already mounted or mount point busy")) throw error;
+      await Bun.sleep(delay);
+    }
+  }
+}
+
 export type Pairs = {
+  disks: Disks;
   /** Makes an agent's pair, with a new, empty disk. Throws when it has one, or when its `fill` throws. */
   make(make: Make): Promise<Pair>;
   get(agent: string): Pair | undefined;
@@ -122,6 +146,7 @@ export type Pairs = {
 
 /** Once per machine, after `boot`. Whatever a machine that stopped hard left of its agents is cleared here. */
 export function pairs(machine: Machine): Pairs {
+  const disks = new Disks();
   const made = new Map<string, Pair>();
   const numbers = new Set<number>();
 
@@ -245,10 +270,12 @@ export function pairs(machine: Machine): Pairs {
     const firsts: First[] = [];
     let device = "";
     let ended: Promise<void> | undefined;
+    let emptied = order.emptied;
     let web: Awaited<ReturnType<typeof serveWeb>> | undefined;
 
     const clear = async () => {
       web?.close();
+      web = undefined;
       // Everything of the agent that runs is in its group: the boxes' first processes too, and a box ends with its.
       if (existsSync(group)) {
         writeFileSync(`${group}/cgroup.kill`, "1");
@@ -262,26 +289,41 @@ export function pairs(machine: Machine): Pairs {
       await until(() => !existsSync(`/sys/class/net/${cable}`), `the cable of agent ${agent}`);
       // The next box on a cable of this number isn't let in anywhere this one was.
       network.capture(false);
-      await order.emptied?.();
+      await emptied?.();
+      emptied = undefined;
       if (device) {
-        // A box that is just going may still hold the disk for a moment.
-        await until(() => Bun.spawnSync([`${TOOL}/umount`, mount], { env: {} }).exitCode === 0 || !readFileSync("/proc/mounts", "utf8").includes(` ${mount} `), `the disk of agent ${agent}`);
-        run([`${TOOL}/losetup`, "-d", device]);
-        await until(() => !existsSync(`/sys/block/${device.slice(5)}/loop/backing_file`), `the disk of agent ${agent}`);
+        disks.unmount(mount);
+        if (readFileSync("/proc/mounts", "utf8").includes(` ${mount} `)) await tool("umount", mount);
+        await tool("losetup", "-d", device);
+        device = "";
       }
-      for (const path of [disk, mount, own]) rmSync(path, { recursive: true, force: true });
+      for (const path of [disk, mount, own]) await rm(path, { recursive: true, force: true });
       numbers.delete(number);
       made.delete(agent);
     };
 
+    // A caller can give up on the answer, but the machine must finish. The agent's turn (./agents.ts)
+    // stays held so a late cleanup can never remove a newer pair of the same name.
+    const finish = async () => {
+      for (let delay = 50; ; delay = Math.min(delay * 2, 1000)) {
+        try {
+          return await clear();
+        } catch (error) {
+          if (delay === 50) console.warn(`retrying cleanup of ${agent}: ${error}`);
+          await Bun.sleep(delay);
+        }
+      }
+    };
+
     try {
       // The disk: a file as big as the agent may fill, which takes room only as it is filled.
-      writeFileSync(disk, "", { mode: 0o600 });
-      truncateSync(disk, order.diskGb * 2 ** 30);
-      run([`${TOOL}/mkfs.ext4`, "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk]);
+      await writeFile(disk, "", { mode: 0o600 });
+      await truncate(disk, order.diskGb * 2 ** 30);
+      await tool("mkfs.ext4", "-q", "-F", "-m", "1", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", disk);
       folder(mount, 0o700);
-      device = run([`${TOOL}/losetup`, "--find", "--show", "--direct-io=on", disk]).trim();
-      run([`${TOOL}/mount`, "-t", "ext4", "-o", "nosuid,nodev,noatime", device, mount]);
+      device = await tool("losetup", "--find", "--show", "--direct-io=on", disk);
+      await mountDisk(device, mount);
+      disks.mount(mount, disk, device);
       rmSync(`${mount}/lost+found`, { recursive: true, force: true });
       folder(mount, 0o700);
       for (const dir of [files.layer, files.dir]) folder(dir, 0o755);
@@ -415,7 +457,10 @@ export function pairs(machine: Machine): Pairs {
           await until(() => !populated(cgroup), `processes of agent ${agent}`);
         },
       });
-      const start = (where: Where) => [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      const start = (where: Where) => {
+        disks.active();
+        return [...(where.tty ? [["session"]] : []), ["user", BOX_USER.uid, BOX_USER.gid], ["cwd", where.cwd ?? work]];
+      };
       const pair: Pair = {
         agent,
         files,
@@ -459,15 +504,15 @@ export function pairs(machine: Machine): Pairs {
           },
         },
         stands: () => firsts.every((first) => first.stands),
-        end: () => (ended ??= clear()),
+        end: () => (ended ??= finish()),
       };
       made.set(agent, pair);
       return pair;
     } catch (error) {
-      await clear().catch(() => {});
+      await finish();
       throw error;
     }
   };
 
-  return { make, guarded, get: (agent) => made.get(agent), all: () => [...made.values()] };
+  return { disks, make, guarded, get: (agent) => made.get(agent), all: () => [...made.values()] };
 }

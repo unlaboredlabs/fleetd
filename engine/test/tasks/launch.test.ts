@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { Task } from "fleetd/contracts";
 import { NodeCommandError } from "fleetd/hub/link/commands";
+import { branchFor } from "fleetd/hub/tasks/render";
 import { CHECKER_PROMPT, CHECKER_TOOLS } from "fleetd/hub/reviews/screens_rules";
 import { CAP_CLAUDE_ACCOUNTS, CAP_DETACHED, CAP_MODEL_ACCOUNTS, CAP_OPENCODE, CAP_REPO_ACCESS, CAP_SYSTEM_PROMPT, CAP_USAGE_TAGS, CAP_WORKTREE_SETUP } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -27,6 +28,7 @@ import { FLUSH_JOB } from "../../src/tasks/queue/queue.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
 import { seams, starts } from "../../src/tasks/launch.ts";
 import { RETRY } from "../../src/tasks/tasks.ts";
+import { handIn } from "../../src/train/own.ts";
 import { NO_GITHUB } from "../../src/train/host.ts";
 import { writerWithoutCi } from "../../src/train/no_ci.ts";
 import { waiting } from "../train/standin.ts";
@@ -314,6 +316,26 @@ test("the instance that started a task is killed in the middle of its launch: th
     m.node.close();
   } finally {
     killed.remove();
+  }
+});
+
+test("a writer with a direct change keeps backups paused on a fresh session even in a PR repo", async () => {
+  const team = await a("handed-in");
+  const machine = await online(team, 0, agent(), { capabilities: [CAP_SYSTEM_PROMPT] });
+  try {
+    await live(team, one);
+    const task = await team.add("Already submitted");
+    const branch = branchFor(undefined, task.taskId, task.title);
+    await whole(one.service.db, team.id, async tx => {
+      await bindWork(tx, team.projectRef, { repoKey: "github.com/acme/app", base: "main" }, NOW);
+      await repos.ensureOwn(tx, team.projectRef);
+      await tx`update tasks set data = data || ${{ branch }}::jsonb where data ->> 'taskId' = ${task.taskId}`;
+      await handIn(tx, { repo: "acme/app", branch, base: "main", title: task.title, body: "Ready", taskId: task.taskId, draft: false }, NOW);
+    });
+    expect(await starts(one.service).start(team.id, task.taskId)).toMatchObject({ state: "running" });
+    expect(launches(machine).at(-1)?.workspace).toMatchObject({ type: "worktree", branch, stopAutoPush: true });
+  } finally {
+    machine.node.close();
   }
 });
 

@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { ChatMessage, PrQueue } from "fleetd/contracts";
+import type { ChatMessage, PrGetOutput, PrQueue } from "fleetd/contracts";
 import { approvalNote, HELD, PEOPLE } from "fleetd/hub/train/notes";
 import { add, chatStates, state as chatStateOf } from "../../src/chat/messages.ts";
 import { key, mcpClient } from "../harness.ts";
@@ -34,6 +34,7 @@ async function presser(teamId: string, role: "read" | "operate" | "admin", perso
   const client = await mcpClient([one.httpPort, two.httpPort], team!.name, secret);
   return {
     press: async (number: number) => await client.call<{ asked?: true; refused?: { code: string; message: string } }>("pr_merge", { repo: "acme/web", number }),
+    detail: (number: number) => client.call<PrGetOutput>("pr_get", { repo: "acme/web", number }),
     queue: async (number: number) => (await client.call<{ pr: { queue?: PrQueue } }>("pr_get", { repo: "acme/web", number })).pr.queue,
   };
 }
@@ -41,7 +42,7 @@ async function presser(teamId: string, role: "read" | "operate" | "admin", perso
 ownTest("the chat says once that a change is ready, and one press merges it in the person's name", async ({ a }) => {
   const h = hubOf(a);
   await peopleMerge(a);
-  pr(a, 70, { title: "Add a `sign-up` page" });
+  pr(a, 70, { title: "Add a `sign-up` page", body: "In plain words: Visitors can now sign up by themselves.\n\nAdds the page." });
   const dana = await presser(a, "operate", "p_dana");
   const id = await reviewed(a, 70);
   // Reviewed, its checks not in: nothing is said and there is nothing to press.
@@ -55,7 +56,7 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
   for (let i = 0; i < 3; i++) await settle(a);
   const [said, ...again] = await saidReady(a);
   expect(again).toEqual([]);
-  expect(said!.text).toContain("“Add a sign-up page” is ready to merge: it passed review and its checks.");
+  expect(said!.text).toStartWith("Visitors can now sign up by themselves.\n\n“Add a sign-up page” is ready to merge: it passed review and its checks.");
   // The card the apps draw the button on, and no answer to anyone's message.
   expect(said!.parts?.some((p) => p.block?.kind === "pr" && p.block.number === 70)).toBe(true);
   expect((said as { addressed?: string[] }).addressed).toEqual([]);
@@ -71,6 +72,7 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
 
   // Only a person who may operate the bot is offered it, and only they can press it.
   expect(await dana.queue(70)).toMatchObject({ canMerge: true });
+  expect((await dana.detail(70)).can).toContain("merge");
   for (const [role, person] of [["read", "p_dana"], ["operate"], ["admin"]] as const) {
     const who = await presser(a, role, person);
     expect((await who.queue(70))?.canMerge).toBeUndefined();
@@ -94,12 +96,16 @@ ownTest("the chat says once that a change is ready, and one press merges it in t
   for (let i = 0; i < 4; i++) await settle(a);
   expect(await change(a, id)).toMatchObject({ state: "merged" });
   expect(h.merges).toEqual([`#70 at ${sha("a", 70)}`]);
+  // Its lead hears what is different now with the merge.
+  const told = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${a}`;
+  expect(told.filter((r) => r.text.includes("#70 merged") && r.text.endsWith("In plain words, from its writer: Visitors can now sign up by themselves."))).toHaveLength(1);
   expect(await saidReady(a)).toHaveLength(1);
   expect(await needsYou(a)).toBe(false);
 
   // The record says who pressed, and whom it was merged for.
   const [merged] = await db.admin<{ data: unknown }[]>`select data -> 'data' as data from events where team_id = ${a} and type = 'pr.merged'`;
   expect(merged!.data).toMatchObject({ askedBy: by });
+  expect((await dana.detail(70)).record?.checks).toEqual([{ name: "check", result: "success", sha: sha("a", 70) }]);
   const lines = await db.admin<{ summary: string; person_id: string | null }[]>`select summary, person_id from audit_log where team_id = ${a} and outcome = 'ok' order by n`;
   expect(lines).toContainEqual({ summary: "Pressed Merge on acme/web#70", person_id: by.personId });
   expect(lines).toContainEqual({ summary: "Merged #70 into acme/web", person_id: by.personId });

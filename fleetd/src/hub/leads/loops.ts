@@ -35,7 +35,7 @@ import { store } from "../store/hub_store.ts";
 import { isoMs, nowMs } from "../store/time.ts";
 import { TaskRecords } from "../tasks/records.ts";
 import { taskResultLines } from "../tasks/render.ts";
-import { providerOf as unansweredBy, unansweredWaitMs } from "../tasks/recovery.ts";
+import { managedFailure, providerOf as unansweredBy, unansweredWaitMs } from "../tasks/recovery.ts";
 import { trainDigest } from "../train/index.ts";
 import { capacityLost, stopIn } from "../usage/classify.ts";
 import { stoppedNow } from "../usage/stopped.ts";
@@ -457,10 +457,11 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
       return;
     }
     if (found.end.kind === "own") {
-      const failure = e.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown } } | undefined;
+      const failure = e.data as { reason?: unknown; runId?: unknown; model?: unknown; error?: { class?: unknown; message?: unknown } } | undefined;
       const model = typeof failure?.model === "string" ? failure.model : undefined;
       // Its provider failed, or went silent until the watchdog stopped the turn (which names the model only then).
-      const noAnswer = failure?.error?.class === "overloaded" || failure?.error?.class === "network" || (failure?.reason === "stalled" && model !== undefined);
+      const managed = managedFailure(failure?.error?.message, failure?.error?.class);
+      const noAnswer = managed || failure?.error?.class === "overloaded" || failure?.error?.class === "network" || (failure?.reason === "stalled" && model !== undefined);
       const carries = noAnswer || !carriedOn.has(key);
       const lost = unanswered.get(key);
       const n = (lost?.n ?? 0) + 1;
@@ -521,7 +522,7 @@ export function start(hub: Hub, o: { sleep?: Sleep } = {}): void {
         void beginRecovery(hub, found.project, { thread, runId, carries }, found.end.text).then(async (trigger) => {
           if (!trigger) return;
           // While its node tried again the chat's status said so; once a spell, that nothing is asked of the person.
-          if (first) chat(hub).activity(found.project, { kind: "lead", tone: "warning", label: unansweredLine(unansweredBy(model, (m) => servedBy(hub, m))), source: `lead_unanswered:${runId}` });
+          if (first) chat(hub).activity(found.project, { kind: "lead", tone: "warning", label: unansweredLine(managed ? undefined : unansweredBy(model, (m) => servedBy(hub, m))), source: `lead_unanswered:${runId}` });
           // The node tries for an hour before a run fails; from the second on it waits too, should they fail at once.
           else await sleep(unansweredWaitMs(Math.max(n - 1, 1)));
           if (!hub.shutdown.signal.aborted) area.wakes.trigger(found.project, trigger);

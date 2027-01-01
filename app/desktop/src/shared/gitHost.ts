@@ -1,6 +1,25 @@
 // The apps use the same pure repo and link helpers as the hub and node.
-import { hostOf, HOSTS, nameOf, prLink, repoToAdd, pathOf, repoOfKey, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
-export { hostOf, HOSTS, nameOf, pathOf, prLink, webHostOf, prUrl, repoKeyOf, repoOfKey, runUrl, shortRemote, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
+import { changeLabel, hostOf, HOSTS, nameOf, prLink, repoToAdd, pathOf, repoOfKey, type HostFacts } from "../../../../fleetd/src/shared/git_host.ts";
+export {
+  changeLabel,
+  changeRef,
+  hostOf,
+  HOSTS,
+  isOwn,
+  nameOf,
+  ownNumber,
+  parsePrUrl,
+  pathOf,
+  prLabel,
+  prLink,
+  webHostOf,
+  prUrl,
+  repoKeyOf,
+  repoOfKey,
+  runUrl,
+  shortRemote,
+  type HostFacts,
+} from "../../../../fleetd/src/shared/git_host.ts";
 
 /** Display only. Keep the whole repo in routes, tool inputs and keys. */
 export function repoText(repo: string, suffix = ""): string {
@@ -9,6 +28,21 @@ export function repoText(repo: string, suffix = ""): string {
 }
 
 export const shortRef = (repo: string, suffix = "") => hostOf(repo).id === "github" ? nameOf(repo) + suffix : repoText(repo, suffix);
+
+/** Display a repo + change label: "acme/shop#3726" or "acme/shop C12" (plus " on <host>" for non-GitHub). */
+export function repoChangeRef(repo: string, number: number): string {
+  const label = changeLabel(number);
+  return repoText(repo, label.startsWith("#") ? label : ` ${label}`);
+}
+
+/** Compact repo + change label: "shop#3726" or "shop C12". */
+export function shortChangeRef(repo: string, number: number): string {
+  const label = changeLabel(number);
+  return shortRef(repo, label.startsWith("#") ? label : ` ${label}`);
+}
+
+/** True only for http(s) URLs that can safely be opened in a browser (never `fleetd://` addresses). */
+export const isWebUrl = (url: string | undefined): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
 
 /** A project's repos carry remote keys, while PRs and clone drafts carry repo names. */
 export function projectHosts(repos: readonly { repoKey?: string }[] = []): HostFacts[] {

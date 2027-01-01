@@ -217,6 +217,7 @@ export const CHECKER_PROMPT = [
   `   - the summary: one line of at least ${SUMMARY_MIN} characters, e.g. "5 of 5 steps passed on the app as the PR builds it".`,
   "4. End the desktop with `session_end`, then stop. Your result is the summary line.",
   "",
+  "In fleetd's sample data, the docs bot has an HTML artifact and a Markdown artifact with embedded pictures, linked in its latest chat message.",
   "Keep it short: at most 40 desktop actions in all. The desktop's recording is the clip people watch.",
 ].join("\n");
 

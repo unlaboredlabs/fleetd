@@ -135,8 +135,9 @@ const REFUSED = Object.fromEntries(CODING_TOOLS.map(({ id }) => [id, flagsOf(id)
 
 /** Searching the web, which fleetd keeps off in Codex. */
 const CODEX_SEARCH = /^(?:standalone_)?web_search/u;
-/** What fleetd turns off in Codex: switched on by name, or by its settings, it is refused. */
-export const CODEX_OFF = ["multi_agent", "multi_agent_v2", "guardian_approval", "apps", "hooks", "plugins", "browser_use", "computer_use", "image_generation", "goals", "shell_snapshot", "enable_request_compression", "skill_mcp_dependency_install"] as const;
+/** What fleetd turns off in Codex: switched on by name, or by its settings, it is refused.
+ * Monitor wakes agents between turns. A long clock.sleep inside a turn looks like a stalled model to the watchdog. */
+export const CODEX_OFF = ["multi_agent", "multi_agent_v2", "guardian_approval", "apps", "hooks", "plugins", "browser_use", "computer_use", "image_generation", "goals", "sleep_tool", "shell_snapshot", "enable_request_compression", "skill_mcp_dependency_install"] as const;
 const CODEX_OLD_NAMES = ["collab", "connectors", "codex_hooks", "memories", "memory_tool"];
 const CODEX_FEATURES = new Set<string>([...CODEX_OFF, ...CODEX_OLD_NAMES]);
 

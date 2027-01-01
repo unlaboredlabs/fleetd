@@ -5124,7 +5124,9 @@
             "edit",
             "comment",
             "view",
-            "log"
+            "log",
+            "ready",
+            "withdraw"
           ]
         },
         "url": {
@@ -5170,6 +5172,12 @@
           "minLength": 1,
           "maxLength": 1024,
           "description": "For log, the job value of a failed check from view."
+        },
+        "change": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "For every action except ready, the change label (#12 or C12) or URL."
         }
       }
     },

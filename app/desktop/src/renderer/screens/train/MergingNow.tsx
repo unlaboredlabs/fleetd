@@ -2,7 +2,7 @@
 // stage, with the checks it waits on. The line behind it and what landed are the list's own rows; this is its one card.
 // Read through the data layer and refetched on the hub's change and PR events; nothing polls, and nothing here moves
 // the train.
-import { shortRef } from "../../../shared/gitHost";
+import { shortChangeRef, shortRef } from "../../../shared/gitHost";
 import { useMemo } from "react";
 import type { ChangesListInput, PrRow, ProjectRef } from "../../../shared/contracts";
 import { useToolQueries, useToolQuery } from "../../src/data/react";
@@ -62,7 +62,7 @@ function MovingRow({ pr, project, changes }: { pr: TrainPr; project: ProjectRef;
   const ahead = usePrAhead(pr, changes);
   const href = useHref();
   return (
-    <Tooltip content={shortRef(pr.repo, `#${pr.number}`)} side="left">
+    <Tooltip content={shortChangeRef(pr.repo, pr.number)} side="left">
       <a className={s.row} href={href(prRoute(project, pr))} data-pr={pr.number} {...ahead}>
         <Truncate lines={2} expand="none">
           {pr.title}

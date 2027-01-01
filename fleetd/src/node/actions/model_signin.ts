@@ -1,6 +1,7 @@
 // Per-person sign-ins live only in <node home>/model-accounts/<provider>/<person id>/.
 // The workspace renews ChatGPT on one machine and reseals it to the others; Codex sessions
 // receive only the current access token (runner/codex_auth.ts). Google uses its own home.
+import type { GrokSignin } from "../../shared/sessions.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -165,6 +166,20 @@ export async function applySignin(home: string, provider: string, personId: stri
 
 /** Whether ChatGPT sign-in `a` is the same account's as `b`, renewed later. */
 const newer = (a: string, b: string) => codex.accountOf(a) !== undefined && codex.accountOf(a) === codex.accountOf(b) && (codex.expiresAt(a) ?? 0) > (codex.expiresAt(b) ?? 0);
+
+/** Snapshot under the writer's lock, then let renewal proceed while the list is in flight. */
+export async function grokModels(home: string, signin: GrokSignin, fetcher: Fetcher = fetch) {
+  try {
+    const dir = personDir(home, "xai", signin.personId);
+    const access = await inOrder(dir, async () => {
+      const text = readSignin(dir);
+      return text && signinFingerprint(text, "xai") === signin.fingerprint ? grok.signinAccess(text) : undefined;
+    });
+    if (access) return await grok.grokBeta(access, Date.now(), fetcher);
+  } catch {
+    return undefined;
+  }
+}
 
 type State = { fingerprint?: string; expiresAtMs?: number; renewed?: true };
 const renewals = new Map<string, Promise<State>>();

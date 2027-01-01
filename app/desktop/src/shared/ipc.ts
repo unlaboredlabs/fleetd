@@ -656,6 +656,8 @@ export const REQUESTS = {
   [IPC.fileCopyImage]: z.tuple([HubId, FileRequest]),
   [IPC.reportSave]: z.tuple([ReportRequest]),
   [IPC.pageFileSave]: z.tuple([PageFileRequest]),
+  [IPC.pageImageMenu]: z.tuple([]),
+  [IPC.pageImageCopy]: z.tuple([PageFileRequest.shape.bytes]),
   [IPC.fileCancel]: z.tuple([z.string().regex(TRANSFER_ID)]),
 } as const satisfies Record<InvokeChannel, z.ZodType>;
 

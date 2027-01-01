@@ -4,7 +4,7 @@
 // nothing.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import type { ReviewSpawn, TrainHost } from "../src/hub/train/host.ts";
-import { HOLD_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
+import { CHECKER_PROMPT, HOLD_MS, seen, withLine } from "../src/hub/reviews/screens_rules.ts";
 import { SCREENS_HOLD } from "../src/hub/reviews/screens.ts";
 import { withReviews } from "../src/hub/reviews/service.ts";
 import type { UserStep } from "../src/shared/contracts.ts";
@@ -172,4 +172,7 @@ test("a blocking count with no step named is a failure, never a pass; the PR's l
   const once = withLine("## Design\nkept", "Being checked on screens: 3 steps.");
   const twice = withLine(once, "Checked on screens: 3 of 3 steps passed.");
   expect(twice).toBe("<!-- fleetd:screens -->\nChecked on screens: 3 of 3 steps passed.\n<!-- /fleetd:screens -->\n\n## Design\nkept");
+  expect(CHECKER_PROMPT).toContain("docs bot");
+  expect(CHECKER_PROMPT).toContain("HTML artifact");
+  expect(CHECKER_PROMPT).toContain("Markdown artifact");
 });

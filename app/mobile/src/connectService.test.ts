@@ -15,12 +15,11 @@ function phone(over: { team?: McpServer[]; google?: object; agree?: boolean; bac
   const answers: Record<string, unknown> = {
     mcp_servers_get: { global: over.team ?? [], project: [], projects: [], google: over.google ?? { available: true, needsKey: false, several: true } },
     google_connect: { url: "https://google.example/start", server: "google" },
-    mcp_server_set: { server: server("notion") },
     mcp_oauth_start: { authorizeUrl: "https://notion.example/start", redirectUri: "x", next: "" },
     oauth_finish: over.done ?? { ok: true, title: "", text: "" },
   };
   const ports: ConnectPorts = {
-    call: ((tool: string, input: unknown) => (calls.push({ tool, input }), Promise.resolve({ ok: true, output: answers[tool] }))) as never,
+    call: ((tool: string, input: unknown) => (calls.push({ tool, input }), Promise.resolve({ ok: true, output: tool === "mcp_server_set" ? { server: input } : answers[tool] }))) as never,
     hub: "devbox:4710",
     agree: () => Promise.resolve(over.agree ?? true),
     browse: (url, back) => (opened.push(`${url} ${back}`), Promise.resolve(over.back === undefined ? { type: "cancel" } : { type: "success", url: over.back })),
@@ -55,6 +54,19 @@ it("adds a named service once, and signs in again to one that is signed out", as
   const google = phone({ team: [server("google", { oauth: oauth("signed_out") })] });
   await connectService(google.ports, "google");
   expect(google.calls[1]?.input).toMatchObject({ server: "google" });
+});
+
+it("starts Context.dev sign-in even without a challenge and reuses a saved treg URL without its slash", async () => {
+  const first = phone();
+  await connectService(first.ports, "context");
+  expect(first.calls[1]?.input).toMatchObject({ name: "context", transport: { url: "https://mcp.context.dev/mcp" } });
+  expect(first.calls[2]).toMatchObject({ tool: "mcp_oauth_start", input: { name: "context" } });
+  const treg = phone({ team: [server("work", { transport: { type: "http", url: "https://treg.to/mcp" } })] });
+  await connectService(treg.ports, "treg");
+  expect(treg.calls[1]).toMatchObject({ tool: "mcp_oauth_start", input: { name: "work" } });
+  const fresh = phone();
+  await connectService(fresh.ports, "treg");
+  expect(fresh.calls[1]?.input).toMatchObject({ transport: { url: "https://treg.to/mcp/" } });
 });
 
 it("says why it can't", async () => {

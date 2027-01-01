@@ -11,7 +11,7 @@
 //   sweep only while the team has quiet ends left: a team with none has no job, so idle workspaces cost nothing.
 import { isReviewer } from "../train/plan.ts";
 import type { ProjectRef, Task, TaskResult } from "fleetd/contracts";
-import { endWakesLead, FULL_RESULT_CAP, newPr, taskResultLines, taskTurnLines } from "fleetd/hub/tasks/render";
+import { endWakesLead, FULL_RESULT_CAP, fullResultText, newPr, resultText, TAIL_MAX, taskResultLines, taskTurnLines } from "fleetd/hub/tasks/render";
 import type { Clock } from "fleetd/shared/clock";
 import { type JobHandler, numberOf, type Tx } from "../area.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
@@ -28,6 +28,32 @@ const CAPPED_FULL_RESULT = new RegExp(`\\n\\n\\[cut at ${FULL_CAP_KB} KB of \\d+
 /** Whether `fullResult` was cut at `FULL_RESULT_CAP` by `fullResultText`. */
 export const isCappedFullResult = (full: string) => CAPPED_FULL_RESULT.test(full);
 
+/** While a linked machine's closing reply is missing, fullResult holds the earlier report. */
+export const CUT_CLOSING = "\n\n[Cut: only the end of the last reply came through. See result.tail.]";
+
+const CUT_EARLIER = "(Cut: only the end of the earlier report came through.)";
+
+/** Build both views of the same result at turn end and again when the machine supplies its whole reply. */
+export function resultTexts(earlier: string | undefined, previousTail: string | undefined, reply: string, partial = false) {
+  // Another turn started before the closing reply was read. Keep its available text without repeating the first report.
+  if (earlier?.endsWith(CUT_CLOSING) && previousTail) {
+    const first = earlier.slice(0, -CUT_CLOSING.length);
+    const end = previousTail.startsWith(first) ? previousTail.slice(first.length).trimStart() : previousTail.split("\n…\n").at(-1);
+    const available = `${first}\n\n${CUT_EARLIER}\n\n${end}`;
+    earlier = isCappedFullResult(first) ? first : fullResultText(available) ?? available;
+  }
+  if (earlier?.startsWith("…")) earlier = `${CUT_EARLIER}\n\n${earlier}`;
+  // A capped fullResult has the beginning only. Keep the conclusion and let resultText reuse the final Refs line.
+  const capped = earlier && isCappedFullResult(earlier);
+  const joined = capped && previousTail
+    ? previousTail.replace(/(\n\nRefs: [^\n]*)?$/, refs => `\n\n${reply}${refs}`)
+    : [earlier, reply].filter(Boolean).join("\n\n");
+  const tail = resultText(joined, TAIL_MAX);
+  // Don't cap the earlier report together with a temporary summary. The whole reply can still fit in part.
+  if (partial) return { tail, full: earlier ? earlier + CUT_CLOSING : undefined };
+  return { tail, full: capped ? earlier : fullResultText(joined) ?? (earlier ? joined : undefined) };
+}
+
 /** Whether `result.tail` was cut (by `resultText` or by the node's summary tail). */
 export const isCutTail = (tail: string) => tail.startsWith("…") || tail.includes("\n…\n");
 
@@ -43,9 +69,11 @@ function resultLines(task: Task, result: TaskResult, escalated: boolean, waits: 
   if (fullResult === undefined) {
     return `${base}\n  > (Cut: only the end came through; fullResult is not stored.)`;
   }
+  if (fullResult.endsWith(CUT_CLOSING)) return `${base}\n  > (Cut: only the end of the last reply came through. See fullResult for the earlier report.)`;
   if (isCappedFullResult(fullResult)) {
     return `${base}\n  > (Cut: \`agents\` with taskId ${task.taskId} has the first ${FULL_CAP_KB} KB in fullResult; its end and Refs are above.)`;
   }
+  if (fullResult.includes(CUT_EARLIER)) return `${base}\n  > ${CUT_EARLIER} See fullResult for the available text.`;
   return lines;
 }
 
@@ -83,16 +111,15 @@ export async function endTold(tx: Tx, clock: Clock, task: Task, result: TaskResu
   if (!reply && task.kind === "review" && (await isReviewer(tx, task.taskId))) return;
   const waits = await stillWaits(tx, clock, task, result, escalated);
   const fold = foldOf(task.taskId);
+  await tx`update tasks set quiet_end_at = ${waits ? result.at : null}, quiet_pr = ${waits ? prBefore ?? null : null}, quiet_idle = false where n = ${n}`;
+  if (waits) await sweepDue(tx);
   if (waits === undefined || reply || endWakesLead(result, escalated, waits)) {
-    await tx`update tasks set quiet_end_at = null, quiet_pr = null, quiet_idle = false where n = ${n}`;
     // A reply still says what the task waits on (as on the hub): it isn't finished while that may wake it.
     await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "task_result", workstreamId: task.workstreamId, text: resultLines(task, result, escalated, waits, fullResult), fold, ...resultIdentity(task, result) });
     await owe(tx, clock, task, result.at);
     return;
   }
-  await tx`update tasks set quiet_end_at = ${result.at}, quiet_pr = ${prBefore ?? null}, quiet_idle = false where n = ${n}`;
   await wakeLead(tx, clock, task.projectRef, { kind: "line", line: "quiet", workstreamId: task.workstreamId, text: taskTurnLines(task.taskId, task.title, result, waits), fold });
-  await sweepDue(tx);
 }
 
 /** The project's tasks whose end still waits for its lead's next wake to say it. */
@@ -129,12 +156,12 @@ export async function prOpened(tx: Tx, n: number, at: string, pr: string): Promi
 
 /**
  * `tasks.quiet_ends`: each quiet turn end of the team whose task stopped waiting with no turn after, on two sweeps in
- * a row so a wake on its way isn't taken for one: its result is final now, and wakes its lead. One whose task went on,
- * was cancelled or whose order closed is dropped. It comes again while any are left.
+ * a row so a wake on its way isn't taken for one: its result is final now, and wakes its lead. A task that went on
+ * keeps its marker until the next end reads it. Cancelled or closed ones are dropped.
  */
 export const quietEndsJob: JobHandler = async ({ tx, clock }) => {
   const rows = await tx<{ n: string; data: Task; full_result: string | null; at: string; idle: boolean }[]>`
-    select n, data, full_result, quiet_end_at as at, quiet_idle as idle from tasks where quiet_end_at is not null order by n for update`;
+    select n, data, full_result, quiet_end_at as at, quiet_idle as idle from tasks where quiet_end_at is not null and state in ('done', 'failed', 'cancelled') order by n for update`;
   let left = 0;
   for (const { n, data: task, full_result, at, idle } of rows) {
     const clear = () => tx`update tasks set quiet_end_at = null, quiet_pr = null, quiet_idle = false where n = ${n}`;
