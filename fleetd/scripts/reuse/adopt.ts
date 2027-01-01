@@ -51,11 +51,12 @@ export async function adopt(api: Api, number: number): Promise<{ store: Store; r
   return undefined;
 }
 
-/** All that run `run` left under `passes-<name>-<part>`: a part that can't be read may be the one with a failure, so then it throws. */
-export async function left(api: Api, run: number, name: string): Promise<Store> {
+/** All that run `run` left under `passes-<name>-<part>`: a part that can't be read, or one of `planned` that isn't there, may be the one with a failure, so then it throws. */
+export async function left(api: Api, run: number, name: string, planned: number[] = []): Promise<Store> {
   const store = Store.empty();
   const parts = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run) && new RegExp(`^passes-${name}-\\d+$`).test(a.name));
-  for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) store.merge(Store.from(bytes));
+  for (const part of planned) if (!parts.some((a) => a.name === `passes-${name}-${part}`)) throw new Error(`part ${part} left none`);
+  for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) store.merge(Store.read(bytes));
   return store;
 }
 
