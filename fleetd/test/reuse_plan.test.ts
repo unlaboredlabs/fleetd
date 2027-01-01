@@ -212,12 +212,17 @@ test("main keeps no pass of a test that failed with nothing to show what on, and
   expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
+test("the two long tests of agents' files run without a trace, though they start sudo", () => {
+  const files = ["fleetd/test/managed_hands_ends.test.ts", "fleetd/test/managed_hands_wake.test.ts"];
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).map((each) => each.how)).toEqual(["untraced", "untraced"]);
+});
+
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
   const repo = join(import.meta.dir, "../..");
   const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
   const names = testsOf(here).map((each) => each.name);
   for (const suite of SUITES) expect(names.filter((name) => name.startsWith(`${suite.dir}/`)).length).toBeGreaterThan(100);
-  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-build runs.
+  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-binary runs.
   const bun = [...new Bun.Glob("{fleetd,engine}/{src,scripts,test}/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scanSync(repo)].filter((path) => !path.startsWith("fleetd/test/blackbox/")).flatMap((path) => (path.startsWith("engine/") ? [`${path}#1`, `${path}#2`] : [path]));
   expect(bun.filter((path) => !names.includes(path))).toEqual([]);
   expect(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8")).toContain(`\n  ${JOB}:\n`);
