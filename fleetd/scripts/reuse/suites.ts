@@ -54,8 +54,6 @@ export const testEnv = (from: Record<string, string | undefined>): Record<string
 /** The test files that start sudo, where CI's machines have it (run.ts). tests.ts fails one that isn't named here. */
 const SUDO = new Set([
   "engine/test/self_hosted/database.test.ts",
-  "fleetd/test/managed/repos.test.ts",
-  "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_builds.test.ts",
   "fleetd/test/managed_hands_changes.test.ts",
   "fleetd/test/managed_hands_computer.test.ts",
@@ -67,15 +65,45 @@ const SUDO = new Set([
   "fleetd/test/managed_net.test.ts",
 ]);
 
-/** The test files a trace slows until they run out of time or of the turns they count: one races a program making links as fast
- * as it can, and the others look through thousands of files. They run without a trace, and their results hold for the very same
- * tree alone. */
-const UNTRACED = new Set([
-  "fleetd/test/sandbox/hosted_files_links.test.ts",
+/** The test files that run without a trace. Their results hold for the very same tree alone, so a file here runs for nearly every
+ * change. None of them may be named in SUDO too, which comes first. */
+export const UNTRACED = new Set([
+  // A trace slows them until a test comes near its time limit, or runs out of the turns it counts.
+  "engine/test/tasks/landings_outages.test.ts",
+  "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_fuse.test.ts",
   "fleetd/test/managed_hands_tools.test.ts",
   "fleetd/test/managed_hands_wake.test.ts",
+  "fleetd/test/publish_hang_retry.test.ts",
+  "fleetd/test/release_signed.test.ts",
+  "fleetd/test/sandbox/hosted_files_links.test.ts",
+  // A trace never keeps their results: they ask a server to start programs, which nobody watches, or hold open a file whose name
+  // leads elsewhere by then. It only made them slower.
+  "fleetd/test/browser-passkeys.test.ts",
+  "fleetd/test/lead-handoff.test.ts",
+  "fleetd/test/managed/repos.test.ts",
+  "fleetd/test/managed_hands_readonly.test.ts",
+  "fleetd/test/node-browser.test.ts",
+  "fleetd/test/node/actions.test.ts",
+  "fleetd/test/node/agent-home.test.ts",
+  "fleetd/test/node/kept_connections.test.ts",
+  "fleetd/test/node/lead_asking.test.ts",
+  "fleetd/test/node/removed.test.ts",
+  "fleetd/test/node/scope-restart.test.ts",
+  "fleetd/test/node/scratch.test.ts",
+  "fleetd/test/node/secret_output.test.ts",
+  "fleetd/test/node/sessions.test.ts",
+  "fleetd/test/node/sessions_antigravity.test.ts",
+  "fleetd/test/node/sessions_opencode.test.ts",
+  "fleetd/test/node/sessions_tools_resume.test.ts",
+  "fleetd/test/node/start_many_kept.test.ts",
+  "fleetd/test/node/storage.test.ts",
+  "fleetd/test/node/store_disk.test.ts",
+  "fleetd/test/node/tool_options.test.ts",
+  "fleetd/test/personal-computer.test.ts",
+  "fleetd/test/personal-computer-child.test.ts",
+  "fleetd/test/personal-computer-mac-screen.test.ts",
 ]);
 
 export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
