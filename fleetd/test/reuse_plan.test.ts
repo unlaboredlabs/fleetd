@@ -179,21 +179,37 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   };
   const all = [{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }, { id: 2, name: "passes-main-2", run: 10, of: OWN, store: Store.empty() }];
   const { api } = github(all);
-  expect((await keep(store(), api, 10)).holds("a.test.ts", "s", now)).toBe(true);
+  expect((await keep(store(), api, 10, [1, 2])).holds("a.test.ts", "s", now)).toBe(true);
   const broken: Api[] = [
     async (path) => (path.endsWith("/2/zip") ? new Response("bad gateway", { status: 502 }) : api(path)),
     async (path) => (path.endsWith("/2/zip") ? Promise.reject(new Error("timeout")) : api(path)),
+    async (path) => (path.endsWith("/2/zip") ? new Response("<html>") : api(path)),
     async () => new Response("", { status: 503 }),
   ];
   // Its warning would show on CI's page.
   using _ = spyOn(console, "log").mockImplementation(() => {});
-  for (const each of broken) {
-    const kept = await keep(store(), each, 10);
+  // A job that died left none, and nothing says so but the plan.
+  for (const [each, planned] of [...broken.map((each) => [each, [1, 2]] as const), [api, [1, 2, 3]] as const]) {
+    const kept = await keep(store(), each, 10, [...planned]);
     expect(kept.holds("a.test.ts", "s", now)).toBe(false);
     // What failed before is still known: a pass on the same inputs doesn't undo it.
     expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
     expect(kept.size).toBe(2);
   }
+});
+
+test("main keeps no pass of a test that failed with nothing to show what on, and keeps the others'", async () => {
+  const now = tree({ a: "1" });
+  const [store, part] = [Store.empty(), Store.empty()];
+  for (const name of ["a.test.ts", "b.test.ts"]) store.add(result(name, now, ["a"]), 1);
+  part.fail("a.test.ts");
+  const { api } = github([{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: part }]);
+  const kept = await keep(store, api, 10, [1]);
+  expect(["a.test.ts", "b.test.ts"].map((name) => kept.holds(name, "s", now))).toEqual([false, true]);
+  const passed = Store.empty();
+  passed.add(result("a.test.ts", now, ["a"]), 2);
+  const next = github([{ id: 1, name: "passes-main-1", run: 11, of: OWN, store: passed }]);
+  expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
@@ -214,7 +230,7 @@ test("a test file is whatever Bun takes for one, whatever its ending", () => {
   expect([...new Set(named("engine/test/x", [...endings, "a.ts"]))]).toEqual(endings);
   expect(named("fleetd/test", ["blackbox/a.test.ts", "BlackBox/a.test.ts"])).toEqual(["BlackBox/a.test.ts"]);
   // Bun finds these too, but not by the name a job would start them by.
-  for (const file of ["a.TEST.TS", "a.Spec.ts", "a_Test.ts"]) for (const dir of ["fleetd/src", "engine/test"]) expect(() => named(dir, [file])).toThrow(`${dir}/${file}: no job would run this test`);
+  for (const file of ["a.TEST.TS", "a.Spec.ts", "a_Test.ts", "a\nb.test.ts"]) for (const dir of ["fleetd/src", "engine/test"]) expect(() => named(dir, [file])).toThrow(`${dir}/${file}: no job would run this test`);
 });
 
 test("every result hangs on the lockfile the job installs its packages by, though the test opened none", () => {
