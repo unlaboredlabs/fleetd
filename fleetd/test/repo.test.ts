@@ -34,20 +34,20 @@ test("desktop and QA require success from every scheduled part and a positive de
   }
 });
 
-test("fleetd's check passes only when the build and every planned test job did, or had nothing to do", () => {
+test("fleetd's check passes only when the build, the binary and every planned test job did, or had nothing to do", () => {
   const gate = workflow("ci.yml").jobs.fleetd!;
-  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-plan", "fleetd-tests"]);
-  const check = (env: Partial<Record<"SCOPE" | "FLEETD" | "BUILD" | "PLAN" | "PLANNED" | "TESTS", string>>) =>
+  expect(gate.needs).toEqual(["scope", "fleetd-build", "fleetd-binary", "fleetd-plan", "fleetd-tests"]);
+  const check = (env: Partial<Record<"SCOPE" | "FLEETD" | "BUILD" | "BINARY" | "PLAN" | "PLANNED" | "TESTS", string>>) =>
     spawnSync("bash", ["-e", "-c", gate.steps![0]!.run], {
-      env: { SCOPE: "success", FLEETD: "true", BUILD: "success", PLAN: "success", PLANNED: '[{"part":1}]', TESTS: "success", ...env },
+      env: { SCOPE: "success", FLEETD: "true", BUILD: "success", BINARY: "success", PLAN: "success", PLANNED: '[{"part":1}]', TESTS: "success", ...env },
     }).status;
   expect(check({})).toBe(0);
   expect(check({ PLANNED: "[]", TESTS: "skipped" })).toBe(0);
-  expect(check({ FLEETD: "false", BUILD: "skipped", PLANNED: "[]", TESTS: "skipped" })).toBe(0);
+  expect(check({ FLEETD: "false", BUILD: "skipped", BINARY: "skipped", PLANNED: "[]", TESTS: "skipped" })).toBe(0);
   for (const status of ["failure", "cancelled", "skipped", ""]) {
-    for (const job of ["SCOPE", "BUILD", "PLAN", "TESTS"] as const) expect(check({ [job]: status })).toBe(1);
+    for (const job of ["SCOPE", "BUILD", "BINARY", "PLAN", "TESTS"] as const) expect(check({ [job]: status })).toBe(1);
   }
-  expect(check({ FLEETD: "", BUILD: "skipped" })).toBe(1);
+  expect(check({ FLEETD: "", BUILD: "skipped", BINARY: "skipped" })).toBe(1);
   expect(check({ PLANNED: "", TESTS: "skipped" })).toBe(1);
 });
 
