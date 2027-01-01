@@ -201,11 +201,6 @@ export class Files {
   limited?: Limited;
   /** Folders that could wait, but that Git last said aren't ignored or have a tracked file. */
   readonly #source = new Set<string>();
-  /** While it is undecided what stays of a checkout over its limit: what waits for that, a folder with all that is in it. */
-  readonly #unfit = new Set<string>();
-  /** Of what changed and hasn't gone yet: the size of what the keeper has in its place, null for nothing. Not known after a
-   * restart, and then taken for new. */
-  readonly #had = new Map<string, number | null>();
   /** Set during a look when a vanished file was replaced or a dead directory was healed, so `look(true)` does one more pass. */
   #retry = false;
   readonly #get;
@@ -282,14 +277,6 @@ export class Files {
     }
     this.#put.run(row);
     this.#touch(path, row.dir, selfUnchanged);
-  }
-
-  /** Said of `path` before its row, `row` until now, is saved as one that waits. */
-  #waits(path: string, row: Row | undefined): void {
-    if (row && row.kind !== "gone" && row.held < WAITS) this.#had.set(path, row.size);
-    else if (!row || (row.kind === "gone" && row.held !== LATER)) this.#had.set(path, null);
-    // Made again before the keeper heard that it went.
-    else if (row.kind === "gone" && !this.#had.has(path)) this.#had.set(path, this.#had.get(row.dir) === null ? null : row.size);
   }
 
   #invalidateAncestors(path: string): void {
@@ -965,7 +952,6 @@ export class Files {
         else if (!owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
         else if (work && next.lot && !next.held) next.held = WAITS;
         if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
-        if (next.held === WAITS || next.held === LATER) this.#waits(path, row);
       }
       if (!was || was.mode !== mode || was.ino !== st.ino) {
         this.notices.gitChanged(path);
@@ -1111,7 +1097,6 @@ export class Files {
     else if (!sameBytes && work && changed && !next.held && next.lot) next.held = WAITS;
     if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
     if (!sameBytes && next.lot && this.notices.gitChanged(path) && next.held !== UNREAD && st.size > 0) next.hash = (yield* getHash()) ?? null;
-    if (next.held === WAITS || next.held === LATER) this.#waits(path, row);
     this.#save(next);
     return false;
   }
@@ -1148,9 +1133,6 @@ export class Files {
     const owed = this.state.isOwed(path);
     // Include the folder itself. During a long rm we may see its children disappear first.
     const held = !owed && this.#candidate(row.kind === "dir" ? path : row.dir) ? LATER : 0;
-    // The keeper has nothing of a folder that stayed, whatever takes its place.
-    if (row.held === STAYS) this.#had.set(path, null);
-    else if (row.kind === "dir") for (const stay of db.query<Row, { path: string }>(`SELECT * FROM file WHERE held = ${STAYS} AND ${IN_IT}`).all({ path })) this.#had.set(pathOf(stay), null);
     // A parent removed outside the tool folder takes its pending removals with it.
     const set = `UPDATE file SET kind = 'gone', lot = $lot, bytes = $lot, hash = NULL, held = ${held}, size = ${held ? "size" : 0}, ino = 0 WHERE (kind != 'gone' OR held = ${LATER}) AND`;
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
@@ -1554,7 +1536,7 @@ export class Files {
 
   /** Undefined when Git can't say. Past its limit this says which of them wait, uncompared, for the background: only package
    * folders, and none that Git last said may hold source. They still come whole, and the next look asks Git again. */
-  async #ignored(work: Root, owner: Owner | undefined, paths: string[], sizes?: Map<string, number>): Promise<Set<string> | undefined> {
+  async #ignored(work: Root, owner: Owner | undefined, paths: string[], sizes?: Map<string, number>, time = this.limited?.git): Promise<Set<string> | undefined> {
     if (!paths.length) return new Set();
     let git: Stats | undefined;
     try {
@@ -1580,8 +1562,6 @@ export class Files {
     }
     // The trailing slash belongs only to Git's query, never to a cache key.
     const names = (paths: string[]) => paths.map((path) => removed.has(path) ? path + "/" : path);
-    // A worktree's .git file can point to an index outside the watched roots.
-    const time = this.limited?.git;
     const waiting = () => time?.late ? new Set(folders.filter((path) => PACKAGE.test(path) && !this.#source.has(path))) : undefined;
     const answered = (keep: Set<string>, asked: string[]) => {
       for (const path of asked) {
@@ -1590,6 +1570,7 @@ export class Files {
       }
       return keep;
     };
+    // A worktree's .git file can point to an index outside the watched roots.
     if (!this.notices.fuse.has(work.path) || !git.isDirectory()) {
       const keep = await ignored(work, owner, names(folders), undefined, time);
       return keep ? answered(keep, folders) : waiting();
@@ -1779,7 +1760,6 @@ export class Files {
   async prioritize(owner: Owner | undefined, later: boolean, stream = false): Promise<boolean> {
     this.unchecked = false;
     if (!this.#later) {
-      this.#had.clear();
       if (this.owedReady) this.lot();
       return true;
     }
@@ -1838,11 +1818,11 @@ export class Files {
     if (stream && this.limited?.git.late) return false;
     if (keep.size) this.#cleanWake = false;
     db.transaction(() => {
-      if (!keep.size && !this.#waking.size && !this.#unfit.size) db.query(RELEASE).run({ lot: this.lot() });
+      if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
       else {
         // A parent may contain both ordinary changes and a deferred subtree. Release
         // direct children only, keeping a removed root with its own descendants.
-        const held = new Set([...keep, ...this.#waking.keys(), ...this.#unfit]);
+        const held = new Set([...keep, ...this.#waking.keys()]);
         const release = dirs.filter((dir) => {
           for (let path = dir; path; path = split(path).dir) if (held.has(path)) return false;
           return true;
@@ -1854,13 +1834,8 @@ export class Files {
         if (postWake.size) {
           const releaseDir = db.query(`${RELEASE} AND kind = 'dir' AND dir = $dir AND name = $name`);
           const releaseOne = db.query(`${RELEASE} AND dir = $dir AND name = $name`);
-          for (const [path, all] of postWake) {
+          for (const [path, rows] of postWake) {
             if (keep.has(path)) continue;
-            const rows = all.filter((row) => {
-              for (let at = pathOf(row); at.length >= path.length; at = split(at).dir) if (this.#unfit.has(at)) return false;
-              return true;
-            });
-            if (!rows.length) continue;
             const parents = new Set<string>();
             for (const { dir } of rows) {
               for (let d = dir; d === path || d.startsWith(path + "/"); d = split(d).dir) {
@@ -1955,7 +1930,6 @@ export class Files {
     // A touched /tmp or home file waits for its own limit but may still occupy space in the record.
     this.fit(this.work.part);
     if (!this.#workChanged) return true;
-    this.#unfit.clear();
     const { root, most } = this.work;
     const { db } = this.state;
     const rows = inIt(root.path);
@@ -1988,7 +1962,6 @@ export class Files {
     }
     const over = () => total.bytes > most.bytes || total.things > most.things;
     const leave = new Set<string>();
-    let undecided = false;
     const git = this.get(root.path + "/.git");
     if (over() && git && git.kind !== "gone") {
       // Ask one level at a time. Git need never check the thousands of directories inside an ignored install.
@@ -1996,32 +1969,22 @@ export class Files {
       const size = db.query<Most, { path: string }>(`SELECT coalesce(sum(size), 0) AS bytes, count(*) + 1 AS things FROM file WHERE kind != 'gone' AND ${IN_IT}`);
       const candidates = [];
       let parents = [root.path];
-      while (parents.length && !undecided) {
+      while (parents.length) {
         const folders = parents.flatMap((dir) => children.all(dir).map(({ name }) => dir + "/" + name));
         parents = [];
         for (let at = 0; at < folders.length; at += 1024) {
           const batch = folders.slice(at, at + 1024);
-          const omit = await this.#ignored(root, owner, batch);
+          // Guessing could leave source behind, so this waits for Git beyond a command end's limit.
+          const time: GitTime = { left: Infinity, took: 0 };
+          const omit = await this.#ignored(root, owner, batch, undefined, time);
+          if (this.limited) this.limited.git.took += time.took;
           // Keep the previous decision and all pending rows for the next look if Git could not answer.
           if (!omit) return false;
-          if ((undecided = !!this.limited?.git.late)) break;
           for (const path of batch) {
             if (omit.has(path)) candidates.push({ path, ...size.get({ path })! });
             else parents.push(path);
           }
         }
-      }
-      // Out of time. What stays is decided at the next look, and until then as before.
-      if (undecided) {
-        if (!this.tools) return false;
-        candidates.length = 0;
-        for (const path of this.#workStays()) {
-          leave.add(path);
-          const { bytes, things } = size.get({ path })!;
-          total.bytes -= bytes;
-          total.things -= things;
-        }
-        this.#fitUndecided(root.path, leave, total, most);
       }
       // If only the entry count is over, drop the folders with the most entries first.
       const byBytes = total.bytes > most.bytes;
@@ -2037,67 +2000,11 @@ export class Files {
     db.transaction(() => {
       for (const path of this.#workStays()) if (!leave.has(path)) this.#bring(path);
       for (const path of leave) this.#leave(path);
-      if (this.#unfit.size) {
-        const wait = db.query(`UPDATE file SET held = ${LATER} WHERE held = ${WAITS} AND ((dir = $dir AND name = $name) OR ${IN_IT})`);
-        for (const path of this.#unfit) wait.run({ path, ...split(path) });
-      }
       // A scan can yield to the sender before Git has answered. Release only the rows it can now send.
       if (db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${WAITS} AND ${rows}`).run({ lot: this.#next() }).changes) this.lot();
-      this.state.set({ fit: undecided ? 1 : 0 });
+      this.state.set({ fit: 0 });
     })();
     return true;
-  }
-
-  /** Without Git, source and output look alike. What the keeper has takes its room already, so an edit goes unless its growth
-   * doesn't fit. Of what is new the smallest goes first, and the rest waits. `total` is with all of it, but not `leave`. */
-  #fitUndecided(root: string, leave: ReadonlySet<string>, total: Most, most: Most): void {
-    const { db } = this.state;
-    const stays = [...leave].map((path) => path + "/");
-    // Git never ignores a folder with a checkout in it. Its files wait, not the folder.
-    const nested = db.query<{ dir: string }, []>("SELECT dir FROM file WHERE name = '.git' AND kind != 'gone'").all().map(({ dir }) => dir + "/");
-    const news = new Map<string, string>();
-    const parts = new Map<string, Most & { paths: string[]; grown: boolean }>();
-    const add = (key: string, path: string | undefined, bytes: number, things: number, grown = false) => {
-      const part = parts.get(key) ?? { bytes: 0, things: 0, paths: [], grown };
-      part.bytes += bytes;
-      part.things += things;
-      if (path) part.paths.push(path);
-      parts.set(key, part);
-    };
-    // A folder comes before what is in it.
-    for (const row of db.query<Pick<Row, "dir" | "name" | "kind" | "size">, []>(`SELECT dir, name, kind, size FROM file
-      WHERE held IN (${WAITS}, ${LATER}) AND kind != 'gone' AND ${inIt(root)} AND name != '.git' AND dir || '/' NOT LIKE '%/.git/%' ORDER BY dir, name`).iterate()) {
-      const path = pathOf(row);
-      // Loose files in the root always go, as they do when Git answers.
-      if (stays.some((dir) => path.startsWith(dir)) || (row.dir === root && row.kind !== "dir")) continue;
-      const had = this.#had.get(path) ?? null;
-      const top = news.get(row.dir);
-      if (top) {
-        if (row.kind === "dir") news.set(path, top);
-        add(top, undefined, row.size, 1);
-      } else if (had !== null) {
-        if (row.size > had) add(path, path, row.size - had, 0, true);
-      } else if (row.kind !== "dir") add(row.dir + "/", path, row.size, 1);
-      else if (!nested.some((dir) => dir.startsWith(path + "/"))) {
-        news.set(path, path);
-        add(path, path, row.size, 1);
-      }
-    }
-    const over = () => total.bytes > most.bytes || total.things > most.things;
-    const count = ({ bytes, things }: Most, sign: number) => {
-      total.bytes += bytes * sign;
-      total.things += things * sign;
-    };
-    const share = ({ bytes, things }: Most) => Math.max(bytes / most.bytes, things / most.things);
-    for (const part of parts.values()) count(part, -1);
-    // Over already with only what the keeper has: holding an edit back wouldn't change that.
-    const full = over();
-    for (const part of [...parts.values()].sort((a, b) => Number(b.grown) - Number(a.grown) || share(a) - share(b))) {
-      count(part, 1);
-      if (!over() || (part.grown && full)) continue;
-      count(part, -1);
-      for (const path of part.paths) this.#unfit.add(path);
-    }
   }
 
   #bring(path: string): void {

@@ -108,7 +108,7 @@ export type Options = {
 
 const TICK_MS = 100;
 /** For Git in all at a command's end, and in the background look that one may have to wait for. Past it, package folders
- * that Git said nothing of wait for the next batch. */
+ * that Git said nothing of wait for the next batch. Not for what stays of a folder over its limit: that waits for Git. */
 const GIT_LOOK_MS = 5_000;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
