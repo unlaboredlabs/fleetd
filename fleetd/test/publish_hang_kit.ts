@@ -23,7 +23,8 @@ export const KEY = testKey();
 
 /** `gh release …` over `releases/<tag>/<file>`, each call logged as it starts and once GitHub is done with it. A line
  * `<when> <times> <the call's start, `*` for anything>` in `hangs` makes that many such calls hang: `before` GitHub did
- * anything, with `half` of the file there, or `after` it was all done. A space at its end counts, so that
+ * anything, with `half` of the file there, or `after` it was all done; and `502` or `lost` makes them fail with GitHub's
+ * 502 or with gh's "release not found", which it also says when a lookup failed. A space at its end counts, so that
  * `…-fleetd-linux-x64 ` isn't its .lzma too; calls are counted as release_stand_in.ts locks, without `mkdir`. */
 export const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
@@ -34,7 +35,6 @@ case "$call" in
   # wait-ci.sh: CI ends as CI says, and what GitHub holds while it still runs is kept in \`waiting\`.
   "api repos/"*/ci.yml/runs*) (cd "$root" && ls drafts releases/edge; cat releases/edge/rollout.json) > "$root/waiting"; echo "completed $CI https://ci"; exit ;;
 esac
-[ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
 when=""
 while IFS= read -r line; do
   how="\${line%% *}"; line="\${line#* }"; times="\${line%% *}"; start="\${line#* }"
@@ -42,6 +42,18 @@ while IFS= read -r line; do
   n=1; until (set -C; : > "$root/hung-\${start//\\//_}-$n") 2>/dev/null; do n=$((n + 1)); done
   if [ "$n" -le "$times" ]; then when="$how"; fi
 done < "$root/hangs"
+case "$when" in
+  502) echo "HTTP 502: Bad Gateway (https://api.github.com/)" >&2; exit 1 ;;
+  lost) echo "release not found" >&2; exit 1 ;;
+esac
+case "$call" in
+  "api repos/"*/releases/tags/*) [ -d "$root/releases/\${2##*/}" ] && [ ! -e "$root/drafts/\${2##*/}" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; echo "{}"; exit ;;
+  # edge-plan.sh app, from the test's own history.
+  "api repos/"*/commits\\?sha=*) sha="\${2#*sha=}"; git -C "$root" log -1 --format=%H "\${sha%%&*}" -- app/desktop; exit ;;
+  "api repos/"*/compare/*) of="\${2##*/}"; base="\${of%...*}"; head="\${of#*...}"
+    if [ "$base" = "$head" ]; then echo identical; elif git -C "$root" merge-base --is-ancestor "$base" "$head"; then echo ahead; else echo behind; fi; exit ;;
+esac
+[ "$1" = release ] || [ "$1 $2" = "api -X" ] || { echo "HTTP 404" >&2; exit 1; }
 if [ "$when" = before ]; then
   if [ "\${SIM_HANG:-}" = 1 ]; then exit 124; fi
   exec sleep 600
@@ -88,6 +100,7 @@ case "$cmd" in
       cp "$f" "$to"
     done ;;
   download)
+    [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
     names=(); into=.; clobber=false
     while [ $# -gt 0 ]; do case "$1" in -p) names+=("$2"); shift 2;; -D) into="$2"; shift 2;; --clobber) clobber=true; shift;; *) shift;; esac; done
     got=false
@@ -114,7 +127,7 @@ export type Published = { status: number | null; log: string; releases: Record<s
 
 export type Step = "" | "files" | "out";
 /** A repository whose releases hold nothing but an empty edge, and what publishes builds there: a build's commit is made
- * by its first step, or by `commit` before it. With `feeds`, the app's packages have the feeds that offer them. */
+ * by its first step, or by `commit` before it, and changes app/desktop unless told not to. With `feeds`, the app's packages have the feeds that offer them. */
 export function releasesAt(name: string, feeds = false) {
   const dir = join(home.dir, name);
   const releases = join(dir, "releases");
@@ -145,9 +158,12 @@ export function releasesAt(name: string, feeds = false) {
   git("init", "-q", "--bare", `${dir}/origin.git`);
   git("remote", "add", "origin", `${dir}/origin.git`);
   const commits = new Map<string, string>();
-  const commit = (build: string) => {
+  const commit = (build: string, app = true) => {
     if (!commits.has(build)) {
-      git("commit", "-q", "--allow-empty", "-m", `Build ${build}`);
+      mkdirSync(join(dir, "app/desktop"), { recursive: true });
+      writeFileSync(join(dir, app ? "app/desktop/page" : "page"), build);
+      git("add", app ? "app/desktop/page" : "page");
+      git("commit", "-q", "-m", `Build ${build}`);
       commits.set(build, git("rev-parse", "HEAD"));
     }
     return commits.get(build)!;

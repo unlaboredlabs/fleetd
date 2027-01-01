@@ -15,11 +15,11 @@
 #       deletes, and edge's release.json, should a tag be missing. A list that can't be read fails too: on Nov 26 a read
 #       that crossed a publish got nothing, the number went back to 0, and every app on 0.9.42-0.9.49 saw each newer
 #       build as a downgrade. Day-numbered tags, from before 0.MINOR.PATCH, don't count.
-#   edge-plan.sh app <edge's release.json>
+#   edge-plan.sh app <edge's release.json> [sure]
 #       prints `false` when edge's desktop app is as new as this commit's app/desktop, else `true`: its newest change up
 #       to this commit is in the commit edge's app was built from. Not a comparison of the two commits' files: a change
 #       and its revert leave them the same, while a build between the two may be about to put its app out. A question
-#       GitHub doesn't answer builds the app.
+#       GitHub doesn't answer builds the app, or with `sure` (publish.sh, which has built it) fails.
 #
 # A checkout without its whole history has the rest fetched first (the commits alone, a second), and a history that is
 # still cut short fails: its count would be a small number.
@@ -93,17 +93,22 @@ case "${1:-}" in
   app)
     edge="${2:?usage: edge-plan.sh app <release.json>}"
     has="$(jq -r '.appCommit // empty' "$edge")"
+    sure="${3:-}"
+    unsure() { [ "$sure" != sure ] || fail "couldn't read whether edge has this commit's desktop app already; run it again"; }
     changed="$(gh api "repos/${GITHUB_REPOSITORY:?}/commits?sha=$RELEASE_SHA&path=app/desktop&per_page=1" --jq '.[0].sha // empty' 2>/dev/null)" || changed=""
     echo "edge's app is built from ${has:-nothing}; app/desktop last changed in ${changed:-an unknown commit}" >&2
     if [ -n "$has" ] && [ -n "$changed" ]; then
       case "$(relation "$changed" "$has")" in
         ahead | identical) echo false; exit 0 ;;
+        unknown) unsure ;;
       esac
+    elif [ -n "$has" ]; then
+      unsure
     fi
     echo true
     ;;
   *)
-    echo "usage: edge-plan.sh number | verdict <number> <edge's release.json> | app <edge's release.json>" >&2
+    echo "usage: edge-plan.sh number | verdict <number> <edge's release.json> | app <edge's release.json> [sure]" >&2
     exit 2
     ;;
 esac

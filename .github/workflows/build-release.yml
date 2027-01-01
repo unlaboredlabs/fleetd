@@ -785,12 +785,14 @@ jobs:
     # Puts the build out: one at a time, every one waiting in turn (`queue: max`: the default keeps one waiting and
     # cancels it for the next). They come in the order their files are ready, not the commits': publish.sh lets one that
     # a later commit's build overtook give way. A build that failed or was cancelled never gets here, so none waits for it.
+    # Edge's group is the one whole Edge runs held before builds ran side by side (edge.yml): such a run, still going or
+    # run again, publishes from its own commit's workflow and never beside one of these.
     needs: [plan, files]
     if: >-
       !cancelled() && inputs.publish && github.ref == 'refs/heads/main' && needs.files.result == 'success' &&
       needs.files.outputs.ready == 'true'
     concurrency:
-      group: release-${{ inputs.channel }}-publish
+      group: ${{ inputs.channel == 'edge' && 'release-edge' || format('release-{0}-publish', inputs.channel) }}
       cancel-in-progress: false
       queue: max
     # Main only, with the `release` environment's keys.
@@ -830,6 +832,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           BUILD: ${{ needs.plan.outputs.build }}
           APP_BUILT: ${{ needs.plan.outputs.build-app }}
+          FORCE_APP: ${{ inputs.force-app }}
           # The repo variable that ships the CLI; a fork without it publishes only the apps.
           CLI_PUBLISH: ${{ vars.FLEETD_RELEASE_CLI == 'true' }}
           # Signs release.json and rollout.json (.github/release/sign.sh).

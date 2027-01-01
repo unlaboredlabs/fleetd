@@ -27,7 +27,10 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   expect(publish.steps.at(-1).run).toBe(".github/release/publish.sh out");
   expect([publish.needs, publish.if]).toEqual([["plan", "files"], expect.stringContaining("needs.files.result == 'success' && needs.files.outputs.ready == 'true'")]);
   expect(files.concurrency).toBeUndefined();
-  expect(publish.concurrency).toEqual({ group: "release-${{ inputs.channel }}-publish", "cancel-in-progress": false, queue: "max" });
+  // In the group that whole Edge runs held before builds ran side by side: one of those, still going or run again, puts
+  // its build out from its own commit's workflow, which knows no other lock.
+  expect(publish.concurrency).toEqual({ group: "${{ inputs.channel == 'edge' && 'release-edge' || format('release-{0}-publish', inputs.channel) }}", "cancel-in-progress": false, queue: "max" });
+  expect(publish.steps.at(-1).env.FORCE_APP).toBe("${{ inputs.force-app }}");
   // The renderer hot update isn't edge's: desktop-renderer.yml publishes it (below).
   expect(Object.keys(release.jobs).filter((j) => j.startsWith("desktop-renderer"))).toEqual([]);
   // A CI re-run that passes builds that run's commit, only while it is still main's newest (github.sha, for a
@@ -87,7 +90,7 @@ function publishAs(
       `  */compare/${two}...main) echo ahead; exit;;\n  */compare/*) echo identical; exit;;\n` +
       `  repos/*/ci.yml/runs*) echo completed ${ci ?? ""} https://ci; exit;;\n` +
       `  */contents/.github?ref=main) echo ${main === "past" ? "same" : "others"}; exit;;\n  */contents/*) echo same; exit;;\n` +
-      `  download|view) exit 1;;\n` +
+      `  */releases/tags/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;\n  download|view) echo "release not found" >&2; exit 1;;\n` +
       `  create) ${refuses === "create" ? "echo 'HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/releases)' >&2; exit 1" : ""};;\n` +
       `esac\n` +
       (refuses === "publish" ? `case "$*" in *--draft=false*) echo 'HTTP 403: Resource not accessible by integration' >&2; exit 1;; esac\n` : ""),

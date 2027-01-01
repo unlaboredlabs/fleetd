@@ -71,7 +71,8 @@
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
 # built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it), WAIT_FOR_CI (true:
-# nothing goes out, a draft aside, before CI passed on the commit, wait-ci.sh).
+# nothing goes out, a draft aside, before CI passed on the commit, wait-ci.sh), FORCE_APP (true: the app goes out though
+# edge has one of the same app/desktop).
 set -euo pipefail
 step="${1:-}"
 case "$step" in "" | files | out) ;; *) echo "usage: publish.sh [files | out]" >&2; exit 2 ;; esac
@@ -108,16 +109,23 @@ upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twic
 # Fetch previous release metadata (and nightly's SHA256SUMS for edge) while xz compresses in parallel.
 prev="$(mktemp -d)"
 fetch_pids=()
-# held <gh release download's arguments>: whether a release holds those files. One GitHub never answered about ends the
-# publish: taken for "there is none", the build would go out signed without what it carries on from the one before.
+# held <gh release download's arguments>: whether a release holds those files. Only GitHub's own word is "there is none":
+# an error, or no answer, ends the publish. Taken for none, an older build would go out over a newer one, and any build
+# signed without what it carries on from the one before.
 held() {
-  local rc=0
-  gh release download "$@" --clobber 2>/dev/null || rc=$?
-  if [ "$rc" -eq 124 ]; then
-    echo "::error::GitHub never answered what the build before this one holds, so nothing was published; run it again" >&2
-    exit 1
+  local err
+  err="$(mktemp)"
+  if gh release download "$@" --clobber 2>"$err"; then return 0; fi
+  if grep -q "^no assets " "$err"; then return 1; fi
+  if grep -q "^release not found" "$err"; then
+    # For a tag gh says so too when one of its two lookups (releases out, and drafts) failed. The newest stable has one.
+    if [[ "$1" = -* ]]; then return 1; fi
+    gh api "repos/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tags/$1" >/dev/null 2>"$err" || true
+    if grep -q "HTTP 404" "$err"; then return 1; fi
   fi
-  [ "$rc" -eq 0 ]
+  cat "$err" >&2
+  echo "::error::couldn't read what the build before this one holds, so nothing was published; run it again" >&2
+  exit 1
 }
 if [ "$step" = files ]; then
   since="$prev"
@@ -199,6 +207,18 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
     listed="$(jq -c --arg build "$BUILD" --arg commit "$RELEASE_SHA" '
       .builds[]? | select(.build == $build)
       | if .commit != $commit then error($build + " is listed for another commit") else .sha256 end' "$prev/rollout.json")"
+  fi
+  # Another build can have put out the app of the same last change to app/desktop since this one's plan. That app carries
+  # on, as if this run had built none: under two versions, pulling either would leave the other on the feeds. A build
+  # whose own app edge has already (a repeated publish) keeps it, and so does one started to build the app anew.
+  if [ "$APP_BUILT" = true ] && [ "${FORCE_APP:-}" != true ] &&
+    [ "$(jq -r '.appCommit // empty' "$prev/release.json")" != "$RELEASE_SHA" ]; then
+    APP_BUILT="$("$here/edge-plan.sh" app "$prev/release.json" sure)"
+    if [ "$APP_BUILT" = false ]; then
+      echo "::notice::this commit's desktop app is out already, as $(jq -r .appVersion "$prev/release.json"): build $BUILD carries it on"
+      rm -f fleetd-desktop-* fleetd-app-* latest-*.yml
+      assets=(fleetd-*)
+    fi
   fi
 fi
 

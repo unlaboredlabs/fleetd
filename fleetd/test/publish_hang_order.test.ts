@@ -3,24 +3,29 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { feedBuild } from "../../.github/release/rollout.ts";
 import { parseRollout, pick } from "../src/update/rollout.ts";
 import { setup, consistent, drafts, releasesAt, signed, type Published, type Step } from "./publish_hang_kit.ts";
 
 setup();
 
 // Two builds side by side (edge.yml): each sends its files (`files`) when they are ready, and goes out (`out`) one at a
-// time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed.
-async function inOrder(name: string, steps: string[], first?: (dir: string) => void) {
+// time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed. `… <kind> <call>`
+// has calls to GitHub fail in that step (the kit's `hangs`). 0.9.13 changes the app as 0.9.12 does, or not (`sameApp`).
+async function inOrder(name: string, steps: string[], first?: (dir: string) => void, { sameApp = false, more = {} }: { sameApp?: boolean; more?: Record<string, string> } = {}) {
   const { dir, commit, one, now } = releasesAt(name, true);
   const before = await one("0.9.11", true);
   if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
-  for (const build of ["0.9.12", "0.9.13"]) commit(build);
+  commit("0.9.12");
+  commit("0.9.13", !sameApp);
   writeFileSync(join(dir, "log"), "");
   first?.(dir);
   const after: Published[] = [];
   for (const line of steps) {
-    const [build, step, red] = line.split(" ") as [string, Step, string | undefined];
-    after.push(now(await one(build, true, { WAIT_FOR_CI: "true", CI: red === undefined ? "success" : "failure", SIM_HANG: "1" }, step)));
+    const [build, step, red, ...call] = line.split(" ") as [string, Step, string | undefined, ...string[]];
+    if (call.length > 0) writeFileSync(join(dir, "hangs"), call.join(" ").split(" + ").map((c) => `${red} 99 ${c}\n`).join(""));
+    after.push(now(await one(build, true, { WAIT_FOR_CI: "true", CI: red === "red" ? "failure" : "success", SIM_HANG: "1", ...more }, step)));
+    if (call.length > 0) writeFileSync(join(dir, "hangs"), "");
   }
   return after;
 }
@@ -108,6 +113,55 @@ test.concurrent("a build that was listed by a publish that then failed counts as
   const [, , failed, older] = await inOrder("listed-only", ["0.9.12 files", "0.9.13 files", "0.9.13 out", "0.9.12 out"], (dir) => writeFileSync(join(dir, "hangs"), "before 99 release upload edge */next-*-fleetd-linux-x64 \n"));
   expect([failed!.status, consistent(failed!)]).toMatchObject([1, { release: { build: "0.9.11" }, builds: ["0.9.13", "0.9.11"] }]);
   expect([older!.status, consistent(older!).builds]).toEqual([0, ["0.9.13", "0.9.11"]]);
+});
+
+test.concurrent("a publish that can't read what is out stops before it changes anything, a repeated one too", async () => {
+  const out = ["0.9.12 files", "0.9.13 files", "0.9.12 out", "0.9.13 out"];
+  for (const [name, fails] of [
+    ["unread", "502 release download * -p SHA256SUMS "],
+    // gh's "release not found" counts only when GitHub says 404 to the tag itself.
+    ["unsure", "lost release download * -p SHA256SUMS "],
+    ["unread-tag", "lost release download edge  + api repos/*/releases/tags/edge"],
+  ] as const) {
+    const runs = await inOrder(name, [...out, `0.9.12 out ${fails}`]);
+    const [was, late] = runs.slice(-2) as [Published, Published];
+    offers(was, "0.9.13");
+    expect([name, late.status, late.log]).toEqual([name, 1, expect.stringContaining("couldn't read what the build before this one holds, so nothing was published")]);
+    expect(late.releases).toEqual(was.releases);
+    expect(late.calls.slice(was.calls.length).filter((c) => /^ask (release (create|edit|upload|delete|delete-asset)|api -X|workflow)/.test(c))).toEqual([]);
+  }
+});
+
+/** What edge lists, each build with the version of the app it carries, and the build whose app the feeds offer. */
+const carried = (p: Published) => {
+  const list = parseRollout(signed(p, "rollout"));
+  const feed = (pulled?: string) => feedBuild({ ...list, builds: list.builds.map((b) => (b.build === pulled ? { ...b, appPulledAt: "2026-12-25T00:00:00Z" } : b)) }, 100, Date.now(), (b) => p.releases[`build-${b}`]!["latest-mac.yml"] !== undefined);
+  return { apps: list.builds.map((b) => [b.build, b.appVersion?.split("+")[0]]), now: feed(), pulled: ["0.9.12", "0.9.13"].map(feed) };
+};
+const sideBySide = ["0.9.12 files", "0.9.13 files", "0.9.12 out", "0.9.13 out"];
+
+test.concurrent("two builds at once that both built the app of one change put it out once, so pulling it from either takes it off the feeds", async () => {
+  const [, , first, second] = await inOrder("one-app", sideBySide, undefined, { sameApp: true });
+  expect([first!.status, second!.status]).toEqual([0, 0]);
+  offers(first!, "0.9.12");
+  expect(carried(second!)).toEqual({ apps: [["0.9.13", "0.9.12"], ["0.9.12", "0.9.12"], ["0.9.11", "0.9.11"]], now: "0.9.12", pulled: ["0.9.11", "0.9.11"] });
+  // Everything of the app is 0.9.12's still, on edge and nightly, its checksums too; the CLI is 0.9.13's.
+  const app = (p: Published, tag: string) => Object.entries(p.releases[tag]!).filter(([f]) => /^fleetd-desktop-|^(latest|stage\d+)-/.test(f));
+  for (const tag of ["edge", "nightly"]) {
+    expect([tag, app(second!, tag)]).toEqual([tag, app(first!, tag)]);
+    expect(second!.releases[tag]!["fleetd-bun-linux-x64"]).toBe("the CLI of 0.9.13\n");
+  }
+  expect(consistent(second!).release).toMatchObject({ build: "0.9.13", appVersion: expect.stringContaining("0.9.12+") });
+});
+
+test.concurrent("the app goes out again when its build was started to make it anew, and nothing does while GitHub won't say whether it is out", async () => {
+  const forced = await inOrder("forced", sideBySide, undefined, { sameApp: true, more: { FORCE_APP: "true" } });
+  offers(forced.at(-1)!, "0.9.13");
+  for (const call of ["api repos/*/commits", "api repos/*/compare/"]) {
+    const [, , was, unsure] = await inOrder(`unsure-app-${call.length}`, [...sideBySide.slice(0, 3), `0.9.13 out 502 ${call}`], undefined, { sameApp: true });
+    expect([unsure!.status, unsure!.log]).toEqual([1, expect.stringContaining("couldn't read whether edge has this commit's desktop app already")]);
+    expect(unsure!.releases).toEqual(was!.releases);
+  }
 });
 
 const afterSigned = "before 99 release upload edge */next-*-rollout.json";
