@@ -678,10 +678,13 @@ export class Files {
    * can be lost when a huge new install exhausts the one-second search budget
    * or when another command or program was running as the checkout was made. */
   *#checkPackages(search: { seen: Set<string>; checkouts: Set<string>; left: number }): Generator<void> {
+    // External Git directories and excludes files can leave a deferred root
+    // without a cached ignore rule. Keep its search queued while writers run.
+    const busy = () => this.running() || this.detached();
+    if (busy()) return;
     const changed = new Map<string, string>();
     const roots = new Map<string, string>();
     for (const [path, root] of this.notices.packageDirs) {
-      if (this.resting(root)) continue;
       this.notices.packageDirs.delete(path);
       if (PACKAGE.test(root) && (this.#waking.has(root) || this.notices.ignored.has(root))) {
         (path === root ? roots : changed).set(path, root);
@@ -693,7 +696,7 @@ export class Files {
     for (const queue of [changed, roots]) for (const [path, root] of queue) {
       if (performance.now() >= until) break;
       if (found.has(root) || search.seen.has(path)) continue;
-      if (this.resting(root)) {
+      if (busy()) {
         this.notices.packageDir(path, root);
         continue;
       }
@@ -710,7 +713,7 @@ export class Files {
     // Saving one checkout can take longer than the entire search budget.
     search.left = until - performance.now();
     for (const root of found) {
-      if (this.resting(root)) {
+      if (busy()) {
         this.notices.packageDir(root, root);
         continue;
       }

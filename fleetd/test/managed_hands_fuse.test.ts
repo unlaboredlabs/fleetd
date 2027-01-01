@@ -970,6 +970,37 @@ until test -e ../stop; do sleep .03; done`;
     expect(a.has("node_modules/pkg/lib/file")).toBe("data\n");
   }, 15_000);
 
+  test.each(["Git directory", "excludes file"])("an external %s keeps the package search queued beside a writer", async (kind) => {
+    const { a, notices } = await installSetup();
+    a.begin("init", kind === "Git directory"
+      ? "git init -q --separate-git-dir=../repo && echo node_modules/ > .gitignore"
+      : 'git init -q && git config core.excludesFile "$PWD/../ignore" && echo node_modules/ > ../ignore');
+    expect((await a.end("init")).result).toEqual(OK.result);
+    await a.gate();
+    const root = a.file("node_modules");
+    using list = spyOn(Tree.prototype, "names");
+    a.begin("install", `set -e
+mkdir -p node_modules/pkg/lib
+echo data > node_modules/pkg/lib/file
+git check-ignore -q node_modules
+touch ../ready
+until test -e ../go; do sleep .03; done
+git init -q node_modules/pkg
+echo important > node_modules/pkg/save
+git -C node_modules/pkg add save
+git -C node_modules/pkg -c user.email=x@example.org -c user.name=x commit -qm saved`);
+    await waitFor(() => existsSync(join(a.dir, "ready")), 5_000, "installer ready");
+    a.begin("short", "true");
+    expect((await a.end("short")).result).toEqual(OK.result);
+    expect(notices.ignored.has(root)).toBe(false);
+    expect(list.mock.calls.map(([path]) => path).filter((path) => path === root || path.startsWith(root + "/"))).toEqual([]);
+    expect(notices.packageDirs.has(root)).toBe(true);
+    writeFileSync(join(a.dir, "go"), "");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    expect(a.has("node_modules/pkg/save")).toBe("important\n");
+    expect(a.has("node_modules/pkg/.git/HEAD")).toBeDefined();
+  }, 10_000);
+
   test("a short command between mkdir and git init leaves the checkout queued until both writers stop", async () => {
     const { a, notices } = await installSetup();
     a.begin("install", "git init -q && echo node_modules/ > .gitignore && mkdir node_modules");
