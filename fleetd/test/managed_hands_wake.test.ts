@@ -2543,6 +2543,285 @@ truncate -s 1500000 ${folder}/pkg.bin`);
     await alike(a);
   }, 30_000);
 
+  test("a command arriving during the final hard-link check starts at once without weakening hard-link detection", async () => {
+    const a = await setup();
+    await a.place.close();
+    const state = join(a.dir, "seed");
+    const rested = join(a.dir, "rested");
+    const dirA = `${folder}/`;
+    const dirB = "packages/b/node_modules/";
+    Bun.spawnSync(["git", "init", "-q"], { cwd: a.work });
+    a.write(".gitignore", "node_modules/\n");
+    a.write("source", "initial\n");
+    mkdirSync(a.file(dirA), { recursive: true });
+    mkdirSync(a.file(`${dirB}z`), { recursive: true });
+    for (let i = 0; i < 400; i++) a.write(`${dirA}f${i}`, `a-${i}\n`);
+    for (let i = 0; i < 20; i++) a.write(`${dirB}a${i}`, `b-${i}\n`);
+    a.write(`${dirB}z/last`, "z-last\n");
+    a.record.lot = a.record.us = 1;
+    await a.open({ state, rested, base: 1 });
+    const [x, y] = link();
+    a.place.join(y);
+    a.keeper.join(a.copy.beside(x, a.record));
+    await a.gate();
+    x.close();
+    await waitFor(() => existsSync(rested), 15_000, "initial rest");
+    await a.place.close();
+    // Mark both package folders as deferred and cold-wake so A finishes walking before B.
+    const db = new Database(join(state, "state.sqlite"));
+    db.query("UPDATE meta SET kernel = 'before', deferred = ?").run(
+      JSON.stringify([dirA, dirB].map((d) => ({ path: a.file(d.slice(0, -1)), bytes: 1 << 20, things: 400 }))),
+    );
+    db.close();
+
+    const rawStat = Tree.prototype.stat;
+    let delayMs = 2;
+    let repeatedDuringGate = 0;
+    let gateNo = 0;
+    let sentAt = 0;
+    let startedAt = 0;
+    let wroteLinks = false;
+    let bDone = false;
+    let probeSent = false;
+    const probeFile = join(a.dir, "probe-started");
+    using _stat = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path: string) {
+      if (gateNo && !wroteLinks && path === a.file(`${dirB}a0`)) {
+        // A has already walked and moved to #deferredChecked while B/z is still unwatched.
+        // Write to both `source` and `A/f0` via temporary hard links in unwatched B/z.
+        wroteLinks = true;
+        const linkSource = a.file(`${dirB}z/tmp_source`);
+        const linkA = a.file(`${dirB}z/tmp_a`);
+        linkSync(a.file("source"), linkSource);
+        writeFileSync(linkSource, "HARDLINK_SOURCE\n");
+        rmSync(linkSource);
+        linkSync(a.file(`${dirA}f0`), linkA);
+        writeFileSync(linkA, "HARDLINK_A\n");
+        rmSync(linkA);
+      }
+      if (gateNo && wroteLinks && path === a.file(`${dirB}z/last`)) bDone = true;
+      if (bDone && path.includes(`/${dirA}`)) {
+        repeatedDuringGate++;
+        if (!probeSent) {
+          probeSent = true;
+          sentAt = performance.now();
+          a.begin("probe", `printf ok > ${JSON.stringify(probeFile)}; echo ok`);
+        }
+        if (delayMs > 0) busyWait(delayMs);
+      }
+      return rawStat.call(this, path);
+    });
+
+    await a.open({ state, rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    gateNo = a.keeper.gate(true, true);
+    await waitFor(() => existsSync(probeFile), 5_000, "probe started during final source check");
+    startedAt = performance.now();
+    const repeatedBeforeStart = repeatedDuringGate;
+    expect(wroteLinks).toBe(true);
+    expect(bDone).toBe(true);
+    expect(probeSent).toBe(true);
+    expect(startedAt - sentAt).toBeLessThan(1_500);
+    expect(repeatedBeforeStart).toBeLessThan(150);
+
+    // Probe finishes promptly without re-statting all of A on command end, and already catches `source`.
+    expect((await a.end("probe")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(gateNo), 5_000, "interrupted sleep gate reply");
+    expect(a.keeper.gatedIncomplete.get(gateNo)).toBe(true);
+    expect(seen.gatedTools.get(gateNo)).toBe(true);
+    await waitFor(() => a.has("source") === "HARDLINK_SOURCE\n", 5_000, "source hard-link write delivered after probe");
+
+    // Completing the next sleep gate finishes the final source check and catches the hard-link write to A too.
+    delayMs = 0;
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen.gatedTools.get(finalGate)).toBe(false);
+    expect(a.has("source")).toBe("HARDLINK_SOURCE\n");
+    expect(a.has(`${dirA}f0`)).toBe("HARDLINK_A\n");
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest after final source check");
+  }, 30_000);
+
+  test("a command arriving during the initial look source check of a sleep gate starts at once", async () => {
+    const a = await setup();
+    await a.place.close();
+    const state = join(a.dir, "seed");
+    const rested = join(a.dir, "rested");
+    Bun.spawnSync(["git", "init", "-q"], { cwd: a.work });
+    a.write(".gitignore", "node_modules/\n");
+    mkdirSync(a.file("src"), { recursive: true });
+    mkdirSync(a.file(folder), { recursive: true });
+    for (let i = 0; i < 300; i++) a.write(`src/f${i}.ts`, `export const v = ${i};\n`);
+    for (let i = 0; i < 20; i++) a.write(`${folder}/p${i}`, `pkg-${i}\n`);
+    a.record.lot = a.record.us = 1;
+    await a.open({ state, rested, base: 1 });
+    const [x, y] = link();
+    a.place.join(y);
+    a.keeper.join(a.copy.beside(x, a.record));
+    await a.gate();
+    x.close();
+    await waitFor(() => existsSync(rested), 15_000, "initial rest");
+    await a.place.close();
+    const db = new Database(join(state, "state.sqlite"));
+    db.query("UPDATE meta SET kernel = 'before', deferred = ?").run(
+      JSON.stringify([{ path: a.file(folder), bytes: 1 << 20, things: 20 }]),
+    );
+    db.close();
+
+    const rawStat = Tree.prototype.stat;
+    let delayMs = 2;
+    let gateNo = 0;
+    let srcStats = 0;
+    let sentAt = 0;
+    let probeSent = false;
+    const probeFile = join(a.dir, "probe-look-started");
+    using _stat = spyOn(Tree.prototype, "stat").mockImplementation(function (this: Tree, path: string) {
+      if (gateNo && path.includes("/src/")) {
+        srcStats++;
+        if (!probeSent && srcStats >= 10) {
+          probeSent = true;
+          sentAt = performance.now();
+          a.begin("probe", `printf ok > ${JSON.stringify(probeFile)}; echo edited > src/f0.ts`);
+        }
+        if (delayMs > 0) busyWait(delayMs);
+      }
+      return rawStat.call(this, path);
+    });
+
+    await a.open({ state, rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    gateNo = a.keeper.gate(true, true);
+    await waitFor(() => existsSync(probeFile), 5_000, "probe started during initial look source check");
+    expect(probeSent).toBe(true);
+    expect(performance.now() - sentAt).toBeLessThan(1_500);
+    expect(srcStats).toBeLessThan(150);
+
+    delayMs = 0;
+    expect((await a.end("probe")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(gateNo), 5_000, "interrupted sleep gate reply");
+    expect(a.keeper.gatedIncomplete.get(gateNo)).toBe(true);
+    expect(seen.gatedTools.get(gateNo)).toBe(true);
+
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate after look pause");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen.gatedTools.get(finalGate)).toBe(false);
+    expect(a.has("src/f0.ts")).toBe("edited\n");
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest after initial look source check");
+  }, 30_000);
+
+  test("a command arriving while hashing a large deferred file starts between chunks, and an edit while paused is not lost", async () => {
+    const a = await setup();
+    await a.place.close();
+    const state = join(a.dir, "seed");
+    const rested = join(a.dir, "rested");
+    const bigRel = `${folder}/big.bin`;
+    Bun.spawnSync(["git", "init", "-q"], { cwd: a.work });
+    a.write(".gitignore", "node_modules/\n");
+    a.write("source", "ok\n");
+    mkdirSync(a.file(folder), { recursive: true });
+    // 16 MiB => 4 chunks of 4 MiB in hashChunks.
+    const bigBuf = Buffer.alloc(16 << 20, 0x41);
+    writeFileSync(a.file(bigRel), bigBuf);
+    a.record.lot = a.record.us = 1;
+    await a.open({ state, rested, base: 1 });
+    const [x, y] = link();
+    a.place.join(y);
+    a.keeper.join(a.copy.beside(x, a.record));
+    await a.gate();
+    x.close();
+    await waitFor(() => existsSync(rested), 15_000, "initial rest");
+    await a.place.close();
+
+    // Cold wake forces big.bin to be re-hashed (moved = true).
+    const db = new Database(join(state, "state.sqlite"));
+    db.query("UPDATE meta SET kernel = 'before', deferred = ?").run(
+      JSON.stringify([{ path: a.file(folder), bytes: 16 << 20, things: 1 }]),
+    );
+    db.close();
+
+    const bigAbs = a.file(bigRel);
+    const rawOpen = Tree.prototype.open;
+    let delayMs = 120;
+    let opens = 0;
+    let trigger: (() => void) | undefined;
+    using _open = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path: string) {
+      if (path === bigAbs) {
+        opens++;
+        if (delayMs > 0) busyWait(delayMs);
+        const fn = trigger;
+        if (fn) {
+          trigger = undefined;
+          fn();
+        }
+      }
+      return rawOpen.call(this, path);
+    });
+
+    await a.open({ state, rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    // 1. Interrupt on chunk 1 with a trivial command: starts after 1-2 chunk opens, not all 4.
+    const probe1File = join(a.dir, "probe1-started");
+    let sent1 = 0;
+    trigger = () => {
+      sent1 = performance.now();
+      a.begin("probe1", `printf ok > ${JSON.stringify(probe1File)}; echo ok`);
+    };
+    const gate1 = a.keeper.gate(true, true);
+    await waitFor(() => existsSync(probe1File), 5_000, "probe1 started mid-hash");
+    const opensBeforeStart1 = opens;
+    expect(sent1).toBeGreaterThan(0);
+    expect(performance.now() - sent1).toBeLessThan(1_000);
+    expect(opensBeforeStart1).toBeLessThanOrEqual(2);
+    expect((await a.end("probe1")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(gate1), 5_000, "gate1 interrupted mid-hash");
+    expect(a.keeper.gatedIncomplete.get(gate1)).toBe(true);
+    expect(seen.gatedTools.get(gate1)).toBe(true);
+
+    // 2. Resume in gate 2, interrupt again mid-hash with an in-place same-size edit to big.bin.
+    //    Revalidation on resume must discard the partial hash and preserve the edit across rest.
+    const probe2File = join(a.dir, "probe2-started");
+    trigger = () => {
+      a.begin(
+        "probe2",
+        `printf ok > ${JSON.stringify(probe2File)}; printf 'PATCHED_AT_HEAD' | dd of=${JSON.stringify(bigRel)} bs=15 count=1 conv=notrunc status=none`,
+      );
+    };
+    const gate2 = a.keeper.gate(true, true);
+    await waitFor(() => existsSync(probe2File), 5_000, "probe2 started mid-hash");
+    delayMs = 0;
+    expect((await a.end("probe2")).result).toEqual(OK.result);
+    await waitFor(() => a.keeper.gated.has(gate2), 5_000, "gate2 interrupted by edit mid-hash");
+    expect(a.keeper.gatedIncomplete.get(gate2)).toBe(true);
+
+    // 3. Final sleep gate finishes cleanly, delivers the patched bytes, and lets the computer rest.
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate after mid-hash edit");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen.gatedTools.get(finalGate)).toBe(false);
+    const saved = a.record.files.get(bigAbs);
+    expect(saved?.length).toBe(16 << 20);
+    expect(Buffer.from(saved!.subarray(0, 15)).toString("utf8")).toBe("PATCHED_AT_HEAD");
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest after mid-hash edit");
+  }, 30_000);
+
   test("reconnecting while preparing to rest interrupts remember() so hello answers at once", async () => {
     const a = await setup();
     const rested = join(a.dir, "commands-rested");

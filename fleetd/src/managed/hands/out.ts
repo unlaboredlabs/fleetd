@@ -110,7 +110,10 @@ function* hashChunks(open: () => { fd: number; stat: Stats } | undefined, kind: 
         closeAfter(file.fd, kind, undefined);
         return "0";
       }
-    } else if (file.stat.ino !== ino) {
+    } else if (
+      file.stat.ino !== ino ||
+      (post0 && (file.stat.size !== size || file.stat.mtimeMs !== post0.mtimeMs || file.stat.ctimeMs !== post0.ctimeMs))
+    ) {
       closeAfter(file.fd, kind, undefined);
       return undefined;
     }
@@ -126,8 +129,8 @@ function* hashChunks(open: () => { fd: number; stat: Stats } | undefined, kind: 
     }
     hash = hashed(got.bytes, hash);
     offset += want;
-    yield;
     if (!more) return hash.toString(16);
+    yield;
   }
 }
 

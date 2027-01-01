@@ -98,8 +98,6 @@ export type Options = {
 const TICK_MS = 100;
 /** How long a sleep gate compares deferred folders before letting `#turn` end so an arriving command can be read. */
 const SLEEP_SLICE_MS = 100;
-/** Brief pause between sleep-gate slices so the resumed socket can deliver queued input before the next slice runs. */
-const SLEEP_YIELD_MS = 1;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
@@ -172,7 +170,7 @@ type SleepGate = {
   also: Gate[];
   ended: () => boolean;
   looked: boolean;
-  timer?: ReturnType<typeof setTimeout>;
+  immediate?: ReturnType<typeof setImmediate>;
 };
 
 /** What one link asked for, and has had. */
@@ -1038,14 +1036,14 @@ export class Place {
   #clearSleepGate(link?: Link): void {
     const state = this.#sleepingGate;
     if (!state || (link && state.link !== link)) return;
-    if (state.timer !== undefined) clearTimeout(state.timer);
+    if (state.immediate !== undefined) clearImmediate(state.immediate);
     this.#sleepingGate = undefined;
   }
 
   #cancelSleepGate(): void {
     const state = this.#sleepingGate;
     if (!state) return;
-    if (state.timer !== undefined) clearTimeout(state.timer);
+    if (state.immediate !== undefined) clearImmediate(state.immediate);
     this.#sleepingGate = undefined;
     if (this.#asked !== state.asked || this.#closed || state.ended()) return;
     state.asked.sleep = false;
@@ -1080,8 +1078,10 @@ export class Place {
           onStop: () => {
             paused = true;
           },
+          onLooked: () => {
+            state.looked = true;
+          },
         });
-        state.looked = true;
         if (!compared) {
           if (!paused || (this.#notices.lost && !this.#notices.blind)) {
             paused = false;
@@ -1101,18 +1101,24 @@ export class Place {
     }
     if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
     if (paused) {
-      state.timer = setTimeout(() => {
-        state.timer = undefined;
+      // Two immediates ensure `#turn` finishes, `stream.resume()` runs, and a full I/O poll reads any queued command
+      // before the next slice starts—even under heavy CPU contention where a short timer can fire before I/O poll.
+      state.immediate = setImmediate(() => {
+        state.immediate = undefined;
         if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
-        this.#turn = this.#turn.then(async () => {
-          try {
-            await this.#stepSleepGate(state);
-          } catch (e) {
-            if (isBadFd(e)) this.#failClose(e);
-            disconnect(link, "handling a gate", e);
-          }
+        state.immediate = setImmediate(() => {
+          state.immediate = undefined;
+          if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
+          this.#turn = this.#turn.then(async () => {
+            try {
+              await this.#stepSleepGate(state);
+            } catch (e) {
+              if (isBadFd(e)) this.#failClose(e);
+              disconnect(link, "handling a gate", e);
+            }
+          });
         });
-      }, SLEEP_YIELD_MS);
+      });
       return;
     }
     this.#sleepingGate = undefined;
