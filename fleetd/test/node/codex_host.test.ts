@@ -180,11 +180,12 @@ test("Send Now drains a consumed steer during cancellation and retries only the 
   expect(s.ends().find((e) => e.run_id === "one").outcome).toEqual({ Superseded: { by: "urgent" } });
 });
 
-for (const corrections of [["first"], ["first", "second"]]) test(`Send Now at startup interrupts as soon as Codex takes each input (${corrections.join(", ")})`, () => {
+for (const modes of [["now"], ["now", "now"], ["boundary", "now"]] as const) test(`Send Now at startup preserves input order (${modes.join(", ")})`, () => {
   const s = session();
   s.take(s.driver.start());
   s.send("brief");
-  for (const id of corrections) s.send(id, "now");
+  const corrections = ["use red", "use blue instead"].slice(-modes.length);
+  for (const [i, mode] of modes.entries()) s.send(corrections[i]!, mode);
   s.line({ id: 1, result: {} });
   s.line({ id: 2, result: opened });
   const inputs = ["brief", ...corrections];
@@ -202,7 +203,7 @@ for (const corrections of [["first"], ["first", "second"]]) test(`Send Now at st
     expect(s.ends()[i]).toMatchObject({ run_id: id, outcome: next ? { Superseded: { by: next } } : { Completed: { text: "answer" } } });
   }
   expect(seen()).toEqual(inputs);
-  expect(s.events.flatMap(e => e.SendNow?.run_id ?? [])).toEqual(corrections);
+  expect(s.events.flatMap(e => e.SendNow?.run_id ?? [])).toEqual(corrections.filter((_, i) => modes[i] === "now"));
   expect(s.ends()).toHaveLength(inputs.length);
   expect(s.driver.hasOpenRun()).toBeFalse();
 });
