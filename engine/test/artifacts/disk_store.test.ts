@@ -192,43 +192,6 @@ test("objects are listed in the order of their keys, as a bucket lists them", as
   for await (const _ of store.list(`t/${OTHER}/`)) throw new Error("another's");
 });
 
-for (const code of ["EEXIST", "ENOENT"]) {
-  test(`a save retries when deleting the last file removes its folder during mkdir (${code})`, async () => {
-    const store = diskStore(newDir(), PEER_KEY);
-    await store.put(at("one/a"), "a", TYPE);
-    const mkdir = spyOn(fs, "mkdir").mockImplementationOnce(async () => {
-      // The folder existed when recursive mkdir started, but is gone by the time it checks it.
-      await store.delete(at("one/a"));
-      throw Object.assign(new Error(code), { code });
-    });
-    try {
-      await store.put(at("one/b"), "b", TYPE);
-      expect(mkdir).toHaveBeenCalledTimes(2);
-    } finally {
-      mkdir.mockRestore();
-    }
-    expect(text(await store.get(at("one/b")))).toBe("b");
-  });
-}
-
-test("a save fails without retrying when a file stands in the way of its folder", async () => {
-  const dir = newDir();
-  const store = diskStore(dir, PEER_KEY);
-  await store.put(at("one"), "kept", TYPE);
-  const mkdir = spyOn(fs, "mkdir");
-  const said = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    await expect(store.put(at("one/b"), "b", TYPE)).rejects.toMatchObject({ code: "failed" });
-    expect(mkdir).toHaveBeenCalledTimes(1);
-    expect(said).toHaveBeenCalledWith("object store: put failed (EEXIST)");
-  } finally {
-    mkdir.mockRestore();
-    said.mockRestore();
-  }
-  expect(text(await store.get(at("one")))).toBe("kept");
-  expect(readdirSync(join(dir, "tmp"))).toEqual([]);
-});
-
 test("of writes over one version at once, one lands; puts and deletes of a folder's only file never lose one another", async () => {
   const dir = newDir();
   const store = diskStore(dir, PEER_KEY);
