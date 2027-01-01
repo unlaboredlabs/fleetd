@@ -573,26 +573,30 @@ if [ "$CHANNEL" = edge ]; then
     done
     # Without pins, which nightly doesn't hold.
     jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
-    cp SHA256SUMS "$prev/nightly/SHA256SUMS"
     notes="A copy of the edge release (${VERSION}) for fleetd builds from before Nightly was renamed Edge: they update"
     notes+=" from here to Edge, and follow https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
     notes+=" from then on."
     rolling nightly "Nightly (now Edge)" "$notes"
     # What this build carries on, where a publish that stopped here left nightly with an older one, or none. What nightly
-    # has just as edge does stays: after a stopped publish the checksums can miss Apple's ticket (macos-staple.sh).
+    # has just as edge does stays, and nightly's checksums name it as it is: after a stopped publish the ones carried on
+    # can miss Apple's ticket (macos-staple.sh).
     for copy in edge nightly; do
-      gh release view "$copy" --json assets | jq -r '.assets[] | "\(.digest) \(.name)"' > "$prev/nightly/$copy.holds"
+      gh release view "$copy" --json assets | jq -r '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$prev/nightly/$copy.holds"
     done
+    cp "$prev/built" "$prev/nightly/sent"
     while read -r sum name; do
       if ! held edge -p "$name" -D "$prev/nightly/carried" || ! sha256sum --status -c - <<< "$sum  $prev/nightly/carried/$name"; then
         echo "::error::edge doesn't hold $name as its checksums say, so nightly's stay as they are" >&2
         exit 1
       fi
       assets+=("$prev/nightly/carried/$name")
+      echo "$sum  $name" >> "$prev/nightly/sent"
     done < <(awk 'FILENAME == ARGV[1] { built[$2] = 1; next } FILENAME == ARGV[2] { edge[$2] = $1; next }
       FILENAME == ARGV[3] { holds[$2] = $1; next }
-      !($2 in built) && holds[$2] != "sha256:" $1 && (!($2 in holds) || holds[$2] != edge[$2])' \
+      !($2 in built) && holds[$2] != $1 && (!($2 in holds) || holds[$2] != edge[$2])' \
       "$prev/built" "$prev/nightly/edge.holds" "$prev/nightly/nightly.holds" SHA256SUMS)
+    awk 'FILENAME != ARGV[3] { holds[$2] = $1; next } { print holds[$2] "  " $2 }' \
+      "$prev/nightly/nightly.holds" "$prev/nightly/sent" SHA256SUMS > "$prev/nightly/SHA256SUMS"
     upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
   ) &
   nightly_pid="$!"

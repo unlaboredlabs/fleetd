@@ -1,7 +1,7 @@
 // Two edge builds side by side that both built the desktop app of one change, published for real as publish_hang.test.ts
 // does it: it goes out once, whichever step stops.
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { feedBuild } from "../../.github/release/rollout.ts";
 import { pulled } from "../../app/desktop/src/main/update-stage.ts";
@@ -15,6 +15,13 @@ const carried = (p: Published) => {
   const list = parseRollout(signed(p, "rollout"));
   const feed = (pulled?: string) => feedBuild({ ...list, builds: list.builds.map((b) => (b.build === pulled ? { ...b, appPulledAt: "2026-12-25T00:00:00Z" } : b)) }, 100, Date.now(), (b) => p.releases[`build-${b}`]!["latest-mac.yml"] !== undefined);
   return { apps: list.builds.map((b) => [b.build, b.appVersion?.split("+")[0]]), now: feed(), pulled: ["0.9.12", "0.9.13"].map(feed) };
+};
+/** Nightly's checksums are those of the files it holds. */
+const nightlyMatches = (p: Published) => {
+  const files = p.releases.nightly!;
+  const lines = [...files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)];
+  expect(lines.length).toBeGreaterThan(0);
+  for (const [, sum, file] of lines) expect([file, sum]).toEqual([file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!] ?? "", "latin1")).digest("hex")]);
 };
 const sideBySide = ["0.9.12 files", "0.9.13 files", "0.9.12 out", "0.9.13 out"];
 
@@ -30,6 +37,7 @@ test.concurrent("two builds at once that both built the app of one change put it
     expect(second!.releases[tag]!["fleetd-bun-linux-x64"]).toBe("the CLI of 0.9.13\n");
   }
   expect(consistent(second!).release).toMatchObject({ build: "0.9.13", appVersion: expect.stringContaining("0.9.12+") });
+  nightlyMatches(second!);
 });
 
 test.concurrent("the app of a build whose publish stopped before edge held it is carried on whole, under the version it is listed with", async () => {
@@ -48,6 +56,7 @@ test.concurrent("the app of a build whose publish stopped before edge held it is
       for (const [file, holds] of Object.entries(plain)) expect([tag, file, last.releases[tag]![file]]).toEqual([tag, file, holds]);
       for (const [file, holds] of Object.entries(plain)) expect(last.releases[tag]!.SHA256SUMS).toContain(`${new Bun.CryptoHasher("sha256").update(holds).digest("hex")}  ${file}\n`);
     }
+    nightlyMatches(last);
   }
 });
 
@@ -66,15 +75,19 @@ test.concurrent("a build that carries an earlier app on has none of its own on i
   const kept = await inOrder("own-app-kept", [...sideBySide.slice(0, 3), "0.9.13 out 502 release delete-asset build-0.9.13 "], undefined, { sameApp: true });
   expect([kept[3]!.status, drafts(kept[3]!)]).toEqual([1, ["build-0.9.13"]]);
   offers(kept[3]!, "0.9.12");
+  nightlyMatches(last!);
+  nightlyMatches(kept[3]!);
 });
 
 test.concurrent("the app goes out again when its build was started to make it anew, and nothing does while GitHub won't say whether it is out", async () => {
   const forced = await inOrder("forced", sideBySide, undefined, { sameApp: true, more: { FORCE_APP: "true" } });
   offers(forced.at(-1)!, "0.9.13");
+  nightlyMatches(forced.at(-1)!);
   for (const call of ["api repos/*/commits", "api repos/*/compare/"]) {
     const [, , was, unsure] = await inOrder(`unsure-app-${call.length}`, [...sideBySide.slice(0, 3), `0.9.13 out 502 ${call}`], undefined, { sameApp: true });
     expect([unsure!.status, unsure!.log]).toEqual([1, expect.stringContaining("couldn't read whether edge has this commit's desktop app already")]);
     expect(unsure!.releases).toEqual(was!.releases);
+    nightlyMatches(unsure!);
   }
 });
 
@@ -88,6 +101,7 @@ test.concurrent("the checksums name the app that is carried on, wherever the pub
       expect([stop, tag, files["fleetd-desktop-linux-amd64.deb"]]).toEqual([stop, tag, "the Debian app of 0.9.12\n"]);
       for (const [, sum, file] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([stop, tag, file, sum]).toEqual([stop, tag, file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!]!, "latin1")).digest("hex")]);
     }
+    nightlyMatches(next!);
   }
 });
 
@@ -95,7 +109,7 @@ test.concurrent("nightly gets the app its release names after a publish was kill
   const until = (file: string) => [...sideBySide.slice(0, 2), `0.9.12 out before api -X PATCH */releases/nightly/* -f name=${file} `];
   const right = (p: Published) => {
     const files = p.releases.nightly!;
-    for (const [, sum, name] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([name, sum]).toEqual([name, new Bun.CryptoHasher("sha256").update(Buffer.from(files[name!] ?? "", "latin1")).digest("hex")]);
+    nightlyMatches(p);
     expect(JSON.parse(files["release.json"]!).appVersion).toStartWith("0.9.12+");
     expect([files["fleetd-app-linux-x64.tar.gz"], files["fleetd-desktop-linux-amd64.deb"]]).toEqual(["the old CLIs' app of 0.9.12\n", "the Debian app of 0.9.12\n"]);
   };
@@ -127,6 +141,7 @@ test.concurrent("an app built without its disk image goes out with the one that 
         expect([tag, JSON.parse(files["release.json"]!).build, files["fleetd-desktop-macos-universal.dmg"], files["fleetd-desktop-linux-amd64.deb"]]).toEqual([tag, build, "the Mac app of 0.9.12\n", "the Debian app of 0.9.13\n"]);
         for (const [, sum, file] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([tag, file, sum]).toEqual([tag, file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!] ?? "", "latin1")).digest("hex")]);
       }
+      nightlyMatches(p);
     };
     await run("0.9.12", "files");
     await run("0.9.13", "files");
@@ -146,19 +161,31 @@ test.concurrent("a stopped publish doesn't hold up the ones after it when Apple'
     writeFileSync(join(dir, "hangs"), hangs);
     return now(await one(build, false, { SIM_HANG: "1" }, step));
   };
+  const zip = "fleetd-desktop-macos-universal.zip";
+  const sum = (bytes: string) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+  const old = { [zip]: "the Mac app of 0.9.11, zipped\n", [`${zip}.blockmap`]: "its blocks\n" };
+  for (const tag of ["edge", "nightly"]) {
+    writeFileSync(join(dir, "releases", tag, `${zip}.blockmap`), old[`${zip}.blockmap`]!);
+    appendFileSync(join(dir, "releases", tag, "SHA256SUMS"), `${sum(old[`${zip}.blockmap`]!)}  ${zip}.blockmap\n`);
+  }
   await run("0.9.12", "files");
   const stopped = await run("0.9.12", "out", "before 99 release upload edge */next-*-rollout.json\n");
   expect(stopped.status).toBe(1);
-  // What macos-staple.sh leaves: the zip with its ticket, and its line in the checksums, on both.
-  const zip = "fleetd-desktop-macos-universal.zip";
-  const sum = (bytes: string) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-  const was = stopped.releases.edge![zip]!;
+  expect(stopped.releases["build-0.9.12"]!.SHA256SUMS).toContain(`  ${zip}.blockmap\n`);
+  // What macos-staple.sh leaves: the zip with its ticket, its blockmap, and their lines in the checksums, on both.
   for (const tag of ["edge", "nightly"]) {
-    writeFileSync(join(dir, "releases", tag, zip), "stapled\n");
-    writeFileSync(join(dir, "releases", tag, "SHA256SUMS"), stopped.releases[tag]!.SHA256SUMS!.replace(sum(was), sum("stapled\n")));
+    let sums = stopped.releases[tag]!.SHA256SUMS!;
+    for (const [file, was] of Object.entries(old)) {
+      expect([file, stopped.releases[tag]![file]]).toEqual([file, was]);
+      writeFileSync(join(dir, "releases", tag, file), `stapled ${file}\n`);
+      sums = sums.replace(sum(was), sum(`stapled ${file}\n`));
+    }
+    writeFileSync(join(dir, "releases", tag, "SHA256SUMS"), sums);
   }
   await run("0.9.13", "files");
   const next = await run("0.9.13", "out");
   expect([next.status, next.log]).toEqual([0, expect.any(String)]);
-  for (const tag of ["edge", "nightly"]) expect([tag, JSON.parse(next.releases[tag]!["release.json"]!).build, next.releases[tag]![zip]]).toEqual([tag, "0.9.13", "stapled\n"]);
+  for (const tag of ["edge", "nightly"]) expect([tag, JSON.parse(next.releases[tag]!["release.json"]!).build, next.releases[tag]![zip]]).toEqual([tag, "0.9.13", `stapled ${zip}\n`]);
+  for (const file of Object.keys(old)) expect(next.releases.nightly!.SHA256SUMS).toContain(`${sum(`stapled ${file}\n`)}  ${file}\n`);
+  nightlyMatches(next);
 });
