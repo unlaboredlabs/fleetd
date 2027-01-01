@@ -35,7 +35,7 @@ import type { Clock } from "fleetd/shared/clock";
 import { line as baseLine } from "fleetd/hub/tasks/base";
 import { BINDING, UNBOUND } from "fleetd/hub/tasks/duplicates";
 import { holdsPr } from "fleetd/hub/tasks/pr";
-import { known } from "fleetd/shared/ai_models";
+import { known, servedWithCustom } from "fleetd/shared/ai_models";
 import { chipMismatch } from "fleetd/shared/model_chips";
 import { type Reviewer, reviewerError } from "fleetd/hub/reviews/plan";
 import { everyInstance } from "../train/planned.ts";
@@ -365,7 +365,7 @@ async function spawnPick(tx: Tx, clock: Clock, r: ProjectRef, input: SpawnInput,
   }
   let runs: RunsOn;
   try {
-    runs = resolveRunsOn(input, agents, models, undefined, workspace);
+    runs = resolveRunsOn(input, agents, models, servedWithCustom(served ?? {}, on.custom), workspace);
   } catch (error) {
     if (error instanceof ToolError) throw error;
     throw new ToolError("invalid", `Not spawned: ${(error as Error).message}.`, "Leave `model` out for the bot's Agents pick, or name one of those.");

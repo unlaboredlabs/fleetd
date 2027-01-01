@@ -7,7 +7,7 @@ import { tagUserAgent } from "../usage_tags.ts";
 import type { Relay } from "./gemini_relay.ts";
 import { sanitized } from "./openai_relay.ts";
 
-function modelCatalog(text: string): string {
+export function grokModelCatalog(text: string): string {
   const catalog = JSON.parse(text);
   if (!Array.isArray(catalog?.data)) return text;
   for (const model of catalog.data) {
@@ -58,7 +58,7 @@ export function grokRelay(
         back.delete("content-length");
         const redact = (text: string) => text.replaceAll(key, "[secret]");
         const bodyOut = pathname === "/v1/models" && response.ok && response.body
-          ? redact(modelCatalog(await response.text()))
+          ? redact(grokModelCatalog(await response.text()))
           : sanitized(response.body, redact);
         return new Response(bodyOut, { status: response.status, headers: back });
       } catch {
