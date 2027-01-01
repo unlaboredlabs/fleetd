@@ -425,16 +425,18 @@ async function launched(tx: Tx, clock: Clock, id: string): Promise<void> {
   await tx`update steers set queued_ms = ${clock.now()} where (n = ${leader} or rides_with = ${leader}) and held = 0 and stage = 'queued'`;
 }
 
+/** Those its node holds for the task's next run (`onReceipt`) too. */
 async function dropHeld(tx: Tx, clock: Clock, task: Task): Promise<void> {
   const dropped = await tx<{ data: Steer }[]>`update steers set held = 0 where task_id = ${task.taskId} and stage = 'queued'
-    and (held = 1 or ${!task.threadRef}) returning data`;
-  const detail = task.state === "failed" ? `${task.taskId} failed to start.` : `${task.taskId} was cancelled.`;
-  for (const { data } of dropped) {
-    const done: Steer = { ...data, stage: "failed", detail };
-    delete done.held;
-    await put(tx, done);
-    await emit(tx, clock, done, "steer.failed");
-  }
+    and (held = 1 or (data ->> 'held')::boolean or ${!task.threadRef}) returning data`;
+  for (const { data } of dropped) await drop(tx, clock, data, task.state === "failed" ? `${task.taskId} failed to start.` : `${task.taskId} was cancelled.`);
+}
+
+async function drop(tx: Tx, clock: Clock, steer: Steer, detail: string): Promise<void> {
+  const done: Steer = { ...steer, stage: "failed", detail };
+  delete done.held;
+  await put(tx, done);
+  await emit(tx, clock, done, "steer.failed");
 }
 
 /** The run it was bound to never went out (the machine was away): it and its riders are held again. */
@@ -492,6 +494,9 @@ export async function checkPendingAcks(tx: Tx, clock: Clock, runId?: string): Pr
 
 /** A node's receipt, in the transaction that writes its machine's event. Receipts replay after a link drop: one that doesn't move the steer forward is passed over. */
 export async function onReceipt(tx: Tx, clock: Clock, machineId: string, r: SteerReceipt): Promise<void> {
+  const holds = r.stage === "queued" && r.heldForRecovery === true;
+  // Before the steer's row, as a cancel takes them: it sees this hold, or this sees the cancel.
+  const [task] = holds ? await tx<{ state: string }[]>`select state from tasks where 'T' || n = (select task_id from steers where n = ${steerN(r.steerId) ?? null}) for share` : [];
   const [got] = await tx<{ data: Steer; held: string; answer_to: string | null; receipt_timeout: boolean; pending: boolean }[]>`
     select data, held, answer_to, receipt_timeout, pending_ack is not null as pending from steers where n = ${steerN(r.steerId) ?? null} for update`;
   if (!got) return void console.warn(`a receipt for an unknown steer ${r.steerId}`);
@@ -505,8 +510,15 @@ export async function onReceipt(tx: Tx, clock: Clock, machineId: string, r: Stee
     delete steer.detail;
   }
   if (isFinal(steer.stage)) return;
-  if (r.stage === "queued" && r.heldForRecovery && steer.stage === "queued" && !steer.held) {
-    await put(tx, { ...steer, held: true });
+  // The node holds this input for the session's next run, whatever became of its first one: said on the displayed steer
+  // only, as `takeHeld` must not send it too, and the later run's receipts count.
+  if (holds) {
+    if (steer.held) return;
+    const { deliveredAt: _d, how: _h, stoppedTool: _t, seenAt: _s, ...rest } = steer;
+    const kept: Steer = { ...rest, stage: "queued", held: true };
+    await put(tx, kept);
+    // A cancel came first: no run comes that would bring it.
+    if (task?.state === "cancelled" && "taskId" in steer.target) await drop(tx, clock, kept, `${steer.target.taskId} was cancelled.`);
     return;
   }
   if (rankOf(r.stage) <= rankOf(steer.stage)) return;
