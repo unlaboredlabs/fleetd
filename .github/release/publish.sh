@@ -254,7 +254,19 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
       mv "$prev/app/$pin" "$name"
       if [ -f "$prev/app/$pin.blockmap" ]; then mv "$prev/app/$pin.blockmap" "$name.blockmap"; fi
     done < <(jq -r '.sha256 // {} | to_entries[] | select(.key | startswith("fleetd-desktop-")) | "\(.key) \(.value)"' "$prev/release.json")
-    held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D . || true
+  fi
+  # Its packages that are never pinned, the ones this run didn't build: a Mac app build ships no disk image when Apple
+  # outlasts its wait.
+  if [ -n "$app_from" ] && held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D "$prev/plain"; then
+    for file in "$prev/plain/"*; do
+      name="$(basename "$file")"
+      if [ -f "$name" ]; then continue; fi
+      if ! grep -qxF "$(sha256sum < "$file" | cut -d' ' -f1)  $name" "$prev/SHA256SUMS"; then
+        echo "::error::build-$app_from doesn't hold $name as its checksums say, so nothing was published" >&2
+        exit 1
+      fi
+      mv "$file" "$name"
+    done
   fi
   assets=(fleetd-*)
 fi

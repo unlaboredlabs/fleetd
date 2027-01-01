@@ -1,10 +1,12 @@
 // Two edge builds side by side that both built the desktop app of one change, published for real as publish_hang.test.ts
 // does it: it goes out once, whichever step stops.
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { feedBuild } from "../../.github/release/rollout.ts";
 import { pulled } from "../../app/desktop/src/main/update-stage.ts";
 import { parseRollout } from "../src/update/rollout.ts";
-import { consistent, drafts, inOrder, offers, setup, signed, type Published } from "./publish_hang_kit.ts";
+import { consistent, drafts, inOrder, offers, setup, signed, with11, type Published } from "./publish_hang_kit.ts";
 
 setup();
 
@@ -105,4 +107,33 @@ test.concurrent("nightly gets the app its release names after a publish was kill
   right(next!);
   expect([unread!.status, unread!.releases.nightly!.SHA256SUMS, again!.status]).toEqual([1, killed!.releases.nightly!.SHA256SUMS, 0]);
   right(again!);
+});
+
+test.concurrent("an app built without its disk image goes out with the one that was listed last, though that build's publish stopped before edge held it", async () => {
+  // 0.9.13's publish stops before edge holds anything of it as well, and its own release has the image for 0.9.14.
+  await Promise.all(([["no-image", []], ["no-image-twice", ["before 99 release upload edge */next-*-fleetd-linux-x64 \n"]]] as const).map(async ([name, again]) => {
+    const { dir, commit, one, now } = await with11(name, true);
+    commit("0.9.12");
+    commit("0.9.13");
+    commit("0.9.14", false);
+    const run = async (build: string, step: "files" | "out", hangs = "") => {
+      writeFileSync(join(dir, "hangs"), hangs);
+      return now(await one(build, build !== "0.9.14", { SIM_HANG: "1", NO_DMG: String(build === "0.9.13") }, step));
+    };
+    const whole = (p: Published, build: string) => {
+      expect([name, build, p.status, p.log]).toEqual([name, build, 0, expect.any(String)]);
+      for (const tag of ["edge", "nightly"]) {
+        const files = p.releases[tag]!;
+        expect([tag, JSON.parse(files["release.json"]!).build, files["fleetd-desktop-macos-universal.dmg"], files["fleetd-desktop-linux-amd64.deb"]]).toEqual([tag, build, "the Mac app of 0.9.12\n", "the Debian app of 0.9.13\n"]);
+        for (const [, sum, file] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([tag, file, sum]).toEqual([tag, file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!] ?? "", "latin1")).digest("hex")]);
+      }
+    };
+    await run("0.9.12", "files");
+    await run("0.9.13", "files");
+    expect((await run("0.9.12", "out", "before 99 release upload edge */next-*-rollout.json\n")).status).toBe(1);
+    for (const hangs of again) expect((await run("0.9.13", "out", hangs)).status).toBe(1);
+    if (again.length === 0) whole(await run("0.9.13", "out"), "0.9.13");
+    await run("0.9.14", "files");
+    whole(await run("0.9.14", "out"), "0.9.14");
+  }));
 });
