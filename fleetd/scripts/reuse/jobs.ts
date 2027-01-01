@@ -31,6 +31,8 @@ export const JOBS: Record<string, Job> = {
   desktop: { names: /^desktop-parts \(.*\)$/, paths: DESKTOP },
   "desktop-packaged": { names: /^desktop-packaged$/, paths: DESKTOP },
   "desktop-budgets": { names: /^desktop-budgets \(.*\)$/, paths: DESKTOP },
+  // The Linux screens of a pull request (desktop-qa.yml), which main takes over in that workflow's own run.
+  screens: { names: /^screens \/ qa \(.*\)$/, paths: DESKTOP },
   "desktop-mac-layout": { names: /^desktop \(mac layout\)$/, paths: DESKTOP },
   mobile: { names: /^mobile$/, paths: ["app/mobile"] },
   // Main's builds for both kinds of processor and fills the compile caches, a pull request's for one.

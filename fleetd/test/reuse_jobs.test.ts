@@ -350,8 +350,8 @@ test("a job finds in its checkout only what its result is kept under", async () 
 
 test("each job's checks are ci.yml's, and every folder it starts from is there", async () => {
   const repo = join(import.meta.dir, "../..");
-  const { jobs } = Bun.YAML.parse(await Bun.file(join(repo, ".github/workflows/ci.yml")).text()) as { jobs: Record<string, { name?: string; strategy?: unknown }> };
-  const names = Object.entries(jobs).map(([id, job]) => job.name ?? (job.strategy ? `${id} (a)` : id));
+  const { jobs } = Bun.YAML.parse(await Bun.file(join(repo, ".github/workflows/ci.yml")).text()) as { jobs: Record<string, { name?: string; strategy?: unknown; uses?: string }> };
+  const names = Object.entries(jobs).map(([id, job]) => job.name ?? (job.uses ? `${id} / qa (a)` : job.strategy ? `${id} (a)` : id));
   for (const [id, job] of Object.entries(JOBS)) {
     expect(names.filter((name) => job.names.test(name)), id).not.toEqual([]);
     for (const path of job.paths) if (path !== "*" && path !== "/") expect(await Bun.file(join(repo, path)).stat().then(() => path, () => `${path} is gone`)).toBe(path);
