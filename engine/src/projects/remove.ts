@@ -22,11 +22,11 @@ import { ToolError } from "fleetd/shared/errors";
 import { CAP_FOLDER_CHECKED, CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS } from "fleetd/shared/node_link";
 import { jsPrefix } from "fleetd/shared/text";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { addJob, append, bySystem, type Caller, failure, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
+import { addJob, append, bySystem, type Caller, failure, type NewEvent, type OutsideJob, outsideJob, requireRole, soonKind, type Tx, unknownProject, viewing } from "../area.ts";
 import { type Ctx, fromMachine, inTx, linkOf, nodeCall } from "./discover.ts";
 import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk, erasedSummary, type Leave, thin } from "./erase.ts";
 import { otherCheckouts } from "./repos.ts";
-import type { Seams } from "./seams.ts";
+import { type Seams, STAND_INS } from "./seams.ts";
 import { settleTrains, tooOld } from "./settings.ts";
 import { LEAVE_JOB, projectAt, projectForget, projectGet, repos } from "./store.ts";
 
@@ -41,16 +41,16 @@ const ERASED =
   "sign-ins, MCP sign-ins, transcripts, attachments and screen recordings";
 
 /** The cache drops the project, and `project.removed` says so (executor `pruneProjects`): an erased one's without its name. */
-async function removed(tx: Tx, c: Ctx, r: ProjectRef, erased: boolean): Promise<void> {
+async function removed(tx: Tx, c: Pick<Ctx, "clock">, r: ProjectRef, erased: boolean): Promise<NewEvent> {
   const title = (await projectGet(tx, r))?.title ?? r.projectId;
   await projectForget(tx, r);
-  await append(tx, c.clock, {
+  return {
     at: isoMs(c.clock.now()),
     type: "project.removed",
     machineId: r.machineId,
     projectId: r.projectId,
     ...(erased ? { summary: erasedSummary(r.machineId) } : { summary: jsPrefix(`Bot "${title}" on ${r.machineId} was removed`, 200), data: { title } }),
-  });
+  };
 }
 
 /**
@@ -73,7 +73,7 @@ async function botPeople(tx: Tx, r: ProjectRef, except: string | undefined): Pro
  * What tells the bot's other people who deleted it, once it is gone (the hub's `teller`): `project.erased`, loud, which
  * their apps and phones notify (src/automations/push.ts), with the people read before it went (kept in its ask).
  */
-function teller(c: Ctx, r: ProjectRef, ask: EraseAsk): (tx: Tx) => Promise<void> {
+function teller(c: Pick<Ctx, "clock">, r: ProjectRef, ask: EraseAsk): (tx: Tx) => Promise<void> {
   const title = ask.title ?? r.projectId;
   const name = ask.by?.name ?? "Someone";
   return (later) =>
@@ -93,6 +93,12 @@ export const DELETE_JOB = "projects.delete";
 soonKind(DELETE_JOB);
 soonKind(LEAVE_JOB);
 
+// A machine removal must see every delete already accepted before it moves the surviving bots.
+// Also serializes forgetGone for two bots that share a checkout. Take before any erase turn or row.
+async function lockForget(tx: Tx): Promise<void> {
+  await tx`select pg_advisory_xact_lock(hashtextextended('fleetd.forget ' || current_setting('fleetd.team'), 0))`;
+}
+
 export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput): Promise<{ ok: true; next: string }> {
   const m = input.machineId;
   requireRole(caller, "operate", m);
@@ -103,6 +109,7 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
     // For the whole workspace: a bot the caller doesn't see may hold one of its repos too, which then stays.
     return await viewing(bySystem("what a deleted bot leaves goes from every bot, also one its remover doesn't see"), () =>
       inTx(c, async (tx) => {
+        await lockForget(tx);
         const ask = await askFor(tx, c, caller, r, { removeWorktrees: input.removeWorktrees === true, removeFolder: input.removeFolder === true });
         const tell = teller(c, r, ask);
         // For the other computers it worked on, which the erase has told (./erase.ts).
@@ -131,6 +138,7 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
   // Marked first, with what was asked and who to tell (its name and people read now, before its node takes it out):
   // from here on it is in no list, and the job finishes it. A second Delete while one goes on adds nothing.
   const ask = await inTx(c, async (tx) => {
+    await lockForget(tx);
     if ((await projectGet(tx, r)) === undefined) throw unknownProject(r);
     const first = (await askOf(tx, r)) === undefined;
     const ask = await askFor(tx, c, caller, r, { removeWorktrees, removeFolder });
@@ -342,8 +350,10 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   // Its machine left the team while its delete waited: no node holds its files any more, so it is forgotten here.
   if (!machines.some((x) => x.machineId === m)) {
     await inTx(c, async (tx) => {
+      await lockForget(tx);
+      if (!(await awaitErase(tx, r))) return;
       if ((await projectGet(tx, r)) !== undefined) await forgetGone(tx, c, r, ask);
-      else if (await awaitErase(tx, r)) {
+      else {
         await erase(tx, c.seams.erasing, r);
         await addedErased(tx, c.seams.erasing, r, ask.added);
         await settleTrains(tx, [r]);
@@ -404,14 +414,53 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
   await thin((work) => inTx(c, work), r);
   await inTx(c, async (tx) => {
     if (await awaitErase(tx, r)) await erase(tx, c.seams.erasing, r);
-    for (const projectId of checkouts) await removed(tx, c, { machineId: m, projectId }, false);
-    await removed(tx, c, r, true);
-    // One asked for before the list was kept has only what is left of it.
-    await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
-    // The bot and its checkouts are gone: a train one of them had goes on to a live bot of its repo (`settleTrain`).
-    await settleTrains(tx, [r, ...checkouts.map((projectId) => ({ machineId: m, projectId }))]);
-    await teller(c, r, ask)(tx);
+    // A machine removal that finished the delete also told the bot's people.
+    else if (!(await c.seams.machines.list(tx)).some((x) => x.machineId === m)) return;
+    const tell = await finishErasure(tx, c, r, ask, checkouts);
+    await tell();
   });
+}
+
+// The machine may go before its delete job gets here. Finish under the original key, while the
+// rows that identify its other checkouts and stored objects are still here.
+async function finishErasure(tx: Tx, c: Pick<Ctx, "clock" | "seams">, r: ProjectRef, ask: EraseAsk, checkouts: string[]) {
+  const others = checkouts.map((projectId) => ({ machineId: r.machineId, projectId }));
+  const events: NewEvent[] = [];
+  for (const other of others) events.push(await removed(tx, c, other, false));
+  events.push(await removed(tx, c, r, true));
+  await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
+  // A machine removal still has other bots' tasks to lock. Take the events counter after them.
+  return async () => {
+    for (const event of events) await append(tx, c.clock, event);
+    await settleTrains(tx, [r, ...others]);
+    await teller(c, r, ask)(tx);
+  };
+}
+
+/** Take the same turns as the delete jobs, before the settings lock or any rows. If a job
+ * already has its turn we wait for it to commit, then find its mark gone. */
+export async function lockDeletes(tx: Tx, machineId: string): Promise<ProjectRef[]> {
+  await lockForget(tx);
+  const rows = await tx<{ project_id: string }[]>`select project_id from project_erases where machine_id = ${machineId} order by project_id`;
+  const pending: ProjectRef[] = [];
+  for (const { project_id: projectId } of rows) {
+    const r = { machineId, projectId };
+    if (await awaitErase(tx, r)) pending.push(r);
+  }
+  return pending;
+}
+
+/** The node is leaving. Finish any deletes it hasn't answered before moving the rest. */
+export async function finishDeletes(tx: Tx, clock: Ctx["clock"], pending: ProjectRef[]) {
+  const notices = [];
+  for (const r of pending) {
+    const ask = await askOf(tx, r);
+    if (!ask) continue;
+    const checkouts = await heldAlone(tx, r);
+    await erase(tx, STAND_INS.erasing, r);
+    notices.push(await finishErasure(tx, { clock, seams: STAND_INS }, r, ask, checkouts));
+  }
+  return notices;
 }
 
 /**
@@ -419,15 +468,13 @@ async function finishDelete(c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<void>
  * rows forgotten, and project.removed says so. Another machine's project under the same id stays.
  */
 async function forgetGone(tx: Tx, c: Ctx, r: ProjectRef, ask: EraseAsk): Promise<{ ok: true; next: string }> {
-  // One at a time: of two bots with the same added repo, the second finds the first gone and takes the repo with it.
-  await tx`select pg_advisory_xact_lock(hashtextextended('fleetd.forget ' || current_setting('fleetd.team'), 0))`;
   const project = await projectGet(tx, r);
   if (!project) throw unknownProject(r);
   const checkouts = await heldAlone(tx, r);
   const team = await c.seams.machines.list(tx);
   const others = [...new Set((await elsewhere(tx, r)).map((x) => x.machineId))].filter((m) => team.some((x) => x.machineId === m));
   await erase(tx, c.seams.erasing, r);
-  for (const projectId of checkouts) await removed(tx, c, { machineId: r.machineId, projectId }, false);
+  for (const projectId of checkouts) await append(tx, c.clock, await removed(tx, c, { machineId: r.machineId, projectId }, false));
   await projectForget(tx, r);
   await addedErased(tx, c.seams.erasing, r, ask.added ?? checkouts);
   await settleTrains(tx, [r, ...checkouts.map((projectId) => ({ machineId: r.machineId, projectId }))]);

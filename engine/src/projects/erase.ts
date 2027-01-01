@@ -53,7 +53,8 @@ import { aProject, LEAVE_JOB, projectGet, worktreeGoes } from "./store.ts";
 const BY_PROJECT = [
   "time_project_hours",
   "time_project_days",
-  "chat_messages", "chat_reads", "chat_activity", "memory_changes", "chat_message_pins", "chat_find_filled", "doc_find_words", "chat_projects", "checklists", "leads", "lead_mcp", "approval_checks",
+  // Chat writers lock the chat before changing a message (../chat/messages.ts).
+  "chat_projects", "chat_reads", "chat_messages", "chat_activity", "memory_changes", "chat_message_pins", "chat_find_filled", "doc_find_words", "checklists", "leads", "lead_mcp", "approval_checks",
   "memory_imports", "memory_refreshes", "memory_refresh_lines", "project_auto_approved", "project_approvals", "project_sites", "skill_versions",
   "skill_uses", "browser_sessions", "browser_signins", "screen_waits", "session_prompts", "tasks", "slot_claims", "slot_moves", "workstreams", "research_owed",
   // What the hub keeps as files under its home, rows here: the project's memory and its skills.
