@@ -56,11 +56,17 @@ const SUDO = new Set([
   "engine/test/self_hosted/database.test.ts",
   "fleetd/test/managed/repos.test.ts",
   "fleetd/test/managed_hands.test.ts",
+  "fleetd/test/managed_hands_builds.test.ts",
   "fleetd/test/managed_hands_changes.test.ts",
   "fleetd/test/managed_hands_computer.test.ts",
+  "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_faults.test.ts",
   "fleetd/test/managed_hands_files.test.ts",
   "fleetd/test/managed_hands_folders.test.ts",
+  "fleetd/test/managed_hands_fuse.test.ts",
+  "fleetd/test/managed_hands_tools.test.ts",
+  "fleetd/test/managed_hands_user.test.ts",
+  "fleetd/test/managed_hands_wake.test.ts",
   "fleetd/test/managed_net.test.ts",
 ]);
 
