@@ -346,7 +346,12 @@ export class Incoming {
 
   /** The folders to `dir`: the lot's sender has them, or it wouldn't have something in them. */
   *#way(dir: string, seen: number): Generator<void> {
-    if (this.tree.has(dir)) return;
+    if (this.tree.has(dir)) {
+      const missing = this.files.missingDir(dir, true);
+      if (!missing) return;
+      this.files.notices.add(missing, NAMED);
+      throw gone(missing);
+    }
     yield* this.#way(split(dir).dir, seen);
     yield* this.#make(dir, seen);
     this.tree.mode(dir, 0o755);

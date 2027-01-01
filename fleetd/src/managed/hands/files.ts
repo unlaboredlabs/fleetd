@@ -367,6 +367,16 @@ export class Files {
     return this.#get.get(dir, name) ?? undefined;
   }
 
+  /** Outermost non-root ancestor directory of `path` missing a live folder row (or `path` itself when `self`). */
+  missingDir(path: string, self = false): string | undefined {
+    let missing: string | undefined;
+    for (let at = self ? path : split(path).dir; at && !this.tree.roots.includes(at) && !this.#around(at); at = split(at).dir) {
+      if (self && this.#leftOut(at)) return undefined;
+      if (this.get(at)?.kind !== "dir") missing = at;
+    }
+    return missing;
+  }
+
   /** Whether the row is of a change that who has our lots up to `seen` hasn't heard of. */
   newer(row: Row, seen: number): boolean {
     return row.lot > seen || row.held === MUCH || row.held === UNREAD || row.held === WAITS || row.held === LATER;
@@ -645,6 +655,11 @@ export class Files {
     const now = Date.now();
     if (kind === "file" && !all && now - st.ctimeMs < (st.size > LARGE ? LARGE_QUIET_MS : QUIET_MS)) {
       this.notices.add(path, change);
+      return false;
+    }
+    const missing = into || (!this.tree.roots.includes(dir) && !this.#around(dir) && this.get(dir)?.kind !== "dir") ? this.missingDir(path) : undefined;
+    if (missing) {
+      yield* this.#one(missing, NAMED, all, lot, true, git);
       return false;
     }
     const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
