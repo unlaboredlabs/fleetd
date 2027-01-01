@@ -137,3 +137,28 @@ test.concurrent("an app built without its disk image goes out with the one that 
     whole(await run("0.9.14", "out"), "0.9.14");
   }));
 });
+
+test.concurrent("a stopped publish doesn't hold up the ones after it when Apple's ticket reached the Mac app on edge and nightly in between", async () => {
+  const { dir, commit, one, now } = await with11("stapled", true);
+  commit("0.9.12", false);
+  commit("0.9.13", false);
+  const run = async (build: string, step: "files" | "out", hangs = "") => {
+    writeFileSync(join(dir, "hangs"), hangs);
+    return now(await one(build, false, { SIM_HANG: "1" }, step));
+  };
+  await run("0.9.12", "files");
+  const stopped = await run("0.9.12", "out", "before 99 release upload edge */next-*-rollout.json\n");
+  expect(stopped.status).toBe(1);
+  // What macos-staple.sh leaves: the zip with its ticket, and its line in the checksums, on both.
+  const zip = "fleetd-desktop-macos-universal.zip";
+  const sum = (bytes: string) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+  const was = stopped.releases.edge![zip]!;
+  for (const tag of ["edge", "nightly"]) {
+    writeFileSync(join(dir, "releases", tag, zip), "stapled\n");
+    writeFileSync(join(dir, "releases", tag, "SHA256SUMS"), stopped.releases[tag]!.SHA256SUMS!.replace(sum(was), sum("stapled\n")));
+  }
+  await run("0.9.13", "files");
+  const next = await run("0.9.13", "out");
+  expect([next.status, next.log]).toEqual([0, expect.any(String)]);
+  for (const tag of ["edge", "nightly"]) expect([tag, JSON.parse(next.releases[tag]!["release.json"]!).build, next.releases[tag]![zip]]).toEqual([tag, "0.9.13", "stapled\n"]);
+});

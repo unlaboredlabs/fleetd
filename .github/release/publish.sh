@@ -578,16 +578,21 @@ if [ "$CHANNEL" = edge ]; then
     notes+=" from here to Edge, and follow https://github.com/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tag/edge"
     notes+=" from then on."
     rolling nightly "Nightly (now Edge)" "$notes"
-    # What this build carries on, where a publish that stopped here left nightly with an older one, or none.
-    gh release view nightly --json assets | jq -r '.assets[] | "\(.digest) \(.name)"' > "$prev/nightly/holds"
+    # What this build carries on, where a publish that stopped here left nightly with an older one, or none. What nightly
+    # has just as edge does stays: after a stopped publish the checksums can miss Apple's ticket (macos-staple.sh).
+    for copy in edge nightly; do
+      gh release view "$copy" --json assets | jq -r '.assets[] | "\(.digest) \(.name)"' > "$prev/nightly/$copy.holds"
+    done
     while read -r sum name; do
       if ! held edge -p "$name" -D "$prev/nightly/carried" || ! sha256sum --status -c - <<< "$sum  $prev/nightly/carried/$name"; then
         echo "::error::edge doesn't hold $name as its checksums say, so nightly's stay as they are" >&2
         exit 1
       fi
       assets+=("$prev/nightly/carried/$name")
-    done < <(awk 'FILENAME == ARGV[1] { built[$2] = 1; next } FILENAME == ARGV[2] { holds[$2] = $1; next }
-      !($2 in built) && holds[$2] != "sha256:" $1' "$prev/built" "$prev/nightly/holds" SHA256SUMS)
+    done < <(awk 'FILENAME == ARGV[1] { built[$2] = 1; next } FILENAME == ARGV[2] { edge[$2] = $1; next }
+      FILENAME == ARGV[3] { holds[$2] = $1; next }
+      !($2 in built) && holds[$2] != "sha256:" $1 && (!($2 in holds) || holds[$2] != edge[$2])' \
+      "$prev/built" "$prev/nightly/edge.holds" "$prev/nightly/nightly.holds" SHA256SUMS)
     upload nightly "$prev/nightly" ${nightly_feeds[@]+"${nightly_feeds[@]}"}
   ) &
   nightly_pid="$!"
