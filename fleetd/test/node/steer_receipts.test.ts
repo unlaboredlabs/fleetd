@@ -140,7 +140,7 @@ test("host loss keeps queued steer and rider receipts with the text until recove
     ]);
     await s.send("recover", "carry on");
     await s.status("recover", "completed");
-    expect(s.replies()).toEqual([["recover", "ok: answer 42\n\ncarry on"]]);
+    expect(s.replies()).toEqual([["recover", expect.stringMatching(/^ok: fleetd: .* it isn't known whether you got it\. .*\n\nanswer 42\n\ncarry on$/)]]);
     for (const id of ["rider", "tag-queued"]) {
       expect((await s.receipts()).filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "queued"], ["queued", "delivered"], ["queued", "acknowledged"]]);
     }

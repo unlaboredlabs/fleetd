@@ -33,12 +33,14 @@ export function started(runs: RunInfo[], run: RunInfo, at: string): void {
 }
 
 /** Whether a run that ended before its turn began was the session's turn all the same: its start was stopped, by fleetd,
- * a person or a node that went. Not one taken back or sent again as another, nor one that waited behind the turn the
- * same stop ended (`last`, the turn before it). */
+ * a person or a node that went. Not one taken back or sent again as another, nor one that waited behind the turn (`last`,
+ * the one before it) that is still under way or that the same stop ended. */
 function stoppedStart(run: RunInfo, last: RunInfo | undefined): boolean {
   const by = run.end === "requested" ? run.endedBy : run.end === "node_stopping" || run.end === "node_restarted" ? run.end : undefined;
   if (by === undefined || NOT_STOPPED.has(by)) return false;
-  return !last || last.status === "completed" || (last.endedAt !== undefined && run.queuedAt !== undefined && run.queuedAt > last.endedAt);
+  if (!last || last.end !== run.end || last.endedBy !== run.endedBy) return !last || !isActive(last.status);
+  // Stopped twice in the same words, one after the other; two that end in one moment are of one stop.
+  return last.endedAt !== undefined && run.queuedAt !== undefined && run.queuedAt >= last.endedAt && run.endedAt !== last.endedAt;
 }
 
 /** Recomputes what a summary derives from its runs: the latest run, the active one, and the status. */
@@ -92,6 +94,9 @@ export type EndCause =
   | { kind: "node_stopping" }
   | { kind: "node_restarted" }
   | { kind: "exited"; exit: ExitInfo };
+
+/** Why the session's turn is being stopped, and the runs the stop ends. */
+export type Stopping = EndCause & { runs?: string[] };
 
 export const asked = (c: EndCause) => c.kind === "requested" || c.kind === "node_stopping";
 export const causeEnd = (c: EndCause): RunEnd =>

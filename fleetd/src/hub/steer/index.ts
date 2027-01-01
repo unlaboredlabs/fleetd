@@ -433,7 +433,9 @@ export function waitingOn(hub: Hub, id: string, machineId: string): void {
 }
 
 export function cancelHeld(hub: Hub, taskId: string): void {
-  for (const steer of steers.heldForTask(hub.db, taskId)) fail(hub, steer, `${taskId} was cancelled.`);
+  // Those its node keeps for the task's next run (`onReceipt`) too: no run comes that would bring them.
+  const kept = steers.open(hub.db).flatMap(({ steer }) => (steer.held && "taskId" in steer.target && steer.target.taskId === taskId ? [steer] : []));
+  for (const steer of [...steers.heldForTask(hub.db, taskId), ...kept]) fail(hub, steer, `${taskId} was cancelled.`);
 }
 
 function fail(hub: Hub, steer: Steer, why: string): void {

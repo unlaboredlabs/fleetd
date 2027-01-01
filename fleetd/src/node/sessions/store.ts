@@ -15,7 +15,7 @@ import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import { Disk } from "./disk.ts";
 import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SHOWN_MESSAGES, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
-import type { EndCause } from "./state.ts";
+import type { Stopping } from "./state.ts";
 import type { Track } from "./steers.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
@@ -77,11 +77,13 @@ export type SessionLocal = {
    * it gets. */
   unsent?: string[];
   /** Why the turn under way is being stopped, until it has ended: a node that starts in between ends it as that. */
-  stopping?: EndCause;
+  stopping?: Stopping;
   /** Dispatch IDs of the messages in unsent, excluding startup instructions. Null means missing provenance. */
   unsentRunIds?: string[] | null;
-  /** A recovery run's combined input, until the host starts it. Never replay a started prompt. */
-  carriedInputs?: { runId: string; text: string }[];
+  /** A recovery run's combined input, until its program is known to have read it. `ahead`: the kept messages it begins with. */
+  carriedInputs?: { runId: string; text: string; ahead?: string[] }[];
+  /** How far each run under way got whose message its program was given: no sign of it yet, or it has read it. */
+  given?: Record<string, "sent" | "read">;
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];

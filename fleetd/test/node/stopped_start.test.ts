@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
 import { HostLink, PROTOCOL, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
+import { settle } from "../../src/node/sessions/state.ts";
+import type { RunInfo } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
@@ -224,12 +226,13 @@ test("the watchdog stops the message that waited behind a turn, once that turn i
   await interrupt("r3");
   await until("the stop", () => run("r3")?.status === "interrupted");
   expect(row().summary.latestRun).toMatchObject({ id: "r3", endedBy: "watchdog" });
-  expect(await next("r4")).toBe("and then the sixth\n\ngo on");
+  expect(await next("r4")).toMatch(/isn't known whether you got it[^]*and then the sixth\n\ngo on/);
 });
 
 test("the watchdog stops a turn, and its program gives back what waited: the sender hears of it once it is worked on, never that it was withdrawn", async () => {
   await handed();
   await emit({ RunStarted: { run_id: "r2" } });
+  await emit({ Seen: { run_ids: ["r2"] } });
   await send("r3", "and then the sixth");
   onInterrupt = async () => {
     await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
@@ -277,4 +280,150 @@ test("an agent that ends before it got a kept message: the sender is told once, 
   expect(await told("r2")).toEqual(["held", "failed"]);
   expect(await next("r3")).toBe("go on");
   expect(await told("r2")).toEqual(["held", "failed"]);
+});
+
+const network = { Failed: { class: "network", message: "connection reset", retries: 0 } };
+
+test("the watchdog stops a turn that began and showed nothing: its message goes again, marked so", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  // A compaction ahead of the prompt says nothing of it.
+  await emit({ Item: { id: "c1", runId: "r2", status: "completed", title: "Compacted", updatedAt: new Date().toISOString(), kind: { type: "compaction", trigger: "auto" } } });
+  await interrupt("r2");
+  await until("the stop", () => run("r2")?.status === "interrupted");
+  expect(await next("r3")).toMatch(MAYBE);
+  expect(await told("r2")).toEqual(["delivered", "unacknowledged"]);
+});
+
+for (const [what, event] of [
+  ["asked its model with it", { Seen: { run_ids: ["r2"] } }],
+  ["wrote", { AssistantText: { message_id: "m1", text: "On it." } }],
+  ["ran a command", { Item: { id: "i1", runId: "r2", status: "running", title: "ls", updatedAt: new Date().toISOString(), kind: { type: "command", command: "ls" } } }],
+] as const)
+  test(`the watchdog stops a turn whose program ${what}: it has the message, which never goes again`, async () => {
+    await handed();
+    await emit({ RunStarted: { run_id: "r2" } });
+    await emit(event);
+    await interrupt("r2");
+    await until("the stop", () => run("r2")?.status === "interrupted");
+    expect(await next("r3")).toBe("go on");
+  });
+
+test("a program that was given a message while it worked dies after that turn: it goes again, marked so", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await send("r3", "new instructions");
+  await ended("r2", { Completed: { text: "Done." } });
+  await completed("r2");
+  host.close();
+  await until("its end", () => run("r3")?.status === "failed");
+  expect(await next("r4")).toMatch(/isn't known whether you got it[^]*new instructions\n\ngo on/);
+});
+
+test("two starts are stopped, then the agent: the message's sender is told, and it goes in no later", async () => {
+  await handed();
+  await interrupt("r2");
+  await send("r3", "and then the sixth");
+  await until("the next start", () => heard.length === 2);
+  await interrupt("r3");
+  await until("its stop", () => run("r3")?.status === "interrupted");
+  await ok("stop", { sessionId: ID });
+  expect(await told("r2")).toEqual(["held", "held", "failed"]);
+  expect(await told("r3")).toEqual(["held", "failed"]);
+  expect(await next("r4")).toBe("go on");
+});
+
+test("a person stops a start as its program dies: the message never goes in", async () => {
+  await handed();
+  onInterrupt = () => ended("r2", { Failed: { class: "process_exited", message: "exit", retries: 0 } });
+  await interrupt();
+  expect(await next("r3")).toBe("go on");
+});
+
+test("a message is taken back and the node restarts before its run ended: it never goes in", async () => {
+  await handed();
+  await send("r3", "and then the sixth");
+  const back = ok("withdraw", { sessionId: ID, runId: "r3" });
+  await emit({ Withdrawn: { run_id: "r3", cancelled: true } });
+  expect(await back).toMatchObject({ cancelled: true });
+  await restart();
+  expect(row().summary.latestRun).toMatchObject({ id: "r2", end: "node_restarted" });
+  expect(await next("r4")).toMatch(MAYBE);
+  expect(heard.at(-1)!.text).not.toContain("and then the sixth");
+  expect(await told("r3")).toEqual(["withdrawn"]);
+});
+
+test("a message kept for the next start is taken back: it never goes in, and the one beside it does", async () => {
+  const go = await starting();
+  await interrupt("r2");
+  await go();
+  expect(await ok("withdraw", { sessionId: ID, runId: "r2" })).toMatchObject({ cancelled: true });
+  expect(await told("r2")).toEqual(["held", "withdrawn"]);
+  expect(await next("r4")).toBe("and then the sixth\n\ngo on");
+});
+
+test("a person stops the start that would bring a kept message along: neither goes in, and its sender is told", async () => {
+  await handed();
+  host.close();
+  await until("the end", () => run("r2")?.status === "failed");
+  const held = Promise.withResolvers<void>();
+  gate = held.promise;
+  const before = starts;
+  const again = send("r3", "your run was cut off").catch(() => {});
+  await until("its program to be starting", () => starts > before);
+  await interrupt();
+  gate = undefined;
+  held.resolve();
+  await again;
+  expect(await told("r2")).toEqual(["held", "failed"]);
+  expect(await next("r4")).toBe("go on");
+});
+
+for (const by of ["watchdog", "person"])
+  test(`a turn begins as the stop of the ${by} is under way: it is stopped as that, and so is what waits behind it`, async () => {
+    await handed();
+    await send("r3", "and then the sixth");
+    onInterrupt = async () => {
+      await emit({ RunStarted: { run_id: "r2" } });
+      await until("the turn", () => run("r2")?.startedAt);
+      expect(row().local.stopping).toMatchObject({ kind: "requested" });
+      await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
+      await ended("r3");
+      await ended("r2");
+    };
+    await interrupt(by === "watchdog" ? "r2" : undefined);
+    await until("the stop", () => run("r2")?.status === "interrupted" && run("r3")?.status === "interrupted");
+    expect(await told("r3")).toEqual([by === "watchdog" ? "held" : "withdrawn"]);
+    const text = await next("r4");
+    if (by === "person") expect(text).toBe("go on");
+    else expect(text).toMatch(/isn't known whether you got it[^]*run the five checks\n\nand then the sixth\n\ngo on/);
+  });
+
+test("a start fails for a fault of the network, past the last retry: its message goes again, marked so", async () => {
+  await service.shutdown();
+  service = await SessionService.start(sessionConfig(home.dir, { retryScheduleMs: [] }));
+  service.attach(() => {});
+  await handed();
+  await ended("r2", network);
+  await until("the end", () => run("r2")?.status === "failed");
+  expect(await told("r2")).toEqual(["held"]);
+  expect(await next("r3")).toMatch(MAYBE);
+});
+
+test("what a person stopped is the latest turn, also when it came while the turn before it was being cut for it", () => {
+  const at = (s: number) => `2027-01-01T00:00:0${s}.000Z`;
+  const first: RunInfo = { id: "r1", ordinal: 1, status: "interrupted", queuedAt: at(1), startedAt: at(1), endedAt: at(3), end: "superseded", supersededBy: "r2" };
+  const second: RunInfo = { id: "r2", ordinal: 2, status: "interrupted", queuedAt: at(2), endedAt: at(4), end: "requested", endedBy: "stopped by the person" };
+  const latest = (...runs: RunInfo[]) => {
+    const summary = structuredClone(row().summary);
+    settle(summary, runs, at(5));
+    return summary.latestRun?.id;
+  };
+  expect(latest(first, second)).toBe("r2");
+  expect(latest({ ...first, status: "failed", end: "failed" }, second)).toBe("r2");
+  // Ended with the turn it waited behind, by the same stop; or still behind one under way.
+  expect(latest({ ...first, end: "requested", endedBy: "stopped by the person" }, second)).toBe("r1");
+  expect(latest({ ...first, status: "running", end: undefined, endedAt: undefined }, second)).toBe("r1");
+  // Queued in the same millisecond as the stop before it ended.
+  expect(latest({ ...first, end: "requested", endedBy: "stopped by the person" }, { ...second, queuedAt: at(3) })).toBe("r2");
 });

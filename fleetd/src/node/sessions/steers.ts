@@ -39,9 +39,12 @@ export class Steers {
 
   hold(runId: string): void {
     for (const t of this.tracks) {
-      if (carrier(t) !== runId || t.replyRun) continue;
+      if (carrier(t) !== runId) continue;
       t.carrier = null;
-      this.emit({ ...this.#receipt(t, "queued"), heldForRecovery: true });
+      delete t.replyRun;
+      delete t.reply;
+      // One said to be delivered stays so: a turn began for it, and nothing shows that the agent read it.
+      if (!t.delivered) this.emit({ ...this.#receipt(t, "queued"), heldForRecovery: true });
     }
   }
 
@@ -73,7 +76,7 @@ export class Steers {
   /** OpenAI's RunStarted can precede even the prompt RPC. Wait for the matching user input or a confirmed reply. */
   started(runId: string, replyRun: string, waitForInput: boolean): void {
     for (const t of this.tracks) {
-      if (carrier(t) !== runId || t.delivered) continue;
+      if (carrier(t) !== runId) continue;
       t.replyRun = replyRun;
       delete t.reply;
       if (!waitForInput) this.#delivered(t);
@@ -95,6 +98,8 @@ export class Steers {
 
   withdrawn(runId: string, cancelled: boolean, byStop: boolean): void {
     if (!cancelled) return;
+    // Held for a next run, it is taken back by the run it was sent with.
+    for (const t of this.tracks) if (t.carrier === null && t.runId === runId) t.carrier = runId;
     for (const t of this.#takeRun(runId))
       this.emit({ ...this.#receipt(t, "withdrawn"), ...(byStop ? { reason: "the turn it waited on was stopped before it took this in" } : {}) });
   }

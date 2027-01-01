@@ -915,3 +915,16 @@ test.each([["ask", "yolo"], ["yolo", "unset"]] as const)(
     k.hub.shutdown.abort();
   },
 );
+
+test("a task cancelled while it waits to be resumed: the sender of a message its node keeps for that run is told", async () => {
+  const k = await setup();
+  const s = steerOf(k as never, (await k.dm(["T1"], "first")).messageId);
+  k.threadRow("s1", "running");
+  k.thread("thread.failed", "s1", { runId: s.runId, reason: "stalled", error: { class: "stalled", message: "stalled at startup" } });
+  k.receipt(s, "queued", { heldForRecovery: true });
+  k.threadRow("s1", "interrupted");
+  await until(() => k.t.get("T1")?.state === "queued");
+  await k.t.cancel(k.lead, "T1");
+  expect(list(k.hub.db, P, undefined, undefined, 50).messages[0]!.to[0]).toMatchObject({ outcome: "refused", detail: "T1 was cancelled." });
+  k.hub.shutdown.abort();
+});
