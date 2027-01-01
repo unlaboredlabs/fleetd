@@ -75,3 +75,16 @@ test.concurrent("the app goes out again when its build was started to make it an
     expect(unsure!.releases).toEqual(was!.releases);
   }
 });
+
+test.concurrent("the checksums name the app that is carried on, wherever the publish that put it out stopped", async () => {
+  // Before the checksums change names on edge, after them but before the signed release does, and on nightly.
+  for (const stop of ["before api -X PATCH */releases/edge/* -f name=old-*-SHA256SUMS ", "before release upload edge */next-*-release.json ", "before api -X PATCH */releases/nightly/* -f name=old-*-SHA256SUMS "]) {
+    const [, , stopped, next] = await inOrder("sums", [...sideBySide.slice(0, 2), `0.9.12 out ${stop}`, "0.9.13 out"], undefined, { sameApp: true });
+    expect([stop, stopped!.status, next!.status]).toEqual([stop, 1, 0]);
+    for (const tag of ["edge", "nightly"]) {
+      const files = next!.releases[tag]!;
+      expect([stop, tag, files["fleetd-desktop-linux-amd64.deb"]]).toEqual([stop, tag, "the Debian app of 0.9.12\n"]);
+      for (const [, sum, file] of files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)) expect([stop, tag, file, sum]).toEqual([stop, tag, file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!]!, "latin1")).digest("hex")]);
+    }
+  }
+});

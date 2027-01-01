@@ -206,6 +206,19 @@ test("a replaced file stays 90 minutes, a small one 20, and then goes: a release
   expect(r.read("release.json")).toBe("new\n");
 });
 
+test("a list whose name a killed call left free gets it back from whichever call comes next, before the old file is cleared away", async () => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const left = { [`old-${at(40)}-11-rollout.signed`]: "older", [`old-${at(30)}-121-rollout.signed`]: "last", [`next-${at(30)}-12-rollout.signed`]: "never out", [`old-${at(30)}-131-app.zip`]: "taken off on purpose" };
+  for (const call of [["--mend", "edge"], ["edge"]]) {
+    const r = release(left);
+    const ran = await r.run(["bash", REPLACE, ...call, ...(call.length === 1 ? r.made({ other: "x" }) : [])]);
+    expect([call, ran.status, r.read("rollout.signed"), r.names().includes("app.zip")]).toEqual([call, 0, "last", false]);
+  }
+  // One that is there stays as it is, and so does a release with none.
+  const r = release({ ...left, "rollout.signed": "now" });
+  expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed"), r.log()]).toEqual([0, "now", []]);
+});
+
 test("a pinned file goes 2 hours after the next of its kind came, however old it is, and never before", () => {
   const at = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace(/\.\d+/, "");
   const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(16));

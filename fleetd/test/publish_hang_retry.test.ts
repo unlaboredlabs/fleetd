@@ -89,7 +89,7 @@ test.concurrent("a retry finishes edge when its release.signed went up but relea
 });
 
 for (const [name, hang] of [
-  ["edge", "before 99 api -X PATCH */releases/edge/* -f name=old-*-SHA256SUMS "],
+  ["edge", "before 99 api -X PATCH */releases/edge/* -f name=old-*-changes.json "],
   ["nightly", "before 99 release upload nightly */next-*-fleetd-bun-linux-x64 "],
 ] as const) {
   test.concurrent(`a retry repairs ${name} even when both edge release files are current`, async () => {

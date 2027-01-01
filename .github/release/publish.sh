@@ -137,7 +137,9 @@ held() {
 if [ "$step" = files ]; then
   since="$prev"
 elif [ "$CHANNEL" = edge ]; then
+  # Each first gets back the list a publish killed between two names left it without (replace.sh).
   (
+    "$here/replace.sh" --mend edge
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
     held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -p rollout.json -p rollout.signed -D "$prev" ||
       held nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" ||
@@ -145,7 +147,7 @@ elif [ "$CHANNEL" = edge ]; then
   ) &
   fetch_pids+=("$!")
   mkdir -p "$prev/nightly-was"
-  (held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
+  ("$here/replace.sh" --mend nightly; held nightly -p SHA256SUMS -D "$prev/nightly-was" || true) &
   fetch_pids+=("$!")
   since="$prev"
 else
@@ -525,7 +527,10 @@ if [ "$CHANNEL" = edge ]; then
     # Pins and plain assets have disjoint names; upload both before feeds, SHA256SUMS and release.json.
     put edge ${pins[@]+"${pins[@]}"} "${assets[@]}"
     if [ ${#feeds[@]} -gt 0 ]; then put edge "${feeds[@]}"; fi
-    put edge ./SHA256SUMS ./release.json changes.json ${signed[@]+"${signed[@]}"}
+    # The checksums first: once the signed release names this build, the next one carries its lines on from here, and
+    # until then from the build's own release (`ahead`).
+    put edge ./SHA256SUMS
+    put edge ./release.json changes.json ${signed[@]+"${signed[@]}"}
     keep="$(jq -r '.sha256 // {} | to_entries[] | "\(.key) \(.value)"' release.json | while read -r name sum; do
       pin="$(pinned "$name" "$sum")"
       printf '%s\n%s\n' "$pin" "$pin.blockmap"
@@ -559,7 +564,11 @@ if [ "$CHANNEL" = edge ]; then
     # Without pins, which nightly doesn't hold.
     jq '.appVersion |= (if type == "string" then sub("-edge\\."; "-nightly.") else . end) | del(.sha256)' release.json > "$prev/nightly/release.json"
     if [ -f "$prev/nightly-was/SHA256SUMS" ]; then
-      sums "$prev/nightly-was/SHA256SUMS" > "$prev/nightly/SHA256SUMS"
+      # A publish that stopped here can have left files newer than their checksums: GitHub's own say what is there.
+      gh release view nightly --json assets | jq -r '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' > "$prev/nightly-was/held"
+      awk 'FILENAME == ARGV[1] { is[$2] = $1; next } { print ($2 in is ? is[$2] : $1) "  " $2 }' \
+        "$prev/nightly-was/held" "$prev/nightly-was/SHA256SUMS" > "$prev/nightly-was/sums"
+      sums "$prev/nightly-was/sums" > "$prev/nightly/SHA256SUMS"
     else
       cp SHA256SUMS "$prev/nightly/SHA256SUMS"
     fi

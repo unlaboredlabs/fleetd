@@ -97,3 +97,14 @@ test.concurrent("a build whose files aren't there doesn't go out", async () => {
   expect([p!.status, p!.log]).toEqual([1, expect.stringContaining("build-0.9.12 isn't there with this build's files")]);
   offers(p!, "0.9.11");
 });
+
+for (const file of ["release.signed", "rollout.signed"]) {
+  test.concurrent(`a publish killed between the two names of ${file} holds up no later one, its own retry included`, async () => {
+    const until = ["0.9.12 files", "0.9.13 files", `0.9.12 out before api -X PATCH */releases/edge/* -f name=${file} `];
+    const [[, , killed, retry], [, , , next]] = await Promise.all([inOrder("killed", [...until, "0.9.12 out"]), inOrder("killed", [...until, "0.9.13 out"])]);
+    expect([killed!.status, Object.keys(killed!.releases.edge!).filter((f) => f.endsWith(file) && !f.startsWith("next-"))]).toEqual([1, [expect.stringMatching(/^old-/)]]);
+    expect([retry!.status, next!.status]).toEqual([0, 0]);
+    offers(retry!, "0.9.12");
+    offers(next!, "0.9.13");
+  });
+}
