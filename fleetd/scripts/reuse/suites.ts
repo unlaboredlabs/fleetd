@@ -59,19 +59,23 @@ const SUDO = new Set([
   "fleetd/test/managed_hands_builds.test.ts",
   "fleetd/test/managed_hands_changes.test.ts",
   "fleetd/test/managed_hands_computer.test.ts",
-  "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_faults.test.ts",
   "fleetd/test/managed_hands_files.test.ts",
   "fleetd/test/managed_hands_folders.test.ts",
   "fleetd/test/managed_hands_user.test.ts",
-  "fleetd/test/managed_hands_wake.test.ts",
   "fleetd/test/managed_net.test.ts",
 ]);
 
-/** The test files a trace slows until they run out of time: one races a program making links as fast as it can, one gives the
- * real code a few turns of 100 ms, and one installs 15,000 files within 20 s. They run without a trace, and their results hold for
- * the very same tree alone. */
-const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts", "fleetd/test/managed_hands_fuse.test.ts", "fleetd/test/managed_hands_tools.test.ts"]);
+/** The test files a trace slows until they run out of time or of the turns they count: one races a program making links as fast
+ * as it can, and the others look through thousands of files. They run without a trace, and their results hold for the very same
+ * tree alone. */
+const UNTRACED = new Set([
+  "fleetd/test/sandbox/hosted_files_links.test.ts",
+  "fleetd/test/managed_hands_ends.test.ts",
+  "fleetd/test/managed_hands_fuse.test.ts",
+  "fleetd/test/managed_hands_tools.test.ts",
+  "fleetd/test/managed_hands_wake.test.ts",
+]);
 
 export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
 

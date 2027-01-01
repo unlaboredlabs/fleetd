@@ -212,6 +212,11 @@ test("main keeps no pass of a test that failed with nothing to show what on, and
   expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
+test("the two long tests of agents' files run without a trace, though they start sudo", () => {
+  const files = ["fleetd/test/managed_hands_ends.test.ts", "fleetd/test/managed_hands_wake.test.ts"];
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).map((each) => each.how)).toEqual(["untraced", "untraced"]);
+});
+
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
   const repo = join(import.meta.dir, "../..");
   const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
