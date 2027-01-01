@@ -148,8 +148,9 @@ export type End = Outcome & ToolStatus & {
   lot: number;
   /** What stays there of `also` and ignored working folders too large to pass on: LIMITS.names of them at most. */
   stays?: string[];
-  /** Milliseconds from process exit to sending this end. Absent after a helper restart. */
-  timing?: { closing: number; waiting: number; looking: number; sending: number };
+  /** Milliseconds from process exit to sending this end. Absent after a helper restart. Of `looking`: waiting for `git`,
+   * checking every file (`source`) and searching package folders for checkouts. Older helpers don't say these. */
+  timing?: { closing: number; waiting: number; looking: number; sending: number; git?: number; source?: number; search?: number };
 };
 
 /** This disk never heard of it. */
@@ -324,7 +325,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         t: "end", ...outcome(m), lot: whole(m.lot, "lot"), ...maybe(m, "stays", paths), ...toolStatus(m),
         ...maybe(m, "timing", (v, what) => {
           const t = record(v, what);
-          return { closing: whole(t.closing, "closing"), waiting: whole(t.waiting, "waiting"), looking: whole(t.looking, "looking"), sending: whole(t.sending, "sending") };
+          return { closing: whole(t.closing, "closing"), waiting: whole(t.waiting, "waiting"), looking: whole(t.looking, "looking"), sending: whole(t.sending, "sending"), ...maybe(t, "git", whole), ...maybe(t, "source", whole), ...maybe(t, "search", whole) };
         }),
       };
     case "unknown":
