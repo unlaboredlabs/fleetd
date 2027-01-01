@@ -107,8 +107,6 @@ export type Options = {
 };
 
 const TICK_MS = 100;
-/** How long a sleep gate compares deferred folders before letting `#turn` end so an arriving command can be read. */
-const SLEEP_SLICE_MS = 100;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
@@ -173,16 +171,8 @@ function ext4ReservePath(dir: string): string | undefined {
   }
 }
 
-/** An interruptible sleep gate paused between comparison slices so arriving commands are read promptly. */
-type SleepGate = {
-  link: Link;
-  asked: Asked;
-  m: Gate;
-  also: Gate[];
-  ended: () => boolean;
-  looked: boolean;
-  immediate?: ReturnType<typeof setImmediate>;
-};
+/** A gate before sleep that still compares folders, and those it answers with it. */
+type SleepGate = { link: Link; asked: Asked; m: Gate; also: readonly Gate[] };
 
 /** What one link asked for, and has had. */
 type Asked = {
@@ -221,8 +211,8 @@ export class Place {
   readonly #detached = new Set<string>();
   /** True while a sleep gate with no active command is scanning so detached resting is bypassed. */
   #sleepFlushing = false;
-  /** An interruptible sleep gate paused between comparison slices so arriving commands are read promptly. */
-  #sleepingGate: SleepGate | undefined;
+  /** Waits for its next batch. Any message that asks for something calls it off. */
+  #sleepGate?: SleepGate;
   /** True after a detached-only tick observed `toolsPaused` so the first unpaused tick runs `prioritize`. */
   #detachedPaused = false;
   /** When tool work on FUSE first waited under running commands. */
@@ -390,7 +380,6 @@ export class Place {
     if (fd !== undefined) this.#badFds.add(fd);
     if (this.#closed) return;
     this.#closed = true;
-    this.#clearSleepGate();
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#asked?.link.close();
@@ -400,7 +389,6 @@ export class Place {
   /** Stops what runs and writes everything down. The disk can be opened again, on another machine too. */
   close(): Promise<void> {
     this.#closed = true;
-    this.#clearSleepGate();
     clearInterval(this.#ticker);
     this.#ticker = undefined;
     this.#asked?.link.close();
@@ -466,23 +454,10 @@ export class Place {
     if (!may()) return;
     let incomplete = false;
     await this.#files.alone(async () => {
-      if (!may()) return;
       ({ incomplete } = await this.#look(new Set()));
-      if (!may()) return;
-      if (!incomplete && !this.#runs.size) {
-        let stopped = false;
-        const ok = await this.#files.steps(
-          this.#files.remember(() => {
-            if (!may()) stopped = true;
-            return stopped;
-          }),
-          "optional",
-        );
-        if (stopped || !may()) return;
-        if (ok) ({ incomplete } = await this.#look(new Set()));
-      }
-      if (!may()) return;
-      if (!incomplete) {
+      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(may), "optional")) && may()) ({ incomplete } = await this.#look(new Set()));
+      // A keeper that came back waits for this.
+      if (!incomplete && may()) {
         try {
           this.#state.ensureIndexes();
         } catch (e) {
@@ -538,7 +513,6 @@ export class Place {
       },
       closed: () => {
         ended = true;
-        this.#clearSleepGate(link);
         if (this.#asked?.link !== link) return;
         const { wake, sleep } = this.#asked;
         this.#cutoff = !!sleep && !!this.options.rested;
@@ -578,7 +552,7 @@ export class Place {
     // Nothing counts before hello, nor on a link that another has taken the place of.
     const asked = this.#asked;
     if (asked?.link !== link) return;
-    if (m.t !== "got" && m.t !== "saved") this.#cancelSleepGate();
+    if (m.t !== "got" && m.t !== "saved") this.#callOffSleep(asked);
     switch (m.t) {
       case "lot":
         return this.#lot(link, m, data);
@@ -598,12 +572,8 @@ export class Place {
         if (m.sleep && !this.#running()) {
           this.#refreshDetached();
           const parked = asked.nextGates.splice(0);
-          if (m.check) {
-            const state = { link, asked, m, also: parked, ended, looked: false };
-            this.#sleepingGate = state;
-            await this.#stepSleepGate(state);
-            return;
-          }
+          // Only this one can be told that it is incomplete.
+          if (m.check) return this.#compareForSleep((this.#sleepGate = { link, asked, m, also: parked }));
           this.#sleepFlushing = true;
           try {
             await this.#handleGate(link, asked, m, parked);
@@ -697,7 +667,6 @@ export class Place {
     if (this.options.rested) rmSync(this.options.rested, { force: true });
     this.#state.wake(m.holder);
     this.#cutoff = false;
-    this.#clearSleepGate();
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
     const pendingTools = !!(m.tools && (this.#large || this.#files.pending));
@@ -1058,103 +1027,52 @@ export class Place {
     else asked.after.splice(at, 0, { lot, message });
   }
 
-  #clearSleepGate(link?: Link): void {
-    const state = this.#sleepingGate;
-    if (!state || (link && state.link !== link)) return;
-    if (state.immediate !== undefined) clearImmediate(state.immediate);
-    this.#sleepingGate = undefined;
-  }
-
-  #cancelSleepGate(): void {
-    const state = this.#sleepingGate;
-    if (!state) return;
-    if (state.immediate !== undefined) clearImmediate(state.immediate);
-    this.#sleepingGate = undefined;
-    if (this.#asked !== state.asked || this.#closed || state.ended()) return;
-    state.asked.sleep = false;
-    const { own } = this.#state.meta;
-    const tools = !!this.#large || this.#files.pending;
-    state.asked.toldTools = tools;
-    for (const prev of state.also) {
-      this.#queueAfter(state.asked, own, { t: "gated", n: prev.n, own, incomplete: true, ...(tools && { tools: true }) });
-    }
-    this.#queueAfter(state.asked, own, { t: "gated", n: state.m.n, own, incomplete: true, ...(tools && { tools: true }) });
-    state.asked.wake();
-  }
-
-  async #stepSleepGate(state: SleepGate): Promise<void> {
-    if (this.#sleepingGate !== state || this.#asked !== state.asked || this.#closed || state.ended()) return;
-    const { link, asked, m, also } = state;
-    let incomplete = false;
-    let paused = false;
-    const sliceUntil = performance.now() + SLEEP_SLICE_MS;
-    this.#refreshDetached();
-    this.#sleepFlushing = !this.#running();
+  /** A batch of what is still to compare, then the gate itself once nothing is. In between the link is read: one long
+   * comparison kept a command waiting until it was over. */
+  async #compareForSleep(gate: SleepGate): Promise<void> {
+    const { link, asked, m, also } = gate;
+    const on = () => this.#sleepGate === gate && this.#asked === asked && !this.#closed;
+    const files = this.#files;
+    this.#sleepFlushing = true;
     try {
-      await this.#files.alone(async () => {
-        if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
-        if (this.#running()) {
-          incomplete = true;
-          return;
-        }
-        const compared = await this.#files.compare("all", {
-          stop: () => performance.now() >= sliceUntil,
-          looked: state.looked,
-          onStop: () => {
-            paused = true;
-          },
-          onLooked: () => {
-            state.looked = true;
-          },
-        });
-        if (!compared) {
-          if (!paused || (this.#notices.lost && !this.#notices.blind)) {
-            paused = false;
-            incomplete = true;
-          }
-          return;
-        }
-        ({ incomplete } = await this.#look(new Set(), false));
+      const more = await files.alone(async () => on() && files.unwalked && (await files.compare({ next: true, owner: this.options.owner })) && files.unwalked).catch((error) => {
+        if (!isDiskFull(error)) throw error;
+        this.#notices.lost = true;
+        return false;
       });
-    } catch (error) {
-      if (!isDiskFull(error)) throw error;
-      this.#notices.lost = true;
-      paused = false;
-      incomplete = true;
+      if (!on()) return;
+      if (more) {
+        asked.sleep = false;
+        // Not once the link is gone: `#rest` counts on no turn after its own.
+        setImmediate(() => {
+          if (on()) this.#turn = this.#turn.then(() => this.#compareForSleep(gate));
+        });
+        return;
+      }
+      this.#sleepGate = undefined;
+      await this.#handleGate(link, asked, m, also);
+    } catch (e) {
+      if (isBadFd(e)) this.#failClose(e);
+      disconnect(link, "handling a gate", e);
     } finally {
       this.#sleepFlushing = false;
     }
-    if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
-    if (paused) {
-      // Two immediates ensure `#turn` finishes, `stream.resume()` runs, and a full I/O poll reads any queued command
-      // before the next slice starts—even under heavy CPU contention where a short timer can fire before I/O poll.
-      state.immediate = setImmediate(() => {
-        state.immediate = undefined;
-        if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
-        state.immediate = setImmediate(() => {
-          state.immediate = undefined;
-          if (this.#sleepingGate !== state || this.#asked !== asked || this.#closed || state.ended()) return;
-          this.#turn = this.#turn.then(async () => {
-            try {
-              await this.#stepSleepGate(state);
-            } catch (e) {
-              if (isBadFd(e)) this.#failClose(e);
-              disconnect(link, "handling a gate", e);
-            }
-          });
-        });
-      });
-      return;
-    }
-    this.#sleepingGate = undefined;
-    asked.sleep = !incomplete && m.sleep && this.#state.open().every(({ ended }) => ended);
+  }
+
+  /** What was compared stays so: the next gate goes on from there. */
+  #callOffSleep(asked: Asked): void {
+    const gate = this.#sleepGate;
+    this.#sleepGate = undefined;
+    if (gate?.asked !== asked) return;
+    asked.sleep = false;
+    this.#gated(asked, [...gate.also, gate.m], true);
+  }
+
+  #gated(asked: Asked, gates: readonly Gate[], incomplete: boolean): void {
     const { own } = this.#state.meta;
     const tools = !!this.#large || this.#files.pending;
     asked.toldTools = tools;
-    for (const prev of also) {
-      this.#queueAfter(asked, own, { t: "gated", n: prev.n, own, incomplete, ...(tools && { tools: true }) });
-    }
-    this.#queueAfter(asked, own, { t: "gated", n: m.n, own, incomplete, ...(tools && { tools: true }) });
+    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(tools && { tools: true }) });
     asked.wake();
   }
 
@@ -1206,14 +1124,8 @@ export class Place {
       asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
     }
     const { own } = this.#state.meta;
-    const tools = !!this.#large || this.#files.pending;
     if (isToolBatch) this.#toolLot = own;
-    asked.toldTools = tools;
-    for (const prev of also) {
-      this.#queueAfter(asked, own, { t: "gated", n: prev.n, own, incomplete, ...(tools && { tools: true }) });
-    }
-    this.#queueAfter(asked, own, { t: "gated", n: m.n, own, incomplete, ...(tools && { tools: true }) });
-    asked.wake();
+    this.#gated(asked, [...also, m], incomplete);
     return own;
   }
 

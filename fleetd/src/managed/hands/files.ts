@@ -177,16 +177,12 @@ export class Files {
   /** Paths whose `put`/`drop` ran in the current `steps` transaction slice. */
   readonly #inSlice = new Set<string>();
   /** Where each comparison stopped. Only cold wake scans can release small edits before they finish. */
-  readonly #waking = new Map<string, { walk: Generator<void | "entry" | "chunk">; cold: boolean }>();
+  readonly #waking = new Map<string, { walk: Generator<void | "entry">; cold: boolean }>();
+  /** Since a folder went unwatched, no check has covered every file: one can have been written through a hard link there,
+   * unseen. Only a check that leaves out no folder, neither waking nor resting, settles it. */
+  #owesCheck = false;
   /** Keep a clean result for queued replies and replayed ends, even after the last batch. */
   #cleanWake = false;
-  /** Already-walked deferred folders skipped by per-command `#checkSource` until the final pass before `#waking` clears. */
-  readonly #deferredChecked = new Set<string>();
-  /** Resumable `#checkSource` iterator paused between slices so arriving commands never wait for a full source pass. */
-  #sourceCheck?: Generator<void>;
-  #sourceCheckFor?: string;
-  /** Incremented each time `#compare` starts or resumes so a hash paused mid-file revalidates before continuing. */
-  #compareResume = 0;
   /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
   readonly #wakingSize = new Map<string, Most>();
   /** Outermost tool folders whose rows changed since `saveDeferred`; refreshed incrementally before sleep. */
@@ -503,23 +499,16 @@ export class Files {
     return false;
   }
 
-  #clearSourceCheck(): void {
-    this.#sourceCheck?.return(undefined);
-    this.#sourceCheck = undefined;
-    this.#sourceCheckFor = undefined;
-  }
-
   #clearWaking(): void {
     this.#cleanWake = false;
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
-    this.#deferredChecked.clear();
-    this.#clearSourceCheck();
+    this.#owesCheck = false;
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size && !this.#deferredChecked.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
+    if (!this.#owesCheck && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -555,18 +544,13 @@ export class Files {
     this.#checkFile(row);
   }
 
-  #sourceSkipped(includeDeferredChecked: boolean): string[] {
-    const skipped = [...this.#waking.keys()];
-    if (!includeDeferredChecked) for (const path of this.#deferredChecked) skipped.push(path);
-    for (const path of this.notices.ignored.keys()) if (this.resting(path)) skipped.push(path);
-    return skipped;
-  }
-
   /** Stats non-deferred files while deferred folders lack subdirectory watches so writes through hard links to source files never go unnoticed. */
-  *#checkSource(includeDeferredChecked = false): Generator<void> {
+  *#checkSource(): Generator<void> {
     this.tree.forget();
     let seen = 0;
-    for (const range of outside(this.#sourceSkipped(includeDeferredChecked))) {
+    const skipped = [...this.#waking.keys()];
+    for (const path of this.notices.ignored.keys()) if (this.resting(path)) skipped.push(path);
+    for (const range of outside(skipped)) {
       const rows = this.state.db
         .query<Pick<Row, "dir" | "name" | "ino" | "size" | "mode" | "mtime" | "ctime" | "young">, string[]>(
           `SELECT dir, name, ino, size, mode, mtime, ctime, young FROM file WHERE kind = 'file' AND held != ${INSIDE}${range.sql}`,
@@ -574,47 +558,14 @@ export class Files {
         .all(...range.params);
       for (const row of rows) {
         this.#checkFile(row);
-        if ((++seen & 15) === 0) yield;
+        if ((++seen & 63) === 0) yield;
       }
     }
-  }
-
-  /** Runs `#checkSource()` in resumable slices when `stop` or `until` is given so arriving commands can interrupt it without weakening hard-link checks. */
-  *#sliceSourceCheck(includeDeferredChecked: boolean, stop?: () => boolean, onStop?: () => void, until?: number): Generator<void, boolean> {
-    const key = `${includeDeferredChecked ? "1" : "0"}:${this.#sourceSkipped(includeDeferredChecked).sort().join("\0")}`;
-    if (!this.#sourceCheck || this.#sourceCheckFor !== key) {
-      this.#clearSourceCheck();
-      this.#sourceCheck = this.#checkSource(includeDeferredChecked);
-      this.#sourceCheckFor = key;
-    }
-    this.tree.forget();
-    for (;;) {
-      if (stop?.()) {
-        onStop?.();
-        return false;
-      }
-      const part = this.#sourceCheck.next();
-      if (part.done) {
-        this.#sourceCheck = undefined;
-        this.#sourceCheckFor = undefined;
-        return true;
-      }
-      if (until !== undefined && performance.now() >= until) return false;
-      if (stop?.()) {
-        onStop?.();
-        return false;
-      }
-      yield;
-    }
+    if (!skipped.length) this.#owesCheck = false;
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
-  async look(
-    all: boolean,
-    wake?: { work: Root; owner?: Owner },
-    later?: { owner?: Owner },
-    slice?: { stop: () => boolean; onStop?: () => void },
-  ): Promise<boolean> {
+  async look(all: boolean, wake?: { work: Root; owner?: Owner }, later?: { owner?: Owner }): Promise<boolean> {
     const mode = all ? "essential" : "optional";
     const work = later && this.tools;
     const git: Look = { changed: false, folders: work ? new Set() : undefined };
@@ -633,10 +584,7 @@ export class Files {
         if (!(await this.steps(this.#compare(drop, false), mode))) return false;
         this.notices.read();
       } finally {
-        if (this.notices.lost) {
-          for (const { walk } of this.#waking.values()) walk.return(undefined);
-          this.#clearSourceCheck();
-        }
+        if (this.notices.lost) for (const { walk } of this.#waking.values()) walk.return(undefined);
       }
       return true;
     };
@@ -668,29 +616,8 @@ export class Files {
         if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
       }
-      const checkSource = all && !walked && (this.#waking.size || this.notices.paused || this.#deferredChecked.size);
-      if (checkSource) {
-        const includeDeferred = !this.#waking.size && this.#deferredChecked.size > 0;
-        if (slice) {
-          let paused = false;
-          const ok = await this.steps(
-            this.#sliceSourceCheck(includeDeferred, slice.stop, () => {
-              paused = true;
-              slice.onStop?.();
-            }),
-            mode,
-          );
-          if (!ok) {
-            this.#clearSourceCheck();
-            return false;
-          }
-          if (paused) return false;
-        } else {
-          this.#clearSourceCheck();
-          if (!(await this.steps(this.#checkSource(includeDeferred), mode))) return false;
-        }
-        if (includeDeferred) this.#deferredChecked.clear();
-      }
+      const checkSource = all && !walked && (this.#owesCheck || this.notices.paused);
+      if (checkSource && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
         if (this.#mapped.size) for (const row of this.#byIno.all(JSON.stringify([...this.#mapped]))) this.notices.add(pathOf(row), MAPPED);
@@ -708,7 +635,7 @@ export class Files {
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
             this.#cleanWake = false;
             this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
-            this.#deferredChecked.delete(path);
+            this.#owesCheck = true;
             // A tick can find an empty folder while the installer is filling it.
             // Group later child notices with the folder until the writer finishes.
             if (this.resting(path)) this.notices.add(path, NAMED);
@@ -723,8 +650,6 @@ export class Files {
         if (all && !walked && !checkSource && this.#waking.size) this.#retry = true;
       }
       if (all && !this.#retry && this.notices.packageDirs.size && !(await this.steps(this.#checkPackages(search), mode))) return false;
-      // Removing the last waking folder outside `#compare` still owes the final source check over `#deferredChecked`.
-      if (all && !this.#waking.size && this.#deferredChecked.size) this.#retry = true;
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
         if (!(await dropUnignored())) return false;
@@ -754,7 +679,7 @@ export class Files {
   *caughtUp(path?: string): Iterator<void> & Iterable<void> {
     yield* this.#settled();
     this.notices.read();
-    if (path && (this.#waking.size || this.notices.paused || this.#deferredChecked.size)) this.#checkOne(path);
+    if (path && (this.#owesCheck || this.notices.paused)) this.#checkOne(path);
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
@@ -768,7 +693,7 @@ export class Files {
         const root = toolFolder(this.tools.path, path);
         if (root && root !== path && git.folders.has(root)) continue;
       }
-      for (const _ of this.#one(path, change, all || due, this.#changed, true, git)) yield;
+      yield* this.#one(path, change, all || due, this.#changed, true, git);
       yield;
     }
   }
@@ -831,11 +756,11 @@ export class Files {
       this.#waking.get(root)?.walk.return(undefined);
       this.#waking.delete(root);
       this.#wakingSize.delete(root);
-      for (const _ of this.#one(root, NAMED, true, this.#changed)) yield;
+      yield* this.#one(root, NAMED, true, this.#changed);
     }
   }
 
-  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void | "entry" | "chunk"> {
+  *#scan(path: string, all: boolean, lot: () => number, defer = false, seen = { count: 0 }, git?: Look, skipped?: Set<string>): Generator<void | "entry"> {
     if (defer && this.#waking.has(path)) return;
     if (this.notices.ignored.size && this.detached()) this.notices.read();
     // Keep the deferred iterator at this folder if a fresh notice paused it.
@@ -897,7 +822,7 @@ export class Files {
 
   /** Deferred folder scan: retries any subfolder whose watch vanished before reporting done,
    * so `#waking` and `state.moved` stay intact until every surviving subfolder is watched and scanned. */
-  *#wakeScan(path: string): Generator<void | "entry" | "chunk"> {
+  *#wakeScan(path: string): Generator<void | "entry"> {
     const skipped = new Set<string>();
     const seen = { count: 0 };
     yield* this.#scan(path, true, this.#changed, false, seen, undefined, skipped);
@@ -919,7 +844,7 @@ export class Files {
   }
 
   /** Compares one name with its row. Goes into a folder that may be another than it was; with `into` false it only says it is one. */
-  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: Look, skipped?: Set<string>): Generator<void | "entry" | "chunk", boolean> {
+  *#one(path: string, change: Change, all: boolean, lot: () => number, into = true, git?: Look, skipped?: Set<string>): Generator<void, boolean> {
     if (this.#leftOut(path)) return false;
     // A parent walk can reach a name still held back by its own notices.
     if (this.resting(path) || (!all && this.notices.fuse.size && this.notices.queued(path))) {
@@ -946,291 +871,215 @@ export class Files {
         }
       }
     }
-    const sameRow = (a: Row | undefined, b: Row | undefined): boolean =>
-      a === b ||
-      (!!a &&
-        !!b &&
-        a.kind === b.kind &&
-        a.ino === b.ino &&
-        a.size === b.size &&
-        a.mode === b.mode &&
-        a.mtime === b.mtime &&
-        a.ctime === b.ctime &&
-        a.young === b.young &&
-        a.hash === b.hash &&
-        a.lot === b.lot &&
-        a.bytes === b.bytes &&
-        a.held === b.held &&
-        a.went === b.went);
-    for (let attempt = 0; ; attempt++) {
-      const row = this.#get.get(dir, name) ?? undefined;
-      let st: Stats | undefined;
-      try {
-        st = this.tree.stat(path);
-      } catch (e) {
-        if (!denied(e)) throw e;
-        // Something changed there, and nobody can say what.
-        this.#unread(dir, lot());
+    const row = this.#get.get(dir, name) ?? undefined;
+    let st: Stats | undefined;
+    try {
+      st = this.tree.stat(path);
+    } catch (e) {
+      if (!denied(e)) throw e;
+      // Something changed there, and nobody can say what.
+      this.#unread(dir, lot());
+      return false;
+    }
+    const kind = st && kindOf(st);
+    const placed = this.#placed.get(path);
+    const vanish = (): false => {
+      if (placed?.kind === "gone" && (!row || !this.newer(row, placed.seen))) {
+        this.drop(path, placed.seen);
         return false;
       }
-      const kind = st && kindOf(st);
-      const placed = this.#placed.get(path);
-      const vanish = (): false => {
-        if (placed?.kind === "gone" && (!row || !this.newer(row, placed.seen))) {
-          this.drop(path, placed.seen);
-          return false;
-        }
-        if (placed) this.#inSlice.add(path);
-        if (row && row.kind !== "gone") this.#gone(path, row, lot());
-        return false;
-      };
-      if (!st || !kind) return vanish();
-      const now = Date.now();
-      if (kind === "file" && !all && now - st.ctimeMs < (st.size > LARGE ? LARGE_QUIET_MS : QUIET_MS)) {
-        this.notices.add(path, change);
-        return false;
-      }
-      const missing = into || (!this.tree.roots.includes(dir) && !this.#around(dir) && this.get(dir)?.kind !== "dir") ? this.missingDir(path) : undefined;
-      if (missing) {
-        yield* this.#one(missing, NAMED, all, lot, true, git, skipped);
-        return false;
-      }
-      const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
-      const was = gonePlaced ? undefined : row?.kind === kind ? row : undefined;
-      if (name === ".git" && !was) {
-        if (git) git.changed = true;
-        // A new subdirectory may not have had a watch when Git initialized it.
-        for (const root of this.notices.ignored.keys()) if (overlaps(root, dir)) this.notices.ignored.delete(root);
-      }
-      const sameFile = was?.ino === st.ino && was.size === st.size;
-      const mode = st.mode & 0o777;
-      const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
-      const waits = !!this.#part(path);
-      const work = this.work && (kind === "dir" ? path : dir).startsWith(this.work.root.path + "/") && !path.includes("/.git/");
-      if (kind === "dir") {
-        if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
-          this.#inSlice.add(path);
-          const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
-          this.#needFit();
-          this.notices.gitChanged(path);
-          this.#save({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
-          if (into) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
-          return true;
-        }
-        if (placed) this.#inSlice.add(path);
-        if (was?.mode !== mode) {
-          next.lot = next.bytes = lot();
-          const owed = this.state.isOwed(path);
-          if (waits) next.held = WAITS;
-          else if (!owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
-          else if (work && next.lot && !next.held) next.held = WAITS;
-          if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
-        }
-        if (!was || was.mode !== mode || was.ino !== st.ino) {
-          this.notices.gitChanged(path);
-          this.#save(next);
-        }
-        // A new folder may well get the number of the one before it.
-        if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
+      if (placed) this.#inSlice.add(path);
+      if (row && row.kind !== "gone") this.#gone(path, row, lot());
+      return false;
+    };
+    if (!st || !kind) return vanish();
+    const now = Date.now();
+    if (kind === "file" && !all && now - st.ctimeMs < (st.size > LARGE ? LARGE_QUIET_MS : QUIET_MS)) {
+      this.notices.add(path, change);
+      return false;
+    }
+    const missing = into || (!this.tree.roots.includes(dir) && !this.#around(dir) && this.get(dir)?.kind !== "dir") ? this.missingDir(path) : undefined;
+    if (missing) {
+      yield* this.#one(missing, NAMED, all, lot, true, git, skipped);
+      return false;
+    }
+    const gonePlaced = placed?.kind === "gone" && (!row || !this.newer(row, placed.seen));
+    const was = gonePlaced ? undefined : row?.kind === kind ? row : undefined;
+    if (name === ".git" && !was) {
+      if (git) git.changed = true;
+      // A new subdirectory may not have had a watch when Git initialized it.
+      for (const root of this.notices.ignored.keys()) if (overlaps(root, dir)) this.notices.ignored.delete(root);
+    }
+    const sameFile = was?.ino === st.ino && was.size === st.size;
+    const mode = st.mode & 0o777;
+    const next = { ...(was ?? { dir, name, kind, hash: null, lot: 0, bytes: 0, held: 0, went: row?.lot ?? 0 }), ino: st.ino, size: kind === "dir" ? 0 : st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0 };
+    const waits = !!this.#part(path);
+    const work = this.work && (kind === "dir" ? path : dir).startsWith(this.work.root.path + "/") && !path.includes("/.git/");
+    if (kind === "dir") {
+      if (placed?.kind === "dir" && (!row || !this.newer(row, placed.seen)) && placed.mode === mode) {
+        this.#inSlice.add(path);
+        const held = was?.held === STAYS || was?.held === INSIDE ? was.held : 0;
+        this.#needFit();
+        this.notices.gitChanged(path);
+        this.#save({ dir, name, kind, ino: st.ino, size: 0, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: 0, hash: null, lot: 0, bytes: 0, held, went: 0 });
+        if (into) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
         return true;
       }
-      // A restore gives files new numbers and change times. Even an exact mtime can have been put back by a writer.
-      // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
-      const moved = this.state.moved && !into;
-      const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
-      // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
-      // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
-      const touchedOnly = change === TOUCHED && !this.#waking.size && !this.notices.ignored.size;
-      if (sameTimes && change !== MAPPED && !(was.young && !touchedOnly)) {
-        if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
-        return false;
+      if (placed) this.#inSlice.add(path);
+      if (was?.mode !== mode) {
+        next.lot = next.bytes = lot();
+        const owed = this.state.isOwed(path);
+        if (waits) next.held = WAITS;
+        else if (!owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
+        else if (work && next.lot && !next.held) next.held = WAITS;
+        if (owed && next.lot && next.held !== LATER) this.state.reowe(path);
       }
-      const unread = unreadable(was?.held);
-      const touched = !moved && touchedOnly && sameFile && !unread && !checkoutFile(path);
-      let contentHash: string | undefined;
-      let hashedContent = false;
-      let stale = false;
-      const snap = st;
-      const stillSame = (): boolean => {
-        if (!sameRow(this.#get.get(dir, name) ?? undefined, row)) return false;
-        if (this.#placed.get(path) !== placed) return false;
-        let cur: Stats | undefined;
+      if (!was || was.mode !== mode || was.ino !== st.ino) {
+        this.notices.gitChanged(path);
+        this.#save(next);
+      }
+      // A new folder may well get the number of the one before it.
+      if (into && (change !== TOUCHED || was?.ino !== st.ino || unreadable(was.held))) yield* this.#walk(path, all, lot, false, undefined, git, skipped);
+      return true;
+    }
+    // A restore gives files new numbers and change times. Even an exact mtime can have been put back by a writer.
+    // Only the bytes (for a link, its target) can vouch for a match. Folder times never matter.
+    const moved = this.state.moved && !into;
+    const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
+    // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
+    // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
+    const touchedOnly = change === TOUCHED && !this.#owesCheck && !this.notices.ignored.size;
+    if (sameTimes && change !== MAPPED && !(was.young && !touchedOnly)) {
+      if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
+      return false;
+    }
+    const unread = unreadable(was?.held);
+    const touched = !moved && touchedOnly && sameFile && !unread && !checkoutFile(path);
+    let contentHash: string | undefined;
+    let hashedContent = false;
+    const getHash = function* (this: Files): Generator<void, string | undefined> {
+      if (!hashedContent) {
+        hashedContent = true;
+        contentHash = yield* this.#content(path, kind);
+      }
+      return contentHash;
+    }.bind(this);
+    // A skipped outgoing file (ino <= 0) may never have reached the keeper, even if it is empty again.
+    const sameBytes = touched || (!unread && was && was.ino > 0 && was.held !== INSIDE && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash()) === was.hash)));
+    // A restore can change all the times. Even while awake, Git freshens existing objects when adding
+    // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
+    if (
+      sameBytes &&
+      (kind === "link" ||
+        (was!.mode === mode &&
+          // After hello even a full walk following lost notices must preserve a command's timestamp changes.
+          ((moved && (this.state.meta.closed !== 0 || sameMtime(st.mtimeMs, was!.mtime))) ||
+            (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
+            sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
+            checkoutFile(path) ||
+            (!was!.bytes && path.includes("/.git/objects/")))))
+    ) {
+      if (hashedContent) {
+        // Reading an unhydrated file on lazy-restored FUSE can hydrate it and reveal its real subsecond mtime (or new ctime/ino).
+        // Re-stat so SQLite records the post-hydration metadata instead of the stale pre-read stat.
         try {
-          cur = this.tree.stat(path);
+          const after = this.tree.stat(path);
+          if (hydrated(st, after, kind, mode)) {
+            next.ino = after.ino;
+            next.mtime = after.mtimeMs;
+            next.ctime = after.ctimeMs;
+            next.young = now - after.ctimeMs < YOUNG_MS ? 1 : 0;
+          }
         } catch (e) {
           if (!denied(e)) throw e;
-          return false;
         }
-        return !!cur && kindOf(cur) === kind && cur.ino === snap.ino && cur.size === snap.size && (cur.mode & 0o777) === mode && cur.mtimeMs === snap.mtimeMs && cur.ctimeMs === snap.ctimeMs;
-      };
-      const getHash = function* (this: Files, chunked = false): Generator<void | "chunk", string | undefined> {
-        if (!hashedContent) {
-          hashedContent = true;
-          if (kind === "link") {
-            contentHash = this.tree.link(path)?.toString("base64");
-          } else if (!chunked) {
-            contentHash = yield* this.hashOf(path);
-          } else {
-            const startResume = this.#compareResume;
-            const iter = this.hashOf(path);
-            for (;;) {
-              const step = iter.next();
-              if (step.done) {
-                contentHash = step.value;
-                break;
-              }
-              const resume = this.#compareResume;
-              yield "chunk";
-              // Revalidate after any slice boundary so edits or row updates while paused discard the partial hash.
-              if (this.#compareResume !== resume && !stillSame()) {
-                iter.return(undefined);
-                stale = true;
-                return undefined;
-              }
-            }
-            if (this.#compareResume !== startResume && (!sameRow(this.#get.get(dir, name) ?? undefined, row) || this.#placed.get(path) !== placed)) {
-              stale = true;
-              return undefined;
-            }
-          }
-        }
-        return contentHash;
-      }.bind(this);
-      // A skipped outgoing file (ino <= 0) may never have reached the keeper, even if it is empty again.
-      const sameBytes = touched || (!unread && was && was.ino > 0 && was.held !== INSIDE && was.size === st.size && (st.size === 0 || (!!was.hash && (yield* getHash(!!skipped)) === was.hash)));
-      if (stale) {
-        if (attempt > 0) {
-          this.notices.add(path, WRITTEN);
-          this.#retry = true;
-          return false;
-        }
-        yield "entry";
-        continue;
       }
-      // A restore can change all the times. Even while awake, Git freshens existing objects when adding
-      // the same content again, and FUSE or a failed attempt can drift inode/ctime or reveal subsecond mtime on hydration.
-      if (
-        sameBytes &&
-        (kind === "link" ||
-          (was!.mode === mode &&
-            // After hello even a full walk following lost notices must preserve a command's timestamp changes.
-            ((moved && (this.state.meta.closed !== 0 || sameMtime(st.mtimeMs, was!.mtime))) ||
-              (!touched && st.size > 0 && sameMtime(was!.mtime, st.mtimeMs)) ||
-              sameMtimeProof(was!.mtime, st.mtimeMs, was!.ctime, st.ctimeMs) ||
-              checkoutFile(path) ||
-              (!was!.bytes && path.includes("/.git/objects/")))))
-      ) {
+      if (placed) this.#inSlice.add(path);
+      this.#save(next);
+      return false;
+    }
+    if (
+      placed &&
+      (!row || !this.newer(row, placed.seen)) &&
+      ((kind === "file" &&
+        placed.kind === "file" &&
+        placed.size === st.size &&
+        placed.mode === mode &&
+        (st.size > 0 ? sameMtime(placed.mtime, st.mtimeMs) : sameMtimeProof(placed.mtime, st.mtimeMs, undefined, st.ctimeMs))) ||
+        (kind === "link" && placed.kind === "link" && placed.size === st.size))
+    ) {
+      const hash = st.size === 0 ? null : placed.hash === null ? null : (yield* getHash()) ?? null;
+      if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
         if (hashedContent) {
-          // Reading an unhydrated file on lazy-restored FUSE can hydrate it and reveal its real subsecond mtime (or new ctime/ino).
-          // Re-stat so SQLite records the post-hydration metadata instead of the stale pre-read stat.
           try {
             const after = this.tree.stat(path);
-            if (hydrated(st, after, kind, mode)) {
-              next.ino = after.ino;
-              next.mtime = after.mtimeMs;
-              next.ctime = after.ctimeMs;
-              next.young = now - after.ctimeMs < YOUNG_MS ? 1 : 0;
-            }
+            if (hydrated(st, after, kind, mode)) st = after;
           } catch (e) {
             if (!denied(e)) throw e;
           }
         }
-        if (placed) this.#inSlice.add(path);
-        this.#save(next);
+        this.#inSlice.add(path);
+        if (row?.kind === "dir") this.drop(path, placed.seen);
+        const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
+        this.#needFit();
+        this.notices.gitChanged(path);
+        this.#save({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
         return false;
       }
-      if (
-        placed &&
-        (!row || !this.newer(row, placed.seen)) &&
-        ((kind === "file" &&
-          placed.kind === "file" &&
-          placed.size === st.size &&
-          placed.mode === mode &&
-          (st.size > 0 ? sameMtime(placed.mtime, st.mtimeMs) : sameMtimeProof(placed.mtime, st.mtimeMs, undefined, st.ctimeMs))) ||
-          (kind === "link" && placed.kind === "link" && placed.size === st.size))
-      ) {
-        const hash = st.size === 0 ? null : placed.hash === null ? null : (yield* getHash(!!skipped)) ?? null;
-        if (stale) {
-          if (attempt > 0) {
-            this.notices.add(path, WRITTEN);
-            this.#retry = true;
-            return false;
-          }
-          yield "entry";
-          continue;
-        }
-        if (st.size === 0 || (placed.hash !== null && hash === placed.hash)) {
-          if (hashedContent) {
-            try {
-              const after = this.tree.stat(path);
-              if (hydrated(st, after, kind, mode)) st = after;
-            } catch (e) {
-              if (!denied(e)) throw e;
-            }
-          }
-          this.#inSlice.add(path);
-          if (row?.kind === "dir") this.drop(path, placed.seen);
-          const storedHash = placed.kind === "file" && placed.unhashed ? null : hash;
-          this.#needFit();
-          this.notices.gitChanged(path);
-          this.#save({ dir, name, kind, ino: st.ino, size: st.size, mode, mtime: st.mtimeMs, ctime: st.ctimeMs, young: now - st.ctimeMs < YOUNG_MS ? 1 : 0, hash: storedHash, lot: 0, bytes: 0, held: 0, went: 0 });
-          return false;
-        }
-      }
-      const retryIfChanged = (ifSameKeep: boolean): boolean => {
-        let after: Stats | undefined;
-        try {
-          after = this.tree.stat(path);
-        } catch (e) {
-          if (!denied(e)) throw e;
-          this.#unread(dir, lot());
-          return true;
-        }
-        const same = !!after && kindOf(after) === kind && after.ino === st.ino && after.size === st.size && after.mtimeMs === st.mtimeMs && after.ctimeMs === st.ctimeMs;
-        if (after && same && ifSameKeep && !this.tree.readable(path, after)) return false;
-        if (after && kindOf(after)) {
-          this.notices.add(path, WRITTEN);
-          this.#retry = true;
-        } else vanish();
+    }
+    const retryIfChanged = (ifSameKeep: boolean): boolean => {
+      let after: Stats | undefined;
+      try {
+        after = this.tree.stat(path);
+      } catch (e) {
+        if (!denied(e)) throw e;
+        this.#unread(dir, lot());
         return true;
-      };
-      if (hashedContent && contentHash === undefined && retryIfChanged(kind !== "link")) return false;
-      if (!touched && sameTimes && sameBytes) {
-        if (placed) this.#inSlice.add(path);
-        return false;
       }
-      const nextLot = lot === this.#changed ? (this.state.meta.own === this.#sealed ? this.#next() : this.state.meta.own) : 0;
-      if (kind === "file" && (touched || sameBytes ? next.bytes : nextLot) > this.state.meta.got) {
-        if (!this.tree.readable(path, st)) {
-          if (retryIfChanged(true)) return false;
-          next.held = UNREAD;
-        } else if (unread) next.held = 0;
-      }
+      const same = !!after && kindOf(after) === kind && after.ino === st.ino && after.size === st.size && after.mtimeMs === st.mtimeMs && after.ctimeMs === st.ctimeMs;
+      if (after && same && ifSameKeep && !this.tree.readable(path, after)) return false;
+      if (after && kindOf(after)) {
+        this.notices.add(path, WRITTEN);
+        this.#retry = true;
+      } else vanish();
+      return true;
+    };
+    if (hashedContent && contentHash === undefined && retryIfChanged(kind !== "link")) return false;
+    if (!touched && sameTimes && sameBytes) {
       if (placed) this.#inSlice.add(path);
-      if (row?.kind === "dir") this.#gone(path, row, lot());
-      const changed = !touched || was.mode !== mode || was.mtime !== st.mtimeMs;
-      if (touched) {
-        // Its rights or time, or only how many names it has.
-        if (changed) next.lot = lot();
-      } else {
-        const number = lot();
-        next.lot = number;
-        if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
-        // The initial walk has no outgoing lot to remember the original bytes for us.
-        if (!number && kind === "file" && checkoutFile(path)) next.hash = (yield* getHash()) ?? null;
-        // Its other names have the new bytes too, and no notice says so. During a deferred walk
-        // this name can still have its pre-restore inode while another already has the new one.
-        if (kind === "file" && st.nlink > 1 && was && ((this.#waking.size && this.state.moved) || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
-      }
-      const owed = this.state.isOwed(path);
-      if (waits && next.held !== UNREAD) next.held = WAITS;
-      else if (!sameBytes && !owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
-      else if (!sameBytes && work && changed && !next.held && next.lot) next.held = WAITS;
-      if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
-      if (!sameBytes && next.lot && this.notices.gitChanged(path) && next.held !== UNREAD && st.size > 0) next.hash = (yield* getHash()) ?? null;
-      this.#save(next);
       return false;
     }
+    const nextLot = lot === this.#changed ? (this.state.meta.own === this.#sealed ? this.#next() : this.state.meta.own) : 0;
+    if (kind === "file" && (touched || sameBytes ? next.bytes : nextLot) > this.state.meta.got) {
+      if (!this.tree.readable(path, st)) {
+        if (retryIfChanged(true)) return false;
+        next.held = UNREAD;
+      } else if (unread) next.held = 0;
+    }
+    if (placed) this.#inSlice.add(path);
+    if (row?.kind === "dir") this.#gone(path, row, lot());
+    const changed = !touched || was.mode !== mode || was.mtime !== st.mtimeMs;
+    if (touched) {
+      // Its rights or time, or only how many names it has.
+      if (changed) next.lot = lot();
+    } else {
+      const number = lot();
+      next.lot = number;
+      if (!sameBytes) Object.assign(next, { bytes: number, hash: null });
+      // The initial walk has no outgoing lot to remember the original bytes for us.
+      if (!number && kind === "file" && checkoutFile(path)) next.hash = (yield* getHash()) ?? null;
+      // Its other names have the new bytes too, and no notice says so. During a deferred walk
+      // this name can still have its pre-restore inode while another already has the new one.
+      if (kind === "file" && st.nlink > 1 && was && ((this.#waking.size && this.state.moved) || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
+    }
+    const owed = this.state.isOwed(path);
+    if (waits && next.held !== UNREAD) next.held = WAITS;
+    else if (!sameBytes && !owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
+    else if (!sameBytes && work && changed && !next.held && next.lot) next.held = WAITS;
+    if (owed && changed && next.lot && next.held !== LATER) this.state.reowe(path);
+    if (!sameBytes && next.lot && this.notices.gitChanged(path) && next.held !== UNREAD && st.size > 0) next.hash = (yield* getHash()) ?? null;
+    this.#save(next);
+    return false;
   }
 
   /** Nobody may know what is in the folder `dir`, or in one above it that is the first to forbid it. What was found there
@@ -1270,7 +1119,6 @@ export class Files {
     db.query(`${set} dir = $dir AND name = $name`).run({ lot, dir: row.dir, name: row.name });
     if (row.kind === "dir") {
       db.query(`${set} ${IN_IT}`).run({ lot, path });
-      for (const d of this.#deferredChecked) if (this.#waking.size ? overlaps(d, path) : d === path || d.startsWith(path + "/")) this.#deferredChecked.delete(d);
       this.#invalidateAncestors(path);
     }
     if (owed && lot) this.state.reowe(path);
@@ -1380,7 +1228,6 @@ export class Files {
     this.notices.gitChanged(path);
     this.#needFit();
     this.state.db.query(`DELETE FROM file WHERE ${DROPPED}`).run({ path, seen, ...split(path) });
-    for (const d of this.#deferredChecked) if (this.#waking.size ? overlaps(d, path) : d === path || d.startsWith(path + "/")) this.#deferredChecked.delete(d);
     this.#touch(path);
     this.#invalidateAncestors(path);
     const prefix = `${path}/`;
@@ -1430,20 +1277,16 @@ export class Files {
   }
 
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
-   * Don't attach bytes to an old row if something changed after the last look. */
-  *remember(stop?: () => boolean): Generator<void> {
+   * Don't attach bytes to an old row if something changed after the last look. Ends early once it `may` no longer. */
+  *remember(may = () => true): Generator<void> {
     const ranges = this.#waking.size ? outside(this.#waking.keys()) : [{ sql: "", params: [] as string[] }];
     let seen = 0;
-    for (const range of ranges) {
-      if (stop?.()) break;
+    ranges: for (const range of ranges) {
       const rows = this.state.db
         .query<Row, string[]>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})${range.sql}`)
         .all(...range.params);
       for (const row of rows) {
-        if (stop?.()) {
-          if (seen) this.notices.read();
-          return;
-        }
+        if (!may()) break ranges;
         if (row.young || this.isMapped(row.ino)) continue;
         const path = pathOf(row);
         if (this.#isDeferred(path)) continue;
@@ -1494,8 +1337,14 @@ export class Files {
     return row.kind === "gone" ? "gone" : "as it is";
   }
 
+  /** Whether another batch would go on with a comparison. Once notices were lost, only a full look will do. */
+  get unwalked(): boolean {
+    this.notices.read();
+    return !!this.#waking.size && !this.notices.lost;
+  }
+
   get pending(): boolean {
-    return !!this.#waking.size || !!this.#deferredChecked.size || this.#later || this.notices.paused;
+    return !!this.#waking.size || this.#later || this.notices.paused;
   }
 
   /** Whether a tools message can still describe this wake as comparison only. */
@@ -1621,7 +1470,6 @@ export class Files {
   async #recheckIgnored(rules: boolean): Promise<void> {
     const cache = this.notices.ignored;
     this.notices.recheck = undefined;
-    if (rules && this.#waking.size) this.#deferredChecked.clear();
     if (!cache.size || !this.#ignoreGit) return;
     const { work, owner } = this.#ignoreGit;
     const roots = [...cache.keys()];
@@ -1777,6 +1625,7 @@ export class Files {
     this.#cleanWake = !this.#later && !(cached?.some((entry) => entry.dirty ?? left) ?? left);
     for (const path of deferred) {
       this.#waking.set(path, { walk: this.#wakeScan(path), cold: true });
+      this.#owesCheck = true;
       const most = sizes.get(path);
       if (most) this.#wakingSize.set(path, most);
     }
@@ -1785,117 +1634,59 @@ export class Files {
     return true;
   }
 
-  /** A batch can end between files; a sleep-gate slice can also pause between chunks of a large hash or during the
-   * final source check, revalidating before resuming. The watch precedes each listing as in a full walk. Changes before
-   * it are in the comparison, later ones are in the notices. Forget the held folder between slices since it may have moved. */
-  *#compare(paths: string[], batch: boolean, stop?: () => boolean, onStop?: () => void, deferCheck = true): Generator<void> {
-    this.#compareResume++;
+  /** A batch can end between files, never halfway through a hash: an edit or notice may take its turn next.
+   * The watch precedes each listing as in a full walk. Changes before it are in the comparison, later ones
+   * are in the notices. Forget the held folder between batches since it may have moved. */
+  *#compare(paths: string[], batch: boolean): Generator<void> {
     this.tree.forget();
     const until = performance.now() + COMPARE_MS;
     let entries = 0;
-    let canStop = true;
     folders: for (const path of paths) {
       const { walk } = this.#waking.get(path)!;
       for (;;) {
         if (this.resting(path) || (batch && this.notices.fuse.size && this.running())) continue folders;
-        if (canStop && stop?.()) {
-          onStop?.();
-          return;
-        }
         const part = walk.next();
         if (part.done) break;
-        const atBoundary = part.value === "entry";
-        canStop = atBoundary || part.value === "chunk";
-        if (batch && ((atBoundary && ++entries >= 1024) || (canStop && performance.now() >= until))) return;
-        if (canStop && stop?.()) {
-          onStop?.();
-          return;
-        }
+        if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
         yield;
       }
       this.notices.read();
       if (this.notices.lost && !this.notices.blind) return;
-      if (stop?.()) {
-        onStop?.();
-        return;
-      }
-      // An unwatched package could have had a hard link to source. Check once before the
-      // last batch drops the guard that makes a foreground look verify those files.
-      if (this.#waking.size === 1) {
-        if (!(yield* this.#sliceSourceCheck(true, stop, onStop, batch ? until : undefined))) return;
-        this.#deferredChecked.clear();
-      } else if (deferCheck) {
-        this.#deferredChecked.add(path);
-      }
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
-      canStop = true;
     }
+    // An unwatched package could have had a hard link to any file. What is left out now, a later look checks.
+    if (!this.#waking.size) yield* this.#checkSource();
     this.notices.read();
     this.#doneWaking();
   }
 
   /** Finish before a conflicting edit (including a parent removal), a full gate, or a change to Git's rules.
    * Other edits, gates and command ends can pass between requests for the next batch. */
-  async compare(
-    when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner },
-    slice?: { stop: () => boolean; looked?: boolean; onStop?: () => void; onLooked?: () => void },
-  ): Promise<boolean> {
+  async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
     // An incoming edit needs the current local bytes for conflict detection.
-    const edits = typeof when !== "string" && "edits" in when;
-    if (edits) {
+    if (typeof when !== "string" && "edits" in when) {
       for (const path of this.notices.ignored.keys()) {
         if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.notices.ignored.delete(path);
       }
-      // Recheck completed deferred folders covered by an incoming edit before accepting a deletion or replacement.
-      if (this.#waking.size) {
-        for (const path of this.#deferredChecked) {
-          if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.#deferredChecked.delete(path);
-        }
-      }
     }
-    if (!this.#waking.size && !this.#deferredChecked.size) return true;
+    if (!this.#owesCheck) return true;
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
-    const stop = when === "all" ? slice?.stop : undefined;
-    const onStop = when === "all" ? slice?.onStop : undefined;
-    const skipLook = batch || (when === "all" && !!slice?.looked && (this.#waking.size > 0 || !this.#deferredChecked.size));
     this.notices.read();
-    const later = typeof when !== "string" && !edits ? when : undefined;
-    if (!skipLook || this.notices.lost) {
-      const lookSlice = stop ? { stop, onStop } : undefined;
-      if (!(await this.look(true, undefined, later, lookSlice))) return false;
-      slice?.onLooked?.();
-    }
+    const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
+    if ((!batch || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
     for (const [path, { walk }] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
-      // A batch still visits the finished iterator below, including the final source check.
-      if (batch || (this.#waking.size === 1 && this.#deferredChecked.size)) continue;
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
-      this.#clearSourceCheck();
-      this.#doneWaking();
     }
-    if (!this.#waking.size) {
-      if (!this.#deferredChecked.size) return true;
-      const complete = await this.steps(
-        (function* (self: Files) {
-          if (!(yield* self.#sliceSourceCheck(true, undefined, undefined, performance.now() + COMPARE_MS))) return;
-          self.#deferredChecked.clear();
-          self.notices.read();
-          if (self.notices.paths.size) yield* self.#noticed(true);
-          self.#doneWaking();
-        })(this),
-        "essential",
-      );
-      this.notices.read();
-      return complete;
-    }
+    if (!this.#waking.size) return true;
     let paths = [...this.#waking.keys()];
     if (typeof when !== "string" && !batch) {
-      if (edits) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
+      if ("edits" in when) paths = paths.filter((path) => when.edits.some(({ entry }) => overlaps(path, entry.path)));
       else {
         const keep = await this.#ignored(this.tools!, when.owner, paths);
         if (!keep) return false;
@@ -1903,30 +1694,14 @@ export class Files {
       }
     }
     if (!paths.length) return true;
-    let stopped = false;
     try {
-      const complete = await this.steps(
-        this.#compare(
-          paths,
-          batch,
-          stop,
-          () => {
-            stopped = true;
-            onStop?.();
-          },
-          !edits,
-        ),
-        "essential",
-      );
+      const complete = await this.steps(this.#compare(paths, batch), "essential");
       // The comparison opens files too. Don't let their notices overflow the queue between batches.
       this.notices.read();
-      return complete && !stopped;
+      return complete;
     } finally {
       // If steps stopped for disk space mid-hash, close its file. The next look walks everything.
-      if (this.notices.lost) {
-        for (const { walk } of this.#waking.values()) walk.return(undefined);
-        this.#clearSourceCheck();
-      }
+      if (this.notices.lost) for (const { walk } of this.#waking.values()) walk.return(undefined);
     }
   }
 
