@@ -7,7 +7,7 @@ import { oneLine } from "../../shared/text.ts";
 const MAX = 600;
 const LABEL = /^[\s>*_#-]*in plain words[*_]*\s*:[*_]*\s*(.*)$/i;
 /** Where its paragraph ends: a blank line, a heading, a list, a table, a fence, or a line with a label of its own ("Tests:"). */
-const ENDS = /^\s*(?:$|#{1,6}\s|[-*+]\s|\d+[.)]\s|\||```|~~~|<!--)/;
+const ENDS = /^\s*(?:$|#{1,6}\s|[-*+]\s|\d+[.)]\s|\||```|~~~|<!--|[\s>*_-]*(?:unsure|fixes a bug from|co-authored-by)[*_]*\s*:)/i;
 const PROOF = /^[\s*_]*(?:tests?|tested|checks?|screenshots?|proof|evidence|verification|verified|how)\b[^:.]{0,40}:/i;
 const LABELLED = /^[\s*_]*[A-Z][\w-]*(?: [\w-]+){0,3}[*_]*:(?:[\s*_]|$)/;
 /** The labels that are part of what differs. */

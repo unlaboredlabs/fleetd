@@ -38,7 +38,7 @@ test("signs that mean something stay, and only Markdown goes", () => {
 });
 
 test("the proof right below it stays out, and what wasn't tested stays in", () => {
-  for (const proof of ["Tests: bun test test/invoices.test.ts passed.\nScreenshots: billing.png", "**Screenshots:** billing.png", "tests run: 5 pass", "How it works: a cache.", "Fixes a bug from: #12", "Co-Authored-By: A"])
+  for (const proof of ["Tests: bun test test/invoices.test.ts passed.\nScreenshots: billing.png", "**Screenshots:** billing.png", "tests run: 5 pass", "How it works: a cache.", "Fixes a bug from: #12", "Co-Authored-By: A", "unsure: Does it work on Android?", "Unsure:Does it work on Android?", "**unsure**: Does it?", "fixes a bug from:#12"])
     expect(plainWords(`In plain words: ${INVOICE}\n${proof}\nUnsure: nothing`)).toBe(INVOICE);
   expect(plainWords(`In plain words: ${INVOICE}\nNot tested: a real bank.\nTests: 5 pass`)).toBe(`${INVOICE} Not tested: a real bank.`);
 });
