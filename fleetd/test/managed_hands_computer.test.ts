@@ -1,7 +1,7 @@
 // `fleetd managed-commands` (src/managed/hands/computer.ts): the process that holds the place on an agent's computer.
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { mountOf } from "../src/managed/hands/computer.ts";
@@ -120,6 +120,56 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     expect(await run("1.1", {})).toEqual(["/usr/local/bin:/usr/bin", homedir, username, username, "/usr/bin/bash", "C.UTF-8"]);
     expect(await run("1.2", { PATH: "/usr/bin:/its/own", LANG: "C" })).toEqual(["/usr/bin:/its/own", homedir, username, username, "/usr/bin/bash", "C"]);
   }, 60_000);
+
+  test("defaults pnpm to copies only on FUSE, even when reusing a running helper", async () => {
+    const at = setup();
+    const config = join(at.dir, "config");
+    const pnpm = join(config, "pnpm");
+    writeFileSync(join(at.dir, "kept.environment"), `XDG_CONFIG_HOME=${config}\n`);
+    const first = await at.call();
+    expect(first.code).toBe(0);
+    expect(existsSync(config)).toBe(false);
+
+    // The updated caller finds a helper started before it supplied the defaults.
+    writeFileSync(join(at.dir, "kept.fuse"), "");
+    expect(await at.call()).toEqual(first);
+    expect(readFileSync(join(pnpm, "rc"), "utf8")).toBe("package-import-method=copy\n");
+    expect(readFileSync(join(pnpm, "config.yaml"), "utf8")).toBe("packageImportMethod: copy\n");
+
+    writeFileSync(join(pnpm, "rc"), "color=false\n");
+    writeFileSync(join(pnpm, "config.yaml"), "packageImportMethod: hardlink\n");
+    at.helper.signal("SIGTERM");
+    expect(await at.helper.empty(10_000)).toBe(true);
+    expect((await at.call()).code).toBe(0);
+    expect(readFileSync(join(pnpm, "rc"), "utf8")).toBe("color=false\n");
+    expect(readFileSync(join(pnpm, "config.yaml"), "utf8")).toBe("packageImportMethod: hardlink\n");
+  }, 30_000);
+
+  test("a command's config directory on FUSE gets only missing files and never through a link", async () => {
+    const at = setup();
+    const config = join(at.dir, "config");
+    const pnpm = join(config, "pnpm");
+    mkdirSync(pnpm, { recursive: true });
+    symlinkSync(join(at.work, "target"), join(pnpm, "rc"));
+    writeFileSync(join(at.dir, "kept.environment"), `XDG_CONFIG_HOME=${config}\n`);
+    writeFileSync(join(at.dir, "kept.fuse"), "");
+    const { line } = await at.call();
+    expect(existsSync(join(at.work, "target"))).toBe(false);
+    expect(existsSync(join(pnpm, "config.yaml"))).toBe(true);
+    const keeper = new FakeKeeper(begun());
+    keeper.join(onSocket(await at.dial(line)));
+    const other = join(at.dir, "other");
+    const link = join(at.dir, "link");
+    symlinkSync(at.work, link);
+    for (const [i, dir] of [other, link, at.work, ""].entries()) {
+      const op = `1.${i + 1}`;
+      keeper.begin(op, ["/bin/true"], { cwd: at.work, env: { XDG_CONFIG_HOME: dir, HOME: at.dir } });
+      await waitFor(() => !!keeper.record.ops.get(op)!.end, 10_000, "the end");
+    }
+    expect(readFileSync(join(other, "pnpm/rc"), "utf8")).toBe("package-import-method=copy\n");
+    expect(existsSync(join(at.work, "pnpm"))).toBe(false);
+    expect(existsSync(join(at.dir, ".config/pnpm/config.yaml"))).toBe(true);
+  }, 40_000);
 
   test("gives a command what the system names for everyone, as Rust's place, after what is ours", async () => {
     const at = setup();
