@@ -3,7 +3,7 @@
 // for good. Either way the run is the session's latest, never read as the completed turn before it.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
 import * as antigravity from "../../src/node/runner/antigravity.ts";
@@ -544,10 +544,10 @@ test("a command of the turn before ends during a silent start: that start's mess
 });
 
 /** An agent whose first start brings `prompt`, which its program is handed and says nothing to. */
-async function firstStart(prompt: string, steer?: { id: string; text?: string }) {
+async function firstStart(prompt: string, steer?: { id: string; text?: string }, more: Record<string, unknown> = {}) {
   ID = "devbox-second";
   takes = false;
-  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: "b1", ...(steer ? { steer } : {}) });
+  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: "b1", ...(steer ? { steer } : {}), ...more });
   await until("the brief to be handed over", () => heard.length === 1);
 }
 
@@ -591,10 +591,51 @@ test("the message that came with an agent's brief is taken back while both are h
   await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
   await interrupt("b1");
   await stoppedBy("b1");
-  for (const _ of [1, 2]) expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: true });
+  for (const cancelled of [true, false]) expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled });
   expect(await told("b1")).toEqual(["held", "withdrawn"]);
   expect(await next("b2")).toMatch(/the second brief\n\ngo on$/);
+  // Nor does Claude get it with its brief after it compacts.
+  const { hooks } = JSON.parse(readFileSync(join(config().home, "sessions", ID, "settings.json"), "utf8"));
+  const compacted = JSON.stringify(hooks.SessionStart);
+  expect(compacted).toContain("the second brief");
+  expect(compacted).not.toContain("and count them");
 });
+
+test("the message that came with an agent's brief is taken back, then the agent moves to the workspace's key: its brief goes along without it", async () => {
+  await onAntigravity();
+  const mine = join(config().home, "model-accounts", "google", "p_bbbbbbbb");
+  mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(mine, "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
+  const modelAccount = { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } };
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }, { profile: "gemini", model: "gemini-4-neon", effort: "high", modelAccount, keyFallback: true });
+  await interrupt("b1");
+  await stoppedBy("b1");
+  expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: true });
+  rmSync(mine, { recursive: true });
+  const text = await next("b2");
+  expect(row().local.modelAccount).toEqual({ provider: "google", account: { kind: "hub" } });
+  expect(text).toContain("the second brief");
+  expect(text).not.toContain("and count them");
+});
+
+for (const older of [false, true])
+  test(`a message that can't be told apart in an agent's brief stays with it${older ? ", also from an older node" : ""}: it can't be taken back, and its sender never hears that it won't go in`, async () => {
+    await firstStart(WITH_BRIEF, { id: "S-b1" });
+    if (older) {
+      survives = true;
+      await olderNode({ steerTracks: [{ sessionId: ID, runId: "b1", steerId: "S-b1", behind: false, delivered: false }] });
+    }
+    await interrupt("b1");
+    await stoppedBy("b1");
+    expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: false });
+    await plain("b2", "your run was cut off");
+    await until("the next start", () => heard.length === 2);
+    await interrupt("b2");
+    await stoppedBy("b2");
+    await ok("stop", { sessionId: ID });
+    expect(await told("b1")).toEqual(["held", "held", "unacknowledged"]);
+    expect(await next("b3")).toMatch(/isn't known whether you got it[^]*the second brief\n\nand count them\n\ngo on$/);
+  });
 
 /** The node goes, and what it kept of its sessions' messages is as an older one's. */
 async function olderNode(more: Record<string, unknown> = {}) {
@@ -617,6 +658,18 @@ test("the node is updated during a silent start, which is then stopped: its mess
   await stoppedBy("r2");
   expect(await next("r3")).toMatch(MAYBE);
   expect(await told("r2")).toEqual(["delivered", "held", "delivered", "unacknowledged"]);
+});
+
+test("the node is updated while a failed start waits to be tried again: its message goes again, marked so", async () => {
+  await handed();
+  await ended("r2", network);
+  await until("the wait before it is tried again", () => !!row().local.retryWaits?.length);
+  survives = true;
+  await olderNode({ steerTracks: [{ sessionId: ID, runId: "r2", steerId: "S-r2", behind: false, delivered: false }] });
+  await plain("r3", "go on");
+  await until("both to go in", () => heard.length === 3);
+  expect(heard[1]!.text).toMatch(/isn't known whether you got it[^]*run the five checks$/);
+  expect(heard[2]!.text).toBe("go on");
 });
 
 test("the node is updated while a message waits in a program that goes with it: it goes again, marked so", async () => {

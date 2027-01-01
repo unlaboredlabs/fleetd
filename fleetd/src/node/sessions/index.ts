@@ -95,7 +95,7 @@ import { fallback as onepasswordFallback } from "../actions/onepassword.ts";
 import { CallRefusal } from "../actions/refusal.ts";
 import { dropLegacyProfile, signinsKept } from "../actions/signins.ts";
 import * as skills from "../actions/skills.ts";
-import { fromBefore, type Input, Inputs, words } from "./inputs.ts";
+import { fromBefore, type Input, Inputs, without, words } from "./inputs.ts";
 import * as state from "./state.ts";
 import { Stages } from "../../shared/stages.ts";
 import { toolMarks, toolsChanged } from "../../cli/agent_mcp/tools.ts";
@@ -1378,13 +1378,20 @@ export class SessionService {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
     const receipts: MachineEventFrame[] = [];
+    let shorterBrief = false;
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
       const runs = turnId === undefined ? this.store.runs(id) : this.store.turnRuns(id, turnId);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
       // The receipt log and the pending tags advance together. An adopting node sees both or neither.
       const known = row.local.inputs ?? this.#inputsBefore(id, row, this.store.runs(id));
-      const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known);
+      const brief = () => (row.local.role !== "worker" ? undefined : (runs.find((r) => r.ordinal === 1) ?? this.store.runs(id).find((r) => r.ordinal === 1))?.id);
+      const cut = (part: string) => {
+        const message = this.store.message(id, brief()!);
+        if (message) this.#putMessage(c, { ...message, text: without(message.text, part) });
+        shorterBrief = true;
+      };
+      const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known, { runId: brief, cut });
       for (const k of ["unsent", "unsentRunIds", "carriedInputs", "steerTracks"] as const) delete row.local[k];
       const c: Change = { row, runs, events: [], inputs, at: nowIso(), announce: false };
       const out = f(c);
@@ -1452,6 +1459,8 @@ export class SessionService {
     if (frame) this.#machine(frame);
     if (c.row.summary.activeRunId) this.#active.add(id);
     else this.#active.delete(id);
+    // A program between turns still has its brief as it started with it, for when it compacts: the next one has it as it is now.
+    if (shorterBrief && !c.row.summary.activeRunId) this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
     if (c.row.local.legacyWaiting && c.row.summary.activeRunId) this.#releaseLegacy(id, c);
     return out;
   }
@@ -2377,7 +2386,8 @@ export class SessionService {
         state.closeOut([c.runs.at(-1)!], { kind: "requested", why: state.NO_START }, c.at);
         return { again: false };
       }
-      c.inputs.accept(runId, steer && [...(steer.riders ?? []), steer.id], queued, steer?.text?.trimEnd());
+      const part = steer?.text?.trimEnd();
+      c.inputs.accept(runId, steer && [...(steer.riders ?? []), steer.id], queued, part && text.includes(part) ? part : undefined);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       // A lead's turn for another account waits for the turn under way, then for a process on its account.
       if (queued && track && (c.row.local.legacyWaiting || other || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
@@ -4463,9 +4473,13 @@ exec /bin/sh "$@"
    * ends between turns, and the turn resumes the same conversation on the turn's account (Claude), or opens a new one
    * there (Antigravity, Codex: `#newConversation`). */
   #closeForAccount(id: string): void {
+    this.#closeBetweenTurns(id, "its next turn runs on another account");
+  }
+
+  #closeBetweenTurns(id: string, why: string): void {
     const live = this.#live.get(id);
     if (!live || live.closing) return;
-    console.log(`${nowIso()} INFO a session's next turn runs on another account; its process starts again on it {"sessionId":"${id}"}`);
+    console.log(`${nowIso()} INFO a session's process starts again with its next turn: ${why} {"sessionId":"${id}"}`);
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
@@ -4900,7 +4914,7 @@ exec /bin/sh "$@"
     // Nothing comes after it that would bring a message still held: its sender is told so, and it is closed. Not the
     // session's first, its brief: an agent that is continued after all can't work without it.
     if (this.#holds(id))
-      this.update(id, (c) => c.inputs.closeHeld("the agent ended before it took this in", this.store.runs(id).find((r) => r.ordinal === 1)?.id));
+      this.update(id, (c) => c.inputs.closeHeld("the agent ended before it took this in", true));
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
       const dir = hostDir(this.home, id);
