@@ -37,7 +37,7 @@ function peopleKit() {
   const said: string[] = [];
   const over: number[] = [];
   Object.assign(k.host, {
-    readyToMerge: (c: Change, title: string, checked: boolean) => said.push(readyText(c.repo, c.prNumber, title, checked)) > 0,
+    readyToMerge: (c: Change, title: string, checked: boolean, body?: string | null) => said.push(readyText(c.repo, c.prNumber, title, checked, body)) > 0,
     mergeOver: (_r: ProjectRef, number: number) => void over.push(number),
   });
   return { k, said, over };
@@ -56,12 +56,13 @@ const refusal = (run: () => unknown): string => {
 
 test("the chat hears once that a change is ready, and one press merges it in the person's name", async () => {
   const { k, said, over } = peopleKit();
-  k.pr(51, "fleetd/T51-x", { "src/x.ts": "export const x = 1;\n" });
+  k.pr(51, "fleetd/T51-x", { "src/x.ts": "export const x = 1;\n" }, { body: "In plain words: The list opens at once.\n\nCaches it." });
   await k.enqueue(51);
   expect(refusal(() => k.train.askMerge(REPO, 51, DANA))).toContain("isn't ready to merge yet");
   await passes(k, 4);
   expect(said).toHaveLength(1);
   expect(said[0]).toContain("is ready to merge: it passed review and its checks.");
+  expect(said[0]).toStartWith("The list opens at once.\n\n“PR 51”");
   expect(said[0]).toContain('"kind":"pr"');
   // The lead is told it was said, not to say it again.
   expect(k.host.wakes.filter((w) => w.includes("fleetd told them in the chat"))).toHaveLength(1);
@@ -80,6 +81,7 @@ test("the chat hears once that a change is ready, and one press merges it in the
   await passes(k, 6);
   expect(k.change(51).state).toBe("merged");
   expect(merges(k)).toEqual(["merge #51"]);
+  expect(k.host.wakes.filter((w) => w.includes("#51 merged") && w.includes("In plain words, from its writer: The list opens at once."))).toHaveLength(1);
   expect(mergedEvents(k)).toMatchObject([{ askedBy: DANA }]);
   expect(over).toEqual([51]);
   expect(said).toHaveLength(1);

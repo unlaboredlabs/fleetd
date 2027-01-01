@@ -195,6 +195,14 @@ trainCase("main moves just before the push, so a fresh commit is checked and lan
   expect(w.host.pulls.size).toBe(0);
 });
 
+trainCase("the lead of a change without a pull request hears in plain words what is different once it lands", async (w) => {
+  await w.write("agent-a", { a: "one\n" });
+  const id = await w.direct("agent-a", "Add a", { body: "In plain words: The page opens at once.\n\nCaches it." });
+  await w.until(async () => (await w.change(id)).state === "merged");
+  const told = await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers where team_id = ${w.teamId}`;
+  expect(told.filter((r) => r.text.includes("C1 merged")).map((r) => r.text.split("\n").at(-1))).toEqual(["  In plain words, from its writer: The page opens at once."]);
+});
+
 trainCase("a refused direct write cannot authorize the owner landing that commit after a hold", async (w) => {
   await w.write("agent-a", { a: "one\n" });
   const id = await w.direct("agent-a", "Add a");

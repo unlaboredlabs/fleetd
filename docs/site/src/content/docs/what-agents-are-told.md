@@ -80,6 +80,7 @@ fleetd's built-in prompts tell agents to work like this. You can change most of 
 
 - keep each PR to one change a person can review in one sitting;
 - prove each PR in its description: screenshots for UI, numbers for speed, tests for fixes;
+- open the description with an `In plain words:` line, what is different once it merges, which the chat shows you;
 - end the description with an `Unsure:` line, which the reviewer checks;
 - run the repo's pre-push check before pushing, through `fleetd-heavy` so it takes its turn for the machine's
   [heavy-run slots](/docs/machines#fair-share). A repo can enforce the check with
