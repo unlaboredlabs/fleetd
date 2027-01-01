@@ -165,11 +165,11 @@ for (const [what, mac, limit, why] of [
   });
 }
 
-async function parked(team: string) {
+async function parked(team: string, required = ["unit", "lint"]) {
   const h = hubOf(team);
   const head = sha("a", 37);
   pr(team, 37);
-  h.required = ["unit", "lint"];
+  h.required = required;
   h.runs.set(head, [run("lint", "success"), jobRun(20, "unit", "failure", 510, 610)]);
   const id = await reviewed(team, 37);
   await settle(team);
@@ -190,11 +190,22 @@ ownTest("a green rerun on a parked head returns to ready and merges without a pu
   expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
 });
 
+ownTest("an omitted rerun outside the required set cannot clear the original failure", async ({ a, time }) => {
+  const { h, id, head } = await parked(a, ["lint"]);
+  h.runs.set(head, [run("lint", "success")]);
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect((await change(a, id)).state).toBe("ci_failed");
+  expect(await moves(a, id)).not.toContain("ci_failed→ready");
+});
+
 ownTest("change_enqueue reads a parked head now and reports the result", async ({ a }) => {
-  const { h, head } = await parked(a);
+  const { h, head } = await parked(a, ["lint"]);
   const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
   const again = () => calls.change_enqueue!(one.service, a, caller, { prUrl: "https://github.com/acme/web/pull/37" });
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("unit") });
+  h.runs.set(head, [run("lint", "success")]);
+  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("waiting") });
   h.runs.set(head, [run("lint", "success"), run("unit", null)]);
   expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("running") });
   h.runs.set(head, [run("lint", "success"), run("unit", "success")]);

@@ -50,9 +50,10 @@ test("a red manual run of the workflow whose pull_request run never started is t
 });
 
 /** One approved head, still red after the train's own retry. */
-async function parked() {
+async function parked(required = ["build", "test"], moreRules: unknown[] = []) {
   const k = kit();
-  k.gh.required = ["build", "test"];
+  k.gh.required = required;
+  k.gh.moreRules = moreRules;
   k.pr(7, "fleetd/retry", { "a.md": "a\n" });
   k.host.tasks.get("T7")!.state = "running";
   k.gh.runs = () => [job(5, 2, "build", "success"), job(10, 2, "test", "failure")];
@@ -100,4 +101,42 @@ test("a red, running, missing or cancelled required job and a hold each keep a r
   k.gh.pulls.get(7)!.labels = [];
   await k.train.refresh(REPO);
   expect(k.change(7).state).toBe("ready");
+});
+
+test("an omitted rerun of the failed job stays parked even outside the required set", async () => {
+  const k = await parked(["build"]);
+  const build = job(5, 2, "build", "success");
+  k.gh.runs = () => [build];
+  await k.train.refresh(REPO);
+  await k.settle();
+  expect(k.change(7).state).toBe("ci_failed");
+  expect((await k.enqueue(7)).state).toBe("ci_failed");
+  expect(k.host.sends).toHaveLength(1);
+  k.gh.runs = () => [build, job(2010, 2, "test", "success")];
+  await k.train.refresh(REPO);
+  expect(k.change(7).state).toBe("ready");
+});
+
+test("a green rerun still waits for the required scan on enqueue", async () => {
+  const k = await parked(["build"], [{ type: "code_scanning", parameters: {
+    code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "errors", security_alerts_threshold: "high_or_higher" }],
+  } }]);
+  const passed = [job(5, 2, "build", "success"), job(2010, 2, "test", "success")];
+  k.gh.runs = () => passed;
+  expect((await k.enqueue(7)).state).toBe("ci_failed");
+  k.gh.runs = () => [...passed, { ...job(6, 2, "CodeQL", "success"), app: { slug: "github-advanced-security" } }];
+  expect((await k.enqueue(7)).state).toBe("ready");
+});
+
+test("only a confirmed repeat failure continues the idle writer once", async () => {
+  const k = await parked(["build"]);
+  const red = k.gh.runs;
+  k.gh.runs = () => [job(5, 2, "build", "success"), job(2010, 2, "test")];
+  await k.train.refresh(REPO);
+  expect(k.host.sends).toHaveLength(1);
+  k.gh.runs = red;
+  await k.train.refresh(REPO);
+  await k.train.refresh(REPO);
+  expect(k.host.sends).toHaveLength(2);
+  expect(k.train.records.wait(k.change(7).changeId, "back")?.state).toBe("woken");
 });

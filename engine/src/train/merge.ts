@@ -33,7 +33,7 @@ import type { Change, ChangeReview } from "fleetd/contracts";
 import { noteFirst } from "../plugs.ts";
 import { isoMs } from "fleetd/hub/store/time";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
+import { allCancelled, awaitsChecks, CANCELLED_RERUNS, cancelledRequired, type Checks, checks, failedCheckNames, mustReport, oneLine, requiredChecks, ruleRefusal, type Stall } from "fleetd/hub/train/rules";
 import { fixYourPr } from "fleetd/hub/train/prompts";
 import { train } from "fleetd/hub/status/sources";
 import { noCiMerged, prGaveUp, prLeft, prMerged, prNote } from "fleetd/hub/train/events";
@@ -576,9 +576,14 @@ async function observeCi(deps: TrainDeps, service: Service, team: string, write:
 
 /** The same CI and no-CI decisions as a late result after timeout, on the exact parked head. */
 export async function recheckCi(deps: TrainDeps, service: Service, team: string, change: Change, pull: Pull): Promise<Checks> {
-  const { read, own } = await ciOf(deps, service, team, change, pull.base.ref);
+  const { read, own, reported } = await ciOf(deps, service, team, change, pull.base.ref);
   if (own.some(r => r.head_sha && r.head_sha.toLowerCase() !== change.headSha)) return { kind: "pending" };
-  if (read.kind === "green" && own.some(r => r.status !== "completed")) return { kind: "pending" };
+  if (read.kind === "green") {
+    if (own.some(r => r.status !== "completed")) return { kind: "pending" };
+    for (const name of failedCheckNames(change.lastError ?? "", reported)) {
+      if (checks(reported.filter(r => r.name === name)).kind !== "green") return { kind: "pending" };
+    }
+  }
   if (read.kind === "none" && await withoutCi(deps.github, service, team, change.repo, pull, earlierHeads(change))) return { kind: "green" };
   return read;
 }

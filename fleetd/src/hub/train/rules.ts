@@ -44,6 +44,27 @@ export class Fast {
 }
 
 /**
+ * The jobs that parked a head. GitHub can omit a failed job until its retry starts. The hub and late failures
+ * record "name (conclusion)" entries, the engine otherwise just names. Matrix job names can contain commas.
+ */
+export function failedCheckNames(note: string, runs: CheckRun[]): string[] {
+  const detailed = /^CI failed on [0-9a-f]+: /i.exec(note);
+  if (detailed) {
+    const list = note.slice(detailed[0].length).split(/ \(log: |; /, 1)[0]!;
+    return list.split(/ \([\w-]+\), /).map(name => name.replace(/ \([\w-]+\)$/, ""));
+  }
+  let list = note.replace(/; .* won't run .* again, so .+$/, "");
+  const names: string[] = [];
+  while (list) {
+    const match = runs.find(r => list === r.name || list.startsWith(r.name + ", "));
+    if (!match) return [...names, list];
+    names.push(match.name);
+    list = list.slice(match.name.length + 2);
+  }
+  return names;
+}
+
+/**
  * The runs of `runs` the train waits on: those in the fast set, a cancelled one that is not required left out, and
  * any other that already failed, or did before it was asked for again, unless it is left for after the merge. An empty
  * fast set is judged by every check; `fast` undefined when the base's rules or the repo's settings can't be read: every check.

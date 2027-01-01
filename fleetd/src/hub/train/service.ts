@@ -50,6 +50,7 @@ import {
   CANCELLED_RERUNS,
   type Checks,
   checks,
+  failedCheckNames,
   Fast,
   gated,
   isRed,
@@ -2783,6 +2784,7 @@ export class Train {
   private async recheckCi(change: Change, pull?: Pull): Promise<string> {
     const { repo, headSha, changeId } = change;
     const timeout = timedOut(change);
+    const refresh = pull !== undefined;
     let runs: CheckRun[];
     let base: string;
     let fast: Fast | undefined;
@@ -2809,13 +2811,22 @@ export class Train {
       this.warnHourly([`train: CI of ${changeId} not read`], ghMessage(error), `train: CI of ${changeId} not read: ${ghMessage(error)}`);
       return "Could not read the PR or its checks. The train will try again.";
     }
+    const failed = change.lastError?.startsWith(CI_FAILED) ? failedCheckNames(change.lastError, runs) : [];
     const noCi = runs.length === 0 && (await this.withoutCi(change, base, true));
     if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
     if (judged.kind === "green") {
       // A failed job outside the fast set counts while red. Its running retry mustn't look like a pass.
       if (!timeout && runs.some(r => r.status !== "completed")) return "CI is still running.";
       const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
-      judged = (await this.requiredReported(repo, headSha, runs, mustReport(fast, required, await this.knownSettings(repo, base))))[0];
+      const waits = mustReport(fast, required, await this.knownSettings(repo, base)) ?? [];
+      // Required commit statuses can be absent from runs. requiredReported reads those separately.
+      for (const name of failed) {
+        const retry = checks(runs.filter(r => r.name === name));
+        if (retry.kind === "none" && waits.includes(name)) continue;
+        if (retry.kind !== "green") return `Waiting for ${name} to pass.`;
+      }
+      judged = (await this.requiredReported(repo, headSha, runs, waits))[0];
+      if (judged.kind === "green" && (await this.ruledRuns(repo, base, headSha, runs)).missing.length) judged = { kind: "pending" };
     }
     // A concurrent refresh, push or review may have taken it out of this wait during the reads.
     const current = this.records.get(changeId);
@@ -2831,6 +2842,7 @@ export class Train {
         return "CI was cancelled. The train is watching for a rerun.";
       }
       if (timeout) await this.ciFailed(change, judged.runs);
+      else if (refresh && judged.runs.some(r => failed.includes(r.name) && r.conclusion !== "cancelled")) await back.stillBack(this, current);
       return `CI still fails on ${judged.runs.map(r => r.name).join(", ")}.`;
     }
     return runs.some(r => r.status !== "completed") ? "CI is still running." : "The train is waiting for checks to report.";
