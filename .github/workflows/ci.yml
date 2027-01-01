@@ -293,7 +293,7 @@ jobs:
       - id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TEST_REUSE: 'off' # Temporary: off until a kept result names every input it has. Was: inputs.fresh && 'off' || vars.TEST_REUSE
+          TEST_REUSE: ${{ inputs.fresh && 'off' || vars.TEST_REUSE }}
         run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
       - uses: actions/upload-artifact@v7
         if: github.run_attempt == 1

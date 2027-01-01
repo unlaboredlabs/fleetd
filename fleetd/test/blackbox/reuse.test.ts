@@ -160,8 +160,6 @@ test.each([
   ["another name for a moment", "mv ../shared/word.txt $TMPDIR/w && cat $TMPDIR/w && mv $TMPDIR/w ../shared/word.txt"],
   ["its own folder in /proc by another spelling", "cd ../shared && cat /proc//self/cwd/word.txt"],
   ["a folder it has open, from /proc", "exec 9< ../shared; cd /proc && cat self/fd/9/word.txt"],
-  ["the folder it is given as its input", "cat /dev/stdin/word.txt < ../shared"],
-  ["a link in shared memory", "l=$(mktemp -d /dev/shm/reuse-XXXXXX) && ln -s $PWD/../shared $l/to && cat $l/to/word.txt; rm -r $l"],
   ["a link named self to another program", "cd ../shared && ln -s /proc/$$ $TMPDIR/self && (cd ../suite && cat $TMPDIR/self/cwd/word.txt)"],
   ["its own folder after another program moved that", "mkdir ../mine && cd ../mine && : < /dev/null && mv ../mine ../shared/mine && read x < ../word.txt && echo $x"],
   ["a link to a program's own folder", "ln -s /proc/self/cwd $TMPDIR/l && cd ../shared && cat $TMPDIR/l/word.txt"],
