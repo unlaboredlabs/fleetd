@@ -197,7 +197,8 @@ export class State {
   passed(name: string, [out, err]: Two): void {
     this.db.query("UPDATE op SET passed1 = ?, passed2 = ? WHERE op = ?").run(out, err, name);
   }
-  ended(end: End): void {
+  /** Whether we are only comparing files is decided afresh each time the end goes out. */
+  ended({ comparing: _, ...end }: End): void {
     this.db.query("UPDATE op SET end = ?, left = ? WHERE op = ?").run(JSON.stringify(end), end.left ? 1 : 0, end.op);
   }
   saved(name: string): void {
