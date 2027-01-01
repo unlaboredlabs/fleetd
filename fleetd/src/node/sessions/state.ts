@@ -32,11 +32,19 @@ export function started(runs: RunInfo[], run: RunInfo, at: string): void {
   run.startedAt ??= at;
 }
 
+/** Whether a run that ended before its turn began was the session's turn all the same: its start was stopped, by fleetd,
+ * a person or a node that went. Not one taken back or sent again as another, nor one that waited behind the turn the
+ * same stop ended (`last`, the turn before it). */
+function stoppedStart(run: RunInfo, last: RunInfo | undefined): boolean {
+  const by = run.end === "requested" ? run.endedBy : run.end === "node_stopping" || run.end === "node_restarted" ? run.end : undefined;
+  if (by === undefined || NOT_STOPPED.has(by)) return false;
+  return !last || last.status === "completed" || (last.endedAt !== undefined && run.queuedAt !== undefined && run.queuedAt > last.endedAt);
+}
+
 /** Recomputes what a summary derives from its runs: the latest run, the active one, and the status. */
 export function settle(summary: SessionSummary, runs: RunInfo[], at: string): void {
-  const neverRan = (r: RunInfo) => r.status === "interrupted" && r.startedAt === undefined;
-  const byOrdinal = (rs: RunInfo[]) => rs.reduce<RunInfo | undefined>((m, r) => (!m || r.ordinal >= m.ordinal ? r : m), undefined);
-  const latest = byOrdinal(runs.filter((r) => !neverRan(r))) ?? byOrdinal(runs);
+  const ordered = [...runs].sort((a, b) => a.ordinal - b.ordinal);
+  const latest = ordered.reduce<RunInfo | undefined>((last, r) => (r.status === "interrupted" && r.startedAt === undefined && !stoppedStart(r, last) ? last : r), undefined) ?? ordered.at(-1);
   if (latest) summary.latestRun = { ...latest };
   else delete summary.latestRun;
   const pending = runs.filter((r) => isActive(r.status));
@@ -70,6 +78,13 @@ export function settle(summary: SessionSummary, runs: RunInfo[], at: string): vo
 
 /** `why`: what ended it in plain words, said in place of how it exited (a hosted box that stopped). */
 export type ExitInfo = { code: number | null; signal: number | null; stderr_tail: string; why?: string };
+
+/** The ends of a run that no stop ended: taken back by its sender, retried as another once its sandbox started, and a
+ * retry with no start left to retry. */
+export const WITHDRAWN = "withdrawn";
+export const SENT_AGAIN = "sandbox started";
+export const NO_START = "no pending start";
+const NOT_STOPPED: ReadonlySet<string> = new Set([WITHDRAWN, SENT_AGAIN, NO_START]);
 
 /** Why a process ended while runs were still active. */
 export type EndCause =

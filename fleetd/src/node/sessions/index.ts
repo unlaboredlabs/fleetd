@@ -578,8 +578,11 @@ async function within(done: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
-/** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
-const preservesQueued = (cause: state.EndCause | undefined) =>
+/** Ahead of a message its agent's program was handed and never said it took in. */
+const MAYBE_GOT = "fleetd: This was sent to you just before you were stopped, and it isn't known whether you got it. Check first what of it is done, never do a step twice, and work on the rest:\n\n";
+
+/** Whether an end should keep the messages of unstarted runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
+const preservesUnread = (cause: state.EndCause | undefined) =>
   cause !== undefined &&
   (cause.kind !== "requested" || cause.why === "watchdog" || cause.why === "interrupted through fleetd");
 
@@ -977,6 +980,7 @@ export class SessionService {
     const live = this.#newLive(link, this.#secrets(row));
     live.account = planOf(row);
     live.paid = row.local.paid;
+    live.ending = row.local.stopping;
     for (const [uuid, runId, attempt] of row.local.retryAliases ?? []) {
       live.aliases.set(uuid, runId);
       if (attempt) {
@@ -1003,10 +1007,12 @@ export class SessionService {
 
   #settleRestarted(id: string): void {
     this.update(id, (c) => {
-      const runs = this.#hostRuns(c, { kind: "node_restarted" });
-      this.#preserveQueuedRuns(id, { ...c, runs }, { kind: "node_restarted" });
-      state.closeOut(runs, { kind: "node_restarted" }, c.at);
+      const cause: state.EndCause = c.row.local.stopping ?? { kind: "node_restarted" };
+      const runs = this.#hostRuns(c, cause);
+      if (preservesUnread(cause)) this.#preserveUnread(id, { ...c, runs }, c.row.local.pid !== undefined);
+      state.closeOut(runs, cause, c.at);
       this.#cancelPending(c);
+      delete c.row.local.stopping;
       delete c.row.local.pid;
       delete c.row.local.pidStart;
     });
@@ -1033,17 +1039,17 @@ export class SessionService {
     c.steers.hold(run.id);
   }
 
-  /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
-  #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
-    const text = this.#unreadInput(id, run.id);
-    if (text) this.#keepUnsent(c, run, text);
-  }
-
-  /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
-  #preserveQueuedRuns(id: string, c: Change, cause: state.EndCause, withdrawn?: ReadonlySet<string>): void {
-    if (!preservesQueued(cause)) return;
-    const queued = c.runs.filter((r) => r.status === "queued" && !withdrawn?.has(r.id)).sort((a, b) => a.ordinal - b.ordinal);
-    for (const run of queued) this.#preserveQueuedRun(id, c, run);
+  /**
+   * Before runs end with nobody's Stop (`preservesUnread`): the messages of those that never started are kept for the session's next send, in
+   * order, and their steers wait with them. A queued one never reached the agent; one that was starting may have, once
+   * its program was there (`handed`), and says so. Only a worker's: a lead's own hub sends again what its start was for.
+   */
+  #preserveUnread(id: string, c: Change, handed: boolean, withdrawn?: ReadonlySet<string>): void {
+    const unread = c.runs.filter((r) => r.startedAt === undefined && !withdrawn?.has(r.id) && (r.status === "queued" || (r.status === "starting" && c.row.local.role === "worker")));
+    for (const run of unread.sort((a, b) => a.ordinal - b.ordinal)) {
+      const text = this.#unreadInput(id, run.id);
+      if (text) this.#keepUnsent(c, run, handed && run.status === "starting" && !text.startsWith(MAYBE_GOT) ? `${MAYBE_GOT}${text}` : text);
+    }
   }
 
   /** The node's retry delays: the config's, else retryDelayMs's, each drawn with its jitter. */
@@ -2349,7 +2355,7 @@ export class SessionService {
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       const retry = startRetry && track && !steer && !leadGroup && mode === "plain";
       if (retry && !c.row.local.legacyWaiting && (!c.row.local.unsent?.length || c.row.local.unsentRunIds?.length === 0)) {
-        state.closeOut([c.runs.at(-1)!], { kind: "requested", why: "no pending start" }, c.at);
+        state.closeOut([c.runs.at(-1)!], { kind: "requested", why: state.NO_START }, c.at);
         return { again: false };
       }
       if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
@@ -2553,7 +2559,7 @@ export class SessionService {
 
   #hostRuns({ row, runs }: Change, cause: state.EndCause): RunInfo[] {
     const waiting = row.local.legacyWaiting;
-    return waiting && preservesQueued(cause) && !row.local.superseded ? runs.filter(run => !waiting.ids.includes(run.id)) : runs;
+    return waiting && preservesUnread(cause) && !row.local.superseded ? runs.filter(run => !waiting.ids.includes(run.id)) : runs;
   }
 
   #restartLegacy(id: string): void {
@@ -2585,7 +2591,7 @@ export class SessionService {
     if (retries?.length && (!row.local.unsent?.length || row.local.unsentRunIds?.length === 0)) {
       this.update(id, change => {
         delete change.row.local.legacyWaiting!.startRetries;
-        state.closeOut(change.runs.filter(run => retries.includes(run.id)), { kind: "requested", why: "sandbox started" }, change.at);
+        state.closeOut(change.runs.filter(run => retries.includes(run.id)), { kind: "requested", why: state.SENT_AGAIN }, change.at);
       });
       return;
     }
@@ -3443,6 +3449,7 @@ exec /bin/sh "$@"
             masker = maskerNow();
             live.ending = undefined;
             this.update(id, (c) => {
+              delete c.row.local.stopping;
               c.row.local.pumpRunId = started;
               c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
@@ -3592,7 +3599,8 @@ exec /bin/sh "$@"
             if (body.cancelled && !byStop) live.withdrawn.add(run);
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, byStop));
+            // Given back at fleetd's own stop, it is kept as its run ends (`#preserveUnread`): its sender isn't told otherwise.
+            if (!(byStop && preservesUnread(live.ending))) this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, byStop));
             break;
           }
           default:
@@ -3735,17 +3743,11 @@ exec /bin/sh "$@"
         settled.sort((left, right) => Number(members.has(left)) - Number(members.has(right)));
         settled.forEach((run, index) => run.ordinal = slots[index]!);
       }
+      // What its program never took in goes with the next send, on its death, a node restart or fleetd's own stop.
+      const failed = typeof outcome === "object" && "Failed" in outcome ? outcome.Failed : undefined;
+      if (failed || (outcome === "Interrupted" && preservesUnread(cause)))
+        this.#preserveUnread(id, { ...c, runs: failed && failed.class !== "process_exited" ? turn.filter((r) => r.status === "queued") : turn }, true, live.withdrawn);
       for (const run of turn) {
-        // A queued run never reached the agent: keep its message for the next send on process death, node restart, or watchdog interrupt.
-        if (
-          run.status === "queued" &&
-          !live.withdrawn.has(run.id) &&
-          (typeof outcome === "object" && "Failed" in outcome
-            ? true
-            : outcome === "Interrupted" && preservesQueued(cause))
-        ) {
-          this.#preserveQueuedRun(id, c, run);
-        }
         live.withdrawn.delete(run.id);
         delete run.failure;
         if (typeof outcome === "object" && "Completed" in outcome) run.status = "completed";
@@ -3768,7 +3770,10 @@ exec /bin/sh "$@"
         else delete run.endedBy;
         if (toolCalls !== undefined) run.toolCalls = run === root ? toolCalls : 0;
       }
-      if (!c.runs.some((r) => isActive(r.status))) live.ending = undefined;
+      if (!c.runs.some((r) => isActive(r.status))) {
+        live.ending = undefined;
+        delete c.row.local.stopping;
+      }
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
       // Monitor ended after the turn's last request: that notice starts a turn of its own, which the task's end must
       // not cut off, so it stays kept until that turn starts.
@@ -3811,10 +3816,11 @@ exec /bin/sh "$@"
           // process has no timer to bring it back, even if it had previously retried itself.
           const runs = this.#hostRuns(c, cause);
           const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.joinedTo ?? r.id) && !this.#dispatching.has(r.joinedTo ?? r.id));
-          this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
+          if (preservesUnread(cause)) this.#preserveUnread(id, { ...c, runs: lostRuns }, true, live.withdrawn);
           closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
         }
         this.#cancelPending(c);
+        delete c.row.local.stopping;
         if (c.row.local.pid === live.pid) {
           delete c.row.local.pid;
           delete c.row.local.pidStart;
@@ -3823,7 +3829,7 @@ exec /bin/sh "$@"
     } catch {}
     for (const run of closed) this.#retries.delete(run);
     live.markExited();
-    if (preservesQueued(cause)) this.#restartLegacy(id);
+    if (preservesUnread(cause)) this.#restartLegacy(id);
     if (cause.kind === "exited" && lost.length) {
       const reaped = live.closing && !live.ending;
       this.#wakeLost(id, lost, reaped ? "it ran out its time and no notice of it reached you" : exitWords(cause.exit));
@@ -4581,7 +4587,7 @@ exec /bin/sh "$@"
       const targets = change.runs.filter(run => all ? held.ids.includes(run.id) : run.id === runId);
       for (const run of pausedLegacy(change)) if (targets.includes(run)) run.status = "queued";
       for (const run of targets) change.steers.withdrawn(run.id, true, !runId);
-      state.closeOut(targets, { kind: "requested", why: runId ? "withdrawn" : "interrupted" }, change.at);
+      state.closeOut(targets, { kind: "requested", why: runId ? state.WITHDRAWN : "interrupted" }, change.at);
     });
     return true;
   }
@@ -4609,9 +4615,9 @@ exec /bin/sh "$@"
     let active = this.store.runs(id).find((r) => isActive(r.status));
     const why = reason?.trim() ? reason : "interrupted";
     const cause: state.EndCause = { kind: "requested", why };
-    if (!active && !preservesQueued(cause)) this.#withdrawLegacy(id, runId);
+    if (!active && !preservesUnread(cause)) this.#withdrawLegacy(id, runId);
     if (!active || (runId && runId !== active.id)) return { kind: "done" };
-    if (retryWaits?.length && !runId && !preservesQueued(cause)) {
+    if (retryWaits?.length && !runId && !preservesUnread(cause)) {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));
       active = this.update(id, (c) => {
@@ -4637,7 +4643,7 @@ exec /bin/sh "$@"
     if (!live || live.between) {
       this.update(id, (c) => {
         const runs = this.#hostRuns(c, cause);
-        this.#preserveQueuedRuns(id, { ...c, runs }, cause);
+        if (preservesUnread(cause)) this.#preserveUnread(id, { ...c, runs }, false);
         state.closeOut(runs, cause, c.at);
         this.#cancelPending(c);
       });
@@ -4645,9 +4651,11 @@ exec /bin/sh "$@"
       return { kind: "done" };
     }
     live.ending = cause;
-    if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
+    // Kept for a node that starts before the host's answer: it reads the end as this stop's.
+    if (!this.store.disk.refused) this.update(id, (c) => void (c.row.local.stopping = cause));
+    if (!preservesUnread(live.ending)) this.#withdrawLegacy(id);
     // Everything the stop ends: the turn, and what waits on it unless that goes on by itself.
-    const ending = preservesQueued(cause) ? [active.id] : this.store.runs(id).flatMap((r) => (isActive(r.status) ? [r.id] : []));
+    const ending = preservesUnread(cause) ? [active.id] : this.store.runs(id).flatMap((r) => (isActive(r.status) ? [r.id] : []));
     const ended = () => !this.store.runs(id).some((r) => ending.includes(r.id) && isActive(r.status));
     this.#stopTurn(id, live);
     // Answered once it has stopped, so whoever asked can say so. An agent that goes on is ended with its process.
@@ -4858,6 +4866,14 @@ exec /bin/sh "$@"
         }
       });
     }
+    // Nothing comes after it that would bring along a message still kept: its sender is told so, and it is dropped.
+    if (row.local.steerTracks?.length) this.update(id, (c) => {
+      const { local } = c.row;
+      const lost = c.steers.lost("the agent ended before it took this in");
+      const texts = lost.flatMap((runId) => this.store.message(id, runId)?.text ?? []);
+      local.unsent = local.unsent?.filter((kept) => !texts.some((text) => kept === text || kept === `${MAYBE_GOT}${text}`));
+      local.unsentRunIds = local.unsentRunIds?.filter((runId) => !lost.includes(runId));
+    });
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
       const dir = hostDir(this.home, id);

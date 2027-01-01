@@ -49,6 +49,14 @@ export class Steers {
     for (const t of this.tracks) if (t.carrier === null) t.carrier = runId;
   }
 
+  /** The session is over for good: the inputs still held for a next run fail. The runs they were sent with. */
+  lost(reason: string): string[] {
+    const held = this.tracks.filter((t) => t.carrier === null);
+    this.tracks = this.tracks.filter((t) => t.carrier !== null);
+    for (const t of held) this.emit({ ...this.#receipt(t, "failed"), reason });
+    return held.map((t) => t.runId);
+  }
+
   #takeRun(runId: string): Track[] {
     const taken = this.tracks.filter((t) => carrier(t) === runId);
     if (taken.length) this.tracks = this.tracks.filter((t) => carrier(t) !== runId);
