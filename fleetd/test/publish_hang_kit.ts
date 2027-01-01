@@ -85,7 +85,8 @@ case "$cmd" in
     mkdir "$dir" 2>/dev/null || { echo "HTTP 422: Validation Failed, tag_name already_exists" >&2; exit 1; }
     case " $* " in *" --draft "*) mkdir -p "$root/drafts"; : > "$root/drafts/$tag" ;; esac ;;
   delete) rm -r "$dir" "$root/drafts/$tag" ;;
-  edit|delete-asset) [ -d "$dir" ] || exit 1; [ "$*" != --draft=false ] || rm -f "$root/drafts/$tag" ;;
+  delete-asset) rm "$dir/$1" 2>/dev/null || { echo "asset $1 not found in release $tag" >&2; exit 1; } ;;
+  edit) [ -d "$dir" ] || exit 1; [ "$*" != --draft=false ] || rm -f "$root/drafts/$tag" ;;
   upload)
     [ -d "$dir" ] || { echo "release not found" >&2; exit 1; }
     clobber=false; files=()
@@ -105,7 +106,7 @@ case "$cmd" in
     names=(); into=.; clobber=false
     while [ $# -gt 0 ]; do case "$1" in -p) names+=("$2"); shift 2;; -D) into="$2"; shift 2;; --clobber) clobber=true; shift;; *) shift;; esac; done
     got=false
-    for n in "\${names[@]}"; do
+    for n in $(cd "$dir" && for n in "\${names[@]}"; do compgen -G "$n"; done); do
       [ -f "$dir/$n" ] || continue
       if [ "$when" = half ]; then
         head -c 3 "$dir/$n" > "$into/$n"
@@ -158,7 +159,10 @@ export function releasesAt(name: string, feeds = false) {
   git("init", "-q", "-b", "main");
   git("init", "-q", "--bare", `${dir}/origin.git`);
   git("remote", "add", "origin", `${dir}/origin.git`);
+  git("remote", "set-url", "origin", `${dir}/origin.git`);
   const commits = new Map<string, string>();
+  const copied = git("log", "-1", "--format=%H");
+  if (copied !== "") commits.set("0.9.11", copied);
   const commit = (build: string, app = true) => {
     if (!commits.has(build)) {
       mkdirSync(join(dir, "app/desktop"), { recursive: true });
@@ -180,12 +184,14 @@ export function releasesAt(name: string, feeds = false) {
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
     if (app && feeds) {
+      writeFileSync(join(dir, "dist/fleetd-app-linux-x64.tar.gz"), `the old CLIs' app of ${build}\n`);
       writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.zip"), `the Mac app of ${build}, zipped${signedAt}\n`);
       for (const [feed, base, ext] of [["mac", "fleetd-desktop-macos-universal", ".zip"], ["linux", "fleetd-desktop-linux-x86_64", ".AppImage"]] as const) {
         const url = `${base}-${new Bun.CryptoHasher("sha256").update(readFileSync(join(dir, `dist/${base}${ext}`))).digest("hex").slice(0, 16)}${ext}`;
         writeFileSync(join(dir, `dist/latest-${feed}.yml`), `version: ${build}\nfiles:\n  - url: ${url}\n    sha512: x\n    size: 1\npath: ${url}\nsha512: x\n`);
       }
     }
+    await turn();
     // Killed past any limit of its own: without one it would sit on a hanging call for ever.
     const run = Bun.spawn(["bash", join(ROOT, ".github/release/publish.sh"), ...(step === "" ? [] : [step])], {
       cwd: dir,
@@ -196,7 +202,9 @@ export function releasesAt(name: string, feeds = false) {
       killSignal: "SIGKILL",
     });
     const [out, err] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
-    return { exitCode: await run.exited, log: out + err };
+    const exitCode = await run.exited;
+    done();
+    return { exitCode, log: out + err };
   };
   writeFileSync(join(dir, "hangs"), "");
   /** What GitHub holds now, and what a run said. */
@@ -210,12 +218,36 @@ export function releasesAt(name: string, feeds = false) {
   return { dir, commit, one, now };
 }
 
+// A publish is some hundred processes: a few at once, or the other tests of a CI machine run into their limits.
+let free = 4;
+const waiting: (() => void)[] = [];
+const turn = async () => {
+  if (free > 0) free--;
+  else await new Promise<void>((go) => waiting.push(go));
+};
+const done = () => {
+  const next = waiting.shift();
+  if (next === undefined) free++;
+  else next();
+};
+
+/** `releasesAt` with 0.9.11 out, which a file's tests publish once and copy. */
+export async function with11(name: string, feeds = false) {
+  const first = (firsts[String(feeds)] ??= (async () => {
+    const { dir, one } = releasesAt(`first-${feeds}`, feeds);
+    const ran = await one("0.9.11", true);
+    if (ran.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${ran.log}`);
+    return dir;
+  })());
+  Bun.spawnSync(["cp", "-a", await first, join(home.dir, name)]);
+  return releasesAt(name, feeds);
+}
+const firsts: Record<string, Promise<string>> = {};
+
 /** Build 0.9.12 published over 0.9.11, with `hangs` (see GH) and one second a try, `more` in its environment, and what
  * `first` left on GitHub before it. */
 export async function publish(name: string, hangs: string[], more: Record<string, string> = {}, first?: (dir: string) => void): Promise<Published> {
-  const { dir, one, now } = releasesAt(name);
-  const before = await one("0.9.11", true);
-  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  const { dir, one, now } = await with11(name);
   writeFileSync(join(dir, "log"), "");
   writeFileSync(join(dir, "hangs"), hangs.map((h) => `${h}\n`).join(""));
   first?.(dir);
@@ -248,9 +280,7 @@ export const drafts = (p: Published) => readdirSync(join(p.dir, "drafts"));
 // time, in whatever order they come. A step is `<build> <files|out>`, or `… red`: its commit's CI failed. `… <kind> <call>`
 // has calls to GitHub fail in that step (the kit's `hangs`). 0.9.13 changes the app as 0.9.12 does, or not (`sameApp`).
 export async function inOrder(name: string, steps: string[], first?: (dir: string) => void, { sameApp = false, more = {} }: { sameApp?: boolean; more?: Record<string, string> } = {}) {
-  const { dir, commit, one, now } = releasesAt(name, true);
-  const before = await one("0.9.11", true);
-  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  const { dir, commit, one, now } = await with11(name, true);
   commit("0.9.12");
   commit("0.9.13", !sameApp);
   writeFileSync(join(dir, "log"), "");

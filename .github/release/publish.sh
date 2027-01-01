@@ -53,6 +53,8 @@
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
 # builds and the desktop app's packages this run built), the Mac app's disk image, its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
+# It also keeps the build's SHA256SUMS, changes.json and signed release.json, from before the build is listed: a publish that stops
+# after that leaves edge's own behind, and the next build carries on from these.
 # Its files go up while CI still runs on the commit (WAIT_FOR_CI), into a draft: GitHub makes no tag for one and answers
 # 404 for its files to everyone who can't write here, and no list names the build, so nothing that updates can reach
 # it. Once CI passed, the draft becomes the release (a CI that failed deletes it) and nothing is left to send.
@@ -80,6 +82,8 @@ case "$step" in "" | files | out) ;; *) echo "usage: publish.sh [files | out]" >
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=.github/release/net.sh
 . "$here/net.sh"
+# shellcheck source=.github/release/pinned.sh
+. "$here/pinned.sh"
 cd dist
 # The CLI's notices (bun-build.sh) go with its builds.
 if [ "$CLI_PUBLISH" != true ]; then rm -f fleetd-bun-* fleetd-NOTICE.txt; fi
@@ -208,6 +212,24 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
       .builds[]? | select(.build == $build)
       | if .commit != $commit then error($build + " is listed for another commit") else .sha256 end' "$prev/rollout.json")"
   fi
+  # A publish that stopped once its build was listed left edge's files behind the list: what carries on is then what the
+  # newest listed build signed, from its own release. Edge may not hold the app it offers yet: `app_from` is the build that does.
+  app_from=""
+  ahead=""
+  if [ -f "$prev/rollout.json" ]; then
+    ahead="$(jq -r --slurpfile edge "$prev/release.json" '.builds[0].build // empty | select(. != $edge[0].build)' "$prev/rollout.json")"
+  fi
+  if [ -n "$ahead" ] && held "build-$ahead" -p release.json -p release.signed -p SHA256SUMS -p changes.json -D "$prev/ahead"; then
+    if [ -f "$prev/ahead/release.signed" ]; then
+      "$here/sign.sh" verify release "$prev/ahead/release.signed" "$prev/ahead/release.json"
+    elif [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+      echo "::error::build-$ahead has no release.signed: nothing is carried on from an unsigned file, and nothing was published" >&2
+      exit 1
+    fi
+    app_from="$(jq -r --slurpfile edge "$prev/release.json" --slurpfile list "$prev/rollout.json" '
+      .appVersion | select(. != null and . != $edge[0].appVersion) as $app | $list[0].builds[] | select(.version == $app) | .build' "$prev/ahead/release.json")"
+    cp "$prev/ahead/"*.json "$prev/ahead/SHA256SUMS" "$prev/"
+  fi
   # Another build can have put out the app of the same last change to app/desktop since this one's plan. That app carries
   # on, as if this run had built none: under two versions, pulling either would leave the other on the feeds. A build
   # whose own app edge has already (a repeated publish) keeps it, and so does one started to build the app anew.
@@ -217,9 +239,21 @@ if [ "$numbered" = true ] && [ "$step" != files ]; then
     if [ "$APP_BUILT" = false ]; then
       echo "::notice::this commit's desktop app is out already, as $(jq -r .appVersion "$prev/release.json"): build $BUILD carries it on"
       rm -f fleetd-desktop-* fleetd-app-* latest-*.yml
-      assets=(fleetd-*)
     fi
   fi
+  if [ "$APP_BUILT" = false ] && [ -n "$app_from" ]; then
+    while read -r name sum; do
+      pin="$(pinned "$name" "$sum")"
+      if ! held "build-$app_from" -p "$pin" -p "$pin.blockmap" -D "$prev/app" || ! sha256sum --status -c - <<< "$sum  $prev/app/$pin"; then
+        echo "::error::build-$app_from doesn't hold $name as its build signed it, so nothing was published" >&2
+        exit 1
+      fi
+      mv "$prev/app/$pin" "$name"
+      if [ -f "$prev/app/$pin.blockmap" ]; then mv "$prev/app/$pin.blockmap" "$name.blockmap"; fi
+    done < <(jq -r '.sha256 // {} | to_entries[] | select(.key | startswith("fleetd-desktop-")) | "\(.key) \(.value)"' "$prev/release.json")
+    held "build-$app_from" -p 'fleetd-desktop-*.dmg' -p 'fleetd-app-*' -D . || true
+  fi
+  assets=(fleetd-*)
 fi
 
 # Compute changes.json and per-asset sha256 sums in parallel.
@@ -252,8 +286,6 @@ sums "$prev/SHA256SUMS" > SHA256SUMS
 
 # This run's CLI builds and desktop app packages, pinned (see the top): the copies to upload (with the zip's blockmap,
 # which electron-updater reads beside it), and their lines for release.json's sha256.
-# shellcheck source=.github/release/pinned.sh
-. "$here/pinned.sh"
 pinnable='^(fleetd-(bun-)?(linux|darwin)-[a-z0-9]+|fleetd-desktop-.+\.(zip|AppImage))$'
 pins=()
 mkdir -p "$prev/pins"
@@ -381,13 +413,24 @@ state() {
   exit 1
 }
 
-# fill: this run's files onto the build's own release; what it holds already stays as it is (replace.sh).
+# fill: this run's files onto the build's own release; what it holds already stays as it is (replace.sh). With an earlier
+# build's app carried on, one this run built and sent there goes: no list names it, so pulling the app would leave an
+# install of it where it is.
 fill() {
-  local mine=() pin dmg
+  local mine=() pin file names name
   for pin in ${pins[@]+"${pins[@]}"}; do
-    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
+    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] && continue
+    [[ "$APP_BUILT" = false && "$(basename "$pin")" = fleetd-desktop-* ]] || mine+=("$pin")
   done
-  for dmg in fleetd-desktop-macos-*.dmg; do mine+=("$dmg"); done
+  if [ "$APP_BUILT" = true ]; then
+    for file in fleetd-desktop-macos-*.dmg fleetd-app-*; do mine+=("$file"); done
+  elif [ "$step" != files ]; then
+    names="$(gh release view "$own" --json assets -q '.assets[].name')"
+    while read -r name; do
+      if [[ "$name" =~ fleetd-(desktop|app)-|latest- ]]; then gh release delete-asset "$own" "$name" -y; fi
+    done <<< "$names"
+  fi
+  if [ "$step" != files ]; then mine+=(./SHA256SUMS ./release.json ./changes.json ${signed[@]+"${signed[@]}"}); fi
   if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
   if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
 }

@@ -235,8 +235,9 @@ test("a publish puts release.signed on edge, holding the release.json beside it;
   // nightly: only builds from before the rename read it, and they read release.json and SHA256SUMS.
   expect(readdirSync(join(ran.releases, "nightly"))).toEqual(expect.arrayContaining(["SHA256SUMS", "release.json"]));
   expect(existsSync(join(ran.releases, "nightly/release.signed"))).toBe(false);
-  // The build's own release holds its files; machines take their checksums from edge's signed rollout.
-  expect(existsSync(join(ran.releases, "build-0.9.20/release.signed"))).toBe(false);
+  // The build's own release holds the same for the next publish, should this one stop before edge has it; machines take
+  // their checksums from edge's signed rollout.
+  expect(readFileSync(join(ran.releases, "build-0.9.20/release.signed"))).toEqual(readFileSync(join(edge, "release.signed")));
 });
 
 test("a publish of fleetd's own repo without the key, or with another, uploads nothing; a fork's goes up unsigned", async () => {

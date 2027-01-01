@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
-import { afterSigned, consistent, drafts, inOrder, offers, releasesAt, setup, signed, type Published, type Step } from "./publish_hang_kit.ts";
+import { afterSigned, consistent, drafts, inOrder, offers, setup, signed, with11, type Published, type Step } from "./publish_hang_kit.ts";
 
 setup();
 
@@ -27,9 +27,7 @@ test.concurrent("a publish that can't read what is out stops before it changes a
 
 /** 0.9.11 is out, and then each step of 0.9.12 with its calls to GitHub that hang, and when its Mac files were signed. */
 async function again(name: string, steps: [Step, string?, string?][]) {
-  const { dir, one, now } = releasesAt(name, true);
-  const before = await one("0.9.11", true);
-  if (before.exitCode !== 0) throw new Error(`0.9.11 wasn't published: ${before.log}`);
+  const { dir, one, now } = await with11(name, true);
   const after: Published[] = [];
   for (const [step, hang, at] of steps) {
     writeFileSync(join(dir, "hangs"), hang === undefined ? "" : `${hang}\n`);
@@ -50,7 +48,7 @@ test.concurrent("a build whose draft another run of its commit made anew and lef
   expect([files!.status, cut!.status, Object.keys(cut!.releases["build-0.9.12"]!)]).toEqual([0, 1, []]);
   expect(out!.status).toBe(0);
   offers(out!, "0.9.12");
-  expect(out!.releases["build-0.9.12"]).toEqual(files!.releases["build-0.9.12"]!);
+  expect(out!.releases["build-0.9.12"]).toMatchObject(files!.releases["build-0.9.12"]!);
   // They were there before anyone could reach the release.
   const at = (call: RegExp) => out!.calls.findLastIndex((c) => call.test(c));
   expect(at(/^done release upload build-0\.9\.12 /)).toBeLessThan(at(/^ask release edit build-0\.9\.12 --draft=false/));
