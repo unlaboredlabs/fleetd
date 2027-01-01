@@ -193,10 +193,11 @@ ownTest("queued workflows without jobs, slow checks and a pending required check
 
 ownTest("a clean re-review while CI is empty wakes the writer for the rebased head", async ({ a, time }) => {
   const h = hubOf(a);
-  pr(a, 48, { mergeable_state: "behind" });
+  pr(a, 48);
   h.patchMoves.add(48);
   h.runs.set(sha("a", 48), [run("test", "success")]);
   const id = await reviewed(a, 48);
+  h.pulls.get(48)!.mergeable_state = "behind";
   await settle(a);
   await finishWriter(a);
   time.ms += CHECKS_START_WAIT_MS;

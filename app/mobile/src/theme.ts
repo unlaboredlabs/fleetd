@@ -261,6 +261,7 @@ const corner = {
   card: 21, // a card in the chat, as round as the bubbles beside it
   float: 22, // glass over the page, a picker's sheet
   menu: 24, // a menu
+  screen: 48, // the chat sheet's corners as it slides aside, matching modern phone displays
   pill: 999, // a capsule whose height its words set
 } as const;
 

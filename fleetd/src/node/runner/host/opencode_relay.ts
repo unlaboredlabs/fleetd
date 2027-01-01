@@ -10,7 +10,7 @@
 import { AddressRefused, callHeaders, refusal, silence } from "../../../shared/connection_probe.ts";
 import { type ConnectionKey, keyGiven, keyProblem, KIND_PATH, KINDS, saysDollars } from "../../../shared/connections.ts";
 import { LONG_COOLDOWN_MS, resetMs, some, textLimit } from "../../../shared/limit_text.ts";
-import type { RunFailure, RunUsage } from "../../../shared/sessions.ts";
+import { MANAGED_STEP, type RunFailure, type RunUsage } from "../../../shared/sessions.ts";
 import { connectionFetch } from "../../actions/connections.ts";
 import type { Fetcher } from "../../sandbox/tailnet_fetch.ts";
 import type { RequestMasker } from "../../mask_output.ts";
@@ -38,6 +38,7 @@ const HEADING = "## Work State\n\n";
 const WHOLE = /^data:\s*\[DONE\]|"(?:finish|stop)_reason":\s*"|"response\.(?:completed|incomplete|failed)"/u;
 
 export type OpencodeRelay = {
+  managed?: true;
   url: string;
   token: string;
   /** Why the last call failed; undefined once one went through, or a new turn began (`turn`). */
@@ -207,6 +208,11 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   /** Notes why the endpoint refused a call. True: OpenCode may try again by itself. */
   const refused = (status: number, headers: Headers, text: string, now: number): boolean => {
     const { why: told, said } = refusal(status, text);
+    // The bridge sends the marker in error.message, or as plain text on older drivers.
+    if (spec.managed && status === 502 && (said === MANAGED_STEP || text === MANAGED_STEP)) {
+      fail("overloaded", MANAGED_STEP, { apiStatus: status });
+      return false;
+    }
     const words = (said ?? "").replace(/\s+/gu, " ").trim().slice(0, 500);
     // Only words that say the model itself is missing mark it gone: a bad request may name it and be about something else.
     const why = told !== "model" && told !== "answer" ? told : status < 500 && modelMissing(status, words, errorIn(text)?.code, model.id) ? "model" : "answer";
@@ -381,6 +387,7 @@ export function opencodeRelay(spec: Pick<OpencodeSpec, "connection" | "auth" | "
   });
 
   return {
+    ...(spec.managed ? { managed: true as const } : {}),
     url: `http://127.0.0.1:${server.port}`,
     token,
     failure: () => failure,

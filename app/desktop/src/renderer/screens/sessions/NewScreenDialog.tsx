@@ -10,6 +10,7 @@ import { useHubRole } from "../admin/role";
 import { revealNext } from "../settings/reveal";
 import { panelRoute, type ProjectKey, type Screen as Route } from "../shell/routes";
 import type { BrowserSession, BrowserSessionsOutput } from "../../../shared/contracts";
+import { changeLabel } from "../../../shared/gitHost";
 import {
   adminNames,
   askLine,
@@ -260,7 +261,7 @@ export function NewScreenDialog({ project: start, anyBot = false, onClose }: { p
           <Button variant="quiet" onClick={onClose}>
             Cancel
           </Button>
-          <Tooltip prose content={`${pr === undefined ? "" : `#${String(pr.number)}’s newest CI build goes in first. `}It ends when you close it or ${idle}.`}>
+          <Tooltip prose content={`${pr === undefined ? "" : `${changeLabel(pr.number)}’s newest CI build goes in first. `}It ends when you close it or ${idle}.`}>
             <Button variant="primary" disabled={busy || host === undefined || !host.online} onClick={() => void open()}>
               {busy ? "Opening…" : openWord(host)}
             </Button>

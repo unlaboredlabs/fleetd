@@ -1,6 +1,8 @@
 // `npm run factory -- [scenario…]` (in tests/lab): W9's "done when" on a project that isn't fleetd. Each scenario
 // gets a hub, a node and a generated project of its own (kit.ts, project.ts), with an offline claude stand-in, so it
-// needs no network, no GitHub and no claude login, and runs in CI. FLEETD_BIN (default fleetd/dist/fleetd) is the
+// needs no network, no GitHub and no claude login, and runs in CI. Throughput runs by itself, as its checks end near the
+// node's first clean-up, 15 s after it links; then the others at the same time, each line of the output under its
+// scenario's name. One that fails stops none of the others. FLEETD_BIN (default fleetd/dist/fleetd) is the
 // fleetd under test. The run dir is FLEETD_FACTORY_DIR, which must be new or empty and is never deleted; else a new one
 // under the temp dir, removed after a pass and kept, with its logs, after a failure or with FLEETD_FACTORY_KEEP=1.
 //
@@ -9,7 +11,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { log, ok } from "../harness.ts";
+import { lane, log, ok } from "../harness.ts";
 import { withFactory } from "./kit.ts";
 import { SCENARIOS } from "./scenarios.ts";
 
@@ -25,11 +27,21 @@ async function main() {
   fs.mkdirSync(root, { recursive: true });
   let failed = true;
   try {
-    for (const scenario of SCENARIOS.filter((s) => wanted.length === 0 || wanted.includes(s.name))) {
-      log(`--- ${scenario.name}`);
-      await withFactory(path.join(root, scenario.name), scenario.run);
-      ok(`scenario ${scenario.name} passed`);
-    }
+    const chosen = SCENARIOS.filter((s) => wanted.length === 0 || wanted.includes(s.name));
+    const why: string[] = [];
+    const start = (scenario: (typeof SCENARIOS)[number]) =>
+      lane.run(scenario.name, async () => {
+        try {
+          await withFactory(path.join(root, scenario.name), scenario.run);
+          ok(`scenario ${scenario.name} passed`);
+        } catch (e) {
+          why.push(`${scenario.name}: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+        }
+      });
+    const alone = (s: (typeof SCENARIOS)[number]) => s.name === "throughput";
+    for (const scenario of chosen.filter(alone)) await start(scenario);
+    await Promise.all(chosen.filter((s) => !alone(s)).map(start));
+    if (why.length > 0) throw new Error(why.join("\n"));
     failed = false;
     log("PASS");
   } finally {

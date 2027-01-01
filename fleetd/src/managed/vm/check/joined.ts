@@ -44,10 +44,11 @@ export function lines(channel: Duplex): () => Promise<string | undefined> {
 const PIECE = 1024 * 1024;
 /** The service's side of a driver's link: the driver is given the conversation there is, what it saves is kept, and a
  * command goes to the keeper and comes back. */
-export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[]; texts?: (string | undefined)[] }): void {
+export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation: Buffer; asked: string[]; texts?: (string | undefined)[]; waitFor?: string }): void {
   const end = linked(channel);
   const reader = new Reader(serviceward);
   const send = (message: Driverward, data?: Uint8Array) => void end.send(encode(message, data));
+  let waiting: string | undefined;
   const follow = async (op: string) => {
     const sent: [number, number] = [0, 0];
     for (;;) {
@@ -79,9 +80,23 @@ export function driven(channel: Duplex, keeper: FakeKeeper, saw: { conversation:
         } else if (m.t === "begin") {
           saw.asked.push(m.argv.join(" "));
           saw.texts?.push(m.command);
-          keeper.begin(m.op, m.argv, { cwd: m.cwd, env: m.env, secrets: m.secrets, merge: m.merge, input: m.input, tty: m.tty });
-          send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
-          void follow(m.op);
+          const begin = () => {
+            keeper.begin(m.op, m.argv, { cwd: m.cwd, env: m.env, secrets: m.secrets, merge: m.merge, input: m.input, tty: m.tty });
+            send({ t: "taken", op: m.op, input: 0, closed: false, seq: 0 });
+            void follow(m.op);
+          };
+          // Simulate a computer that wakes after the tool's limit. Only an interrupted follow cancels the start.
+          if (saw.waitFor && m.command === saw.waitFor) {
+            waiting = m.op;
+            setTimeout(() => {
+              if (waiting !== m.op) return;
+              waiting = undefined;
+              begin();
+            }, 5000).unref();
+          } else begin();
+        } else if (m.t === "follow" && m.interrupted && waiting === m.op) {
+          waiting = undefined;
+          send({ t: "end", op: m.op, result: { how: "not run", why: "Stopped before it began." }, output: [0, 0] });
         } else if (m.t === "input") {
           keeper.input(m.op, Buffer.from(data).toString(), m.last);
           send({ t: "taken", op: m.op, input: m.at + data.length, closed: m.last, seq: 0 });
@@ -218,11 +233,17 @@ export async function joined(stream: Duplex): Promise<void> {
     same(await Promise.race([s.ask({ ask: "end", ...w }), Bun.sleep(20_000).then(() => "no answer in 20 s")]), true, "the end of an agent whose program never got its driver");
     same(await s.ask({ ask: "pairs" }), [a], "the pairs after it");
 
+    // A program install took the last room. No pair was made, and the cloud can place it elsewhere.
+    const before = s.diskMb();
+    const refused = await s.ask({ ask: "make", ...w, make: 2, program: "large", disk: "full" }).then(() => "made", (e) => e.why);
+    same([refused, s.diskMb(), await s.ask({ ask: "pairs" }), s.diskMb()], ["room", 0, [a], 0], "the full machine");
+    must(Number(before) > 0, "the machine didn't report disk space before the install");
+
     session.write(`${JSON.stringify({ command: { Shutdown: { grace: { secs: 0, nanos: 0 } } } })}\n`);
     same([await s.ask({ ask: "end", ...a }), await s.ask({ ask: "end", ...a }), await s.ask({ ask: "pairs" })], [true, true, []], "the end, twice, and the pairs after");
   } finally {
     // Also after a failure, so the machine's own wall can tell what was left and doesn't wait for an end.
-    for (const agent of [a, w]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
+    for (const agent of [a, { ...w, make: 2 }]) await Promise.race([s.ask({ ask: "end", ...agent }).catch(() => {}), Bun.sleep(5_000)]);
     s.cut();
   }
 }

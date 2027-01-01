@@ -208,7 +208,14 @@ export class FakeGh implements GhRunner {
     return refSha(this.origin, `refs/heads/${branch}`) ?? (existsSync(join(this.origin, "reftable")) ? gitOut(this.origin, ["rev-parse", `refs/heads/${branch}`]) : undefined);
   }
 
+  private readonly behind = new Map<string, boolean>();
+
   pullJson(n: number, p: FakePull): Record<string, unknown> {
+    // A strict base tells the train when it has moved past a PR during review.
+    const head = this.headOf(p.branch);
+    const base = this.upToDate && this.headOf(p.base);
+    const pair = `${base}...${head}`;
+    if (base && head && !this.behind.has(pair)) this.behind.set(pair, gitOut(this.origin, ["merge-base", "--is-ancestor", base, head]) === undefined);
     const updated = p.updatedAt ?? p.mergedAt ?? this.activity(`refs/heads/${p.branch}`)[0]?.timestamp ?? "2026-10-16T09:00:00Z";
     return {
       number: n,
@@ -218,7 +225,7 @@ export class FakeGh implements GhRunner {
       merge_commit_sha: p.mergeSha ?? null,
       merged_at: p.mergedAt ?? null,
       body: p.body,
-      head: { ref: p.branch, sha: this.headOf(p.branch) ?? "0".repeat(40), repo: { full_name: p.headRepo ?? p.repo } },
+      head: { ref: p.branch, sha: head ?? "0".repeat(40), repo: { full_name: p.headRepo ?? p.repo } },
       base: { ref: p.base },
       labels: p.labels.map((name) => ({ name })),
       draft: p.draft,
@@ -228,7 +235,7 @@ export class FakeGh implements GhRunner {
       closed_at: p.state === "closed" ? (p.mergedAt ?? p.closedAt ?? updated) : null,
       merged_by: p.merged ? { login: "ada-lovelace", type: "User" } : null,
       mergeable: p.mergeable ?? null,
-      mergeable_state: p.mergeable === true ? "clean" : p.mergeable === false ? "dirty" : "unknown",
+      mergeable_state: p.mergeable === false ? "dirty" : this.behind.get(pair) ? "behind" : p.mergeable ? "clean" : "unknown",
       rebaseable: p.rebaseable ?? null,
     };
   }
@@ -382,7 +389,7 @@ export class FakeGh implements GhRunner {
     const sha = git(this.origin, ["commit-tree", tree.split("\n")[0]!, "-p", main, "-m", `Revert "${p.title}"`]);
     git(this.origin, ["update-ref", `refs/heads/${branch}`, sha]);
     const number = 100 + this.pulls.size;
-    this.pulls.set(number, { repo: p.repo, branch, base: p.base, title: `Revert "${p.title}"`, body, state: "open", merged: false, labels: [], draft: false, comments: [] });
+    this.pulls.set(number, { repo: p.repo, branch, base: p.base, title: `Revert "${p.title}"`, body, state: "open", merged: false, mergeable: true, labels: [], draft: false, comments: [] });
     this.reverted.push(n);
     this.log.push(`revert #${n} as #${number}`);
     return ok({ data: { revertPullRequest: { revertPullRequest: { number, url: `https://github.com/${p.repo}/pull/${number}` } } } });
@@ -473,6 +480,7 @@ export class FakeGh implements GhRunner {
         body: fields.get("body") ?? "",
         state: "open",
         merged: false,
+        mergeable: true,
         labels: [],
         draft: args.some((x, i) => args[i - 1] === "-F" && x === "draft=true"),
         comments: [],
@@ -1156,7 +1164,7 @@ export class Kit {
     git(this.clone, ["add", "-A"]);
     git(this.clone, ["commit", "-q", "-m", `change ${branch}`]);
     git(this.clone, ["push", "-q", "-f", "origin", `${branch}:${branch}`]);
-    this.gh.pulls.set(n, { repo: REPO, branch, base: "main", title: `PR ${n}`, body: "", state: "open", merged: false, labels: [], draft: false, comments: [], ...extra });
+    this.gh.pulls.set(n, { repo: REPO, branch, base: "main", title: `PR ${n}`, body: "", state: "open", merged: false, mergeable: true, labels: [], draft: false, comments: [], ...extra });
     const taskId = `T${n}`;
     this.host.tasks.set(taskId, { taskId, projectRef: PROJECT, workstreamId: WS, kind: "write", state: "done", prUrl: `https://github.com/${REPO}/pull/${n}` });
     return `https://github.com/${REPO}/pull/${n}`;

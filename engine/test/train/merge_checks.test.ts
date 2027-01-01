@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
+import { at, calls, hold, one, setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
 
 setup();
 
@@ -33,7 +33,7 @@ ownTest("a check that failed on a PR's own head runs again once: passing, the PR
   expect(h.reruns.filter((r) => r === "job 610")).toHaveLength(1);
   h.runs.set(sha("a", 37), [jobRun(21, "unit", "failure", 510, 611)]);
   await settle(a);
-  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: "unit" });
+  expect(await change(a, red)).toMatchObject({ state: "ci_failed", lastError: `CI failed on ${sha("a", 37).slice(0, 12)}: unit` });
   expect(h.reruns.filter((r) => r.startsWith("job 61"))).toHaveLength(1);
 });
 
@@ -158,5 +158,29 @@ for (const [what, mac, limit, why] of [
     expect(hubOf(a).pulls.get(batch)!.state).toBe("closed");
     expect((await moves(a, ids[0]!)).some((m) => m.includes(`batch #${batch}'s CI timed out: ${why}; each of its PRs goes alone`))).toBe(true);
     expect(await change(b, alone)).toMatchObject({ state: "ci_failed", lastError: `CI timed out on ${sha("a", 72).slice(0, 12)}: ${why}` });
+  });
+}
+
+for (const [retry, state, name = "unit"] of [
+  ["green", "merged"], ["red", "ci_failed"], ["running", "ci"], ["held", "ready"],
+  ["green", "merged", "GitHub refused the merge (HTTP 405): x; gave up after 3 tries"],
+] as const) {
+  ownTest(`change_enqueue sends a failed head through normal CI again when ${name} is ${retry}`, async ({ a }) => {
+    const h = hubOf(a);
+    const headSha = sha("a", 37);
+    pr(a, 37);
+    h.required = [name];
+    h.runs.set(headSha, [run(name, "failure")]);
+    const id = await reviewed(a, 37);
+    await settle(a);
+    const parked = await change(a, id);
+    expect(parked.state).toBe("ci_failed");
+    if (retry === "held") hold(a, 37);
+    if (retry !== "red") h.runs.set(headSha, [{ ...run(name, retry === "running" ? null : "success"), id: 2 }]);
+    const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
+    const answer = await calls.change_enqueue!(one.service, a, caller, { prUrl: parked.prUrl });
+    expect(answer).toMatchObject({ change: { state: "ready", headSha, reviews: parked.reviews }, next: expect.stringContaining("read the checks again") });
+    await settle(a);
+    expect(await change(a, id)).toMatchObject({ state, headSha });
   });
 }

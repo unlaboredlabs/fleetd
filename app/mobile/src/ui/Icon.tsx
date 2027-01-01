@@ -7,6 +7,7 @@ import type { ColorValue, StyleProp, ViewStyle } from "react-native";
 const SYMBOLS = {
   chats: ["bubble.left.and.bubble.right", "forum"],
   chatsOn: ["bubble.left.and.bubble.right.fill", "forum"],
+  chatsMenu: ["line.3.horizontal", "menu"],
   approvals: ["checkmark.shield", "verified_user"],
   settings: ["gearshape", "settings"],
   settingsOn: ["gearshape.fill", "settings"],

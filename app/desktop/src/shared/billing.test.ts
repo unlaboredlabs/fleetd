@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { capFromInput, capToInput, readBilling, readCap, readPage } from "./billing";
 import { BILLING_SAMPLES } from "./billing.samples";
+import { hoursWord, rateWord } from "./billingWords";
 
 describe("the service's billing answer", () => {
   it("reads an answer from before the switch's fields as on, with nothing held, expiring or rated", () => {
@@ -26,6 +27,24 @@ describe("the service's billing answer", () => {
 });
 
 describe("the page's figures", () => {
+  it("shows each hourly rate and the hours each plan buys on the smallest computer", () => {
+    const { plans, rates, currency } = BILLING_SAMPLES.plan;
+    expect(rates.map((r) => rateWord(r.centsPerHour, currency))).toEqual(["$0.03 an hour", "$0.06 an hour", "$0.12 an hour", "$0.30 an hour"]);
+    expect(plans.map((p) => hoursWord(p.creditsCents, rates))).toEqual(["1,000 hours", "2,000 hours", "8,600 hours"]);
+  });
+
+  it("prices each sample's computer time at its size's rate", () => {
+    for (const { usage, rates } of Object.values(BILLING_SAMPLES)) {
+      let total = 0;
+      for (const row of usage.bySize) {
+        const rate = rates.find((r) => r.cpu === row.cpu && r.memGb === row.memGb);
+        expect(rate?.centsPerHour).toBe(row.cents / (row.seconds / 3600));
+        total += row.cents;
+      }
+      expect(usage.cents).toBe(total);
+    }
+  });
+
   it("reads the cap as typed", () => {
     expect([capFromInput(""), capFromInput(" 50 "), capFromInput("$12.5"), capFromInput("1,000"), capFromInput("12.345"), capFromInput("ten")]).toEqual([null, 5000, 1250, 100_000, undefined, undefined]);
     expect([capToInput(null), capToInput(5000), capToInput(1250)]).toEqual(["", "50", "12.50"]);

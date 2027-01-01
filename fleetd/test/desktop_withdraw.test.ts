@@ -186,7 +186,9 @@ test("rollout.yml withdraws a page in a job of its own, the key on main's script
   expect(renderer).toContain("superseded '^renderer-.+\\.bin$'");
   expect(publish).toContain("superseded '^fleetd-.+-[0-9a-f]{16}(\\.zip|\\.zip\\.blockmap|\\.AppImage)?$'");
   for (const pattern of [/^renderer-.+\.bin$/u, /^fleetd-.+-[0-9a-f]{16}(\.zip|\.zip\.blockmap|\.AppImage)?$/u]) for (const name of ["renderer-withdrawn.json", "renderer-withdrawn-kept.json"]) expect(pattern.test(name)).toBe(false);
-  expect([...renderer.matchAll(/delete-asset/gu)].length + [...publish.matchAll(/delete-asset/gu)].length).toBe(3);
+  expect([...renderer.matchAll(/delete-asset/gu)].length + [...publish.matchAll(/delete-asset/gu)].length).toBe(4);
+  // The fourth takes a build's own app off the build's own release.
+  expect(publish).toContain('if [[ "$name" =~ fleetd-(desktop|app)-|latest- ]]; then gh release delete-asset "$own" "$name" -y; fi');
 });
 
 // The signed list's bytes, as the app's reader sees them: unchanged by a copy.

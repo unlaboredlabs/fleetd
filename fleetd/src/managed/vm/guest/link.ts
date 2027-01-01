@@ -7,11 +7,13 @@
 // its own channels, and the machine gives it for a pair's (from the socket the connection came in on).
 import { Duplex } from "node:stream";
 import { CHUNK, Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
-import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret } from "../../../shared/managed/machine.ts";
+import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret, type Space } from "../../../shared/managed/machine.ts";
+import { receive } from "../../hands/socket.ts";
 
 /** What does the questions, and has the pairs' ends. */
 export type Asked = {
   pairs(): PairName[];
+  space?(): Space;
   make(make: Make): Promise<void>;
   end(pair: PairName): Promise<void>;
   secrets(pair: PairName, values: Secret[]): void;
@@ -147,19 +149,26 @@ export function linked(near: Duplex) {
     // While the stream is behind, whoever sends is held: a helper with many files to tell of waits here.
     send: (bytes: Uint8Array): void | Promise<void> => {
       if (near.writableEnded || near.destroyed || near.write(bytes)) return;
-      return new Promise<void>((go) => void near.once("drain", go).once("close", go));
+      return new Promise<void>((resolve) => {
+        const go = () => {
+          near.off("drain", go).off("close", go);
+          resolve();
+        };
+        near.once("drain", go).once("close", go);
+      });
     },
     close: () => {
       near.removeAllListeners("data").resume();
       near.end();
     },
-    listen: (on: { bytes(chunk: Uint8Array): void; closed(): void }) => {
+    listen: (on: { bytes(chunk: Uint8Array): void | Promise<void>; closed(): void }) => {
       const closed = () => {
         if (over) return;
         over = true;
         on.closed();
       };
-      near.on("data", on.bytes).on("end", closed).on("close", closed);
+      near.on("end", closed).on("close", closed);
+      receive(near, on.bytes);
     },
   };
 }
@@ -180,7 +189,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   let taken: Mux | undefined;
   let next = FIRST;
   const answer = async (q: Record<string, unknown>): Promise<unknown> => {
-    if (q.ask === "pairs") return asked.pairs();
+    if (q.ask === "pairs") return q.pauseModels === true ? { pairs: asked.pairs(), modelsPaused: true } : asked.pairs();
     if (q.ask === "make") {
       if (typeof q.program !== "string") throw new Error("program: its name");
       if (q.memoryMb !== undefined && !(Number.isSafeInteger(q.memoryMb) && (q.memoryMb as number) > 0)) throw new Error("memoryMb: a whole number of megabytes");
@@ -211,13 +220,16 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
   return {
     join(stream) {
       mux?.close("a newer stream took its place");
+      let paused = false;
       const mine: Mux = new Mux(stream, {
         // An answer for a stream that is gone goes nowhere: the service asks again on the next.
         control: (q) => {
-          taken = mine;
+          // From this reply on, even a later question cannot reopen the departing stream to model calls.
+          if (q.ask === "pairs" && q.pauseModels === true) paused = true;
+          taken = paused ? undefined : mine;
           void answer(q).then(
-            (ok) => mine.control({ id: q.id, ok }),
-            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...(error.why ? { why: error.why } : {}) }),
+            (ok) => mine.control({ id: q.id, ok, ...asked.space?.() }),
+            (error: Error & { why?: string }) => mine.control({ id: q.id, error: error.message, ...asked.space?.(), ...(error.why ? { why: error.why } : {}) }),
           );
         },
         open: (channel, target) => {

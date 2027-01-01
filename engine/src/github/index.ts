@@ -60,10 +60,15 @@ export function repoClient(service: Service, team: string, repo: string, token: 
  * calls' headers only: never return it from a tool, log it or keep it past the call.
  */
 export async function forRepo(service: Service, team: string, repo: string, marginMs = TOKEN_MARGIN_MS, deps: Deps = DEPS): Promise<At | undefined> {
+  const app = await appForRepo(service, team, repo, marginMs, deps);
+  return deps.login ? deps.login.over(app, (own) => repoClient(service, team, repo, own, deps)) : app;
+}
+
+/** For writes only the team's installation may make, even on a server with a computer login. */
+export async function appForRepo(service: Service, team: string, repo: string, marginMs = TOKEN_MARGIN_MS, deps: Deps = DEPS): Promise<At | undefined> {
   onGitHub(repo);
   const token = await installationToken(deps, service, team, repo, marginMs);
-  const app = token && repoClient(service, team, repo, token.token, deps);
-  return deps.login ? deps.login.over(app, (own) => repoClient(service, team, repo, own, deps)) : app;
+  return token && repoClient(service, team, repo, token.token, deps);
 }
 
 /** The latest status for every context on a commit, across all pages. */

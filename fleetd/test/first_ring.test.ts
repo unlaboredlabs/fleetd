@@ -9,6 +9,7 @@ import { pickerIn } from "../src/hub/update/index.ts";
 import type { UpdatePart, UpdateRun } from "../src/shared/contracts.ts";
 import { pick, type Rollout, type RolloutBuild } from "../src/update/rollout.ts";
 import { tempHome } from "./helpers.ts";
+import { signerEnv, signFile, testKey } from "./release_signing.ts";
 
 const sha = (n: number) => String(n % 10).repeat(64);
 const b = (n: number, more: Partial<RolloutBuild> = {}): RolloutBuild => ({
@@ -43,12 +44,16 @@ test("every listed build of the last day that no check has passed or failed is c
 });
 
 const WORKFLOW = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/first-ring.yml"), "utf8")) as {
+  concurrency: { group: string };
   jobs: Record<"plan" | "check", { if: string; steps: { name?: string; run?: string }[] }>;
 };
 
-test("an Edge run leads to a look however it ended, and a check's failure is read back from its step's name, a dry run's not", () => {
-  expect(WORKFLOW.jobs.plan.if).toContain("github.event.workflow_run.conclusion != 'skipped'");
-  expect(WORKFLOW.jobs.plan.if).not.toContain("success");
+test("a listed build is looked at at once, an Edge run that didn't succeed leads to a look too, and a check's failure is read back from its step's name, a dry run's not", () => {
+  // publish.sh starts one as it lists a build (publish_hang.test.ts). An Edge run may end between the two, and then it
+  // failed or was cut off; after one that succeeded a second look would check the same build again.
+  expect(WORKFLOW.jobs.plan.if).toContain(`!contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion)`);
+  // Both kinds take turns, so neither checks what the other is checking.
+  expect(WORKFLOW.concurrency.group).toContain("(github.event_name == 'workflow_run' && !contains(fromJSON('[\"success\", \"skipped\"]'), github.event.workflow_run.conclusion) || github.event_name == 'workflow_dispatch' && inputs.build == '' && inputs.dry_run != true) && 'first-ring'");
   const step = WORKFLOW.jobs.check.steps.find((s) => s.run?.includes("first-ring.ts check"))!.name!;
   const named = (dry: string) => step.replace("${{ matrix.build }}", "0.9.151").replace("${{ env.DRY == '1' && ' (dry run)' || '' }}", dry);
   expect([...failedIn(["Set up the workspace and its node on 0.9.148", named(""), "Pass 0.9.152", ""])]).toEqual(["0.9.151"]);
@@ -60,7 +65,8 @@ test("the plan asks for the last day's failed runs, and without GitHub's answer 
   try {
     const dir = home.dir;
     mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "rollout.json"), JSON.stringify({ builds: [b(152), b(151), b(150)].map((x) => ({ ...x, publishedAt: new Date().toISOString() })).concat(b(148, passed)) }));
+    const list = JSON.stringify({ builds: [b(152), b(151), b(150)].map((x) => ({ ...x, publishedAt: new Date().toISOString() })).concat(b(148, passed)) });
+    writeFileSync(join(dir, "rollout.json"), list);
     // GitHub: run 7 failed on 0.9.151, and its answer to --jq is the names themselves.
     writeFileSync(
       join(dir, "bin/gh"),
@@ -86,6 +92,16 @@ esac
     expect([ok.code, ok.said]).toEqual([0, "0.9.151 failed the first ring's self-check, and stays held\n"]);
     expect((JSON.parse(ok.out.replace(/^checks=/, "")) as { build: string }[]).map((c) => c.build)).toEqual(["0.9.152", "0.9.150"]);
     expect(run("refused", { REFUSED: "1" })).toMatchObject({ code: 1, out: "" });
+    // A publish that failed between the two lists, the signed one first: its build is looked at all the same. A signed
+    // list that doesn't check is not read.
+    const key = testKey();
+    const { RELEASE_CERTS } = signerEnv(dir, key.key, [key.cert]);
+    writeFileSync(join(dir, "rollout.json"), JSON.stringify({ builds: [b(148, passed)] }));
+    writeFileSync(join(dir, "rollout.signed"), signFile("rollout", list, testKey().key));
+    expect(run("forged", { RELEASE_CERTS })).toMatchObject({ code: 1, out: "" });
+    writeFileSync(join(dir, "rollout.signed"), signFile("rollout", list, key.key));
+    const signed = run("signed", { RELEASE_CERTS });
+    expect([signed.code, (JSON.parse(signed.out.replace(/^checks=/, "")) as { build: string }[]).map((c) => c.build)]).toEqual([0, ["0.9.152", "0.9.150"]]);
   } finally {
     home.done();
   }

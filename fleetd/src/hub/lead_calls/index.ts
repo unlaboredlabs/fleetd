@@ -10,10 +10,11 @@ import { NotImplemented, ToolError } from "../../shared/errors.ts";
 import { isCallId } from "../../shared/lead_once.ts";
 import type { Hub } from "../api/hub.ts";
 import { callOrder, TOUCHING_OPS, touched } from "../chat/about.ts";
+import { personWaiting } from "../chat/calls.ts";
 import { leavesMail, mailWork } from "../leads/inputs.ts";
 import { outsideEveryProject, projectIndexForCwd } from "./cwd.ts";
 import { decodeFrame } from "./decode.ts";
-import { checkCall, checkMailWork } from "./policy.ts";
+import { checkCall, checkMailWork, saysWaiting } from "./policy.ts";
 import { directoryOver, projectsOn, type Directory, type WorkspaceProject } from "./store.ts";
 import type {
   CallerAgent,
@@ -273,7 +274,15 @@ export class LeadCalls {
       const order = callOrder(this.hub, frame.call as Record<string, unknown>, result);
       if (order !== undefined) touched(this.hub, projectRef, order);
     }
-    return result;
+    if (agent.kind !== "lead" || !saysWaiting(frame.call.op, result)) return result;
+    try {
+      const waiting = personWaiting(this.hub, caller);
+      return waiting === undefined ? result : { ...result, personWaiting: waiting };
+    } catch (error) {
+      // The call did its work: its result stands without the line.
+      console.warn(`lead call ${frame.call.op}: who waits not read:`, error);
+      return result;
+    }
   }
 
   /**

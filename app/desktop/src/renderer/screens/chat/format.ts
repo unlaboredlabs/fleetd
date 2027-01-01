@@ -1,5 +1,5 @@
 // Small formatters the chat shares. Times are shown in the viewer's zone; tests pin the zone.
-import { prLink } from "../../../shared/gitHost.ts";
+import { changeLabel, isOwn, ownNumber, parsePrUrl, prLink } from "../../../shared/gitHost.ts";
 import type { PrKey } from "../shell/routes";
 import { BARE_ARTIFACT } from "../../../shared/artifactTarget";
 import { clock } from "../../../shared/clock";
@@ -37,7 +37,7 @@ export function codeRuns(line: string): Array<{ readonly code: boolean; readonly
 // Machine tokens in agent text (ids, hashes, keys): set as code, the machine voice, so they never read as prose.
 // Mirrors the QA gate's raw-text detectors (qa/dom/text-rules.ts). A person's name in a mention is never one, nor a bare
 // report reference (`artifact:<name>`), which the chat links whole.
-const PROTECT = new RegExp(`${MENTION.source}|${BARE_ARTIFACT}|${/```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\([^)\n]*\)|<[^>\s]+>|https?:\/\/[^\s)]+|(?:^|\n)(?: {4}|\t)[^\n]*/.source}`, "g");
+const PROTECT = new RegExp(`${MENTION.source}|${BARE_ARTIFACT}|${/```[\s\S]*?(?:```|$)|`[^`\n]*`|\]\([^)\n]*\)|<[^>\s]+>|(?:https?|fleetd):\/\/[^\s)]+|(?:^|\n)(?: {4}|\t)[^\n]*/.source}`, "g");
 // Ids and hashes count anywhere (as the gate's \\b rules do); keys only as whole tokens.
 const TOKEN =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{7,}\b|(?<![\w./`-])(?:[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z0-9]+(?:-[a-z0-9]+){2,})(?![\w/`-])/gi;
@@ -70,39 +70,46 @@ export function machineCode(md: string): string {
   return out + wrap(md.slice(last));
 }
 
-// PR mentions: "#9" and "PR #9" (the project's), and a GitHub pull URL (its repo's). Not "issue#9", "&#9;" or "#0".
-const PR_REF = /(?<![\w/&#])(?:PR )?#([1-9]\d{0,5})\b/g;
+// Change mentions: "#9", "PR #9", "C12" (the project's), and a GitHub/fleetd change URL (its repo's). Not "issue#9", "&#9;" or "#0".
+const PR_REF = /(?<![\w/&#])(?:(?:PR )?#([1-9]\d{0,5})|C([1-9]\d{0,5}))\b/g;
 // machineCode's spans plus whole markdown links, so a link already written is never linked again.
 const PR_PROTECT = new RegExp(`\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|${PROTECT.source}`, "g");
 
 /**
- * Markdown with its PR mentions as links to `href` (the PR in the panel). Code is left alone; a written link or URL to
- * a GitHub PR keeps its words and goes to the panel instead of the browser, where the PR's view has Open on GitHub.
+ * Markdown with its change mentions as links to `href` (the change in the panel). Code is left alone; a written link or
+ * URL to a change keeps its words (or uses its change label for internal fleetd:// URLs) and goes to the panel instead
+ * of the browser.
  */
 export function prLinks(md: string, href: (pr: PrKey) => string, simple = false): string {
   if (simple) return md;
-  const pull = (url: string): string | undefined => {
-    const pr = prLink(url);
-    return pr !== undefined && pr.number <= 999_999 && !/[\s)]/.test(url) ? href(pr) : undefined;
+  const pull = (url: string): { readonly to: string; readonly label: string } | undefined => {
+    if (/[\s)]/.test(url)) return undefined;
+    const pr = prLink(url) ?? parsePrUrl(url);
+    if (pr === undefined || !(pr.number <= 999_999 || isOwn(pr.number))) return undefined;
+    return { to: href(pr), label: url.startsWith("fleetd://") ? changeLabel(pr.number) : url };
   };
   const kept = (span: string): string => {
     const link = /^\[([^\]\n]*)\]\(([^)\n]*)\)$/.exec(span);
     if (link !== null) {
-      const to = pull(link[2] ?? "");
-      return to === undefined ? span : `[${link[1] ?? ""}](${to})`;
+      const hit = pull(link[2] ?? "");
+      return hit === undefined ? span : `[${link[1] ?? ""}](${hit.to})`;
     }
-    const auto = /^<(https:[^>]*)>$/.exec(span)?.[1];
+    const auto = /^<((?:https|fleetd):[^>]*)>$/.exec(span)?.[1];
     if (auto !== undefined) {
-      const to = pull(auto);
-      return to === undefined ? span : `[${auto}](${to})`;
+      const hit = pull(auto);
+      return hit === undefined ? span : `[${hit.label}](${hit.to})`;
     }
-    if (!span.startsWith("http")) return span;
+    if (!span.startsWith("http") && !span.startsWith("fleetd://")) return span;
     // A bare URL's sentence ends after it: "see …/pull/9." keeps its full stop outside the link.
     const url = span.replace(/[.,;:!?]+$/, "");
-    const to = pull(url);
-    return to === undefined ? span : `[${url}](${to})${span.slice(url.length)}`;
+    const hit = pull(url);
+    return hit === undefined ? span : `[${hit.label}](${hit.to})${span.slice(url.length)}`;
   };
-  const refs = (text: string) => text.replace(PR_REF, (t, n: string) => `[${t}](${href({ repo: null, number: Number(n) })})`);
+  const refs = (text: string) =>
+    text.replace(PR_REF, (t, n: string | undefined, c: string | undefined) => {
+      const number = c !== undefined ? ownNumber(Number(c)) : Number(n);
+      return `[${t}](${href({ repo: null, number })})`;
+    });
   let out = "";
   let last = 0;
   for (const m of md.matchAll(PR_PROTECT)) {

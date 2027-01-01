@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRollout } from "../src/update/rollout.ts";
 import { REAL_TIME } from "./real_time.ts";
@@ -63,13 +63,14 @@ test("fleetd's own repo never reads a rollout.json that has no signed file besid
   await rollout(["urgent", "0.9.20"], ROOT, { GH_ROOT: f.root });
   const good = readFileSync(f.edge("rollout.signed"));
   const settled = readFileSync(f.edge("rollout.json"), "utf8");
-  // The signed file is gone, and the rollout.json left holds a build's other checksum: nothing of it is signed.
+  // The signed file is gone, its old copies too, and the rollout.json left holds a build's other checksum: nothing of
+  // it is signed.
   const other = settled.replace("e".repeat(64), "f".repeat(64));
   const stopped = "edge has a rollout.json and no rollout.signed: an unsigned rollout is not read, and nothing is written from it";
   mkdirSync(join(f.root, "build-0.9.21"), { recursive: true });
   const next = { ...f.add, BUILD: "0.9.21", VERSION: "0.9.21+20261224.2222222", RELEASE_SHA: "2".repeat(40) };
   for (const args of [["tick"], ["halt", "0.9.20"], ["add"]]) {
-    rmSync(f.edge("rollout.signed"), { force: true });
+    for (const name of readdirSync(f.edge(""))) if (name.endsWith("rollout.signed")) rmSync(f.edge(name));
     writeFileSync(f.edge("rollout.json"), other);
     await expect(rollout(args, args[0] === "add" ? f.dist : ROOT, args[0] === "add" ? next : { GH_ROOT: f.root })).rejects.toThrow(stopped);
     expect([args[0], existsSync(f.edge("rollout.signed")), readFileSync(f.edge("rollout.json"), "utf8")]).toEqual([args[0], false, other]);
@@ -90,3 +91,20 @@ test("fleetd's own repo never reads a rollout.json that has no signed file besid
   expect({ ...parseRollout(f.signed()), serial: 0 }).toEqual({ ...parseRollout(before), serial: 0 });
   // In real time each stop waits three settles first.
 }, 120_000);
+
+test("a rollout.signed that a killed publish left under its old name comes back for a pull, a pass and a tick, and a drill leaves it there", async () => {
+  const f = fresh("left");
+  await rollout(["add"], f.dist, f.add);
+  const was = f.edge("old-20261230T010000Z-121-rollout.signed");
+  const leave = () => renameSync(f.edge("rollout.signed"), was);
+  leave();
+  await expect(rollout(["pull", "0.9.20"], ROOT, { GH_ROOT: f.root, ROLLOUT_DRY_RUN: "1" })).rejects.toThrow("no rollout.signed");
+  expect([existsSync(was), existsSync(f.edge("rollout.signed"))]).toEqual([true, false]);
+  renameSync(was, f.edge("rollout.signed"));
+  for (const args of [["pass", "0.9.20"], ["tick"], ["pull", "0.9.20"]]) {
+    leave();
+    await rollout(args, ROOT, { GH_ROOT: f.root });
+    expect([args, f.signed()]).toEqual([args, readFileSync(f.edge("rollout.json"), "utf8")]);
+  }
+  expect(parseRollout(f.signed()).builds[0]).toMatchObject({ hubPassedAt: expect.any(String), pulledAt: expect.any(String) });
+});

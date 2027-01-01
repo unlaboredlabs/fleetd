@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Whether ci.yml's `fleetd` job has work: writes run=true or run=false to $GITHUB_OUTPUT. Without work the job still
-# runs and reports success in seconds, so it reports on every PR and batch, and a skip never stands in for it. Main
-# always runs it. HEAD^1 is the base for a PR's merge commit (the train's batch PR included); a manual run from a branch
-# compares with its merge base on main. No base to compare with runs it.
+# What scripts/check.sh takes for fleetd's own files before a push (fleetd/scripts/check_scope.ts reads the list; nothing runs
+# this). CI goes by what each job and test depends on (fleetd/scripts/reuse/).
 #
-# More paths may be given: the `fleetd engine` job adds engine/ and the app files only it reads.
-#
-# The paths: everything its steps read. Add one here when a test starts reading a file outside them
+# The paths: everything fleetd's checks read. Add one here when a test starts reading a file outside them
 # (fleetd/test/ci_scope.test.ts fails until it is).
-set -euo pipefail
-
 paths=(
   # fleetd/test/repo.test.ts reads every workflow (mac.yml's jobs against .fleetd/train.json among them).
   fleetd .fleetd .github
@@ -71,17 +65,3 @@ paths=(
   # Which flags and variables a coding tool may be given, which the apps, the hub and the machines read alike.
   app/desktop/src/shared/toolOptions.ts
 )
-paths+=("$@")
-
-run=true
-if [ "$GITHUB_EVENT_NAME" != push ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-  base=$(git rev-parse -q --verify HEAD^1 || true)
-  if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-    base=$(git merge-base origin/main HEAD || true)
-  fi
-  if [ -n "$base" ] && git diff --quiet "$base" HEAD -- "${paths[@]}"; then
-    run=false
-    echo "::notice::no fleetd change: this job has no work"
-  fi
-fi
-echo "run=$run" | tee -a "$GITHUB_OUTPUT"

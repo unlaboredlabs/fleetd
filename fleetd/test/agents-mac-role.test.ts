@@ -13,7 +13,7 @@ import { HubDb } from "../src/hub/store/db.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { TaskRecords } from "../src/hub/tasks/records.ts";
 import type { Caller } from "../src/hub/api/registry.ts";
-import { FakeNode, type Frame } from "./fake-node.ts";
+import { FakeNode, type Frame } from "../fakes/node.ts";
 import { hubHome, waitFor } from "./helpers.ts";
 import { key, kit } from "./work-kit.ts";
 

@@ -30,7 +30,8 @@ Each tool below says when only one of them gets it.
 - <span id="ask_lead"></span>`ask_lead`: Ask the lead a question. Agents only.
 - <span id="brief_read"></span>`brief_read`: Read the goal and limits of its work. Agents only.
 - <span id="report"></span>`report`: Record a review's verdict. Agents only.
-- <span id="wait_ci"></span>`wait_ci`: Wait for CI to finish, or a PR to merge, then carry on. Agents only.
+- <span id="change"></span>`change`: Hand in a pushed branch, view checks and reviews, read a failed job’s log, comment, edit or withdraw the change. Agents only.
+- <span id="wait_ci"></span>`wait_ci`: Wait for CI to finish or a change to merge, then carry on. Agents only.
 - <span id="start_helper"></span>`start_helper`: Hand a question to a cheap helper agent that looks and reports back. Agents only.
 - <span id="monitor"></span>`monitor`: Run a background command and wake on output, exit, or timeout.
 - <span id="review_read"></span>`review_read`: Read review findings on a PR. Leads and writers can use `review_read({pr: "42", index: true})` even while another reviewer is still working. Long results return this index automatically. Keep the same `pr` and pass a finding’s `item` to read its evidence and reproduction. For more entries or parts, pass `nextCall` as the next call’s arguments. Join `part` strings in order and parse the result as JSON. If the selection is stale, start a new index. Only `open` IDs are for `review_plan`; submitted findings in an incomplete round are not a decision.

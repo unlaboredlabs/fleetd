@@ -1,7 +1,7 @@
 // The train's waits and the notes it keeps on a Change (service.ts runs the train), and what the lead does next
 // about one.
 import type { Change, PrHeldFor } from "../../shared/contracts.ts";
-import { hostOf } from "../../shared/git_host.ts";
+import { hostOf, isOwn } from "../../shared/git_host.ts";
 import { peopleHold } from "../reviews/people_rules.ts";
 import { provesApproval } from "./host_rules.ts";
 
@@ -9,6 +9,8 @@ import { provesApproval } from "./host_rules.ts";
 export const PIPELINE_DEPTH = 2;
 export const REVIEW_WAIT_MS = 15 * 60_000;
 export const CHECKS_START_WAIT_MS = 15 * 60_000;
+/** With only optional skips reported on a direct landing, give other jobs time to register. */
+export const ALL_SKIPPED_WAIT_MS = 2 * 60_000;
 export const CI_RUNNING_TIMEOUT_MS = 45 * 60_000;
 export const CI_QUEUE_CEILING_MS = 2 * 60 * 60_000;
 export const BLOCKED_WAKE_MS = 30 * 60_000;
@@ -59,6 +61,11 @@ export const timedOut = (change: Change) => change.state === "ci_failed" && (cha
  * from before the bot switched to fleetd merges is never read as people merging still.
  */
 export function changeNext(change: Change, peopleMerge?: boolean): string {
+  const next = nextAction(change, peopleMerge);
+  return change.state === "ready" && !change.lastError ? `${next} The train will read the checks again before merging.` : next;
+}
+
+function nextAction(change: Change, peopleMerge?: boolean): string {
   if (change.state === "reviewing" && change.lastError?.startsWith(NEEDS_YOU_PREFIX)) return `${change.lastError} Read review_read and answer with review_plan.`;
   switch (change.state) {
     case "merged":
@@ -109,7 +116,7 @@ export const approvalNote = (repo: string): string =>
   provesApproval(repo)
     ? `held: waiting for a person's approval on ${hostOf(repo).name}, known to be from someone other than who ordered the work`
     : APPROVAL;
-/** The start of a ready Change's `lastError` while rules of its base can't be met or read (`holdsForRules`), then which. */
+/** The start of a queued or ready Change's `lastError` while rules of its base can't be met or read, then which. */
 export const RULES_HELD = "held by its base's rules: ";
 /** The start of a ready Change's `lastError` while its repo's line is stopped (landing.ts), then by what. */
 export const LINE_STOPPED = "held: the line is stopped: ";
@@ -119,10 +126,11 @@ export const ROUND_LIMIT_PREFIX = "held: round limit: ";
 export const NEEDS_YOU_PREFIX = "held: needs you: ";
 /**
  * Who a Change the train leaves alone waits for: a person to merge it (its bot's Who merges), its `hold` label to
- * come off, an approval its base requires, or a round-limit hold; undefined for any other. Such a
+ * come off, an approval, a change to its base's rules, or a round-limit hold; undefined for any other. Such a
  * Change takes no place in the merge line the apps show, and the PRs behind it count without it.
  */
 export function heldFor(c: Change): PrHeldFor | undefined {
+  if ((c.state === "queued" || c.state === "ready") && isOwn(c.prNumber) && c.lastError?.startsWith(RULES_HELD)) return "rules";
   if (c.state === "reviewing" && (c.lastError?.startsWith(ROUND_LIMIT_PREFIX) || c.lastError?.startsWith(NEEDS_YOU_PREFIX))) return "review";
   if (c.state !== "ready") return undefined;
   if (c.lastError === peopleNote(c.repo)) return "person";

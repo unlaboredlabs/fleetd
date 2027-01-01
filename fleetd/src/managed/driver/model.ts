@@ -1,5 +1,5 @@
-import { NOT_FORWARDED } from "../../shared/managed/driver.ts";
-import type { RunUsage } from "../../shared/sessions.ts";
+import { grokModelCatalog } from "../../node/runner/host/grok_relay.ts";
+import { MANAGED_STEP, type RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
 
@@ -49,7 +49,7 @@ function hold(answer: Response) {
 }
 
 /** Our own failure in the form the providers give theirs, which every program reads its message from. */
-const notForwarded = (code: number, status: string) => Response.json({ error: { code, message: NOT_FORWARDED, status } }, { status: code });
+const notForwarded = (code: number, status: string) => Response.json({ error: { code, message: MANAGED_STEP, status } }, { status: code });
 
 // Each question leaves at once, and its answer waits here until everything the question rests on is saved. Several can
 // share the same connection. Only the fixed upstream socket can carry a request out of the VM, and the service supplies
@@ -70,10 +70,18 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       headers.delete(signIn.header);
       headers.set("authorization", "Bearer " + relay.token);
     }
+    const grokModels = signIn.grok === true && pathname === "/v1/models";
+    if (grokModels) headers.delete("accept-encoding");
     const call = fetch((relay?.url ?? "http://localhost") + pathname + search, {
       unix: relay ? undefined : upstream, method: request.method, headers, body: typeof body === "string" ? body : request.body, redirect: "manual",
-      signal, timeout: false, decompress: false,
+      signal, timeout: false, decompress: grokModels,
     });
+    // Managed Grok Build connects here directly, bypassing the node's relay.
+    if (grokModels) {
+      const response = await call;
+      if (!response.ok) return response;
+      return new Response(grokModelCatalog(await response.text()), { headers: { "content-type": "application/json" } });
+    }
     // Grok and agy ask again after a 5xx. This question already counts as asked, so a 400 ends the turn instead.
     const ended = (error: unknown) => {
       if (signal.aborted) throw error;

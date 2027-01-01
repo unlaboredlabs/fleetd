@@ -1,0 +1,37 @@
+// Runs one test file under trace.c and says how it ended, how long it took and what it read of the repository.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import { anything, type Reads, readsOf, tracer } from "./trace.ts";
+
+export type Ran = { code: number; ms: number; output: string; reads?: Reads };
+
+/**
+ * `bun test <file>` in `<repo>/<suite>` with `env` and nothing else, traced; `bin`: a folder that lasts, for the tracer. Its two
+ * exceptions: "sudo", for tests that start it, which gives nobody root under a trace unless the tracer is root itself: then it
+ * is, and the tests are still ours. "untraced", for tests a trace slows too much or never keeps: what they read is anything, anywhere.
+ */
+export async function traced(repo: string, suite: string, file: string, env: Record<string, string>, bin: string, args: string[] = [], how?: "sudo" | "untraced"): Promise<Ran> {
+  const box = mkdtempSync(join(tmpdir(), "reuse-"));
+  try {
+    const out = join(box, "trace");
+    const sudo = how === "sudo";
+    const trace = how === "untraced" ? [] : [await tracer(bin), ...(sudo ? ["-u", userInfo().username] : []), repo, out];
+    // Neither sudo nor bash hands on the environment as it was given, so it is given again.
+    const given = ["env", "-i", ...Object.entries(env).map(([name, value]) => `${name}=${value}`)];
+    // What it says goes through a real pipe, as in any other job: a program that opens /dev/stderr itself would empty a file, and
+    // couldn't open what Bun makes for a child.
+    const start = performance.now();
+    const child = Bun.spawn(
+      ["bash", "-c", 'set -o pipefail; "$@" 2>&1 | cat', "bash", ...(sudo ? ["sudo", "-n"] : []), ...trace, ...given, process.execPath, "test", ...args, `./${file}`],
+      { cwd: join(repo, suite), env, stdin: "ignore", stdout: "pipe", stderr: "inherit" },
+    );
+    const output = await child.stdout.text();
+    const code = await child.exited;
+    const ms = performance.now() - start;
+    const reads = how === "untraced" ? anything() : readsOf(await Bun.file(out).text().catch(() => ""));
+    return { code, ms, output, ...(reads && { reads }) };
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+}

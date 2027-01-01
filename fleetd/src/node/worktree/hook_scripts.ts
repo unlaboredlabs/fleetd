@@ -82,7 +82,7 @@ case $refused in "fleetd: push refused: "*)
 esac
 [ -z "$input" ] || input="$input
 "
-printf '%s' "$input" | exec BENEATH pre-push "$@"
+printf '%s' "$input" 2>/dev/null | exec BENEATH pre-push "$@"
 `;
 
 /** The trailer hooks of the linked worktree whose git dir is `gitDir`: a `prepare-commit-msg` that adds

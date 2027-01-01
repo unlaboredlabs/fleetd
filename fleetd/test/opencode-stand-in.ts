@@ -61,6 +61,19 @@ const server = Bun.serve({
       failed = false;
       setTimeout(ask, 100);
     }
+    else if (path.endsWith("/prompt") && body.text.startsWith("shell:")) {
+      const result = JSON.parse(body.text.slice(6));
+      const plugin = (await import(join(home!, ".fleetd-opencode/.config/opencode/fleetd-shell/index.js"))).default;
+      const shell = { description: "", execute: async (..._args: unknown[]) => result };
+      await plugin.setup({ tool: { transform: (edit: Function) => edit({ update: (_: string, change: Function) => change(shell) }) } });
+      send("session.tool.input.started", { id: tool.id, name: "shell" });
+      try {
+        send("session.tool.success", { id: tool.id, ...await shell.execute({ command: "grep" }, {}) });
+      } catch (e) {
+        send("session.tool.failed", { id: tool.id, error: { message: (e as Error).message } });
+      }
+      send("session.execution.succeeded");
+    }
     else if (path.endsWith("/prompt") && !body.text.includes("hold")) {
       send("session.tool.input.started", { id: tool.id, name: "write" });
       send("session.tool.called", { id: tool.id, input: { path: "/work/a" } });

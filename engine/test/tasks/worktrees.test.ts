@@ -6,19 +6,22 @@
 // tried a night and then given up, the queued tasks of a closed order are cancelled, and each team's sweep is its own,
 // by its own days and zone. The node is fleetd's fake with sessions (./machine.ts). No `claude` runs, and the
 // clock is the test's.
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { Task } from "fleetd/contracts";
 import { CAP_BACKGROUND_UNTIL } from "fleetd/shared/node_link";
+import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
 import { addJob } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
+import { executors } from "../../src/tasks/executor/index.ts";
 import * as store from "../../src/tasks/executor/store.ts";
 import { stopsSettled } from "../../src/tasks/follow.ts";
 import { retriesSettled } from "../../src/tasks/retry.ts";
+import * as storage from "../../src/tasks/storage.ts";
 import { message, write } from "../../src/tasks/tasks.ts";
 import { MERGED, WORKTREES } from "../../src/tasks/worktrees.ts";
 import { starts } from "../../src/tasks/launch.ts";
-import { instance, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
+import { jobsUntil, project, type TestDb, stopTeamsCluster, beatAll, startPair } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, completed, type Machine, online, running, snapshot, settleTasks } from "./machine.ts";
 
@@ -110,6 +113,98 @@ async function saved(t: Awaited<ReturnType<typeof a>>, threadId: string, fields:
   await two.service.db.transaction(t.id, tx => write(tx, task));
   return task;
 }
+
+const old = new Date(NOW - 4 * 86_400_000).toISOString();
+
+async function sweep(t: Awaited<ReturnType<typeof a>>) {
+  await until(async () => (await t.nightly()).length, "the nightly sweep scheduled");
+  // The watchdog and task sweep can take both outside slots. Finish scheduling the night before
+  // making it due, then run through every page it queues for a subsequent round.
+  await jobsUntil(db, two, [WORKTREES]);
+  expect(await t.nightly()).toEqual([{ part: "closed", due: false }]);
+  await db.admin`update jobs set due_at = now() where team_id = ${t.id} and kind = ${WORKTREES}`;
+  await jobsUntil(db, two, [WORKTREES]);
+  expect(await t.nightly()).toEqual([{ part: "closed", due: false }]);
+}
+
+test.each(["lead", "person", "ci", "merge", "upstream", "timer", "monitor", "background", "message", "wake", "open", "approved", "helper"])(
+  "the nightly sweep leaves a four-day-old worktree until its wait ends (%s)",
+  async (kind) => {
+    const t = await a(`nightly-${kind}`);
+    const m = await online(t, 0, agent().answer);
+    try {
+      await live(t, two);
+      // The order belongs to devbox. Its agent runs on the hosted runner, which has no machine link.
+      using calls = spyOn(executors(two.service), "call").mockResolvedValue({ kind: "done" });
+      const { taskId } = await saved(t, kind, { endedAt: old, threadRef: { machineId: RUNNER_ID, threadId: kind } });
+      if (kind === "helper") await saved(t, "helper-idle", { state: "idle", helperOf: taskId });
+      await two.service.db.transaction(t.id, async tx => {
+        if (kind === "lead") await tx`insert into task_questions (task_id, question_id, asked_ms, question) values (${taskId}, 'q', ${NOW}, 'Which build?')`;
+        if (kind === "person") await tx`insert into requests (project_key, kind, state, created_ms, data)
+          values ('p1', 'approval', 'open', ${NOW}, '{"permission":{"threadId":"person"}}')`;
+        if (kind === "open" || kind === "approved") await tx`insert into requests (project_key, kind, state, created_ms, data)
+          values ('p1', 'approval', ${kind}, ${NOW}, ${{ taskGated: { taskId } }}::jsonb)`;
+        if (kind === "ci" || kind === "merge") await tx`insert into ci_waits (task_id, url, created_ms, merged)
+          values (${taskId}, 'https://github.com/acme/shop/pull/42', ${NOW}, ${kind === "merge" ? "" : null})`;
+        if (kind === "upstream") await tx`insert into changes (repo, pr_number, state, machine_id, project_id, train_order, data)
+          values ('acme/shop', 43, 'queued', 'devbox', 'p1', 1, ${{ taskId, after: ["https://github.com/acme/shop/pull/42"] }}::jsonb)`;
+        if (kind === "timer") await tx`insert into wakes (wake_id, created_by, client_request_id, machine_id, thread_id, state, data)
+          values ('later', 'human', 'ask', ${RUNNER_ID}, 'timer', 'active', '{}')`;
+        if (kind === "monitor" || kind === "background") {
+          const later = new Date(NOW + 1000).toISOString();
+          const data = kind === "background" ? { backgroundUntil: later } : { watchingUntil: later };
+          await tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data) values (${RUNNER_ID}, ${kind}, 'p1', '', ${data}::jsonb)`;
+        }
+        if (kind === "message") await tx`update tasks set pending_message = 'Please follow up' where thread_id = ${kind}`;
+        if (kind === "wake") await tx`update tasks set wake_due_ms = ${NOW + 1000} where thread_id = ${kind}`;
+      });
+      await sweep(t);
+      expect(calls).not.toHaveBeenCalled();
+      expect((await t.swept())[0]).toEqual([null, 0]);
+
+      await two.service.db.transaction(t.id, async tx => {
+        await tx`delete from task_questions where task_id = ${taskId}`;
+        await tx`update requests set state = 'ran' where project_key = 'p1'`;
+        await tx`delete from ci_waits where task_id = ${taskId}`;
+        await tx`update changes set state = 'merged' where pr_number = 43`;
+        await tx`delete from wakes where wake_id = 'later'`;
+        await tx`update tasks set pending_message = null, wake_due_ms = null where thread_id = ${kind}`;
+        await tx`delete from tasks where thread_id = 'helper-idle'`;
+      });
+      clock.at += 2000;
+      await sweep(t);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(calls.mock.calls[0]).toMatchObject([t.id, RUNNER_ID, "stop", { op: "stop", sessionId: kind, removeWorktree: true }, expect.any(Number)]);
+      expect(await t.worktree(taskId)).toBe("removed");
+    } finally {
+      m.node.close();
+    }
+  },
+);
+
+test("the nightly sweep removes finished worktrees, including a stale question after its order closed", async () => {
+  const t = await a("nightly-finished");
+  const m = await online(t, 0, agent().answer);
+  try {
+    await live(t, two);
+    await saved(t, "unread", { endedAt: old });
+    await saved(t, "finished", { endedAt: old });
+    const { taskId } = await saved(t, "question", { endedAt: old });
+    await two.service.db.transaction(t.id, tx => tx`update tasks set asked_ms = ${NOW} where thread_id = 'question'`);
+    {
+      using read = spyOn(storage, "releasable").mockRejectedValueOnce(new Error("waits unavailable"));
+      await sweep(t);
+    }
+    expect(removals(m)).toEqual(["finished"]);
+    expect((await t.swept())[0]).toEqual([null, 0]);
+    await two.service.db.transaction(t.id, tx => tx`update workstreams set state = 'done' where project_id = 'p1'`);
+    await sweep(t);
+    expect(removals(m)).toEqual(["finished", "unread", "question"]);
+    expect(await t.worktree(taskId)).toBe("removed");
+  } finally {
+    m.node.close();
+  }
+});
 
 test("a storage heartbeat reclaims a finished writer's worktree and scratch before the nightly sweep", async () => {
   const t = await a("storage");

@@ -6,6 +6,7 @@ import { Hub } from "../src/hub/api/hub.ts";
 import { type Caller, Registry } from "../src/hub/api/registry.ts";
 import { fakeNodePort, type Link } from "../src/hub/link/node_port.ts";
 import { getRow, hubBoxKey, hubBoxPublic, machinesOf, putRow, renewDue, renewNow } from "../src/hub/mcp_oauth/index.ts";
+import { discover as discoverOver } from "../src/hub/mcp_oauth/flow.ts";
 import { discover, discoverIfOffered } from "../src/hub/mcp_oauth/oauth.ts";
 import { registerLeadCalls } from "../src/hub/mcp_oauth/calls.ts";
 import { leadCalls, type LeadCaller } from "../src/hub/lead_calls/index.ts";
@@ -964,4 +965,26 @@ test("per-server OAuth lock renews distinct servers concurrently while serializi
   } finally {
     slow.stop(true);
   }
+});
+
+test("Context.dev waits for a member's sign-in even when it answers anonymously and advertises the origin", async () => {
+  const { call, hub, person } = lab();
+  const url = "https://mcp.context.dev/mcp";
+  const member = { ...person, grants: [{ role: "operate" as const, machines: "*" as const }] };
+  const roles = { lead: true, writers: true, reviewers: true };
+  const saved = await call("mcp_server_set", { scope: team, name: "research", enabled: true, roles, transport: { type: "http", url } }, member);
+  expect(saved.server).toMatchObject({ oauth: { status: "signed_out" }, connectedBy: person.person!.personId });
+  expect(mcpServers(hub).sessionConfig({ machineId: "lab", projectId: "p1" }).servers).toEqual([]);
+
+  const issuer = new URL(url).origin;
+  const found = await discoverOver(url, false, {
+    version: "1",
+    http: async (at) => {
+      if (at === url) return Response.json({ result: {} });
+      if (at === `${issuer}/.well-known/oauth-protected-resource`) return Response.json({ resource: issuer, authorization_servers: [issuer] });
+      if (at === `${issuer}/.well-known/oauth-authorization-server`) return Response.json({ authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token` });
+      return new Response(null, { status: 404 });
+    },
+  });
+  expect(found.resource).toBe(issuer);
 });

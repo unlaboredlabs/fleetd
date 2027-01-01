@@ -22,7 +22,7 @@
 // A path that both made the same isn't refused, but the place still has a change there that the sender hadn't seen, and
 // refuses the next one made without it. A folder that went there and was made again counts as removed. Nothing is taken
 // in a file that stays.
-import { BadMessage, LIMITS, list, oneOf, record, whole, yes } from "./wire.ts";
+import { BadMessage, LIMITS, list, maybe, oneOf, record, whole, yes } from "./wire.ts";
 
 /** Who owns the files. The computer does from the saved `begin` of an operation there until its end is saved with
  * all its lots, or, if it `left` something, until the computer says that is gone. The record holds these facts and
@@ -76,6 +76,8 @@ export type Lot = {
   /** From 0. Piece 0 begins the lot anew. */
   piece: number;
   last: boolean;
+  /** True only for a fresh disk's first replay, before any agent has run on it. */
+  initial?: boolean;
   entries: Entry[];
 };
 
@@ -91,7 +93,13 @@ export type Got = {
   /** Paths of the lot that meet a change a place made in a lot of its own past `seen`, or since: they stay as they are
    * there. Our side refuses none. */
   refused: string[];
+  /** With the last piece of the answer to a new disk's first lot: where its time went, for our log. */
+  spent?: Spent;
 };
+
+/** From a lot's first piece to its answer, in milliseconds, and the machine it was on: its processors' time in the
+ * place's program, with nothing to do but wait for the disk, and given to others by their host. */
+export type Spent = { entries: number; ms: number; program: number; disk: number; stolen: number; processors: number; places: number };
 
 /** Whether two changes, one of each side, can't both stand: they are of one path, or one is in a folder that the other
  * removed or put something else in the place of. The caller leaves out two that made the same of a path. */
@@ -110,7 +118,7 @@ const PATH_BYTES = 4_096;
 const text = new TextEncoder();
 
 /** The pieces of an answer, each within LIMITS however many paths were refused. */
-export function* answer({ no, after }: Pick<Lot, "no" | "after">, refused: readonly string[]): Generator<Got> {
+export function* answer({ no, after }: Pick<Lot, "no" | "after">, refused: readonly string[], spent?: Spent): Generator<Got> {
   let piece = 0;
   let some: string[] = [];
   let size = 0;
@@ -124,7 +132,7 @@ export function* answer({ no, after }: Pick<Lot, "no" | "after">, refused: reado
     some.push(path);
     size += more;
   }
-  yield { t: "got", no, after, piece, last: true, refused: some };
+  yield { t: "got", no, after, piece, last: true, refused: some, ...(spent && { spent }) };
 }
 
 /** Paths as an agent is told of them: LIMITS.names at most. Where there are more, a folder stands for those in it. */
@@ -174,10 +182,16 @@ export function lot(m: Record<string, unknown>, data: Uint8Array): Lot {
   const entries = list(m.entries, "entries", entry);
   if (entries.reduce((sum, e) => sum + e.size, 0) !== data.length) throw new BadMessage("a lot whose sizes aren't its data's");
   const no = whole(m.no, "no", 1);
-  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), entries };
+  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), ...maybe(m, "initial", yes), entries };
 }
 
 export function got(m: Record<string, unknown>): Got {
   const no = whole(m.no, "no", 1);
-  return { t: "got", no, after: whole(m.after, "after", 0, no - 1), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), refused: list(m.refused, "refused", path) };
+  return { t: "got", no, after: whole(m.after, "after", 0, no - 1), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), refused: list(m.refused, "refused", path), ...maybe(m, "spent", spent) };
+}
+
+function spent(v: unknown, what: string): Spent {
+  const of = record(v, what);
+  const n = (key: keyof Spent) => whole(of[key], `${what}.${key}`);
+  return { entries: n("entries"), ms: n("ms"), program: n("program"), disk: n("disk"), stolen: n("stolen"), processors: n("processors"), places: n("places") };
 }

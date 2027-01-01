@@ -1,11 +1,13 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import dns from "node:dns/promises";
 import { modelGone } from "../../src/hub/connections/rules.ts";
+import { failureClass } from "../../src/hub/executor/shell_mapper.ts";
+import { modelDoor } from "../../src/managed/driver/model.ts";
 import { Masker } from "../../src/node/mask.ts";
 import { opencodeRelay, SHORT_WAIT_MS } from "../../src/node/runner/host/opencode_relay.ts";
 import { REFUSED } from "../../src/node/runner/opencode_spec.ts";
 import { KIND_PATH, KINDS, saysDollars, type SessionConnection } from "../../src/shared/connections.ts";
-import type { RunUsage } from "../../src/shared/sessions.ts";
+import { MANAGED_STEP, type RunUsage } from "../../src/shared/sessions.ts";
 import { type EndpointKind, fakeEndpoint, type Reply } from "./fake-endpoint.ts";
 
 const KEY = "sk-marked-key-0123456789";
@@ -348,6 +350,22 @@ const hosted = { hostedRelay: true, auth: { kind: "key", key: KEY } };
 const managed = { ...hosted, managed: true };
 
 const cutThenDone = (n: number): Reply => n === 1 ? { lines: ['{"type":"content_block_delta","delta":{"text":"half"}}'] } : { text: "done" };
+
+test("managed OpenCode preserves the model bridge's JSON 502 for the host", async () => {
+  const bridge = modelDoor(undefined, "missing-" + crypto.randomUUID(), { header: "authorization", value: "Bearer " + KEY },
+    () => ({ send: Promise.resolve(true), saved: Promise.resolve("saved") }));
+  done.push(() => void bridge.stop(true));
+  const connection = at(`http://127.0.0.1:${bridge.port}/x`, "responses");
+  const relay = opencodeRelay({ connection, auth: { kind: "key", key: KEY }, hostedRelay: true, managed: true });
+  done.push(relay.stop);
+  const response = await fetch(relay.url + "/responses", {
+    method: "POST", headers: { authorization: "Bearer " + relay.token }, body: JSON.stringify({ model: connection.model.id, input: "hi" }),
+  });
+  expect(response.status).toBe(400);
+  const failure = relay.failure()!;
+  expect(failure).toMatchObject({ class: "overloaded", message: MANAGED_STEP, apiStatus: 502 });
+  expect(failureClass(failure.class, failure.message)).toBe("managed");
+});
 
 test("after a cut only the service can retry a managed OpenCode step", async () => {
   const { ep, relay, post } = setup("messages", cutThenDone, { spec: managed });

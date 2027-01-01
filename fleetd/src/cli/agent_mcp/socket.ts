@@ -86,7 +86,8 @@ const CONNECT_WAIT_MS = 20_000;
 const CONNECT_RETRY_MS = 250;
 /** Why a call failed when no node listened within CONNECT_WAIT_MS. */
 export const NODE_RESTARTING = "fleetd is restarting; try again";
-const CUT_WORDS = "the fleetd node closed the connection without answering — try again shortly";
+/** Why a call failed when its connection closed before the answer: it may have run. */
+export const CUT_WORDS = "the fleetd node closed the connection without answering — try again shortly";
 
 /** Whether `frame` may be sent again after a cut: a lead call with its own id, which the hub answers once
  * (../../shared/lead_once.ts). Never a browser call or `mac`, which the node answers itself and would run again. */

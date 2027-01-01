@@ -24,8 +24,8 @@ You can also set it from a terminal after `fleetd login`: `fleetd project set <m
 ### When you merge {#people-merge}
 
 - fleetd's reviewer still reviews each PR, and problems go back to the agent that wrote it.
-- Once a PR is reviewed and green, the chat says so, once, with a **Merge** button. The PR has the same button under
-  **Shipping**, in **Needs a look**.
+- Once a PR is reviewed and green, the chat says so, once: what is different for you, in its agent's plain words,
+  then its name and a **Merge** button. The PR has the same button under **Shipping**, in **Needs a look**.
 - Press **Merge** and the merge train merges it for you, with its usual checks. New work on the PR waits for you again.
 - Anyone who can give the bot work can merge. A viewer gets a link to the PR on GitHub instead.
 - While it waits, fleetd brings it up to date with the base branch at most once an hour.
@@ -67,8 +67,8 @@ While fleetd merges, each bot also picks how the train merges, under **Rules ›
 
 - **Test, then merge** (the default): ready PRs merge in groups of up to 8. CI runs on their combined code first, so
   main stays green. If a group fails, its PRs go one at a time.
-- **Merge, then verify**: each PR merges as soon as its own CI passes on the latest main, up to 4 at a time. If main
-  then goes red, fleetd finds the PR that broke it and reverts it.
+- **Merge, then verify**: each PR merges on its own green checks, up to 4 at a time.
+  If main then goes red, fleetd finds the PR that broke it and reverts it.
 
 In **Test, then merge**, a PR someone merges by hand on GitHub just as fleetd merges can leave main with code no CI
 ran on. fleetd notices: it watches main's CI on that merge as it does in **Merge, then verify**, and reverts the
@@ -82,8 +82,9 @@ changes it for all of them. Who merges stays each bot's own, and a `hold` label 
 
 ### Merge, then verify {#verify}
 
-1. fleetd updates the PR with the latest main and waits for its CI.
-2. It merges the moment CI passes.
+1. fleetd updates the PR with the latest main before its review, and its CI runs beside the review.
+2. If main has moved and 30 minutes have passed since the initial update by the time the PR can merge,
+   fleetd updates it once more. It waits for the new commit’s checks even if they take longer than 30 minutes.
 3. It then watches main's own CI.
 
 When a check fails on main, fleetd re-runs the failed jobs of its run once. If it passes, it was flaky and nothing
@@ -112,9 +113,15 @@ offers repo admins a button to turn just that rule off.
 The train merges only into the repo's default branch. A PR that targets another branch can be reviewed, but waits
 until it targets the default branch. For a stack, the train retargets each PR once the one below it lands.
 
-1. **Review.** A fresh reviewer agent reads the PR. Blocking problems go back to the agent that wrote it.
-2. **Update.** fleetd brings the PR up to date with its base branch.
-3. **CI.** It waits for the repo's checks. A failed check is re-run once, to rule out a flaky test.
+1. **Update.** When a PR joins or its agent pushes a fix, fleetd brings the branch up to date if needed.
+   If workflows read PR labels, the PR changes workflow files, or fleetd can’t tell, it waits until after review
+   to label and update the branch. That way jobs see the label when the branch updates. A migration that needs
+   checking against the original branch point also waits until after review.
+2. **Review and CI, side by side.** A fresh reviewer agent reads the PR while the repo's checks run on the same commit.
+   Blocking problems go back to the agent that wrote it.
+3. **Checks.** It waits for the checks that still run. A failed check is re-run once, to rule out a flaky test. The PR
+   gets another update when main moves in **Test, then merge**, or once after 30 minutes if main moved in **Merge, then verify**.
+   A branch rule that requires the latest main still applies in either mode.
 4. **Merge.** It posts the `fleetd/train` status and squash-merges.
 
 Conflicts and red CI go back to the agent that wrote the PR. A pushed fix goes back in line by itself.

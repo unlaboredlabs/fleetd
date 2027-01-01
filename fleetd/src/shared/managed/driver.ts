@@ -13,10 +13,6 @@ import { folder } from "./files.ts";
 import { type Command, command, type Follow, type Gate, type Input, keeperward, type Outcome, outcome, type Output, placeward, type Refused, type Resize, type Saved, type Signal, type Taken, type Unknown } from "./operation.ts";
 import { LIMITS, list, maybe, noData, oneOf, protocol, string, unknownMessage, whole, yes } from "./wire.ts";
 
-/** What the program is told when its step couldn't be saved or its model call never got through us. Its error, and so the
- * reason a person reads, holds these words: it was ours, not the model provider's. */
-export const NOT_FORWARDED = "Could not save this step or reach the model.";
-
 /** The first word on the link, and nothing else counts before its `ready`. One of another protocol is `refused`. */
 export type DriverHello = {
   t: "hello";
@@ -50,7 +46,9 @@ export type Asked = Command & {
   by?: "program";
 };
 
-export type Serviceward = DriverHello | Talk | Asked | Follow | Input | Signal | Resize | Saved | Gate;
+/** Stop and Send now can finish once the command and its edits are saved. The copy to the box
+ * may still be running. Only the interrupted turn's gates may pass it. Repeat the flag on reconnect. */
+export type Serviceward = DriverHello | Talk | Asked | Input | Resize | Saved | ((Follow | Signal | Gate) & { interrupted?: true });
 
 /** Some of the saved conversation, which comes as the data: pieces in order from hello's `have`, or 0, before `ready`. */
 export type Told = { t: "talk"; at: number };
@@ -109,12 +107,15 @@ export function serviceward(m: Record<string, unknown>, data: Uint8Array): Servi
         ...maybe(m, "by", (v, what) => oneOf(v, ["program"], what)),
       };
     case "follow":
-    case "input":
     case "signal":
+    case "gate": {
+      const message = placeward(m, data) as Follow | Signal | Gate;
+      return m.interrupted === true ? { ...message, interrupted: true } : message;
+    }
+    case "input":
     case "resize":
     case "saved":
-    case "gate":
-      return placeward(m, data) as Exclude<Serviceward, DriverHello | Talk | Asked>;
+      return placeward(m, data) as Input | Resize | Saved;
     default:
       return unknownMessage(m.t);
   }

@@ -10,11 +10,12 @@ name: CI
 # desktop QA, the packed mac app, the iOS simulator app) runs nightly in mac.yml (Nightly), and before each release;
 # the iOS simulator build also on its own in a manual run of mac.yml with `only: ios`.
 #
-# Each job has its own scope: one whose paths didn't change reports success at once (fleetd, desktop) or is skipped
-# (the phone app's), so its check reports on every PR and a check that never comes never holds one. On a push to main
-# every job runs in full: the merge train checks each merge on main's own run, bisecting and reverting a red one, and
-# edge.yml builds only a main commit whose run passed, so no job may pass there without running. All but the iOS
-# build, which keeps its scope on main too: half an hour of it on every merge would hold every edge build that long.
+# Scope says which jobs run: those that haven't passed before on the same files (fleetd/scripts/reuse/).
+# The others are skipped, which passes, and the checks that gather several jobs (fleetd, desktop, desktop-budgets, qa)
+# report either way, so a check that never comes holds no PR. So on a push to main: the merge
+# train checks each merge on main's own run, bisecting and reverting a red one, and edge.yml builds only a main
+# commit whose run passed. What the merged pull request's run passed on the same files isn't run again there. The iOS
+# build keeps its narrower scope on main too: half an hour of it on every merge would hold every edge build that long.
 
 on:
   pull_request:
@@ -22,6 +23,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Each night's run of it all with no kept result taken (fresh.yml).
+  workflow_call:
+    inputs:
+      fresh:
+        type: boolean
+        default: false
 
 # A newer push to a PR cancels its running CI. Runs on main and on the merge train's batch PR (<prefix>train/batch) are
 # never cancelled: each gets a group of its own.
@@ -43,67 +50,40 @@ jobs:
     # makes the native project, then gradle builds it. Signed builds are mobile-release.yml's, by hand, and the iOS
     # simulator build is mac.yml's (Nightly); nothing here reads a secret.
     #
-    # Whether the app's checks and the Android build have work: each needs this job and is skipped (which passes,
-    # required or not) when the paths didn't change: app/mobile, the desktop modules the app imports
-    # (app/mobile/src/desktop.ts), and site/cloudflare/worker.mjs, whose update route the checks test. A manual run builds
-    # everything. The iOS build (`ios`, main's only) has a narrower scope of its own, kept on main.
+    # A manual run builds everything. The iOS build (`ios`, main's only) has a narrower scope of its own, kept on main.
+    #
+    # Of the jobs, and of fleetd's and the engine's test files, those run that no kept result holds for: a job
+    # that passed on the same files, a test file that passed on everything it read, byte for byte, has nothing new to say
+    # (fleetd/scripts/reuse/). The results main keeps are in GitHub's cache, which only main's own runs can write for
+    # others; a pull request's own are its artifacts, taken only from runs of this repository's branches, never a fork's. So
+    # main runs nothing on the tree its pull request passed on. The variable TEST_REUSE=off runs everything, as fresh.yml
+    # does each night and as a run by hand does. The Android build alone goes by no kept result on a pull request: it
+    # runs when the pull request changes a file it uses.
     name: Scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      fleetd: ${{ steps.fleetd.outputs.run }}
-      engine: ${{ steps.engine.outputs.run }}
-      desktop: ${{ steps.desktop.outputs.run }}
-      screens: ${{ steps.desktop.outputs.screens }}
+      tests: ${{ steps.plan.outputs.tests }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+      computer: ${{ steps.plan.outputs.computer }}
+      kept: ${{ steps.kept.outcome == 'success' }}
       split: ${{ steps.desktop.outputs.only }}
-      app: ${{ steps.scope.outputs.app }}
       ios: ${{ steps.scope.outputs.ios }}
+    env:
+      PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - id: fleetd
-        run: .github/fleetd-scope.sh
-      - id: engine
-        # The app files it reads: what the apps share, and the two screens' code its tests hold the service against, with
-        # what those import (engine/test/ci_scope.test.ts fails when one is left out).
-        run: >-
-          .github/fleetd-scope.sh engine app/desktop/src/shared
-          app/desktop/src/renderer/src/data/effects.ts
-          app/desktop/src/renderer/screens/prs/listModel.ts
-          app/desktop/src/renderer/screens/prs/words.ts
-          app/desktop/src/renderer/screens/prs/councilWords.ts
-          app/desktop/src/renderer/screens/train/model.ts
-          app/desktop/src/renderer/ui/primitives/profiles.ts
-          app/desktop/src/renderer/ui/primitives/roles.ts
       - id: desktop
         run: |
-          run=true
           base=$(git rev-parse -q --verify HEAD^1 || true)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          # The hub's feature list and default prompts are read by the app's tests and fixtures.
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml .github/desktop-lint.mjs \
-            fleetd/src/hub/app_ws/server.ts fleetd/src/hub/prompts/defaults; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          screens=false
           only=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            screens=true
-            if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/desktop-qa.yml '.github/desktop-screen*'; then
-              screens=false
-            elif [ -n "$base" ] && git diff --quiet "$base" HEAD -- . ':(exclude)app/desktop'; then
-              only=true
-            fi
-          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$base" ] && git diff --quiet "$base" HEAD -- . ':(exclude)app/desktop'; then only=true; fi
           echo "only=$only" >> "$GITHUB_OUTPUT"
-          echo "screens=$screens" >> "$GITHUB_OUTPUT"
       - id: scope
         env:
           BEFORE: ${{ github.event.before }}
@@ -139,63 +119,80 @@ jobs:
               if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then base=$BEFORE; fi
             fi
             scope ios "mobile (ios build)" "${ios_paths[@]}"
-            # Main builds everything else: a merge is checked on main's own run, and edge builds only a commit it passed.
-            base=
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             scope ios "mobile (ios build)" "${ios_paths[@]}"
           else
             echo "ios=false" | tee -a "$GITHUB_OUTPUT"
           fi
-          scope app "mobile" app/mobile .github/actions/mobile-android app/desktop/src/shared app/desktop/src/renderer/src/data/chat.ts \
-            app/desktop/src/renderer/src/data/chat-contract.ts \
-            app/desktop/src/renderer/screens/updates/model.ts app/desktop/src/renderer/screens/updates/flow.ts \
-            app/desktop/src/renderer/screens/projects/source.ts app/desktop/src/renderer/screens/projects/discovery.ts \
-            app/desktop/src/renderer/screens/projects/flow.ts app/desktop/src/renderer/screens/projects/contracts.ts \
-            app/desktop/src/renderer/screens/gitHosts/model.ts \
-            app/desktop/src/renderer/screens/settings/profilesModel.ts app/desktop/src/renderer/screens/settings/projectModel.ts \
-            site/cloudflare/worker.mjs site/cloudflare/download-mac.mjs
+      - name: Hub migrations only add new files, after the base's, none repeating another
+        # Here, as no kept result can answer it: it is about the base as well. Against the merge commit's own first parent,
+        # the base it was built on (the train's batch PR's too): a fresh fetch of the base branch could hold migrations
+        # main landed after the merge, which the PR seems to remove.
+        if: github.event_name == 'pull_request'
+        run: node .github/migrations-check.mjs HEAD^1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-none
+          restore-keys: fleetd-passes-
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_REUSE: ${{ (inputs.fresh || github.event_name == 'workflow_dispatch') && 'off' || vars.TEST_REUSE }}
+          # Main's pushes have a run of their own for the screens (desktop-qa.yml).
+          JOBS: >-
+            site fleetd-build fleetd-binary desktop desktop-packaged desktop-mac-layout mobile android
+            ${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens' || '' }}
+        run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.run_attempt == 1
+        with:
+          path: ${{ runner.temp }}/${{ env.PASSES }}-0
+          archive: false
+          retention-days: 7
+      # Main has nothing to run: what it took over is kept here, where `keep` would hold the run's end for a job of its own.
+      - id: kept
+        if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && steps.plan.outputs.tests == '[]' && steps.plan.outputs.jobs == '[]'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLANNED: ${{ steps.plan.outputs.tests }}
+        run: bun fleetd/scripts/reuse/keep.ts "$RUNNER_TEMP/store.gz"
+      - if: steps.kept.outcome == 'success'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-${{ github.run_id }}
 
   fleetd-build:
-    # fleetd itself (fleetd/: the hub, the node and the CLI, in TypeScript on Bun), all but its tests: its generated
-    # files and the docs pages made from the code, the hub migrations, the type check with tsc-rs, the `bun build
-    # --compile` binary run end to end, and the factory lab's scenarios on that binary. Its tests run beside it, in
-    # fleetd-tests' shards, and the `fleetd` check below passes when both have. Only when something it reads changed
-    # (.github/fleetd-scope.sh); otherwise it is skipped. Main always runs it in full.
+    # fleetd's and the engine's code, checked without running their tests: the generated files and the docs pages made from the
+    # code, both type checks, the hub migrations on an old SQLite, and the pinned OpenCode. The compiled program is checked beside it, in
+    # fleetd-binary, and the tests in fleetd-tests' jobs; the `fleetd` check below passes when all have. Only when
+    # it hasn't passed on the same files (fleetd/scripts/reuse/jobs.ts); otherwise it is skipped.
     name: fleetd build
     needs: scope
-    if: needs.scope.outputs.fleetd == 'true'
+    if: contains(needs.scope.outputs.jobs, '"fleetd-build"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
         working-directory: fleetd
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
         with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: tests/lab/package-lock.json
+          job: fleetd-build
+          computer: ${{ needs.scope.outputs.computer }}
       # tsc-rs comes from npm, pinned in bun.lock (its native binary is the @tsc-rs/<platform> package).
       - run: bun install --frozen-lockfile
-      - name: Hub migrations only add new files, after the base's, none repeating another
-        if: github.event_name == 'pull_request'
-        working-directory: ${{ github.workspace }}
-        # Against the merge commit's own first parent, the base it was built on (the train's batch PR's too): a fresh
-        # fetch of the base branch could hold migrations main landed after the merge, which the PR seems to remove.
-        run: node .github/migrations-check.mjs HEAD^1
       - name: Generated files are current (migrations, docs pages, setup steps)
         run: bun run gen:check
       # A Mac hub migrates on macOS's own SQLite (Bun's there), years older than Bun's on Linux: every migration from an
       # empty database on the oldest one fleetd supports (OLDEST_SQLITE), its sqlite3 built from sqlite.org's source.
       - name: SQLite build for the migrations on the oldest SQLite
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/old-sqlite
           key: old-sqlite-${{ hashFiles('fleetd/scripts/old-sqlite-check.ts') }}
@@ -203,9 +200,49 @@ jobs:
         env:
           FLEETD_OLD_SQLITE_DIR: ${{ runner.temp }}/old-sqlite
         run: bun scripts/old-sqlite-check.ts
-      # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag.
-      - name: Type check (tsc-rs, tsc)
-        run: bun run typecheck
+      # tsc-rs, then TypeScript's own tsc (about 10 s more): tsc-rs let type errors through that tsc and editors flag. fleetd's
+      # and the engine's side by side; the engine's words are printed once fleetd's are.
+      - name: Type checks of fleetd and the engine (tsc-rs, tsc)
+        run: |
+          (cd ../engine && ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json) > "$RUNNER_TEMP/engine-types" 2>&1 &
+          fleetd=0; bun run typecheck || fleetd=$?
+          engine=0; wait $! || engine=$?
+          echo "The engine:"; cat "$RUNNER_TEMP/engine-types"
+          [ "$fleetd" = 0 ] && [ "$engine" = 0 ]
+      # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
+      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. And it goes on
+      # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
+      # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
+      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
+        run: |
+          bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
+          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
+
+  fleetd-binary:
+    # fleetd as people run it: the `bun build --compile` binary run end to end, the factory lab's scenarios on it, and the
+    # pinned agent-browser. The same scope as fleetd-build's.
+    name: fleetd binary
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"fleetd-binary"')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fleetd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
+        with:
+          job: fleetd-binary
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/lab/package-lock.json
+      - run: bun install --frozen-lockfile
       - run: bun run compile
       - name: The binary end to end
         run: bun run smoke
@@ -224,16 +261,6 @@ jobs:
           "$bin" --version | grep -F "$version"
           FLEETD_TEST_AGENT_BROWSER="$bin" FLEETD_TEST_CHROME="$(command -v google-chrome)" FLEETD_REQUIRE_AGENT_BROWSER=1 \
             bun test test/agent-browser-shapes.test.ts
-      # The pinned OpenCode (opencode_release.ts, fetched and checked by its sums as a node does) started in a repo, a
-      # home and an environment that each bring settings, plugins and keys of their own: none of it is loaded. And it goes on
-      # with a conversation OpenCode 1.19.6 began, and keeps a command in the foreground. The live tests that hold when the pin moves; the file's others take a
-      # minute and are run by hand (docs/CONTRIBUTING.md). A name that matches no test fails the step.
-      - name: The pinned OpenCode loads nothing of a repo's, a home's or the environment's own, opens older conversations and keeps commands in the foreground
-        run: |
-          bin="$(bun -e 'import { ensure } from "./src/node/runner/opencode.ts"; console.log(await ensure(process.argv[1]))' "$RUNNER_TEMP/opencode")"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "nothing in a hostile repo, home or environment is loaded"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a conversation begun on OpenCode 1.19.6 goes on"
-          OPENCODE_TEST_BIN="$bin" bun test test/node/opencode_live.test.ts -t "a command keeps its turn until it ends"
       - run: npm ci --prefix tests/lab --no-audit --no-fund
         working-directory: ${{ github.workspace }}
       - name: Lab scenarios on a project that isn't fleetd
@@ -246,7 +273,7 @@ jobs:
           FLEETD_BIN: ${{ github.workspace }}/fleetd/dist/fleetd
           FLEETD_FACTORY_DIR: ${{ runner.temp }}/factory
       - if: failure() && steps.lab.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lab-factory-logs
           path: ${{ runner.temp }}/factory/*/logs/
@@ -254,106 +281,154 @@ jobs:
           retention-days: 14
 
   fleetd-tests:
-    # fleetd's tests (bun test), a third of the files on each of three runners side by side: one runner's 4 cores took
-    # 5-6 minutes for them all. Each shard's files by their time in fleetd/test/timings.json (`bun test
-    # --update-timings` remakes it), the slowest first; a worker per runner core, each test file in a fresh process of
-    # its own (--parallel implies --isolate). The same scope as fleetd-build's.
-    name: fleetd tests (${{ matrix.shard }}/3)
+    # The test files the plan names, fleetd's and the engine's (each of those twice: with one team in every database, and with
+    # two, where a neighbour's rows must stay as they were), four at once, each in a process of its own on a network that
+    # leads nowhere: what a test reads is traced, and a result that hung on another computer could never be kept.
+    name: fleetd tests (${{ matrix.part }})
     needs: scope
-    if: needs.scope.outputs.fleetd == 'true'
+    if: needs.scope.outputs.tests != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-    defaults:
-      run:
-        working-directory: fleetd
+        include: ${{ fromJSON(needs.scope.outputs.tests) }}
+    env:
+      PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - run: bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json
-
-  fleetd-engine:
-    # The engine (engine/: the service on Postgres) with the parts of fleetd it imports: its type check, and its tests on
-    # a Postgres of their own, once with one team in every database and once with two, where a neighbour's rows must stay
-    # as they were, each split over three runners by the files' times in engine/test/timings.json, the slowest first. Runs
-    # when engine/, something fleetd-build reads or an app file the engine reads changed.
-    name: fleetd engine (teams ${{ matrix.teams }}, ${{ matrix.shard }}/3)
-    needs: scope
-    if: needs.scope.outputs.engine == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        teams: [1, 2]
-        shard: [1, 2, 3]
-    defaults:
-      run:
-        working-directory: engine
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
         working-directory: fleetd
-      - name: Type check (tsc-rs, tsc)
-        if: matrix.teams == 1 && matrix.shard == 1
-        run: ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json && ../fleetd/node_modules/.bin/tsc -p tsconfig.json
+      # Both packages by the version Ubuntu 26.04 came with, which its archive keeps: a kept result holds for these lines, and
+      # apt's newest would change under it. They fit the runner's image, so a new image has them fetched again.
+      - id: image
+        if: matrix.engine
+        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: PgBouncer's packages, kept between runs
+        if: matrix.engine
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/fleetd/pgbouncer
+          key: engine-pgbouncer-1.25.1-1-${{ runner.arch }}-${{ steps.image.outputs.name }}
       - name: PgBouncer
-        run: sudo apt-get -qq update && sudo apt-get -qq install -y --no-install-recommends pgbouncer
+        if: matrix.engine
+        run: |
+          debs="$HOME/.cache/fleetd/pgbouncer"
+          if ! ls "$debs"/*.deb; then
+            mkdir -p "$debs"
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends --download-only -o Dir::Cache::archives="$debs" pgbouncer=1.25.1-1 libevent-2.1-7t64=2.1.12-stable-10build2
+            sudo rm -rf "$debs/partial" "$debs/lock"
+          fi
+          sudo dpkg -i "$debs"/*.deb
       # engine/src/self_hosted/postgres_program.ts fetches it once, checked by its sum.
       - name: The tests' Postgres, kept between runs
-        uses: actions/cache@v5
+        if: matrix.engine
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/fleetd/postgres
           key: engine-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/src/self_hosted/postgres_program.ts') }}
+      - if: matrix.engine
+        run: bun -e 'import { build, postgres } from "./engine/scripts/testdb.ts"; await postgres(build())'
       - name: Tests
         env:
-          ENGINE_TEAMS: ${{ matrix.teams }}
-        run: bun scripts/testdb.ts -- bun test --parallel=4 --shard=${{ matrix.shard }}/3 --timings=test/timings.json --timeout=20000
+          TESTS: ${{ matrix.names }}
+        run: |
+          sudo ip netns add tests
+          sudo ip -n tests link set lo up
+          sudo ip -n tests link add eth0 type dummy
+          sudo ip -n tests addr add 10.99.0.2/24 dev eth0
+          sudo ip -n tests link set eth0 up
+          # sudo keeps none of the environment: what tests.ts and the tests need of it (suites.ts) is given again.
+          given=()
+          for name in TESTS RUNNER_TEMP ImageOS ImageVersion PATH HOME USER LOGNAME SHELL LANG LC_ALL XDG_RUNTIME_DIR XDG_CACHE_HOME CI GITHUB_ACTIONS; do
+            [ -z "${!name+set}" ] || given+=("$name=${!name}")
+          done
+          sudo nsenter --net=/run/netns/tests setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups env "${given[@]}" \
+            bun fleetd/scripts/reuse/tests.ts "$RUNNER_TEMP/$PASSES-${{ matrix.part }}"
+      # Only a first try's: a test that passes when it is run again has failed on the same code.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.run_attempt == 1 }}
+        with:
+          path: ${{ runner.temp }}/${{ env.PASSES }}-${{ matrix.part }}
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 7
+
+  fleetd-keep:
+    # Main's results, for every later run: written on main alone, here or by Scope when it started nothing. The nightly run's too: a file that
+    # fails there on inputs it once passed on runs every time from then on, until one of them changes.
+    name: fleetd keep
+    needs: [scope, fleetd-build, fleetd-binary, fleetd-tests, site, desktop-parts, screens, desktop-packaged, desktop-budgets-plan, desktop-budgets-parts, desktop-mac-layout, mobile, android]
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' && github.run_attempt == 1 && github.ref == 'refs/heads/main'
+      && (needs.scope.outputs.kept != 'true' || needs.desktop-budgets-parts.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-none
+          restore-keys: fleetd-passes-
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLANNED: ${{ needs.scope.outputs.tests }}
+        run: bun fleetd/scripts/reuse/keep.ts "$RUNNER_TEMP/store.gz"
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-${{ github.run_id }}-all
 
   fleetd:
-    needs: [scope, fleetd-build, fleetd-engine, fleetd-tests]
+    # fleetd's check: passes when fleetd-build, fleetd-binary and every job of fleetd-tests passed, or had nothing to start.
+    # main's required check, and one of .fleetd/train.json's fastChecks, so the train waits for it on each PR and batch:
+    # rename all three in one PR.
+    needs: [scope, fleetd-build, fleetd-binary, fleetd-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
-          FLEETD: ${{ needs.scope.outputs.fleetd }}
-          ENGINE: ${{ needs.scope.outputs.engine }}
-          BUILD: ${{ needs.fleetd-build.result }}
-          TESTS: ${{ needs.fleetd-tests.result }}
-          TEAMS: ${{ needs.fleetd-engine.result }}
+          BUILD: ${{ contains(needs.scope.outputs.jobs, '"fleetd-build"') }}:${{ needs.fleetd-build.result }}
+          BINARY: ${{ contains(needs.scope.outputs.jobs, '"fleetd-binary"') }}:${{ needs.fleetd-binary.result }}
+          TESTS: ${{ needs.scope.outputs.tests }}:${{ needs.fleetd-tests.result }}
         run: |
+          echo "scope: $SCOPE; fleetd build: $BUILD; fleetd binary: $BINARY; fleetd tests: ${TESTS##*:}"
           test "$SCOPE" = success
-          case "$FLEETD:$BUILD:$TESTS" in true:success:success|false:skipped:skipped) ;; *) exit 1 ;; esac
-          case "$ENGINE:$TEAMS" in true:success|false:skipped) ;; *) exit 1 ;; esac
+          for job in "$BUILD" "$BINARY"; do case "$job" in true:success|false:skipped) ;; *) exit 1 ;; esac; done
+          case "$TESTS" in "[]:skipped"|"[{"*:success) ;; *) exit 1 ;; esac
 
   site:
     # fleetd.sh may only mention what fleetd has. Check for stale terms and unknown commands; `/` is the
     # landing page for a browser and install.sh for curl; every link on the site and its built docs resolves; no tracked
     # file names a maintainer's own machine, login or home directory; nothing a person reads names the supplier of
     # fleetd's computers (.github/supplier-check.mjs); and the landing page fits every width.
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"site"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
+        with:
+          job: site
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -362,10 +437,6 @@ jobs:
         run: |
           npm ci --prefix docs/site --no-audit --no-fund
           npm run build --prefix docs/site
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          # As the fleetd job's.
-          bun-version: 1.4.3
       - name: fleetd help
         # From source: the commands the site may name are the ones this tree's `fleetd help` lists.
         working-directory: fleetd
@@ -390,7 +461,7 @@ jobs:
 
   desktop-parts:
     needs: scope
-    if: needs.scope.outputs.desktop == 'true'
+    if: contains(needs.scope.outputs.jobs, '"desktop"')
     strategy:
       fail-fast: false
       matrix:
@@ -403,11 +474,15 @@ jobs:
       run:
         working-directory: app/desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
+        with:
+          job: desktop
+          computer: ${{ needs.scope.outputs.computer }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -439,7 +514,7 @@ jobs:
         # through there that tsc and editors flag (store.ts, Nov 23).
         run: pnpm typecheck
       - if: matrix.part == 'all' || matrix.part == 'lint'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: app/desktop/node_modules/.desktop-lint.json
           key: desktop-lint-${{ runner.os }}-${{ github.sha }}
@@ -478,27 +553,28 @@ jobs:
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.desktop }}
+          RUN: ${{ contains(needs.scope.outputs.jobs, '"desktop"') }}
           RESULT: ${{ needs.desktop-parts.result }}
         run: &passed |
           case "$SCOPE:$RUN:$RESULT" in success:true:success|success:false:skipped) ;; *) exit 1 ;; esac
 
   screens:
     needs: scope
-    if: needs.scope.outputs.screens == 'true'
+    if: contains(needs.scope.outputs.jobs, '"screens"')
     uses: ./.github/workflows/desktop-qa.yml
     permissions:
       contents: read
       actions: read
     with:
       split: ${{ needs.scope.outputs.split == 'true' }}
+      computer: ${{ needs.scope.outputs.computer }}
 
   # Preserve all four required names, including on an open PR whose base predates the split.
   # On main desktop-qa.yml itself owns those names.
   qa:
     name: qa (ubuntu-latest, ${{ matrix.shard }}/4)
     needs: [scope, screens]
-    if: always() && github.event_name == 'pull_request'
+    if: always() && (github.event_name == 'pull_request' || inputs.fresh)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -508,84 +584,62 @@ jobs:
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.screens }}
+          RUN: ${{ contains(needs.scope.outputs.jobs, '"screens"') }}
           RESULT: ${{ needs.screens.result }}
         run: *passed
 
   desktop-packaged:
     # The test build of app/desktop, packed and run: the edge build's smoke and the recordings. Same scope as desktop.
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"desktop-packaged"')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: app/desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
         with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: .
-        run: |
-          run=true
-          base=$(git rev-parse -q --verify HEAD^1 || true)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          job: desktop-packaged
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - if: steps.scope.outputs.run == 'true'
-        uses: ./.github/actions/electron-cache
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/electron-cache
+      - run: pnpm install --frozen-lockfile
       - name: Test build (DevTools-driven perf and recording)
         # The release build refuses --remote-debugging-port, which the perf and recording runs drive the app with.
-        if: steps.scope.outputs.run == 'true'
         run: pnpm build:test
       - name: Fixtures key
         # A hash of every file `pnpm fixtures` reads; a hit skips the build.
-        if: steps.scope.outputs.run == 'true'
         id: fixtures-key
         run: echo "key=$(node scripts/fixtures-key.ts)" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        id: fixtures
-        uses: actions/cache@v5
+      - id: fixtures
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: app/desktop/fixtures/*.json
           key: fixtures-${{ runner.os }}-${{ steps.fixtures-key.outputs.key }}
       - name: Fixtures
         # Built once for the steps below: `pnpm perf:record` would build them again (a minute).
-        if: steps.scope.outputs.run == 'true' && steps.fixtures.outputs.cache-hit != 'true'
+        if: steps.fixtures.outputs.cache-hit != 'true'
         run: pnpm fixtures
       - name: Packaged smoke (Linux)
         # The edge build's smoke (build-release.yml) on that test build, packed as the edge build packs it: otherwise a
         # PR that renames or removes a screen breaks only the edge build. Headless, so no virtual display.
-        if: steps.scope.outputs.run == 'true'
         run: |
           "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec electron-builder --linux --dir --publish never -c.directories.output=dist-test
           node scripts/packaged-smoke.ts dist-test/linux-unpacked/fleetd-desktop --no-sandbox --ozone-platform=headless
       - name: Packaged recording (Linux)
         # FLEETD_RECORD in the packed app, which loads the recorder page from the asar; Demo recording below runs out/.
-        if: steps.scope.outputs.run == 'true'
         run: node scripts/packaged-smoke.ts --record dist-test/linux-unpacked/fleetd-desktop --no-sandbox --ozone-platform=headless
-      - if: failure() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@v7
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packaged-smoke-linux
           path: app/desktop/smoke-results/
@@ -594,20 +648,52 @@ jobs:
       - name: Demo recording (Linux)
         # FLEETD_RECORD + FLEETD_DEMO_TYPE end to end: the app records itself typing an order, the clip ends on
         # SIGUSR1, and both MP4s must be H.264 with frames.
-        if: steps.scope.outputs.run == 'true'
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/record-smoke.ts
       - name: The web app in Safari's engine, at an iPhone's and an iPad's size
-        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts).
-        if: steps.scope.outputs.run == 'true'
+        # Opened with the finger alone: the list, a chat, its panel and the way back (scripts/web-touch-check.ts). In
+        # Playwright's own image of package.json's version, named by its sum: WebKit and the 190 Ubuntu packages it stands on
+        # are part of what this job's result is kept for, and apt would bring that day's.
         run: |
-          # The browser's Ubuntu packages, half a minute's work. The runner's nearest mirror once sent them at 70 kB/s until
-          # the job's own limit cut it off: a try is given up after 2 minutes, and the next ones leave that mirror
-          # out. As root, or the time limit couldn't stop apt.
-          deps() { sudo timeout -k 10 120 "$(command -v node)" node_modules/@playwright/test/cli.js install-deps webkit; }
-          deps || { sudo sed -i /azure/d /etc/apt/apt-mirrors.txt; sudo dpkg --configure -a; deps; } || deps
-          "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec playwright install webkit
           pnpm build:web
-          node scripts/web-touch-check.ts
+          docker run --rm --ipc=host -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$(command -v node):/usr/local/bin/node:ro" -w "$PWD" \
+            mcr.microsoft.com/playwright:v1.64.1-resolute@sha256:f76885029244e5a384243a930ff283cef67d90653978ee27a77dd4cff8882fb4 node scripts/web-touch-check.ts
+
+  desktop-budgets-plan:
+    # Whether the budgets passed on the same files before. Their time is only worth what the same image measured, and no job on
+    # another image can say which one theirs will be: so Scope can't answer for them.
+    name: desktop-budgets plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      computer: ${{ steps.plan.outputs.computer }}
+    env:
+      PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/store.gz
+          key: fleetd-passes-none
+          restore-keys: fleetd-passes-
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_REUSE: ${{ (inputs.fresh || github.event_name == 'workflow_dispatch') && 'off' || vars.TEST_REUSE }}
+          JOBS: desktop-budgets
+        run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-90" jobs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.run_attempt == 1
+        with:
+          path: ${{ runner.temp }}/${{ env.PASSES }}-90
+          archive: false
+          retention-days: 7
 
   desktop-budgets-parts:
     # app/desktop's Linux perf budgets on the test build, on each PR and batch, so a PR that regresses them never merges:
@@ -621,6 +707,8 @@ jobs:
     # The image perf/baseline-linux.json was measured on. The same app reads ~15 MB more idle memory and ~25 ms more
     # "app over bare" on ubuntu-26.04 (ubuntu-latest from Nov 18), so a new image means new baselines, not a regression.
     name: desktop-budgets (${{ matrix.parts }})
+    needs: [scope, desktop-budgets-plan]
+    if: contains(needs.desktop-budgets-plan.outputs.jobs, '"desktop-budgets"')
     strategy:
       # Every part reports, so a red one's numbers sit beside the others'.
       fail-fast: false
@@ -634,55 +722,32 @@ jobs:
       run:
         working-directory: app/desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
         with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: .
-        run: |
-          run=true
-          base=$(git rev-parse -q --verify HEAD^1 || true)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/workflows/ci.yml; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          job: desktop-budgets
+          computer: ${{ needs.desktop-budgets-plan.outputs.computer }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - if: steps.scope.outputs.run == 'true'
-        uses: ./.github/actions/electron-cache
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.scope.outputs.run == 'true'
-        # Electron fetches its binary on first launch; fetch it here, where a failed download is tried again.
-        run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
+      - uses: ./.github/actions/electron-cache
+      - run: pnpm install --frozen-lockfile
+      # Electron fetches its binary on first launch; fetch it here, where a failed download is tried again.
+      - run: ../../.github/actions/electron-cache/retry.sh pnpm exec install-electron
       - name: Test build (DevTools-driven perf and recording)
         # The release build refuses --remote-debugging-port, which the perf and recording runs drive the app with.
-        if: steps.scope.outputs.run == 'true'
         run: pnpm build:test
       - name: Fixtures key
         # A hash of every file `pnpm fixtures` reads; a hit skips the build.
-        if: steps.scope.outputs.run == 'true'
         id: fixtures-key
         run: echo "key=$(node scripts/fixtures-key.ts)" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        id: fixtures
-        uses: actions/cache@v5
+      - id: fixtures
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           # Only the three the budgets launch on, under a key of their own: desktop-qa.yml's (fixtures-<os>-<key>)
           # holds every fixture.
@@ -693,32 +758,30 @@ jobs:
           key: fixtures-perf-${{ runner.os }}-${{ steps.fixtures-key.outputs.key }}
       - name: Fixtures
         # Those three alone, as the whole build makes them, in a fraction of its time.
-        if: steps.scope.outputs.run == 'true' && steps.fixtures.outputs.cache-hit != 'true'
+        if: steps.fixtures.outputs.cache-hit != 'true'
         run: node fixtures/build.ts chat-long stream-in-long scroll-open
       - name: Budgets (Linux)
         # Measured on this runner, not the budget machine (an M-series Mac: scripts/perf-mac.sh), so this fails on a
         # regression from perf/baseline-linux.json and only reports the budgets. The numbers go to the job summary.
-        if: steps.scope.outputs.run == 'true'
         # Half the keys a round of the budget machine's: CI gates CPU, not the p95s that wanted 164.
         run: xvfb-run -a -s "-screen 0 1920x1200x24" node perf/run.ts --parts "$PARTS" --keys 82 --baseline perf/baseline-linux.json
         env:
           PARTS: ${{ matrix.parts }}
 
   desktop-budgets:
-    # The check the train waits for (.fleetd/train.json fastChecks): green when every part above is, which each is at
-    # once when app/desktop didn't change. Each part's numbers are in its own job's summary.
-    needs: desktop-budgets-parts
+    # The check the train waits for (.fleetd/train.json fastChecks): green when every part above is, or had nothing to do.
+    # Each part's numbers are in its own job's summary.
+    needs: [scope, desktop-budgets-plan, desktop-budgets-parts]
     # Also when a part failed, to fail itself; not when the run was cancelled by a newer push.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Every part passed
-        run: |
-          echo "desktop-budgets parts: $PARTS"
-          test "$PARTS" = success
-        env:
-          PARTS: ${{ needs.desktop-budgets-parts.result }}
+      - env:
+          SCOPE: ${{ needs.scope.result == 'success' && needs.desktop-budgets-plan.result || needs.scope.result }}
+          RUN: ${{ contains(needs.desktop-budgets-plan.outputs.jobs, '"desktop-budgets"') }}
+          RESULT: ${{ needs.desktop-budgets-parts.result }}
+        run: *passed
 
   desktop-mac-layout:
     # The mac app packed on Linux, as the edge build packs it on macOS but unsigned and arm64 only (electron-builder
@@ -726,53 +789,34 @@ jobs:
     # unpacked beside the asar, and the Info.plist the app's links and updates rest on. Launching it is mac.yml's,
     # nightly. Same scope as desktop.
     name: desktop (mac layout)
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"desktop-mac-layout"')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
         working-directory: app/desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
         with:
-          # A manual run from a branch compares with its merge base on main, so it needs the history.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
-      - name: Scope
-        id: scope
-        working-directory: .
-        run: |
-          run=true
-          base=$(git rev-parse -q --verify HEAD^1 || true)
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          # Main runs it in full: a merge is checked on main's own run, and edge builds only a commit it passed.
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then base=; fi
-          if [ -n "$base" ] && git diff --quiet "$base" HEAD -- app/desktop .github/release/desktop-fuses-check.sh .github/workflows/ci.yml; then
-            run=false
-            echo "app/desktop didn't change."
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - if: steps.scope.outputs.run == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          job: desktop-mac-layout
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/desktop/package.json
-      - if: steps.scope.outputs.run == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: app/desktop/pnpm-lock.yaml
-      - if: steps.scope.outputs.run == 'true'
-        uses: ./.github/actions/electron-cache
+      - uses: ./.github/actions/electron-cache
         with:
           packs: mac-layout
       # darwin's native packages too (@napi-rs/keyring's), which a Linux install leaves out.
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile --os current --os darwin --cpu x64 --cpu arm64
-      - if: steps.scope.outputs.run == 'true'
-        run: pnpm build
+      - run: pnpm install --frozen-lockfile --os current --os darwin --cpu x64 --cpu arm64
+      - run: pnpm build
       - name: Pack and check the mac app
-        if: steps.scope.outputs.run == 'true'
         run: |
           "$GITHUB_WORKSPACE"/.github/actions/electron-cache/retry.sh pnpm exec electron-builder --mac --dir --arm64 --publish never -c.directories.output=dist-test -c.mac.identity=null
           node scripts/mac-layout-check.ts dist-test/mac-arm64/fleetd.app
@@ -783,15 +827,19 @@ jobs:
     # .fleetd/train.json: rename both in one PR.
     name: mobile
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.app != 'false' }}
+    if: contains(needs.scope.outputs.jobs, '"mobile"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
         working-directory: app/mobile
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
+        with:
+          job: mobile
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -810,7 +858,7 @@ jobs:
     # Gradle's caches and ccache (.github/actions/mobile-android) are main's: a pull request and a release read them.
     name: mobile (android)
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.app != 'false' }}
+    if: contains(needs.scope.outputs.jobs, '"android"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -819,8 +867,12 @@ jobs:
       run:
         working-directory: app/mobile
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/only
+        with:
+          job: android
+          computer: ${{ needs.scope.outputs.computer }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -868,11 +920,11 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE"/.ccache/metro-*
           mv "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
       - if: github.ref == 'refs/heads/main' && steps.tools.outputs.hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .ccache
           key: ${{ steps.tools.outputs.key }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleetd-android-apk
           path: app/mobile/android/app/build/outputs/apk/release/app-release.apk
@@ -899,8 +951,8 @@ jobs:
       run:
         working-directory: app/mobile
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -915,12 +967,12 @@ jobs:
       - name: iOS SDK
         run: ../../.github/release/ios-sdk.sh "$RUNNER_TEMP/fleetd.xcarchive/Products/Applications/fleetd.app/Info.plist"
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cas-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .xcode-cas
           key: ${{ steps.cache.outputs.cas-key }}
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.pods-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ steps.cache.outputs.pods-path }}
           key: ${{ steps.cache.outputs.pods-key }}

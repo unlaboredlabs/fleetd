@@ -10,11 +10,11 @@ import * as messages from "../chat/messages.ts";
 import { ports } from "../chat/ports.ts";
 import { leadWorking } from "../leads/mirror.ts";
 
-/** Says the Change is ready and the person's to merge; the same patch is said once. `checked`: checks ran on it and passed. */
-export async function sayReady(tx: Tx, service: Service, change: Change, title: string, checked: boolean): Promise<void> {
+/** Says the Change is ready and the person's to merge; the same patch is said once. `checked`: checks ran on it and passed; `body`: its description. */
+export async function sayReady(tx: Tx, service: Service, change: Change, title: string, checked: boolean, body: string | null | undefined): Promise<void> {
   const { clock } = service;
   await ensureChat(tx, clock, change.projectRef);
-  const text = readyText(change.repo, change.prNumber, title, checked);
+  const text = readyText(change.repo, change.prNumber, title, checked, body);
   // With the chat's attachments, as a lead's own message has them: its parts carry the card the apps draw the button on.
   await messages.add(tx, clock, change.projectRef, { author: "lead", text, source: readySource(change) }, ports(service).attachments);
 }

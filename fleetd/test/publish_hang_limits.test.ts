@@ -53,7 +53,11 @@ exit "$rc"
   git("remote", "add", "origin", `${dir}/origin.git`);
   const big = (label: string) => Buffer.alloc(1_050_000, label.charCodeAt(0));
   const runOne = async (build: string, simHang: boolean) => {
-    git("commit", "-q", "--allow-empty", "-m", `Build ${build}`);
+    // Each build's commit changes the app it ships.
+    mkdirSync(join(dir, "app/desktop"), { recursive: true });
+    writeFileSync(join(dir, "app/desktop/page"), build);
+    git("add", "app/desktop/page");
+    git("commit", "-q", "-m", `Build ${build}`);
     Bun.spawnSync(["rm", "-rf", join(dir, "dist")]);
     mkdirSync(join(dir, "dist"));
     writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), big(build.slice(-1)));

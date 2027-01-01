@@ -24,7 +24,7 @@ import { authorizer, copyVaultField, proveHere, revealVaultItem, saveVaultItem, 
 import type { Notifier } from "./notify";
 import type { Opener } from "./opener";
 import { hostName, pickFolder, readDrop } from "./projects";
-import { copyImage, downloadFile, type FileIO, openFile, saveFile, showSaved } from "./files";
+import { copyImage, copyPng, downloadFile, type FileIO, openFile, saveFile, showSaved } from "./files";
 import { savePageFile, saveReport } from "./report";
 import { appUrl } from "./hub/protocol";
 import { RELEASE_BUILD } from "./build";
@@ -393,6 +393,17 @@ export const registerIpc = (
   handle(IPC.fileShow, (_event, path) => showSaved(path));
   handle(IPC.fileCopyImage, (_event, id, request) => copyImage({ call: call(id) }, request));
   handle(IPC.reportSave, (event, request) => saveReport(request, event.sender));
+  handle(IPC.pageImageCopy, (_event, bytes) => copyPng(bytes));
+  handle(IPC.pageImageMenu, (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (window === null) return null;
+    return new Promise((resolve) => {
+      Menu.buildFromTemplate([
+        { label: "Save image…", click: () => resolve("save") },
+        { label: "Copy image", click: () => resolve("copy") },
+      ]).popup({ window, callback: () => resolve(null) });
+    });
+  });
   handle(IPC.pageFileSave, (event, request) => savePageFile(request, event.sender));
   handle(IPC.appReady, () => frame.opener.ready());
   handle(IPC.appNotify, (_event, request) => frame.notifier.show(request));

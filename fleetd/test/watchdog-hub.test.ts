@@ -10,6 +10,7 @@ import { FROZEN_LINE, start as startLeads, stuckLine } from "../src/hub/leads/lo
 import { pendingRecoveries } from "../src/hub/leads/recovery.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
+import { death } from "../src/hub/tasks/recovery.ts";
 import { hubWatch, ORPHAN_PROMPT_RETRY_MS, STALL_MS, Watchdog } from "../src/hub/watchdog/index.ts";
 import type { ChatActivityEventData, ProjectRef } from "../src/shared/contracts.ts";
 import type { MachineEvent, RunInfo, SessionCall, SessionSummary, ThreadEvent, ThreadItem } from "../src/shared/sessions.ts";
@@ -122,13 +123,14 @@ async function standIn() {
 
 test("a running thread with no frame for 10 minutes gets one thread.failed{stalled} and one interrupt", async () => {
   const n = await standIn();
-  await n.set("s1", running("r1"));
+  await n.set("s1", { ...running("r1"), model: "gpt-6.3-astra" });
   await n.link();
   await n.minutes(9);
   expect(n.stalls()).toEqual([]);
   await n.minutes(1);
   expect(n.stalls().length).toBe(1);
   expect(n.stalls()[0]?.data).toMatchObject({ reason: "stalled", runId: "r1", inTool: false, idleSec: 600, thresholdSec: 600 });
+  expect(death("thread.failed", n.stalls()[0]?.data, "devbox", undefined).text).toBe("no answer came from OpenAI");
   expect(n.stalls()[0]?.summary).toBe('"work s1" on devbox stalled: no progress for 10 min outside a tool, so fleetd interrupted it');
   expect(n.interrupts()).toEqual([{ op: "interrupt", sessionId: "s1", runId: "r1", reason: "interrupted through fleetd" }]);
   // Once per run, however long it stays running.

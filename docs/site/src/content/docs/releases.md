@@ -8,8 +8,8 @@ build starts as soon as it merges, while its tests run on `main`, and goes out o
 
 ## Versions {#numbers}
 
-Each build gets the next version, `0.MINOR.PATCH`. PATCH goes up by one with each build, so 0.9.0, 0.9.1, 0.9.2 and so
-on. A build that's halted keeps its number, so you may see a gap. MINOR changes only for a bigger step (1.0 at
+Each build has a version, `0.MINOR.PATCH`. PATCH counts the changes on `main` up to the one it was built from, so a
+newer build always has a higher number, and one that never went out leaves a gap. MINOR changes only for a bigger step (1.0 at
 launch). The apps show the version with the day it was built, as `0.9.4 · Nov 23`: under Settings › General ›
 Version, on the Updates page, and in the menu under your name when an update is ready. `fleetd version` prints it too.
 Give this version when you ask for support.

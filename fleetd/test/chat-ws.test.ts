@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { start } from "../src/hub/chat/loops.ts";
 import { serve, stop } from "../src/hub/http/index.ts";
 import { build } from "../src/hub/serve/index.ts";
-import { FakeApp } from "./fake-app.ts";
+import { FakeApp } from "../fakes/app.ts";
 import { hubHome, insertKey } from "./helpers.ts";
 
 const home = hubHome();

@@ -305,6 +305,17 @@
       "pattern": "^M[1-9][0-9]*$",
       "type": "string"
     },
+    "AgentRole": {
+      "enum": [
+        "lead",
+        "implementer",
+        "reader",
+        "reviewer",
+        "verifier",
+        "qa"
+      ],
+      "type": "string"
+    },
     "Amount": {
       "pattern": "^(0|[1-9][0-9]{0,8})(\\.[0-9]{1,3})?$",
       "type": "string"
@@ -374,7 +385,9 @@
             "github",
             "google",
             "notion",
-            "paper"
+            "paper",
+            "context",
+            "treg"
           ],
           "type": "string"
         },
@@ -929,6 +942,25 @@
     "ChangeId": {
       "pattern": "^X[1-9][0-9]*$",
       "type": "string"
+    },
+    "ChangeWho": {
+      "description": "Who did something to a change: one of these.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/PrAuthor"
+        },
+        "login": {
+          "description": "An account on the git host nobody here is known by.",
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        }
+      },
+      "required": [],
+      "type": "object"
     },
     "ChangeReview": {
       "description": "One review verdict, valid for exactly this patch. A clean rebase that keeps the patch id keeps it valid.",
@@ -2663,8 +2695,8 @@
       "type": "string"
     },
     "GitPrUrl": {
-      "description": "A pull request on a supported git host",
-      "pattern": "^https://(?:github\\.com|git\\.cafe|cursor\\.com/(?:codebase|origin))/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
+      "description": "A pull request on a supported git host, or the app's own address (fleetd://) of a change that has none",
+      "pattern": "^(?:https://(?:github\\.com|git\\.cafe|cursor\\.com/(?:codebase|origin))|fleetd://(?:github\\.com|git\\.cafe|origin\\.cursor\\.com)(?=.*/pull/(?!1000000000$)[1-9][0-9]{9,}$))/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\\.{1,2}/)[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]*$",
       "type": "string"
     },
     "GitRepo": {
@@ -3117,6 +3149,11 @@
         {
           "const": "change.state",
           "description": "A merge-train Change moved between states; `data.changeId`, `data.workstreamId`, `data.repo`, `data.prNumber`,\n`data.from`, `data.to`.",
+          "type": "string"
+        },
+        {
+          "const": "change.thread",
+          "description": "A comment, reply, resolve or reopen on a change's threads; `data.repo`, `data.prNumber`, `data.threadId`, `data.action`.",
           "type": "string"
         },
         {
@@ -4138,6 +4175,42 @@
         "personId",
         "name"
       ],
+      "type": "object"
+    },
+    "PrAuthor": {
+      "description": "Who wrote the PR: fleetd's agent when one did, and the GitHub account it was opened from.",
+      "properties": {
+        "laneId": {
+          "description": "The writing agent's lane in the agents view.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "login": {
+          "description": "GitHub login; absent when GitHub wasn't reached.",
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileName"
+        },
+        "role": {
+          "$ref": "#/$defs/AgentRole"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "threadRef": {
+          "$ref": "#/$defs/ThreadRef",
+          "description": "Its session, for `agent_work`."
+        },
+        "title": {
+          "description": "The agent's task title.",
+          "maxLength": 80,
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "PrBlock": {

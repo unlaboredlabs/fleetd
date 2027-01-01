@@ -14,6 +14,7 @@ import { gridSize, pinFace } from "../pinnedGrid";
 import { space, type, useTheme } from "../theme";
 import { Avatar } from "../ui/Avatar";
 import { useBot } from "../ui/botState";
+import { useDrawerListGround } from "../ui/drawerGesture";
 import { usePaneWidth } from "../ui/pane";
 import { HoldMenu } from "../ui/HoldMenu";
 import { Icon } from "../ui/Icon";
@@ -37,8 +38,9 @@ const pinOut = (_: ExitAnimationsValues) => {
 };
 
 /** `arrived`: the pins that weren't there when the grid was last drawn, which grow in; the ones it opens with stand still. */
-export function PinnedGrid({ rows, arrived, onOpen, menu, label }: { rows: readonly ChatRow[]; arrived: ReadonlySet<string>; onOpen: (row: ChatRow) => void; menu: (row: ChatRow) => readonly MenuItem[]; label: (row: ChatRow) => string }) {
+export function PinnedGrid({ glideSpeed, rows, arrived, onOpen, menu, label }: { glideSpeed: () => number | undefined; rows: readonly ChatRow[]; arrived: ReadonlySet<string>; onOpen: (row: ChatRow) => void; menu: (row: ChatRow) => readonly MenuItem[]; label: (row: ChatRow) => string }) {
   const t = useTheme();
+  const ground = useDrawerListGround() ?? t.bg;
   const reduce = useReduceMotion();
   const { cell, avatar, row: across } = gridSize(usePaneWidth());
   return (
@@ -52,9 +54,10 @@ export function PinnedGrid({ rows, arrived, onOpen, menu, label }: { rows: reado
         return (
           <Animated.View key={row.key} style={{ width: cell }} {...(arrived.has(row.key) ? { entering: pinIn(reduce) } : {})} exiting={pinOut} {...(reduce ? {} : { layout: rowMove })}>
             <PinButton
+              glideSpeed={glideSpeed}
               items={menu(row)}
               radius={CELL_RADIUS}
-              color={t.bg}
+              color={ground}
               onPress={() => onOpen(row)}
               accessibilityRole="button"
               label={label(row)}
@@ -96,7 +99,8 @@ function PinnedAvatar({ row, size }: { row: ChatRow; size: number }) {
 
 function Typing({ phase }: { phase: number }) {
   const t = useTheme();
-  const fill = { borderColor: t.bg, backgroundColor: t.bubble };
+  const ground = useDrawerListGround() ?? t.bg;
+  const fill = { borderColor: ground, backgroundColor: t.bubble };
   return (
     <View style={styles.typing} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <View style={[styles.typingPill, fill]}>
@@ -113,8 +117,9 @@ function Typing({ phase }: { phase: number }) {
 /** The newest message, risen out of the avatar in a bubble of its own. */
 function Said({ text, muted }: { text: string; muted: boolean }) {
   const t = useTheme();
+  const ground = useDrawerListGround() ?? t.bg;
   return (
-    <View style={[styles.said, { backgroundColor: t.bubble, borderColor: t.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <View style={[styles.said, { backgroundColor: t.bubble, borderColor: ground }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <Text style={[type.caption, { color: muted ? t.secondary : t.label }]} numberOfLines={2}>
         <Names text={text} plain />
       </Text>
@@ -125,7 +130,8 @@ function Said({ text, muted }: { text: string; muted: boolean }) {
 /** It needs you: an orange dot on the avatar, cut out of the ground; what for is in the pin's label. */
 function NeedsYou() {
   const t = useTheme();
-  return <View style={[styles.badge, { backgroundColor: t.warning, borderColor: t.bg }]} />;
+  const ground = useDrawerListGround() ?? t.bg;
+  return <View style={[styles.badge, { backgroundColor: t.warning, borderColor: ground }]} />;
 }
 
 /** A held avatar lifts with its name on a card with these corners. */

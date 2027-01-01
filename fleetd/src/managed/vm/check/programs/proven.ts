@@ -34,9 +34,9 @@ export type Proof = { version: string; missing: string[] };
 export const PROVEN: Partial<Record<Name, Proof>> = {
   claude: { version: "2.1.358", missing: [] },
   codex: { version: "0.180.0", missing: [] },
-  grok: { version: "2.0.25", missing: [] },
+  grok: { version: "2.0.31", missing: [] },
   opencode: { version: "2.6.7", missing: [] },
-  antigravity: { version: "1.6.4", missing: [] },
+  antigravity: { version: "1.6.7", missing: [] },
 };
 
 /** What the check says of `program` at `version`. Undefined: it has no row, so it can't be switched on. */

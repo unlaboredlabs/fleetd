@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import type { Task } from "fleetd/contracts";
 import { OVERLOADED_ANSWERED_MS } from "fleetd/hub/tasks/recovery";
 import { CAP_CODEX } from "fleetd/shared/node_link";
-import type { SessionCall, SessionLaunch, SessionSummary } from "fleetd/shared/sessions";
+import { MANAGED_STEP, type RunFailure, type SessionCall, type SessionLaunch, type SessionSummary } from "fleetd/shared/sessions";
 import { addJob, append } from "../../src/area.ts";
 import type { Instance } from "../../src/instance.ts";
 import * as store from "../../src/tasks/executor/store.ts";
@@ -56,8 +56,8 @@ const work = () => settleTasks(one, { db });
 
 const on = (sessionId: string, more: Partial<SessionSummary>) => session(sessionId, { model: MODEL, ...more });
 const runningOn = (sessionId: string, runId: string) => on(sessionId, { status: "running", activeRunId: runId, latestRun: { id: runId, status: "running", ordinal: 1, startedAt: AT }, updatedAt: AT });
-const overloaded = (sessionId: string, runId: string) =>
-  on(sessionId, { status: "failed", latestRun: { id: runId, status: "failed", ordinal: 1, endedAt: LATER, end: "failed", failure: OVERLOADED as never }, updatedAt: LATER });
+const failed = (sessionId: string, runId: string, failure: RunFailure) =>
+  on(sessionId, { status: "failed", latestRun: { id: runId, status: "failed", ordinal: 1, endedAt: LATER, end: "failed", failure }, updatedAt: LATER });
 const completedOn = (sessionId: string, runId: string) =>
   on(sessionId, { latestRun: { id: runId, status: "completed", ordinal: 1, startedAt: AT, endedAt: LATER, end: "completed" }, latestAssistantTail: "Dark mode is in.", updatedAt: LATER });
 
@@ -92,11 +92,13 @@ async function setUp(name: string) {
     node,
     launch,
     task,
+    lastError: async () => (await db.admin`select data -> 'lastError' as error from threads
+      where team_id = ${t.id} and thread_id = ${launch.sessionId}`)[0]?.error,
     /** What the team's leads were woken with, oldest first. */
     wakes: () => db.admin<{ line: string; text: string }[]>`select line, text from test_raised where team_id = ${t.id} order by n`,
-    /** Its run `runId` dies with OpenAI overloaded: what the task is then. */
-    async overload(runId: string) {
-      node.say(m, overloaded(launch.sessionId, runId));
+    /** Its run fails, by default with OpenAI overloaded. */
+    async fail(runId: string, failure: RunFailure = OVERLOADED) {
+      node.say(m, failed(launch.sessionId, runId, failure));
       await heard();
       return task();
     },
@@ -135,12 +137,60 @@ async function setUp(name: string) {
   };
 }
 
+test("OpenAI answering only shortens its own waits, even across a managed driver update", async () => {
+  const s = await setUp("managed-step");
+  try {
+    let run = s.launch.runId;
+    const failures: RunFailure[] = [
+      { class: "overloaded", message: "overloaded: unexpected status 502 Bad Gateway: " + MANAGED_STEP },
+      { class: "managed", message: "saving failed" },
+    ];
+    for (const [index, failure] of failures.entries()) {
+      const parked = await s.fail(run, failure);
+      expect(await s.lastError()).toMatchObject({ class: "managed", message: failure.message });
+      expect(parked.recovery).toMatchObject({ signature: "Managed", count: 0, streak: index + 1 });
+      expect(Date.parse(parked.recovery!.nextAt!) - clock.at).toBeGreaterThanOrEqual(54_000 * (index + 1));
+      await s.answered(MODEL, "answer-" + index);
+      expect((await s.task()).recovery?.nextAt).toBe(parked.recovery!.nextAt);
+      run = await s.retry(parked);
+    }
+    const provider = await s.fail(run);
+    expect(provider.recovery).toMatchObject({ signature: "Overloaded: OpenAI", streak: 1 });
+    expect(await s.wakes()).toEqual([]);
+  } finally {
+    s.m.node.close();
+  }
+}, 60_000);
+
+test("a host from before the managed class can still read a failure during rollout", async () => {
+  const s = await setUp("managed-rollout");
+  const old = crypto.randomUUID();
+  const last = async () => (await db.admin`select data #> '{data,error}' as error from events
+    where team_id = ${s.t.id} and type = 'thread.failed' order by seq desc limit 1`)[0]?.error;
+  const failure = { class: "managed", message: "saving failed" } as const;
+  try {
+    await db.admin`insert into instances (instance_id, name, address, version, abilities)
+      select ${old}, 'older', address, version, '{}' from instances limit 1`;
+    const parked = await s.fail(s.launch.runId, failure);
+    expect(await s.lastError()).toEqual(failure);
+    expect(await last()).toEqual({ class: "overloaded", message: MANAGED_STEP });
+    expect(parked.recovery?.signature).toBe("Managed");
+    await db.admin`delete from instances where instance_id = ${old}`;
+    const next = await s.fail(await s.retry(parked), failure);
+    expect(await last()).toEqual(failure);
+    expect(next.recovery).toMatchObject({ signature: "Managed", streak: 2 });
+  } finally {
+    await db.admin`delete from instances where instance_id = ${old}`;
+    s.m.node.close();
+  }
+}, 60_000);
+
 test("an agent overloaded four times in a row stays parked, using none of its recoveries, and goes on in its own thread once OpenAI answers", async () => {
   const s = await setUp("overloaded-four");
   let run = s.launch.runId;
   const parks: Task[] = [];
   for (let i = 1; i <= 4; i++) {
-    const parked = await s.overload(run);
+    const parked = await s.fail(run);
     // A cap on how often it waits would end it at the third.
     expect([i, parked.state, parked.result?.tail]).toEqual([i, "queued", undefined]);
     parks.push(parked);
@@ -172,12 +222,14 @@ test("an agent stopped for its silence waits its backoff out, whatever gets thro
 
 test("a turn through OpenAI brings the agents parked on it forward to within a minute; one through Claude leaves them; parked an hour, its lead is told once", async () => {
   const s = await setUp("overloaded-answered");
+  // No other provider available, even after the first ten minutes.
+  await db.admin`update machine_links set runner = '{"cause":"claude_login"}' where team_id = ${s.t.id}`;
   let run = s.launch.runId;
-  let parked = await s.overload(run);
+  let parked = await s.fail(run);
   // Parked long: its next retry is the ceiling away.
   for (let i = 0; i < 5; i++) {
     run = await s.retry(parked);
-    parked = await s.overload(run);
+    parked = await s.fail(run);
   }
   expect(parked.recovery?.streak).toBe(6);
   expect(Date.parse(parked.recovery?.nextAt ?? "") - clock.at).toBeGreaterThan(10 * 60_000);
@@ -198,10 +250,10 @@ test("a turn through OpenAI brings the agents parked on it forward to within a m
 
   // Still overloaded for over an hour: its lead hears so once, and only that.
   const since = Date.parse(parked.recovery?.parkedSince ?? "");
-  parked = await s.overload(run);
+  parked = await s.fail(run);
   while (clock.at - since < 90 * 60_000) {
     run = await s.retry(parked);
-    parked = await s.overload(run);
+    parked = await s.fail(run);
   }
   expect(parked).toMatchObject({ state: "queued", recovery: { count: 0, parkedTold: true } });
   const wakes = await s.wakes();

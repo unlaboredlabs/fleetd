@@ -3,6 +3,7 @@ import { death } from "fleetd/hub/leads/cut_off";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { RunInfo } from "fleetd/shared/sessions";
 import { addJob, eventsFirst, messageKind, type Run, type Tx } from "../area.ts";
+import { outage } from "../projects/outage.ts";
 import { computerRuns } from "../plugs.ts";
 import { sendRunId } from "../tasks/executor/run_id.ts";
 import { machineBack } from "../tasks/queue/index.ts";
@@ -18,7 +19,7 @@ export function endsRecovery(event: HubEvent): boolean {
   const data = event.data as Record<string, unknown> | undefined;
   if (data?.endCause === "requested") return true;
   const kind = death(event.type, data, event.machineId ?? "").kind;
-  return ["signed_out", "declined", "no_sandbox", "fatal"].includes(kind);
+  return ["signed_out", "declined", "no_sandbox", "fatal"].includes(kind) && !outage(event);
 }
 
 export const RECOVERY_MIRROR_JOB = "leads.recovery_mirror";
@@ -138,7 +139,7 @@ export async function rememberSteers(tx: Tx, project: ProjectRef, thread: Thread
 function interruptedRun(event: HubEvent): string | undefined {
   const data = event.data as Record<string, unknown> | undefined;
   const kind = death(event.type, data, event.machineId ?? "").kind;
-  return ["unreachable", "exited", "stalled"].includes(kind) && typeof data?.runId === "string" ? data.runId : undefined;
+  return (["unreachable", "exited", "stalled"].includes(kind) || outage(event)) && typeof data?.runId === "string" ? data.runId : undefined;
 }
 
 export async function recoveryQuestions(tx: Tx, project: ProjectRef, seq: number, before?: number): Promise<string[] | undefined> {

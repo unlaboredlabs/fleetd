@@ -34,7 +34,19 @@ const keepAnswer = (): void => {
     .catch(() => undefined);
 };
 
-export function NotifyAsk({ nav, since, initialPlace = "before" }: { nav: NavigationContainerRef<RootParams>; since?: number; initialPlace?: NotificationPlace }) {
+export function NotifyAsk({
+  nav,
+  since,
+  initialPlace = "before",
+  isDrawerOpen,
+  subscribeDrawerOpen,
+}: {
+  nav: NavigationContainerRef<RootParams>;
+  since?: number;
+  initialPlace?: NotificationPlace;
+  isDrawerOpen?: () => boolean;
+  subscribeDrawerOpen?: (listener: (open: boolean) => void) => () => void;
+}) {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const session = useSession();
@@ -45,12 +57,17 @@ export function NotifyAsk({ nav, since, initialPlace = "before" }: { nav: Naviga
   useEffect(() => {
     const read = () => {
       if (!nav.isReady()) return;
-      const screen = nav.getRootState()?.routes.at(-1)?.name;
+      const screen = isDrawerOpen?.() === true ? "Home" : nav.getRootState()?.routes.at(-1)?.name;
       setPlace((previous) => notificationPlace(previous, screen));
     };
     read();
-    return nav.addListener("state", read);
-  }, [nav]);
+    const offNav = nav.addListener("state", read);
+    const offDrawer = subscribeDrawerOpen?.(read);
+    return () => {
+      offNav();
+      offDrawer?.();
+    };
+  }, [nav, isDrawerOpen, subscribeDrawerOpen]);
   const due = useHubSelect((st) => st.hub.phase === "live" && worthNotifying(st, opened.current)) === true;
   useEffect(() => {
     if (place !== "left" || !due || keptAnswer() || process.env.EXPO_PUBLIC_FLEETD_SCREENS === "1") return;

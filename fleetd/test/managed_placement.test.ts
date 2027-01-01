@@ -190,6 +190,55 @@ test("a command that asks only about the folders kept in step stays in the box, 
   ]) expect(commandPlace(command, box, none, false), command).toBe("box");
 });
 
+test("one read of a saved output from home names the same file and runs where the plain read does", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  const long = "/home/fleetd/.claude/projects/-work/one/tool-results/b7.txt";
+  const short = "/home/fleetd/.claude/projects/-work/tool-results/b8.txt";
+  const task = "/tmp/claude-1000/-work/one/tasks/b1.output";
+  for (const [prefix, read, output] of [
+    ["cd ~ && ", `grep -c 7 ${long}`, long],
+    ["cd ~ && ", `grep -c out-of-memory ${long}`, long],
+    ["cd ~ && ", `grep -m 1 error ${long}`, long],
+    ["cd /home/fleetd && ", `grep -n "a b" '${task}'`, task],
+    ["cd ~&&", `cat ${short.replace("/home/fleetd", "~")}`, short],
+    ["cd ~ && ", `head -n 10 "${long}"`, long],
+    ["cd ~ && ", `tail -3 ${task}`, task],
+    ["cd ~ && ", `wc -l ${long}`, long],
+    ["cd ~ && ", `rg -n error ${long}`, long],
+    ["cd ~ && ", `ls -lh ${long}`, long],
+    ["cd ~ && ", `jq -r .text ${long}`, long],
+    ["cd ~ && ", `sed -n '2,9p' ${long}`, long],
+  ] as const) {
+    const command = prefix + read;
+    expect(pathsNamed(command, box, WORK), command).toContain(output);
+    expect(pathsNamed(command, box, WORK), command).toEqual(pathsNamed(read, box, WORK));
+    expect(commandPlace(command, box, none, false), command).toBe("box");
+  }
+  const folder = posix.dirname(long);
+  const relative = `cd ${folder} && grep -c 7 b7.txt`;
+  expect(pathsNamed(relative, box, WORK)).toContain(long);
+  expect(commandPlace(relative, box, none, false)).toBe("box");
+});
+
+test("starting in the home grants no other command or file to the box", () => {
+  const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
+  const output = "/home/fleetd/.claude/projects/-work/one/tool-results/b7.txt";
+  const read = `grep -c 7 ${output}`;
+  for (const prefix of [
+    "cd ~ && cd /tmp &&", "cd . && cd ~ &&", "cd $HOME &&", 'cd "$HOME" &&', "cd $(pwd)/../.. &&",
+    "cd ~ ||", "cd ~ ;", "cd ~ |", "cd ~/.cache &&", "cd /opt/tools &&", "cd ~/work/.. &&",
+  ]) expect(commandPlace(`${prefix} ${read}`, box, none, false), prefix).toBe("computer");
+  for (const command of [
+    `grep -c 7 .claude/projects/-work/one/tool-results/b7.txt`, `cat ${output}/../../other`, "cat ~/.npmrc", "cat ~/.claude/projects/-work/one.jsonl",
+    `grep -m count error ${output}`, `grep -fpatterns ${output}`, `grep -f patterns ${output}`, `grep '-fpatterns' ${output}`, `ls -I ${output}`, `cat -- -n ${output}`, `cat other ${output}`, `cat ${output} > copy`, `cat ${output} | head`, `${read} && ls`, `grep "$(pwd)" ${output}`,
+    `rm ${output}`, `sed -i '1d' ${output}`, `make ${output}`, `grep -R x ${output}`, `rg --pre cat x ${output}`,
+  ]) expect(commandPlace(`cd ~ && ${command}`, box, none, false), command).toBe("computer");
+  expect(commandPlace(`cd ~ && git commit -F ${output}`, box, new Set(["commit"]), false)).toBe("computer");
+  expect(commandPlace(`cd ~ && ${read}`, box, new Set(["links"]), false)).toBe("computer");
+  expect(commandPlace(`cd ~ && ${read}`, box, none, true)).toBe("computer");
+  for (const inventory of [["cd"], ["grep"]]) expect(commandPlace(`cd ~ && ${read}`, new Set(inventory), none, false)).toBe("computer");
+});
+
 test("a Python line that reads a file by its full path stays in the box, one that asks for the home doesn't", () => {
   const box = new Set([...COMMAND_PROGRAMS, ...COMMAND_BUILTINS]);
   for (const path of [`${WORK}/x`, "/home/fleetd/.claude/projects/p/tool-results/a.txt"]) {
