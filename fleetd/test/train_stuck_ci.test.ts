@@ -48,3 +48,56 @@ test("a red manual run of the workflow whose pull_request run never started is t
   // Not after CI's time ran out on a head with "no checks".
   expect(k.clock.ms - began).toBeLessThan(k.train.options.ciTimeoutMs);
 });
+
+/** One approved head, still red after the train's own retry. */
+async function parked() {
+  const k = kit();
+  k.gh.required = ["build", "test"];
+  k.pr(7, "fleetd/retry", { "a.md": "a\n" });
+  k.host.tasks.get("T7")!.state = "running";
+  k.gh.runs = () => [job(5, 2, "build", "success"), job(10, 2, "test", "failure")];
+  await k.enqueue(7);
+  await k.settle();
+  expect(k.change(7).state).toBe("ci_failed");
+  expect(k.host.sends).toHaveLength(1);
+  k.host.tasks.get("T7")!.state = "done";
+  return k;
+}
+
+test("a green rerun on the same head goes back to ready and merges without a push or another fix request", async () => {
+  const k = await parked();
+  const { headSha, reviews } = k.change(7);
+  k.gh.runs = () => [job(5, 2, "build", "success"), job(2010, 2, "test", "success")];
+  await k.train.refresh(REPO);
+  expect(k.change(7)).toMatchObject({ state: "ready", headSha, reviews });
+  expect(k.change(7).lastError).toBeUndefined();
+  await k.settle();
+  expect(k.change(7)).toMatchObject({ state: "merged", headSha });
+  expect(k.host.sends).toHaveLength(1);
+});
+
+test("a red, running, missing or cancelled required job and a hold each keep a rerun parked", async () => {
+  const k = await parked();
+  const build = job(5, 2, "build", "success");
+  const passed = job(2010, 2, "test", "success");
+  for (const runs of [
+    [passed, job(2011, 2, "build", "failure")],
+    [build, job(2012, 2, "test")],
+    [passed],
+    [passed, { ...build, head_sha: "b".repeat(40) }],
+    [build, job(2013, 2, "test", "cancelled")],
+  ]) {
+    k.gh.runs = () => runs;
+    await k.train.refresh(REPO);
+    expect(k.change(7).state).toBe("ci_failed");
+  }
+  expect(k.gh.reruns).toContain(2013);
+  k.gh.runs = () => [build, passed];
+  k.gh.pulls.get(7)!.labels = ["hold"];
+  await k.train.refresh(REPO);
+  expect((await k.enqueue(7)).state).toBe("ci_failed");
+  expect(k.host.sends).toHaveLength(1);
+  k.gh.pulls.get(7)!.labels = [];
+  await k.train.refresh(REPO);
+  expect(k.change(7).state).toBe("ready");
+});

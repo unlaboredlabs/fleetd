@@ -36,7 +36,7 @@ import { getCouncil, listRounds } from "./council_store.ts";
 import { amendmentOf, heldReview, mandated, openFindings, runHeld, runOf, saveRun } from "./plan.ts";
 import { answered, LIMIT_WAIT } from "./review_lead.ts";
 import { wake } from "./wake.ts";
-import { foundMerged, HEALED_DROP, healedDrop, isHeld, scheduleStep, settleMerged } from "./merge.ts";
+import { failedChecks, foundMerged, HEALED_DROP, healedDrop, isHeld, recheckCi, scheduleStep, settleMerged } from "./merge.ts";
 import { proven } from "./landing.ts";
 import { reviewPatchId } from "./patch_id.ts";
 import { AlreadyOnBase, GithubUnavailable, type Pull } from "./host.ts";
@@ -51,7 +51,6 @@ import * as screens from "./screens.ts";
 import * as stranded from "./stranded.ts";
 import { UNSTARTED, unstarted } from "./unstarted.ts";
 import { reviewWithoutCi } from "./no_ci.ts";
-import { fastOf, judge } from "./settings.ts";
 import { type RevertsGithub, undoesBase } from "./reverts.ts";
 import { openBlocking } from "./review_read.ts";
 
@@ -389,7 +388,7 @@ async function round(at: At, change: Change, patchId: string, served?: ServedMod
 }
 
 /** The Change is ready for the train: its clean reviews added to it (the hub's `setReady`). */
-async function setReady(at: At, change: Change, reviews: ChangeReview[]): Promise<Change | undefined> {
+export async function setReady(at: At, change: Change, reviews: ChangeReview[]): Promise<Change | undefined> {
   await answered(at.tx, change.changeId);
   const ready = await update(at.tx, at.service.clock, change.changeId, ["queued", "reviewing", "needs_rebase", "ci_failed"], (c) => {
     const { lastError: _, ...rest } = c;
@@ -416,9 +415,9 @@ async function setReady(at: At, change: Change, reviews: ChangeReview[]): Promis
  * The Change's next pass is a new job; any older one ends when it finds it isn't the Change's. `unread` counts the
  * reads of its PR GitHub didn't answer in a row, which the next pass carries.
  */
-export async function schedulePass(tx: Tx, change: Change, atMs: number, inSeconds = PASS_SECONDS, unread = 0): Promise<void> {
+export async function schedulePass(tx: Tx, change: Change, atMs: number, inSeconds = PASS_SECONDS, unread = 0, checkHead?: string): Promise<void> {
   const kind = (await runOf(tx, change.changeId))?.waitingForWorkspaceKey ? KEY_PASS_JOB : PASS_JOB;
-  const jobId = await addJob(tx, kind, { changeId: change.changeId, ...(unread > 0 ? { unread } : {}) }, inSeconds);
+  const jobId = await addJob(tx, kind, { changeId: change.changeId, ...(unread > 0 ? { unread } : {}), ...(checkHead ? { checkHead } : {}) }, inSeconds);
   await tx`insert into train_waits (change_id, kind, repo, head, since_ms, state) values (${change.changeId}, ${PASS_WAIT}, ${change.repo}, ${jobId}, ${atMs}, 'waiting')
     on conflict (team_id, change_id, kind) do update set head = excluded.head, since_ms = excluded.since_ms`;
 }
@@ -767,7 +766,7 @@ async function leave(at: At, change: Change, why: string): Promise<void> {
  */
 export const passJob = (deps: TrainDeps) =>
   outsideJob(async ({ team, service }, job) => {
-    const { changeId, unread = 0 } = job.data as { changeId: string; unread?: number };
+    const { changeId, unread = 0, checkHead } = job.data as { changeId: string; unread?: number; checkHead?: string };
     const { db, clock } = service;
     const mine = (tx: Tx) => tx`select 1 from train_waits where change_id = ${changeId} and kind = ${PASS_WAIT} and head = ${job.jobId}`;
     const seen = await db.transaction(team, async (tx) => {
@@ -778,23 +777,24 @@ export const passJob = (deps: TrainDeps) =>
         await tx`delete from train_waits where change_id = ${changeId} and kind = ${PASS_WAIT}`;
         return undefined;
       }
-      return { change, check: await stranded.dueCi(tx, change, clock.now()) };
+      // A delivery requests one fresh read. The existing stranded check covers a lost delivery.
+      return { change, check: failedChecks(change) && (checkHead === change.headSha || await stranded.dueCi(tx, change, clock.now())) };
     });
     if (!seen) return;
     let pull: Pull | undefined;
     try {
-      pull = await pullAt(deps.github, service, team, seen.change.repo, seen.change.prNumber, { head: seen.change.headSha });
+      pull = await pullAt(deps.github, service, team, seen.change.repo, seen.change.prNumber, { head: seen.change.headSha, fresh: seen.check });
     } catch (error) {
       console.warn(`reviews: the PR of ${changeId} not read: ${failure(error)}`);
     }
     // Merged: by the train itself, or by someone else.
     const landed = pull?.merged ? await proven(deps.github, service, team, seen.change) : undefined;
     let green: boolean | undefined;
+    let unreadCi = false;
     if (seen.check && pull?.state === "open" && !pull.merged && !pull.draft && !isHeld(pull) && pull.head.sha.toLowerCase() === seen.change.headSha) {
-      const { repo, headSha } = seen.change;
-      const checks = await deps.github.checks(service, team, repo, headSha, pull.base.ref).catch(() => undefined);
-      const rules = checks && await fastOf(deps.github, service, team, repo, pull.base.ref).catch(() => undefined);
-      green = !!checks && !!rules?.fast && judge(checks.runs.filter((run) => !run.head_sha || run.head_sha.toLowerCase() === headSha), checks.statuses, rules.fast, rules.required, rules.settings).read.kind === "green";
+      const checks = await recheckCi(deps, service, team, seen.change, pull).catch(() => undefined);
+      unreadCi = !checks;
+      green = checks?.kind === "green";
     }
     const served = await servedModels(service, team);
     await db.transaction(team, async (tx) => {
@@ -825,11 +825,16 @@ export const passJob = (deps: TrainDeps) =>
         if (queued) await scheduleAdmit(tx, queued);
         return;
       }
-      const failed = pull === undefined ? unread + 1 : 0;
+      const failed = pull === undefined || unreadCi ? unread + 1 : 0;
       const inSeconds = failed > 0 ? Math.max(PASS_SECONDS, jobBackoffSeconds(failed)) : PASS_SECONDS;
       if (change.state !== "reviewing") {
+        if (read && green && change.lastError === seen.change.lastError && failedChecks(change)) {
+          await tx`delete from train_waits where change_id = ${changeId} and kind = ${PASS_WAIT}`;
+          await setReady(at, change, []);
+          return;
+        }
         await stillBlocked(at, change, read, read && change.lastError === seen.change.lastError ? green : undefined);
-        return await schedulePass(tx, change, clock.now(), inSeconds, failed);
+        return await schedulePass(tx, change, clock.now(), inSeconds, failed, failed && seen.check ? seen.change.headSha : undefined);
       }
       const checkedWriter = read && !read.draft && read.number === change.prNumber && read.head.ref === change.branch &&
         read.head.repo?.full_name.toLowerCase() === change.repo && !isHeld(read) ? seen.change.taskId : undefined;

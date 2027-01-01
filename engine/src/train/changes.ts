@@ -39,14 +39,14 @@ import { requireReviewOrders } from "./order_account.ts";
 import { bindWriter } from "./panel.ts";
 import { askNews } from "../orders/asks.ts";
 import { looked } from "./landing.ts";
-import { ALONE_WAIT, BATCH_WAIT, ensureStep, healedDrop, PARENT_HELD, RULE_HELD, scheduleStep } from "./merge.ts";
+import { ALONE_WAIT, BATCH_WAIT, ensureStep, failedChecks, healedDrop, isHeld, PARENT_HELD, recheckCi, RULE_HELD, scheduleStep } from "./merge.ts";
 import { emit, holdChanged, holdSide, note, reviewSide, sideChanged } from "./note.ts";
 import { expect } from "../status/fresh.ts";
 import { retell } from "../chat/messages.ts";
 import { settleTrain } from "../projects/settings.ts";
 import * as records from "./records.ts";
 import { mergeOver } from "./person_chat.ts";
-import { clearReviewWaits, parked, resolve, schedulePass } from "./reviews.ts";
+import { clearReviewWaits, parked, resolve, schedulePass, setReady } from "./reviews.ts";
 import { type ChangeThreads } from "./threads.ts";
 import { wake } from "./wake.ts";
 import { warnHourly } from "./warn.ts";
@@ -471,10 +471,31 @@ export async function changeEnqueue(deps: TrainDeps, service: Service, team: str
     }
     throw error;
   }
+  let report = "";
+  if (failedChecks(change)) {
+    const { changeId, repo, prNumber, headSha, lastError } = change;
+    const pull = await deps.github.pull(service, team, repo, prNumber).catch(() => undefined);
+    if (!pull) return { change, next: "Could not read the PR. Try again shortly." };
+    if (pull.merged || pull.state !== "open") return { change, next: "The PR is no longer open." };
+    if (pull.head.sha.toLowerCase() !== headSha) return { change, next: "The head moved. The train will check the new head." };
+    if (pull.draft || isHeld(pull)) return { change, next: pull.draft ? "The PR is a draft." : "The PR is on hold." };
+    const checks = await recheckCi(deps, service, team, change, pull).catch(() => undefined);
+    if (!checks) return { change, next: "Could not read CI. Try again shortly." };
+    if (checks.kind === "red") return { change, next: `CI still fails on ${checks.runs.map(r => r.name).join(", ")}.` };
+    if (checks.kind !== "green") return { change, next: "CI is still running or waiting for checks to report." };
+    change = await service.db.transaction(team, async tx => {
+      await lock(tx, `gate:${changeId}`);
+      const now = await records.get(tx, changeId, true);
+      if (!now || now.headSha !== headSha || now.lastError !== lastError || !failedChecks(now)) return now ?? change;
+      const ready = await setReady({ tx, team, service, deps }, now, []);
+      return one(tx, ready ?? now);
+    });
+    if (change.headSha === headSha && change.state === "ready") report = "CI passed. ";
+  }
   // Where people merge its bot's PRs, the lead is told the train never merges it unless its rules let it.
   const whoMerges = deps.host.whoMerges;
   const people = whoMerges === undefined ? false : await service.db.transaction(team, async (tx) => (await whoMerges(tx, projectRef)).merges === "people").catch(() => false);
-  return { change, next: changeNext(change, people) };
+  return { change, next: report + changeNext(change, people) };
 }
 
 /**

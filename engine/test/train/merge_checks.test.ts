@@ -1,6 +1,10 @@
 import { expect } from "bun:test";
 import type { CheckRun } from "fleetd/hub/train/checks";
-import { setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
+import { githubArea } from "../../src/github/area.ts";
+import { open, seal } from "../../src/vault/team_keys.ts";
+import { bound, deliverWebhook, standIn } from "../github/standin.ts";
+import { instance } from "../harness.ts";
+import { at, calls, clock, one, setup, BATCH_SKIP_WORKFLOW, batchPr, change, db, hubOf, jobRun, linux, messages, moves, ownTest, pr, readyTogether, reviewed, run, settle, sha, squashes, timed } from "./merge_kit.ts";
 
 setup();
 
@@ -160,3 +164,89 @@ for (const [what, mac, limit, why] of [
     expect(await change(b, alone)).toMatchObject({ state: "ci_failed", lastError: `CI timed out on ${sha("a", 72).slice(0, 12)}: ${why}` });
   });
 }
+
+async function parked(team: string) {
+  const h = hubOf(team);
+  const head = sha("a", 37);
+  pr(team, 37);
+  h.required = ["unit", "lint"];
+  h.runs.set(head, [run("lint", "success"), jobRun(20, "unit", "failure", 510, 610)]);
+  const id = await reviewed(team, 37);
+  await settle(team);
+  h.runs.set(head, [run("lint", "success"), jobRun(21, "unit", "failure", 510, 611)]);
+  await settle(team);
+  expect(await change(team, id)).toMatchObject({ state: "ci_failed", lastError: "unit" });
+  return { h, id, head };
+}
+
+ownTest("a green rerun on a parked head returns to ready and merges without a push even if the delivery was lost", async ({ a, time }) => {
+  const { h, id, head } = await parked(a);
+  const sent = messages.length;
+  h.runs.set(head, [run("lint", "success"), jobRun(22, "unit", "success", 510, 612)]);
+  time.ms += 30 * 60_000;
+  await settle(a);
+  expect(await moves(a, id)).toContain("ci_failed→ready");
+  expect(await change(a, id)).toMatchObject({ state: "merged", headSha: head });
+  expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
+});
+
+ownTest("change_enqueue reads a parked head now and reports the result", async ({ a }) => {
+  const { h, head } = await parked(a);
+  const caller = { projectRef: at[a]!.projectRef, by: "lead:m1/p1", agent: { kind: "lead" as const } };
+  const again = () => calls.change_enqueue!(one.service, a, caller, { prUrl: "https://github.com/acme/web/pull/37" });
+  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("unit") });
+  h.runs.set(head, [run("lint", "success"), run("unit", null)]);
+  expect(await again()).toMatchObject({ change: { state: "ci_failed" }, next: expect.stringContaining("running") });
+  h.runs.set(head, [run("lint", "success"), run("unit", "success")]);
+  expect(await again()).toMatchObject({ change: { state: "ready" }, next: expect.stringContaining("CI passed") });
+});
+
+ownTest("a check delivery only wakes its parked head and never substitutes for the current jobs, requirements or hold", async ({ a }) => {
+  const { h, id, head } = await parked(a);
+  const sent = messages.length;
+  const app = standIn();
+  const receiver = await instance(db, "receiver", { clock, areas: [githubArea({
+    endpoints: { api: app.url, web: app.url }, sealing: { open, seal }, sleep: async () => {}, app: app.app,
+  })] });
+  try {
+    await bound(db.admin, a, { id: 21, account: "acme" });
+    let reads = 0;
+    h.onChecks = sha => { if (sha === head) reads++; };
+    const deliver = async (sha: string, event = "check_suite") => {
+      const check_suite = { head_sha: sha, conclusion: "success" };
+      const response = await deliverWebhook(receiver.httpPort, event, {
+        installation: { id: 21 }, repository: { full_name: "Acme/Web" },
+        ...(event === "status" ? { sha, state: "success" }
+          : event === "pull_request" ? { action: "unlabeled", label: { name: "hold" }, pull_request: { number: 37, head: { sha } } }
+          : { action: "completed", check_suite }),
+      }, app.sign);
+      expect(response.status).toBe(204);
+      await settle(a);
+    };
+    await deliver(sha("b", 37));
+    expect(reads).toBe(0);
+    for (const lint of ["failure", null, undefined]) {
+      h.runs.set(head, [run("unit", "success"), ...(lint === undefined ? [] : [run("lint", lint)])]);
+      await deliver(head);
+      expect((await change(a, id)).state).toBe("ci_failed");
+    }
+    expect(reads).toBe(3);
+    h.runs.set(head, [run("unit", "success"), { ...run("lint", "success"), head_sha: sha("b", 37) }]);
+    await deliver(head, "status");
+    expect(reads).toBe(4);
+    expect((await change(a, id)).state).toBe("ci_failed");
+    h.runs.set(head, [run("unit", "success"), run("lint", "success")]);
+    h.pulls.get(37)!.labels = [{ name: "hold" }];
+    await deliver(head);
+    expect((await change(a, id)).state).toBe("ci_failed");
+    expect(messages).toHaveLength(sent);
+    h.pulls.get(37)!.labels = [];
+    await deliver(head, "pull_request");
+    expect(await moves(a, id)).toContain("ci_failed→ready");
+    expect(await change(a, id)).toMatchObject({ state: "merged", headSha: head });
+    expect(messages.slice(sent).every(m => m.text.includes("nothing to do"))).toBe(true);
+  } finally {
+    await receiver.stop();
+    app.stop();
+  }
+});

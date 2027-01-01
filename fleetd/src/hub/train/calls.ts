@@ -57,8 +57,12 @@ export async function changeEnqueue(hub: Hub, caller: LeadCaller, call: LeadCall
     if (writer) requireOrderAccount(hub, caller.projectRef, writer.workstreamId);
     if (input.workstreamId) requireOrderAccount(hub, caller.projectRef, input.workstreamId);
     input.authorizeExisting = change => requireChangeOrders(hub, caller.projectRef, change);
+    let report: string | undefined;
+    input.onRecheck = text => { report = text; };
     const change = await train.enqueue(caller.projectRef, input);
-    return { change, next: changeNext(change, train.peopleMerge(change)) };
+    if (report && change.state === "ci_failed") return { change, next: report };
+    const next = changeNext(change, train.peopleMerge(change));
+    return { change, next: report ? `${report} ${next}` : next };
   } catch (error) {
     if (isTrainError(error)) throw toolError(error);
     throw error;

@@ -216,6 +216,10 @@ const RULE_HELD = "; fleetd can't satisfy this rule, and never goes around one";
 /** The end of the `lastError` of a Change that merges only after the PR it is stacked on (host_rules.ts `parentFirst`). */
 const PARENT_HELD = "; it goes again once its parent has merged and it is enqueued again";
 
+/** Only a failed check can recover on a rerun. Merge refusals and unexpected landings also use ci_failed. */
+const CI_FAILED = "CI failed on ";
+const failedChecks = (c: Change) => c.state === "ci_failed" && (c.lastError?.startsWith(CI_FAILED) || c.lastError === CI_CANCELLED);
+
 const CI_CONFIG_TTL_MS = 10 * 60_000;
 /** The error code of a task result's PR that already merged: nothing to enqueue, and nothing to tell the lead. */
 const MERGED = "merged";
@@ -1129,7 +1133,7 @@ export class Train {
       }
       why = `${CI_TIMED_OUT} on ${short(change.headSha)}: ${what}`;
     } else {
-      why = `CI failed on ${short(change.headSha)}: ${names.join(", ")}${logUrl ? ` (log: ${logUrl})` : ""}`;
+      why = `${CI_FAILED}${short(change.headSha)}: ${names.join(", ")}${logUrl ? ` (log: ${logUrl})` : ""}`;
       if (own.length > 0) why += `; ${ownText(own)}`;
       const wont = wontRerun(this, change.repo, failing).filter((r) => r.conclusion === "cancelled");
       if (wont.length > 0) why += `; ${hostOf(change.repo).name} won't run ${wont.map((r) => r.name).join(", ")} again, so ${PUSH_AGAIN}`;
@@ -2629,9 +2633,10 @@ export class Train {
           if (v.kind === "blocked") await back.stillBack(this, change);
           if (inLine) await this.unstartedChecks(change, pull.base.ref);
         }
-      } else if (timedOut(change)) {
-        await this.afterTimeout(change);
+      } else if (timedOut(change) || failedChecks(change)) {
+        await this.recheckCi(change, pull);
         const still = this.records.get(change.changeId);
+        blocked = still?.state === "ci_failed";
         if (still && timedOut(still)) await back.stillBack(this, still);
       }
       else if (inLine) await this.unstartedChecks(change, pull.base.ref);
@@ -2774,46 +2779,69 @@ export class Train {
     }
   }
 
-  /** A Change whose CI timed out, at the same head: green goes back in the queue; red fails as red CI does (D128). */
-  private async afterTimeout(change: Change): Promise<void> {
+  /** A late result or rerun on a parked head. Refresh already read the PR. An explicit enqueue reads it now. */
+  private async recheckCi(change: Change, pull?: Pull): Promise<string> {
+    const { repo, headSha, changeId } = change;
+    const timeout = timedOut(change);
     let runs: CheckRun[];
     let base: string;
+    let fast: Fast | undefined;
+    let judged: Checks;
     try {
-      base = (await hostApi(this, change.repo).pull(change.repo, change.prNumber)).base.ref;
+      pull ??= await hostApi(this, repo).pull(repo, change.prNumber);
+      if (pull.merged || pull.state !== "open") return "The PR is no longer open.";
+      if (pull.head.sha.toLowerCase() !== headSha) return "The head moved. The train will check the new head.";
+      if (pull.draft || isHeld(pull)) return pull.draft ? "The PR is a draft." : "The PR is on hold.";
+      base = pull.base.ref;
+      // GitHub revalidates this GET with its ETag. While the job is still red, don't fetch statuses or report it again.
+      runs = await hostApi(this, repo).checkRuns(repo, headSha, base);
+      if (runs.some(r => r.head_sha && r.head_sha.toLowerCase() !== headSha)) return "Waiting for checks on the current head.";
+      fast = await this.fast(repo, base);
+      judged = checks(gated(runs, fast));
+      if (timeout || judged.kind === "green" || judged.kind === "none" || (judged.kind === "red" && allCancelled(judged.runs))) {
+        const statuses = await this.statusRuns(repo, headSha, base, runs.length > 0);
+        if (statuses.length) {
+          runs = [...runs, ...statuses];
+          judged = checks(gated(runs, fast));
+        }
+      }
     } catch (error) {
-      return this.warnHourly([`train: PR of ${change.changeId} not read`], ghMessage(error), `train: PR of ${change.changeId} not read: ${ghMessage(error)}`);
+      this.warnHourly([`train: CI of ${changeId} not read`], ghMessage(error), `train: CI of ${changeId} not read: ${ghMessage(error)}`);
+      return "Could not read the PR or its checks. The train will try again.";
     }
-    try {
-      runs = await hostApi(this, change.repo).checkRuns(change.repo, change.headSha, base);
-      runs = [...runs, ...(await this.statusRuns(change.repo, change.headSha, base, runs.length > 0))];
-    } catch (error) {
-      return this.warnHourly([`train: check runs of ${change.changeId} not read`], ghMessage(error), `train: check runs of ${change.changeId} not read: ${ghMessage(error)}`);
-    }
-    // Nothing reports because no CI runs on it (it timed out before the train knew): back in the queue,
-    // where it merges on its review alone (D642).
-    if (runs.length === 0 && (await this.withoutCi(change, base, true))) {
-      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, NO_CI_REQUEUED), change.workstreamId);
-      return;
-    }
-    const fast = await this.fast(change.repo, base);
-    let judged = checks(gated(runs, fast));
+    const noCi = runs.length === 0 && (await this.withoutCi(change, base, true));
     if (judged.kind === "none" && runs.length > 0) judged = { kind: "green" };
     if (judged.kind === "green") {
-      const required = (await this.ciConfigOk(change.repo, base))?.requiredChecks;
-      judged = (await this.requiredReported(change.repo, change.headSha, runs, mustReport(fast, required, await this.knownSettings(change.repo, base))))[0];
+      // A failed job outside the fast set counts while red. Its running retry mustn't look like a pass.
+      if (!timeout && runs.some(r => r.status !== "completed")) return "CI is still running.";
+      const required = (await this.ciConfigOk(repo, base))?.requiredChecks;
+      judged = (await this.requiredReported(repo, headSha, runs, mustReport(fast, required, await this.knownSettings(repo, base))))[0];
     }
-    if (judged.kind === "green") {
-      if (this.setReady(change, [])) await this.wakeLead(change.projectRef, prNote(change.changeId, change.prUrl, CI_FINISHED_LATE), change.workstreamId);
-    } else if (judged.kind === "red" && allCancelled(judged.runs)) await this.lateCancelled(change, judged.runs, runs);
-    else if (judged.kind === "red") await this.ciFailed(change, judged.runs);
+    // A concurrent refresh, push or review may have taken it out of this wait during the reads.
+    const current = this.records.get(changeId);
+    if (current?.state !== "ci_failed" || current.headSha !== headSha || current.lastError !== change.lastError) return "The Change moved during the recheck.";
+    if (noCi || judged.kind === "green") {
+      this.setReady(change, []);
+      if (timeout) await this.wakeLead(change.projectRef, prNote(changeId, change.prUrl, noCi ? NO_CI_REQUEUED : CI_FINISHED_LATE), change.workstreamId);
+      return noCi ? "No CI runs on this PR. Back in the queue." : "CI passed. Back in the queue.";
+    }
+    if (judged.kind === "red") {
+      if (allCancelled(judged.runs)) {
+        if (change.lastError !== CI_CANCELLED) await this.lateCancelled(change, judged.runs, runs);
+        return "CI was cancelled. The train is watching for a rerun.";
+      }
+      if (timeout) await this.ciFailed(change, judged.runs);
+      return `CI still fails on ${judged.runs.map(r => r.name).join(", ")}.`;
+    }
+    return runs.some(r => r.status !== "completed") ? "CI is still running." : "The train is waiting for checks to report.";
   }
 
-  /** A timed-out Change whose checks then read cancelled: re-run, then back to its author (D191). */
+  /** Re-run cancelled jobs. Only a timeout can still need its first send-back to the writer. */
   private async lateCancelled(change: Change, cancelled: CheckRun[], runs: CheckRun[]): Promise<void> {
     const reruns = this.lateReruns.get(change.changeId) ?? new Map();
     const rerun = await this.rerunCancelled(change.repo, cancelled, runs, reruns);
     this.lateReruns.set(change.changeId, reruns);
-    if (rerun !== undefined) return;
+    if (rerun !== undefined || !timedOut(change)) return;
     if (this.update(change.changeId, ["ci_failed"], (c) => ({ ...c, lastError: errorText(CI_CANCELLED) }))) {
       await this.tellAuthor(change, `the merge train did not merge it: ${CI_CANCELLED}; ${PUSH_AGAIN}`);
     }
@@ -3396,6 +3424,10 @@ export class Train {
           // Enqueued again after its CI timed out: its lead asks the train to try it again (CI fixed, or a repo found
           // to have none). Its review stands: ready for the train, CI's clock starting over.
           if (!result && existing.state === "ci_failed" && timedOut(existing)) this.setReady(existing, []);
+          if (!result && failedChecks(existing)) {
+            const report = await this.recheckCi(existing);
+            input.onRecheck?.(report);
+          }
           // Enqueued again after a merge GitHub refused by a rule: the rule or the PR has changed, so it is tried again.
           if (!result && existing.state === "ci_failed" && (existing.lastError?.endsWith(RULE_HELD) || existing.lastError?.endsWith(PARENT_HELD))) {
             const v = await this.gate.again(existing);
@@ -3606,7 +3638,7 @@ export class Train {
 }
 
 /** `change_enqueue`'s call (contracts `ChangeEnqueueCall`). */
-export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[]; authorizeExisting?: (change: Change) => void };
+export type EnqueueCall = { taskId?: string; prUrl: string; workstreamId?: string; after?: string[]; authorizeExisting?: (change: Change) => void; onRecheck?: (report: string) => void };
 
 const sameRef = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
 const sameReview = (a: ChangeReview, b: ChangeReview) =>
