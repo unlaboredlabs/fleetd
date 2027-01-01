@@ -183,7 +183,8 @@ export function releasesAt(name: string, feeds = false) {
     writeFileSync(join(dir, "dist/fleetd-bun-linux-x64"), `the CLI of ${build}\n`);
     if (signedAt !== "") writeFileSync(join(dir, "dist/fleetd-bun-darwin-arm64"), `the Mac CLI of ${build}, signed ${signedAt}\n`);
     if (app) writeFileSync(join(dir, "dist/fleetd-desktop-linux-x86_64.AppImage"), `the app of ${build}\n`);
-    if (app) writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
+    // A Mac app build ships no disk image when Apple outlasts its wait.
+    if (app && more.NO_DMG !== "true") writeFileSync(join(dir, "dist/fleetd-desktop-macos-universal.dmg"), `the Mac app of ${build}\n`);
     if (app && feeds) {
       writeFileSync(join(dir, "dist/fleetd-app-linux-x64.tar.gz"), `the old CLIs' app of ${build}\n`);
       writeFileSync(join(dir, "dist/fleetd-desktop-linux-amd64.deb"), `the Debian app of ${build}\n`);

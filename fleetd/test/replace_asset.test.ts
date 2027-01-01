@@ -14,12 +14,12 @@ afterAll(home.done);
 const REPLACE = join(import.meta.dir, "../../.github/release/replace.sh");
 
 /** `gh` over `$RELEASE`: each upload takes as long as `$SLOW` says, with the name it replaces gone from the start, or
- * fails for the file named `$FAILS`. `$LOG` holds what it did, each line when it was done. */
+ * fails for the file named `$FAILS`. The first `$REFUSED` renames are refused, and reading it fails with `$UNREAD`. `$LOG` holds what it did, each line when it was done. */
 const GH = `#!/usr/bin/env bash
 ${RELEASE_ASSETS}
 did() { echo "$(jq -n 'now * 1000 | floor') $*" >> "$LOG"; }
 case "$1 $2" in
-  "release view") release_assets "$RELEASE" ;;
+  "release view") if [ -n "\${UNREAD:-}" ]; then echo "$UNREAD" >&2; exit 1; fi; release_assets "$RELEASE" ;;
   "release upload")
     shift 3
     for f in "$@"; do
@@ -37,7 +37,10 @@ case "$1 $2" in
       cp "$f" "$RELEASE/.$name" && mv "$RELEASE/.$name" "$RELEASE/$name"
       did "up $name"
     done ;;
-  "api -X") did "ask $3 $6"; shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
+  "api -X")
+    did "ask $3 $6"
+    if [ "$3" = PATCH ] && [ "$(grep -c "ask PATCH" "$LOG")" -le "\${REFUSED:-0}" ]; then echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+    shift; release_asset_api "$@" || exit 1; did "$2 $5" ;;
   *) echo "unknown $*" >&2; exit 1 ;;
 esac
 `;
@@ -204,6 +207,36 @@ test("a replaced file stays 90 minutes, a small one 20, and then goes: a release
   expect((await r.replace(r.made({ "release.json": "new\n" }))).status).toBe(0);
   expect(r.names().filter((n) => n !== "release.json" && !(n.endsWith("-release.json") && !kept.includes(n) && !due.includes(n)))).toEqual([...kept, ...others].sort());
   expect(r.read("release.json")).toBe("new\n");
+});
+
+test("a list whose name a killed call left free gets it back from whichever call comes next, before the old file is cleared away", async () => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const left = { [`old-${at(40)}-11-rollout.signed`]: "older", [`old-${at(30)}-121-rollout.signed`]: "last", [`next-${at(30)}-12-rollout.signed`]: "never out", [`old-${at(30)}-131-app.zip`]: "taken off on purpose" };
+  for (const call of [["--mend", "edge"], ["edge"]]) {
+    const r = release(left);
+    const ran = await r.run(["bash", REPLACE, ...call, ...(call.length === 1 ? r.made({ other: "x" }) : [])]);
+    expect([call, ran.status, r.read("rollout.signed"), r.names().includes("app.zip")]).toEqual([call, 0, "last", false]);
+  }
+  // One that is there stays as it is, and so does a release with none.
+  const r = release({ ...left, "rollout.signed": "now" });
+  expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed"), r.log()]).toEqual([0, "now", []]);
+});
+
+test("a name GitHub doesn't give back is asked for again, and nothing is sent or cleared away while it is free", async () => {
+  const at = new Date(Date.now() - 30 * 60_000).toISOString().replace(/[-:]|\.\d+/g, "");
+  const left = { "rollout.json": "last", [`old-${at}-121-rollout.signed`]: "last", [`next-${at}-12-rollout.signed`]: "never out" };
+  const once = release(left);
+  expect([(await once.replace(once.made({ other: "x" }), { REFUSED: "1" })).status, once.read("rollout.signed"), once.read("other")]).toEqual([0, "last", "x"]);
+  const r = release(left);
+  const ran = await r.replace(r.made({ other: "x" }), { REFUSED: "99" });
+  expect([ran.status, ran.said, r.names()]).toEqual([1, expect.stringContaining("edge is still without its rollout.signed"), Object.keys(left).sort()]);
+  expect([(await r.run(["bash", REPLACE, "--mend", "edge"])).status, r.read("rollout.signed")]).toEqual([0, "last"]);
+});
+
+test("a release that can't be read isn't taken for one with nothing to give back", async () => {
+  const r = release({});
+  expect((await r.run(["bash", REPLACE, "--mend", "edge"], { UNREAD: "release not found" })).status).toBe(0);
+  expect((await r.run(["bash", REPLACE, "--mend", "edge"], { UNREAD: "HTTP 502: Bad Gateway" })).status).toBe(1);
 });
 
 test("a pinned file goes 2 hours after the next of its kind came, however old it is, and never before", () => {

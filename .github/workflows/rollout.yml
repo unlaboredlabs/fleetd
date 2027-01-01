@@ -119,11 +119,12 @@ jobs:
           UPDATES_CERT_PEM: ${{ vars.UPDATES_CERT_PEM }}
         run: .github/release/renderer-withdraw.sh "$ARCHIVE"
 
-  # A build that passed the first ring starts the cloud's pin bump (fleetd-cloud's fleet-pin-bump.yml), which takes the
-  # newest build that passed: its own check holds a pin whose build hasn't, and some commits of main never get a build
-  # (edge.yml skips the ones between), so until Dec 25, started for each commit whose CI passed, it could propose one
-  # that its check then held for 40 minutes and refused. The cloud's half-hourly schedule stays as a backstop: GitHub
-  # starts scheduled runs in these repositories hours late or not at all.
+  # A build that passed the first ring starts the cloud's pin bump (fleetd-cloud's fleet-pin-bump.yml), which takes
+  # the newest build that passed: its own check holds a pin whose build hasn't, and some commits of main never have
+  # one that goes out (one whose CI or build failed, or that a later commit's build overtook), so until Dec 25,
+  # started for each commit whose CI passed, it could propose one that its check then held for 40 minutes and refused.
+  # The cloud's half-hourly schedule stays as a backstop: GitHub starts scheduled runs in these repositories hours
+  # late or not at all.
   #
   # CLOUD_PIN_TOKEN: a fine-grained token on unlaboredlabs/fleetd-cloud with Actions read and write only (this
   # workflow's own token can't reach another repository). The job never fails, as the build passed all the same: a
