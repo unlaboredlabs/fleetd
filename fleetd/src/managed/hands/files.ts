@@ -537,6 +537,7 @@ export class Files {
     const mode = all ? "essential" : "optional";
     const work = later && this.tools && this.notices.fuse.has(this.tools.path) ? this.tools : undefined;
     const git: Look = { changed: false, folders: work ? new Set() : undefined };
+    const search = { seen: new Set<string>(), checkouts: new Set<string>(), left: 1_000 };
     const dropUnignored = async (): Promise<boolean> => {
       git.changed = false;
       const keep = await this.#ignored(wake!.work, wake!.owner, [...this.#waking.keys()]);
@@ -562,7 +563,7 @@ export class Files {
       this.notices.read();
       // Consume this overflow before asking Git. Another one during the query
       // or the walk needs a fresh answer, even if the rows already changed.
-      const walked = all && this.notices.lost && (round < 2 || this.notices.ignored.size > 0);
+      const walked = all && this.notices.lost && (round < 2 || this.notices.ignored.size > 0 || search.checkouts.size > 0);
       if (walked) this.notices.lost = false;
       if (all && (walked || this.notices.recheck)) await this.#recheckIgnored(walked || this.notices.recheck === "rules");
       for (const path of this.notices.open()) this.notices.add(path, NAMED);
@@ -597,7 +598,8 @@ export class Files {
           // A replacement invalidates the old iterator, even if FUSE reused the inode.
           this.#waking.get(path)?.return(undefined);
           const folder = this.get(path)?.kind === "dir";
-          if (folder && keep?.has(path)) {
+          // A lost watch can require another walk before the checkout has a .git row.
+          if (folder && keep?.has(path) && !search.checkouts.has(path)) {
             this.#waking.set(path, this.#wakeScan(path));
             // A tick can find an empty folder while the installer is filling it.
             // Group later child notices with the folder until the writer finishes.
@@ -612,6 +614,7 @@ export class Files {
         // one created and removed in this command. Check and drain source notices too.
         if (all && !walked && !checkSource && this.#waking.size) this.#retry = true;
       }
+      if (all && !this.#retry && this.notices.packageDirs.size && !(await this.steps(this.#checkPackages(search), mode))) return false;
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
         if (!(await dropUnignored())) return false;
@@ -619,7 +622,7 @@ export class Files {
       }
       // Those that nobody has any more by now were written to for the last time before their bytes are read to be sent.
       this.#ask();
-      if (all && this.notices.ignored.size) {
+      if (all && (this.notices.ignored.size || search.checkouts.size)) {
         this.notices.read();
         if (this.notices.recheck || (this.notices.lost && !this.notices.blind)) continue;
       }
@@ -671,39 +674,52 @@ export class Files {
     for (const _ of this.#scan(path, all, lot, defer, seen, git, skipped)) yield;
   }
 
-  /** Once per result, breadth first over newly noticed directories. In a huge new
-   * install the budget can expire before we find a checkout. Losing the computer
-   * before the first background batch can then lose that checkout. */
-  *checkPackages(): Generator<void> {
-    const queue = this.notices.packageDirs;
-    this.notices.packageDirs = new Map();
-    const until = performance.now() + 1_000;
-    for (const [path, descend] of queue) {
+  /** If the computer is lost before the first background batch, a package checkout
+   * can be lost when a huge new install exhausts the one-second search budget
+   * or when another command or program was running as the checkout was made. */
+  *#checkPackages(search: { seen: Set<string>; checkouts: Set<string>; left: number }): Generator<void> {
+    const changed = new Map<string, string>();
+    const roots = new Map<string, string>();
+    for (const [path, root] of this.notices.packageDirs) {
+      if (this.resting(root)) continue;
+      this.notices.packageDirs.delete(path);
+      if (PACKAGE.test(root) && (this.#waking.has(root) || this.notices.ignored.has(root))) {
+        (path === root ? roots : changed).set(path, root);
+      }
+    }
+    // Search noticed children of saved folders before whole new installs.
+    const found = new Set<string>();
+    const until = performance.now() + search.left;
+    for (const queue of [changed, roots]) for (const [path, root] of queue) {
       if (performance.now() >= until) break;
-      const root = this.tools && toolFolder(this.tools.path, path);
-      if (!root || !PACKAGE.test(root) || (!this.#waking.has(root) && !this.notices.ignored.has(root))) continue;
-      let found = false;
+      if (found.has(root) || search.seen.has(path)) continue;
+      if (this.resting(root)) {
+        this.notices.packageDir(path, root);
+        continue;
+      }
+      search.seen.add(path);
       try {
-        // Never hold a remade package root to list it while a writer is active.
-        if (!descend && this.resting(root)) found = this.tree.has(path + "/.git");
-        else {
-          const names = this.tree.names(path, undefined, true);
-          if (names?.includes(".git")) found = true;
-          else for (const name of names ?? []) queue.set(path + "/" + name, true);
-        }
-      } catch (e) {
-        if (!denied(e)) throw e;
+        const names = this.tree.names(path, undefined, true);
+        if (names?.includes(".git")) found.add(root);
+        else for (const name of names ?? []) queue.set(path + "/" + name, root);
       } finally {
         this.tree.forget();
       }
-      if (found) {
-        this.notices.ignored.delete(root);
-        this.#waking.get(root)?.return(undefined);
-        this.#waking.delete(root);
-        this.#wakingSize.delete(root);
-        yield* this.#one(root, NAMED, true, this.#changed);
-      }
       yield;
+    }
+    // Saving one checkout can take longer than the entire search budget.
+    search.left = until - performance.now();
+    for (const root of found) {
+      if (this.resting(root)) {
+        this.notices.packageDir(root, root);
+        continue;
+      }
+      search.checkouts.add(root);
+      this.notices.ignored.delete(root);
+      this.#waking.get(root)?.return(undefined);
+      this.#waking.delete(root);
+      this.#wakingSize.delete(root);
+      yield* this.#one(root, NAMED, true, this.#changed);
     }
   }
 
@@ -724,7 +740,7 @@ export class Files {
       if (root && PACKAGE.test(root) && (root === path || this.notices.ignored.has(root))) {
         try {
           if (root !== path || this.tree.has(path, (folder) => this.notices.watch(path, folder, !all))) {
-            this.notices.packageDirs.set(path, true);
+            this.notices.packageDir(path, root);
             git.folders.add(root);
             return;
           }

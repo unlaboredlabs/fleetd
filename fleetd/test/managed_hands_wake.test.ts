@@ -2356,6 +2356,38 @@ ${kind === "temporary" ? "rm node_modules/pkg/file" : ""}`);
     expect(b.read("source")).toBe("updated\n");
   });
 
+  test("saving a slow checkout cannot use up the search time of another saved package folder", async () => {
+    const { a } = await fuseSetup(CHECKOUTS_MOST);
+    a.join();
+    a.begin("install", "git init -q && printf 'node_modules/\\n.venv/\\n' > .gitignore && mkdir node_modules .venv");
+    expect((await a.end("install")).result).toEqual(OK.result);
+    await a.gate();
+    const now = performance.now.bind(performance);
+    let elapsed = 0;
+    using clock = spyOn(performance, "now").mockImplementation(() => now() + elapsed);
+    const names = Tree.prototype.names;
+    using list = spyOn(Tree.prototype, "names").mockImplementation(function (this: Tree, path, first, forGit) {
+      // Charge the full walk of the first checkout (25,000 files on the slow disk).
+      if (!forGit && path === a.file(".venv/a")) elapsed += 1_800;
+      return names.call(this, path, first, forGit);
+    });
+    a.begin("commit", `set -e
+git init -q .venv/a
+git init -q node_modules/lib
+echo important > node_modules/lib/file
+git -C node_modules/lib add file
+git -C node_modules/lib -c user.email=x@example.org -c user.name=x commit -qm saved`);
+    expect((await a.end("commit")).result).toEqual(OK.result);
+    expect(elapsed).toBeGreaterThan(1_000);
+    expect(a.has(".venv/a/.git/HEAD")).toBeDefined();
+    expect(a.has("node_modules/lib/file")).toBe("important\n");
+    expect(a.has("node_modules/lib/.git/HEAD")).toBeDefined();
+    const b = await replace(a);
+    await waitFor(() => existsSync(b.file(".gitignore")), 5_000, "restored checkout");
+    await a.gate();
+    expect(Bun.spawnSync(["git", "show", "HEAD:file"], { cwd: b.file("node_modules/lib") }).stdout.toString()).toBe("important\n");
+  });
+
   test.each([
     ["vendor", "new"], ["vendor/sub", "new"], [".cache/a/sub", "new"], ["node_modules", "new"], ["node_modules/sub", "new"],
     ["node_modules/@scope/lib", "new"], [".venv/src/lib", "new"], ["node_modules/lib", "many siblings"],
@@ -2384,6 +2416,10 @@ echo important > ${dir}/file
 git -C ${dir} add file
 git -C ${dir} -c user.email=x@example.org -c user.name=x commit -qm saved`);
     expect((await a.end("init")).result).toEqual(OK.result);
+    if (kind.includes("concurrent")) {
+      writeFileSync(join(a.dir, "stop"), "");
+      expect((await a.end("other")).result).toEqual(OK.result);
+    }
     expect(a.has(dir + "/file")).toBe("important\n");
     expect(a.has(dir + "/.git/HEAD")).toBeDefined();
     const b = await replace(a);

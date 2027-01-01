@@ -1194,7 +1194,6 @@ export class Place {
     }
     if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
     if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined, later && !wake ? { owner } : undefined))) return { incomplete: true, held: false };
-    if (this.#notices.packageDirs.size && !(await this.#files.steps(this.#files.checkPackages(), "essential"))) return { incomplete: true, held: false };
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
