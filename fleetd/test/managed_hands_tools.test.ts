@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { Files } from "../src/managed/hands/files.ts";
 import { FakeKeeper, type Faults, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { OK, alike, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -17,6 +18,36 @@ const remove = `rm -rf ${folder}`;
 const reinstall = `mkdir -p ${folder}/pkg; echo replacement > ${last}; echo new > ${folder}/new`;
 
 describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
+  test("a command ending during a background scan keeps the whole ignored removal for later", async () => {
+    const a = await setup();
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    a.join();
+    const look = Files.prototype.look;
+    let crossed = false;
+    using scan = spyOn(Files.prototype, "look").mockImplementation(async function (this: Files, ...args) {
+      // Exercise a filesystem where the helper can see the removal mid-command.
+      this.notices.fuse.clear();
+      const ok = await look.apply(this, args);
+      if (!args[0] && !crossed && this.get(a.file(last))?.kind === "gone") {
+        // The tick has seen the children disappear. Let the command remove
+        // their parent and queue its end before the tick decides what to send.
+        writeFileSync(a.dir + "/go", "");
+        await waitFor(() => !this.running(), 5_000, "removal exited");
+        crossed = true;
+      }
+      return ok;
+    });
+    a.begin("install", install);
+    await a.end("install");
+    await a.gate();
+    a.begin("remove", `rm -rf ${folder}/pkg; until test -f ../go; do sleep .01; done; rmdir ${folder}`);
+    expect(await a.end("remove")).toEqual({ ...OK, left: "size" });
+    expect(crossed).toBe(true);
+    expect(a.has(last)).toBe("999\n");
+    await a.gate();
+    expect(a.has(last)).toBeUndefined();
+  }, 20_000);
+
   test("the removal returns before the box takes a single folder deletion, even across a restart", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });

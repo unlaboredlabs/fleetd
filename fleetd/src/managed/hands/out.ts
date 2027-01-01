@@ -141,11 +141,23 @@ export function* hashAt(tree: Tree, at: string): Generator<void, string | undefi
   return yield* hashChunks(() => tree.openAt(at), "bin");
 }
 
+export type OutgoingOptions = {
+  /** Stop copying files in resting folders on FUSE while writers are active. */
+  pause?: (path: string) => boolean;
+  /** Called before a piece goes out with rows deferred back to `LATER`. */
+  onPause?: (rows: readonly Row[]) => void;
+  /** Yield `undefined` between time slices so a caller can handle new commands or output. */
+  slice?: boolean;
+};
+
 /** The pieces of a lot with everything that changed after the lot `after`. */
-export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void> {
+export function outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void>;
+export function outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">, options: OutgoingOptions & { slice: true }): Generator<Framed<Lot> | undefined, void>;
+export function outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">, options?: OutgoingOptions): Generator<Framed<Lot>, void>;
+export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">, options?: OutgoingOptions): Generator<Framed<Lot> | undefined, void> {
   let caught: unknown;
   try {
-    yield* outgoingLot(files, tree, lot);
+    yield* outgoingLot(files, tree, lot, options);
   } catch (e) {
     caught = e;
     throw e;
@@ -160,7 +172,7 @@ export function* outgoing(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after
   }
 }
 
-function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">): Generator<Framed<Lot>, void> {
+function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | "seen">, options?: OutgoingOptions): Generator<Framed<Lot> | undefined, void> {
   let piece = 0;
   let entries: Entry[] = [];
   let data: Uint8Array[] = [];
@@ -169,6 +181,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
   /** What this lot has said is no folder: that takes along what was in it. */
   const none = new Set<string>();
   const hashes: { row: Row; hash: string }[] = [];
+  const deferred: Row[] = [];
   let until = 0;
   const cut = (last: boolean): Framed<Lot> => {
     files.heal();
@@ -177,6 +190,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       files.sentMany(hashes);
       hashes.length = 0;
     }
+    if (deferred.length) options?.onPause?.(deferred.splice(0));
     const out = { message: { t: "lot" as const, ...lot, piece: piece++, last, entries }, data: Buffer.concat(data) };
     entries = [];
     data = [];
@@ -202,43 +216,80 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
     head += entryHead(entry.path);
   };
 
+  const shouldPause = (row: Row, path: string): boolean => {
+    if (row.held !== 0 || !options?.pause?.(path)) return false;
+    tree.forget();
+    deferred.push(row);
+    return true;
+  };
+
   tree.forget();
   resume();
   for (const path of files.changes(lot.after)) {
     if (performance.now() >= until) {
-      files.heal();
+      if (options?.slice) {
+        if (deferred.length) options.onPause?.(deferred.splice(0));
+        tree.forget();
+        yield undefined;
+        tree.forget();
+      } else {
+        files.heal();
+      }
       resume();
     }
     // As it is by now: what changed once more comes again with its next lot.
     const row = files.get(path);
     const goes = row && files.goes(row);
     if (!goes) continue;
+    if (goes === "gone" && none.has(split(path).dir)) {
+      none.add(path);
+      continue;
+    }
+    if (shouldPause(row, path)) continue;
     if (entries.length >= LIMITS.entries || head >= PIECE_HEAD || bytes >= PIECE_BYTES) {
       yield* send();
+      if (shouldPause(row, path)) continue;
     }
     if (goes === "gone") {
-      if (!none.has(split(path).dir)) {
-        if (needsCut(path)) yield* send();
-        add({ path, kind: "gone", size: 0 });
+      if (needsCut(path)) {
+        yield* send();
+        if (shouldPause(row, path)) continue;
       }
+      add({ path, kind: "gone", size: 0 });
       none.add(path);
     } else if (row.kind === "dir") {
-      if (needsCut(path)) yield* send();
+      if (needsCut(path)) {
+        yield* send();
+        if (shouldPause(row, path)) continue;
+      }
       add({ path, kind: "dir", mode: row.mode, size: 0 });
     } else if (row.kind === "link") {
+      if (needsCut(path)) {
+        yield* send();
+        if (shouldPause(row, path)) continue;
+      }
       const target = attempt(() => tree.link(path));
       if (target) {
-        if (needsCut(path, target.length)) yield* send();
+        if (needsCut(path, target.length)) {
+          yield* send();
+          if (shouldPause(row, path)) continue;
+        }
         add({ path, kind: "link", size: target.length }, target);
         none.add(path);
       }
       if (!target || attempt(() => tree.stat(path))?.ino !== row.ino) files.unsure(row);
       else if (target.length) hashes.push({ row, hash: target.toString("base64") });
     } else if (row.bytes <= lot.after) {
-      if (needsCut(path)) yield* send();
+      if (needsCut(path)) {
+        yield* send();
+        if (shouldPause(row, path)) continue;
+      }
       add({ path, kind: "same", mode: row.mode, mtime: Math.round(row.mtime), size: 0 });
     } else {
-      if (needsCut(path, row.size)) yield* send();
+      if (needsCut(path, row.size)) {
+        yield* send();
+        if (shouldPause(row, path)) continue;
+      }
       const first = tree.open(path);
       if (first?.stat.ino !== row.ino || first.stat.mtimeMs !== row.mtime || first.stat.size !== row.size) files.unsure(row);
       if (!first) continue;
@@ -277,20 +328,27 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
           const want = Math.min(size - part * PIECE_BYTES, PIECE_BYTES);
           let some: Uint8Array = EMPTY;
           if (!changed) {
-            const next = tree.open(path);
-            if (!next || next.stat.ino !== ino) {
-              if (next) closeAfter(next.fd, "file", undefined);
+            if (row.held === 0 && options?.pause?.(path)) {
+              tree.forget();
               changed = true;
               files.unsure(row);
+              deferred.push(row);
             } else {
-              const got = readPiece(next, part * PIECE_BYTES, want, "file", part === parts - 1 && hashOk);
-              if (!got || got.bytes.length < want) {
+              const next = tree.open(path);
+              if (!next || next.stat.ino !== ino) {
+                if (next) closeAfter(next.fd, "file", undefined);
                 changed = true;
                 files.unsure(row);
-                some = got?.bytes ?? EMPTY;
               } else {
-                some = got.bytes;
-                if (got.post && post0 && (got.post.size !== post0.size || got.post.mtimeMs !== post0.mtimeMs || got.post.ctimeMs !== post0.ctimeMs)) hashOk = false;
+                const got = readPiece(next, part * PIECE_BYTES, want, "file", part === parts - 1 && hashOk);
+                if (!got || got.bytes.length < want) {
+                  changed = true;
+                  files.unsure(row);
+                  some = got?.bytes ?? EMPTY;
+                } else {
+                  some = got.bytes;
+                  if (got.post && post0 && (got.post.size !== post0.size || got.post.mtimeMs !== post0.mtimeMs || got.post.ctimeMs !== post0.ctimeMs)) hashOk = false;
+                }
               }
             }
           }
