@@ -394,7 +394,7 @@ async function recordLanding(at: At, change: Change, sha: string, head: string, 
  * The Change merged as `sha` (the hub's `finishMerged`), alone or in the batch PR `batchPr`. `observed` is the PR
  * found merged on the host; `untested`, that the merge landed a tree no CI ran on (`landedUntested`).
  */
-async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull, "head" | "merged_at" | "body">, batchPr?: number, observed?: Pull, untested = false): Promise<void> {
+async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull, "head" | "merged_at">, batchPr?: number, observed?: Pull, untested = false): Promise<void> {
   const { saved, hand } = await recordLanding(at, change, sha, pull.head.sha, pull.merged_at, batchPr, observed);
   const merged = await update(at.tx, at.service.clock, change.changeId, undefined, (c) => {
     const { lastError: _, ...rest } = c;
@@ -418,7 +418,7 @@ async function finishMerged(at: At, change: Change, sha: string, pull: Pick<Pull
   await issueLanded(at.tx, { workstreamId: merged.workstreamId, repo: merged.repo, prNumber: merged.prNumber, mergedSha: merged.mergedSha ?? sha, ...(batchPr !== undefined ? { batchPr } : {}) });
   // Its writer's worktree goes, unless the writer goes on in it (src/tasks/worktrees.ts).
   if (merged.taskId !== undefined) await addJob(at.tx, MERGED, { taskId: merged.taskId });
-  await wake(at.tx, at.service.clock, merged.projectRef, prMerged(merged.changeId, merged.prUrl, ` as ${SHORT(sha)}`, merged.taskId, pull.body), merged);
+  await wake(at.tx, at.service.clock, merged.projectRef, prMerged(merged.changeId, merged.prUrl, ` as ${SHORT(sha)}`, merged.taskId), merged);
   if (noCi.length > 0 && batchPr === undefined && !hand) await wake(at.tx, at.service.clock, merged.projectRef, prNote(merged.changeId, merged.prUrl, noCiMerged(merged.prUrl, merged.repo, goneOf(noCi))), merged);
   // The PRs held for this one may go now, in whichever repo they are (the hub's kick of `afterRepos`).
   const waiting = await at.tx<{ repo: string }[]>`
@@ -1328,7 +1328,7 @@ async function waits(deps: TrainDeps, service: Service, team: string, write: Wri
     if (as === READY_TO_MERGE) {
       // From now it can be merged in the app: a PR page already open reads it again on this.
       await sayHeld(at.tx, clock, now, "person");
-      await sayReady(at.tx, service, now, pull.title ?? "", !unchecked, pull.body);
+      await sayReady(at.tx, service, now, pull.title ?? "", !unchecked);
       text = `${reviewedAt}, and the human's to merge. fleetd told them in the chat, with a button that merges it there: don't repeat it. Take back anything you said that no longer holds ("not yet", "hold off") in one line, else say nothing`;
     } else if (as === "hold") text = `${reviewedAt}, and held by its \`hold\` label. If a person merges it, tell them it is ready, this once`;
     else text = `${reviewedAt}, and waiting for a person's approval on ${hostOf(change.repo).name}, which its base requires: tell them, this once. The train merges it by itself once it is approved`;
@@ -2522,7 +2522,7 @@ async function finishBatch(deps: TrainDeps, service: Service, team: string, writ
         await update(at.tx, at.service.clock, m.changeId, ["ready", "rebasing", "ci", "merging"], (c) => ({ ...c, state: "ready", lastError: records.errorText(why) }));
         continue;
       }
-      await finishMerged(at, m, landed.mergedSha, { head: p.head, body: p.body, merged_at: landed.observed?.merged_at }, landed.pr, landed.observed, landed.untested);
+      await finishMerged(at, m, landed.mergedSha, { head: p.head, merged_at: landed.observed?.merged_at }, landed.pr, landed.observed, landed.untested);
       await at.tx`update train_waits set state = 'closing' where change_id = ${m.changeId} and kind = ${BATCH_WAIT}`;
     }
   });

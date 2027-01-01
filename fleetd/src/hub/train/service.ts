@@ -1045,20 +1045,20 @@ export class Train {
    * what landed instead (landing.ts `proven`). False while that can't be read: it stays where it is.
    */
   async mergedOnGitHub(change: Change, pull: Pull): Promise<boolean> {
-    const own = await landing.proven(this, change, pull.body);
+    const own = await landing.proven(this, change);
     if (own !== "none") return own === "settled";
     const hand: Record<string, unknown> = { byHand: true, base: pull.base.ref, head: pull.head.ref };
     if (pull.merged_at) hand.mergedAt = pull.merged_at;
     if (pull.merged_by) Object.assign(hand, { mergedBy: pull.merged_by.login, mergedByKind: pull.merged_by.type === "Bot" ? "bot" : "human" });
-    await this.finishMerged(change, pull.merge_commit_sha ?? undefined, pull.body, undefined, undefined, hand);
+    await this.finishMerged(change, pull.merge_commit_sha ?? undefined, undefined, undefined, hand);
     return true;
   }
 
   /**
    * `landed` is the batch PR it landed in with the others, when it did; `left`, what is left to do (its PR's close);
-   * `hand`, what `mergedOnGitHub` adds to its event; `body`, its description, for its lead.
+   * `hand`, what `mergedOnGitHub` adds to its event.
    */
-  async finishMerged(change: Change, mergedSha: string | undefined, body: string | null | undefined, landed?: batch.Landed, left?: string, hand?: Record<string, unknown>): Promise<void> {
+  async finishMerged(change: Change, mergedSha: string | undefined, landed?: batch.Landed, left?: string, hand?: Record<string, unknown>): Promise<void> {
     const sha = mergedSha?.toLowerCase();
     const merged = this.update(change.changeId, undefined, (c) => {
       const { lastError: _, ...rest } = c;
@@ -1083,7 +1083,7 @@ export class Train {
     const note = landed ? ` in batch #${landed.prNumber}` : "";
     this.emit(merged.projectRef, "pr.merged", `${merged.changeId} merged: ${merged.repo}#${merged.prNumber}${asSha}${note}`, data);
     this.host.mergeOver?.(merged.projectRef, merged.prNumber, merged.prUrl);
-    await this.wakeLead(merged.projectRef, prMerged(merged.changeId, merged.prUrl, asSha, merged.taskId, body), merged.workstreamId);
+    await this.wakeLead(merged.projectRef, prMerged(merged.changeId, merged.prUrl, asSha, merged.taskId), merged.workstreamId);
     // The PRs held for this one may go now, in whichever repo they are.
     for (const repo of this.records.afterRepos(merged.prUrl)) this.kick(repo);
   }
@@ -2425,7 +2425,7 @@ export class Train {
         // A person's merge to the base after the check above lands it on that merge all the same: a tree no CI ran on.
         const untested = checked !== NOT_CHECKED && (await landedUntested(this, repo, out.sha, checked, headSha));
         watchMerge(this, repo, base, out.sha, merging.prUrl, untested);
-        await this.finishMerged(merging, out.sha, rebased.body);
+        await this.finishMerged(merging, out.sha);
         landing.answered(this, merging);
         if (gone) this.tellPerson(merging.projectRef, noCiMerged(merging.prUrl, repo, said()));
         return;
@@ -2977,7 +2977,7 @@ export class Train {
       if (pull && pull.merged && change.state === "merging") {
         // The train's own merge, its watch not begun: a landing on a base that moved after the check is untested.
         if (pull.merge_commit_sha) await watchFinished(this, repo, pull.base.ref, pull.merge_commit_sha, change.prUrl, change.headSha);
-        await this.finishMerged(change, pull.merge_commit_sha ?? undefined, pull.body);
+        await this.finishMerged(change, pull.merge_commit_sha ?? undefined);
       } else if (pull && change.state === "merging" && pull.state === "open") {
         const landed = await batch.landedInBatch(this, change);
         if (landed) await batch.finishBatchMember(this, change, landed);
