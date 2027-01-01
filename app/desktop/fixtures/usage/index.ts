@@ -204,7 +204,8 @@ const countsOf = (s: Shape, runs: readonly Run[], person = false): WorkspaceUsag
     messages: Math.round(of("lead").length * 0.62),
     orders: Math.round(of("agent").length * 0.44),
     tokens: tokensOf(runs),
-    ...(s.cloud ? { computerMs, spendCents: Math.round((computerMs / HOUR) * 58) } : {}),
+    // All sample runs use the default 2 CPU, 4 GB computer.
+    ...(s.cloud ? { computerMs, spendCents: Math.round((computerMs / HOUR) * 3) } : {}),
   };
 };
 

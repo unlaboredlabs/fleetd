@@ -1,41 +1,37 @@
 // The few calls of the system that Bun has no name for: a pipe of our own, the notices of changed files, and as whom this
 // process is seen when it asks for a file.
-import { dlopen, FFIType, ptr, read } from "bun:ffi";
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { closeSync, fstatSync, openSync, readlinkSync, unlinkSync } from "node:fs";
 import { constants } from "node:os";
+import { linux } from "../linux.ts";
 
 const { i32, i64, u32, u64, ptr: pointer } = FFIType;
-const open = () =>
-  dlopen("libc.so.6", {
+// Load the C helpers before setfsuid can switch to a user who cannot write Bun's compiler cache.
+const open = () => ({
+  ...linux(),
+  ...dlopen("libc.so.6", {
     pipe2: { args: [pointer, i32], returns: i32 },
     fcntl: { args: [i32, i32], returns: i32 },
     inotify_init1: { args: [i32], returns: i32 },
-    inotify_add_watch: { args: [i32, pointer, u32], returns: i32 },
     setfsuid: { args: [i32], returns: i32 },
     setfsgid: { args: [i32], returns: i32 },
     setgroups: { args: [u64, pointer], returns: i32 },
     capget: { args: [pointer, pointer], returns: i32 },
     capset: { args: [pointer, pointer], returns: i32 },
-    renameat2: { args: [i32, pointer, i32, pointer, u32], returns: i32 },
-    mknodat: { args: [i32, pointer, u32, u64], returns: i32 },
     statx: { args: [i32, pointer, i32, u32, pointer], returns: i32 },
-    __errno_location: { args: [], returns: pointer },
-    // glibc has no name for openat2 yet.
-    syscall: { args: [i64, i64, pointer, pointer, u64], returns: i64 },
-  }).symbols;
+    syscall: { args: [i64, i64, pointer], returns: i64 },
+  }).symbols,
+});
 let symbols: ReturnType<typeof open> | undefined;
 /** Loaded at the first use, so that a program that only imports this starts anywhere. */
 const libc = () => (symbols ??= open());
 
-/** Exposed for tests that inject a wrong thread-local errno after a failing syscall. */
-export const raw = {
-  /** Read thread-local errno directly after a failing libc call, before any allocation or string work. */
-  errno: (): number => read.i32(libc().__errno_location()!, 0),
-};
 /** Why the last call failed, as Node says it. */
-function failed(num: number, what: string): NodeJS.ErrnoException {
+function failed(num: number, what: string, call: string, kind: CallKind, check?: FdCheck): NodeJS.ErrnoException {
   const code = Object.entries(constants.errno).find(([, n]) => n === num)?.[0] ?? `E${num}`;
-  return Object.assign(new Error(`${code}: ${what}`), { code });
+  const why = tagError(Object.assign(new Error(`${code}: ${what}`), { code }), call, kind);
+  if (num === constants.errno.EBADF && check) attachEbadf(why, inspectEbadf(call, kind, check));
+  return why;
 }
 
 const F_GETFD = 1;
@@ -52,7 +48,6 @@ export type FdCheck = {
   /** On Linux, `anon_inode:*` descriptors (inotify, eventpoll, eventfd) share one synthetic `(dev, ino)` across instances. */
   readonly anon?: string;
 };
-export type EbadfVerdict = "wrong-errno" | "bad-fd" | "unknown";
 export type EbadfInfo = {
   readonly fd: number;
   readonly call: string;
@@ -60,7 +55,6 @@ export type EbadfInfo = {
   readonly lifetime: FdLifetime;
   readonly open: boolean;
   readonly sameFile: boolean | "unknown";
-  readonly verdict: EbadfVerdict;
 };
 const CALL_TAG = Symbol("fleetd.callTag");
 const EBADF_INFO = Symbol("fleetd.ebadfInfo");
@@ -130,7 +124,7 @@ export function ebadfInfo(error: unknown): EbadfInfo | undefined {
   return error && typeof error === "object" ? (error as { [EBADF_INFO]?: EbadfInfo })[EBADF_INFO] : undefined;
 }
 
-export const isBadFd = (error: unknown): boolean => ebadfInfo(error)?.verdict === "bad-fd";
+export const isBadFd = (error: unknown): boolean => ebadfInfo(error)?.sameFile === false;
 
 /** Checks whether `check.fd` is still open and still the same file after an EBADF, and logs the result without paths. */
 export function inspectEbadf(call: string, kind: CallKind, check: FdCheck): EbadfInfo {
@@ -149,12 +143,11 @@ export function inspectEbadf(call: string, kind: CallKind, check: FdCheck): Ebad
     open = libc().fcntl(check.fd, F_GETFD) >= 0;
     sameFile = open ? "unknown" : false;
   }
-  const verdict: EbadfVerdict = !open || sameFile === false ? "bad-fd" : sameFile === true ? "wrong-errno" : "unknown";
   const yn = (v: boolean | "unknown") => (v === true ? "yes" : v === false ? "no" : "unknown");
   console.error(
     `EBADF: call=${call} lifetime=${check.lifetime}-lived number still open: ${yn(open)}, same file: ${yn(sameFile)}, kind=${kind}`,
   );
-  return { fd: check.fd, call, kind, lifetime: check.lifetime, open, sameFile, verdict };
+  return { fd: check.fd, call, kind, lifetime: check.lifetime, open, sameFile };
 }
 
 export function traced<T>(call: string, kind: CallKind, work: () => T, check?: FdCheck): T {
@@ -178,11 +171,9 @@ const O_WRONLY = 1;
 const O_NOCTTY = 0o400;
 export const O_PATH = 0o10000000;
 const O_DIRECTORY = 0o200000;
-const OPENAT2 = 437;
 const RESOLVE_NO_MAGICLINKS = 0x02;
 const RESOLVE_NO_SYMLINKS = 0x04;
 const RESOLVE_BENEATH = 0x08;
-const AT_FDCWD = -100;
 export const NOREPLACE = 1;
 export const EXCHANGE = 2;
 
@@ -195,38 +186,19 @@ const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EXDEV", "ENAMETOOLONG"]);
 export function folderBeneath(fd: number, path: string | Buffer, kind: CallKind = "dir", check?: FdCheck): number | undefined {
   const rawPath = Buffer.concat([Buffer.from(path), Buffer.alloc(1)]);
   const how = new BigUint64Array([BigInt(O_PATH | O_DIRECTORY | O_CLOEXEC), 0n, BigInt(RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH)]);
-  const ask = () => Number(libc().syscall(OPENAT2, fd, ptr(rawPath), ptr(how), how.byteLength));
-  const got = ask();
+  const got = libc().open_beneath(fd, rawPath, how, how.byteLength);
   if (got >= 0) return got;
-  let err = raw.errno();
-  let info: EbadfInfo | undefined;
-  if (err === constants.errno.EBADF) {
-    info = inspectEbadf("openat2", kind, check ?? shortFd(fd));
-    if (info.verdict === "wrong-errno") {
-      const again = ask();
-      if (again >= 0) return again;
-      err = raw.errno();
-      info = err === constants.errno.EBADF ? inspectEbadf("openat2", kind, check ?? shortFd(fd)) : undefined;
-    }
-  }
-  const why = failed(err, rawPath.subarray(0, -1).toString());
+  const why = failed(-got, rawPath.subarray(0, -1).toString(), "openat2", kind, check ?? shortFd(fd));
   if (ABSENT.has(why.code ?? "")) return undefined;
-  tagError(why, "openat2", kind);
-  if (info) attachEbadf(why, info);
   throw why;
 }
 
 /** Moves what is at `from` to `to`, only if nothing is there (NOREPLACE), or each to the other's place (EXCHANGE). */
 export function rename(from: string, to: string, how: typeof NOREPLACE | typeof EXCHANGE, kind: CallKind = "entry", check?: FdCheck): void {
-  if (libc().renameat2(AT_FDCWD, text(from), AT_FDCWD, text(to), how) !== 0) {
-    const err = raw.errno();
+  const result = libc().move(text(from), text(to), how);
+  if (result < 0) {
     const call = how === EXCHANGE ? "renameat2_exchange" : "renameat2_noreplace";
-    const why = tagError(failed(err, `${from} to ${to}`), call, kind);
-    if (err === constants.errno.EBADF) {
-      if (check) attachEbadf(why, inspectEbadf(call, kind, check));
-      else console.error(`EBADF: call=${call} lifetime=short-lived number still open: unknown, same file: unknown, kind=${kind}`);
-    }
-    throw why;
+    throw failed(-result, `${from} to ${to}`, call, kind, check);
   }
 }
 
@@ -267,21 +239,17 @@ export function probeDeadDir(fd: number, check?: FdCheck): "dead" | "denied" | "
     setCapabilities(without);
   }
   try {
-    const r = libc().mknodat(fd, ptr(PROBE_NAME), S_IFCHR | 0o600, PROBE_DEV);
+    const r = libc().make_node(fd, PROBE_NAME, S_IFCHR | 0o600, PROBE_DEV);
     if (r === 0) {
       try {
         unlinkSync(`${self(fd)}/${PROBE_ENTRY}`);
       } catch {}
       return "alive";
     }
-    const err = raw.errno();
+    const err = -r;
     if (err === constants.errno.ENOENT) return "dead";
     if (err === constants.errno.EACCES) return "denied";
-    if (err === constants.errno.EBADF) {
-      const why = tagError(failed(err, "dead-dir-probe"), "mknodat", "dir");
-      attachEbadf(why, inspectEbadf("mknodat", "dir", check ?? shortFd(fd)));
-      throw why;
-    }
+    if (err === constants.errno.EBADF) throw failed(err, "dead-dir-probe", "mknodat", "dir", check ?? shortFd(fd));
     return "alive";
   } finally {
     if (saved) setCapabilities(saved);
@@ -299,7 +267,7 @@ export function setGroups(): void {
 const SETGROUPS = process.arch === "x64" ? 116 : process.arch === "arm64" ? 159 : -1;
 /** Leaves this thread in no supplementary group, directly through the kernel so glibc never signals other threads. */
 export function clearGroups(): void {
-  if (SETGROUPS < 0 || Number(libc().syscall(SETGROUPS, 0, null, null, 0)) !== 0) throw new Error("the groups can't be changed");
+  if (SETGROUPS < 0 || Number(libc().syscall(SETGROUPS, 0, null)) !== 0) throw new Error("the groups can't be changed");
 }
 
 /** This thread's rights: those it uses, may use and hands on, 32 of them to a number, and then the same of the rest. */
@@ -356,25 +324,10 @@ export function inotify(): number {
 
 /** A folder can vanish while being watched. Only a shortage of watches or memory returns undefined. */
 export function watch(fd: number, dir: string, mask: number, check?: FdCheck): number | "gone" | undefined {
-  const path = text(dir);
-  const ask = () => libc().inotify_add_watch(fd, path, mask);
-  const wd = ask();
+  const wd = libc().add_watch(fd, text(dir), mask);
   if (wd >= 0) return wd;
-  let err = raw.errno();
-  let info: EbadfInfo | undefined;
-  if (err === constants.errno.EBADF) {
-    info = inspectEbadf("inotify_add_watch", "dir", check ?? shortFd(fd));
-    if (info.verdict === "wrong-errno") {
-      const again = ask();
-      if (again >= 0) return again;
-      err = raw.errno();
-      info = err === constants.errno.EBADF ? inspectEbadf("inotify_add_watch", "dir", check ?? shortFd(fd)) : undefined;
-    }
-  }
+  const err = -wd;
   if (err === constants.errno.ENOENT || err === constants.errno.ENOTDIR) return "gone";
   if (err === constants.errno.ENOSPC || err === constants.errno.ENOMEM) return undefined;
-  const why = failed(err, dir);
-  tagError(why, "inotify_add_watch", "dir");
-  if (info) attachEbadf(why, info);
-  throw why;
+  throw failed(err, dir, "inotify_add_watch", "dir", check ?? shortFd(fd));
 }

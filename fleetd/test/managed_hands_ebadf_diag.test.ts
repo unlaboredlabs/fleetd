@@ -1,27 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { closeSync, constants as fsConstants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { connect as netConnect, createServer } from "node:net";
-import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { greet } from "../src/managed/hands/computer.ts";
-import {
-  closeAfter,
-  ebadfInfo,
-  errorTag,
-  folderBeneath,
-  IN,
-  inotify,
-  isBadFd,
-  longFd,
-  NOREPLACE,
-  O_CLOEXEC,
-  raw,
-  rename,
-  shortFd,
-  tagError,
-  traced,
-  watch,
-} from "../src/managed/hands/libc.ts";
+import { closeAfter, errorTag, isBadFd, shortFd, tagError, traced } from "../src/managed/hands/libc.ts";
 import { Notices } from "../src/managed/hands/notices.ts";
 import { errorDetail, type Options, Place } from "../src/managed/hands/place.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -80,186 +62,14 @@ async function connect(place: Place, holder: number, us = 0, onRefused?: () => v
 }
 
 describe.skipIf(process.platform !== "linux")("EBADF diagnostics and recovery", () => {
-  test("case A (wrong errno): read-only openat2 logs open+same and retries once; anon_inode inotify reports same=unknown", () => {
+  test("a second FFI call overwriting errno cannot change rename, open or watch results", () => {
     const home = tempHome();
     cleanup.push(home.done);
-    const work = join(realpathSync(home.dir), "secret-work");
-    mkdirSync(work);
-
-    const rootFd = openSync(work, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | O_CLOEXEC);
-    cleanup.push(() => closeSync(rootFd));
-    const rootId = longFd(rootFd);
-
-    const inotifyFd = inotify();
-    cleanup.push(() => closeSync(inotifyFd));
-    const inotifyId = longFd(inotifyFd);
-
-    const errSpy = spyOn(console, "error").mockImplementation(() => {});
-    cleanup.push(() => errSpy.mockRestore());
-
-    // 1. openat2 on a real directory fd: first errno read returns wrong EBADF, retry reads real ENOENT -> returns undefined.
-    const realErrno = raw.errno;
-    let openCalls = 0;
-    const openSpy = spyOn(raw, "errno").mockImplementation(() => (++openCalls === 1 ? osConstants.errno.EBADF : realErrno()));
-    try {
-      expect(folderBeneath(rootFd, "missing-secret-dir", "dir", rootId)).toBeUndefined();
-      expect(openCalls).toBe(2);
-    } finally {
-      openSpy.mockRestore();
-    }
-
-    // 2. inotify_add_watch on an anon_inode fd: Linux cannot distinguish two inotify instances by (dev, ino), so
-    // same file is reported as "unknown" (never "yes") and it does not retry blindly into a potentially reused watcher.
-    let watchCalls = 0;
-    const watchSpy = spyOn(raw, "errno").mockImplementation(() => (++watchCalls === 1 ? osConstants.errno.EBADF : realErrno()));
-    let watchErr: unknown;
-    try {
-      watch(inotifyFd, join(work, "missing-secret-watch"), IN.CREATE, inotifyId);
-    } catch (e) {
-      watchErr = e;
-    } finally {
-      watchSpy.mockRestore();
-    }
-    expect(watchCalls).toBe(1);
-    expect((watchErr as NodeJS.ErrnoException).code).toBe("EBADF");
-    expect(ebadfInfo(watchErr)?.sameFile).toBe("unknown");
-    expect(isBadFd(watchErr)).toBe(false);
-    expect(errorDetail(watchErr)).toBe("EBADF.inotify_add_watch.dir.open");
-
-    // 3. Repeated wrong EBADF on openat2 stops after one retry and throws (never loops or marks bad-fd).
-    let repeatCalls = 0;
-    const repeatSpy = spyOn(raw, "errno").mockImplementation(() => {
-      repeatCalls++;
-      return osConstants.errno.EBADF;
-    });
-    let caught: unknown;
-    try {
-      folderBeneath(rootFd, "missing-secret-dir", "dir", rootId);
-    } catch (e) {
-      caught = e;
-    } finally {
-      repeatSpy.mockRestore();
-    }
-    expect(repeatCalls).toBe(2);
-    expect((caught as NodeJS.ErrnoException).code).toBe("EBADF");
-    expect(ebadfInfo(caught)?.verdict).toBe("wrong-errno");
-    expect(isBadFd(caught)).toBe(false);
-    expect(errorDetail(caught)).toBe("EBADF.openat2.dir.same");
-
-    const logged = errSpy.mock.calls.flat().map(String).join("\n");
-    expect(logged).toContain("EBADF: call=openat2 lifetime=long-lived number still open: yes, same file: yes, kind=dir");
-    expect(logged).toContain("EBADF: call=inotify_add_watch lifetime=long-lived number still open: yes, same file: unknown, kind=dir");
-    expect(logged).not.toContain("call=inotify_add_watch lifetime=long-lived number still open: yes, same file: yes");
-    for (const forbidden of ["secret-work", "missing-secret-dir", "missing-secret-watch"]) {
-      expect(logged).not.toContain(forbidden);
-    }
+    const child = Bun.spawnSync([process.execPath, join(import.meta.dir, "hands-errno.ts"), home.dir]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
   });
 
-  test("case A (wrong errno): mutating renameat2 does not retry, refuses the lot, and keeps Place open", async () => {
-    const home = tempHome();
-    cleanup.push(home.done);
-    const base = realpathSync(home.dir);
-    const work = join(base, "secret-work");
-    const cgroup = join(base, "cgroup");
-    mkdirSync(work);
-    mkdirSync(cgroup);
-
-    const errSpy = spyOn(console, "error").mockImplementation(() => {});
-    cleanup.push(() => errSpy.mockRestore());
-
-    // Direct renameat2 with a long-lived check: fails once without retrying, logs open=yes + same=yes.
-    const from = join(work, "secret-from.txt");
-    const to = join(work, "secret-to.txt");
-    writeFileSync(from, "a");
-    writeFileSync(to, "b");
-    const workFd = openSync(work, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | O_CLOEXEC);
-    cleanup.push(() => closeSync(workFd));
-    const workId = longFd(workFd);
-    let directCalls = 0;
-    const directSpy = spyOn(raw, "errno").mockImplementation(() => {
-      directCalls++;
-      return osConstants.errno.EBADF;
-    });
-    let directErr: unknown;
-    try {
-      rename(from, to, NOREPLACE, "entry", workId);
-    } catch (e) {
-      directErr = e;
-    } finally {
-      directSpy.mockRestore();
-    }
-    expect(directCalls).toBe(1);
-    expect((directErr as NodeJS.ErrnoException).code).toBe("EBADF");
-    expect(ebadfInfo(directErr)?.verdict).toBe("wrong-errno");
-    expect(isBadFd(directErr)).toBe(false);
-    expect(errorDetail(directErr)).toBe("EBADF.renameat2_noreplace.entry.same");
-
-    // End-to-end in Place.#lot: replacing an existing file hits renameat2_noreplace EEXIST -> inject wrong EBADF once.
-    const place = await Place.open({
-      disk: "d1",
-      state: join(base, "state"),
-      files: [{ path: work, dir: work }],
-      cgroup,
-      output: { path: join(base, "output"), dir: join(base, "output") },
-    });
-    cleanup.push(() => place.close());
-
-    const link1 = await connect(place, 1, 0);
-    const target = join(work, "secret-replaced.txt");
-    const v1 = new TextEncoder().encode("version-one");
-    link1.mine.send(
-      encode(
-        { t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: true, entries: [{ path: target, kind: "file", mode: 0o644, mtime: 1_000, size: v1.length }] },
-        v1,
-      ),
-    );
-    await waitFor(() => link1.took.includes(1), 5_000, "lot 1 applied");
-
-    const realErrno = raw.errno;
-    let injected = false;
-    const lotSpy = spyOn(raw, "errno").mockImplementation(() => {
-      if (!injected) {
-        injected = true;
-        return osConstants.errno.EBADF;
-      }
-      return realErrno();
-    });
-    const v2 = new TextEncoder().encode("version-two-secret-body");
-    try {
-      link1.mine.send(
-        encode(
-          { t: "lot", no: 2, after: 1, seen: 0, piece: 0, last: true, entries: [{ path: target, kind: "file", mode: 0o644, mtime: 2_000, size: v2.length }] },
-          v2,
-        ),
-      );
-      await waitFor(() => link1.isClosed(), 5_000, "link 1 closed after wrong-errno renameat2");
-    } finally {
-      lotSpy.mockRestore();
-    }
-
-    expect(injected).toBe(true);
-    expect(link1.refusals).toEqual([{ t: "refused", why: "files", detail: "EBADF.renameat2_noreplace.entry.open" }]);
-    // Place stays open for case A: a reconnect on the SAME Place retries lot 2 and succeeds.
-    expect(place.closed).toBe(false);
-    const link2 = await connect(place, 2, 1);
-    link2.mine.send(
-      encode(
-        { t: "lot", no: 2, after: 1, seen: 0, piece: 0, last: true, entries: [{ path: target, kind: "file", mode: 0o644, mtime: 2_000, size: v2.length }] },
-        v2,
-      ),
-    );
-    await waitFor(() => link2.took.includes(2), 5_000, "lot 2 applied on same Place");
-    expect(readFileSync(target, "utf8")).toBe("version-two-secret-body");
-
-    const logged = errSpy.mock.calls.flat().map(String).join("\n");
-    expect(logged).toContain("EBADF: call=renameat2_noreplace lifetime=long-lived number still open: yes, same file: yes, kind=entry");
-    expect(logged).toContain("EBADF: call=renameat2_noreplace lifetime=short-lived number still open: yes, same file: unknown, kind=entry");
-    for (const forbidden of ["secret-work", "secret-from", "secret-to", "secret-replaced", "version-two-secret-body"]) {
-      expect(logged).not.toContain(forbidden);
-    }
-  });
-
-  test("case B (closed fd): logs open=no + same=no, refuses lot, closes Place, and reopening recovers", async () => {
+  test("closed fd: logs open=no + same=no, refuses lot, closes Place, and reopening recovers", async () => {
     const home = tempHome();
     cleanup.push(home.done);
     const base = realpathSync(home.dir);
@@ -336,7 +146,7 @@ describe.skipIf(process.platform !== "linux")("EBADF diagnostics and recovery", 
     }
   });
 
-  test("case B (reused fd pointing to another file): logs open=yes + same=no, closes Place without closing the reused fd", async () => {
+  test("reused fd pointing to another file: logs open=yes + same=no, closes Place without closing the reused fd", async () => {
     const home = tempHome();
     cleanup.push(home.done);
     const base = realpathSync(home.dir);
@@ -451,7 +261,7 @@ describe.skipIf(process.platform !== "linux")("EBADF diagnostics and recovery", 
     expect(errorDetail(plain)).toBe("Error");
   });
 
-  test("case B (closed inotify fd reused by another Notices before teardown): Place.close skips bad fd and spares the new watcher", async () => {
+  test("closed inotify fd reused by another Notices before teardown: Place.close skips bad fd and spares the new watcher", async () => {
     const home = tempHome();
     cleanup.push(home.done);
     const base = realpathSync(home.dir);

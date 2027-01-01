@@ -216,6 +216,9 @@ export class Place {
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
   readonly #pendingEnds = new Map<string, { end: End; left: boolean }>();
   #asked: Asked | undefined;
+  /** A released background file belongs to the disk until acknowledged, even across a new link. */
+  #large?: { path: string; lot: number; sent?: boolean };
+  readonly #interrupted = new Map<string, number>();
   #applying = false;
   #turn: Promise<void> = Promise.resolve();
   #ticker: ReturnType<typeof setInterval> | undefined;
@@ -607,10 +610,13 @@ export class Place {
     this.#flushEnds();
     this.#files.also(m.also ?? []);
     const tools = m.tools ? this.options.files[0] : undefined;
-    if (tools !== this.#files.tools) {
+    const ignored = !!tools && !!m.ignored;
+    if (tools !== this.#files.tools || ignored !== this.#files.ignored) {
       await this.#files.alone(async () => {
+        const downgrade = this.#files.ignored && !ignored;
         this.#files.tools = tools;
-        if (!tools) await this.#look(new Set(), false);
+        this.#files.ignored = ignored;
+        if (!tools || downgrade) await this.#look(new Set(), !!tools);
       });
     }
     if (ended() || this.#closed) return link.close();
@@ -620,6 +626,7 @@ export class Place {
     const refusedLots = mine ? this.#state.refused(m.us) : [];
     if (mine) {
       this.#got(m.own);
+      if (this.#large) this.#large.sent = false;
       if (this.#files.owedReady) this.#files.lot();
     }
     const { meta } = this.#state;
@@ -628,7 +635,7 @@ export class Place {
     this.#cutoff = false;
     const old = this.#asked;
     const { promise, resolve } = Promise.withResolvers<void>();
-    const pendingTools = !!(m.tools && this.#files.pending);
+    const pendingTools = !!(m.tools && (this.#large || this.#files.pending));
     const asked: Asked = { link, own: meta.own, ops: new Map(), after: [], nextGates: [], toldTools: pendingTools, wake: resolve };
     this.#asked = asked;
     if (old && old.link !== link) disconnect(old.link, "replaced by another connection");
@@ -1013,8 +1020,8 @@ export class Place {
             reparked = true;
             return;
           }
-          this.#files.nextTools();
-          if (this.#files.pending && !this.#notices.lost) return;
+          this.#large ??= this.#files.nextTools();
+          if ((this.#large || this.#files.pending) && !this.#notices.lost) return;
         }
         ({ incomplete } = await this.#look(new Set(), !m.sleep && !!m.tools));
       });
@@ -1034,7 +1041,7 @@ export class Place {
       asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
     }
     const { own } = this.#state.meta;
-    const tools = this.#files.pending;
+    const tools = !!this.#large || this.#files.pending;
     if (isToolBatch) this.#toolLot = own;
     asked.toldTools = tools;
     for (const prev of also) {
@@ -1179,6 +1186,22 @@ export class Place {
     // and the look itself can reopen a command and finish its last batch.
     const stopped = wake ? undefined : this.#state.left().filter((op) => !running.has(op) && !this.#runs.get(op)?.running());
     const { owner, files } = this.options;
+    // Interrupt before waiting for remade folders to settle on FUSE. A new piece zero
+    // replaces the unfinished lot, and the final scan checks Git before releasing rows.
+    // Even a growing file gets an uninterrupted turn a minute after its first restart.
+    const asked = this.#asked;
+    if (this.#large && !this.#large.sent) {
+      const file = this.#large;
+      this.#large = undefined;
+      const now = performance.now(), since = this.#interrupted.get(file.path) ?? now;
+      if (later && this.#files.writers && now - since < 60_000 && this.#files.rehold(file)) {
+        this.#interrupted.set(file.path, since);
+        if (asked?.lot && asked.lot.no >= file.lot) {
+          asked.lot.pieces.return();
+          asked.lot = undefined;
+        }
+      } else this.#interrupted.delete(file.path);
+    }
     if (this.#notices.fuse.size && this.#runs.size && !this.#sleepFlushing) {
       // A short command can finish beside another writer, including a background
       // process. Keep saving quiet files until the queued folders can be drained.
@@ -1197,6 +1220,7 @@ export class Place {
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
+    if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
     const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
     const waiting = stopped ?? this.#state.left();
     if (held || !waiting.length) return { incomplete: false, held };
@@ -1231,7 +1255,7 @@ export class Place {
         }
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) {
-        let detached = false;
+        let detached = false, notify = false;
         await this.#files.alone(async () => {
           // A command that starts during this scan cannot record its end
           // until we release files.alone. Check both ends of the scan.
@@ -1239,8 +1263,10 @@ export class Place {
           const ownBefore = this.#state.meta.own;
           if (startedDetached && this.#notices.recheck && !this.#files.toolsPaused && !(await this.#files.compare({ owner: this.options.owner }))) return;
           if (await this.#files.look(false, undefined, this.options)) {
-            await this.#files.fitWork(this.options.owner);
-            if (startedDetached && this.#hasDetached() && !this.#unended()) {
+            if (!(await this.#files.fitWork(this.options.owner))) return;
+            if (this.#files.unchecked && this.#files.writers) {
+              notify = await this.#files.prioritize(this.options.owner, true, true) && this.#files.pending;
+            } else if (startedDetached && this.#hasDetached() && !this.#unended()) {
               if (this.#notices.waiting || this.#files.toolsPaused) {
                 this.#detachedPaused = true;
               } else if (this.#files.pending) {
@@ -1263,7 +1289,7 @@ export class Place {
           asked &&
           !asked.nextGates.length &&
           !asked.toldTools &&
-          (this.#notices.paused ? this.#files.toolsPaused : detached && !this.#unended() && this.#files.pending && !this.#files.toolsPaused)
+          (notify || (this.#notices.paused ? this.#files.toolsPaused : detached && !this.#unended() && this.#files.pending && !this.#files.toolsPaused))
         ) {
           const { own } = this.#state.meta;
           this.#queueAfter(asked, own, { t: "home", ops: [], lot: own, tools: true });
@@ -1325,6 +1351,10 @@ export class Place {
   /** The keeper has our lots up to `no`. */
   #got(no: number): void {
     this.#state.got(no);
+    if (this.#large && no >= this.#large.lot) {
+      this.#interrupted.delete(this.#large.path);
+      this.#large = undefined;
+    }
   }
 
   // ---- What goes out
@@ -1421,6 +1451,9 @@ export class Place {
       return true;
     }
     if (!value) return true;
+    // Once the last piece goes on the wire the keeper may already have committed this lot.
+    if (value.message.last && this.#large && asked.lot.no >= this.#large.lot) this.#large.sent = true;
+
     if (this.#runs.size) this.#streamed += value.data.length;
     await this.#say(asked.link, value.message, value.data);
     return true;
