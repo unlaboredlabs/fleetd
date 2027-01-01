@@ -12,6 +12,8 @@ import { fastOf, judge } from "../../src/train/settings.ts";
 import { directCi, passed } from "../../src/train/own_checks.ts";
 import { stalled, stallWhy } from "../../src/train/stall.ts";
 import { ruledRuns } from "../../src/train/ruled.ts";
+import { jobViewer } from "../../src/sees.ts";
+import { viewing } from "../../src/viewer.ts";
 import { instance, type TestDb, team, startPair, stopCluster } from "../harness.ts";
 
 const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
@@ -299,7 +301,9 @@ test("only optional skips wait two minutes from the last report, or its first ob
   const skip = { id: 1, name: "test", head_sha: HEAD, status: "completed", conclusion: "skipped" };
   const read = async (...runs: CheckRun[]) => {
     answers = { ...quiet(), ...checks(HEAD, runs), [`${REPO}/commits/${HEAD}/status`]: { sha: HEAD, statuses: [] } };
-    return (await directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1")).read;
+    // As the train's own step asks, which sees every bot: the first observation is written down with the change.
+    return (await viewing(jobViewer("train.step", one.service.registry.jobs.get("train.step")!, undefined),
+      () => directCi(github, one.service, t, "acme/web", "main", HEAD, undefined, "X1"))).read;
   };
   const first = { ...skip, completed_at: iso(NOW - 120_000) };
   const last = { ...skip, id: 2, started_at: first.completed_at, completed_at: iso(NOW - 119_999) };
