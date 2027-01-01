@@ -27,7 +27,7 @@ import { diskFull } from "../../shared/errors.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
-import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
+import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle, type SteerTag } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
@@ -1041,9 +1041,8 @@ export class SessionService {
   /** The records of a session an older node left (`fromBefore`). */
   #inputsBefore(id: string, { local }: SessionRow, runs: RunInfo[]): Input[] {
     const stored = (run: string) => this.store.message(id, run)?.text;
-    const given = (run: string) => (local.pid !== undefined || !!local.retryWaits?.some((w) => w.runId === run)) && !local.legacyWaiting?.ids.includes(run);
     const active = runs.filter((r) => (isActive(r.status) || local.legacyWaiting?.ids.includes(r.id)) && stored(r.id) !== undefined);
-    return fromBefore(local, active.map((r) => ({ runId: r.id, given: given(r.id) })), stored);
+    return fromBefore(local, active.map((r) => ({ runId: r.id, carried: r.carriedRunIds })), stored);
   }
 
   /**
@@ -2341,7 +2340,7 @@ export class SessionService {
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string,
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: SteerTag, leadGroup?: string,
     options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true; saved?: Saved } = {},
   ): Promise<{ queued: boolean; differentText?: true }> {
     const { startRetry, account, keyFallback, saved } = options;
@@ -2378,7 +2377,7 @@ export class SessionService {
         state.closeOut([c.runs.at(-1)!], { kind: "requested", why: state.NO_START }, c.at);
         return { again: false };
       }
-      c.inputs.accept(runId, steer && [...(steer.riders ?? []), steer.id], queued);
+      c.inputs.accept(runId, steer && [...(steer.riders ?? []), steer.id], queued, steer?.text?.trimEnd());
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       // A lead's turn for another account waits for the turn under way, then for a process on its account.
       if (queued && track && (c.row.local.legacyWaiting || other || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
@@ -2561,8 +2560,9 @@ export class SessionService {
     };
   }
 
-  /** `text`: what the message of a run that got no box was to be, for the program's next start. */
-  #failRun(id: string, runId: string, cls: FailureClass, message: string, text?: string): void {
+  /** `text`: what the message of a run that got no box was to be, for the program's next start. `refused`: the held
+   * messages it was to bring to a program that had gone. */
+  #failRun(id: string, runId: string, cls: FailureClass, message: string, text?: string, refused?: Input[]): void {
     try {
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
@@ -2570,6 +2570,7 @@ export class SessionService {
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
         if (cls === "sandbox") c.inputs.hold(runId, text);
+        if (refused) c.inputs.refused(runId, refused);
         markFailed(c, run, cls, message);
         for (const joined of joinedRuns(c.runs, runId)) markFailed(c, joined, cls, message);
       });
@@ -2691,21 +2692,22 @@ export class SessionService {
     }
     if (command.Send.mode === "boundary" && this.#cutsForBoundary(id, live)) command.Send.mode = "plain";
     // All of it is written before the program is called: a replacement node can adopt the host right after the send.
-    const [sent, undo] = this.update(id, (c) => {
+    const [sent, held] = this.update(id, (c) => {
       const held = personGroup(group) && c.inputs.holdsMessage ? [] : c.inputs.held;
       const ahead = [...(note ? [note] : []), ...words(held, (run) => this.store.message(id, run)?.text)];
-      const undo = c.inputs.hand(runId, held);
+      c.inputs.hand(runId, held);
       if (held.length) {
         const run = c.runs.find((r) => r.id === runId);
         if (!run) throw notFound(`no run ${runId}`);
-        const ids = held.flatMap((i) => (i.runId === undefined ? [] : [i.runId]));
-        run.carriedRunIds = held.some((i) => i.unknown) || run.carriedRunIds === null ? null : [...new Set([...ids, ...(run.carriedRunIds ?? [])])];
+        const ids = held.flatMap((i) => i.runs ?? (i.runId === undefined ? [] : [i.runId]));
+        run.carriedRunIds = held.some((i) => i.runs === null) || run.carriedRunIds === null ? null : [...new Set([...ids, ...(run.carriedRunIds ?? [])])];
       }
-      return [ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command, held.length ? undo : undefined] as const;
+      return [ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command, held] as const;
     });
     if (live.link.send(sent)) return;
-    if (undo) this.update(id, undo);
-    throw new Refusal("internal", "the session's claude process ended");
+    const gone = "the session's claude process ended";
+    this.#failRun(id, runId, "other", gone, undefined, held);
+    throw new Refusal("internal", gone);
   }
 
   /** A Claude host an older fleetd started, which runs on through an update: its `boundary` ends the turn and drops its
@@ -4617,6 +4619,7 @@ exec /bin/sh "$@"
     this.#session(id);
     const queued = this.store.runs(id).some((r) => r.id === runId && r.status === "queued");
     const live = this.#live.get(id);
+    if (this.update(id, (c) => c.inputs.inOneText(runId))) return { kind: "withdrawn", cancelled: false };
     if (this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
     // Its start was stopped, and it waits for the session's next send.
     const kept = this.update(id, (c) => c.inputs.held.some((i) => i.runId === runId) && c.inputs.withdrawn(runId, false));

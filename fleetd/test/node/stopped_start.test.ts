@@ -32,6 +32,8 @@ let seq: number;
 let onInterrupt: () => unknown;
 /** Whether a node that starts finds its program still there. */
 let survives: boolean;
+/** Whether its program goes as soon as it is there. */
+let goes: boolean;
 const { ok } = hubCalls(() => service);
 const config = () => sessionConfig(home.dir, { retryScheduleMs: [60_000] });
 const row = () => service.store.session(ID)!;
@@ -56,7 +58,7 @@ beforeEach(async () => {
   const repo = join(home.dir, "repo");
   gitRepo(repo);
   ID = "devbox-agent";
-  [heard, gate, starts, takes, seq, survives] = [[], undefined, 0, true, 0, false];
+  [heard, gate, starts, takes, seq, survives, goes] = [[], undefined, 0, true, 0, false, false];
   onInterrupt = () => ended(heard.at(-1)!.run);
   const link = () =>
     HostLink.open({
@@ -85,7 +87,9 @@ beforeEach(async () => {
   const start = spyOn(processPlace, "start").mockImplementation(async () => {
     starts++;
     await gate;
-    return link();
+    const there = await link();
+    if (goes) host.close();
+    return there;
   });
   const adopt = spyOn(processPlace, "adopt").mockImplementation(async () => (survives ? link() : undefined));
   restore = () => (start.mockRestore(), adopt.mockRestore());
@@ -539,6 +543,59 @@ test("a command of the turn before ends during a silent start: that start's mess
   expect(await next("r3")).toMatch(MAYBE);
 });
 
+/** An agent whose first start brings `prompt`, which its program is handed and says nothing to. */
+async function firstStart(prompt: string, steer?: { id: string; text?: string }) {
+  ID = "devbox-second";
+  takes = false;
+  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt, runId: "b1", ...(steer ? { steer } : {}) });
+  await until("the brief to be handed over", () => heard.length === 1);
+}
+
+test("the program is gone as it is to get what was held: the brief and a message go in with the next start", async () => {
+  await firstStart("the second brief");
+  await interrupt("b1");
+  await stoppedBy("b1");
+  await send("r2", "run the five checks");
+  await until("the next start", () => heard.length === 2);
+  await interrupt("r2");
+  await stoppedBy("r2");
+  host.close();
+  await until("the program to be gone", () => row().local.pid === undefined);
+  goes = true;
+  await plain("r3", "your run was cut off").catch(() => {});
+  goes = false;
+  await until("its end", () => run("r3")?.status === "failed");
+  expect(heard.length).toBe(2);
+  expect(await told("r2")).toEqual(["held"]);
+  const text = await next("r4");
+  expect(text).toMatch(/isn't known whether you got it[^]*the second brief[^]*run the five checks\n\ngo on$/);
+  expect(text).not.toContain("your run was cut off");
+});
+
+const WITH_BRIEF = "the second brief\n\nand count them";
+test("an agent is stopped for good before it took its brief and the message with it: the sender is told, and only the brief stays", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await interrupt("b1");
+  await stoppedBy("b1");
+  await plain("b2", "your run was cut off");
+  await until("the next start", () => heard.length === 2);
+  expect(heard[1]!.text).toContain(WITH_BRIEF);
+  await interrupt("b2");
+  await stoppedBy("b2");
+  await ok("stop", { sessionId: ID });
+  expect(await told("b1")).toEqual(["held", "held", "failed"]);
+  expect(await next("b3")).toMatch(/isn't known whether you got it[^]*the second brief\n\ngo on$/);
+});
+
+test("the message that came with an agent's brief is taken back while both are held: the brief still goes in", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await interrupt("b1");
+  await stoppedBy("b1");
+  for (const _ of [1, 2]) expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: true });
+  expect(await told("b1")).toEqual(["held", "withdrawn"]);
+  expect(await next("b2")).toMatch(/the second brief\n\ngo on$/);
+});
+
 /** The node goes, and what it kept of its sessions' messages is as an older one's. */
 async function olderNode(more: Record<string, unknown> = {}) {
   await service.shutdown();
@@ -578,10 +635,47 @@ test("what an older node kept for an agent's next start goes in once, and its se
   await interrupt("r2");
   await stoppedBy("r2");
   await olderNode({ unsent: ["A note of the node's.", "run the five checks"], unsentRunIds: ["r2"], steerTracks: [{ sessionId: ID, runId: "r2", steerId: "S-r2", behind: false, carrier: null, delivered: false }] });
-  expect(await next("r3")).toBe("A note of the node's.\n\nrun the five checks\n\ngo on");
+  expect(await next("r3")).toMatch(/^fleetd: [^\n]*isn't known whether you got it[^\n]*\n\nA note of the node's.\n\nrun the five checks\n\ngo on$/);
   expect(run("r3")?.status).toBe("completed");
   expect(await next("r4")).toBe("go on");
   expect(await told("r2")).toEqual(["held", "delivered", "unacknowledged"]);
+});
+
+/** r3 is cut as it waits, and r4 brings it along to a program that says nothing; then the node is updated, which finds
+ * that program. `more`: what the older one kept of it. */
+async function updatedAsBrought(more: Record<string, unknown>, begun: boolean) {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await send("r3", "and then the sixth");
+  await until("the program to have it", () => heard.length === 2);
+  host.close();
+  await until("its end", () => run("r3")?.status === "failed");
+  await plain("r4", "your run was cut off");
+  await until("the next start", () => heard.length === 3);
+  if (begun) await emit({ RunStarted: { run_id: "r4" } });
+  survives = true;
+  await olderNode({ ...more, steerTracks: [{ sessionId: ID, runId: "r3", steerId: "S-r3", behind: true, carrier: "r4", delivered: begun, ...(begun ? { replyRun: "r4" } : {}) }] });
+  await interrupt("r4");
+  await stoppedBy("r4");
+}
+const IN_ONE = /isn't known whether you got it[^]*and then the sixth\n\nyour run was cut off\n\ngo on$/;
+
+test("the node is updated during a silent start that brought a message along: both go again in one, marked so, and only then is it read", async () => {
+  await updatedAsBrought({}, true);
+  await plain("r5", "go on");
+  await until("the next start", () => heard.length === 4);
+  expect(heard[3]!.text).toMatch(IN_ONE);
+  expect((await told("r3")).at(-1)).toBe("held");
+  await emit({ RunStarted: { run_id: "r5" } });
+  await emit({ AssistantText: { message_id: "m5", text: "All six are done." } });
+  expect((await told("r3")).slice(-2)).toEqual(["delivered", "acknowledged"]);
+});
+
+test("a message an older node had put into one text with others can't be taken back: its sender hears so, and it goes again", async () => {
+  await updatedAsBrought({ carriedInputs: [{ runId: "r4", text: "and then the sixth\n\nyour run was cut off" }] }, false);
+  expect(await ok("withdraw", { sessionId: ID, runId: "r3" })).toMatchObject({ cancelled: false });
+  expect(await next("r5")).toMatch(IN_ONE);
+  expect(await told("r3")).not.toContain("withdrawn");
 });
 
 /** The same agent on Codex, whose program says RunStarted before it has asked anything. */

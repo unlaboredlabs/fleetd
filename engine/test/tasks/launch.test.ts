@@ -204,7 +204,8 @@ test("message_agent before first start delivers the queued steers once in the la
     expect(launches(machine)).toHaveLength(1);
     const launch = launches(machine)[0]!;
     expect(launch.prompt.match(/Start with checkout\.|Then cover refunds\./g)).toEqual(["Start with checkout.", "Then cover refunds."]);
-    expect(launch.steer).toEqual({ id: String(second.steerId), riders: [String(first.steerId)] });
+    expect(launch.steer).toEqual({ id: String(second.steerId), riders: [String(first.steerId)], text: expect.stringContaining("Then cover refunds.") });
+    expect(launch.prompt).toEndWith(`\n\n${launch.steer!.text}`);
     expect(await db.admin`select thread_id, run_id, held from steers where team_id = ${team.id}`).toEqual(
       Array(2).fill({ thread_id: launch.sessionId, run_id: launch.runId, held: "0" }),
     );

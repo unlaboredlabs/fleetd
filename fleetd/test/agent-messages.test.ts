@@ -446,7 +446,9 @@ test("a fresh handoff protects the answer and its peer tag from sweeps during la
   expect(sweep(k.hub)).toBe(0);
   expect(k.ports.launches.at(-1)?.request.prompt.match(/Use the blue one/g)).toHaveLength(1);
   expect(steers.isHeld(k.hub.db, answer.id)).toBe(false);
-  expect(k.ports.launches.at(-1)?.request.steer).toEqual({ id: peer.id, riders: [answer.id] });
+  const { prompt, steer } = k.ports.launches.at(-1)!.request;
+  expect(steer).toEqual({ id: peer.id, riders: [answer.id], text: expect.stringContaining("Use the blue one") });
+  expect(prompt).toEndWith(`\n\n${steer!.text}`);
   const rebound = steers.get(k.hub.db, answer.id)!.steer;
   expect(rebound.thread).toEqual(k.t.get("T1")!.threadRef!);
   k.receipt(answer, "acknowledged");
@@ -511,7 +513,8 @@ test("message_agent and a peer note reach a queued agent once, in order, in its 
   const { machineId, request } = k.ports.launches[2]!;
   expect(request.prompt.match(/Layout, please|Use blue|Check spacing/g)).toEqual(["Layout, please", "Use blue", "Check spacing"]);
   const note = steerOf(k as never, peer.messageId);
-  expect(request.steer).toEqual({ id: note.id, riders: [steerId] });
+  expect(request.steer).toEqual({ id: note.id, riders: [steerId], text: expect.stringContaining("Use blue") });
+  expect(request.prompt).toEndWith(`\n\n${request.steer!.text}`);
   const { runId, sessionId } = launchIds(machineId, request.clientRequestId);
   expect(steers.get(k.hub.db, steerId)?.steer).toMatchObject({ runId, thread: { machineId, threadId: sessionId } });
   k.receipt(note, "delivered");

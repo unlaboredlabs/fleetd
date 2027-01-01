@@ -16,8 +16,13 @@ export type Input = {
   runId?: string;
   /** Its words, where they aren't that message's. */
   text?: string;
-  /** From a node before these records, which didn't say whose message it is. */
-  unknown?: true;
+  /** From a node before these records: one text with the messages of all these runs (null: it didn't say whose), which
+   * nobody can take a part of back. `from`: the run each tag came with. */
+  runs?: string[] | null;
+  from?: Record<string, string>;
+  /** A first run's: the message at the end of its brief, and whether that is off it (`#briefOnly`). */
+  bundled?: string;
+  cut?: true;
   /** Who waits for its receipt: its own tag, after those of the messages that ride with it. */
   steers: string[];
   behind: boolean;
@@ -42,11 +47,20 @@ export type Input = {
 
 const clip = (text: string) => headUtf16(text.trim(), EXCERPT);
 const open = (i: Input) => i.state === "waiting" || i.state === "handed";
+/** Not one of the node's own notes. */
+const isMessage = (i: Input) => i.runId !== undefined || i.runs !== undefined;
+
+/** `text` without the last `part` of it. */
+function without(text: string, part: string): string {
+  const at = text.lastIndexOf(part);
+  return at < 0 ? text : `${text.slice(0, at).trimEnd()}${text.slice(at + part.length)}`;
+}
 
 /** What these messages say to the agent, each marked where it may be there already. `stored`: the text a run was sent with. */
 export const words = (inputs: Input[], stored: (runId: string) => string | undefined): string[] =>
   inputs.flatMap((i) => {
-    const text = i.text ?? (i.runId === undefined ? undefined : stored(i.runId));
+    const all = i.text ?? (i.runId === undefined ? undefined : stored(i.runId));
+    const text = all && i.cut ? without(all, i.bundled!) : all;
     return text ? [i.maybe ? `${MAYBE_GOT}${text}` : text] : [];
   });
 
@@ -60,12 +74,12 @@ export class Inputs {
 
   /** Whether a message is held: the node's own notes wait for one, and start nothing. */
   get holdsMessage(): boolean {
-    return this.held.some((i) => i.runId !== undefined || i.unknown);
+    return this.held.some(isMessage);
   }
 
   #tell(i: Input, stage: SteerReceipt["stage"], more: Partial<SteerReceipt> = {}): void {
     for (const steerId of i.steers)
-      this.emit({ sessionId: this.sessionId, runId: i.runId!, steerId, stage, at: nowIso(), ...(i.seenAt ? { seenAt: i.seenAt } : {}), ...more });
+      this.emit({ sessionId: this.sessionId, runId: i.from?.[steerId] ?? i.runId!, steerId, stage, at: nowIso(), ...(i.seenAt ? { seenAt: i.seenAt } : {}), ...more });
   }
 
   #delivered(i: Input): void {
@@ -87,16 +101,29 @@ export class Inputs {
     i.steers = [];
   }
 
-  /** A message came for the agent, with `runId`. */
-  accept(runId: string, steers: string[] = [], behind = false): void {
+  /** What came along with the brief of the first run `runId` goes no more, and who waited for that is told; the brief
+   * itself stays. */
+  #briefOnly(i: Input, runId: string, stage: SteerReceipt["stage"], reason?: string): void {
+    this.#tell(i, stage, reason === undefined ? {} : { reason });
+    i.steers = [];
+    if (i.bundled !== undefined) i.cut = true;
+    if (i.runs === undefined) return;
+    i.runId = runId;
+    for (const k of ["text", "runs", "from"] as const) delete i[k];
+  }
+
+  /** A message came for the agent, with `runId`. `bundled`: it is the end of a first run's brief. */
+  accept(runId: string, steers: string[] = [], behind = false, bundled?: string): void {
     // Sent again under another run: what was held of it goes with this one.
     for (const i of this.all) {
       if (!i.steers.some((id) => steers.includes(id))) continue;
       i.steers = i.steers.filter((id) => !steers.includes(id));
-      if (i.carrier === null && !i.steers.length) i.state = "closed";
+      if (i.carrier !== null || i.steers.length || i.runs !== undefined) continue;
+      if (i.bundled === undefined) i.state = "closed";
+      else i.cut = true;
     }
     this.all = this.all.filter((i) => i.carrier !== null || open(i));
-    this.all.push({ runId, steers, behind, state: "waiting", carrier: runId });
+    this.all.push({ runId, steers, behind, state: "waiting", carrier: runId, ...(bundled ? { bundled } : {}) });
   }
 
   /** The node's own words to the agent, which go ahead of what it gets next. */
@@ -104,15 +131,20 @@ export class Inputs {
     this.all.unshift({ text, steers: [], behind: false, state: "waiting", carrier: null });
   }
 
-  /** `runId` goes to the program now, and the held messages it brings with it: written before the program is called.
-   * Undoes the latter for a program that had gone. */
-  hand(runId: string, held: Input[]): () => void {
-    const before = held.map((i) => ({ i, state: i.state }));
+  /** `runId` goes to the program now, and the held messages it brings with it: written before the program is called. */
+  hand(runId: string, held: Input[]): void {
     for (const i of held) i.carrier = runId;
     for (const i of this.all) if (i.carrier === runId && i.state === "waiting") i.state = "handed";
-    return () => {
-      for (const { i, state } of before) Object.assign(i, { state, carrier: null });
-    };
+  }
+
+  /** The program had gone and wasn't given `runId`: what it was to bring for others is held again. `held`: what it was
+   * handed just now, as `hand` had it; what it brought before, an earlier program may have. */
+  refused(runId: string, held: Input[]): void {
+    for (const i of this.all) {
+      if (i.carrier !== runId || i.runId === runId || !open(i)) continue;
+      if (held.some((h) => h.runId === i.runId && h.text === i.text)) Object.assign(i, { state: "waiting", carrier: null });
+      else this.#hold(i);
+    }
   }
 
   /** OpenAI's RunStarted can precede even the prompt RPC. Wait for the matching user input or a confirmed reply. */
@@ -165,12 +197,16 @@ export class Inputs {
     for (const i of this.all) {
       if (i.carrier !== runId || !open(i)) continue;
       if (text !== undefined && i.runId === runId) i.text = text;
-      if (i.state === "handed") i.maybe = true;
-      i.state = "waiting";
-      i.carrier = null;
-      for (const k of ["turn", "stopped", "delivered", "seenAt", "reply"] as const) delete i[k];
-      this.#tell(i, "queued", { heldForRecovery: true });
+      this.#hold(i);
     }
+  }
+
+  #hold(i: Input): void {
+    if (i.state === "handed") i.maybe = true;
+    i.state = "waiting";
+    i.carrier = null;
+    for (const k of ["turn", "stopped", "delivered", "seenAt", "reply"] as const) delete i[k];
+    this.#tell(i, "queued", { heldForRecovery: true });
   }
 
   /** The program goes on with the turn in other words than the message's, which nothing will confirm any more: who waits
@@ -183,20 +219,31 @@ export class Inputs {
     }
   }
 
+  /** Whether the message of `runId` is in one text with others, and can't be taken back. */
+  inOneText(runId: string): boolean {
+    return this.all.some((i) => i.runs !== undefined && (i.carrier === runId || !!i.runs?.includes(runId)));
+  }
+
   /** Taken back, by its sender or (`byStop`) by a stop that ends what waits too. Of what the run brought for others, a
    * sender takes back only its own. Whether it was there. */
   withdrawn(runId: string, byStop: boolean): boolean {
     const own = (i: Input) => (i.carrier === runId || i.carrier === null) && i.runId === runId;
     const taken = this.all.filter((i) => i.state !== "closed" && (own(i) || (byStop && i.carrier === runId)));
-    for (const i of taken) this.#close(i, "withdrawn", byStop ? "the turn it waited on was stopped before it took this in" : undefined);
+    for (const i of taken) {
+      if (!byStop && i.carrier === null && i.bundled !== undefined) this.#briefOnly(i, runId, "withdrawn");
+      else this.#close(i, "withdrawn", byStop ? "the turn it waited on was stopped before it took this in" : undefined);
+    }
     this.all = this.all.filter((i) => i.carrier !== null || i.state !== "closed");
     this.hold(runId);
     return taken.length > 0;
   }
 
-  /** Nothing that comes after may bring a held message. A note stays, and so does what `keep` names. */
-  closeHeld(reason: string, keep?: string): void {
-    for (const i of this.held) if ((i.runId !== undefined || i.unknown) && i.runId !== keep) this.#close(i, "failed", reason);
+  /** Nothing that comes after may bring a held message. A note stays, and so does the brief of the first run `brief`. */
+  closeHeld(reason: string, brief?: string): void {
+    for (const i of this.held.filter(isMessage)) {
+      if (brief !== undefined && (i.runId === brief || i.runs?.includes(brief))) this.#briefOnly(i, brief, "failed", reason);
+      else this.#close(i, "failed", reason);
+    }
     this.all = this.all.filter((i) => i.carrier !== null || i.state !== "closed");
   }
 
@@ -222,32 +269,29 @@ export type Before = {
   steerTracks?: { runId: string; steerId: string; behind: boolean; carrier?: string | null; replyRun?: string; stopped?: { tool?: string }; delivered: boolean; seenAt?: string; reply?: Input["reply"] }[];
 };
 
-/** Its records, made from that. `active`: the runs not over yet that brought a message, and whether a program may have
- * been given it; that node didn't say how far it got, so it isn't known. */
-export function fromBefore(before: Before, active: { runId: string; given: boolean }[], stored: (runId: string) => string | undefined): Input[] {
-  const ids = [...(before.unsentRunIds ?? [])];
-  const held = (before.unsent ?? []).map((text): Input => {
-    const at = ids.findIndex((id) => stored(id) === text);
-    const runId = at < 0 ? undefined : ids.splice(at, 1)[0];
-    return { ...(runId === undefined ? { text, ...(before.unsentRunIds === null ? { unknown: true as const } : {}) } : { runId }), steers: [], behind: false, state: "waiting", carrier: null };
-  });
-  // One whose words are in another's goes with them.
-  const within = (runId: string, carrier: string | null): Input => ({ runId, text: "", steers: [], behind: false, state: "waiting", carrier });
-  const all = [...held, ...ids.map((id) => within(id, null))];
-  for (const { runId, given } of active) {
-    const text = before.carriedInputs?.find((i) => i.runId === runId)?.text;
-    all.push({ runId, ...(text === undefined ? {} : { text }), steers: [], behind: false, state: given ? "handed" : "waiting", carrier: runId });
-  }
-  for (const t of before.steerTracks ?? []) {
-    let i = all.find((i) => i.runId === t.runId);
-    if (!i) all.push((i = within(t.runId, t.carrier === undefined ? t.runId : t.carrier)));
-    i.steers.push(t.steerId);
-    i.behind = t.behind;
-    if (t.replyRun !== undefined) i.turn = t.replyRun;
-    if (t.stopped) i.stopped = t.stopped;
-    if (t.delivered) i.delivered = true;
-    if (t.seenAt !== undefined) [i.seenAt, i.state] = [t.seenAt, "read"];
-    if (t.reply) i.reply = t.reply;
-  }
-  return all;
+/** Its records, made from that: one for what it held, and one for each run not over yet (`active`, with those whose
+ * messages it brought along). That node didn't say how far a message got, so each that it doesn't show as read counts as
+ * handed over and not known. */
+export function fromBefore({ unsent, unsentRunIds = [], carriedInputs, steerTracks = [] }: Before, active: { runId: string; carried?: string[] | null }[], stored: (runId: string) => string | undefined): Input[] {
+  const record = (carrier: string | null, brought: string[] | null, text?: string): Input => {
+    const tags = steerTracks.filter((t) => (t.carrier === undefined ? t.runId : t.carrier) === carrier);
+    const runs = [...new Set([...(brought ?? []), ...tags.map((t) => t.runId)])].filter((id) => id !== carrier);
+    if (carrier !== null) runs.push(carrier);
+    const whose: Partial<Input> = brought && runs.length === 1
+      ? { runId: runs[0], ...(text === undefined ? {} : { text }) }
+      : { runs: brought && runs, text: text ?? runs.map(stored).filter(Boolean).join("\n\n"), from: Object.fromEntries(tags.map((t) => [t.steerId, t.runId])) };
+    const i: Input = { ...whose, steers: tags.map((t) => t.steerId), behind: tags.some((t) => t.behind), state: "handed", carrier };
+    if (carrier === null) return { ...i, state: "waiting", maybe: true };
+    for (const t of tags) {
+      if (t.replyRun !== undefined) i.turn = t.replyRun;
+      if (t.stopped) i.stopped = t.stopped;
+      if (t.delivered) i.delivered = true;
+      if (t.seenAt !== undefined) [i.seenAt, i.state] = [t.seenAt, "read"];
+      if (t.reply) i.reply = t.reply;
+    }
+    return i;
+  };
+  const notes = unsentRunIds?.length === 0;
+  const held = !unsent?.length ? [] : notes ? unsent.map((text): Input => ({ text, steers: [], behind: false, state: "waiting", carrier: null })) : [record(null, unsentRunIds, unsent.join("\n\n"))];
+  return [...held, ...active.map(({ runId, carried = [] }) => record(runId, carried, carriedInputs?.find((i) => i.runId === runId)?.text))];
 }
