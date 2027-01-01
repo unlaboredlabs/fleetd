@@ -5,10 +5,10 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { AiPicksGetOutput, ProfilesListOutput } from "fleetd/contracts";
 import { FakeNode, type Frame } from "fleetd/fakes/node";
-import { CAP_CLAUDE_ACCOUNTS, CAP_CLAUDE_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
+import { CAP_CLAUDE_ACCOUNTS, CAP_CLAUDE_MODELS, CAP_GROK_MODELS, CAP_XAI_KEY } from "fleetd/shared/node_link";
 import type { Instance } from "../../src/instance.ts";
 import { ports, STARTS } from "../../src/leads/ports.ts";
-import { CAP_PROVIDER_MODELS, invalidateServed, MODELS_FRESH_MS, MODELS_RETRY_MS, SERVED_GONE_MS, servedModels, unservedReason } from "../../src/projects/models.ts";
+import { CAP_PROVIDER_MODELS, grokBetaAllowed, invalidateServed, MODELS_FRESH_MS, MODELS_RETRY_MS, SERVED_GONE_MS, servedModels, unservedReason } from "../../src/projects/models.ts";
 import { spawn } from "../../src/tasks/spawn.ts";
 import { reviewModels } from "../../src/train/picked.ts";
 import { database, instance, key, mcpClient, project, type TestDb, startPair, stopTeamsCluster } from "../harness.ts";
@@ -37,7 +37,7 @@ afterAll(async () => {
 class Machine {
   asked = 0;
   answer: { models: { id: string; displayName?: string }[]; error?: string } = { models: [{ id: "claude-opus-5-5", displayName: "Claude Opus 5.5" }, { id: "claude-test-1" }] };
-  byProvider: Partial<Record<string, { models: { id: string; displayName?: string }[]; error?: string }>> = {};
+  byProvider: Partial<Record<string, { grokBeta?: { access: boolean; expiresAtMs: number }; models: { id: string; displayName?: string }[]; error?: string }>> = {};
   /** Its answers wait for this, when set: a key's Models API that is slow to answer. */
   node!: FakeNode;
 
@@ -128,6 +128,43 @@ test("Grok 5 Beta needs the xAI key's current list, including when a spawn check
   mx.byProvider.xai = { models: [{ id: "grok-4.7" }] };
   clock.at += MODELS_FRESH_MS + 1;
   await expect(start()).rejects.toThrow("Grok 5 Beta is not served");
+});
+
+test("a Grok sign-in lists the beta per team and instance and loses it immediately on replacement", async () => {
+  const x = await a("grok-signin");
+  const mx = await new Machine(x.t, "devbox", [CAP_GROK_MODELS, CAP_XAI_KEY]).link(0);
+  const connect = async (fingerprint: string) => {
+    const data = { connectedAt: new Date(clock.now()).toISOString(), plan: "Grok Build", sealedOn: [{ machineId: "devbox", fingerprint }] };
+    await db.admin`insert into model_accounts (team_id, provider, account, data) values (${x.t.id}, 'xai', 'p-owner', ${data}::jsonb)
+      on conflict (team_id, provider, account) do update set data = excluded.data`;
+  };
+  await connect("first");
+  const model = "grok-5-beta";
+  const list = async (n: 0 | 1) => (await x.list(n)).models.map(m => m.id);
+  const launch = () => grokBetaAllowed(one.service, x.t.id, { kind: "person", personId: "p-owner" });
+  // An old node's key response cannot confirm access for a sign-in.
+  mx.byProvider.xai = { models: [{ id: model }] };
+  expect(await list(0)).not.toContain(model);
+  clock.at += MODELS_RETRY_MS;
+  const expiresAtMs = clock.now() + 500;
+  mx.byProvider.xai = { models: [], grokBeta: { access: true, expiresAtMs } };
+  expect(await list(0)).toContain(model);
+  expect(await launch()).toBe(true);
+  expect(await list(1)).toContain(model);
+  expect(mx.asked).toBe(3);
+  await db.admin`insert into claude_accounts (team_id, account, data) values (
+    ${x.t.id}, 'xai', ${{ sealedOn: [{ machineId: "devbox", fingerprint: "key" }], updatedAt: new Date(clock.now()).toISOString() }}::jsonb
+  )`;
+  mx.byProvider.xai.models = [{ id: "grok-4.7" }];
+  expect(await list(0)).toContain(model);
+  expect(await grokBetaAllowed(one.service, x.t.id, { kind: "hub" })).toBe(false);
+  clock.at = expiresAtMs;
+  expect(await launch()).toBe(false);
+  await connect("next");
+  mx.byProvider.xai = { models: [], grokBeta: { access: false, expiresAtMs: clock.now() + MODELS_FRESH_MS } };
+  expect(await list(1)).not.toContain(model);
+  expect(await list(0)).toContain("grok-4.7");
+  expect(await launch()).toBe(false);
 });
 
 test("one answer from a proxy cooling its only Codex account, or a failed ask, never refuses Astra; a model really gone drops after its grace", async () => {

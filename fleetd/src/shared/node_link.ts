@@ -152,6 +152,7 @@ export const CAP_OPENAI_KEY = "openai_key";
 /** `openai_key_test`: the node asks the key's endpoint whether the workspace's OpenAI key it holds works (one model list). */
 export const CAP_OPENAI_KEY_TEST = "openai_key_test";
 export const CAP_XAI_KEY = "xai_key";
+export const CAP_GROK_MODELS = "grok_models";
 export const CAP_GROK_SIGNIN = "grok_signin";
 export const CAP_XAI_KEY_TEST = "xai_key_test";
 /** `connection_key`, `connection_key_reseal`, `connection_probe`: the node keeps added endpoints' keys and tests them. */
