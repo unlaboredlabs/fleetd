@@ -277,6 +277,84 @@ ln node_modules/sub/one node_modules/sub/two`);
     expect(a.op("after").end!.stays).toEqual([a.file(kind === "ignored" ? "out" : "node_modules")]);
   }, 60_000);
 
+  /** A small checkout with a limit of 40,000 bytes and 100 things, whose Git stays silent from the next command on. */
+  async function small(init: string, rules = "build/\\nout/\\n") {
+    const a = await setup({ workMost: { bytes: 40_000, things: 100 }, returnBytes: Infinity });
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    a.join();
+    a.begin("init", `set -e; git init -q --template=; printf '${rules}' > .gitignore; mkdir -p src; ${init}`);
+    await a.end("init", 30_000);
+    return a;
+  }
+
+  test("an edit goes with the result when new output doesn't fit and Git doesn't answer", async () => {
+    const a = await small("mkdir out; truncate -s 30000 src/data; git add src/data");
+    using git = silentGit(a.file("../silent"));
+    a.begin("build", "touch ../silent; echo edited > src/data; truncate -s 30000 src/data; truncate -s 20000 out/new; echo new > src/new; echo hi > marker");
+    expect(await a.end("build", 30_000)).toEqual({ ...OK, left: "size" });
+    expect(a.op("build").end!.tools).toBe(true);
+    expect(a.has("src/data")).toStartWith("edited\n");
+    expect(a.has("src/new")).toBe("new\n");
+    expect(a.has("marker")).toBe("hi\n");
+    expect(a.record.files.has(a.file("out/new"))).toBe(false);
+  }, 60_000);
+
+  test("output that grows past the limit in place waits, and not the edit beside it, when Git doesn't answer", async () => {
+    const a = await small("mkdir out; echo small > out/app; echo old > src/data");
+    using git = silentGit(a.file("../silent"));
+    a.begin("build", "touch ../silent; truncate -s 80000 out/app; echo edited > src/data");
+    expect(await a.end("build", 30_000)).toEqual({ ...OK, left: "size" });
+    expect(a.has("src/data")).toBe("edited\n");
+    expect(a.has("out/app")).toBe("small\n");
+  }, 60_000);
+
+  test.each([
+    ["links", "import os; [os.symlink('../src/data', f'out/{i}') for i in range(100)]"],
+    ["folders", "import os; [os.makedirs(f'out/new/{i}') for i in range(100)]"],
+  ])("new output of many %s waits when Git doesn't answer", async (_, python) => {
+    const a = await small("mkdir out; echo data > src/data");
+    {
+      using git = silentGit(a.file("../silent"));
+      a.begin("build", `touch ../silent; python3 -c "${python}"; echo hi > marker`);
+      expect(await a.end("build", 30_000)).toEqual({ ...OK, left: "size" });
+      expect(a.op("build").end!.tools).toBe(true);
+      expect(a.has("marker")).toBe("hi\n");
+      expect([...a.record.files.keys()].filter((path) => path.startsWith(a.file("out/")))).toEqual([]);
+    }
+    for (let n = 0; n < 200 && !a.op("build").home; n++) await a.gate();
+    a.begin("after", "true");
+    await a.end("after");
+    expect(a.op("after").end!.stays).toEqual([a.file("out")]);
+  }, 60_000);
+
+  test.each([
+    ["more in a folder that stayed", "truncate -s 60000 build/sub/more; truncate -s 55000 out/new", ["build"]],
+    ["a folder that stayed, built again", "rm -rf build; sleep 1; mkdir -p build/sub; truncate -s 50000 build/old", undefined],
+  ])("new output over the limit waits when Git doesn't answer: %s", async (_, build, stays) => {
+    const a = await small("mkdir -p build/sub out; truncate -s 50000 build/old");
+    expect(a.op("init").end!.stays).toEqual([a.file("build")]);
+    using git = silentGit(a.file("../silent"));
+    a.begin("build", `touch ../silent; ${build}; echo hi > marker`);
+    expect(await a.end("build", 30_000)).toEqual({ ...OK, left: "size" });
+    expect(a.op("build").end!.tools).toBe(true);
+    expect(a.op("build").end!.stays).toEqual(stays?.map(a.file));
+    expect(a.has("marker")).toBe("hi\n");
+    for (const path of ["out/new", "build/old", "build/sub/more"]) expect(a.record.files.has(a.file(path))).toBe(false);
+  }, 60_000);
+
+  test("a new checkout in the folder comes whole but for what doesn't fit, when Git doesn't answer", async () => {
+    const a = await small("echo data > src/data");
+    using git = silentGit(a.file("../silent"));
+    a.begin("clone", "touch ../silent; git init -q --template= sub; mkdir sub/lib sub/out; echo lib > sub/lib/a; truncate -s 60000 sub/out/big");
+    expect(await a.end("clone", 30_000)).toEqual({ ...OK, left: "size" });
+    expect(a.has("sub/lib/a")).toBe("lib\n");
+    expect(a.record.files.has(a.file("sub/.git/HEAD"))).toBe(true);
+    expect(a.record.files.has(a.file("sub/out/big"))).toBe(false);
+    git[Symbol.dispose]();
+    for (let n = 0; n < 200 && !a.op("clone").home; n++) await a.gate();
+    expect(a.record.files.has(a.file("sub/out/big"))).toBe(true);
+  }, 60_000);
+
   test("checks every file once, so a slow disk holds the result for one check and not two", async () => {
     const a = await checkout(1_000);
     const stat = Tree.prototype.stat;
