@@ -205,6 +205,7 @@ struct thread {
   pid_t tid;
   unsigned long at;
   enum moving moving;
+  int nr;               // Its last call.
   int elsewhere;        // Its mounts aren't ours: a sandbox.
   char *cwd, *root;     // As /proc shows them.
   struct space *space;  // Of one that is elsewhere.
@@ -239,7 +240,7 @@ static struct thread *thread_of(pid_t tid) {
   return *at = t;
 }
 
-/** What the last call of `t` moves is on its way from here on, and has moved once `t` asks for something else or has ended. */
+/** What the last call of `t` moves is on its way from here on, and has moved once `t` is out of that call (`moved`). */
 static void moves(struct thread *t, enum moving what) {
   if (t->moving == STAYS) {
     moving = realloc(moving, (movings + 1) * sizeof *moving);
@@ -249,10 +250,21 @@ static void moves(struct thread *t, enum moving what) {
   if (t->moving < what) t->moving = what;
 }
 
+/** Whether `t` may still be in its last call. One that renamed a folder and then sleeps for good isn't: /proc names the call it sleeps in. */
+static int in_call(const struct thread *t) {
+  char name[64], said[32] = {0};
+  if (kill(t->tid, 0) != 0 && errno == ESRCH) return 0;
+  snprintf(name, sizeof name, "/proc/%d/syscall", t->tid);
+  int fd = open(name, O_RDONLY | O_CLOEXEC);
+  ssize_t n = fd < 0 ? -1 : read(fd, said, sizeof said - 1);
+  if (fd >= 0) close(fd);
+  return n <= 0 || strncmp(said, "running", 7) == 0 || atoi(said) == t->nr;
+}
+
 static void moved(pid_t caller) {
   for (size_t i = 0; i < movings;) {
     struct thread *t = moving[i];
-    if (t->tid != caller && (kill(t->tid, 0) == 0 || errno != ESRCH)) {
+    if (t->tid != caller && in_call(t)) {
       i++;
       continue;
     }
@@ -626,6 +638,7 @@ static void call(pid_t tid, const struct seccomp_data *data) {
   moved(tid);
   if (known > 4096 && movings == 0) forget_threads();
   struct thread *t = thread_of(tid);
+  t->nr = (int)data->nr;
   const uint64_t *arg = (const uint64_t *)data->args;
   size_t which = 0;
   while (which < CALLS - 1 && calls[which].nr != (int)data->nr) which++;
