@@ -311,10 +311,16 @@ test("a pull request builds the Android app when any input of it differs from it
   });
 });
 
-test("the files a list in ci.yml once left out start the jobs that read them", async () => {
+/** This checkout, and a tree of its files in which one may have changed. */
+async function ours(): Promise<{ repo: string; at: (changed?: string) => Tree }> {
   const repo = join(import.meta.dir, "../..");
   const paths = (await Array.fromAsync(new Bun.Glob("{.github,app,fleetd,site}/**/*").scan({ cwd: repo, dot: true }))).filter((path) => !/(?:^|\/)(?:node_modules|dist|out)\//.test(path));
   const at = (changed = "") => new Tree(changed, [...new Set([...paths, changed])].filter(Boolean).map((path) => `100644 blob ${path === changed ? 2 : 1}\t${path}\0`).join(""));
+  return { repo, at };
+}
+
+test("the files a list in ci.yml once left out start the jobs that read them", async () => {
+  const { repo, at } = await ours();
   const keys = (changed?: string) => {
     const tree = at(changed);
     return toStart(["desktop", "mobile"], Store.empty(), "s", tree, true, (folders) => outside(repo, tree, folders));
@@ -329,6 +335,28 @@ test("the files a list in ci.yml once left out start the jobs that read them", a
   expect(outside(repo, at(), ["app/desktop"])).toContain("fleetd/src/personal_computer");
   // The probe itself: a file neither uses.
   expect(keys("site/home.html")).toEqual(before);
+});
+
+test("the desktop screens start for a file their specs use, not for one that only the specs they leave out could reach", async () => {
+  const { repo, at } = await ours();
+  const key = (changed?: string) => toStart(["screens"], Store.empty(), "s", at(changed), false, (...of) => outside(repo, at(changed), ...of)).screens!;
+  const before = key();
+  for (const [path, starts] of [
+    ["app/mobile/src/chatView.ts", false],
+    ["app/mobile/package.json", false],
+    ["app/desktop/qa/platform.spec.ts", true],
+    ["app/desktop/package.json", true],
+    ["fleetd/src/shared/model_prices.ts", true],
+    [".github/workflows/desktop-qa.yml", true],
+  ] as const) {
+    expect(at().has(path), path).toBe(true);
+    expect(key(path) !== before, path).toBe(starts);
+  }
+  // Only specs that `pnpm qa` leaves out are left out here.
+  const config = await Bun.file(join(repo, "app/desktop/qa/playwright.config.ts")).text();
+  const run = JSON.parse(/\{ name: "screens", testMatch: (\[[^\]]*\]) \}/.exec(config)![1]!) as string[];
+  const specs = [...at().paths()].filter((path) => /^app\/desktop\/qa\/.*\.spec\.ts$/.test(path)).sort();
+  expect(specs.filter((path) => !run.includes(path.slice("app/desktop/qa/".length)))).toEqual(JOBS.screens!.idle!);
 });
 
 test("a job finds in its checkout only what its result is kept under", async () => {

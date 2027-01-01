@@ -13,6 +13,8 @@ export type Job = {
   names: RegExp;
   /** The folders and files it starts from; `<folder>/` for that folder's names alone, `*` for the whole tree. */
   paths: string[];
+  /** Sources in there that it never runs: a file only these name isn't one of its own. */
+  idle?: string[];
   /** Main's does more than a pull request's, so main takes over only its own passes, and a pull request none: it runs the job
    * exactly when it changes one of its files, on every push, as people install what it built from the newest commit (screen_open). */
   own?: boolean;
@@ -32,19 +34,20 @@ export const JOBS: Record<string, Job> = {
   "desktop-packaged": { names: /^desktop-packaged$/, paths: DESKTOP },
   "desktop-budgets": { names: /^desktop-budgets \(.*\)$/, paths: DESKTOP },
   // The Linux screens of a pull request (desktop-qa.yml), which main takes over in that workflow's own run.
-  screens: { names: /^screens \/ qa \(.*\)$/, paths: DESKTOP },
+  // The specs its Playwright project leaves out shoot the site's pictures by hand, all over the repository.
+  screens: { names: /^screens \/ qa \(.*\)$/, paths: DESKTOP, idle: ["app/desktop/qa/showcase.spec.ts", "app/desktop/qa/site.spec.ts"] },
   "desktop-mac-layout": { names: /^desktop \(mac layout\)$/, paths: DESKTOP },
   mobile: { names: /^mobile$/, paths: ["app/mobile"] },
   // Main's builds for both kinds of processor and fills the compile caches, a pull request's for one.
   android: { names: /^mobile \(android\)$/, paths: ["app/mobile", "LICENSE", "README.md", "/"], own: true },
 };
 
-/** The files outside `folders` that theirs name: closure.ts's `outside`. */
-export type Outside = (folders: string[]) => string[];
+/** The files outside `folders` that theirs name, but for the sources `idle`: closure.ts's `outside`. */
+export type Outside = (folders: string[], idle?: string[]) => string[];
 
 /** All that `job` depends on in a tree, as record.ts names inputs. */
 export function inputs(job: Job, outside: Outside): Inputs {
-  const named = job.paths.includes("*") ? [] : outside(job.paths.filter((path) => !path.endsWith("/")));
+  const named = job.paths.includes("*") ? [] : outside(job.paths.filter((path) => !path.endsWith("/")), job.idle);
   return [...ALWAYS, ...job.paths, ...named].map((path) => (path === "*" || path.endsWith("/") ? path : `${path}/**`));
 }
 

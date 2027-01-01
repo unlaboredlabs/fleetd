@@ -51,6 +51,6 @@ if (import.meta.main) {
   if (setting(computer()) !== planned) appendFileSync(process.env.GITHUB_OUTPUT!, "elsewhere=true\n");
   const repo = join(import.meta.dir, "../../..");
   const tree = await Tree.read(repo);
-  const gone = leave(repo, tree, inputs(job, (folders) => outside(repo, tree, folders)));
+  const gone = leave(repo, tree, inputs(job, (...of) => outside(repo, tree, ...of)));
   console.log(`${gone} files this job doesn't name taken out of the checkout`);
 }
