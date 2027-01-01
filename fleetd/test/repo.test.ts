@@ -79,15 +79,39 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
 
 test("Scope alone starts each job whose result is kept, and main keeps what every one of them passed", () => {
   const { jobs } = workflow("ci.yml");
-  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => String(step.env?.JOBS ?? "").match(/\b(?:[a-z]+-?)+\b(?=[ '\n]|$)/g) ?? []));
+  // Every job of them in every run, by its bare name: whether one's files changed is the plan's to say, from all it depends on
+  // (closure.ts). A list of paths here beside that left some out.
+  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => (step.env?.JOBS === undefined ? [] : String(step.env.JOBS).trim().split(/\s+/))));
+  expect(planned.toSorted()).toEqual(Object.keys(JOBS).sort());
   const parts: Record<string, string> = { desktop: "desktop-parts", "desktop-budgets": "desktop-budgets-parts" };
   for (const id of Object.keys(JOBS)) {
     const job = parts[id] ?? id;
-    expect(planned, id).toContain(id);
-    expect(jobs[job]!.if, id).toContain(`'"${id}"')`);
+    expect(jobs[job]!.if, id).toMatch(new RegExp(`^contains\\(needs\\.(?:scope|desktop-budgets-plan)\\.outputs\\.jobs, '"${id}"'\\)$`));
     expect(jobs["fleetd-keep"]!.needs, id).toContain(job);
-    expect(jobs[job]!.steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([["actions/checkout@v7", undefined], ["./.github/actions/only", id]]);
+    expect(jobs[job]!.steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([[expect.stringMatching(/^actions\/checkout@/), undefined], ["./.github/actions/only", id]]);
   }
+});
+
+test("a job of ci.yml reads only the results of jobs it waits for: another's are empty", () => {
+  const { jobs } = workflow("ci.yml");
+  const unheard = Object.entries(jobs).flatMap(([id, job]) =>
+    [...new Set([...JSON.stringify(job).matchAll(/\bneeds\.([\w-]+)/g)].map((m) => m[1]!))].filter((other) => ![job.needs ?? []].flat().includes(other)).map((other) => `${id} reads ${other}`),
+  );
+  expect(unheard).toEqual([]);
+});
+
+test("each action from outside that CI's jobs use is named by its commit, as their results are kept under that name", () => {
+  const seen = new Set<string>();
+  const open = (file: string): string[] => {
+    if (seen.has(file)) return [];
+    seen.add(file);
+    return [...readFileSync(join(ROOT, file), "utf8").matchAll(/^\s*(?:- )?uses: (\S+)/gm)].flatMap(([, uses]) => {
+      if (uses!.startsWith("./.github/actions/")) return open(`${uses!.slice(2)}/action.yml`);
+      return uses!.startsWith("./") || /@[0-9a-f]{40}$/.test(uses!) ? [] : [`${file}: ${uses}`];
+    });
+  };
+  expect(open(".github/workflows/ci.yml")).toEqual([]);
+  expect(seen.size).toBeGreaterThan(3);
 });
 
 /** The checks a run of `file` reports, of a matrix an expression makes the last list, which is main's. */

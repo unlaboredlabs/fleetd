@@ -131,7 +131,7 @@ list; the result is kept with all of those, Bun's version, the runner's image an
 A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
 Nor does a whole job (the build, the compiled program, the site, the desktop and phone apps' checks) start again on files it passed on:
 its folders in `fleetd/scripts/reuse/jobs.ts`, every file outside them that their sources name by a relative path, all of `.github`,
-Bun's version and the runner's image. A job that reads a file in another way needs its folder there. So main starts nothing on the tree its
+Bun's version and the runner's image. That list alone says whether a job runs. A job that reads a file in another way needs its folder there. So main starts nothing on the tree its
 pull request just passed on. A run started by hand and each night's (`fresh.yml`) take no kept result.
 
 The repository variable `TEST_REUSE=off` turns all of it off at once.

@@ -108,13 +108,60 @@ test("a job that fails is started again though another part of it ran on another
   expect(await passes("success")).toBe(true);
 });
 
-test("a pull request builds the Android app anew each time, for whoever installs it from the newest commit; main keeps its own", () => {
+test("a pull request builds the Android app anew each time, for whoever installs it from the newest commit, unless main built it from the same files; main keeps its own", () => {
   const android = (main: boolean, store: Store) => toStart(["mobile", "android"], store, "s", tree(), main, named);
   for (const main of [true, false]) {
     const store = Store.empty();
     for (const at of Object.values(android(main, store))) store.ended(at, true, Date.now());
-    expect(Object.keys(android(main, store))).toEqual(main ? [] : ["android"]);
-    expect(Object.keys(android(!main, store))).toEqual(["android"]);
+    expect(Object.keys(android(true, store))).toEqual(main ? [] : ["android"]);
+    expect(Object.keys(android(false, store))).toEqual(main ? [] : ["android"]);
+  }
+});
+
+/** What ci.yml's step gives keep.ts, for a run of main whose plan was `tests`. */
+function callers(workflow: string, tests: string): Record<string, string>[] {
+  const { jobs } = Bun.YAML.parse(workflow) as { jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; env?: Record<string, string> }[] }> };
+  return Object.values(jobs).flatMap(({ needs = [], steps = [] }) =>
+    steps.filter((step) => step.run?.includes("reuse/keep.ts")).map(({ env = {} }) => {
+      const known: Record<string, string> = { "steps.plan.outputs.tests": tests, "github.token": "t", ...([needs].flat().includes("scope") && { "needs.scope.outputs.tests": tests }) };
+      return Object.fromEntries(Object.entries(env).map(([name, value]) => [name, value.replace(/\$\{\{ (.*?) \}\}/g, (_, what: string) => known[what] ?? "")]));
+    }),
+  );
+}
+
+test("main keeps its results from each place ci.yml starts it, with just the environment that step gives", async () => {
+  const repo = join(import.meta.dir, "../..");
+  const workflow = await Bun.file(join(repo, ".github/workflows/ci.yml")).text();
+  const box = mkdtempSync(join(tmpdir(), "keep-"));
+  const left = Store.empty();
+  left.ended("K", true, Date.now());
+  const github = Bun.serve({
+    port: 0,
+    fetch: ({ url }) =>
+      url.endsWith("/zip")
+        ? new Response(left.bytes() as Uint8Array<ArrayBuffer>)
+        : Response.json({ total_count: 0, jobs: [], artifacts: [0, 1].map((part) => ({ id: part + 1, name: `passes-main-${part}`, expired: false, workflow_run: { id: 9, repository_id: 1, head_repository_id: 1 } })) }),
+  });
+  try {
+    for (const tests of ["[]", `[{"part":1,"engine":false,"names":"a.test.ts"}]`]) {
+      const environments = callers(workflow, tests);
+      expect(environments).toHaveLength(2);
+      for (const [i, given] of environments.entries()) {
+        const file = join(box, `${i}.gz`);
+        const run = Bun.spawn([process.execPath, "fleetd/scripts/reuse/keep.ts", file], {
+          cwd: repo,
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_API_URL: github.url.origin, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9", ...given },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect([await run.exited, await run.stderr.text()]).toEqual([0, ""]);
+        expect(await run.stdout.text()).not.toContain("::warning::");
+        expect(Store.from(await Bun.file(file).bytes()).passed("K")).toBe(true);
+      }
+    }
+  } finally {
+    github.stop(true);
+    rmSync(box, { recursive: true });
   }
 });
 
@@ -156,6 +203,48 @@ test("a job depends on every file its own sources name outside its folders, on w
   } finally {
     rmSync(repo, { recursive: true });
   }
+});
+
+test("a job depends on every file a pattern of its TypeScript project may take in, one nobody imports yet too, and on what those import", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "closure-"));
+  try {
+    const files: Record<string, string> = {
+      "app/tsconfig.json": `{ "include": ["../lib/sub/**/*", "../lib/one/a*.ts", "../whole", "src/**/*"] }`,
+      "lib/sub/deep/new.ts": `import "../../../far.ts";`,
+      "lib/one/a1.ts": "",
+      "lib/other.ts": "",
+      "whole/b.ts": `import "../near.ts";`,
+      "far.ts": "",
+      "near.ts": "",
+    };
+    for (const [path, text] of Object.entries(files)) await Bun.write(join(repo, path), text);
+    const tree = new Tree("t", Object.keys(files).map((path) => `100644 blob 1\t${path}\0`).join(""));
+    expect(outside(repo, tree, ["app"])).toEqual(["far.ts", "lib/one", "lib/sub", "near.ts", "whole"]);
+    await Bun.write(join(repo, "app/tsconfig.json"), `{ "include": ["../**/*.d.ts"] }`);
+    expect(outside(repo, tree, ["app"])).toContain("*");
+  } finally {
+    rmSync(repo, { recursive: true });
+  }
+});
+
+test("the files a list in ci.yml once left out start the jobs that read them", async () => {
+  const repo = join(import.meta.dir, "../..");
+  const paths = (await Array.fromAsync(new Bun.Glob("{.github,app,fleetd,site}/**/*").scan({ cwd: repo, dot: true }))).filter((path) => !/(?:^|\/)(?:node_modules|dist|out)\//.test(path));
+  const at = (changed = "") => new Tree(changed, [...new Set([...paths, changed])].filter(Boolean).map((path) => `100644 blob ${path === changed ? 2 : 1}\t${path}\0`).join(""));
+  const keys = (changed?: string) => {
+    const tree = at(changed);
+    return toStart(["desktop", "mobile"], Store.empty(), "s", tree, true, (folders) => outside(repo, tree, folders));
+  };
+  const before = keys();
+  for (const [path, id] of [
+    ["fleetd/src/hub/chat/find_rules.ts", "desktop"],
+    ["app/desktop/src/renderer/screens/settings/whoMergesModel.ts", "mobile"],
+    [".github/workflows/mobile-release.yml", "mobile"],
+  ] as const) expect(keys(path)[id], path).not.toBe(before[id]!);
+  // A pattern in the desktop app's own project: a new file there is one of the job's.
+  expect(outside(repo, at(), ["app/desktop"])).toContain("fleetd/src/personal_computer");
+  // The probe itself: a file neither uses.
+  expect(keys("site/home.html")).toEqual(before);
 });
 
 test("a job finds in its checkout only what its result is kept under", async () => {

@@ -64,14 +64,13 @@ export function fixed(tests: { name: string; ms: number; engine: boolean }[]): P
 /** The tests of `tree` no result of `store` holds for. */
 export const toRun = (tests: Test[], store: Store, setting: string, tree: Tree): Test[] => tests.filter((test) => !store.holds(test.name, setting, tree));
 
-/** Of the jobs `wanted`, those that run: no result of `store` holds for them, or they always do (jobs.ts); each with its key. */
+/** Of the jobs `wanted`, those that run: no result of `store` holds for them, each with its key. */
 export function toStart(wanted: string[], store: Store, setting: string, tree: Tree, main: boolean, outside: Outside): Record<string, string> {
   const start: Record<string, string> = {};
   for (const id of wanted) {
     const job = JOBS[id];
     if (!job) throw new Error(`no such job: ${id}`);
-    const at = key(id, job, setting, tree, main, outside);
-    if ((job.own && !main) || !store.passed(at)) start[id] = at;
+    if (!store.passed(key(id, job, setting, tree, true, outside))) start[id] = key(id, job, setting, tree, main, outside);
   }
   return start;
 }

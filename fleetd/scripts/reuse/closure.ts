@@ -9,20 +9,24 @@ const SOURCE = /\.(?:[cm]?[jt]sx?|json|html|css|sh)$/;
 const CODE = /\.[cm]?[jt]sx?$|(?:^|\/)tsconfig[^/]*\.json$/;
 /** A quoted relative path: `"../a.ts"`, `` `${import.meta.dir}/../a` ``. */
 const NAMED = /["'`](?:\$\{import\.meta\.dir(?:name)?\}\/)?(\.{1,2}\/[^"'`$\s]+)["'`]/g;
+const PROJECT = /(?:^|\/)tsconfig[^/]*\.json$/;
 const ENDS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".js", ".mjs"];
 /** A recorded fixture names no path of ours. */
 const LARGE = 2_000_000;
 
-/** What the files under `folders` name outside them, as files and folders of `tree`, the checkout at `repo`. */
+/** What the files under `folders` name outside them, as files and folders of `tree`, the checkout at `repo`. A pattern, such as
+ * `../a/**\/*.ts`, stands for the folder it looks in: a file that comes there is one nobody has to import. */
 export function outside(repo: string, tree: Tree, folders: string[]): string[] {
   const own = (path: string) => folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
   const file = (path: string) => !["none", "folder"].includes(tree.is(path));
   const found = new Set<string>();
   const todo = [...tree.paths()].filter((path) => own(path) && SOURCE.test(path));
-  const add = (path: string) => {
+  const add = (path: string, whole = false) => {
     if (own(path) || found.has(path)) return;
     found.add(path);
     if (CODE.test(path)) todo.push(path);
+    // A TypeScript project checks all it takes in, and so what that imports.
+    if (whole && tree.isFolder(path)) todo.push(...[...tree.paths()].filter((file) => file.startsWith(`${path}/`) && CODE.test(file)));
     // What each folder above it sets for it.
     for (let folder = path; folder; ) {
       folder = folder.includes("/") ? dirname(folder) : "";
@@ -33,9 +37,9 @@ export function outside(repo: string, tree: Tree, folders: string[]): string[] {
     const text = readFileSync(join(repo, source), "utf8");
     if (text.length > LARGE) continue;
     for (const [, named] of text.matchAll(NAMED)) {
-      const at = join(dirname(source), named!).replace(/\/$/, "");
-      const path = at.startsWith("..") ? undefined : (ENDS.map((end) => at + end).find(file) ?? (tree.has(at) ? at : undefined));
-      if (path) add(path);
+      const at = join(dirname(source), named!.replace(/[^/]*[*?].*$/, "")).replace(/\/$/, "");
+      const path = at === "." && PROJECT.test(source) ? "*" : at.startsWith("..") ? undefined : (ENDS.map((end) => at + end).find(file) ?? (tree.has(at) ? at : undefined));
+      if (path) add(path, PROJECT.test(source));
     }
   }
   return [...found].sort();

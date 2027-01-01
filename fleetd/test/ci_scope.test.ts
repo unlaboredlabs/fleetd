@@ -1,14 +1,14 @@
-// ci.yml's `fleetd` job runs on a PR or the train's batch only when one of .github/fleetd-scope.sh's paths changed, but
-// always on main: a file fleetd's code or tests read outside those paths lets a PR pass and then turn main red. #1884
-// did (mac.yml's new job against .fleetd/train.json, read by repo.test.ts). This holds every file named outside fleetd/
-// to the scope: a relative path that leaves fleetd/, or one joined onto a ROOT that is the repo's root.
+// scripts/check.sh checks fleetd before a push only when one of .github/fleetd-scope.sh's paths changed: a file fleetd's code or
+// tests read outside them lets a push pass and then turn CI red. #1884 did (mac.yml's new job against .fleetd/train.json, read by
+// repo.test.ts). This holds every file named outside fleetd/ to the scope: a relative path that leaves fleetd/, or one joined
+// onto a ROOT that is the repo's root.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const REPO = resolve(import.meta.dir, "../..");
 const SCOPE = ".github/fleetd-scope.sh";
-/** What reads the whole repo rather than a path: it can't be scoped, so a PR outside the paths isn't checked by it.
+/** What reads the whole repo rather than a path: it can't be scoped, so a change outside the paths isn't checked by it.
  * tests.ts is what CI's fleetd-tests job runs, which has no scope: its plan goes by what each test read. */
 const WHOLE_REPO = ["fleetd/test/no_navi_names.test.ts", "fleetd/scripts/reuse/tests.ts"];
 
@@ -48,7 +48,7 @@ function namedOutside(): [string, string][] {
   return out;
 }
 
-test("every file fleetd reads outside fleetd/ is in the fleetd job's scope, so a PR can't pass and main fail on it", () => {
+test("every file fleetd reads outside fleetd/ is in the local check's scope, so a push can't pass and CI fail on it", () => {
   const scope = scopePaths();
   expect(scope).toContain("fleetd");
   const named = namedOutside();

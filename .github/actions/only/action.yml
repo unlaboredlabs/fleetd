@@ -25,7 +25,7 @@ runs:
         echo "$ImageOS $ImageVersion" > "$RUNNER_TEMP/elsewhere"
     # Its name alone counts (adopt.ts): a job's pass isn't kept for a computer it didn't run on.
     - if: steps.only.outputs.elsewhere == 'true'
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}-elsewhere-${{ inputs.job }}-${{ strategy.job-index }}
         path: ${{ runner.temp }}/elsewhere
