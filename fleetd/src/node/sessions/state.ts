@@ -95,9 +95,6 @@ export type EndCause =
   | { kind: "node_restarted" }
   | { kind: "exited"; exit: ExitInfo };
 
-/** Why the session's turn is being stopped, and the runs the stop ends. */
-export type Stopping = EndCause & { runs?: string[] };
-
 export const asked = (c: EndCause) => c.kind === "requested" || c.kind === "node_stopping";
 export const causeEnd = (c: EndCause): RunEnd =>
   c.kind === "requested" ? "requested" : c.kind === "node_stopping" ? "node_stopping" : c.kind === "node_restarted" ? "node_restarted" : "exited";

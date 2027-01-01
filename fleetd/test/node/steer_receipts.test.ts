@@ -4,29 +4,29 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as installation from "../../src/node/runner/codex_install.ts";
 import { RETRY_MESSAGE, SessionService } from "../../src/node/sessions/index.ts";
-import { Steers } from "../../src/node/sessions/steers.ts";
+import { Inputs } from "../../src/node/sessions/inputs.ts";
 import type { SteerReceipt } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
 test("OpenAI prompt dispatch, stopping and an unrelated model input do not confirm a queued steer", () => {
   const receipts: SteerReceipt[] = [];
-  const steers = new Steers((r) => receipts.push(r));
-  steers.track("devbox", "r1", "S1", true);
-  steers.sendNow("r1", "stopped", "tool");
-  steers.started("r1", "r1", true);
-  steers.seen(["old"]);
-  steers.text("old", "m1", "Other reply");
+  const inputs = new Inputs("devbox", (r) => receipts.push(r));
+  inputs.accept("r1", ["S1"], true);
+  inputs.sendNow("r1", "stopped", "tool");
+  inputs.started("r1", "r1", true);
+  inputs.seen(["old"]);
+  inputs.text("old", "m1", "Other reply");
   expect(receipts).toEqual([]);
-  steers.ended("r1", false);
-  steers.seen(["r1"]);
+  inputs.ended("r1", false);
+  inputs.seen(["r1"]);
   expect(receipts.map((r) => r.stage)).toEqual(["failed"]);
-  steers.track("devbox", "r2", "S2", true);
-  steers.started("r2", "r2", true);
-  steers.seen(["r2"]);
-  steers.seen(["r2"]);
-  steers.text("r2", "m2", "The answer");
-  steers.ended("r2", true);
+  inputs.accept("r2", ["S2"], true);
+  inputs.started("r2", "r2", true);
+  inputs.seen(["r2"]);
+  inputs.seen(["r2"]);
+  inputs.text("r2", "m2", "The answer");
+  inputs.ended("r2", true);
   expect(receipts.slice(1)).toMatchObject([
     { steerId: "S2", stage: "delivered", seenAt: expect.any(String), how: "boundary" },
     { steerId: "S2", stage: "acknowledged", messageId: "m2" },
@@ -53,7 +53,7 @@ test("a steer sent while the initial host is starting survives the spawn commit"
     const launch = ok("launch", { sessionId, projectId: "p1", prompt: "start", runId: "initial", runtimeMode: "full-access", workspace: { type: "root" } });
     await until("the host to reach the gate", () => existsSync(entered));
     const send = ok("send", { sessionId, runId: "second", text: "answer", mode: "boundary", steer: { id: "S1" } });
-    await until("the send to be recorded", () => service.store.session(sessionId)?.local.steerTracks?.length);
+    await until("the send to be recorded", () => service.store.session(sessionId)?.local.inputs?.some((i) => i.steers.includes("S1")));
     writeFileSync(gate, "go\n");
     await Promise.all([launch, send]);
     await until("the answer", () => service.store.runs(sessionId).some((r) => r.id === "second" && r.status === "completed"));
@@ -144,7 +144,7 @@ test("host loss keeps queued steer and rider receipts with the text until recove
     for (const id of ["rider", "tag-queued"]) {
       expect((await s.receipts()).filter((r) => r.steerId === id).map((r) => [r.runId, r.stage])).toEqual([["queued", "queued"], ["queued", "delivered"], ["queued", "acknowledged"]]);
     }
-    expect(s.row().local.steerTracks).toBeUndefined();
+    expect(s.row().local.inputs).toEqual([]);
   } finally {
     await s.stop();
   }

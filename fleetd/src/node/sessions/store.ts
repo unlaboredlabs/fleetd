@@ -15,8 +15,8 @@ import type { AskingServer } from "../../shared/sessions.ts";
 import type { Plan } from "../worktree/setup.ts";
 import { Disk } from "./disk.ts";
 import { ASKED_NOW, IN_MEMORY, type Kept, reads, SCHEMA, SHOWN_MESSAGES, SPANS_KEPT, TURN_HISTORY, UNSETTLED, type Value, type Write } from "./disk-ops.ts";
-import type { Stopping } from "./state.ts";
-import type { Track } from "./steers.ts";
+import type { Before, Input } from "./inputs.ts";
+import type { EndCause } from "./state.ts";
 import type { MachineEvent, MachineEventFrame, ProjectInfo, RunInfo, SessionRole, SessionSummary, ThreadItem, ThreadMessage, WindowEntry, PendingPermission } from "./types.ts";
 
 /** How many machine events are kept for `subscribe{after}`; an older cursor gets a snapshot. */
@@ -38,7 +38,7 @@ const PRUNED_AT_ONCE = 25;
 
 /** What the node keeps about a session beyond its summary: everything a respawn needs to resume it in place. Fields
  * this port doesn't use (an MCP role, skills, a Claude account) are kept as the Rust node wrote them. */
-export type SessionLocal = {
+export type SessionLocal = Before & {
   gitTools?: GitTools;
   cwd: string;
   addDirs: string[];
@@ -72,18 +72,13 @@ export type SessionLocal = {
   setupPending?: boolean;
   /** SessionLaunch.desktopStart: run on the Linux desktop its agent opens on this machine. */
   desktopStart?: string;
-  /** The messages of runs whose claude never started because their hosted box didn't come up (the brief, a lead's
-   * message), and the prompt of a launch started ahead of its first turn: they go to claude ahead of the next message
-   * it gets. */
-  unsent?: string[];
-  /** Why the turn under way is being stopped, until it has ended: a node that starts in between ends it as that. */
-  stopping?: Stopping;
-  /** Dispatch IDs of the messages in unsent, excluding startup instructions. Null means missing provenance. */
-  unsentRunIds?: string[] | null;
-  /** A recovery run's combined input, until its program is known to have read it. `ahead`: the kept messages it begins with. */
-  carriedInputs?: { runId: string; text: string; ahead?: string[] }[];
-  /** How far each run under way got whose message its program was given: no sign of it yet, or it has read it. */
-  given?: Record<string, "sent" | "read">;
+  /** The messages on their way to its agent, in the order they came, each with how far it got (./inputs.ts): those whose
+   * program never started or isn't known to have read them, and the prompt of a launch started ahead of its first turn,
+   * go to it ahead of the next message it gets. */
+  inputs?: Input[];
+  /** The stop each run is under until it has ended: a node that starts in between ends it as that. `behind`: it waits on
+   * the run being stopped, and is stopped only if that stop reaches it too. */
+  stopping?: Record<string, EndCause & { behind?: true }>;
   /** Sends still waiting to steer. A replacement process must not retry these behind plain wakes. */
   queuedSteers?: string[];
   leadGroups?: [runId: string, group: string][];
@@ -96,8 +91,6 @@ export type SessionLocal = {
   legacyWaiting?: { ids: string[]; passes: number; startRetries?: string[] };
   /** Stop acknowledged by the host but not yet reflected in the interrupted run's outcome. */
   stoppedFor?: { run: string; next: string };
-  /** Tagged inputs still waiting for a receipt, including riders. */
-  steerTracks?: Track[];
   /** Fresh host uuid → original run id for active retries, including when a new node adopts this host. */
   retryAliases?: [uuid: string, runId: string, attempt?: number][];
   stoppedRetryIds?: string[];

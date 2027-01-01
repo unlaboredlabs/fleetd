@@ -2,8 +2,12 @@
 // restart of the node), the message goes in with the session's next one, once and in order; by a person, it is stopped
 // for good. Either way the run is the session's latest, never read as the completed turn before it.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { processPlace } from "../../src/node/place/process.ts";
+import * as antigravity from "../../src/node/runner/antigravity.ts";
+import * as installation from "../../src/node/runner/codex_install.ts";
 import { HostLink, PROTOCOL, type HostHandlers, type SessionCommand } from "../../src/node/runner/host_link.ts";
 import { SessionService } from "../../src/node/sessions/index.ts";
 import { settle } from "../../src/node/sessions/state.ts";
@@ -11,7 +15,7 @@ import type { RunInfo } from "../../src/node/sessions/types.ts";
 import { tempHome } from "../helpers.ts";
 import { gitRepo, hubCalls, sessionConfig, until } from "./session-kit.ts";
 
-const ID = "devbox-agent";
+let ID: string;
 let home: ReturnType<typeof tempHome>;
 let service: SessionService;
 let restore: () => void;
@@ -51,6 +55,7 @@ beforeEach(async () => {
   home = tempHome();
   const repo = join(home.dir, "repo");
   gitRepo(repo);
+  ID = "devbox-agent";
   [heard, gate, starts, takes, seq, survives] = [[], undefined, 0, true, 0, false];
   onInterrupt = () => ended(heard.at(-1)!.run);
   const link = () =>
@@ -66,6 +71,7 @@ beforeEach(async () => {
               heard.push({ run: run_id, text });
               if (takes) void (async () => {
                 await emit({ RunStarted: { run_id } });
+                await emit({ Seen: { run_ids: [run_id] } });
                 await emit({ RunEnded: { run_id, outcome: { Completed: { text: "Done." } }, usage: null } });
               })();
             } else if (command === "Interrupt") void onInterrupt();
@@ -244,7 +250,8 @@ test("the watchdog stops a turn, and its program gives back what waited: the sen
   // What waited behind it ended with it: the turn is the one that was stopped.
   expect(row().summary.latestRun).toMatchObject({ id: "r2" });
   expect(await told("r3")).toEqual(["held"]);
-  expect(await next("r4")).toBe("and then the sixth\n\ngo on");
+  // It was in the program's hands: what the program says of it as it is stopped proves nothing.
+  expect(await next("r4")).toMatch(/^fleetd: [^\n]*isn't known whether you got it[^\n]*\n\nand then the sixth\n\ngo on$/);
   expect(await told("r3")).toEqual(["held", "delivered", "unacknowledged"]);
 });
 
@@ -291,8 +298,9 @@ test("the watchdog stops a turn that began and showed nothing: its message goes 
   await emit({ Item: { id: "c1", runId: "r2", status: "completed", title: "Compacted", updatedAt: new Date().toISOString(), kind: { type: "compaction", trigger: "auto" } } });
   await interrupt("r2");
   await until("the stop", () => run("r2")?.status === "interrupted");
+  // Its sender was told that the turn began: it waits again, and that is told too.
   expect(await next("r3")).toMatch(MAYBE);
-  expect(await told("r2")).toEqual(["delivered", "unacknowledged"]);
+  expect(await told("r2")).toEqual(["delivered", "held", "delivered", "unacknowledged"]);
 });
 
 for (const [what, event] of [
@@ -386,7 +394,7 @@ for (const by of ["watchdog", "person"])
     onInterrupt = async () => {
       await emit({ RunStarted: { run_id: "r2" } });
       await until("the turn", () => run("r2")?.startedAt);
-      expect(row().local.stopping).toMatchObject({ kind: "requested" });
+      expect(row().local.stopping).toMatchObject({ r2: { kind: "requested" } });
       await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
       await ended("r3");
       await ended("r2");
@@ -396,7 +404,7 @@ for (const by of ["watchdog", "person"])
     expect(await told("r3")).toEqual([by === "watchdog" ? "held" : "withdrawn"]);
     const text = await next("r4");
     if (by === "person") expect(text).toBe("go on");
-    else expect(text).toMatch(/isn't known whether you got it[^]*run the five checks\n\nand then the sixth\n\ngo on/);
+    else expect(text).toMatch(/isn't known whether you got it[^]*run the five checks\n\n[^]*isn't known whether you got it[^]*and then the sixth\n\ngo on/);
   });
 
 test("a start fails for a fault of the network, past the last retry: its message goes again, marked so", async () => {
@@ -426,4 +434,293 @@ test("what a person stopped is the latest turn, also when it came while the turn
   expect(latest({ ...first, status: "running", end: undefined, endedAt: undefined }, second)).toBe("r1");
   // Queued in the same millisecond as the stop before it ended.
   expect(latest({ ...first, end: "requested", endedBy: "stopped by the person" }, { ...second, queuedAt: at(3) })).toBe("r2");
+});
+
+const plain = (runId: string, text: string) => ok("send", { sessionId: ID, runId, text });
+const stoppedBy = (...runs: string[]) => until("the stop", () => runs.every((id) => run(id)?.status === "interrupted"));
+
+test("two starts are stopped, the second with a message nobody waits for, then the agent: neither goes in later", async () => {
+  await handed();
+  await interrupt("r2");
+  await stoppedBy("r2");
+  await plain("r3", "your run was cut off");
+  await until("the next start", () => heard.length === 2);
+  await interrupt("r3");
+  await stoppedBy("r3");
+  await ok("stop", { sessionId: ID });
+  expect(await told("r2")).toEqual(["held", "held", "failed"]);
+  expect(await next("r4")).toBe("go on");
+});
+
+test("an agent is stopped for good while it waits with a message nobody waits for: it goes in no later", async () => {
+  takes = false;
+  await plain("r2", "run the five checks");
+  await until("the message to be handed over", () => heard.length === 1);
+  await interrupt("r2");
+  await stoppedBy("r2");
+  await ok("stop", { sessionId: ID });
+  expect(await next("r3")).toBe("go on");
+});
+
+test("an agent whose first start was stopped, and then itself, still has its brief when it is continued", async () => {
+  ID = "devbox-second";
+  takes = false;
+  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "the second brief", runId: "b1" });
+  await until("the brief to be handed over", () => heard.length === 1);
+  await interrupt("b1");
+  await stoppedBy("b1");
+  await ok("stop", { sessionId: ID });
+  expect(await next("b2")).toMatch(/isn't known whether you got it[^]*the second brief[^]*go on$/);
+});
+
+test("a stopped start begins just as it is stopped: what waited behind it keeps that cause, and is held", async () => {
+  await handed();
+  await send("r3", "and then the sixth");
+  onInterrupt = async () => {
+    await emit({ RunStarted: { run_id: "r2" } });
+    await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
+    await ended("r3");
+    await ended("r2");
+  };
+  await interrupt("r2");
+  await stoppedBy("r2", "r3");
+  expect(await told("r3")).toEqual(["held"]);
+  expect(await next("r4")).toMatch(/run the five checks[^]*and then the sixth\n\ngo on$/);
+});
+
+test("a start begins just as a person stops it, and the node restarts before its end: nothing of it goes in later", async () => {
+  await handed();
+  await send("r3", "and then the sixth");
+  onInterrupt = () => emit({ RunStarted: { run_id: "r2" } });
+  void interrupt().catch(() => {});
+  await until("the late start", () => run("r2")?.startedAt !== undefined);
+  await restart();
+  expect(run("r2")).toMatchObject({ status: "interrupted", endedBy: "stopped by the person" });
+  expect(await next("r4")).toBe("go on");
+});
+
+test("the message that waited starts as the turn before it is stopped, and the stop ends it too: it is held", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await emit({ Seen: { run_ids: ["r2"] } });
+  await send("r3", "and then the sixth");
+  onInterrupt = async () => {
+    await ended("r2");
+    await emit({ RunStarted: { run_id: "r3" } });
+    await ended("r3");
+  };
+  await interrupt("r2");
+  await stoppedBy("r2", "r3");
+  expect(run("r3")).toMatchObject({ endedBy: "watchdog" });
+  const text = await next("r4");
+  expect(text).toMatch(/isn't known whether you got it[^]*and then the sixth\n\ngo on$/);
+  expect(text).not.toContain("run the five checks");
+});
+
+test("a message sent after a person's stop outlives the program that stop ends", async () => {
+  await handed();
+  onInterrupt = async () => {
+    await send("r3", "and then the sixth");
+    host.close();
+  };
+  await interrupt();
+  await until("its end", () => run("r3")?.status === "failed");
+  expect(run("r2")).toMatchObject({ status: "interrupted", endedBy: "stopped by the person" });
+  expect(await next("r4")).toMatch(/and then the sixth\n\ngo on$/);
+  expect(heard.at(-1)!.text).not.toContain("run the five checks");
+});
+
+test("a command of the turn before ends during a silent start: that start's message still goes again, marked so", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await emit({ Item: { id: "prior", runId: "r1", status: "completed", title: "sleep", updatedAt: new Date().toISOString(), kind: { type: "command", command: "sleep 60", background: true } } });
+  await interrupt("r2");
+  await stoppedBy("r2");
+  expect(await next("r3")).toMatch(MAYBE);
+});
+
+/** The node goes, and what it kept of its sessions' messages is as an older one's. */
+async function olderNode(more: Record<string, unknown> = {}) {
+  await service.shutdown();
+  const db = new Database(join(config().home, "sessions.sqlite"));
+  const local = JSON.parse(db.query<{ local: string }, [string]>("SELECT local FROM sessions WHERE id = ?").get(ID)!.local);
+  delete local.inputs;
+  db.query("UPDATE sessions SET local = ? WHERE id = ?").run(JSON.stringify({ ...local, ...more }), ID);
+  db.close();
+  service = await SessionService.start(config());
+  service.attach(() => {});
+}
+
+test("the node is updated during a silent start, which is then stopped: its message goes again, marked so", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  survives = true;
+  await olderNode({ steerTracks: [{ sessionId: ID, runId: "r2", steerId: "S-r2", behind: false, replyRun: "r2", delivered: true }] });
+  await interrupt("r2");
+  await stoppedBy("r2");
+  expect(await next("r3")).toMatch(MAYBE);
+  expect(await told("r2")).toEqual(["delivered", "held", "delivered", "unacknowledged"]);
+});
+
+test("the node is updated while a message waits in a program that goes with it: it goes again, marked so", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await send("r3", "and then the sixth");
+  await ended("r2", { Completed: { text: "Done." } });
+  await completed("r2");
+  await olderNode();
+  expect(await next("r4")).toMatch(/isn't known whether you got it[^]*and then the sixth\n\ngo on$/);
+});
+
+test("what an older node kept for an agent's next start goes in once, and its sender hears of it", async () => {
+  takes = false;
+  await handed();
+  await interrupt("r2");
+  await stoppedBy("r2");
+  await olderNode({ unsent: ["A note of the node's.", "run the five checks"], unsentRunIds: ["r2"], steerTracks: [{ sessionId: ID, runId: "r2", steerId: "S-r2", behind: false, carrier: null, delivered: false }] });
+  expect(await next("r3")).toBe("A note of the node's.\n\nrun the five checks\n\ngo on");
+  expect(run("r3")?.status).toBe("completed");
+  expect(await next("r4")).toBe("go on");
+  expect(await told("r2")).toEqual(["held", "delivered", "unacknowledged"]);
+});
+
+/** The same agent on Codex, whose program says RunStarted before it has asked anything. */
+async function onCodex(retryScheduleMs: number[]) {
+  const found = [spyOn(installation, "ensureCodex").mockResolvedValue("/bin/true"), spyOn(installation, "foundCodex").mockReturnValue("/bin/true")];
+  const undo = restore;
+  restore = () => (found.forEach((f) => f.mockRestore()), undo());
+  await service.shutdown();
+  service = await SessionService.start(sessionConfig(home.dir, { retryScheduleMs }));
+  service.attach(() => {});
+  writeFileSync(join(config().home, "openai-key.json"), JSON.stringify({ value: "devbox-test" }), { mode: 0o600 });
+  ID = "devbox-codex";
+  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "the brief", runId: "r1", profile: "gpt", model: "gpt-6.3-astra", effort: "high", modelAccount: { provider: "openai", account: { kind: "hub" } } });
+  await completed("r1");
+  heard.length = 0;
+}
+
+test("the watchdog stops a Codex turn that was given a message as it worked: it goes again, marked so", async () => {
+  await onCodex([]);
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await ok("send", { sessionId: ID, runId: "r3", text: "and then the sixth", mode: "boundary", steer: { id: "S-r3" } });
+  onInterrupt = async () => {
+    await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
+    await ended("r3");
+    await ended("r2");
+  };
+  await interrupt("r2");
+  await stoppedBy("r2", "r3");
+  expect(await next("r4")).toMatch(/isn't known whether you got it[^\n]*\n\nand then the sixth\n\ngo on$/);
+  expect(await told("r3")).toEqual(["held", "delivered", "unacknowledged"]);
+});
+
+for (const codex of [true, false])
+  test(`a turn goes on after a fault of the network and fails again${codex ? ", on Codex" : ""}: its sender was told, and the message goes in no later`, async () => {
+    if (codex) await onCodex([20]);
+    else {
+      await service.shutdown();
+      service = await SessionService.start(sessionConfig(home.dir, { retryScheduleMs: [20] }));
+      service.attach(() => {});
+    }
+    await handed();
+    await emit({ RunStarted: { run_id: "r2" } });
+    await ended("r2", network);
+    await until("the next try", () => heard.length === 2);
+    expect(heard[1]!.text).toBe("Continue where you left off.");
+    await ended(heard[1]!.run, network);
+    await until("the end", () => run("r2")?.status === "failed");
+    expect(await next("r3")).toBe("go on");
+    expect(await told("r2")).toEqual(codex ? ["failed"] : ["delivered", "unacknowledged"]);
+  });
+
+/** The same agent on Antigravity, whose program says in a reply of its own that it gave up on the model. */
+async function onAntigravity() {
+  const found = [spyOn(antigravity, "ensure").mockResolvedValue("/bin/true"), spyOn(antigravity, "found").mockReturnValue("/bin/true")];
+  const undo = restore;
+  restore = () => (found.forEach((f) => f.mockRestore()), undo());
+  await service.shutdown();
+  service = await SessionService.start(sessionConfig(home.dir, { retryScheduleMs: [] }));
+  service.attach(() => {});
+  writeFileSync(join(config().home, "gemini-key.json"), JSON.stringify({ value: "devbox-test" }), { mode: 0o600 });
+  ID = "devbox-antigravity";
+  await ok("launch", { sessionId: ID, projectId: "p1", role: "worker", runtimeMode: "full-access", workspace: { type: "root" }, prompt: "the brief", runId: "r1", profile: "gemini", model: "gemini-4-neon", effort: "high", modelAccount: { provider: "google", account: { kind: "hub" } } });
+  await completed("r1");
+  heard.length = 0;
+}
+
+for (const how of ["fails with it", "is stopped after it"])
+  test(`Antigravity's own notice that it gave up is no answer: a turn that ${how} leaves its message to go again, marked so`, async () => {
+    await onAntigravity();
+    await handed();
+    await emit({ RunStarted: { run_id: "r2" } });
+    await emit({ AssistantText: { message_id: "m1", text: "\n⚠ agent executor error: the stream was dropped\n" } });
+    expect(await told("r2")).toEqual(["delivered"]);
+    if (how === "fails with it") {
+      await ended("r2", network);
+      await until("the end", () => run("r2")?.status === "failed");
+    } else {
+      await interrupt("r2");
+      await stoppedBy("r2");
+    }
+    expect(await next("r3")).toMatch(MAYBE);
+    expect(await told("r2")).toEqual(["delivered", "held", "delivered", "unacknowledged"]);
+  });
+
+test("Antigravity's answer counts once its turn ended well", async () => {
+  await onAntigravity();
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await emit({ AssistantText: { message_id: "m1", text: "All five pass." } });
+  await ended("r2", { Completed: { text: "All five pass." } });
+  await completed("r2");
+  expect(await told("r2")).toEqual(["delivered", "acknowledged"]);
+  expect(await next("r3")).toBe("go on");
+});
+
+test("a message is taken back as the watchdog's stop gives it back: its sender hears that it is, and it never goes in", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await emit({ Seen: { run_ids: ["r2"] } });
+  await send("r3", "and then the sixth");
+  const asked = Promise.withResolvers<void>();
+  onInterrupt = async () => {
+    await asked.promise;
+    await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
+    await ended("r3");
+    await ended("r2");
+  };
+  const stop = interrupt("r2");
+  await until("the stop to be under way", () => !!row().local.stopping);
+  const back = ok("withdraw", { sessionId: ID, runId: "r3" });
+  asked.resolve();
+  expect(await back).toMatchObject({ cancelled: true });
+  await stop;
+  await stoppedBy("r2", "r3");
+  expect(await told("r3")).toEqual(["withdrawn"]);
+  expect(await next("r4")).toBe("go on");
+});
+
+test("a person stops the agent while the watchdog's stop is under way: nothing of it goes in later", async () => {
+  await handed();
+  await emit({ RunStarted: { run_id: "r2" } });
+  await send("r3", "and then the sixth");
+  const both = Promise.withResolvers<void>();
+  let stops = 0;
+  onInterrupt = async () => {
+    if (++stops > 1) return;
+    await emit({ Withdrawn: { run_id: "r3", cancelled: true, by_stop: true } });
+    await both.promise;
+    await ended("r3");
+    await ended("r2");
+  };
+  const first = interrupt("r2");
+  await until("the stop to be under way", () => !!row().local.stopping);
+  const second = interrupt();
+  await until("the person's stop", () => stops === 2);
+  both.resolve();
+  await Promise.all([first, second]);
+  await stoppedBy("r2", "r3");
+  expect((await told("r3")).includes("held")).toBe(false);
+  expect(await next("r4")).toBe("go on");
 });

@@ -442,7 +442,7 @@ test("a run queued behind a waiting permission is preserved when the session die
     process.kill(pid!, "SIGTERM");
     await wake.promise.finally(() => (service.update = update));
     await until("q-die recovery completes", () => summary("q-die")?.latestRun?.id === "r3" && summary("q-die")?.latestRun?.status === "completed");
-    expect(service.store.session("q-die")?.local.unsent).toBeUndefined();
+    expect(service.store.session("q-die")?.local.inputs).toEqual([]);
     expect(prompts().at(-1)).toContain("sign in again is broken");
     expect(prompts().at(-1)).toContain("Your last turn was cut off. Carry on.");
 
@@ -464,7 +464,7 @@ test("a run queued behind a waiting permission is preserved when the session die
     expect(await ok("send", { sessionId: "q-wd", runId: "w2", text: "queued during watchdog stall" })).toMatchObject({ kind: "sent", queued: true });
     await ok("interrupt", { sessionId: "q-wd", runId: "w1", reason: "watchdog" });
     await until("q-wd interrupted cleanly", () => summary("q-wd")?.status === "interrupted" && !summary("q-wd")?.activeRunId && !summary("q-wd")?.pendingPermission);
-    expect(service.store.session("q-wd")?.local.unsent).toEqual(["queued during watchdog stall"]);
+    expect(service.store.session("q-wd")?.local.inputs).toMatchObject([{ runId: "w2", carrier: null }]);
     await ok("send", { sessionId: "q-wd", runId: "w3", text: "Carry on after stall." });
     await until("q-wd recovery completes", () => summary("q-wd")?.latestRun?.id === "w3" && summary("q-wd")?.latestRun?.status === "completed");
     expect(prompts().at(-1)).toContain("queued during watchdog stall");
@@ -490,7 +490,7 @@ test("a run queued behind a waiting permission is preserved when the session die
     expect(await ok("send", { sessionId: "q-stop", runId: "p3", text: "drop on person stop" })).toMatchObject({ kind: "sent", queued: true });
     await ok("interrupt", { sessionId: "q-stop", reason: "stopped by the person" });
     await until("q-stop interrupted cleanly", () => summary("q-stop")?.status === "interrupted" && !summary("q-stop")?.activeRunId);
-    expect(service.store.session("q-stop")?.local.unsent).toBeUndefined();
+    expect(service.store.session("q-stop")?.local.inputs).toEqual([]);
   } finally {
     rmSync(join(home.dir, "node", "gemini-key.json"), { force: true });
     rmSync(agyLog, { force: true });
