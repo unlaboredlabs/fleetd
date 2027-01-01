@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createConnection, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
@@ -10,12 +11,14 @@ import { Notices } from "../src/managed/hands/notices.ts";
 import { hashOf, outgoing } from "../src/managed/hands/out.ts";
 import { TOOL_STARVE_MS } from "../src/managed/hands/place.ts";
 import { Run } from "../src/managed/hands/run.ts";
+import { onSocket } from "../src/managed/hands/socket.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import type { Entry, Lot } from "../src/shared/managed/files.ts";
 import { CHECKOUTS_MOST } from "../src/shared/managed/parts.ts";
 import { concat } from "../src/shared/bytes.ts";
-import { type Framed, LIMITS } from "../src/shared/managed/wire.ts";
+import { encode, type Framed, LIMITS, Reader } from "../src/shared/managed/wire.ts";
+import { keeperward } from "../src/shared/managed/operation.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { alike, done, OK, setup, useCgroup } from "./managed_hands_kit.ts";
@@ -25,7 +28,7 @@ const first = folder + "/one";
 const last = folder + "/z/last";
 
 /** A real sleep, then a different boot with all the old inode numbers still plausible. */
-async function sleep(extra = "") {
+async function sleep(extra = "", onOpen?: (path: string) => void) {
   const a = await setup();
   const rested = join(a.dir, "commands-rested");
   await a.place.close();
@@ -59,6 +62,7 @@ for i in $(seq 2500); do echo "$i" > ${folder}/f$i; done`);
   const open = Tree.prototype.open;
   const spy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
     reads.add(path);
+    onOpen?.(path);
     return open.call(this, path);
   });
   done.push(() => spy.mockRestore());
@@ -2279,6 +2283,312 @@ truncate -s 1500000 ${folder}/pkg.bin`);
     querySpy.mockRestore();
     expect(fullCandidateScans).toBe(0);
   }, 25_000);
+
+  async function socketLink() {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const accepted = new Promise<Socket>((resolve) => server.once("connection", resolve));
+    const client = createConnection((server.address() as AddressInfo).port, "127.0.0.1");
+    await new Promise<void>((resolve) => client.once("connect", resolve));
+    const peer = await accepted;
+    done.push(() => {
+      client.destroy();
+      peer.destroy();
+      server.close();
+    });
+    const raw = onSocket(client);
+    const seen = { ready: false, readyTools: false, gatedTools: new Map<number, boolean>() };
+    const spy = new Reader(keeperward);
+    const ours = {
+      send: (message: Uint8Array) => raw.send(message),
+      close: () => raw.close(),
+      listen: ({ bytes, closed }: Parameters<typeof raw.listen>[0]) =>
+        raw.listen({
+          bytes: (chunk) => {
+            for (const { message } of spy.read(chunk)) {
+              if (message.t === "ready") {
+                seen.ready = true;
+                seen.readyTools = !!message.tools;
+              } else if (message.t === "gated") {
+                seen.gatedTools.set(message.n, !!message.tools);
+              }
+            }
+            return bytes(chunk);
+          },
+          closed,
+        }),
+    };
+    return [ours, onSocket(peer), seen] as const;
+  }
+
+  function busyWait(ms: number): void {
+    const until = performance.now() + ms;
+    while (performance.now() < until) {}
+  }
+
+  function countFiles(dir: string): number {
+    let n = 0;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) n += countFiles(join(dir, entry.name));
+      else if (entry.isFile()) n++;
+    }
+    return n;
+  }
+
+  test("a command arriving on a real socket during a slow cold sleep gate starts at once, and an unscanned edit survives a rest and return", async () => {
+    let delayMs = 1.5;
+    let openedInNm = 0;
+    const { a, rested, reads } = await sleep("", (path) => {
+      if (delayMs > 0 && path.includes(`/${folder}/`)) {
+        openedInNm++;
+        busyWait(delayMs);
+      }
+    });
+    a.write(last, "ASLEEP_TAIL\n");
+    await a.open({ rested });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+    expect(seen.readyTools).toBe(true);
+    expect(reads.has(a.file(last))).toBe(false);
+
+    const gateNo = a.keeper.gate(true, true);
+    await waitFor(() => openedInNm >= 10, 5_000, "sleep gate started scanning");
+
+    const sentAt = performance.now();
+    a.begin("first", "cat source > answer");
+    const result = await a.end("first");
+    const waitedMs = performance.now() - sentAt;
+
+    expect(result).toEqual({ ...OK, left: "size" });
+    expect(waitedMs).toBeLessThan(1_500);
+    await waitFor(() => a.keeper.gated.has(gateNo), 5_000, "interrupted sleep gate reply");
+    expect(a.keeper.gatedIncomplete.get(gateNo)).toBe(true);
+    expect(seen.gatedTools.get(gateNo)).toBe(true);
+    expect(a.has("answer")).toBe("source\n");
+    expect(reads.has(a.file(last))).toBe(false);
+
+    // Rest and return cold without losing the unscanned change in the tail.
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "rest after interrupted sleep gate");
+    await a.place.close();
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE meta SET kernel = 'before'");
+    db.close();
+
+    delayMs = 0;
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true });
+    const [ours2, theirs2, seen2] = await socketLink();
+    a.place.join(theirs2);
+    a.keeper.join(a.copy.beside(ours2, a.record));
+    await waitFor(() => seen2.ready, 5_000, "ready after cold return");
+
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate after return");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen2.gatedTools.get(finalGate)).toBe(false);
+    expect(a.has(last)).toBe("ASLEEP_TAIL\n");
+    await alike(a);
+  }, 30_000);
+
+  test.each(["first", "last"] as const)("an interrupted sleep gate at the %s entry never counts as complete and never loses an asleep change", async (where) => {
+    let totalFiles = 0;
+    const openedInNm = new Set<string>();
+    let triggered = false;
+    let aRef: Awaited<ReturnType<typeof sleep>>["a"] | undefined;
+    const { a, rested } = await sleep("", (path) => {
+      if (!aRef || !path.includes(`/${folder}/`)) return;
+      openedInNm.add(path);
+      const target = where === "first" ? 1 : totalFiles;
+      if (!triggered && openedInNm.size === target) {
+        triggered = true;
+        aRef.begin("cmd", "cat source > answer");
+        // Ensure the current slice reaches its time budget right at this entry boundary.
+        busyWait(120);
+      }
+    });
+    aRef = a;
+    // Same byte lengths as "one\n" (4) and "last\n" (5) so every file in node_modules is opened for hashing during the scan.
+    a.write(first, "ONE\n");
+    a.write(last, "LAST\n");
+    totalFiles = countFiles(a.file(folder));
+    expect(totalFiles).toBeGreaterThan(2_500);
+
+    await a.open({ rested });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    const gateNo = a.keeper.gate(true, true);
+    await waitFor(() => triggered, 5_000, `${where} entry reached`);
+    expect(await a.end("cmd")).toEqual({ ...OK, left: "size" });
+    await waitFor(() => a.keeper.gated.has(gateNo), 5_000, "interrupted sleep gate reply");
+    expect(triggered).toBe(true);
+    expect(a.keeper.gatedIncomplete.get(gateNo)).toBe(true);
+    expect(seen.gatedTools.get(gateNo)).toBe(true);
+    if (where === "first") expect(openedInNm.size).toBe(1);
+    else expect(openedInNm.size).toBe(totalFiles);
+    expect(a.has("answer")).toBe("source\n");
+
+    // Completing a subsequent sleep gate delivers both asleep edits and lets the computer rest.
+    const finishGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finishGate), 10_000, "completed sleep gate");
+    expect(a.keeper.gatedIncomplete.get(finishGate)).toBe(false);
+    expect(seen.gatedTools.get(finishGate)).toBe(false);
+    expect(a.has(first)).toBe("ONE\n");
+    expect(a.has(last)).toBe("LAST\n");
+    await alike(a);
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "clean rest after final sleep gate");
+  }, 30_000);
+
+  test("ten commands arriving in a row during sleep gates make forward progress until the comparison finishes and the computer sleeps", async () => {
+    let delayMs = 0.6;
+    let openedInNm = 0;
+    const { a, rested } = await sleep("", (path) => {
+      if (delayMs > 0 && path.includes(`/${folder}/`)) {
+        openedInNm++;
+        busyWait(delayMs);
+      }
+    });
+    a.write(last, "TEN_TIMES\n");
+    await a.open({ rested });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    let interruptedCount = 0;
+    let prevOpened = 0;
+    for (let i = 1; i <= 10; i++) {
+      const gateNo = a.keeper.gate(true, true);
+      const before = openedInNm;
+      await waitFor(() => openedInNm > before || a.keeper.gated.has(gateNo), 5_000, `progress on sleep gate ${i}`);
+      const alreadyDone = a.keeper.gated.has(gateNo);
+      a.begin(`cmd-${i}`, `echo ${i} > step`);
+      await a.end(`cmd-${i}`);
+      await waitFor(() => a.keeper.gated.has(gateNo), 5_000, `gate ${i} replied`);
+      if (!alreadyDone) {
+        expect(a.keeper.gatedIncomplete.get(gateNo)).toBe(true);
+        expect(openedInNm).toBeGreaterThan(prevOpened);
+        prevOpened = openedInNm;
+        interruptedCount++;
+      }
+    }
+    expect(interruptedCount).toBeGreaterThanOrEqual(5);
+
+    // Once commands stop arriving, the comparison finishes without restarting and the computer gets to sleep.
+    const finalGate = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(finalGate), 10_000, "final sleep gate");
+    expect(a.keeper.gatedIncomplete.get(finalGate)).toBe(false);
+    expect(seen.gatedTools.get(finalGate)).toBe(false);
+    expect(a.has(last)).toBe("TEN_TIMES\n");
+    expect(a.has("step")).toBe("10\n");
+    await alike(a);
+    ours.close();
+    await waitFor(() => existsSync(rested), 10_000, "computer rests after finishing comparison");
+  }, 30_000);
+
+  test("got during a slow sleep gate does not interrupt it, while incoming edits stop it without losing asleep changes", async () => {
+    let delayMs = 1.5;
+    let openedInNm = 0;
+    const { a, rested } = await sleep("", (path) => {
+      if (delayMs > 0 && path.includes(`/${folder}/`)) {
+        openedInNm++;
+        busyWait(delayMs);
+      }
+    });
+    a.write(last, "ASLEEP_EDIT\n");
+    await a.open({ rested });
+    const [ours, theirs, seen] = await socketLink();
+    a.place.join(theirs);
+    a.keeper.join(a.copy.beside(ours, a.record));
+    await waitFor(() => seen.ready, 5_000, "ready on cold socket");
+
+    // 1. A `got` message arriving between slices must NOT cancel the sleep gate.
+    const gate1 = a.keeper.gate(true, true);
+    await waitFor(() => openedInNm >= 10, 5_000, "sleep gate 1 scanning");
+    const beforeGot = openedInNm;
+    ours.send(encode({ t: "got", no: a.record.own, after: Math.max(0, a.record.own - 1), piece: 0, last: true, refused: [] }));
+    await waitFor(() => openedInNm >= beforeGot + 100, 5_000, "sleep gate 1 kept scanning after got");
+    expect(a.keeper.gated.has(gate1)).toBe(false);
+
+    // 2. A non-conflicting incoming edit stops the sleep gate promptly and applies right away.
+    const editAt = performance.now();
+    const beforeUs = a.record.us;
+    a.edit({ [a.file("source")]: "keeper-source\n" });
+    await waitFor(() => a.record.us > beforeUs, 5_000, "non-conflicting edit applied");
+    expect(performance.now() - editAt).toBeLessThan(1_500);
+    await waitFor(() => a.keeper.gated.has(gate1), 5_000, "sleep gate 1 interrupted by edit");
+    expect(a.keeper.gatedIncomplete.get(gate1)).toBe(true);
+    expect(seen.gatedTools.get(gate1)).toBe(true);
+    expect(a.read("source")).toBe("keeper-source\n");
+
+    // 3. A conflicting stale edit to a deferred file stops the sleep gate, is refused, and preserves the asleep edit.
+    const gate2 = a.keeper.gate(true, true);
+    const before2 = openedInNm;
+    await waitFor(() => openedInNm > before2, 5_000, "sleep gate 2 scanning");
+    const beforeConflictUs = a.record.us;
+    a.edit({ [a.file(last)]: "STALE\n" });
+    await waitFor(() => a.keeper.gated.has(gate2), 5_000, "sleep gate 2 interrupted by conflicting edit");
+    expect(a.keeper.gatedIncomplete.get(gate2)).toBe(true);
+    delayMs = 0;
+    await waitFor(() => a.record.us > beforeConflictUs, 10_000, "conflicting edit answered");
+    expect(a.record.refused.get(a.record.us)).toEqual([a.file(last)]);
+    expect(a.read(last)).toBe("ASLEEP_EDIT\n");
+    await waitFor(() => a.has(last) === "ASLEEP_EDIT\n", 5_000, "asleep edit delivered after refusal");
+    await alike(a);
+  }, 30_000);
+
+  test("reconnecting while preparing to rest interrupts remember() so hello answers at once", async () => {
+    const a = await setup();
+    const rested = join(a.dir, "commands-rested");
+    await a.place.close();
+    await a.open({ rested });
+    const [ours1, theirs1, seen1] = await socketLink();
+    a.place.join(theirs1);
+    a.keeper.join(a.copy.beside(ours1, a.record));
+    await waitFor(() => seen1.ready, 5_000, "initial ready");
+    a.begin("seed", "set -e; mkdir -p unhashed; for i in $(seq 300); do echo \"v$i\" > unhashed/f$i; done");
+    expect(await a.end("seed")).toEqual(OK);
+    await a.gate();
+
+    // Clear stored hashes so #rest()'s remember() must open and re-hash all 300 files.
+    const db = new Database(join(a.options.state, "state.sqlite"));
+    db.run("UPDATE file SET hash = NULL WHERE dir LIKE '%/unhashed'");
+    db.close();
+
+    let remembered = 0;
+    const origOpen = Tree.prototype.open;
+    using openSpy = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (path.includes("/unhashed/")) {
+        remembered++;
+        busyWait(10);
+      }
+      return origOpen.call(this, path);
+    });
+
+    ours1.close();
+    await waitFor(() => remembered >= 5, 5_000, "remember() started hashing before rest");
+
+    const reconnectAt = performance.now();
+    a.keeper = new FakeKeeper(a.record);
+    const [ours2, theirs2, seen2] = await socketLink();
+    a.place.join(theirs2);
+    a.keeper.join(a.copy.beside(ours2, a.record));
+    await waitFor(() => seen2.ready, 5_000, "ready after interrupting remember()");
+    const reconnectMs = performance.now() - reconnectAt;
+
+    expect(reconnectMs).toBeLessThan(800);
+    expect(remembered).toBeLessThan(100);
+    expect(existsSync(rested)).toBe(false);
+    a.begin("after", "echo ok > check");
+    expect(await a.end("after")).toEqual(OK);
+    expect(a.has("check")).toBe("ok\n");
+  }, 20_000);
 });
 
 describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {

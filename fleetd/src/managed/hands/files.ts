@@ -1243,14 +1243,19 @@ export class Files {
 
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
    * Don't attach bytes to an old row if something changed after the last look. */
-  *remember(): Generator<void> {
+  *remember(stop?: () => boolean): Generator<void> {
     const ranges = this.#waking.size ? outside(this.#waking.keys()) : [{ sql: "", params: [] as string[] }];
     let seen = 0;
     for (const range of ranges) {
+      if (stop?.()) break;
       const rows = this.state.db
         .query<Row, string[]>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})${range.sql}`)
         .all(...range.params);
       for (const row of rows) {
+        if (stop?.()) {
+          if (seen) this.notices.read();
+          return;
+        }
         if (row.young || this.isMapped(row.ino)) continue;
         const path = pathOf(row);
         if (this.#isDeferred(path)) continue;
@@ -1573,26 +1578,41 @@ export class Files {
   /** A batch can end between files, never halfway through a hash: an edit or notice may take its turn next.
    * The watch precedes each listing as in a full walk. Changes before it are in the comparison, later ones
    * are in the notices. Forget the held folder between batches since it may have moved. */
-  *#compare(paths: string[], batch: boolean): Generator<void> {
+  *#compare(paths: string[], batch: boolean, stop?: () => boolean, onStop?: () => void): Generator<void> {
     this.tree.forget();
     const until = performance.now() + COMPARE_MS;
     let entries = 0;
+    let atBoundary = true;
     folders: for (const path of paths) {
       const { walk } = this.#waking.get(path)!;
       for (;;) {
         if (this.resting(path) || (batch && this.notices.fuse.size && this.running())) continue folders;
+        if (atBoundary && stop?.()) {
+          onStop?.();
+          return;
+        }
         const part = walk.next();
         if (part.done) break;
-        if (batch && part.value === "entry" && (++entries >= 1024 || performance.now() >= until)) return;
+        atBoundary = part.value === "entry";
+        if (batch && atBoundary && (++entries >= 1024 || performance.now() >= until)) return;
+        if (atBoundary && stop?.()) {
+          onStop?.();
+          return;
+        }
         yield;
       }
       this.notices.read();
       if (this.notices.lost && !this.notices.blind) return;
+      if (stop?.()) {
+        onStop?.();
+        return;
+      }
       // An unwatched package could have had a hard link to source. Check once before the
       // last batch drops the guard that makes a foreground look verify those files.
       if (this.#waking.size === 1) yield* this.#checkSource();
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
+      atBoundary = true;
     }
     this.notices.read();
     this.#doneWaking();
@@ -1600,7 +1620,10 @@ export class Files {
 
   /** Finish before a conflicting edit (including a parent removal), a full gate, or a change to Git's rules.
    * Other edits, gates and command ends can pass between requests for the next batch. */
-  async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
+  async compare(
+    when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner },
+    slice?: { stop: () => boolean; looked?: boolean; onStop?: () => void },
+  ): Promise<boolean> {
     // An incoming edit needs the current local bytes for conflict detection.
     if (typeof when !== "string" && "edits" in when) {
       for (const path of this.notices.ignored.keys()) {
@@ -1611,9 +1634,12 @@ export class Files {
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
+    const stop = when === "all" ? slice?.stop : undefined;
+    const onStop = when === "all" ? slice?.onStop : undefined;
+    const skipLook = batch || (when === "all" && !!slice?.looked);
     this.notices.read();
     const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
-    if ((!batch || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
+    if ((!skipLook || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
     for (const [path, { walk }] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
@@ -1634,11 +1660,18 @@ export class Files {
       }
     }
     if (!paths.length) return true;
+    let stopped = false;
     try {
-      const complete = await this.steps(this.#compare(paths, batch), "essential");
+      const complete = await this.steps(
+        this.#compare(paths, batch, stop, () => {
+          stopped = true;
+          onStop?.();
+        }),
+        "essential",
+      );
       // The comparison opens files too. Don't let their notices overflow the queue between batches.
       this.notices.read();
-      return complete;
+      return complete && !stopped;
     } finally {
       // If steps stopped for disk space mid-hash, close its file. The next look walks everything.
       if (this.notices.lost) for (const { walk } of this.#waking.values()) walk.return(undefined);
