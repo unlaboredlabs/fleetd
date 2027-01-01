@@ -10,7 +10,7 @@ import { denied, isBadFd } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import { overlaps, type State } from "./state.ts";
 import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
-import { ignored, toolFolder, trackedIn } from "./tools.ts";
+import { type GitTime, ignored, toolFolder, trackedIn } from "./tools.ts";
 import type { Owner } from "./user.ts";
 import { sameMtime, sameMtimeProof, split, type Root, type Tree } from "./tree.ts";
 
@@ -46,6 +46,9 @@ const COMPARE_MS = 100;
 // Only rebuildable package trees may wait unseen. Other ignored output (vendor,
 // .cache, etc.) still needs a walk before we decide which bytes can wait.
 const PACKAGE = /\/(?:node_modules|\.pnpm(?:-store)?|\.yarn\/(?:cache|unplugged)|\.venv|venv)$/;
+/** A look with one limit for Git in all: what is left of that, and the milliseconds that checking files and searching
+ * package folders took. */
+export type Limited = { git: GitTime; source: number; search: number };
 type Look = { changed: boolean; folders?: Set<string>; localLeft?: number };
 type Deferred = { path: string; bytes: number; things: number; dirty?: boolean };
 type Range = { sql: string; params: string[] };
@@ -99,6 +102,9 @@ function outside(dirs: Iterable<string>): Range[] {
 
 /** What was put somewhere, as far as it is known. */
 export type Like = { kind: Exclude<Kind, "gone">; ino?: number; size?: number; mode?: number; mtimeMs?: number };
+
+/** One thing in a folder that came whole, by its path below that. */
+export type Here = { at: string; kind: Exclude<Kind, "gone">; ino: number; size: number; mode: number; mtime: number; ctime: number; hash?: string | null };
 
 /** What an incoming lot already put on disk, in case its SQLite row rolled back or hadn't run before an error. */
 export type Placed =
@@ -175,6 +181,9 @@ export class Files {
   readonly #inSlice = new Set<string>();
   /** Where each comparison stopped. Only cold wake scans can release small edits before they finish. */
   readonly #waking = new Map<string, { walk: Generator<void | "entry">; cold: boolean }>();
+  /** Since a folder went unwatched, no check has covered every file: one can have been written through a hard link there,
+   * unseen. Only a check that leaves out no folder, neither waking nor resting, settles it. */
+  #owesCheck = false;
   /** Keep a clean result for queued replies and replayed ends, even after the last batch. */
   #cleanWake = false;
   /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
@@ -188,6 +197,10 @@ export class Files {
   ignored = false;
   unchecked = false;
   work?: { root: Root; most: Most; part?: Most };
+  /** Set while a look runs that is a command's end, or that one may have to wait for. */
+  limited?: Limited;
+  /** Folders that could wait, but that Git last said aren't ignored or have a tracked file. */
+  readonly #source = new Set<string>();
   /** Set during a look when a vanished file was replaced or a dead directory was healed, so `look(true)` does one more pass. */
   #retry = false;
   readonly #get;
@@ -498,10 +511,11 @@ export class Files {
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
+    this.#owesCheck = false;
   }
 
   #doneWaking(): void {
-    if (!this.#waking.size && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
+    if (!this.#owesCheck && !this.#retry && (!this.notices.lost || this.notices.blind) && !this.notices.paused) {
       this.#wakeLot = 0;
       this.#wakingSize.clear();
       this.state.walked();
@@ -539,6 +553,18 @@ export class Files {
 
   /** Stats non-deferred files while deferred folders lack subdirectory watches so writes through hard links to source files never go unnoticed. */
   *#checkSource(): Generator<void> {
+    yield* this.#timed("source", this.#sourceFiles());
+  }
+  *#timed(what: "source" | "search", work: Iterable<void>): Generator<void> {
+    const { limited } = this;
+    const from = performance.now();
+    try {
+      yield* work;
+    } finally {
+      if (limited) limited[what] += performance.now() - from;
+    }
+  }
+  *#sourceFiles(): Generator<void> {
     this.tree.forget();
     let seen = 0;
     const skipped = [...this.#waking.keys()];
@@ -554,6 +580,7 @@ export class Files {
         if ((++seen & 63) === 0) yield;
       }
     }
+    if (!skipped.length) this.#owesCheck = false;
   }
 
   /** Finds what changed. `all`: everything up to now; otherwise what has been left alone a while. False when stopped early for disk room or an unknown Git check. */
@@ -602,13 +629,13 @@ export class Files {
           this.notices.lost = true;
           return false;
         }
-        if (!(await this.steps(this.#walks(all, this.#changed, git), mode))) return false;
+        if (!(await this.steps(this.#timed("source", this.#walks(all, this.#changed, git)), mode))) return false;
         // Drain our own walk's open/close notices before they can overflow on the next command.
         this.notices.read();
         if (wake && git.changed && this.#waking.size && !(await dropUnignored())) return false;
         this.clearPlaced();
       }
-      const checkSource = all && !walked && (this.#waking.size || this.notices.paused);
+      const checkSource = all && !walked && (this.#owesCheck || this.notices.paused);
       if (checkSource && !(await this.steps(this.#checkSource(), mode))) return false;
       if (all) {
         this.#ask();
@@ -627,6 +654,7 @@ export class Files {
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
             this.#cleanWake = false;
             this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
+            this.#owesCheck = true;
             // A tick can find an empty folder while the installer is filling it.
             // Group later child notices with the folder until the writer finishes.
             if (this.resting(path)) this.notices.add(path, NAMED);
@@ -640,7 +668,7 @@ export class Files {
         // one created and removed in this command. Check and drain source notices too.
         if (all && !walked && !checkSource && this.#waking.size) this.#retry = true;
       }
-      if (all && !this.#retry && this.notices.packageDirs.size && !(await this.steps(this.#checkPackages(search), mode))) return false;
+      if (all && !this.#retry && this.notices.packageDirs.size && !(await this.steps(this.#timed("search", this.#checkPackages(search)), mode))) return false;
       if (all) this.#mapped.clear();
       if (wake && git.changed && this.#waking.size) {
         if (!(await dropUnignored())) return false;
@@ -670,7 +698,7 @@ export class Files {
   *caughtUp(path?: string): Iterator<void> & Iterable<void> {
     yield* this.#settled();
     this.notices.read();
-    if (path && (this.#waking.size || this.notices.paused)) this.#checkOne(path);
+    if (path && (this.#owesCheck || this.notices.paused)) this.#checkOne(path);
     if (this.notices.paths.size) yield* this.#noticed(true);
   }
 
@@ -939,7 +967,7 @@ export class Files {
     const sameTimes = !moved && sameFile && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && (kind === "link" || was.mode === mode);
     // While deferred subfolders are unwatched, a hard link inside one can rewrite a file without firing MODIFY here;
     // do not trust a TOUCHED notice alone to skip hashing until every deferred folder is watched.
-    const touchedOnly = change === TOUCHED && !this.#waking.size && !this.notices.ignored.size;
+    const touchedOnly = change === TOUCHED && !this.#owesCheck && !this.notices.ignored.size;
     if (sameTimes && change !== MAPPED && !(was.young && !touchedOnly)) {
       if (placed && !(was.young && !was.hash && placed.kind === "file" && placed.unhashed)) this.#inSlice.add(path);
       return false;
@@ -1183,6 +1211,26 @@ export class Files {
     this.notices.add(path, NAMED);
   }
 
+  /** Whether the index has anything of `path` or what is in it, gone or not. */
+  knows(path: string): boolean {
+    return !!this.state.db.query(`SELECT 1 FROM file WHERE (dir = $dir AND name = $name) OR ${IN_IT} LIMIT 1`).get({ path, ...split(path) });
+  }
+
+  /** The keeper's lot put a whole folder there this moment. Every notice but that of its own name is of someone else. */
+  arrived(path: string, ino: number): void {
+    this.#needFit();
+    this.#deferredStale = true;
+    this.notices.read();
+    if (this.tree.stat(path)?.ino === ino) this.notices.came(path);
+  }
+
+  /** The rows of what came in it. No notice of it may be read before all of them are there: each tells what it changed from. */
+  putAll(path: string, all: readonly Here[]): void {
+    for (const { at, kind, ino, size, mode, mtime, ctime, hash = null } of all) {
+      this.#put.run({ ...split(path + at), kind, ino, size, mode, mtime, ctime, young: 0, hash, lot: 0, bytes: 0, held: 0, went: 0 });
+    }
+  }
+
   /** What went out for it may not be what the row speaks of, as something else had its place in that moment, or nothing. */
   unsure(row: Row): void {
     // A reconnect can resend this lot before the next scan. Keep the scanned inode for that
@@ -1248,15 +1296,16 @@ export class Files {
   }
 
   /** Before sleep, fill in what wasn't hashed on its way out, including the original checkout and incoming files.
-   * Don't attach bytes to an old row if something changed after the last look. */
-  *remember(): Generator<void> {
+   * Don't attach bytes to an old row if something changed after the last look. Ends early once it `may` no longer. */
+  *remember(may = () => true): Generator<void> {
     const ranges = this.#waking.size ? outside(this.#waking.keys()) : [{ sql: "", params: [] as string[] }];
     let seen = 0;
-    for (const range of ranges) {
+    ranges: for (const range of ranges) {
       const rows = this.state.db
         .query<Row, string[]>(`SELECT * FROM file WHERE kind IN ('file','link') AND hash IS NULL AND size > 0 AND held NOT IN (${LATER}, ${INSIDE})${range.sql}`)
         .all(...range.params);
       for (const row of rows) {
+        if (!may()) break ranges;
         if (row.young || this.isMapped(row.ino)) continue;
         const path = pathOf(row);
         if (this.#isDeferred(path)) continue;
@@ -1305,6 +1354,17 @@ export class Files {
     if (row.held === STAYS) return "gone";
     if (row.held && (row.kind !== "dir" || row.held >= WAITS)) return;
     return row.kind === "gone" ? "gone" : "as it is";
+  }
+
+  /** How many folders still have to be compared. */
+  get uncompared(): number {
+    return this.#waking.size;
+  }
+
+  /** Whether another batch would go on with a comparison. Once notices were lost, only a full look will do. */
+  get unwalked(): boolean {
+    this.notices.read();
+    return !!this.#waking.size && !this.notices.lost;
   }
 
   get pending(): boolean {
@@ -1441,7 +1501,7 @@ export class Files {
     // just because Git refreshed an unrelated index entry.
     for (const root of roots) if (this.resting(root)) this.notices.add(root, rules ? NAMED : TOUCHED);
     const local = new Set<string>();
-    const tracked = await trackedIn(work, owner, roots);
+    const tracked = await trackedIn(work, owner, roots, this.limited?.git);
     let keep: Set<string> | undefined;
     if (rules) {
       this.tree.forget();
@@ -1463,16 +1523,20 @@ export class Files {
       } finally {
         this.heal();
       }
-      keep = await ignored(work, owner, ask, local);
+      keep = await ignored(work, owner, ask, local, this.limited?.git);
     }
     for (const root of roots) {
       if (tracked && !tracked.some((path) => overlaps(root, path)) && (!rules || (keep?.has(root) && local.has(root)))) continue;
       cache.delete(root);
+      // Git can still go silent in this look. What it said of this folder holds until it says otherwise.
+      if (tracked?.some((path) => overlaps(root, path)) || (keep && !keep.has(root))) this.#source.add(root);
       this.notices.add(root, NAMED);
     }
   }
 
-  async #ignored(work: Root, owner: Owner | undefined, paths: string[], sizes?: Map<string, number>): Promise<Set<string> | undefined> {
+  /** Undefined when Git can't say. Past its limit this says which of them wait, uncompared, for the background: only package
+   * folders, and none that Git last said may hold source. They still come whole, and the next look asks Git again. */
+  async #ignored(work: Root, owner: Owner | undefined, paths: string[], sizes?: Map<string, number>, time = this.limited?.git): Promise<Set<string> | undefined> {
     if (!paths.length) return new Set();
     let git: Stats | undefined;
     try {
@@ -1498,15 +1562,34 @@ export class Files {
     }
     // The trailing slash belongs only to Git's query, never to a cache key.
     const names = (paths: string[]) => paths.map((path) => removed.has(path) ? path + "/" : path);
+    const waiting = () => time?.late ? new Set(folders.filter((path) => PACKAGE.test(path) && !this.#source.has(path))) : undefined;
+    const answered = (keep: Set<string>, asked: string[]) => {
+      for (const path of asked) {
+        if (keep.has(path)) this.#source.delete(path);
+        else if (PACKAGE.test(path) || this.#waking.has(path)) this.#source.add(path);
+      }
+      return keep;
+    };
     // A worktree's .git file can point to an index outside the watched roots.
-    if (!this.notices.fuse.has(work.path) || !git.isDirectory()) return ignored(work, owner, names(folders));
+    if (!this.notices.fuse.has(work.path) || !git.isDirectory()) {
+      const keep = await ignored(work, owner, names(folders), undefined, time);
+      return keep ? answered(keep, folders) : waiting();
+    }
     // check-ignore itself stats the directory. Reuse a watched rule until a
     // change invalidates it, and always ask again when there are no writers.
     const reuse = this.writers && this.notices.ignored.size > 0 && !this.notices.recheck && !this.notices.lost;
     const ask = reuse ? folders.filter((path) => !this.notices.ignored.has(path)) : folders;
     const local = new Set<string>();
-    const keep = await ignored(work, owner, names(ask), local);
-    if (!keep) return;
+    const keep = await ignored(work, owner, names(ask), local, time);
+    if (!keep) {
+      const kept = waiting();
+      if (!kept) return;
+      if (reuse) for (const path of folders) if (this.notices.ignored.has(path)) kept.add(path);
+      // The rules may have changed for those it was asked about. Only a new answer may pause them again.
+      for (const path of ask) this.notices.ignored.delete(path);
+      return kept;
+    }
+    answered(keep, ask);
     this.#ignoreGit = { work, owner };
     for (const path of ask) {
       if (!keep.has(path) || !local.has(path)) this.notices.ignored.delete(path);
@@ -1589,6 +1672,7 @@ export class Files {
     this.#cleanWake = !this.#later && !(cached?.some((entry) => entry.dirty ?? left) ?? left);
     for (const path of deferred) {
       this.#waking.set(path, { walk: this.#wakeScan(path), cold: true });
+      this.#owesCheck = true;
       const most = sizes.get(path);
       if (most) this.#wakingSize.set(path, most);
     }
@@ -1615,40 +1699,37 @@ export class Files {
       }
       this.notices.read();
       if (this.notices.lost && !this.notices.blind) return;
-      // An unwatched package could have had a hard link to source. Check once before the
-      // last batch drops the guard that makes a foreground look verify those files.
-      if (this.#waking.size === 1) yield* this.#checkSource();
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
     }
+    // An unwatched package could have had a hard link to any file. What is left out now, a later look checks.
+    if (!this.#waking.size) yield* this.#checkSource();
     this.notices.read();
     this.#doneWaking();
   }
 
   /** Finish before a conflicting edit (including a parent removal), a full gate, or a change to Git's rules.
-   * Other edits, gates and command ends can pass between requests for the next batch. */
-  async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner }): Promise<boolean> {
+   * Other edits, gates and command ends can pass between requests for the next batch. `looked`: a look has just come before. */
+  async compare(when: "all" | { next: true; owner?: Owner } | { edits: readonly { entry: Entry }[] } | { owner?: Owner; looked?: true }): Promise<boolean> {
     // An incoming edit needs the current local bytes for conflict detection.
     if (typeof when !== "string" && "edits" in when) {
       for (const path of this.notices.ignored.keys()) {
         if (when.edits.some(({ entry }) => overlaps(path, entry.path))) this.notices.ignored.delete(path);
       }
     }
-    if (!this.#waking.size) return true;
+    if (!this.#owesCheck) return true;
     // A background batch drains notices below. Leave changes outside the walk queued for the
     // ordinary tick or command end, so each batch doesn't force a look into actively remade folders.
     const batch = typeof when !== "string" && "next" in when;
     this.notices.read();
     const later = typeof when !== "string" && !("edits" in when) ? when : undefined;
-    if ((!batch || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
+    const looked = typeof when !== "string" && "looked" in when;
+    if (((!batch && !looked) || this.notices.lost) && !(await this.look(true, undefined, later))) return false;
     for (const [path, { walk }] of this.#waking) {
       if (this.get(path)?.kind === "dir") continue;
       walk.return(undefined);
-      // A batch still visits the finished iterator below, including the final source check.
-      if (batch) continue;
       this.#waking.delete(path);
       this.#wakingSize.delete(path);
-      this.#doneWaking();
     }
     if (!this.#waking.size) return true;
     let paths = [...this.#waking.keys()];
@@ -1657,7 +1738,9 @@ export class Files {
       else {
         const keep = await this.#ignored(this.tools!, when.owner, paths);
         if (!keep) return false;
-        paths = paths.filter((path) => !keep.has(path));
+        // They wait already. Without an answer only those known to hold source are walked now.
+        const late = this.limited?.git.late;
+        paths = paths.filter((path) => late ? this.#source.has(path) : !keep.has(path));
       }
     }
     if (!paths.length) return true;
@@ -1731,6 +1814,8 @@ export class Files {
     const paths = stream ? [...candidates.keys()] : largeFolders(candidates);
     const keep = await this.#ignored(work, owner, paths, stream ? candidates : undefined);
     if (!keep) return false;
+    // While a command runs nothing has to go yet.
+    if (stream && this.limited?.git.late) return false;
     if (keep.size) this.#cleanWake = false;
     db.transaction(() => {
       if (!keep.size && !this.#waking.size) db.query(RELEASE).run({ lot: this.lot() });
@@ -1889,7 +1974,10 @@ export class Files {
         parents = [];
         for (let at = 0; at < folders.length; at += 1024) {
           const batch = folders.slice(at, at + 1024);
-          const omit = await this.#ignored(root, owner, batch);
+          // Guessing could leave source behind, so this waits for Git beyond a command end's limit.
+          const time: GitTime = { left: Infinity, took: 0 };
+          const omit = await this.#ignored(root, owner, batch, undefined, time);
+          if (this.limited) this.limited.git.took += time.took;
           // Keep the previous decision and all pending rows for the next look if Git could not answer.
           if (!omit) return false;
           for (const path of batch) {

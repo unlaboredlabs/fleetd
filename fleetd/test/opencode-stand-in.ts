@@ -26,10 +26,13 @@ async function ask() {
     send("session.tool.success", { id: tool.id });
   }
   const answer = await result;
-  await answer.text();
+  const said = await answer.text();
   failed = !answer.ok;
   if (failed) {
-    send("session.step.failed", { error: { message: "HTTP " + answer.status } });
+    // Its message is the one of a JSON error, or else only the status.
+    let message = "HTTP " + answer.status;
+    try { message = JSON.parse(said).error.message; } catch {}
+    send("session.step.failed", { error: { message } });
     return send("session.execution.failed");
   }
   send("session.text.delta", { assistantMessageID: "m", delta: "done" });

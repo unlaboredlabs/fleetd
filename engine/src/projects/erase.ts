@@ -35,9 +35,11 @@
 // in its events' order, and an erase that deleted an order's row and then waited on a span the projector held, while
 // the projector waited on that row, would deadlock with it.
 import type { ProjectRef } from "fleetd/contracts";
+import { isoMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { addJob, type Tx } from "../area.ts";
+import { addJob, append, type Tx } from "../area.ts";
+import { nowOf } from "../db.ts";
 import { movesErased } from "../plugs/leads.ts";
 import { botErased } from "../plugs/machines.ts";
 import { forgetProject as forgetMetrics } from "../status/metrics/store.ts";
@@ -53,7 +55,8 @@ import { aProject, LEAVE_JOB, projectGet, worktreeGoes } from "./store.ts";
 const BY_PROJECT = [
   "time_project_hours",
   "time_project_days",
-  "chat_messages", "chat_reads", "chat_activity", "memory_changes", "chat_message_pins", "chat_find_filled", "doc_find_words", "chat_projects", "checklists", "leads", "lead_mcp", "approval_checks",
+  // Chat writers lock the chat before changing a message (../chat/messages.ts).
+  "chat_projects", "chat_reads", "chat_messages", "chat_activity", "memory_changes", "chat_message_pins", "chat_find_filled", "doc_find_words", "checklists", "leads", "lead_mcp", "approval_checks",
   "memory_imports", "memory_refreshes", "memory_refresh_lines", "project_auto_approved", "project_approvals", "project_sites", "skill_versions",
   "skill_uses", "browser_sessions", "browser_signins", "screen_waits", "session_prompts", "tasks", "slot_claims", "slot_moves", "workstreams", "research_owed",
   // What the hub keeps as files under its home, rows here: the project's memory and its skills.
@@ -137,6 +140,28 @@ export type EraseAsk = {
   /** The other computers whose node can't tell whether another bot works in the bot's folder there: it stays. */
   readonly folderStays?: readonly string[];
 };
+
+/** Whoever clears the delete mark tells the bot's other people in the same transaction,
+ * even when the node's reply has yet to reach the delete job. Its added repos the computer let go of are told as
+ * erased too: the node's own word on one doesn't say that it went with a deleted bot, and no later try knows of it. */
+export async function tellErased(tx: Tx, r: ProjectRef, ask: EraseAsk): Promise<void> {
+  const title = ask.title ?? r.projectId;
+  const name = ask.by?.name ?? "Someone";
+  const clock = { now: () => nowOf(tx) };
+  for (const projectId of ask.added ?? []) {
+    // On any computer: a removed one's bots have moved by now.
+    const held = await tx`select 1 from projects where project_id = ${projectId} union all select 1 from repos where checkout_project_id = ${projectId}`;
+    if (held.length === 0) await append(tx, clock, { at: isoMs(clock.now()), type: "project.removed", machineId: r.machineId, projectId, summary: erasedSummary(r.machineId) });
+  }
+  await append(tx, clock, {
+    at: isoMs(clock.now()),
+    type: "project.erased",
+    machineId: r.machineId,
+    summary: `${name} deleted the bot ${title}`,
+    attention: "loud",
+    data: { projectId: r.projectId, title, people: [...(ask.people ?? [])], ...(ask.by?.person ? { by: ask.by.person } : {}) },
+  });
+}
 
 /**
  * Marks the project's delete as asked for, before its node is asked: from then on no list shows it
@@ -254,6 +279,7 @@ export async function finishPending(inTx: <T>(work: (tx: Tx) => Promise<T>) => P
       await erase(tx, erasing, r);
       await addedErased(tx, erasing, r, ask?.added);
       await settleTrains(tx, [r]);
+      if (ask) await tellErased(tx, r, ask);
       return true;
     });
     if (erased) n++;

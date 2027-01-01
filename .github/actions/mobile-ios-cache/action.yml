@@ -36,13 +36,13 @@ runs:
         xcodebuild -version
         echo "version=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
     - id: cas
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: .xcode-cas
         key: ios-cas2-${{ steps.xcode.outputs.version }}${{ hashFiles('app/mobile/package.json', 'app/mobile/package-lock.json', 'app/mobile/app.config.ts', 'app/mobile/patches/**', 'app/mobile/plugins/**', 'app/mobile/modules/**', '.github/release/ios-build.sh', '.github/actions/mobile-ios-cache/action.yml') }}
         restore-keys: ios-cas2-${{ steps.xcode.outputs.version }}
     - id: pods
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |
           ~/Library/Caches/CocoaPods

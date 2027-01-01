@@ -39,7 +39,7 @@ const dueIn = (r: TaskRecovery, now: number) => (parseMs(r.nextAt as string) as 
 const step = "unexpected status 502 Bad Gateway: " + MANAGED_STEP;
 
 test("older hosts can retry the driver's 502 and updated hosts recognize a managed failure", () => {
-  for (const message of [step, "overloaded: " + step]) {
+  for (const message of [step, "overloaded: " + step, `unexpected status 502 Bad Gateway: {"error":{"code":502,"message":"${MANAGED_STEP}","status":"UNAVAILABLE"}}`]) {
     const failures = [
       codexFailure({ message, codexErrorInfo: "serverOverloaded" }, false, NOW),
       classify(evidence({ isError: true, text: message, apiErrorStatus: 502 }))!,

@@ -8,7 +8,7 @@ import { sha256 } from "../src/hub/auth/allows.ts";
 import type { Hub } from "../src/hub/api/hub.ts";
 import type { ProjectRef } from "../src/shared/contracts.ts";
 import { events } from "../src/hub/store/events.ts";
-import { FakeApp } from "./fake-app.ts";
+import { FakeApp } from "../fakes/app.ts";
 import { hubHome } from "./helpers.ts";
 import { PROJECT, testHub } from "./hub-helpers.ts";
 

@@ -32,7 +32,8 @@ export const SUITES: Suite[] = [
     // Twice Bun's own limit for a test: under the trace, one that starts many programs takes up to twice as long.
     args: ["--timeout=10000"],
     also: PACKAGES,
-    scratch: [],
+    // Its server is there for these tests too: one that looks at every program on the computer meets that one's files.
+    scratch: ["engine/.testdb"],
   },
   {
     dir: "engine",
@@ -54,24 +55,63 @@ export const testEnv = (from: Record<string, string | undefined>): Record<string
 /** The test files that start sudo, where CI's machines have it (run.ts). tests.ts fails one that isn't named here. */
 const SUDO = new Set([
   "engine/test/self_hosted/database.test.ts",
-  "fleetd/test/managed/repos.test.ts",
-  "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_builds.test.ts",
   "fleetd/test/managed_hands_changes.test.ts",
   "fleetd/test/managed_hands_computer.test.ts",
-  "fleetd/test/managed_hands_ends.test.ts",
   "fleetd/test/managed_hands_faults.test.ts",
   "fleetd/test/managed_hands_files.test.ts",
   "fleetd/test/managed_hands_folders.test.ts",
+  "fleetd/test/managed_hands_restore.test.ts",
   "fleetd/test/managed_hands_user.test.ts",
-  "fleetd/test/managed_hands_wake.test.ts",
   "fleetd/test/managed_net.test.ts",
 ]);
 
-/** The test files a trace slows until they run out of time: one races a program making links as fast as it can, one gives the
- * real code a few turns of 100 ms, and one installs 15,000 files within 20 s. They run without a trace, and their results hold for
- * the very same tree alone. */
-const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts", "fleetd/test/managed_hands_fuse.test.ts", "fleetd/test/managed_hands_tools.test.ts"]);
+/** The test files that run without a trace. Their results hold for the very same tree alone, so a file here runs for nearly every
+ * change. None of them may be named in SUDO too, which comes first. */
+export const UNTRACED = new Set([
+  // A trace slows them until a test comes near its time limit, or runs out of the turns it counts.
+  "engine/test/tasks/landings_outages.test.ts",
+  "fleetd/test/managed_hands.test.ts",
+  "fleetd/test/managed_hands_ends.test.ts",
+  "fleetd/test/managed_hands_fuse.test.ts",
+  "fleetd/test/managed_hands_sleep.test.ts",
+  "fleetd/test/managed_hands_throughput.test.ts",
+  "fleetd/test/managed_hands_tools.test.ts",
+  "fleetd/test/managed_hands_tools_removal.test.ts",
+  "fleetd/test/managed_hands_tools_scan.test.ts",
+  "fleetd/test/managed_hands_wake.test.ts",
+  "fleetd/test/managed_hands_wake_cut.test.ts",
+  "fleetd/test/managed_hands_wake_fuse.test.ts",
+  "fleetd/test/publish_hang_retry.test.ts",
+  "fleetd/test/release_signed.test.ts",
+  "fleetd/test/sandbox/hosted_files_links.test.ts",
+  // A trace never keeps their results: they ask a server to start programs, which nobody watches, or hold open a file whose name
+  // leads elsewhere by then. It only made them slower.
+  "fleetd/test/browser-passkeys.test.ts",
+  "fleetd/test/lead-handoff.test.ts",
+  "fleetd/test/managed/repos.test.ts",
+  "fleetd/test/managed_hands_readonly.test.ts",
+  "fleetd/test/node-browser.test.ts",
+  "fleetd/test/node/actions.test.ts",
+  "fleetd/test/node/agent-home.test.ts",
+  "fleetd/test/node/kept_connections.test.ts",
+  "fleetd/test/node/lead_asking.test.ts",
+  "fleetd/test/node/removed.test.ts",
+  "fleetd/test/node/scope-restart.test.ts",
+  "fleetd/test/node/scratch.test.ts",
+  "fleetd/test/node/secret_output.test.ts",
+  "fleetd/test/node/sessions.test.ts",
+  "fleetd/test/node/sessions_antigravity.test.ts",
+  "fleetd/test/node/sessions_opencode.test.ts",
+  "fleetd/test/node/sessions_tools_resume.test.ts",
+  "fleetd/test/node/start_many_kept.test.ts",
+  "fleetd/test/node/storage.test.ts",
+  "fleetd/test/node/store_disk.test.ts",
+  "fleetd/test/node/tool_options.test.ts",
+  "fleetd/test/personal-computer.test.ts",
+  "fleetd/test/personal-computer-child.test.ts",
+  "fleetd/test/personal-computer-mac-screen.test.ts",
+]);
 
 export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
 
@@ -99,13 +139,18 @@ export function jobText(workflow: string, job: string): string {
   return head + own[0];
 }
 
+/** Bun and the runner's image. */
+export const computer = (env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): Record<string, string> => ({
+  bun,
+  computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
+});
+
 /** The word for where these tests run: Bun, the runner's image, the job's own lines in ci.yml and the code that keeps results. */
 export function where(repo: string, job: string, env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): string {
   const code = createHash("sha256");
   for (const name of readdirSync(import.meta.dir).sort()) code.update(name).update(readFileSync(join(import.meta.dir, name)));
   return setting({
-    bun,
-    computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
+    ...computer(env, bun),
     job: jobText(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), job),
     code: code.digest("hex"),
   });

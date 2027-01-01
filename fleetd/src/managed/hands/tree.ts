@@ -896,6 +896,18 @@ export class Tree {
     throw gone(path);
   }
 
+  /** Moves a folder that is ready to `path`, if nothing is there and it can be. */
+  move(from: string, path: string): boolean {
+    const { folder, at } = this.#there(path);
+    try {
+      this.#call(() => rename(from, at, NOREPLACE, "entry", this.#fdCheck(folder)), folder);
+      return true;
+    } catch (e) {
+      if (denied(e) || isCode(e, "EEXIST", "ENOENT", "ENOTDIR", "EXDEV")) return false;
+      throw e;
+    }
+  }
+
   /** Makes a folder. Its own folder is there, and nothing has its name. */
   make(path: string): void {
     const { folder, at } = this.#there(path);

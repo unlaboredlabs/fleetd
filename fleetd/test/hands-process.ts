@@ -6,13 +6,16 @@ import { onSocket } from "../src/managed/hands/socket.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 
 /** When it kills itself: what it took from its place in its first `step` is to be looked at. `acts` are done in the
- * moment before that step, `then` in the one before its end, each a program with names in the work folder. */
-export type Dies = { step: "put" | "clear"; acts: string[][]; then?: string[][] };
+ * moment before that step, `then` in the one before its end, each a program with names in the work folder. Or a folder
+ * that was built aside is in its place, and nothing else knows. */
+export type Dies = { step: "put" | "clear"; acts: string[][]; then?: string[][] } | { step: "whole" };
 
 const [socket, text, last] = process.argv.slice(2) as [string, string, string?];
 const options = JSON.parse(text) as Options;
-if (last) {
-  const { step, acts, then = [] } = JSON.parse(last) as Dies;
+const dies = last ? (JSON.parse(last) as Dies) : undefined;
+if (dies?.step === "whole") Files.prototype.arrived = () => process.kill(process.pid, "SIGKILL") as never;
+else if (dies) {
+  const { step, acts, then = [] } = dies;
   const run = (all: string[][]) => {
     for (const argv of all.splice(0)) if (!Bun.spawnSync(argv, { cwd: options.files[0]!.dir }).success) throw new Error(argv.join(" "));
   };

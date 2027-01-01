@@ -9,12 +9,13 @@
 //
 // One thing at a time comes in, in the order it was sent, whichever link it is on.
 import { appendFileSync, chmodSync, chownSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { basename, join } from "node:path";
-import { ALSO, answer, type Lot, named, take } from "../../shared/managed/files.ts";
+import { ALSO, answer, type Lot, named, type Spent, take } from "../../shared/managed/files.ts";
 import { type Begin, type End, type Gate, type Keeperward, type Placeward, placeward, type Refused, type Result, type Two } from "../../shared/managed/operation.ts";
 import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
-import { Files, YOUNG_MS } from "./files.ts";
+import { Files, type Limited, YOUNG_MS } from "./files.ts";
 import { Incoming, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
@@ -50,6 +51,14 @@ export function errorDetail(error: unknown, fallback = ""): string {
     if (detail.length <= 100) return detail;
   }
   return code;
+}
+
+/** What the processors did since they started: all of it in this program, the rest as the whole machine has it. */
+function times(): { at: number; program: number; disk: number; stolen: number } {
+  const { user, system } = process.cpuUsage();
+  const all = process.platform === "linux" ? readFileSync("/proc/stat", "utf8").split("\n", 1)[0]!.split(/ +/) : [];
+  // In hundredths of a second (proc_stat(5)).
+  return { at: performance.now(), program: (user + system) / 1000, disk: Number(all[5] ?? 0) * 10, stolen: Number(all[8] ?? 0) * 10 };
 }
 
 /** Errors may contain paths or command data. Keep the operation, error code, call and path kind in the helper log. */
@@ -93,9 +102,14 @@ export type Options = {
   stays?: string;
   /** A file that is there while the disk rests (`#rest`): whoever puts the machine to sleep looks for it. */
   rested?: string;
+  /** A program that imports ./unpack.ts, for a thread that builds a new disk's folders. */
+  unpack?: string;
 };
 
 const TICK_MS = 100;
+/** For Git in all at a command's end, and in the background look that one may have to wait for. Past it, package folders
+ * that Git said nothing of wait for the next batch. Not for what stays of a folder over its limit: that waits for Git. */
+const GIT_LOOK_MS = 5_000;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
@@ -160,6 +174,9 @@ function ext4ReservePath(dir: string): string | undefined {
   }
 }
 
+/** A gate before sleep that still compares folders, and those it answers with it. */
+type SleepGate = { link: Link; asked: Asked; m: Gate; also: readonly Gate[] };
+
 /** What one link asked for, and has had. */
 type Asked = {
   link: Link;
@@ -197,6 +214,8 @@ export class Place {
   readonly #detached = new Set<string>();
   /** True while a sleep gate with no active command is scanning so detached resting is bypassed. */
   #sleepFlushing = false;
+  /** Waits for its next batch. Any message that asks for something calls it off. */
+  #sleepGate?: SleepGate;
   /** True after a detached-only tick observed `toolsPaused` so the first unpaused tick runs `prioritize`. */
   #detachedPaused = false;
   /** When tool work on FUSE first waited under running commands. */
@@ -209,8 +228,8 @@ export class Place {
   #lotDone: { no: number; resolve: () => void } | undefined;
   /** Those that end by and by. */
   readonly #ends = new Set<Promise<void>>();
-  #queued: { running?: string; finish: (started: number, held: boolean) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
-  readonly #times = new Map<string, { exited: number; queued: number; started: number; ready: number }>();
+  #queued: { running?: string; finish: (started: number, held: boolean, took: Limited) => boolean; answer: PromiseWithResolvers<boolean> }[] = [];
+  readonly #times = new Map<string, { exited: number; queued: number; started: number; ready: number; git: number; source: number; search: number }>();
   /** What came for operations that are over: it does nothing, but the keeper wants to hear that it came. */
   readonly #late = new Map<string, { input: number; closed: boolean; seq: number }>();
   /** Ends that could not be written to SQLite yet: retried when room returns or on reconnect. */
@@ -238,10 +257,16 @@ export class Place {
   }
 
   /** Opens the disk, whoever used it before. Throws `Lost` if it isn't what it was. */
+  /** Those of this program that are open. */
+  static readonly #all = new Set<Place>();
+  /** A new disk's first lot, since its first piece. */
+  #first?: ReturnType<typeof times> & { entries: number };
+
   static async open(options: Options): Promise<Place> {
     const place = new Place(options);
     try {
       await place.#open();
+      Place.#all.add(place);
     } catch (e) {
       await place.close();
       throw e;
@@ -312,7 +337,7 @@ export class Place {
       this.#files.running = () => this.#running();
       this.#files.detached = () => this.#hasDetached();
       if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
-      incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner);
+      incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner, options.unpack);
       this.#in = incoming;
     } catch (e) {
       incoming?.close();
@@ -374,6 +399,7 @@ export class Place {
   }
 
   #closeOnce(): Promise<void> {
+    Place.#all.delete(this);
     return (this.#closing ??= (async () => {
       await this.#turn;
       await Promise.all([...this.#runs.values()].map((run) => run.kill()));
@@ -398,6 +424,7 @@ export class Place {
         if (!isDiskFull(error)) throw error;
       } finally {
         await this.#sync();
+        await this.#in.stop();
         this.#in.close(this.#badFds);
         await this.#tree.close(this.#badFds);
         closeLongFd(this.#wholeId, this.#badFds);
@@ -431,8 +458,9 @@ export class Place {
     let incomplete = false;
     await this.#files.alone(async () => {
       ({ incomplete } = await this.#look(new Set()));
-      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(), "optional"))) ({ incomplete } = await this.#look(new Set()));
-      if (!incomplete) {
+      if (!incomplete && !this.#runs.size && (await this.#files.steps(this.#files.remember(may), "optional")) && may()) ({ incomplete } = await this.#look(new Set()));
+      // A keeper that came back waits for this.
+      if (!incomplete && may()) {
         try {
           this.#state.ensureIndexes();
         } catch (e) {
@@ -527,6 +555,7 @@ export class Place {
     // Nothing counts before hello, nor on a link that another has taken the place of.
     const asked = this.#asked;
     if (asked?.link !== link) return;
+    if (m.t !== "got" && m.t !== "saved") this.#callOffSleep(asked);
     switch (m.t) {
       case "lot":
         return this.#lot(link, m, data);
@@ -546,6 +575,8 @@ export class Place {
         if (m.sleep && !this.#running()) {
           this.#refreshDetached();
           const parked = asked.nextGates.splice(0);
+          // Only this one can be told that it is incomplete.
+          if (m.check) return this.#compareForSleep((this.#sleepGate = { link, asked, m, also: parked }));
           this.#sleepFlushing = true;
           try {
             await this.#handleGate(link, asked, m, parked);
@@ -760,9 +791,18 @@ export class Place {
     return op.passed ? [Math.min(op.passed[0], out), Math.min(op.passed[1], err)] : [out, err];
   }
 
+  async #limited<T>(look: (took: Limited) => Promise<T>): Promise<T> {
+    const took = (this.#files.limited = { git: { left: GIT_LOOK_MS, took: 0 }, source: 0, search: 0 });
+    try {
+      return await look(took);
+    } finally {
+      this.#files.limited = undefined;
+    }
+  }
+
   /** Ends waiting for the same look can share it. Close the group before looking at even the first path:
    * anything ending after that must have a new look. Record each result while the files are still ours. */
-  #afterLook(running: string | undefined, finish: (started: number, held: boolean) => boolean): Promise<boolean> {
+  #afterLook(running: string | undefined, finish: (started: number, held: boolean, took: Limited) => boolean): Promise<boolean> {
     // Time queued behind another end counts towards the same wait limit.
     const until = performance.now() + FOLDER_LIMIT_MS;
     const group = this.#queued;
@@ -771,10 +811,10 @@ export class Place {
     if (group.length === 1) void this.#files.alone(async () => {
       this.#queued = [];
       const started = Math.round(performance.now());
-      const { incomplete, held } = await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])), true, false, until);
+      const { took, incomplete, held } = await this.#limited(async (took) => ({ took, ...(await this.#look(new Set(group.flatMap(({ running }) => running ? [running] : [])), true, false, until)) }));
       for (const one of group) {
         try {
-          one.answer.resolve(one.finish(started, incomplete || held));
+          one.answer.resolve(one.finish(started, incomplete || held, took));
         } catch (error) {
           one.answer.reject(error);
         }
@@ -798,10 +838,10 @@ export class Place {
     // waiting for space that only it can free. The helper can still write in the disk's root reserve.
     for (;;) {
       try {
-        recorded = await this.#afterLook(left ? name : undefined, (started, held) => {
+        recorded = await this.#afterLook(left ? name : undefined, (started, held, { git, source, search }) => {
           this.#sayFiles(name);
           const saved = this.#recordEnd(name, this.#end(name, ended, left ? "running" : held ? "size" : undefined), left);
-          if (this.#files.tools) this.#times.set(name, { exited: ended.exited, queued, started, ready: Math.round(performance.now()) });
+          if (this.#files.tools) this.#times.set(name, { exited: ended.exited, queued, started, ready: Math.round(performance.now()), git: Math.round(git.took), source: Math.round(source), search: Math.round(search) });
           return saved;
         });
         break;
@@ -999,6 +1039,55 @@ export class Place {
     else asked.after.splice(at, 0, { lot, message });
   }
 
+  /** A batch of what is still to compare, then the gate itself once nothing is. In between the link is read: one long
+   * comparison kept a command waiting until it was over. */
+  async #compareForSleep(gate: SleepGate): Promise<void> {
+    const { link, asked, m, also } = gate;
+    const on = () => this.#sleepGate === gate && this.#asked === asked && !this.#closed;
+    const files = this.#files;
+    this.#sleepFlushing = true;
+    try {
+      const more = await files.alone(async () => on() && files.unwalked && (await files.compare({ next: true, owner: this.options.owner })) && files.unwalked).catch((error) => {
+        if (!isDiskFull(error)) throw error;
+        this.#notices.lost = true;
+        return false;
+      });
+      if (!on()) return;
+      if (more) {
+        asked.sleep = false;
+        // Not once the link is gone: `#rest` counts on no turn after its own.
+        setImmediate(() => {
+          if (on()) this.#turn = this.#turn.then(() => this.#compareForSleep(gate));
+        });
+        return;
+      }
+      this.#sleepGate = undefined;
+      await this.#handleGate(link, asked, m, also);
+    } catch (e) {
+      if (isBadFd(e)) this.#failClose(e);
+      disconnect(link, "handling a gate", e);
+    } finally {
+      this.#sleepFlushing = false;
+    }
+  }
+
+  /** What was compared stays so: the next gate goes on from there. */
+  #callOffSleep(asked: Asked): void {
+    const gate = this.#sleepGate;
+    this.#sleepGate = undefined;
+    if (gate?.asked !== asked) return;
+    asked.sleep = false;
+    this.#gated(asked, [...gate.also, gate.m], true);
+  }
+
+  #gated(asked: Asked, gates: readonly Gate[], incomplete: boolean): void {
+    const { own } = this.#state.meta;
+    const tools = !!this.#large || this.#files.pending;
+    asked.toldTools = tools;
+    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(tools && { tools: true }) });
+    asked.wake();
+  }
+
   async #handleGate(link: Link, asked: Asked, m: Gate, also: readonly Gate[] = []): Promise<number | undefined> {
     let incomplete = false;
     let reparked = false;
@@ -1047,14 +1136,8 @@ export class Place {
       asked.sleep = m.sleep && this.#state.open().every(({ ended }) => ended);
     }
     const { own } = this.#state.meta;
-    const tools = !!this.#large || this.#files.pending;
     if (isToolBatch) this.#toolLot = own;
-    asked.toldTools = tools;
-    for (const prev of also) {
-      this.#queueAfter(asked, own, { t: "gated", n: prev.n, own, incomplete, ...(tools && { tools: true }) });
-    }
-    this.#queueAfter(asked, own, { t: "gated", n: m.n, own, incomplete, ...(tools && { tools: true }) });
-    asked.wake();
+    this.#gated(asked, [...also, m], incomplete);
     return own;
   }
 
@@ -1221,8 +1304,17 @@ export class Place {
         this.#notices.read();
       }
     }
-    if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
-    if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined, later && !wake ? { owner } : undefined))) return { incomplete: true, held: false };
+    if (later && !wake) {
+      // One look checks every file. Only a folder compared after it can hold what it missed, such as a hard link to source.
+      if (!(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
+      const before = this.#files.uncompared;
+      if (!(await this.#files.compare({ owner, looked: true }))) return { incomplete: true, held: false };
+      const again = this.#files.uncompared !== before || (this.#notices.lost && !this.#notices.blind);
+      if (again && !(await this.#files.look(true, undefined, { owner }))) return { incomplete: true, held: false };
+    } else {
+      if (!(await this.#files.compare(later ? { owner } : "all"))) return { incomplete: true, held: false };
+      if (!(await this.#files.look(true, wake ? { work: files[0]!, owner } : undefined))) return { incomplete: true, held: false };
+    }
     if (!this.#files.work) this.#files.fit(this.options.part);
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
@@ -1240,7 +1332,7 @@ export class Place {
     return { incomplete: false, held };
   }
   #settle(): Promise<{ incomplete: boolean; held: boolean }> {
-    return this.#files.alone(() => this.#look(new Set()));
+    return this.#files.alone(() => this.#limited(() => this.#look(new Set())));
   }
 
   /** While something runs: what has been left alone goes out, and what a command left is looked after. */
@@ -1262,7 +1354,7 @@ export class Place {
         for (const [op, run] of gone) this.#over(op, run);
       } else if (this.#runs.size) {
         let detached = false, notify = false;
-        await this.#files.alone(async () => {
+        await this.#files.alone(() => this.#limited(async () => {
           // A command that starts during this scan cannot record its end
           // until we release files.alone. Check both ends of the scan.
           const startedDetached = this.#notices.fuse.size && this.#hasDetached() && !this.#unended();
@@ -1288,7 +1380,7 @@ export class Place {
               }
             }
           }
-        });
+        }));
         const asked = this.#asked;
         if (
           this.#files.tools &&
@@ -1321,6 +1413,8 @@ export class Place {
     if (what === "again") return m.last ? this.#answer(m, this.#state.refused(m.no - 1, m.no)[0]?.refused ?? []) : undefined;
     if (what === "gap") return;
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
+    if (m.piece === 0) this.#first = m.initial ? { ...times(), entries: 0 } : undefined;
+    if (this.#first) this.#first.entries += m.entries.length;
     try {
       if (!(await this.#in.add(m, data))) return;
       this.#applying = true;
@@ -1328,7 +1422,7 @@ export class Place {
       void this.#tree.empty().catch((e) => {
         if (isBadFd(e)) this.#failClose(e);
       });
-      this.#answer(m, refused);
+      this.#answer(m, refused, this.#spent());
       // What it refused goes back as it is here.
       this.#asked?.wake();
     } catch (error) {
@@ -1350,8 +1444,17 @@ export class Place {
     }
   }
 
-  #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[]): void {
-    for (const piece of answer(lot, refused)) this.#tell(piece);
+  #answer(lot: Pick<Lot, "no" | "after">, refused: readonly string[], spent?: Spent): void {
+    for (const piece of answer(lot, refused, spent)) this.#tell(piece);
+  }
+
+  #spent(): Spent | undefined {
+    const from = this.#first;
+    this.#first = undefined;
+    if (!from) return;
+    const to = times();
+    const ms = (key: "at" | "program" | "disk" | "stolen") => Math.max(0, Math.round(to[key] - from[key]));
+    return { entries: from.entries, ms: ms("at"), program: ms("program"), disk: ms("disk"), stolen: ms("stolen"), processors: availableParallelism(), places: Place.#all.size };
   }
 
   /** The keeper has our lots up to `no`. */
@@ -1475,8 +1578,8 @@ export class Place {
       const time = this.#times.get(name);
       if (!time) this.#fire(asked.link, op.end);
       else {
-        const { exited, queued, started, ready } = time;
-        const timing = { closing: queued - exited, waiting: started - queued, looking: ready - started, sending: Math.round(performance.now()) - ready };
+        const { exited, queued, started, ready, ...looks } = time;
+        const timing = { closing: queued - exited, waiting: started - queued, looking: ready - started, sending: Math.round(performance.now()) - ready, ...looks };
         this.#fire(asked.link, { ...op.end, timing });
       }
     }

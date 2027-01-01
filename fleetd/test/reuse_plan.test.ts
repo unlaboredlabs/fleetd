@@ -1,14 +1,14 @@
 // CI's plan (scripts/reuse/): whose results it takes, which tests it runs and in how many jobs. That a result holds only for
 // the same inputs is shown on a real run in test/blackbox/reuse.test.ts.
 import { expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { keep } from "../scripts/reuse/keep.ts";
 import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
 import { Store } from "../scripts/reuse/store.ts";
-import { SUITES, testsOf } from "../scripts/reuse/suites.ts";
+import { SUITES, testsOf, UNTRACED } from "../scripts/reuse/suites.ts";
 import { JOB } from "../scripts/reuse/tests.ts";
 
 const tree = (files: Record<string, string>) => new Tree("t", Object.entries(files).map(([path, sha]) => `100644 blob ${sha}\t${path}\0`).join(""));
@@ -175,6 +175,7 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
     const kept = Store.empty();
     kept.add(result("a.test.ts", now, ["a"]), 1);
     kept.add(result("b.test.ts", now, ["a"], false), 1);
+    kept.ended("a job", true, 1);
     return kept;
   };
   const all = [{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }, { id: 2, name: "passes-main-2", run: 10, of: OWN, store: Store.empty() }];
@@ -191,7 +192,7 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   // A job that died left none, and nothing says so but the plan.
   for (const [each, planned] of [...broken.map((each) => [each, [1, 2]] as const), [api, [1, 2, 3]] as const]) {
     const kept = await keep(store(), each, 10, [...planned]);
-    expect(kept.holds("a.test.ts", "s", now)).toBe(false);
+    expect(kept.holds("a.test.ts", "s", now) || kept.passed("a job")).toBe(false);
     // What failed before is still known: a pass on the same inputs doesn't undo it.
     expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
     expect(kept.size).toBe(2);
@@ -212,12 +213,23 @@ test("main keeps no pass of a test that failed with nothing to show what on, and
   expect((await keep(Store.from(kept.bytes()), next.api, 11, [1])).holds("a.test.ts", "s", now)).toBe(true);
 });
 
+test("the two long tests of agents' files run without a trace, though they start sudo", () => {
+  const files = ["fleetd/test/managed_hands_ends.test.ts", "fleetd/test/managed_hands_wake.test.ts"];
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).map((each) => each.how)).toEqual(["untraced", "untraced"]);
+});
+
+test("every test named to run without a trace is there and does, one that starts sudo too", () => {
+  const files = [...UNTRACED];
+  expect(files.filter((file) => !existsSync(join(import.meta.dir, "../..", file)))).toEqual([]);
+  expect(testsOf(tree(Object.fromEntries(files.map((file) => [file, "1"])))).filter((each) => each.how !== "untraced").map((each) => each.name)).toEqual([]);
+});
+
 test("the plan knows every test file CI's suites have, and the job they run in", async () => {
   const repo = join(import.meta.dir, "../..");
   const here = new Tree("t", (await Array.fromAsync(new Bun.Glob("{fleetd,engine}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scan(repo))).filter((path) => !path.includes("node_modules")).map((path) => `100644 blob 1\t${path}\0`).join(""));
   const names = testsOf(here).map((each) => each.name);
   for (const suite of SUITES) expect(names.filter((name) => name.startsWith(`${suite.dir}/`)).length).toBeGreaterThan(100);
-  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-build runs.
+  // What `bun test` in fleetd/ runs that isn't the plan's is the binary's own tests, which fleetd-binary runs.
   const bun = [...new Bun.Glob("{fleetd,engine}/{src,scripts,test}/**/*{.test,_test,.spec,_spec}.{ts,tsx,js,jsx,mjs,cjs,mts,cts}").scanSync(repo)].filter((path) => !path.startsWith("fleetd/test/blackbox/")).flatMap((path) => (path.startsWith("engine/") ? [`${path}#1`, `${path}#2`] : [path]));
   expect(bun.filter((path) => !names.includes(path))).toEqual([]);
   expect(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8")).toContain(`\n  ${JOB}:\n`);

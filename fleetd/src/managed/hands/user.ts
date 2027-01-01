@@ -13,6 +13,8 @@ export class User {
   readonly #root = capabilities();
   readonly #plain: Uint32Array;
   readonly #past: Uint32Array;
+  /** Who the process is for the system now. */
+  #now: [uid: number, gid: number, rights: Uint32Array] = [0, 0, this.#root];
 
   constructor(readonly owner: Owner) {
     // Files of root's groups aren't this user's to read. A process with root's rights has no need of them.
@@ -29,17 +31,25 @@ export class User {
   }
 
   /** `work` waits for nothing: who the process is for the system is said for its thread, and only until `work` returns.
-   * With `past`, what the rights of a file or folder keep from that user is done all the same. */
+   * Then it is who it was before: root, or the one for whom this was part of something. With `past`, what the rights of
+   * a file or folder keep from that user is done all the same. */
   as<T>(work: () => T, past = false, who: Pick<Owner, "uid" | "gid"> = this.owner): T {
-    setFsGroup(who.gid);
-    setFsUser(who.uid);
-    setCapabilities(past ? this.#past : this.#plain);
+    const before = this.#now;
+    this.#be([who.uid, who.gid, past ? this.#past : this.#plain]);
     try {
       return work();
     } finally {
-      setFsUser(0);
-      setFsGroup(0);
-      setCapabilities(this.#root);
+      this.#be(before);
     }
+  }
+
+  #be(now: [uid: number, gid: number, rights: Uint32Array]): void {
+    const [uid, gid, rights] = now;
+    // From one user to another takes root's rights in between.
+    if (rights !== this.#root && this.#now[2] !== this.#root) setCapabilities(this.#root);
+    this.#now = now;
+    setFsGroup(gid);
+    setFsUser(uid);
+    setCapabilities(rights);
   }
 }
