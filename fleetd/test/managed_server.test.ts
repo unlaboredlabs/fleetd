@@ -1,6 +1,6 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -910,6 +910,14 @@ test("a pinned file counts only with its sum and size, is fetched once, and noth
 });
 
 test("a download that goes silent, answers late or is answered with something else is begun again until the file is there, by one at a time, and says why; another file than the pinned one isn't", async () => {
+  // Let real HTTP and disk writes finish between ticks of the download clock.
+  jest.useFakeTimers();
+  ends.push(() => jest.useRealTimers());
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const waitFor = async (ready: () => boolean) => {
+    for (const end = Bun.nanoseconds() + 10e9; !ready(); await turn()) if (Bun.nanoseconds() > end) throw new Error("download didn't advance");
+  };
+  const finishBig = Promise.withResolvers<void>();
   const big = new Uint8Array(2 << 20).fill(1);
   const other = new Uint8Array(2 << 20).fill(2);
   const small = new Uint8Array([7]);
@@ -917,22 +925,25 @@ test("a download that goes silent, answers late or is answered with something el
   const from = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(request) {
+    fetch(request) {
       const name = new URL(request.url).pathname.slice(1) as keyof typeof asked;
       const first = ++asked[name] === 1;
       // A start, and nothing after it: twice, then the address is back.
-      if (name === "stall") return new Response(asked.stall > 2 ? other : new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 3)) }));
+      if (name === "stall") return new Response(asked.stall > 2 ? other : new ReadableStream({ start: (to) => to.enqueue(big.slice(0, 1 << 20)) }));
       // An address that takes longer to answer than the first try waits: it is given longer each time.
-      if (name === "late") return await Bun.sleep(450), new Response(small);
+      if (name === "late") {
+        jest.advanceTimersByTime(450);
+        return new Response(small);
+      }
       if (name === "wrong") return new Response(new Uint8Array([8]));
-      if (name === "small") return first ? (await Bun.sleep(20), new Response("", { status: 503 })) : new Response(small);
+      if (name === "small") return first ? new Response("", { status: 503 }) : new Response(small);
       // Slow the first time, and wrong the second: asked again while the first still writes, it would spoil the file.
       const parts = first ? [big.slice(0, 1 << 20), big.slice(1 << 20)] : [new Uint8Array(1 << 20), new Uint8Array(1 << 20)];
       return new Response(
         new ReadableStream({
           async start(to) {
             to.enqueue(parts[0]);
-            await Bun.sleep(first ? 100 : 150);
+            await finishBig.promise;
             to.enqueue(parts[1]);
             to.close();
           },
@@ -944,13 +955,28 @@ test("a download that goes silent, answers late or is answered with something el
   const dir = join(folder(), "files");
   const pin = (name: string, bytes: Uint8Array) => ({ url: `http://127.0.0.1:${from.port}/${name}`, sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"), bytes: bytes.length });
 
-  await expect(fetched(dir, pin("stall", big), 50)).rejects.toThrow("nothing came for 0.05 s");
+  const partial = (sha: string) => Bun.file(join(dir, `${sha}.${process.pid}.part`)).size === 1 << 20;
+  const stall = pin("stall", big);
+  const stopped = fetched(dir, stall, 50);
+  await waitFor(() => partial(stall.sha256));
+  jest.advanceTimersByTime(50);
+  await expect(stopped).rejects.toThrow("nothing came for 0.05 s");
   expect(readdirSync(dir)).toEqual([]);
 
   const said: string[] = [];
   const times = { stallMs: 300, pauseMs: 1 };
-  const files = pinned(dir, { small: pin("small", small), big: pin("big", big), back: pin("stall", other) }, (line) => said.push(line), times);
-  const paths = await files();
+  const pins = { small: pin("small", small), big: pin("big", big), back: pin("stall", other) };
+  const files = pinned(dir, pins, (line) => said.push(line), times)();
+  await waitFor(() => said.length === 1 && partial(pins.big.sha256) && partial(pins.back.sha256));
+  jest.advanceTimersByTime(times.pauseMs);
+  await waitFor(() => existsSync(join(dir, pins.small.sha256)));
+  // A second caller joins the download while the first half is on disk.
+  const again = fetched(dir, pins.big);
+  finishBig.resolve();
+  const joined = await again;
+  jest.advanceTimersByTime(times.stallMs);
+  const paths = await files;
+  expect(joined).toBe(paths.big);
   expect(new Uint8Array(readFileSync(paths.big))).toEqual(big);
   expect(new Uint8Array(readFileSync(paths.small))).toEqual(small);
   expect(new Uint8Array(readFileSync(paths.back))).toEqual(other);
@@ -973,9 +999,10 @@ test("a download that goes silent, answers late or is answered with something el
   await server.start();
   r.join(server);
   r.pool.want(W1);
-  await until(() => starts === 3 && r.log.length === 3 && r.said.length === 1);
+  await waitFor(() => starts === 3 && r.log.length === 3 && r.said.length === 1);
   // And nothing after them.
-  await Bun.sleep(50);
+  jest.advanceTimersByTime(50);
+  await turn();
   const why = `${pin("wrong", small).sha256.slice(0, 12)}: what came isn't the pinned file`;
   expect(r.log).toEqual([`the machines' files aren't here: ${why}`, `w1/1#1 didn't start: ${why}`, `w1/1#1 didn't start: ${why}`]);
   expect([asked.wrong, said, r.said]).toEqual([1, [], [`w1/1#1 files: ${why}`]]);
