@@ -52,7 +52,7 @@ type Turn = {
   cancelled?: boolean;
   superseded?: string;
   interruptSent?: boolean;
-  awaitingCompact?: boolean;
+  awaitingInput?: "message" | "compact";
   fairWake?: boolean;
   failure?: RunFailure;
   retries: number;
@@ -137,17 +137,9 @@ export class CodexDriver {
     const now = systemNow();
     const out = empty();
     const input = [{ type: "text", text, text_elements: [] }, ...images.map((url) => ({ type: "image", url }))];
-    const turn = this.#turn;
     const compact = isCompact(text);
     this.#waiting.push({ runId, input, mode, steer: mode === "boundary", compact, leadGroup });
-    if (turn) {
-      out.events.push({ Queued: { run_id: runId } });
-      if (mode === "now" && !turn.cancelled) {
-        turn.superseded = runId;
-        this.#cancel(turn, now, out);
-        out.events.push({ SendNow: { run_id: runId, outcome: "stopped", stopped_tool: turn.tools.running() } });
-      }
-    }
+    if (this.#turn) out.events.push({ Queued: { run_id: runId } });
     this.#next(now, out);
     return out;
   }
@@ -191,7 +183,18 @@ export class CodexDriver {
     if (!this.#thread || this.#stopping) return;
     const turn = this.#turn;
     if (turn) {
-      if (!turn.id || turn.cancelled || turn.awaitingCompact || turn.fairWake) return;
+      if (!turn.id || turn.cancelled) return;
+      const interrupt = this.#waiting.find(w => w.mode === "now");
+      if (interrupt) {
+        // turn/start can succeed before Codex has recorded the brief. Interrupt on its
+        // userMessage receipt so the replacement sees it, even when both arrived at startup.
+        if (turn.awaitingInput) return;
+        turn.superseded = interrupt.runId;
+        this.#cancel(turn, now, out);
+        out.events.push({ SendNow: { run_id: interrupt.runId, outcome: "stopped", stopped_tool: turn.tools.running() } });
+        return;
+      }
+      if (turn.awaitingInput === "compact" || turn.fairWake) return;
       for (const w of this.#waiting) {
         if (w.mode !== "plain" || personGroup(w.leadGroup) || w.compact) {
           if (!w.steer || !joinsTurn(w.leadGroup, [turn.leadGroup])) break;
@@ -212,7 +215,7 @@ export class CodexDriver {
     if (!w) return;
     this.#started = true;
     this.#turn = this.#begin(w, now, out);
-    this.#turn.awaitingCompact = w.compact;
+    this.#turn.awaitingInput = w.compact ? "compact" : "message";
     // A wake of nobody known that has already yielded three times gets a complete turn, not an immediate steer.
     this.#turn.fairWake = waited && w.mode === "plain" && !w.leadGroup;
     // thread/resume's developerInstructions do not supersede the previously recorded prompt.
@@ -465,7 +468,7 @@ export class CodexDriver {
       const current = this.#turn!;
       if (item.clientId === current.runId) {
         out.events.push({ Seen: { run_ids: [item.clientId] } });
-        current.awaitingCompact = false;
+        current.awaitingInput = undefined;
         this.#next(now, out);
       }
       return;

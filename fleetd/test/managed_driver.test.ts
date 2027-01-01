@@ -991,7 +991,9 @@ for (const how of ["Stop", "Send now"]) test(`claude: ${how} during the first ed
   expect(f.seen()).not.toContain("Read them again:");
   expect(models(service)).toBe(1);
   if (how === "Send now") await until(() => f.events.some(e => e.RunEnded?.run_id === "next"));
-  expect(service.gates).toEqual(how === "Stop" ? [false, true, true] : [false, true, true, false]);
+  // A superseded run hands off to the replacement without a separate end-of-run edit check.
+  expect(f.events.find(e => e.RunEnded?.run_id === "run")?.RunEnded.outcome).toEqual(how === "Stop" ? "Interrupted" : { Superseded: { by: "next" } });
+  expect(service.gates).toEqual(how === "Stop" ? [false, true, true] : [false, true, false]);
 }, 15000);
 
 test("claude: shutdown before RunStarted after a later Send now still counts the first run", async () => {
