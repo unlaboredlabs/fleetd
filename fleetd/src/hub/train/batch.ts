@@ -283,7 +283,7 @@ export async function candidates(t: Train, repo: string, ready: Change[]): Promi
     if (change.state === "reviewing" && pull.head.sha.toLowerCase() !== change.headSha) continue;
     if (pull.head.sha.toLowerCase() !== change.headSha) {
       try {
-        await t.readyMoved(change, pull);
+        await t.admit(change, pull);
       } catch (error) {
         readyError(t, change, (error as Error).message);
       }
@@ -1051,7 +1051,7 @@ export async function finishBatchMember(t: Train, change: Change, landed: Landed
   }
   // Recorded as not closed with the merge itself: a hub gone between the two (a restart) leaves reconcile the close.
   // One a person closed meanwhile is marked merged all the same.
-  await t.finishMerged(change, landed.mergedSha, landed, NOT_CLOSED);
+  await t.finishMerged(change, landed.mergedSha, pull.body, landed, NOT_CLOSED);
   await closeMember(t, change, landed);
 }
 

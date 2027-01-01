@@ -61,7 +61,7 @@ async function linkedLead(prompt: string, runtimeMode: string) {
   const { machineId, projectId } = r;
   const old = "previous";
   const model = "gemini-4-neon";
-  const next = "gemini-4-argon";
+  const next = "gemini-4-carbon";
   const at = new Date(t.clock.now()).toISOString();
   /** Links the node to the hub, the session being its bot's lead there. `answers` false keeps an answer back. */
   const attach = async (answers: (op: string) => boolean = () => true) => {

@@ -19,6 +19,7 @@ import { connectionModel, isConnectionModel } from "fleetd/shared/connections";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, eventsFirst, type Tx } from "../area.ts";
 import { providerOfModel } from "../tasks/model_provider.ts";
+import { outage } from "../projects/outage.ts";
 import { endpointKey, servedBy } from "../projects/connections.ts";
 
 /** What a Claude key's Test says of one whose account has no credit left. */
@@ -128,7 +129,7 @@ export function capacityLostFor(event: HubEvent): boolean {
   const stop = stopIn(event.data as Record<string, unknown> | undefined);
   if (stop && stop.why !== "credit") return false;
   if (death(event.type, event.data as Record<string, unknown> | undefined, event.machineId ?? "").kind === "signed_out") return false;
-  return capacityLost(event);
+  return capacityLost(event) || outage(event);
 }
 
 /** Whether the usage layer leaves the limit `event` says on `key` alone: a refusal only a person can end (a workspace

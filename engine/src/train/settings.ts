@@ -44,9 +44,9 @@ export async function settingsOf(github: TrainGithub, service: Service, team: st
  * The fast set of a head into `base` (the hub's `Train.fast`): the base's required checks and the repo's file;
  * `fast` undefined while either can't be read in full, and only a complete read can narrow the set.
  */
-export async function fastOf(github: TrainGithub, service: Service, team: string, repo: string, base: string): Promise<{ fast: Fast | undefined; required: RequiredChecks; settings: TrainSettings | undefined }> {
-  const required = await github.required(service, team, repo, base);
-  const settings = await settingsOf(github, service, team, repo, base);
+export async function fastOf(github: TrainGithub, service: Service, team: string, repo: string, base: string, fresh = false): Promise<{ fast: Fast | undefined; required: RequiredChecks; settings: TrainSettings | undefined }> {
+  const required = fresh ? await github.required(service, team, repo, base, true) : await github.required(service, team, repo, base);
+  const settings = await settingsOf(github, service, team, repo, base, fresh);
   if (settings) return { fast: required.complete ? new Fast(required.names, settings) : undefined, required, settings };
   // Old settings may add checks to wait for, never excuse a failing check or allow a merge without CI.
   const [saved] = await service.db.transaction(team, (tx) => tx<{ settings: string | null }[]>`
@@ -85,8 +85,8 @@ export type Judged = {
  * checks to wait for while the base's required ones can't be read; then any commit status on the head may be a
  * required one too, and no check the head's tree dropped (`gone`) is let go.
  */
-export function judge(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | undefined, required: RequiredChecks, settings: TrainSettings | undefined, gone: string[] = [], skips: BatchSkip[] = []): Judged {
-  const checkRuns = provenRuns(runs.filter((r) => r.name !== TRAIN_CONTEXT), skips);
+export function judge(runs: CheckRun[], statuses: CommitStatus[], fast: Fast | undefined, required: RequiredChecks, settings: TrainSettings | undefined, gone: string[] = [], skips: BatchSkip[] = [], direct = false): Judged {
+  const checkRuns = provenRuns(direct ? runs : runs.filter((r) => r.name !== TRAIN_CONTEXT), skips);
   const reported = [...checkRuns, ...statusRuns(statuses, new Fast([], EMPTY))];
   // A head no check run reports on is judged by its commit statuses (CI another provider reports).
   const own = checkRuns.length > 0 && required.complete ? checkRuns : [...checkRuns, ...statusRuns(statuses, fast ?? new Fast([], EMPTY))];

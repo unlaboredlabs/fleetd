@@ -1,6 +1,6 @@
 // The lines a lead's wake carries, one per event: every area that wakes a lead
 // renders its line here, so the words stay in one place.
-import { prLabel } from "../../shared/git_host.ts";
+import { isOwn, parsePrUrl, prLabel } from "../../shared/git_host.ts";
 import { oneLine } from "./text.ts";
 
 export type Ended = "done" | "failed" | "not_resumed" | "cancelled";
@@ -126,6 +126,7 @@ export function renderEvent(e: Event): string {
       case "agent_waiting":
         return [`- ${e.task} waiting for an answer${e.questionId ? ` (message_agent with answerTo: "${e.questionId}")` : ""}: ${oneLine(e.title, 80)}`, body(e.question)];
       case "agent_pr":
+        if (isOwn(parsePrUrl(e.prUrl)?.number ?? 0)) return [`- ${e.task} handed in ${prLabel(e.prUrl)} (${e.prUrl})`, []];
         return [`- ${e.task}'s PR: ${e.prUrl}`, []];
       case "agent_pr_skipped":
         return [`- ${e.task}: PR lookup skipped: ${oneLine(e.why, 200)}`, []];

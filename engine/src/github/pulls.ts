@@ -28,7 +28,7 @@ const listQuery = (closed: boolean) => `query($owner: String!, $name: String!, $
 const DETAIL = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      ${PULL} body baseRefName additions deletions changedFiles mergeCommit { oid }
+      ${PULL} labels(first: 100) { nodes { name } } body baseRefName additions deletions changedFiles mergeCommit { oid }
       commits(last: 1) { nodes { commit { ${CHECKS} } } }
       reviews(last: 100) { nodes { author { login } state body submittedAt commit { oid } } }
     }

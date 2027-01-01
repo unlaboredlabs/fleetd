@@ -93,9 +93,13 @@ const PRICES: Readonly<Record<string, Dated>> = {
   "gemini-4-carbon": gemini4(4, 0.2, 20),
   "gemini-4-argon": gemini4(4, 0.2, 20),
   "gemini-4-neon": gemini4(3, 0.15, 15),
+  // https://aistudio.google.com/docs/pricing#gemini-helium (2026-12-31)
+  "gemini-helium": gemini4(1.5, 0.075, 7.5),
   "gemini-4-hydrogen": gemini4(1.5, 0.075, 7.5),
   "gemini-3.8-flash": [{ price: { rates: [0.75, 0.075, 0, 3.75] } }, { from: "2027-01-01", price: { rates: [1.5, 0.15, 0, 7.5] } }],
 
+  // https://docs.grok.com/developers/grok-5-beta (2027-01-01). Half price during beta, no end date announced.
+  "grok-5-beta": flat({ rates: [1, 0.1, 0, 3], long: { from: 256_000, rates: [2, 0.2, 0, 6] } }),
   "grok-4.7": grok(0.5),
   "grok-4.6": grok(0.5),
   "grok-4.5": grok(0.3),

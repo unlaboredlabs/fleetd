@@ -17,7 +17,10 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { keptFile, keptText } from "../../src/shared/share_kept.ts";
-import { agentInfo, configOptions as CONFIG } from "../fixtures/agy-1.6.4-session.json";
+import { agentInfo, configOptions as keyOptions } from "../fixtures/agy-1.6.7-session.json";
+import { configOptions as signinOptions } from "../fixtures/agy-1.6.7-signin.json";
+
+const CONFIG = process.env.GEMINI_API_KEY ? keyOptions : signinOptions;
 
 if (process.argv[2] === "--version") {
   process.stdout.write(`${agentInfo.version}\n`);

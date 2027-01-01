@@ -4,19 +4,19 @@
 // nothing they call ever asks. For them such a call is refused at once, where it is made, with one line that says to
 // hand it to the lead; every other call, to the same connection or anything else, runs as it did.
 //
-// Which calls: the lead's own rule (hub/integrations/policy.ts `customAsks`), by the tool's verb. Which connections:
+// Which calls: the lead's own rule (hub/integrations/policy.ts `customAsks`), including treg. Which connections:
 // the ones the hub named in the session's servers (`McpSessionConfig.asking`), read at each start of the agent, so a
 // change of the setting reaches an agent at its next start.
 //
 // Where it is refused: a Claude agent by a PreToolUse hook (`hook`) whose matcher is the connection and the words a
 // held name must hold, so a call of any other name starts no process; an agent on any other program by fleetd's
 // own gateway, which all its calls to the bot's connections go through (cli/mcp_gateway.ts `call`).
-import { CUSTOM_ASK_WORDS, customAsks } from "../hub/integrations/policy.ts";
+import { CUSTOM_ASK_WORDS, customAsks, isTreg } from "../hub/integrations/policy.ts";
 import type { ToolAction } from "../shared/contracts.ts";
 import type { McpAgentRole, McpSessionConfig } from "../shared/sessions.ts";
 
 /** The connections an agent leaves the sends of to its lead, and which kind of agent it is, for the line it reads. */
-export type LeadOnly = { role: "writer" | "reviewer"; servers: string[] };
+export type LeadOnly = { role: "writer" | "reviewer"; servers: string[]; treg?: string[] };
 
 /** The subcommand a Claude agent's hook runs. */
 export const HOOK_COMMAND = "lead-only-hook";
@@ -26,16 +26,19 @@ export const HOOK_COMMAND = "lead-only-hook";
 export function leadOnly(role: McpAgentRole | undefined, config: McpSessionConfig | undefined): LeadOnly | undefined {
   if ((role !== "writer" && role !== "reviewer") || !config?.asking?.length) return undefined;
   const asking = new Set(config.asking);
-  const servers = (config.servers ?? []).filter((s) => asking.has(s.name) && (role === "writer" ? s.roles.writers : s.roles.reviewers)).map((s) => s.name);
-  return servers.length > 0 ? { role, servers } : undefined;
+  const servers = (config.servers ?? []).filter((s) => asking.has(s.name) && (role === "writer" ? s.roles.writers : s.roles.reviewers));
+  if (!servers.length) return undefined;
+  const treg = servers.filter(isTreg).map((s) => s.name);
+  return { role, servers: servers.map((s) => s.name), ...(treg.length ? { treg } : {}) };
 }
 
 /** `value` as a LeadOnly, or undefined for anything else: what the gateway reads from its variable. */
 export function parsed(value: unknown): LeadOnly | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const { role, servers } = value as { role?: unknown; servers?: unknown };
+  const { role, servers, treg } = value as { role?: unknown; servers?: unknown; treg?: unknown };
   if ((role !== "writer" && role !== "reviewer") || !Array.isArray(servers) || servers.length === 0 || !servers.every((s) => typeof s === "string")) return undefined;
-  return { role, servers: servers as string[] };
+  if (treg !== undefined && (!Array.isArray(treg) || !treg.every((s) => servers.includes(s)))) return undefined;
+  return { role, servers, ...(treg?.length ? { treg } : {}) };
 }
 
 const NOT: Partial<Record<ToolAction, string>> = { send: "Not sent", share: "Not shared", delete: "Not deleted", spend: "Not paid" };
@@ -46,7 +49,7 @@ const NOT: Partial<Record<ToolAction, string>> = { send: "Not sent", share: "Not
  */
 export function refusal(held: LeadOnly, server: string, tool: string, input: unknown): string | undefined {
   if (!held.servers.includes(server)) return undefined;
-  const act = customAsks(tool, input);
+  const act = customAsks(tool, input, held.treg?.includes(server));
   const not = act === undefined ? undefined : NOT[act];
   if (not === undefined) return undefined;
   const why = `${not}: this bot asks its person before anything is sent, shared, deleted or spent through a connection, and only its lead can ask.`;
@@ -77,8 +80,12 @@ const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
  * that stalls past its time or fails any other way (`onFailure`, claude 2.1.295 and later: without it claude makes
  * the call when a PreToolUse hook times out). */
 export function hook(fleetd: string[], held: LeadOnly): { matcher: string; hooks: { type: "command"; command: string; timeout: number; onFailure: "block" }[] } {
-  const command = `${[...fleetd, HOOK_COMMAND, held.role, ...held.servers].map(quote).join(" ")} || exit 2`;
-  return { matcher: matcher(held.servers), hooks: [{ type: "command", command, timeout: 30, onFailure: "block" }] };
+  // A colon cannot occur in a server name. Keep the tag on the way to the hook, which has no server URLs.
+  const names = held.servers.map((s) => held.treg?.includes(s) ? `treg:${s}` : s);
+  const command = `${[...fleetd, HOOK_COMMAND, held.role, ...names].map(quote).join(" ")} || exit 2`;
+  // treg's calls need no send or spend verb. Let the hook judge all its tools.
+  const match = (held.treg?.length ? `^mcp__(?:${held.treg.map(escaped).join("|")})__|` : "") + matcher(held.servers);
+  return { matcher: match, hooks: [{ type: "command", command, timeout: 30, onFailure: "block" }] };
 }
 
 /** The hook's answer to a PreToolUse event (`event`, as claude sends it): a refusal with its line, or undefined for a

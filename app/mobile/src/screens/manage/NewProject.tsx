@@ -17,6 +17,7 @@ import { Button } from "../../ui/Button";
 import { haptics } from "../../ui/haptics";
 import { Icon } from "../../ui/Icon";
 import { ListRow, ListSection } from "../../ui/List";
+import { useBeside } from "../../ui/pane";
 import { createCall, discover, setWhoMerges } from "./api";
 import { closeThenOpen } from "./arrival";
 import { createRefusal, machineName, mergesRefused, NOT_CONNECTED, onlineNow, refusalNow } from "./model";
@@ -34,6 +35,7 @@ export function NewProject({ navigation }: Props) {
   const t = useTheme();
   const session = useSession();
   const { paired } = useHubMeta();
+  const beside = useBeside();
   const slice = useHubSelect((s) => ({ machines: s.machines, projects: s.projects, live: s.hub.phase === "live" }), shallowEqual);
   const machines = slice?.machines ?? EMPTY_MACHINES;
   const projects = slice?.projects;
@@ -117,7 +119,7 @@ export function NewProject({ navigation }: Props) {
   // The bar's ✓ is set once per phase, so it calls Create as it is now: with the field's text, the repos and the name typed since.
   const createNow = useRef(create);
   createNow.current = create;
-  const openChat = (key: string) => closeThenOpen(navigation, key);
+  const openChat = (key: string) => closeThenOpen(navigation, key, beside?.open);
   const phase = s.phase;
   // Made with nothing to add, or all of it added at once: its chat opens.
   const done = phase.kind === "made" && s.jobs.every((j) => j.state.t === "added") ? keyOf(phase.bot.project) : undefined;

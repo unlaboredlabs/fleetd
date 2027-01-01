@@ -2,6 +2,7 @@
 // and GitHub's squash creates a different commit on main. Keep the two SHAs for the assertions.
 import { checkResult } from "fleetd/fakes/train";
 import { join } from "node:path";
+import type { OwnGit } from "../../src/train/own_git.ts";
 import type { Pull, TrainGithub } from "../../src/train/host.ts";
 import { GithubError } from "../../src/github/index.ts";
 import { waiting } from "./standin.ts";
@@ -18,10 +19,11 @@ async function run(args: string[], env: Record<string, string> = {}, stdin?: str
   return { code, out: out.trimEnd(), err };
 }
 
-type Opened = { number: number; branch: string; base: string; title: string; body: string; labels: Set<string>; closed: boolean; mergedSha?: string; /** Its head, kept once its branch is gone. */ head: string; createdMs: number };
+type Opened = { number: number; branch: string; base: string; title: string; body: string; draft: boolean; closeNote?: string; labels: Set<string>; closed: boolean; closedMs?: number; mergedSha?: string; /** Its head, kept once its branch is gone. */ head: string; createdMs: number };
 type Check = { atMs: number; doneMs: number; result: "success" | "failure" | "skipped" };
 
 export class GitStandin {
+  readonly landedAt = new Map<string, number>();
   readonly tested = new Map<string, string>();
   private readonly bare: string;
   readonly pulls = new Map<number, Opened>();
@@ -94,14 +96,20 @@ export class GitStandin {
   }
   private green(sha: string): boolean {
     const check = this.checks.get(sha);
-    if (!check || this.now() < check.doneMs) return !this.requires.includes("check");
-    return check.result !== "failure";
+    return !this.requires.includes("check") || (!!check && this.now() >= check.doneMs && check.result !== "failure");
+  }
+  /** Verify all expected tips and move the refs in one git transaction, like GitHub updateRefs. */
+  private async updateRefs(...commands: string[]): Promise<void> {
+    const r = await run(["--git-dir", this.bare, "update-ref", "--stdin"], {}, commands.join("\n") + "\n");
+    if (r.code !== 0) throw new GithubError(`GitHub refused: Reference update failed: ${r.err}`, 200);
   }
   /** A push of `branch`, whose head's check starts where one runs on it. */
   async push(branch: string, sha: string): Promise<void> {
-    const before = await this.tip(branch);
+    await this.point(branch, sha, await this.tip(branch));
+  }
+  private async point(branch: string, sha: string, before?: string): Promise<void> {
+    await this.updateRefs(before ? `update refs/heads/${branch} ${sha} ${before}` : `create refs/heads/${branch} ${sha}`);
     this.pushed.unshift({ sha, at: this.now(), branch, ...(before ? { before } : {}) });
-    await this.set(branch, sha);
     if (branch.startsWith("fleetd/land/") || [...this.pulls.values()].some((p) => !p.closed && p.branch === branch)) await this.start(sha);
   }
 
@@ -114,11 +122,13 @@ export class GitStandin {
     const p = this.opened(n);
     if (!p.closed) p.head = await this.at(p.branch);
     const { head } = p;
-    const base = await this.at(p.base);
-    const clean = p.closed || (await this.merged(base, head)) !== undefined;
+    // A stacked PR still names its base when the train reads it after the parent branch disappeared.
+    const base = await this.tip(p.base);
+    const clean = p.closed || (base !== undefined && (await this.merged(base, head)) !== undefined);
     return {
-      number: n, state: p.closed ? "closed" : "open", merged: p.mergedSha !== undefined, draft: false, title: p.title, body: p.body, node_id: `PR_${n}`,
-      mergeable: clean, mergeable_state: clean ? "clean" : "dirty", labels: [...p.labels].map((name) => ({ name })), merge_commit_sha: p.mergedSha ?? null, created_at: new Date(p.createdMs).toISOString(),
+      number: n, state: p.closed ? "closed" : "open", merged: p.mergedSha !== undefined, draft: p.draft, title: p.title, body: p.body, node_id: `PR_${n}`,
+      mergeable: clean, mergeable_state: !base ? "unknown" : clean ? "clean" : "dirty", labels: [...p.labels].map((name) => ({ name })), merge_commit_sha: p.mergedSha ?? null, created_at: new Date(p.createdMs).toISOString(),
+      ...(p.closedMs === undefined ? {} : { closed_at: new Date(p.closedMs).toISOString() }),
       head: { ref: p.branch, sha: head, repo: { full_name: this.repo } }, base: { ref: p.base, repo: { default_branch: "main" } },
     };
   }
@@ -134,7 +144,11 @@ export class GitStandin {
     checks: async (_s, _t, _r, sha) => {
       const c = this.checks.get(sha);
       const done = c !== undefined && this.now() >= c.doneMs;
-      return { runs: c ? [{ id: 1, name: "check", status: done ? "completed" : "in_progress", conclusion: done ? c.result : null, started_at: new Date(c.atMs).toISOString() }] : [], statuses: [] };
+      return { runs: c ? [{
+        id: 1, name: "check", status: done ? "completed" : "in_progress", conclusion: done ? c.result : null,
+        started_at: new Date(c.atMs).toISOString(),
+        completed_at: done ? new Date(c.doneMs).toISOString() : null,
+      }] : [], statuses: [] };
     },
     required: async () => ({ names: this.requires, complete: true }),
     workflowFiles: async () => this.workflows,
@@ -179,6 +193,7 @@ export class GitStandin {
       if (tree === undefined) throw new GithubError("GitHub refused (405): Pull Request is not mergeable", 405);
       p.mergedSha = await this.git("commit-tree", tree, "-p", base, "-m", message ? `${message.title}\n\n${message.body}` : `${p.title} (#${n})`);
       p.closed = true;
+      p.closedMs = this.now();
       this.tested.set(p.mergedSha, head);
       await this.set(p.base, p.mergedSha);
       return p.mergedSha;
@@ -197,17 +212,43 @@ export class GitStandin {
       await this.set(branch, made);
       return { kind: "merged", sha: made };
     },
-    openPull: async (_s, _t, _r, branch, base, title, body) => {
+    openPull: async (_s, _t, _r, branch, base, title, body, draft = false) => {
       const number = this.next++;
       const head = await this.at(branch);
-      this.pulls.set(number, { number, branch, base, title, body, labels: new Set(), closed: false, head, createdMs: this.now() });
+      this.pulls.set(number, { number, branch, base, title, body, draft, labels: new Set(), closed: false, head, createdMs: this.now() });
       await this.start(head);
       return number;
     },
-    close: async (_s, _t, _r, n) => void (this.opened(n).closed = true),
+    close: async (_s, _t, _r, n, closeNote) => void Object.assign(this.opened(n), { closeNote, closed: true, closedMs: this.now() }),
+    reopen: async (_s, _t, _r, n) => {
+      const p = this.opened(n);
+      if (p.mergedSha) throw new GithubError("Already merged", 422);
+      p.head = await this.at(p.branch);
+      p.closed = false;
+      delete p.closedMs;
+      await this.start(p.head);
+    },
+    retarget: async (_s, _t, _r, n, base) => void (this.opened(n).base = base),
   };
 
   private async files(base: string, sha: string) {
     return (await this.git("diff", "--name-status", `${base}...${sha}`)).split("\n").filter(Boolean).map((l) => ({ path: l.split("\t")[1]!, status: l.startsWith("A") ? "added" : "modified" }));
   }
+
+  beforeAdvance?: () => void | Promise<unknown>;
+  readonly own: OwnGit = {
+    defaultBranch: async () => "main",
+    make: (_s, _t, _r, { tree, parent, message }) => this.git("commit-tree", tree, "-p", parent, "-m", message),
+    point: (_s, _t, _r, branch, sha, before) => this.point(branch, sha, before),
+    drop: (_s, _t, _r, branch, sha) => this.updateRefs(`delete refs/heads/${branch} ${sha}`),
+    files: (_s, _t, _r, base, sha) => this.files(base, sha),
+    advance: async (_s, _t, _r, branch, from, to, writer, beforeWrite) => {
+      if (!(await this.contains(from, to))) throw new GithubError("GitHub refused: Reference update failed: not a fast forward", 200);
+      if (!this.green(to)) throw new GithubError('GitHub refused: Repository rule violations found\n\nRequired status check "check" is expected.', 200);
+      await beforeWrite();
+      await this.beforeAdvance?.();
+      await this.updateRefs(`verify refs/heads/${writer.branch} ${writer.tip}`, `update refs/heads/${branch} ${to} ${from}`);
+      this.landedAt.set(to, this.now());
+    },
+  };
 }

@@ -34,16 +34,19 @@ import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { concat } from "../../shared/bytes.ts";
 import { BASE, HOME, keepsHome, TMP, under } from "../../shared/managed/files.ts";
+import { CHECKOUTS_MOST } from "../../shared/managed/parts.ts";
 import { ID, PROTOCOL } from "../../shared/managed/wire.ts";
 import { tryLock } from "../../node/flock.ts";
 import { BOX_DIR } from "../../node/sandbox/remote/box_dir.ts";
 import { BOX_ENV } from "../vm/pair.ts";
 import { CONTAINERS } from "./containers.ts";
 import { Leaf } from "./leaf.ts";
-import { Place } from "./place.ts";
+import { closeQuietly, folderBeneath, O_PATH, self } from "./libc.ts";
+import { type Options, Place } from "./place.ts";
 import { type Launch, launchHere } from "./run.ts";
 import { onSocket } from "./socket.ts";
 import { busy, hasRecord, Lost } from "./state.ts";
+import { User } from "./user.ts";
 
 /** What differs between a computer and a test. */
 export type Parts = {
@@ -59,10 +62,13 @@ export type Parts = {
   tmp: boolean;
   /** Where the system names what everyone's session on it has: one NAME=value a line. */
   system: string;
+  /** Whether to default pnpm to copies in the command user's config. */
+  pnpmCopy?: boolean;
 };
 
+export const COMPUTER_STAYS = "holds too much for all of it to come along, so these stay on the computer. A command that names one runs there. If the computer is lost, these are gone";
 const CGROUPS = "/sys/fs/cgroup";
-export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(under(work, [HOME]) ? realpathSync(HOME) : mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment" });
+export const computer = (self: string[]): Parts => ({ self, cgroup: join(CGROUPS, "fleetd-commands"), dir: (work) => join(under(work, [HOME]) ? realpathSync(HOME) : mountOf(work, readFileSync("/proc/self/mountinfo", "utf8")), ".fleetd-commands"), root: true, tmp: true, system: "/etc/environment", pnpmCopy: true });
 /** Starts the rest of the words where the folder $0 is /tmp, but for fleetd's own there ($1), which stays the machine's, and
  * the folder $2 is /var/tmp. */
 const OVER_TMP = `/usr/bin/mkdir -p "$1" "$0/\${1##*/}" && /usr/bin/mount --bind "$1" "$0/\${1##*/}" && /usr/bin/mount --rbind "$0" ${TMP} && /usr/bin/mount --bind "$2" /var/tmp && shift 2 && exec "$@"`;
@@ -174,7 +180,14 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     if (helper.running()) {
       const now = await hear();
       if (now?.disk === disk && now.work === work && "port" in now.line && helper.running()) {
-        if ((now.protocol ?? 1) === PROTOCOL) return now.line;
+        if ((now.protocol ?? 1) === PROTOCOL) {
+          // A helper started before the update keeps running. Supply its home defaults here too.
+          if (parts.pnpmCopy) {
+            const { uid, gid } = statSync(work);
+            prepareCommands(uid, gid, work, parts);
+          }
+          return now.line;
+        }
         if (!existsSync(other)) writeFileSync(other, "");
         const waits = Date.now() - statSync(other).mtimeMs < OTHER_MS;
         if (waits && busy(join(dir, "disks", disk, "state/state.sqlite"))) return { error: "a command still runs under another release of fleetd" };
@@ -199,8 +212,14 @@ async function call(disk: string, work: string, dir: string, parts: Parts): Prom
     const over = tmp ? ["/usr/bin/unshare", "--mount", "--propagation", "private", "/bin/sh", "-c", OVER_TMP, tmpOf(own), BOX_DIR, varTmpOf(own)] : [];
     const log = openSync(join(dir, "log"), "w", 0o600);
     // It is in its cgroup before it is this program: from then on that is what says whether it runs.
-    const child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
-    closeSync(log);
+    let child: Bun.Subprocess<"ignore", "pipe", number>;
+    try {
+      // Bun rewrites its C headers on each start. Keep them out of the agent's synced /tmp.
+      const env = tmp ? { ...process.env, TMPDIR: own } : undefined;
+      child = Bun.spawn(["/bin/sh", "-c", 'echo 0 > "$0/cgroup.procs" && echo in && exec "$@" >&2', helper.dir, ...over, ...parts.self, "keep", "--disk", disk, "--work", work], { cwd: "/", env, stdin: "ignore", stdout: "pipe", stderr: log, detached: true });
+    } finally {
+      closeSync(log);
+    }
     const started = await new Response(child.stdout).text();
     // Only now: this process waits for nothing that is let go of, and would end here without a word.
     child.unref();
@@ -222,7 +241,11 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     renameSync(`${file}.new`, file);
   };
   // One that a call started and didn't live to see may still be on its way in: the first of two stays.
-  if (!tryLock(openSync(join(dir, "running"), "a", 0o600))) return 0;
+  const running = openSync(join(dir, "running"), "a", 0o600);
+  if (!tryLock(running)) {
+    closeSync(running);
+    return 0;
+  }
   try {
     const commands = join(parts.cgroup, "run");
     mkdirSync(commands, { recursive: true });
@@ -237,27 +260,48 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
     mkdirSync(own, { recursive: true, mode: 0o700 });
     const output = join(dir, "output");
     const { uid, gid } = statSync(real);
-    const place = await Place.open({
+    const placeOptions: Options = {
       disk,
       base: BASE,
       state: join(own, "state"),
       files: [{ path: work, dir: real }, ...(existsSync(tmpOf(own)) ? [{ path: TMP, dir: tmpOf(own) }] : []), ...(keepsHome(work) ? [{ path: HOME, dir: realpathSync(HOME) }] : [])],
-      stays: "holds too much for all of it to come along, so these stay on the computer, and a command that names one runs there",
+      // Leave half an 8 GiB box for the filesystem, the program and new work. The computer doesn't know the box's size.
+      workMost: CHECKOUTS_MOST,
+      stays: COMPUTER_STAYS,
       rested: join(dir, "commands-rested"),
       cgroup: commands,
       containers: CONTAINERS,
       output: { path: output, dir: output },
-      // Here everything comes back.
+      // No per-command limit on the files that go along.
       returnBytes: Number.POSITIVE_INFINITY,
-      launch: as(uid, gid, work, parts),
+      launch: prepareCommands(uid, gid, work, parts),
       ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),
-    });
+    };
+    let place = await Place.open(placeOptions);
+    let reopening: Promise<Place> | undefined;
+    let stopping = false;
+    const currentPlace = (): Place | Promise<Place> => {
+      if (!place.closed) return place;
+      return (reopening ??= (async () => {
+        await place.close();
+        if (stopping) throw new Error("stopping");
+        const next = await Place.open(placeOptions);
+        if (stopping) {
+          await next.close();
+          throw new Error("stopping");
+        }
+        return (place = next);
+      })().finally(() => {
+        reopening = undefined;
+      }));
+    };
     const key = Buffer.from(crypto.randomUUID());
-    const server = createServer((socket) => greet(socket, key, place));
+    const server = createServer((socket) => greet(socket, key, currentPlace));
     // The disk is good for the next one only when it is closed.
     const stop = () => {
+      stopping = true;
       server.close();
-      void place.close().finally(() => process.exit(0));
+      void (reopening?.catch(() => {}) ?? Promise.resolve()).then(() => place.close()).finally(() => process.exit(0));
     };
     process.once("SIGTERM", stop).once("SIGINT", stop);
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
@@ -271,7 +315,7 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
 }
 
 /** Hands on a connection that begins with the key. Every other one is closed, without a word. */
-function greet(socket: Socket, key: Buffer, place: Place): void {
+export function greet(socket: Socket, key: Buffer, currentPlace: () => Place | Promise<Place>): void {
   let head = new Uint8Array(0) as Uint8Array;
   const late = setTimeout(() => socket.destroy(), KEY_MS);
   const read = (chunk: Uint8Array) => {
@@ -281,7 +325,19 @@ function greet(socket: Socket, key: Buffer, place: Place): void {
     clearTimeout(late);
     socket.off("data", read);
     if (end !== key.length || !timingSafeEqual(head.subarray(0, end), key)) return void socket.destroy();
-    place.join(onSocket(socket, head.subarray(end + 1)));
+    const rest = head.subarray(end + 1);
+    const ready = currentPlace();
+    if (ready instanceof Place) return ready.join(onSocket(socket, rest));
+    socket.pause();
+    void ready.then(
+      (place) => {
+        if (!socket.destroyed) {
+          place.join(onSocket(socket, rest));
+          if (!rest.length) socket.resume();
+        }
+      },
+      () => socket.destroy(),
+    );
   };
   socket.setNoDelay(true);
   socket.on("error", () => {}).on("close", () => clearTimeout(late)).on("data", read);
@@ -300,7 +356,7 @@ function named(file: string): Record<string, string> {
  * says where Rust, say, keeps its toolchains, and its folders come after ours in PATH. What the command came with stands
  * over both, and the image's variables over all, as in any session here. With `parts.root` as the user, too: what is
  * root's until then is found by its full path, never on the command's own. */
-function as(uid: number, gid: number, work: string, { root, system }: Parts): Launch {
+function prepareCommands(uid: number, gid: number, work: string, { root, system, pnpmCopy }: Parts): Launch {
   const user = readFileSync("/etc/passwd", "utf8").split("\n").map((line) => line.split(":")).find((row) => row[2] === String(uid));
   if (!user) throw new Error(`the work folder is of user ${uid}, whom this computer does not know`);
   // A session's home on a computer of ours, which needn't be its user's own.
@@ -308,9 +364,51 @@ function as(uid: number, gid: number, work: string, { root, system }: Parts): La
   const path = new Set([...BOX_ENV.PATH.split(":"), ...(its.PATH ?? "").split(":").filter((folder) => folder.startsWith("/"))]);
   const own = { ...its, ...BOX_ENV, PATH: [...path].join(":"), HOME: under(work, [HOME]) ? HOME : user[5]!, USER: user[0]!, LOGNAME: user[0]! };
   const image = named(IMAGE_ENV);
+  const owner = pnpmCopy && root ? new User({ uid, gid }) : undefined;
+  const prepare = (env: Record<string, string>) => {
+    const write = () => pnpmDefaults(work, env);
+    if (owner) owner.as(write);
+    else write();
+  };
+  if (pnpmCopy) prepare({ ...own, ...image });
   return ({ argv, env, cwd, tty }, leaf) => {
     const all = { ...own, ...env, ...image };
+    if (pnpmCopy && ("XDG_CONFIG_HOME" in env || "HOME" in env)) prepare(all);
     if (!root) return launchHere({ argv, env: all, cwd, tty }, leaf);
     return launchHere({ argv: [...(tty ? ["/usr/bin/setsid", "-c"] : []), "/usr/bin/setpriv", `--reuid=${uid}`, `--regid=${gid}`, "--init-groups", "--", ...argv], env: all, cwd, tty: false }, leaf);
   };
+}
+
+/** A computer's disk can return on a FUSE layer after a long rest, where unlinking thousands of names for one
+ * file is slow. User settings (rc through pnpm 10, config.yaml since 11) yield to the project and CLI, unlike
+ * environment variables. */
+function pnpmDefaults(work: string, env: Record<string, string>): void {
+  const dir = join(env.XDG_CONFIG_HOME || join(env.HOME!, ".config"), "pnpm");
+  if (!dir.startsWith("/") || under(dir, [work])) return;
+  let fd: number | undefined;
+  try {
+    // Hold each parent while making its child. Neither a directory nor a file may lead through a symlink.
+    fd = openSync("/", O_PATH);
+    for (const name of dir.slice(1).split("/")) {
+      let child = folderBeneath(fd, name);
+      if (child === undefined) {
+        mkdirSync(join(self(fd), name), { mode: 0o700 });
+        child = folderBeneath(fd, name);
+        if (child === undefined) return;
+      }
+      closeQuietly(fd);
+      fd = child;
+    }
+    for (const [file, text] of [["rc", "package-import-method=copy\n"], ["config.yaml", "packageImportMethod: copy\n"]] as const) {
+      try {
+        writeFileSync(join(self(fd), file), text, { flag: "wx", mode: 0o600 });
+      } catch {
+        // Leave any existing file alone, including settings made with pnpm config set.
+      }
+    }
+  } catch {
+    // An unwritable config directory must not prevent a command from starting.
+  } finally {
+    closeQuietly(fd);
+  }
 }

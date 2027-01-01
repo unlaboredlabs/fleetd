@@ -20,7 +20,7 @@ type Reads = Exclude<HandedOn, "diff" | "workflowRun" | "pull" | "openPulls" | "
 /** The train's methods a client answers as they stand. */
 const SAME = [
   "reviewDecision", "branchSha", "recentCommits", "recentPulls", "range", "contains", "commit", "addedFiles", "pullFiles", "fileNames",
-  "createBranch", "deleteBranch", "mergeInto", "close", "rerunJob", "rerunRun", "workflowFiles", "headPush", "pushes",
+  "createBranch", "deleteBranch", "mergeInto", "close", "reopen", "rerunJob", "rerunRun", "workflowFiles", "headPush", "pushes",
   "pushedFiles", "pullEvents", "createLabel", "addLabel", "removeLabel", "labelledPulls", "defaultBranch",
   "rerunFailedJobs", "scheduledRuns", "runJobs", "commitsSince", "compare", "history", "commitFiles", "revertPull",
   "turnOffStrict",
@@ -196,7 +196,7 @@ const train: TrainGithub = {
   headRuns: (service, team, repo, sha) => on(service, team, repo, (client) => client.shaRuns(repo, sha)),
   // Asked only of a batch's runs, and these hosts have no batches.
   cancelRun: async () => UNSUPPORTED,
-  openPull: (service, team, repo, head, base, title, body) => on(service, team, repo, (client) => client.openPull(repo, head, base, title, body, false)),
+  openPull: (service, team, repo, head, base, title, body, draft = false) => on(service, team, repo, (client) => client.openPull(repo, head, base, title, body, draft)),
   openPulls: (service, team, repo) =>
     on(service, team, repo, async (client) =>
       (await client.openPulls(repo)).map((p): Pull => ({

@@ -138,9 +138,10 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
     const origin = program.command(argv);
     const epoch = ops.epoch;
     let closed = false;
+    let terminated = false;
     const start = async () => {
       const hooked = await differs(box, cwd, origin.command);
-      if (closed || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
+      if (closed || terminated || ops.stopping || ops.epoch !== epoch || !box.program.alive()) {
         if (!closed) answer.exit(130);
         return;
       }
@@ -160,6 +161,8 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
         (fd, bytes) => { if (!closed) fd === 1 ? answer.out(bytes) : answer.err(bytes); });
     };
     const begun = start().catch(() => { if (!closed) answer.exit(125); });
+    // Claude may ask its model about the timeout before the shell's signal reaches this door.
+    if (origin.command) program.waiting?.(origin.command, begun.then(pipe => pipe ? pipe.cancelled : terminated));
     void begun.then(async pipe => {
       if (!pipe) return;
       const end = await pipe.end;
@@ -177,6 +180,7 @@ export function handler(box: Box, program: Program, ops: Operations, refused: (p
       end: () => write(new Uint8Array(), true),
       async signal(number) {
         const name = Object.entries(constants.signals).find(([, n]) => n === number)?.[0];
+        if (name === "SIGTERM") terminated = true;
         const pipe = await begun;
         if (name && pipe) pipe.signal(name);
       },

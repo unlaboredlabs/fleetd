@@ -1681,7 +1681,7 @@ export type AskBlock = {
    * A service fleetd connects: the card has its Connect button instead of choices. Once a person connects it
    * the card says so and the lead is woken; no answer is sent.
    */
-  connect?: "github" | "google" | "notion" | "paper";
+  connect?: "github" | "google" | "notion" | "paper" | "context" | "treg";
   options?: string[];
   question: string;
   /** With `connect: "github"`, the repository the bot waits for: the card is done once GitHub reaches it. */
@@ -2974,6 +2974,16 @@ export type ChangeStateData = {
   workstreamId?: WorkstreamId;
 };
 
+/** `change.thread`: a comment, reply, resolve or reopen on a change's threads. */
+export type ChangeThreadEventData = {
+  action: "commented" | "replied" | "resolved" | "reopened";
+  by?: ChangeWho;
+  commentId?: string;
+  prNumber: number;
+  repo: GitRepo;
+  threadId: string;
+};
+
 export type ChangesListInput = {
   limit?: number;
   projectRef?: ProjectRef;
@@ -3919,6 +3929,7 @@ export type ChecksState = KnownChecksState | (string & {});
 
 export type ChecksSummary = {
   failed: number;
+  notRun?: number;
   passed: number;
   pending: number;
   state: ChecksState;
@@ -5659,6 +5670,7 @@ export type KnownHubEventType =
   | "plan.changed"
   | "plan.verified"
   | "change.state"
+  | "change.thread"
   | "ci.main"
   | "source.stale"
   | "source.fresh"
@@ -8886,8 +8898,8 @@ export type ChangeThread = {
   side?: "old" | "new";
   /** Its line is gone from the diff. */
   outdated?: boolean;
-  /** Absent while it is open; an open one of a person holds the change. */
-  resolved?: { at: Timestamp; by: ChangeWho };
+  /** Absent while it is open; an open one of a person holds the change. `at` is absent when the host does not report when it was resolved. */
+  resolved?: { at?: Timestamp; by: ChangeWho };
   /** Oldest first. */
   comments: ChangeComment[];
 };
@@ -9009,6 +9021,8 @@ export type PrFilesOutput = {
 export type PrGetInput = {
   number: number;
   repo: GitRepo;
+  /** Include the change's threads and comments (reads GitHub for a PR when true). */
+  threads?: boolean;
 };
 
 export type PrGetOutput = {
@@ -9038,10 +9052,10 @@ export type PrGetOutput = {
   truncated?: boolean;
 };
 
-export type KnownPrHeldFor = "person" | "hold" | "approval" | "review";
+export type KnownPrHeldFor = "person" | "hold" | "approval" | "review" | "rules";
 /**
  * Who a PR the merge train leaves alone waits for: a person to merge it (its bot's Who merges
- * and risk rules), its `hold` label to come off, a person's approval its base requires, or a review limit choice
+ * and risk rules), its `hold` label to come off, an approval, its base's rules, or a review limit choice
  * (`review_choose`). KnownPrHeldFor, or a value from a newer hub.
  */
 export type PrHeldFor = KnownPrHeldFor | (string & {});
@@ -9141,6 +9155,46 @@ export type PrCouncil = {
   verdict: PrCouncilVerdict;
 };
 
+export type PrCommentInput = {
+  /** Idempotency key: a retried call with the same id returns the posted comment without posting twice. */
+  clientRequestId?: string;
+  /** Head of the displayed diff when starting a line comment on a fleetd change. */
+  headSha?: CommitSha;
+  /** Last (or only) line of the comment on `path`. */
+  line?: number;
+  number: number;
+  /** Repo-relative file path for a line or range comment; omit for a general comment or a reply. */
+  path?: string;
+  /** Thread id to reply to; omit for a new comment. */
+  replyTo?: string;
+  repo: GitRepo;
+  /** Side of the diff `line` counts on; absent: new. */
+  side?: "old" | "new";
+  /** First line of a multi-line comment on `path`; `line` is the last. */
+  startLine?: number;
+  text: string;
+};
+
+export type PrCommentOutput = {
+  comment: ChangeComment;
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
+};
+
+export type PrThreadResolveInput = {
+  number: number;
+  repo: GitRepo;
+  resolved: boolean;
+  thread: string;
+};
+
+export type PrThreadResolveOutput = {
+  next?: string;
+  thread: ChangeThread;
+  truncated?: boolean;
+};
+
 /** A person merges a PR that waits for one (`PrQueue.canMerge`): the merge train does it for them, with every check it makes. */
 export type PrMergeInput = {
   number: number;
@@ -9151,6 +9205,46 @@ export type PrMergeOutput = {
   asked: true;
   next?: string;
   truncated?: boolean;
+};
+
+export type PrHoldInput = {
+  number: number;
+  repo: GitRepo;
+  hold: boolean;
+  why?: string;
+};
+
+export type PrHoldOutput = {
+  ok: boolean;
+};
+
+export type PrWithdrawInput = {
+  number: number;
+  repo: GitRepo;
+  why?: string;
+};
+
+export type PrWithdrawOutput = {
+  ok: boolean;
+};
+
+export type PrUndoInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrUndoOutput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrOpenOnHostInput = {
+  number: number;
+  repo: GitRepo;
+};
+
+export type PrOpenOnHostOutput = {
+  url: GitPrUrl;
 };
 
 export type PrPriorityInput = {
@@ -9238,7 +9332,7 @@ export type PrQueue = {
   /** It is reviewed, its checks pass and it waits only for a person to merge it, who the caller is: `pr_merge` does. Absent on older hubs. */
   canMerge?: true;
   changeId: ChangeId;
-  /** Set while it is ready and the train leaves it for a person: it is then out of the line, with no position. */
+  /** Set while a hold keeps the change out of the line, with no position. */
   heldFor?: PrHeldFor;
   /** PRs waiting in the same line, none that waits for a person among them. */
   length: number;
@@ -9246,10 +9340,7 @@ export type PrQueue = {
   mergeRule?: string;
   /** 0-based place in the line; absent when not waiting in it, as for a PR that waits for a person. */
   position?: number;
-  /**
-   * Why it is held or was sent back: a conflict, failing check names, or the refusal's fix. A ready PR has one only
-   * while it waits for a person (its bot's Who merges, its `hold` label, an approval its base requires).
-   */
+  /** Why the change is on hold or was sent back, including any rule preventing it from landing. */
   reason?: string;
   state: ChangeState;
 };
@@ -15188,10 +15279,12 @@ export interface ToolMap {
   personal_computer_list: { input: PersonalComputerListInput; output: PersonalComputerListOutput };
   personal_computer_stop: { input: PersonalComputerStopInput; output: PersonalComputerStopOutput };
   phone_set: { input: PhoneSetInput; output: PhoneSetOutput };
+  pr_comment: { input: PrCommentInput; output: PrCommentOutput };
   pr_diff: { input: PrDiffInput; output: PrDiffOutput };
   pr_files: { input: PrFilesInput; output: PrFilesOutput };
   pr_get: { input: PrGetInput; output: PrGetOutput };
   pr_list: { input: PrListInput; output: PrListOutput };
+  pr_thread_resolve: { input: PrThreadResolveInput; output: PrThreadResolveOutput };
   profile_create: { input: ProfileCreateInput; output: ProfileCreateOutput };
   profile_delete: { input: ProfileDeleteInput; output: ProfileDeleteOutput };
   profile_update: { input: ProfileUpdateInput; output: ProfileUpdateOutput };
@@ -15226,6 +15319,10 @@ export interface ToolMap {
   project_stop: { input: ProjectStopInput; output: ProjectStopOutput };
   prompt_get: { input: PromptGetInput; output: PromptGetOutput };
   pr_merge: { input: PrMergeInput; output: PrMergeOutput };
+  pr_hold: { input: PrHoldInput; output: PrHoldOutput };
+  pr_withdraw: { input: PrWithdrawInput; output: PrWithdrawOutput };
+  pr_undo: { input: PrUndoInput; output: PrUndoOutput };
+  pr_open_on_host: { input: PrOpenOnHostInput; output: PrOpenOnHostOutput };
   pr_priority: { input: PrPriorityInput; output: PrPriorityOutput };
   prompt_set: { input: PromptSetInput; output: PromptSetOutput };
   push_badge: { input: PushBadgeInput; output: PushBadgeOutput };
@@ -15326,6 +15423,7 @@ export interface HubEventDataMap {
   "change.ready": TrainEventData;
   "change.refused": TrainEventData;
   "change.state": ChangeStateData;
+  "change.thread": ChangeThreadEventData;
   "chat.activity": ChatActivityEventData;
   "chat.mention": ChatMentionEventData;
   "chat.message": ChatMessageEventData;

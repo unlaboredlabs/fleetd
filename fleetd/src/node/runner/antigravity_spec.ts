@@ -57,7 +57,7 @@ export const ACP_ENV = "FLEETD_ACP";
 export const FILE_STORAGE: [string, string] = ["AGY_ACP_FORCE_FILE_STORAGE", "1"];
 
 /** The agy fleetd was tested with (what a box pins). */
-export const TESTED = "1.6.4";
+export const TESTED = "1.6.7";
 
 /** A profile's model that runs any model Antigravity offers (hub/projects/profiles.ts ANTIGRAVITY_MODELS lists the
  * Gemini ones): `antigravity/claude-opus-5-5`. */
@@ -69,7 +69,7 @@ export function agyModel(model: string): string | undefined {
   return model.startsWith("gemini-") ? model : undefined;
 }
 
-/** The thinking level of a profile's effort on its model, as agy's `thought_level` takes it: Gemini 4 Neon and Hydrogen
+/** The thinking level of a profile's effort on its model, as agy's `thought_level` takes it: Neon, Helium and Hydrogen
  * go up to `xhigh`, the rest to `high` (shared/efforts.ts); a level the model lacks runs the nearest below, where agy
  * would ignore it and run the model's default. */
 export const thinking = (model: string, effort: Effort) => effortOn(model, effort);
@@ -189,14 +189,16 @@ export function spec(o: {
   leadOnly?: LeadOnly;
 }): AcpSpec {
   const at = o.role === undefined ? undefined : compactAt(o.role);
+  const model = agyModel(o.model) ?? o.model;
   return {
     cwd: o.cwd,
     addDirs: o.addDirs,
     mcpServers: mcpServers(o.mcpConfig, o.leadOnly),
     ...(o.exactReview ? { exactReview: true as const } : {}),
     ...(o.systemPrompt ? { systemPrompt: o.systemPrompt } : {}),
-    model: agyModel(o.model) ?? o.model,
-    ...(o.role === "lead" || o.role === "assistant" ? { exactModel: true } : {}),
+    model,
+    // Helium is offered on Google sign-in but missing in key mode. Never run its workers on Neon by accident.
+    ...(o.role === "lead" || o.role === "assistant" || model === "gemini-helium" ? { exactModel: true } : {}),
     effort: o.exactReview ? o.effort : thinking(o.model, o.effort),
     ...(o.auth.kind === "key" ? { authMethod: "gemini-api-key" } : {}),
     approval: o.approval,

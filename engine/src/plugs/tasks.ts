@@ -7,6 +7,10 @@ import { plug } from "../plugs.ts";
 
 // ── fleetd's computers: agents' sessions that run on no machine of the team's ────────────────────────────────────
 
+/** A writer restarted in a new checkout can get these parts of its handoff there. Undefined to ask the old node. */
+export type HandoffWork = { workspace: string; commits: string; uncommitted: string };
+export const hostedHandoff = plug((_sessionId: string): HandoffWork | undefined => undefined);
+
 /** The newest whole reply of the session's agent, or the newest that ends with `ends`, where the service keeps every
  * message itself. Undefined for a session on a machine, whose own copy is read. */
 export const wholeReply = plug(async (_tx: Tx, _sessionId: string, _ends?: string): Promise<string | undefined> => undefined);

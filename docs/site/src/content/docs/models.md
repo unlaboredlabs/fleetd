@@ -84,6 +84,9 @@ routing variants aren't listed; add any of them by ID (below). Each model has a 
 models that are on show in the menus, in the lead's list of models, and under Auto. The newest Opus, Fable and Gemini
 Neon start on, as does each company's newest flagship (for OpenAI, the newest GPT Sol).
 
+Gemini Helium needs a Google sign-in that offers it. Antigravity 1.6.7 can't run Helium with a Gemini API key.
+If the workspace has a Gemini key, Auto and the model menus skip Helium even when someone has signed in.
+
 To use a model the list doesn't have, type its ID under **Add a model ID** and pick **Test and add**. When the
 workspace's key has a models list that names the ID as a chat model, fleetd adds it at once, with no paid call: Google's
 list says which models are chat models, and so does Anthropic's own. Otherwise (an image or embedding model, OpenAI's
@@ -186,6 +189,10 @@ Grok Build is included in [The X Subscription](https://docs.grok.com/build/agent
 subscription, check that your account has Grok Build access. You may need to link your accounts or switch plans.
 
 Pick **Grok 4.7** for a lead, writer or reviewer. To use **Grok 4.6**, open the row and switch it on first.
+**Grok 5 Beta** is also on by default when your workspace's xAI key lists it. It takes text and images,
+has a 576,000-token context window and offers low, medium (default), high and max reasoning.
+Choosing it is optional. Your existing picks stay the same.
+
 fleetd installs the official Grok Build CLI and lets it refresh your sign-in. Your work uses your subscription first.
 If you reach its usage limit, work can continue on a workspace key you're allowed to use. Otherwise fleetd tells you
 the limit was reached. Wait for usage to reset or check your plan in Grok Build. In the row's **⋯** menu an admin can

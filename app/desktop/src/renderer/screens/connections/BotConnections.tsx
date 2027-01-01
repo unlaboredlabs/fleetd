@@ -38,7 +38,7 @@ export function BotConnections({ projectRef }: { projectRef: { machineId: string
     <SettingsRow
       reveal="projects.mcp"
       title="Connections"
-      hint="Google, Paper, Notion, Tailscale and custom MCPs: what this bot's lead and agents can use."
+      hint="Services and MCP servers this bot's lead and agents can use."
       line={line}
       control={
         <Button size="sm" onClick={openConnections} data-opens="connections" {...preloadOnReach(ConnectionsSheet)}>

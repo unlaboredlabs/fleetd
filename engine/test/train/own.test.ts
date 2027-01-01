@@ -127,7 +127,16 @@ test("a retarget or a push invalidates a landing even if its preparation finishe
   const made = { sha: "a".repeat(40), tip: "t", base: "m" };
   await at((tx) => own.pushed(tx, repo, number, made.tip));
   await at((tx) => own.landing(tx, repo, number, "main", made));
-  await at((tx) => own.edit(tx, repo, number, { base: "next" }));
+  await at(async tx => {
+    const change = await own.trying(tx, repo, number, made.sha, []);
+    await own.advancing(tx, change!, "advance:unknown", 6);
+  });
+  await expect(at(tx => own.edit(tx, repo, number, { base: "next" }))).rejects.toThrow("confirmation");
+  expect(await at(tx => own.get(tx, repo, number))).toMatchObject({ base: "main", tried: [made.sha] });
+  await at(tx => own.refused(tx, repo, number, "advance:unknown"));
+  const moved = await at((tx) => own.edit(tx, repo, number, { base: "next" }));
+  expect(moved.tip).toBeUndefined();
+  expect(moved.tried).toEqual([]);
   expect(await at((tx) => own.trying(tx, repo, number, made.sha, []))).toBeUndefined();
   await expect(at((tx) => own.landing(tx, repo, number, "main", made))).rejects.toThrow("changed or closed");
   await at((tx) => own.pushed(tx, repo, number, "new"));

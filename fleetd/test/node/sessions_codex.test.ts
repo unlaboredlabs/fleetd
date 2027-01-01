@@ -95,6 +95,8 @@ test.skipIf(!real)("Astra lead and worker: real fleetd MCP Monitor wake, image, 
     const tools = requests[0]!.input.find((item: { type: string }) => item.type === "additional_tools").tools;
     expect(tools.length).toBeGreaterThan(0);
     expect(tools.map((t: { name: string }) => t.name)).not.toContain("spawn_agent");
+    const clock = tools.find((t: { name: string }) => t.name === "clock");
+    expect(clock?.tools.map((t: { name: string }) => t.name) ?? []).not.toContain("sleep");
     expect(JSON.stringify(requests[1]!.input)).toContain("call_1");
     const wake = await until("the Monitor's run", () => service.store.runs(sessionId).find((r) => r.id.includes("-monitor-") && r.endedAt));
     expect(wake.status).toBe("completed");

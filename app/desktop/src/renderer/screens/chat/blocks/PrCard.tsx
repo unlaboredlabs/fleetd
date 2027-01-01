@@ -2,11 +2,12 @@
 // same as the PR list: where it is on its way to main, its checks, its review, its size. Open shows it in the panel
 // beside the chat. One that is yours to merge has Merge first, the same button as on the PR's page. A review that stopped for a person puts its first choice
 // beside Open ("Split off the extra"); the others are on the PR's page.
-import { hostOf, pathOf } from "../../../../shared/gitHost";
+import { changeLabel, hostOf, isWebUrl, pathOf } from "../../../../shared/gitHost";
 import { GitPullRequest } from "lucide-react";
 import type { PrBlock, PrCouncilChoice } from "../../../../shared/contracts";
 import { useToolQuery } from "../../../src/data/react";
 import { Button, Text, Truncate } from "../../../ui";
+import { canAct } from "../../prs/changeCalls";
 import { MergeButton } from "../../prs/MergeButton";
 import { openExternal } from "../../prs/PrDetail";
 import { checksWord, reviewsShort, stat, stateLine } from "../../prs/words";
@@ -22,15 +23,18 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
   const got = useToolQuery("pr_get", { repo: pr.repo, number: pr.number });
   const row = got.data?.pr;
   const state = row === undefined ? undefined : stateLine(row);
-  const checks = row?.checks === undefined ? undefined : checksWord(row.checks, row);
+  const checks = row === undefined ? undefined : checksWord(row.checks, row, got.data?.checks, got.data?.record?.checks);
   const review = row === undefined ? undefined : reviewsShort(row);
   const needsYou = review?.tone === "needs-you";
   const council = councilOf(row);
   const choice = council === undefined ? undefined : primaryChoice(council);
-  const title = row?.title ?? pr.title ?? `Pull request ${String(pr.number)}`;
+  const label = changeLabel(pr.number);
+  const title = row?.title ?? pr.title ?? label;
   const size = got.data?.additions !== undefined && got.data.deletions !== undefined ? got.data : undefined;
   const project = useBlockProject();
-  const merge = row !== undefined && council?.verdict !== "needs-you" && row.queue?.canMerge === true;
+  const can = got.data?.can;
+  const merge = row !== undefined && (can !== undefined ? canAct(can, "merge") : council?.verdict !== "needs-you" && row.queue?.canMerge === true);
+  const hostUrl = row === undefined ? undefined : isWebUrl(row.hostPr?.url) ? row.hostPr.url : isWebUrl(row.url) ? row.url : undefined;
   return (
     <div className={b.card} data-block="pr">
       <div className={b.prTop}>
@@ -42,18 +46,18 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
             {title}
           </Truncate>
           <Text size="xs" tone="quiet" tabular>
-            {`${pathOf(pr.repo)} #${String(pr.number)}`}
+            {`${pathOf(pr.repo)} ${label}`}
           </Text>
         </span>
       </div>
       <div className={b.facts}>
         {got.isError && row === undefined ? (
           <Text size="xs" tone="quiet">
-            Couldn’t read this PR just now.
+            Couldn’t read this change just now.
           </Text>
         ) : row === undefined ? (
           <Text size="xs" tone="quiet">
-            Reading the PR…
+            Reading the change…
           </Text>
         ) : (
           // One quiet line: where it is, its checks, its review, its size, a dot between each. Only a failure takes a
@@ -75,15 +79,15 @@ export function PrCard({ pr, changes = false }: { pr: PrBlock; changes?: boolean
         )}
       </div>
       <div className={b.actions}>
-        {merge ? <MergeButton pr={row} /> : null}
+        {merge ? <MergeButton pr={row} canMerge={can !== undefined ? true : undefined} /> : null}
         {project !== undefined ? (
           <Button variant={choice === undefined && !merge ? "primary" : "secondary"} onClick={() => navigate(panelRoute(project, { tab: "prs", pr: { repo: pr.repo, number: pr.number } }))}>
             {changes ? "Open changes" : "Open"}
           </Button>
         ) : null}
         {row !== undefined && choice !== undefined ? <ChoiceButton repo={pr.repo} number={pr.number} choice={choice} /> : null}
-        {row !== undefined ? (
-          <Button variant="quiet" onClick={() => openExternal(row.url, pr.repo)}>
+        {hostUrl !== undefined ? (
+          <Button variant="quiet" onClick={() => openExternal(hostUrl, pr.repo)}>
             {hostOf(pr.repo).name}
           </Button>
         ) : null}

@@ -1,7 +1,5 @@
 import type { HubEvent, Task, ThreadRef, ThreadSummary } from "fleetd/contracts";
 import { modelAccountKey } from "fleetd/hub/claude_accounts/setup";
-import { launchIds } from "fleetd/hub/executor/launch_call";
-import { requestId } from "fleetd/hub/tasks/launch";
 import { switched } from "fleetd/hub/tasks/recovery";
 import { loginKey } from "fleetd/hub/usage/state";
 import type { Clock } from "fleetd/shared/clock";
@@ -32,7 +30,7 @@ export async function recoverCapacity(
   const on = thread.machineId;
   if (on === RUNNER_ID && (await heldSaid(tx) || await heldAt(tx, clock.now()) || await stoppedFor(tx, await whoseTask(tx, task)))) return false;
   const number = numberOf("T", task.taskId)!;
-  const [row] = await tx<{ team_id: string; capacity_switch: (CapacitySwitch & { instructions?: string }) | null }[]>`select team_id, capacity_switch from tasks where n = ${number} and model_chip is null`;
+  const [row] = await tx<{ team_id: string; capacity_switch: CapacitySwitch | null }[]>`select team_id, capacity_switch from tasks where n = ${number} and model_chip is null`;
   if (!row) return false;
   const chosen = await profiles.chosen(tx, clock, task.profile ?? "high");
   const current = { model: summary?.model ?? chosen.model, effort: summary?.effort ?? chosen.effort };
@@ -59,10 +57,7 @@ export async function recoverCapacity(
     return !usage.gate(login, clock.now()) && !usage.outOfCapacity(login, profile.model, clock.now());
   });
   if (!next) return false;
-  const run = (event.data as { runId?: string } | undefined)?.runId;
-  const input = run && run !== launchIds(on, requestId(task, [String(task.attempt)])).runId ? run : undefined;
-  const instructions = input ? undefined : row.capacity_switch?.instructions;
-  await tx`update tasks set capacity_switch = ${{ ...next, input, instructions }}::jsonb where n = ${number}`;
+  await tx`update tasks set capacity_switch = ${next}::jsonb where n = ${number}`;
   await change(tx, clock, (board) => [board.release(task.taskId), false]);
   const { parked: _parked, ...rest } = task;
   await queue(tx, clock, {

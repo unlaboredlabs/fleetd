@@ -205,6 +205,8 @@ test("a lead puts a personal writer's PR on the train for its starter, not a tea
   expect(await rows(id)).toHaveLength(0);
   await acting("p_alex");
   expect(await submit(102, { workstreamId: shared, taskId: "T1" })).toHaveProperty("change");
+  const [submitted] = await db.admin`select data from change_history where team_id = ${id} and number = 102`;
+  expect(submitted?.data).toMatchObject({ what: "written", who: { agent: { taskId: "T1" } } });
   expect(await rows(id)).toHaveLength(1);
   await db.admin`update people set removed_ms = 1 where team_id = ${id} and person_id = 'p_alex'`;
   expect(await refusal(submit(104, { workstreamId: personal }))).toMatchObject({ code: "forbidden", message: expect.stringContaining("no longer on this workspace") });

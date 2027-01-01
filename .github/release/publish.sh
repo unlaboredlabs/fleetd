@@ -47,17 +47,21 @@
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
 # builds and the desktop app's packages this run built), the Mac app's disk image, its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
+# Its files go up while CI still runs on the commit (WAIT_FOR_CI), into a draft: GitHub makes no tag for one and answers
+# 404 for its files to everyone who can't write here, and no list names the build, so nothing that updates can reach
+# it. Once CI passed, the draft becomes the release (a CI that failed deletes it) and nothing is left to send.
 # Then, at once, the build goes into rollout.json on edge (rollout.ts add), which names it: hubs take it from there ring
 # by ring, and which build edge's latest-*.yml and phone bundle offer is the rollout's, so a numbered build doesn't
 # upload them to edge. Its desktop feeds move right there (the app takes a build as soon as it is listed): before the
 # edge copy, the old pins' pruning and the nightly copy, which nothing on the desktop app's way reads, so the Mac's feed
-# no longer waits the 2 minutes they take.
+# no longer waits the 2 minutes they take. The first ring's self-check (first-ring.yml) starts there too.
 #
 # A call GitHub never answers is cut off and tried again (net.sh), and the whole ends within 6 minutes: until Dec 25 one
 # such call held a publish until its job's 10-minute limit, with the build listed and edge's copy half made.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
-# built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it).
+# built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it), WAIT_FOR_CI (true:
+# nothing goes out, a draft aside, before CI passed on the commit, wait-ci.sh).
 set -euo pipefail
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -223,6 +227,16 @@ jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' ch
 # put <tag> <file>...: the files on the release, side by side, none of them ever away or cut short under a download.
 put() { NET_BUDGET="$(net_left)" "$here/replace.sh" "$@"; }
 
+# green: returns once CI passed on the commit, and fails when it didn't. The wait takes none of the time the script has
+# for GitHub (net.sh counts SECONDS).
+green() {
+  [ "${WAIT_FOR_CI:-}" = true ] || return 0
+  local at="$SECONDS" rc=0
+  "$here/wait-ci.sh" || rc=$?
+  SECONDS="$at"
+  return "$rc"
+}
+
 # rolling <tag> <title> <notes> [keep]: points <tag> at this commit and makes its prerelease say so; with `keep`, an
 # existing release keeps its notes (edge's, once rollout.ts add wrote the rollout's there).
 rolling() {
@@ -276,16 +290,59 @@ if [ "$numbered" = true ]; then
     echo "::error::$own is already ${tagged%%[[:space:]]*}'s build, not $RELEASE_SHA's: a build number never goes to two builds (build-release.yml's plan)"
     exit 1
   fi
-  if ! gh release view "$own" >/dev/null 2>&1 &&
-    ! out="$(gh release create "$own" --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
-      --notes "fleetd $BUILD, built from main at $RELEASE_SHA." 2>&1)"; then
-    echo "$out" >&2
-    net "$here/overtaken.sh" "$RELEASE_SHA" "$out" || exit 1
-    # Nothing is up yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
+  # refused <answer>: ends the publish when GitHub won't have the build's release, with no draft of it left behind.
+  # Only what is a draft for sure goes: a release that is out may be listed, with its files being downloaded.
+  refused() {
+    echo "$1" >&2
+    if [ "$(gh release view "$own" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$own" --yes >/dev/null 2>&1 || true; fi
+    net "$here/overtaken.sh" "$RELEASE_SHA" "$1" || exit 1
+    # Nothing is out yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
     # and carries this change. Its number is still free.
     echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
     exit 0
+  }
+  # state: `draft` is true for a draft, false for a release that is out, and nothing when GitHub says there is none. Any
+  # other answer ends the publish, such as two at once: a try cut off after it answered (net.sh), and the next one's.
+  state() {
+    if draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
+      if [ "$draft" = true ] || [ "$draft" = false ]; then return 0; fi
+    elif grep -q "release not found" "$prev/own.err"; then
+      draft=""
+      return 0
+    fi
+    cat "$prev/own.err" >&2
+    echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
+    exit 1
+  }
+  state
+  # A draft has no tag, so with the tag there the build is out: gh says "not found" also when its read of one failed.
+  if [ -n "$tagged" ] && [ "$draft" != false ]; then
+    echo "::error::$own has its tag, but GitHub doesn't show its release as out, so nothing was published; run it again"
+    exit 1
   fi
+  # A draft of this number is what a run that was cut off left: it never took the number, so it may be another
+  # commit's, and it goes.
+  if [ "$draft" = true ]; then
+    gh release delete "$own" --yes
+    draft=""
+  fi
+  if [ -z "$draft" ]; then
+    out="$(gh release create "$own" --draft --prerelease --latest=false --target "$RELEASE_SHA" --title "fleetd $BUILD" \
+      --notes "fleetd $BUILD, built from main at $RELEASE_SHA." 2>&1)" || refused "$out"
+    # A draft is found through GitHub's search for it, which can lag its creation by a moment. Only what GitHub calls a
+    # draft is written to and deleted below: a create that was cut off counts as done once any release is there (net.sh).
+    for _ in 1 2 3 4 5; do
+      state
+      if [ -n "$draft" ]; then break; fi
+      sleep 2
+    done
+    if [ "$draft" != true ]; then
+      echo "::error::GitHub doesn't show $own as this run's draft, so nothing was published; run it again"
+      exit 1
+    fi
+  fi
+  # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
+  if [ "$draft" = false ]; then green; fi
   mine=()
   for pin in ${pins[@]+"${pins[@]}"}; do
     [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
@@ -294,9 +351,21 @@ if [ "$numbered" = true ]; then
   if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
   if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
   feeds=()
+  if [ "$draft" = true ]; then
+    if ! green; then
+      gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: the next build deletes it"
+      exit 1
+    fi
+    out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
+  fi
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
   BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" timeout -k 5 "$(net_left)" bun "$here/rollout.ts" add
+  # Checked from now on, beside the copies below. Refused, this run ends red, and its end starts the check instead.
+  unchecked=false
+  gh workflow run first-ring.yml -R "${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}" || unchecked=true
+else
+  green
 fi
 
 if [ "$CHANNEL" = edge ]; then
@@ -358,6 +427,10 @@ if [ "$CHANNEL" = edge ]; then
   edge_rc=0; nightly_rc=0
   wait "$edge_pid" || edge_rc=$?
   wait "$nightly_pid" || nightly_rc=$?
+  if [ "${unchecked:-false}" = true ]; then
+    echo "::error::$BUILD is out, and GitHub refused to start its self-check (first-ring.yml), which starts once this run has ended"
+    exit 1
+  fi
   [ "$edge_rc" -eq 0 ] && [ "$nightly_rc" -eq 0 ]
 else
   if ! gh release view "$tag" >/dev/null 2>&1 &&

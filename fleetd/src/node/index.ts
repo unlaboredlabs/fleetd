@@ -83,7 +83,7 @@ export const CAPABILITIES = [
   CAP.REPOS, CAP.DETACHED, CAP.PROJECT_SETTINGS, CAP.WORKTREE_SETUP, CAP.COMPUTER_IMAGE, CAP.CLAUDE_INSTALL, CAP.CLAUDE_LOGIN, CAP.ANTIGRAVITY_LOGIN, CAP.SELF_UPDATE, CAP.UPDATE_FETCH, CAP.PROJECT_ENV_COPY, CAP.ORDER_ENV, CAP.ALLOWED_ONLY, CAP.UPDATE_HOLD, CAP.UPDATE_BUILD,
   CAP.SESSION_SEAL, CAP.EXACT_REVIEW, CAP.EXACT_MODEL, CAP.PROFILE_NAMES, CAP.SYSTEM_PROMPT, CAP.ASSISTANT, CAP.FOLDER_MAKE, CAP.ISOLATED,
   CAP.PROJECT_ERASE, CAP.ONE_LEAD_MODE, CAP.LINK_DEFLATE, CAP.GATED_RESUME, CAP.GATED_SEALED, CAP.GATED_TASK_RUN, CAP.HAS_FILE,
-  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.CONNECTIONS, CAP.TOOL_OPTIONS, CAP.OPENCODE, CAP.GROK_SIGNIN, CAP.CODEX, CAP.ONEPASSWORD,
+  CAP.LANDED_LOG, CAP.COMMIT_DIFF, CAP.MCP_SERVERS, CAP.SKILLS, CAP.CLAUDE_ACCOUNTS, CAP.CLAUDE_RESEAL, CAP.CLAUDE_KEY_TRIAL, CAP.CLAUDE_TOKEN_TRIAL, CAP.SECRET_RESEAL, CAP.BOT_SECRETS_RESEAL, CAP.GEMINI_KEY, CAP.GEMINI_KEY_TEST, CAP.MODEL_ACCOUNTS, CAP.MODEL_SIGNIN_RENEW, CAP.OPENAI_KEY, CAP.OPENAI_KEY_TEST, CAP.XAI_KEY, CAP.XAI_KEY_TEST, CAP.CONNECTIONS, CAP.TOOL_OPTIONS, CAP.OPENCODE, CAP.GROK_SIGNIN, CAP.GROK_MODELS, CAP.CODEX, CAP.ONEPASSWORD,
   CAP.ONEPASSWORD_CARDS, CAP.CLAUDE_MODELS, CAP.PROVIDER_MODELS, CAP.MODEL_TEST, CAP.MODEL_TEST_SIGNIN, CAP.BUILD_BUN, CAP.VAULT, CAP.LAUNCH_AHEAD, CAP.CONFIRM_START, CAP.REJOIN, CAP.MCP_TAILNET,
   CAP.SESSION_COPY, CAP.SESSION_RESTORE, CAP.FOLDER_COPY, CAP.FOLDER_RESTORE, CAP.GIT_HISTORY, CAP.FOLDER_CHECKED, CAP.KEY_FALLBACK, CAP.CLAUDE_SIGNIN, CAP.TURN_ACCOUNT, CAP.MODEL_TURN_ACCOUNT, CAP.ACCOUNT_SLOTS,
   CAP.BACKGROUND_UNTIL, CAP.GIT_IDENTITY, CAP.EXACT_LEAD, CAP.LEAD_GROUP, CAP.ROUTINE_JOINS, CAP.USAGE_TAGS, CAP.GIT_HOSTS, CAP.REPO_ACCESS,
@@ -675,6 +675,8 @@ export async function startNode(
           if (sandboxes && frame.action === "sandbox_limits") return void ctx.send({ t: "node_action_result", ...sandboxes.setLimits(frame as unknown as NodeAction) });
           if (sandboxes) return void sandboxes.check(frame as unknown as NodeAction).then((r) => ctx.send({ t: "node_action_result", ...r }), logFailed("node_action"));
         }
+        const sendActionResult =
+          frame.action === "claude_login_code" || frame.action === "claude" ? sessions.behind(ctx.send) : ctx.send;
         void runNodeAction(frame as unknown as NodeAction, {
           sessionEnv: sessions.config.baseEnv,
           hold: () => sessions.hold(),
@@ -688,7 +690,7 @@ export async function startNode(
             reprobe: () => sessions.reprobe(),
           },
           antigravity: { binary: () => antigravity.ensure(), found: () => antigravity.found(), env: () => runnerEnv(sessions.config), logins: AGY_LOGINS },
-        }).then((r) => ctx.send({ t: "node_action_result", ...r }), logFailed("node_action"));
+        }).then((r) => sendActionResult({ t: "node_action_result", ...r }), logFailed("node_action"));
         return;
       case "session_call":
         // Not the link's: a call that started finishes even if the link drops, and only its reply is lost.

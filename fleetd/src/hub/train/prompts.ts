@@ -1,6 +1,7 @@
 // The prompt texts the train and the review gate send (src/hub/prompts: `PromptSet.render`). `HubHost` hands the
 // train the hub's prompts; without a hub (tests), the shipped texts.
 import type { Change, ProjectRef } from "../../shared/contracts.ts";
+import { changeLabel, isOwn } from "../../shared/git_host.ts";
 import { PromptSet } from "../prompts/set.ts";
 
 export type Vars = Record<string, string | number>;
@@ -23,5 +24,7 @@ export const SHIPPED_PROMPTS: PromptsLike = { forTask: () => PromptSet.defaults(
 /** The one message that sends a PR back to its author: what is wrong, a review's findings if any. */
 export function fixYourPr(set: PromptSetLike, change: Change, problem: string, findings: string): string {
   const f = findings.trim() === "" ? "" : `\n\n${findings.trim()}\n`;
-  return set.render("pr.fix", { pr: `${change.prUrl} (${change.changeId})`, problem, findings: f, branch: change.branch });
+  const ref = isOwn(change.prNumber) ? `${change.repo} ${changeLabel(change.prNumber)}` : change.prUrl;
+  const text = set.render("pr.fix", { pr: `${ref} (${change.changeId})`, problem, findings: f, branch: change.branch });
+  return isOwn(change.prNumber) ? text.replace("Fix your PR", "Fix your change").replace("push to the same PR", "push to the same branch") : text;
 }

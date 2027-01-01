@@ -10,6 +10,8 @@
 // The hub reads GitHub with `gh api`; here the same reads go through the team's App (./github.ts `revertsGithub`),
 // with no transaction open. The rules and
 // the words are the hub's own.
+import { isOwn } from "fleetd/shared/git_host";
+import { get as ownChange } from "./own.ts";
 import type { Change } from "fleetd/contracts";
 import type { ChangedFile, Comparison } from "fleetd/hub/train/host_types";
 import { deliberate, details, restores, type Version } from "fleetd/hub/train/reverts";
@@ -36,7 +38,13 @@ export type RevertsGithub = {
  */
 export async function undoesBase(service: Service, team: string, change: Pick<Change, "changeId" | "repo" | "prNumber" | "headSha">, github: RevertsGithub = anyReverts()): Promise<[string, string] | undefined> {
   try {
-    const pull = await github.pull(service, team, change.repo, change.prNumber);
+    const pull = isOwn(change.prNumber)
+      ? await service.db.transaction(team, async (tx) => {
+          const row = await ownChange(tx, change.repo, change.prNumber);
+          if (!row) throw new Error("Missing change record");
+          return { title: row.title, body: row.body, base: { ref: row.base } };
+        })
+      : await github.pull(service, team, change.repo, change.prNumber);
     if (deliberate(`${pull.title}\n${pull.body}`)) return undefined;
     const host = {
       compare: (repo: string, base: string, head: string) => github.compare(service, team, repo, base, head),
