@@ -2,6 +2,12 @@
 # Publishes the assets in dist/ to a GitHub release: the rolling `edge` prerelease (CHANNEL=edge) or the stable
 # release v<VERSION> (CHANNEL=stable), whose tag it makes on the commit built (release.yml, started by hand on main).
 #
+#   publish.sh files   a numbered edge build's files into its own release, a draft, and the wait for CI (a stable one: only
+#                      the wait). Any number of builds do this at once. Says ready=true (GITHUB_OUTPUT) when the build may go out
+#   publish.sh out     puts the build out. One build at a time (build-release.yml's `publish` job); one that a newer build
+#                      overtook ends here, green, and nothing of it is left
+#   publish.sh         both, one after the other
+#
 # Next to the assets it uploads SHA256SUMS (plain `sha256sum` output, one line per asset), release.json
 # ({channel, version, build, commit, date, cliVersion, appVersion, appCommit, sha256}), which `fleetd update`, the app's update
 # notice and the next edge build's "did the app change" check read, and changes.json, the channel's "what's new" since
@@ -45,8 +51,10 @@
 # point at, for the same reason. An edge build that didn't build the desktop app keeps the previous feeds.
 #
 # A numbered edge build (BUILD, D701) is also a release of its own, `build-<number>`: its pinned files (the Bun CLI's
-# builds and the desktop app's packages this run built), the Mac app's disk image, its feeds and, from the mobile job, its phone bundle. Nothing
+# builds and the desktop app's packages this run built), the app's other files (the Mac's disk image, the deb), its feeds and, from the mobile job, its phone bundle. Nothing
 # there is ever replaced (a stapled app goes up under its own pin, macos-staple.sh), so a reader can't get half a build.
+# It also keeps the build's SHA256SUMS, changes.json and signed release.json, from before the build is listed: a publish that stops
+# after that leaves edge's own behind, and the next build carries on from these.
 # Its files go up while CI still runs on the commit (WAIT_FOR_CI), into a draft: GitHub makes no tag for one and answers
 # 404 for its files to everyone who can't write here, and no list names the build, so nothing that updates can reach
 # it. Once CI passed, the draft becomes the release (a CI that failed deletes it) and nothing is left to send.
@@ -56,17 +64,26 @@
 # edge copy, the old pins' pruning and the nightly copy, which nothing on the desktop app's way reads, so the Mac's feed
 # no longer waits the 2 minutes they take. The first ring's self-check (first-ring.yml) starts there too.
 #
-# A call GitHub never answers is cut off and tried again (net.sh), and the whole ends within 6 minutes: until Dec 25 one
+# Builds of main run side by side (edge.yml), and an older one can finish last. Everything edge offers is then the newer
+# build's: `out` first reads what edge holds and lists, and gives way to a higher number (edge-plan.sh: a later commit's).
+# As one build at a time is in there, none can come in between.
+#
+# A call GitHub never answers is cut off and tried again (net.sh), and each step ends within 6 minutes: until Dec 25 one
 # such call held a publish until its job's 10-minute limit, with the build listed and edge's copy half made.
 #
 # Env: CHANNEL, VERSION, BUILD (its number, 0.9.4), APP_BUILT, CLI_PUBLISH, GH_TOKEN, RELEASE_SHA (the commit
 # built; GITHUB_SHA without it), UPDATES_PRIVATE_KEY_PEM (sign.sh says what happens without it), WAIT_FOR_CI (true:
-# nothing goes out, a draft aside, before CI passed on the commit, wait-ci.sh).
+# nothing goes out, a draft aside, before CI passed on the commit, wait-ci.sh), FORCE_APP (true: the app goes out though
+# edge has one of the same app/desktop).
 set -euo pipefail
+step="${1:-}"
+case "$step" in "" | files | out) ;; *) echo "usage: publish.sh [files | out]" >&2; exit 2 ;; esac
 : "${CHANNEL:?}" "${VERSION:?}" "${APP_BUILT:?}" "${CLI_PUBLISH:?}" "${RELEASE_SHA:=${GITHUB_SHA:?}}" "${BUILD:=}"
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=.github/release/net.sh
 . "$here/net.sh"
+# shellcheck source=.github/release/pinned.sh
+. "$here/pinned.sh"
 cd dist
 # The CLI's notices (bun-build.sh) go with its builds.
 if [ "$CLI_PUBLISH" != true ]; then rm -f fleetd-bun-* fleetd-NOTICE.txt; fi
@@ -79,7 +96,7 @@ shopt -s nullglob
 # bigger that only those old machines download.
 packing=()
 for target in linux-x64 darwin-arm64 darwin-x64; do
-  if [ -f "fleetd-bun-$target" ]; then
+  if [ "$step" != files ] && [ -f "fleetd-bun-$target" ]; then
     ln -f "fleetd-bun-$target" "fleetd-$target" 2>/dev/null || cp "fleetd-bun-$target" "fleetd-$target"
     xz --format=lzma -1 -c "fleetd-$target" > "fleetd-$target.lzma" &
     packing+=("$!")
@@ -87,27 +104,42 @@ for target in linux-x64 darwin-arm64 darwin-x64; do
 done
 
 if [ "$CHANNEL" = edge ]; then tag=edge; else tag="v$VERSION"; fi
+numbered=false
+if [ "$CHANNEL" = edge ] && [ -n "$BUILD" ]; then numbered=true; fi
+own="build-$BUILD"
+# The desktop app's files that are never pinned. A build's own release keeps them too, for a later build that carries the
+# app on before edge has it.
+app_plain=('fleetd-desktop-*.dmg' 'fleetd-desktop-*.deb' 'fleetd-desktop-*.json' 'fleetd-app-*')
 # One line for whoever updates from before the Electron app (see the retired zip above).
 upgrade="Updating a Mac from before the Electron app: run \`fleetd update\` twice (the CLI first, then the app)."
 
 # Fetch previous release metadata (and nightly's SHA256SUMS for edge) while xz compresses in parallel.
 prev="$(mktemp -d)"
 fetch_pids=()
-# held <gh release download's arguments>: whether a release holds those files. One GitHub never answered about ends the
-# publish: taken for "there is none", the build would go out signed without what it carries on from the one before.
+# held <gh release download's arguments>: whether a release holds those files. Only GitHub's own word is "there is none":
+# an error, or no answer, ends the publish. Taken for none, an older build would go out over a newer one, and any build
+# signed without what it carries on from the one before.
 held() {
-  local rc=0
-  gh release download "$@" --clobber 2>/dev/null || rc=$?
-  if [ "$rc" -eq 124 ]; then
-    echo "::error::GitHub never answered what the build before this one holds, so nothing was published; run it again" >&2
-    exit 1
+  local err
+  err="$(mktemp)"
+  if gh release download "$@" --clobber 2>"$err"; then return 0; fi
+  if grep -q "^no assets " "$err"; then return 1; fi
+  if grep -q "^release not found" "$err"; then
+    # For a tag gh says so too when one of its two lookups (releases out, and drafts) failed. The newest stable has one.
+    if [[ "$1" = -* ]]; then return 1; fi
+    gh api "repos/${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}/releases/tags/$1" >/dev/null 2>"$err" || true
+    if grep -q "HTTP 404" "$err"; then return 1; fi
   fi
-  [ "$rc" -eq 0 ]
+  cat "$err" >&2
+  echo "::error::couldn't read what the build before this one holds, so nothing was published; run it again" >&2
+  exit 1
 }
-if [ "$CHANNEL" = edge ]; then
+if [ "$step" = files ]; then
+  since="$prev"
+elif [ "$CHANNEL" = edge ]; then
   (
     # Before the first edge build, the last nightly carries on: its checksums, versions and what's new.
-    held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -D "$prev" ||
+    held edge -p SHA256SUMS -p release.json -p release.signed -p changes.json -p rollout.json -p rollout.signed -D "$prev" ||
       held nightly -p SHA256SUMS -p release.json -p changes.json -D "$prev" ||
       echo "no previous edge build"
   ) &
@@ -150,9 +182,89 @@ fi
 [ -s "$prev/release.json" ] || echo '{}' > "$prev/release.json"
 touch "$prev/SHA256SUMS"
 
+# drop: the build's own draft goes. Only what is a draft for sure: a release that is out may be listed, with its files
+# being downloaded.
+drop() {
+  if [ "$(gh release view "$own" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$own" --yes >/dev/null 2>&1 || true; fi
+}
+# A newer build is out, or listed by a publish that then failed: this one gives way before it writes anything. Day-numbered
+# builds, from before 0.MINOR.PATCH, are older than any of today's and stay listed (rollout.ts).
+listed=""
+if [ "$numbered" = true ] && [ "$step" != files ]; then
+  # replace.sh can leave either name free for a moment. The signed list goes up first and may be the only
+  # one that names a build whose publish stopped there.
+  if [[ -f "$prev/rollout.json" && ! -f "$prev/rollout.signed" || -f "$prev/rollout.signed" && ! -f "$prev/rollout.json" ]]; then
+    sleep 1
+    held edge -p rollout.json -p rollout.signed -D "$prev" || true
+  fi
+  if [ -f "$prev/rollout.signed" ]; then
+    "$here/sign.sh" verify rollout "$prev/rollout.signed" "$prev/rollout.json"
+  elif [ -f "$prev/rollout.json" ] && [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+    echo "::error::edge has a rollout.json and no rollout.signed: nothing was published" >&2
+    exit 1
+  fi
+  newest="$({ jq -r '.build // empty' "$prev/release.json"; jq -r '.builds[]?.build' "$prev/rollout.json"; echo "$BUILD"; } 2>/dev/null |
+    grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1)"
+  if [ "$newest" != "$BUILD" ]; then
+    drop
+    echo "::notice::build $newest, of a later commit, is out already and holds this one's changes: build $BUILD doesn't go out"
+    exit 0
+  fi
+  if [ -f "$prev/rollout.json" ]; then
+    listed="$(jq -c --arg build "$BUILD" --arg commit "$RELEASE_SHA" '
+      .builds[]? | select(.build == $build)
+      | if .commit != $commit then error($build + " is listed for another commit") else .sha256 end' "$prev/rollout.json")"
+  fi
+  # A publish that stopped once its build was listed left edge's files behind the list: what carries on is then what the
+  # newest listed build signed, from its own release. Edge may not hold the app it offers yet: `app_from` is the build that does.
+  app_from=""
+  ahead=""
+  if [ -f "$prev/rollout.json" ]; then
+    ahead="$(jq -r --slurpfile edge "$prev/release.json" '.builds[0].build // empty | select(. != $edge[0].build)' "$prev/rollout.json")"
+  fi
+  if [ -n "$ahead" ] && held "build-$ahead" -p release.json -p release.signed -p SHA256SUMS -p changes.json -D "$prev/ahead"; then
+    if [ -f "$prev/ahead/release.signed" ]; then
+      "$here/sign.sh" verify release "$prev/ahead/release.signed" "$prev/ahead/release.json"
+    elif [ "${GITHUB_REPOSITORY:-}" = unlaboredlabs/fleetd ]; then
+      echo "::error::build-$ahead has no release.signed: nothing is carried on from an unsigned file, and nothing was published" >&2
+      exit 1
+    fi
+    app_from="$(jq -r --slurpfile edge "$prev/release.json" --slurpfile list "$prev/rollout.json" '
+      .appVersion | select(. != null and . != $edge[0].appVersion) as $app | $list[0].builds[] | select(.version == $app) | .build' "$prev/ahead/release.json")"
+    cp "$prev/ahead/"*.json "$prev/ahead/SHA256SUMS" "$prev/"
+  fi
+  # Another build can have put out the app of the same last change to app/desktop since this one's plan. That app carries
+  # on, as if this run had built none: under two versions, pulling either would leave the other on the feeds. A build
+  # whose own app edge has already (a repeated publish) keeps it, and so does one started to build the app anew.
+  if [ "$APP_BUILT" = true ] && [ "${FORCE_APP:-}" != true ] &&
+    [ "$(jq -r '.appCommit // empty' "$prev/release.json")" != "$RELEASE_SHA" ]; then
+    APP_BUILT="$("$here/edge-plan.sh" app "$prev/release.json" sure)"
+    if [ "$APP_BUILT" = false ]; then
+      echo "::notice::this commit's desktop app is out already, as $(jq -r .appVersion "$prev/release.json"): build $BUILD carries it on"
+      rm -f fleetd-desktop-* fleetd-app-* latest-*.yml
+    fi
+  fi
+  if [ "$APP_BUILT" = false ] && [ -n "$app_from" ]; then
+    while read -r name sum; do
+      pin="$(pinned "$name" "$sum")"
+      if ! held "build-$app_from" -p "$pin" -p "$pin.blockmap" -D "$prev/app" || ! sha256sum --status -c - <<< "$sum  $prev/app/$pin"; then
+        echo "::error::build-$app_from doesn't hold $name as its build signed it, so nothing was published" >&2
+        exit 1
+      fi
+      mv "$prev/app/$pin" "$name"
+      if [ -f "$prev/app/$pin.blockmap" ]; then mv "$prev/app/$pin.blockmap" "$name.blockmap"; fi
+    done < <(jq -r '.sha256 // {} | to_entries[] | select(.key | startswith("fleetd-desktop-")) | "\(.key) \(.value)"' "$prev/release.json")
+    held "build-$app_from" "${app_plain[@]/#/--pattern=}" -D . || true
+  fi
+  assets=(fleetd-*)
+fi
+
 # Compute changes.json and per-asset sha256 sums in parallel.
-net "$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json &
-changes_pid="$!"
+changes_pid=""
+if [ "$step" != files ]; then
+  net "$here/changes.sh" "$since" "$RELEASE_SHA" > changes.json &
+  changes_pid="$!"
+fi
 
 sum_dir="$(mktemp -d)"
 sum_pids=()
@@ -164,7 +276,7 @@ for pid in "${sum_pids[@]}"; do wait "$pid"; done
 : > "$prev/built"
 for i in "${!assets[@]}"; do cat "$sum_dir/$i" >> "$prev/built"; done
 rm -rf "$sum_dir"
-wait "$changes_pid"
+[ -z "$changes_pid" ] || wait "$changes_pid"
 
 retired=(fleetd-app-macos-universal.zip)
 # sums <previous SHA256SUMS>: this run's lines, then the previous ones for the assets it didn't build.
@@ -177,8 +289,6 @@ sums "$prev/SHA256SUMS" > SHA256SUMS
 
 # This run's CLI builds and desktop app packages, pinned (see the top): the copies to upload (with the zip's blockmap,
 # which electron-updater reads beside it), and their lines for release.json's sha256.
-# shellcheck source=.github/release/pinned.sh
-. "$here/pinned.sh"
 pinnable='^(fleetd-(bun-)?(linux|darwin)-[a-z0-9]+|fleetd-desktop-.+\.(zip|AppImage))$'
 pins=()
 mkdir -p "$prev/pins"
@@ -202,27 +312,36 @@ for feed in latest-*.yml; do
   done < <(awk '$1 == "-" && $2 == "url:" { print $3 }' "$feed")
 done
 
-# The previous release's pins carry on for what this run didn't build (the CLI or the app), as in SHA256SUMS; what it
-# built replaces its kind's, so a build that stops being made drops out. A release with none pinned leaves sha256 out,
-# and its readers take SHA256SUMS.
-jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --arg commit "$RELEASE_SHA" --arg date "$(date -u +%FT%TZ)" \
-  --arg cli "$cli_built" --arg app "$APP_BUILT" --slurpfile prev "$prev/release.json" --rawfile pinned "$prev/pinned" '
-  $prev[0] as $p
-  | (($p.sha256 // {} | with_entries(select(if (.key | startswith("fleetd-desktop-")) then $app != "true" else $cli != "true" end)))
-    + ($pinned | split("\n") | map(select(. != "") | split(" ") | {(.[1]): .[0]}) | add // {})) as $sha
-  | {
-    channel: $channel, version: $version, commit: $commit, date: $date,
-    build: (if $build == "" then null else $build end),
-    cliVersion: (if $cli == "true" then $version else $p.cliVersion end),
-    appVersion: (if $app == "true" then $version else $p.appVersion end),
-    appCommit: (if $app == "true" then $commit else $p.appCommit end)
-  } + (if ($sha | length) > 0 then {sha256: $sha} else {} end) | with_entries(select(.value != null))' > release.json
-# Signed before anything goes up: a key that isn't the one fleetd's programs check with stops the publish here.
-"$here/sign.sh" release release.json release.signed
-signed=()
-if [ -f release.signed ]; then signed=(./release.signed); fi
-cat SHA256SUMS release.json
-jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
+if [ "$step" != files ]; then
+  # The previous release's pins carry on for what this run didn't build (the CLI or the app), as in SHA256SUMS; what it
+  # built replaces its kind's, so a build that stops being made drops out. A release with none pinned leaves sha256 out,
+  # and its readers take SHA256SUMS.
+  jq -n --arg channel "$CHANNEL" --arg version "$VERSION" --arg build "$BUILD" --arg commit "$RELEASE_SHA" --arg date "$(date -u +%FT%TZ)" \
+    --arg cli "$cli_built" --arg app "$APP_BUILT" --slurpfile prev "$prev/release.json" --rawfile pinned "$prev/pinned" '
+    $prev[0] as $p
+    | (($p.sha256 // {} | with_entries(select(if (.key | startswith("fleetd-desktop-")) then $app != "true" else $cli != "true" end)))
+      + ($pinned | split("\n") | map(select(. != "") | split(" ") | {(.[1]): .[0]}) | add // {})) as $sha
+    | {
+      channel: $channel, version: $version, commit: $commit, date: $date,
+      build: (if $build == "" then null else $build end),
+      cliVersion: (if $cli == "true" then $version else $p.cliVersion end),
+      appVersion: (if $app == "true" then $version else $p.appVersion end),
+      appCommit: (if $app == "true" then $commit else $p.appCommit end)
+    } + (if ($sha | length) > 0 then {sha256: $sha} else {} end) | with_entries(select(.value != null))' > release.json
+  # Even when edge's release.json names this build, its checksums or nightly may still be behind.
+  # Repeat the copies, but only with the CLI files the list names.
+  if [ -n "$listed" ] && ! jq -e --argjson listed "$listed" '
+    (.sha256 | with_entries(select(.key | startswith("fleetd-bun-")))) == $listed' release.json >/dev/null; then
+    echo "::error::build $BUILD is listed with different CLI files: retry with the original artifacts" >&2
+    exit 1
+  fi
+  # Signed before anything goes up: a key that isn't the one fleetd's programs check with stops the publish here.
+  "$here/sign.sh" release release.json release.signed
+  signed=()
+  if [ -f release.signed ]; then signed=(./release.signed); fi
+  cat SHA256SUMS release.json
+  jq -r '.changes[:20][] | "\(.commit[:7]) \(.areas | join(",")): \(.subject)"' changes.json
+fi
 
 # put <tag> <file>...: the files on the release, side by side, none of them ever away or cut short under a download.
 put() { NET_BUDGET="$(net_left)" "$here/replace.sh" "$@"; }
@@ -273,12 +392,56 @@ upload() {
 }
 
 feeds=(latest-*.yml)
-numbered=false
-if [ "$CHANNEL" = edge ] && [ -n "$BUILD" ]; then numbered=true; fi
-if [ "$numbered" = true ]; then
+# refused <answer>: ends the publish when GitHub won't have the build's release, with no draft of it left behind.
+refused() {
+  echo "$1" >&2
+  drop
+  net "$here/overtaken.sh" "$RELEASE_SHA" "$1" || exit 1
+  # Nothing is out yet, and every push to main starts a build (edge.yml): the newer commit's carries this change.
+  echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
+  exit 0
+}
+# state: `draft` is true for a draft of the build's release, false for one that is out, and nothing when GitHub says there
+# is none. Any other answer ends the publish, such as two at once: a try cut off after it answered (net.sh), and the next
+# one's.
+state() {
+  if draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
+    if [ "$draft" = true ] || [ "$draft" = false ]; then return 0; fi
+  elif grep -q "release not found" "$prev/own.err"; then
+    draft=""
+    return 0
+  fi
+  cat "$prev/own.err" >&2
+  echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
+  exit 1
+}
+
+# fill: this run's files onto the build's own release; what it holds already stays as it is (replace.sh). With an earlier
+# build's app carried on, one this run built and sent there goes: no list names it, so pulling the app would leave an
+# install of it where it is.
+fill() {
+  local mine=() pin file names name
+  for pin in ${pins[@]+"${pins[@]}"}; do
+    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] && continue
+    [[ "$APP_BUILT" = false && "$(basename "$pin")" = fleetd-desktop-* ]] || mine+=("$pin")
+  done
+  if [ "$APP_BUILT" = true ]; then
+    # shellcheck disable=SC2068 # the patterns, each as the files it matches.
+    for file in ${app_plain[@]}; do mine+=("$file"); done
+  elif [ "$step" != files ]; then
+    names="$(gh release view "$own" --json assets -q '.assets[].name')"
+    while read -r name; do
+      if [[ "$name" =~ fleetd-(desktop|app)-|latest- ]]; then gh release delete-asset "$own" "$name" -y; fi
+    done <<< "$names"
+  fi
+  if [ "$step" != files ]; then mine+=(./SHA256SUMS ./release.json ./changes.json ${signed[@]+"${signed[@]}"}); fi
+  if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
+  if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
+}
+
+if [ "$numbered" = true ] && [ "$step" != out ]; then
   # The build's own release (see the top): its pins but the Rust-era CLI names, which only release.json's readers use,
   # and the Mac's disk image, then its feeds.
-  own="build-$BUILD"
   # A number is one build's for good. Its release made by another commit stops the publish before anything goes up:
   # on Nov 26 builds that restarted at 0.9.0 put their files and feeds into the older builds' releases of the same
   # numbers. The same commit's (a re-run of this publish) carries on.
@@ -290,38 +453,13 @@ if [ "$numbered" = true ]; then
     echo "::error::$own is already ${tagged%%[[:space:]]*}'s build, not $RELEASE_SHA's: a build number never goes to two builds (build-release.yml's plan)"
     exit 1
   fi
-  # refused <answer>: ends the publish when GitHub won't have the build's release, with no draft of it left behind.
-  # Only what is a draft for sure goes: a release that is out may be listed, with its files being downloaded.
-  refused() {
-    echo "$1" >&2
-    if [ "$(gh release view "$own" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$own" --yes >/dev/null 2>&1 || true; fi
-    net "$here/overtaken.sh" "$RELEASE_SHA" "$1" || exit 1
-    # Nothing is out yet, and every push to main starts a build (edge.yml): the newer commit's waits for this one's slot
-    # and carries this change. Its number is still free.
-    echo "::notice::GitHub refused build $BUILD's release, as main has changed a workflow since: the newer commit's build goes out instead"
-    exit 0
-  }
-  # state: `draft` is true for a draft, false for a release that is out, and nothing when GitHub says there is none. Any
-  # other answer ends the publish, such as two at once: a try cut off after it answered (net.sh), and the next one's.
-  state() {
-    if draft="$(gh release view "$own" --json isDraft --jq .isDraft 2>"$prev/own.err")"; then
-      if [ "$draft" = true ] || [ "$draft" = false ]; then return 0; fi
-    elif grep -q "release not found" "$prev/own.err"; then
-      draft=""
-      return 0
-    fi
-    cat "$prev/own.err" >&2
-    echo "::error::couldn't read whether $own is there already, so nothing was published; run it again"
-    exit 1
-  }
   state
   # A draft has no tag, so with the tag there the build is out: gh says "not found" also when its read of one failed.
   if [ -n "$tagged" ] && [ "$draft" != false ]; then
     echo "::error::$own has its tag, but GitHub doesn't show its release as out, so nothing was published; run it again"
     exit 1
   fi
-  # A draft of this number is what a run that was cut off left: it never took the number, so it may be another
-  # commit's, and it goes.
+  # A draft of this number is what a run that was cut off left: its files may be cut short, so it goes.
   if [ "$draft" = true ]; then
     gh release delete "$own" --yes
     draft=""
@@ -341,31 +479,40 @@ if [ "$numbered" = true ]; then
       exit 1
     fi
   fi
-  # A re-run of a build that is out: its release is public, so nothing goes onto it before CI passed.
+  # A public release may already be listed. Only out has checked the list and may fill it after CI passed.
   if [ "$draft" = false ]; then green; fi
-  mine=()
-  for pin in ${pins[@]+"${pins[@]}"}; do
-    [[ "$(basename "$pin")" =~ ^fleetd-(linux|darwin)- ]] || mine+=("$pin")
-  done
-  for dmg in fleetd-desktop-macos-*.dmg; do mine+=("$dmg"); done
-  if [ ${#mine[@]} -gt 0 ]; then put "$own" "${mine[@]}"; fi
-  if [ ${#feeds[@]} -gt 0 ]; then put "$own" "${feeds[@]}"; fi
-  feeds=()
+  if [ "$draft" = true ] || { [ "$step" != files ] && [ -z "$listed" ]; }; then fill; fi
+  if [ "$draft" = true ] && ! green; then
+    gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: a later build deletes it"
+    exit 1
+  fi
+elif [ "$step" != out ]; then
+  green
+fi
+if [ "$step" = files ]; then
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+  exit 0
+fi
+
+if [ "$numbered" = true ]; then
+  if [ "$step" = out ]; then state; fi
+  if [ -z "$draft" ]; then
+    echo "::error::$own isn't there with this build's files; run all of its jobs again"
+    exit 1
+  fi
+  # The release may be another run's of this commit, made anew since this run's `files`: cut short, or with a Mac build
+  # signed at another moment. What goes into the list is this run's, unless the build is in there already.
+  if [ "$step" = out ] && [ -z "$listed" ]; then fill; fi
   if [ "$draft" = true ]; then
-    if ! green; then
-      gh release delete "$own" --yes || echo "::warning::$own stays behind as a draft: the next build deletes it"
-      exit 1
-    fi
     out="$(gh release edit "$own" --draft=false 2>&1)" || refused "$out"
   fi
+  feeds=()
   # Hubs take the build from here, ring by ring, and the desktop app's feeds offer it now (rollout.ts). Everything it
   # reads is up: the build's own release, and release.json and changes.json here in dist/.
   BUILD="$BUILD" VERSION="$VERSION" RELEASE_SHA="$RELEASE_SHA" timeout -k 5 "$(net_left)" bun "$here/rollout.ts" add
   # Checked from now on, beside the copies below. Refused, this run ends red, and its end starts the check instead.
   unchecked=false
   gh workflow run first-ring.yml -R "${GITHUB_REPOSITORY:-unlaboredlabs/fleetd}" || unchecked=true
-else
-  green
 fi
 
 if [ "$CHANNEL" = edge ]; then
@@ -427,6 +574,16 @@ if [ "$CHANNEL" = edge ]; then
   edge_rc=0; nightly_rc=0
   wait "$edge_pid" || edge_rc=$?
   wait "$nightly_pid" || nightly_rc=$?
+  # The drafts of older builds that never got here (a run that was cancelled or cut off): none of them can go out any
+  # more. A run still sending its files is far younger than 2 hours, and gives way by itself.
+  if [ "$numbered" = true ]; then
+    while read -r left; do
+      if [ "$(printf '%s\n' "$left" "$own" | sort -V | tail -1)" = "$own" ]; then
+        gh release delete "$left" --yes || echo "::warning::$left stays behind as a draft: the next build deletes it"
+      fi
+    done < <(gh release list --limit 100 --json tagName,isDraft,createdAt | jq -r --arg own "$own" '.[] | select(.isDraft and .tagName != $own and
+      (.tagName | test("^build-[0-9]+[.][0-9]+[.][0-9]+$")) and (.createdAt | fromdateiso8601) < now - 7200) | .tagName')
+  fi
   if [ "${unchecked:-false}" = true ]; then
     echo "::error::$BUILD is out, and GitHub refused to start its self-check (first-ring.yml), which starts once this run has ended"
     exit 1

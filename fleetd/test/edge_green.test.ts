@@ -1,4 +1,4 @@
-// Edge publishes only green main commits: edge.yml starts at a push to main, beside CI, and its publish job waits for
+// Edge publishes only green main commits: edge.yml starts at a push to main, beside CI, and sends its files, then waits for
 // CI's run on that commit to pass (wait-ci.sh); a CI re-run that passes builds its own commit, never main's newest; and
 // every CI job runs in full on main, so no job passes there without
 // running (a scoped job's "nothing changed" would read as green and let a merge another PR broke ship). All but the iOS
@@ -19,26 +19,36 @@ test("edge publishes a main commit only once CI passed on it, and builds that co
   expect(edge.jobs.edge.with["wait-for-ci"]).toBe("${{ github.event_name == 'push' }}");
   const release = yaml("build-release.yml");
   // Its files go up beside CI, and publish.sh waits for CI before anyone can reach them (publish_hang.test.ts).
-  expect(release.jobs.publish.steps.at(-1)).toMatchObject({ run: ".github/release/publish.sh", env: { WAIT_FOR_CI: "${{ inputs.wait-for-ci }}" } });
-  expect(release.jobs.publish.if).toContain("!contains(needs.*.result, 'failure')");
+  const { files, publish } = release.jobs;
+  expect(files.steps.at(-1)).toMatchObject({ run: ".github/release/publish.sh files", env: { WAIT_FOR_CI: "${{ inputs.wait-for-ci }}" } });
+  expect(files.if).toContain("!contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')");
+  // Only what says it may go out does: one at a time, each that waits getting its turn (publish.sh lets an older build
+  // give way).
+  expect(publish.steps.at(-1).run).toBe(".github/release/publish.sh out");
+  expect([publish.needs, publish.if]).toEqual([["plan", "files"], expect.stringContaining("needs.files.result == 'success' && needs.files.outputs.ready == 'true'")]);
+  expect(files.concurrency).toBeUndefined();
+  // In the group that whole Edge runs held before builds ran side by side: one of those, still going or run again, puts
+  // its build out from its own commit's workflow, which knows no other lock.
+  expect(publish.concurrency).toEqual({ group: "${{ inputs.channel == 'edge' && 'release-edge' || format('release-{0}-publish', inputs.channel) }}", "cancel-in-progress": false, queue: "max" });
+  expect(publish.steps.at(-1).env.FORCE_APP).toBe("${{ inputs.force-app }}");
   // The renderer hot update isn't edge's: desktop-renderer.yml publishes it (below).
   expect(Object.keys(release.jobs).filter((j) => j.startsWith("desktop-renderer"))).toEqual([]);
   // A CI re-run that passes builds that run's commit, only while it is still main's newest (github.sha, for a
-  // workflow_run): an older one would take the waiting place of the newer commit's build. A first pass's commit is
-  // already building from its push.
+  // workflow_run): an older one's change ships with the newer commit's build. A first pass's commit is already building
+  // from its push.
   expect(edge.on.workflow_run).toEqual({ workflows: [yaml("ci.yml").name], types: ["completed"], branches: ["main"] });
   const job = edge.jobs.edge;
   expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(job.if).toContain("github.event.workflow_run.event == 'push'");
   expect(job.if).toContain("github.event.workflow_run.run_attempt > 1");
   expect(job.if).toContain("github.event.workflow_run.head_sha == github.sha");
-  // A CI completion that builds nothing never takes the one waiting place in release-edge, where it would cancel the
-  // push build waiting there: its own group, by the same test as the job's.
+  // Each commit builds in a group of its own, waiting for no other's. A CI completion that builds nothing never takes the
+  // waiting place there from a run that does: its own group, by the same test as the job's.
   const group = String(edge.concurrency.group).replace(/\s+/g, " ");
   expect(group).toContain(
     "github.event_name == 'workflow_run' && !(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt > 1 && github.event.workflow_run.head_sha == github.sha) && format('edge-noop-{0}', github.run_id)",
   );
-  expect(group.indexOf("edge-noop-")).toBeLessThan(group.indexOf("'release-edge'"));
+  expect(group.indexOf("edge-noop-")).toBeLessThan(group.indexOf("format('release-edge-{0}', github.event.workflow_run.head_sha || github.sha)"));
   expect(job.with.sha).toBe("${{ github.event.workflow_run.head_sha || '' }}");
   // Every job of the build checks out, and publishes, that commit.
   const build = text("build-release.yml");
@@ -80,7 +90,7 @@ function publishAs(
       `  */compare/${two}...main) echo ahead; exit;;\n  */compare/*) echo identical; exit;;\n` +
       `  repos/*/ci.yml/runs*) echo completed ${ci ?? ""} https://ci; exit;;\n` +
       `  */contents/.github?ref=main) echo ${main === "past" ? "same" : "others"}; exit;;\n  */contents/*) echo same; exit;;\n` +
-      `  download|view) exit 1;;\n` +
+      `  */releases/tags/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;\n  download|view) echo "release not found" >&2; exit 1;;\n` +
       `  create) ${refuses === "create" ? "echo 'HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/releases)' >&2; exit 1" : ""};;\n` +
       `esac\n` +
       (refuses === "publish" ? `case "$*" in *--draft=false*) echo 'HTTP 403: Resource not accessible by integration' >&2; exit 1;; esac\n` : ""),
@@ -116,7 +126,7 @@ test("a publish never puts a build into another commit's build-<number> release"
 
 test("a build GitHub refuses a release, as main has changed a workflow since, leaves it to the newer commit's build", () => {
   const writes = (calls: string[]) => calls.filter((c) => /^(release (upload|edit)|workflow|bun )/.test(c));
-  // Nothing is up yet, and the newer commit's build waits for the slot: green, saying why, with nothing listed.
+  // Nothing is up yet, and the newer commit's build comes: green, saying why, with nothing listed.
   const overtaken = publishAs(undefined, { refuses: "create", main: "past, workflows changed" });
   expect([overtaken.status, overtaken.log]).toEqual([0, expect.stringContaining("the newer commit's build goes out instead")]);
   expect(writes(overtaken.calls)).toEqual([]);

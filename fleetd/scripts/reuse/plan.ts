@@ -93,8 +93,8 @@ if (import.meta.main) {
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")) as Event;
   const off = env.TEST_REUSE === "off" ? "TEST_REUSE=off" : forks(event) ? "a fork's" : undefined;
   const [tree, theirs] = await Promise.all([Tree.read(repo), off ? Store.empty() : adopted(github(env), from(event))]);
-  writeFileSync(out, theirs.bytes());
-  const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined).merge(theirs);
+  const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined).merge(theirs).settle();
+  writeFileSync(out, theirs.settle().bytes());
   const tests = testsOf(tree);
   const run = off ? tests : toRun(tests, store, where(repo, JOB), tree);
   const jobs = (env.GITHUB_REF === "refs/heads/main" ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));

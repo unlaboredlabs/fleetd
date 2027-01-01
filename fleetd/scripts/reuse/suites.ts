@@ -63,26 +63,26 @@ const SUDO = new Set([
   "fleetd/test/managed_hands_faults.test.ts",
   "fleetd/test/managed_hands_files.test.ts",
   "fleetd/test/managed_hands_folders.test.ts",
-  "fleetd/test/managed_hands_tools.test.ts",
   "fleetd/test/managed_hands_user.test.ts",
   "fleetd/test/managed_hands_wake.test.ts",
   "fleetd/test/managed_net.test.ts",
 ]);
 
-/** The test files a trace slows until they run out of time: one races a program making links as fast as it can, the other gives
- * the real code a few turns of 100 ms. They run without a trace, and their results hold for the very same tree alone. */
-const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts", "fleetd/test/managed_hands_fuse.test.ts"]);
+/** The test files a trace slows until they run out of time: one races a program making links as fast as it can, one gives the
+ * real code a few turns of 100 ms, and one installs 15,000 files within 20 s. They run without a trace, and their results hold for
+ * the very same tree alone. */
+const UNTRACED = new Set(["fleetd/test/sandbox/hosted_files_links.test.ts", "fleetd/test/managed_hands_fuse.test.ts", "fleetd/test/managed_hands_tools.test.ts"]);
 
 export type Test = { name: string; file: string; suite: Suite; env: Record<string, string>; how: "sudo" | "untraced" | undefined };
 
-const FOUND = new RegExp(`^(?:fleetd|engine)/.*${TESTS}`, "i");
+const FOUND = new RegExp(`^(?:fleetd|engine)/.*${TESTS}`, "is");
 /** The binary's own tests, which fleetd-build runs. */
 const BINARY = "fleetd/test/blackbox/";
 
 export function testsOf(tree: Tree): Test[] {
   const all: Test[] = [];
   for (const file of tree.paths()) {
-    if (FOUND.test(file) && !file.startsWith(BINARY) && !SUITES.some((suite) => suite.files.test(file))) throw new Error(`${file}: no job would run this test. Write the end of its name in small letters, as in a.test.ts.`);
+    if (FOUND.test(file) && !file.startsWith(BINARY) && !SUITES.some((suite) => suite.files.test(file))) throw new Error(`${file}: no job would run this test. Write its name on one line and the end of it in small letters, as in a.test.ts.`);
     for (const suite of SUITES) {
       if (!suite.files.test(file)) continue;
       for (const { ending, env } of suite.variants) all.push({ name: file + ending, file, suite, env, how: SUDO.has(file) ? "sudo" : UNTRACED.has(file) ? "untraced" : undefined });

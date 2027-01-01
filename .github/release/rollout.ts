@@ -58,6 +58,7 @@ import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, wri
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseRollout, percentAt, STAGES, type Rollout, type RolloutBuild } from "../../fleetd/src/update/rollout.ts";
+import { versionCmp } from "../../fleetd/src/update/version.ts";
 import { httpStatus, transient } from "../../fleetd/src/hub/train/github.ts";
 import { cloudPulls, packageOf, parsePhoneRollout, phoneMoving, PLATFORMS as PHONE_PLATFORMS, prunePhone, served, servedText, updateOf, writeServed, type CloudErrors, type PhoneRollout, type PhoneUpdate } from "./phone-rollout.ts";
 
@@ -831,6 +832,9 @@ async function add(): Promise<void> {
       const listed = r.builds.find((b) => b.build === build);
       if (listed !== undefined && listed.commit !== commit) throw new Error(`${build} is already listed as ${listed.commit}'s build, not ${commit}'s`);
       if (listed !== undefined) return false;
+      // publish.sh gives way to a newer build before it comes here. The list has its newest build first, for good.
+      const newer = r.builds.find((b) => !DAY_NUMBERED_BUILD.test(b.build) && versionCmp(b.build, build) === 1);
+      if (newer !== undefined) throw new Error(`${newer.build} is listed, which is newer than ${build}: an older build is never listed after it`);
       const since = r.builds[0]?.commit;
       const fresh: { commit: string; subject: string; areas?: string[] }[] = [];
       for (const c of changes) {
