@@ -48,6 +48,14 @@ export class Notices {
     return false;
   }
 
+  // New subtrees can hide a checkout even when sibling notices are coalesced.
+  readonly packageDirs = new Map<string, string>();
+  packageDir(path: string, root: string): void {
+    // A long-running writer can create unbounded names. Beyond the cap
+    // remember only the enclosing package root for the next search.
+    if (!this.packageDirs.has(root)) this.packageDirs.set(this.packageDirs.size < 4096 ? path : root, root);
+  }
+
   // Only directories Git already proved wholly ignored, including the index.
   // Keep the original debt time when another change arrives under the same name.
   readonly ignored = new Map<string, { first: number; last: number }>();
@@ -109,7 +117,13 @@ export class Notices {
       if (checkout || file || moved) {
         this.ignored.delete(root);
         this.add(root, NAMED);
-      } else if (path === root || path.startsWith(root + "/")) times.last = now;
+      } else if (path === root || path.startsWith(root + "/")) {
+        times.last = now;
+        if (mask & IN.ISDIR) {
+          if (mask & (IN.CREATE | IN.MOVED_TO)) this.packageDir(path, root);
+          if (mask & (IN.DELETE | IN.MOVED_FROM)) this.packageDirs.delete(path);
+        }
+      }
     }
   }
 
