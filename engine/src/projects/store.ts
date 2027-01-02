@@ -102,7 +102,14 @@ export const repos = {
     return row ? repoOf(row) : undefined;
   },
 
-  /** The other projects holding the checkout as one of their repos, each with that repo. */
+  /** Whether any other bot holds the checkout as one of its repos, whoever asks: for what would take or forget it. */
+  held: (tx: Tx, checkout: ProjectRef): Promise<boolean> =>
+    forEveryBot(tx, "a folder is taken whosever bot has it", async () => (await repos.holders(tx, checkout)).length > 0),
+
+  /**
+   * The other projects holding the checkout as one of their repos, each with that repo.
+   * Only what the asker sees: it names the bots; `held` tells whether any bot has it.
+   */
   async holders(tx: Tx, checkout: ProjectRef): Promise<{ project: ProjectRef; repo: ProjectRepo }[]> {
     const rows = await repoRows(
       tx,
@@ -153,9 +160,9 @@ export const repos = {
     const repoKey = scope?.repoKey ?? null;
     const base = scope?.base ?? null;
     if (await repos.own(tx, r)) {
-      await tx`update repos set repo_key = ${repoKey}, base = ${base}
+      await forEveryBot(tx, "a folder's repo and base are those of every bot that has it", () => tx`update repos set repo_key = ${repoKey}, base = ${base}
         where checkout_machine_id = ${r.machineId} and checkout_project_id = ${r.projectId}
-          and (repo_key is distinct from ${repoKey} or base is distinct from ${base})`;
+          and (repo_key is distinct from ${repoKey} or base is distinct from ${base})`.execute());
       return await repos.own(tx, r);
     }
     let root: string;
@@ -478,6 +485,7 @@ function assembleProject(row: ProjectJoinedRow, held: ProjectRepo[]): ProjectSum
  * Every project the nodes reported, newest activity first; `query` matches title or workspace root,
  * case-insensitively. `shown`: as people and leads see them, without a checkout another project holds as a repo, or
  * a bot being deleted (`project_erases`): it leaves every list as Delete answers.
+ * Only what the asker sees: bots are listed to those who see them.
  */
 export async function projectsList(tx: Tx, q: ProjectsQuery = {}): Promise<ProjectSummary[]> {
   const like = q.query ? `%${escapeLike(q.query)}%` : null;
@@ -520,6 +528,7 @@ export async function projectsList(tx: Tx, q: ProjectsQuery = {}): Promise<Proje
  * Each project's id and title as `projectsList` with `shown` lists them, in one read: what finds a bot by its name
  * needs, without each one's repos, settings and pictures (six reads a bot). `checkouts`: those another project holds as
  * a repo too, so every project not being deleted.
+ * Only what the asker sees: bots are named to those who see them.
  */
 export async function shownTitles(tx: Tx, checkouts = false): Promise<{ machineId: string; projectId: string; title: string }[]> {
   const rows = await tx<{ machine_id: string; project_id: string; title: string }[]>`
@@ -556,14 +565,20 @@ export async function projectGet(tx: Tx, r: ProjectRef): Promise<ProjectSummary 
 /** A folder as a bot's is kept: one spelling of it, however it was typed (`//`, `/./`, `..`, a last slash), so the same one is found again. */
 export const folderPath = (path: string): string => posix.normalize(path).replace(/(.)\/$/, "$1");
 
-/** The node project whose directory is `workspaceRoot` on `m`, as the machine's projects are cached. */
+/**
+ * The node project whose directory is `workspaceRoot` on `m`, as the machine's projects are cached.
+ * Only what the asker sees: the bot of a folder is found for whoever sees it; `takenAt` says that a folder is in use.
+ */
 export async function projectAt(tx: Tx, m: string, workspaceRoot: string): Promise<string | undefined> {
   const [row] = await tx<{ project_id: string }[]>`
     select project_id from projects where machine_id = ${m} and data ->> 'workspaceRoot' = ${workspaceRoot} order by last_activity_at desc limit 1`;
   return row?.project_id;
 }
 
-/** The bot at `workspaceRoot` on `m` as a folder list shows it: none while that bot is being deleted. */
+/**
+ * The bot at `workspaceRoot` on `m` as a folder list shows it: none while that bot is being deleted.
+ * Only what the asker sees: the bot of a folder is found for whoever sees it; `takenAt` says that a folder is in use.
+ */
 export async function addedAt(tx: Tx, m: string, workspaceRoot: string): Promise<string | undefined> {
   const [row] = await tx<{ project_id: string }[]>`
     select project_id from projects p where machine_id = ${m} and data ->> 'workspaceRoot' = ${workspaceRoot}

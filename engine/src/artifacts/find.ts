@@ -16,7 +16,10 @@ import { findDocs } from "./doc_find.ts";
 /** How many of each the search shows when not told. */
 const LIMIT = 6;
 
-/** The bots a search of the caller's covers: each one they may see, on a machine they may read, neither archived nor being deleted. */
+/**
+ * The bots a search of the caller's covers: each one they may see, on a machine they may read, neither archived nor being deleted.
+ * Only what the asker sees: only the found bots' archived ones are left out.
+ */
 async function botsOf(tx: Tx, caller: Caller): Promise<ProjectRef[]> {
   const [hidden, shown, archived] = await together(
     hiddenHere(tx),

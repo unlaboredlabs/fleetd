@@ -242,6 +242,7 @@ export const SOURCE_ROWS: Sources = {
     const [message, fix] = archivedNote(held.project, held.repo);
     return { message, fix };
   },
+  /** Only what the asker sees: with no project, the orders of the bots of whoever asks. */
   orders: async (tx, { projectRef: r, state, limit, prompt }) =>
     (await tx<{ data: Workstream }[]>`
       select data from workstreams

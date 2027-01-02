@@ -35,7 +35,8 @@ export async function startsOn(tx: Tx, of: Pick<Change, "projectRef">): Promise<
 }
 
 export async function reviewModels(tx: Tx, of: Pick<Change, "projectRef" | "workstreamId">, served?: ServedModels, placed?: string): Promise<AiModel[]> {
-  const [all, on, machine] = await together(offered(tx, served), modelsOn(tx, served), placed ? Promise.resolve(placed) : startsOn(tx, of));
+  const machine = placed ?? await startsOn(tx, of);
+  const [all, on] = await together(offered(tx, served), modelsOn(tx, served));
   const here = new Set<string>();
   for (const company of new Set(all.map((m) => m.company))) {
     if (company.startsWith("@")) continue;

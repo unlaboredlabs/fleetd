@@ -63,7 +63,10 @@ const ms = (at: string | null | undefined) => (at ? parseMs(at) : undefined) ?? 
 /** The train's send-back to its writer (the package's train/back.ts `isBack`, which brings the train's service with it). */
 const isBack = (c: Change) => c.state === "needs_rebase" || c.state === "ci_failed" || (c.state === "reviewing" && c.lastError?.startsWith(BLOCKED_PREFIX) === true);
 
-/** The order's facts as the rule reads them (the hub's `incidentMotion`), by its order's indexes. */
+/**
+ * The order's facts as the rule reads them (the hub's `incidentMotion`), by its order's indexes.
+ * Only what the asker sees: the order's own agents, by its bot and its id, and what they wait for.
+ */
 export async function incidentMotion(tx: Tx, w: IncidentOrder, requests: readonly HumanRequest[], nowMs: number): Promise<IncidentMotion> {
   const r = w.projectRef;
   const now = isoMs(nowMs);

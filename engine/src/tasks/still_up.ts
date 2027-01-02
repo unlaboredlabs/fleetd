@@ -24,7 +24,10 @@ export type Up = { watching: string[] | undefined; box: boolean; ci?: string[]; 
 
 const ENDED = new Set<string>(["done", "failed"]);
 
-/** Of `tasks`, the ended ones whose agent still runs or waits, by task id: what keeps each up. Four statements for all, sent together. */
+/**
+ * Of `tasks`, the ended ones whose agent still runs or waits, by task id: what keeps each up. Four statements for all, sent together.
+ * Only what the asker sees: the agents handed in are the asker's.
+ */
 export async function stillUp(tx: Tx, tasks: readonly Task[], nowMs: number | "anyDeadline"): Promise<Map<string, Up>> {
   const out = new Map<string, Up>();
   const doneIds = tasks.flatMap((t) => (t.state === "done" ? [t.taskId] : []));
@@ -105,6 +108,7 @@ async function askedOf(tx: Tx, taskIds: readonly string[]): Promise<Set<string>>
  * `project`): those the agents list shows beside its live ones, once `stillUp` confirms each. Read from the few threads
  * that may keep one up (a Monitor before its deadline, a live session's box), by the tasks' thread index, and from the
  * team's open wait_ci waits and unanswered questions, never by a look at every ended task.
+ * Only what the asker sees: the list of agents is of the bots of whoever asks.
  */
 export async function upTasks(tx: Tx, project: { machineId: string; projectId: string } | undefined, limit: number, nowMs: number): Promise<Task[]> {
   const rows = await tx<{ data: Task }[]>`

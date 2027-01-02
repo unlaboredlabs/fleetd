@@ -323,6 +323,7 @@ export async function undoneLines(tx: Tx, clock: Clock, before: SharedBefore, ta
 /**
  * The team's other live bots whose own variable `name` doesn't reach `r`, the oldest first: whom its lead asks to
  * share it before the person is asked to paste it again. None when `r` has one of its own or gets one already.
+ * Only what the asker sees: a bot is named only to those who see it.
  */
 export async function holders(tx: Tx, r: ProjectRef, name: string): Promise<{ machineId: string; projectId: string; title: string }[]> {
   const rows = await select(tx, "kind = 'env' and scope = 'project' and env_name = $1", [name]);
@@ -339,7 +340,10 @@ export const hint = (name: string, bots: { title: string }[]) => holdersHint(nam
 
 // ---- What a bot's Vault tab lists (the hub's vault/tools.ts `vault_list`).
 
-/** The other bots' variables shared with `r`, the winner of each name first. */
+/**
+ * The other bots' variables shared with `r`, the winner of each name first.
+ * Only what the asker sees: a hidden bot's isn't listed; what an agent gets is ./deliver.ts's.
+ */
 export async function sharedInto(tx: Tx, r: ProjectRef): Promise<ItemRow[]> {
   const rows = await select(tx, `kind = 'env' and ${SHARED_TO_PROJECT}`, [r.machineId, r.projectId]);
   return sharedLayer(rows, r);

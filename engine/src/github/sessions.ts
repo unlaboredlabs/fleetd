@@ -38,6 +38,7 @@ import { keptName, type RepoAccess } from "fleetd/shared/repo_access";
 import { isoMs } from "fleetd/hub/store/time";
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import { acquireLease, addJob, type Job, keepingLease, perInstance, releaseLease, type Run, type Service, type Tx } from "../area.ts";
+import { bySystem, viewing } from "../viewer.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { machine, machineBoxKey, machineLink } from "../link/rows.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -114,6 +115,7 @@ type At = Pick<Kept, "checkout" | "order" | "access">;
 const ACCESSES: RepoAccess[] = ["write", "read"];
 /** The table an access's records are rows of. */
 const tableOf = (tx: Tx, access: RepoAccess) => tx(access === "read" ? "github_order_read_tokens" : "github_order_tokens");
+/** Only what the asker sees: the sweep sees every bot's, and an agent that asks for a token has just had its own recorded. */
 const anyOut = async (tx: Tx) => (await tx`select 1 from github_order_tokens union all select 1 from github_order_read_tokens limit 1`).length > 0;
 
 async function ensureSweep(tx: Tx): Promise<void> {
@@ -134,12 +136,12 @@ async function forget(tx: Tx, { checkout, order, access }: At): Promise<void> {
   await tx`delete from ${tableOf(tx, access)} where workstream_id = ${order} and checkout_machine_id = ${checkout.machineId} and checkout_project_id = ${checkout.projectId}`;
 }
 
-/** Every order's delivered token: each order's writer's before its read one. */
-export async function keptAll(tx: Tx): Promise<Kept[]> {
+/** Every order's delivered token, or that of `order` alone: each order's writer's before its read one. */
+export async function keptAll(tx: Tx, order?: string): Promise<Kept[]> {
   const out: Kept[] = [];
   for (const access of ACCESSES) {
     const rows = await tx<KeptRow[]>`select machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, repo_scope, person_id, expires_ms, margin_ms, blocked
-      from ${tableOf(tx, access)} order by workstream_id, checkout_machine_id, checkout_project_id`;
+      from ${tableOf(tx, access)} ${order === undefined ? tx`` : tx`where workstream_id = ${order}`} order by workstream_id, checkout_machine_id, checkout_project_id`;
     out.push(...rows.map((row) => keptOf(row, access)));
   }
   return out;
@@ -521,8 +523,12 @@ async function waitForToken(deps: Deps, service: Service, team: string, pending:
  * orders on a repository the App reaches, blocked ones too (./people.ts `userToken` calls it, before it returns): the refresh ended the one before. A
  * checkout whose machine can't take it now keeps its record as it was, within its margin of the old token's end (a
  * refresh comes only then), so the first sweep after its node links hands it over. One line says how many got it.
+ * For every bot's orders, whoever's work refreshed it: the one before ended for all of them.
  */
-export async function spreadRefreshed(deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> {
+export const spreadRefreshed = (deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> =>
+  viewing(bySystem("a person's refreshed token goes to all of their open orders"), () => spread(deps, service, team, person, token, expiresMs));
+
+async function spread(deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> {
   const holders = await service.db.transaction(team, async (tx) => {
     const out: { k: Kept; at: RepoAt }[] = [];
     for (const k of (await keptAll(tx)).filter((k) => k.person === person)) {
@@ -707,7 +713,7 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
  * never carried on as the App).
  */
 export async function renewNow(deps: Deps, service: Service, team: string, order: string, machine: string): Promise<RenewedNow> {
-  const here = (await service.db.transaction(team, keptAll)).filter((k) => k.order === order && k.checkout.machineId === machine);
+  const here = (await service.db.transaction(team, (tx) => keptAll(tx, order))).filter((k) => k.checkout.machineId === machine);
   if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
   const problems: string[] = [];
   let renewed = false;

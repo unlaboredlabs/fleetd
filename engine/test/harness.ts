@@ -50,6 +50,7 @@ import { area as transfer } from "../src/transfer/area.ts";
 import { area as vault } from "../src/vault/area.ts";
 import { MasterKey } from "../src/vault/master_key.ts";
 import { bySystem, viewing } from "../src/viewer.ts";
+import { unnamedAsked } from "./bot_queries.ts";
 import { testEnv } from "./env.ts";
 
 export const BASE_DOMAIN = "fleetd.test";
@@ -352,7 +353,7 @@ export async function database(from?: TestDb): Promise<TestDb> {
   return {
     ...db,
     async drop() {
-      const wrong = resting ? undefined : await untouched?.();
+      const wrong = (resting ? undefined : await untouched?.()) ?? unnamedAsked();
       await rest();
       await maintenance.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
       await maintenance.close();

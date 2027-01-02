@@ -139,6 +139,7 @@ export async function leadOfThread(tx: Tx, thread: ThreadRef): Promise<StoredLea
   return row ? leadOf(row) : undefined;
 }
 
+/** Only what the asker sees: the leads are of the bots of whoever asks. */
 export async function leadsList(tx: Tx): Promise<StoredLead[]> {
   return (
     await tx<LeadRow[]>`select machine_id, project_id, thread_id, started_at, last_wake_at, session_generation, thread_machine from leads order by machine_id, project_id`

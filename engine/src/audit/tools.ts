@@ -47,6 +47,7 @@ const NOT_ADMIN = () =>
     `Ask an owner or admin of the workspace: it is in the app's Settings › Audit log.`,
   );
 
+/** Only what the asker sees: the audit log tells of the bots of whoever reads it. */
 export async function auditList({ tx, caller }: Call, input: AuditListInput): Promise<AuditListOutput> {
   if (!isHuman(caller) || caller.person === undefined) throw NOT_ADMIN();
   const since = timeOf("since", input.since);

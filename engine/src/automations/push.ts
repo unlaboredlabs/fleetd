@@ -20,6 +20,7 @@ import { type Fetched, FetchRefused, fetchSeam, guardedFetch, isPublicAddress, o
 import { chatStates, openRequests, orderPerson, personCanSee, requestFor, requestForMany } from "../chat/area.ts";
 import { newId } from "../keys/index.ts";
 import { acquireLease, allowsEverywhere, isHuman, keepingLease, perInstance, releaseLease, type Service, together, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import {
   cut,
   DEFAULT_RELAY,
@@ -137,9 +138,12 @@ export async function register(
       badge = case when push_devices.key_id = excluded.key_id and push_devices.chats is not null and excluded.chats is not null then push_devices.badge end
     returning device_id, platform, name, created_ms, last_sent_ms, notify`;
   // Start at registration, so the first read or card change after pairing isn't skipped.
-  if (d.chats) await tx`insert into push_follow (id, seq) values (1, (select coalesce(max(seq), 0) from events)) on conflict do nothing`;
+  if (d.chats) await followFromNow(tx);
   return { device: readDevice(row as DeviceRow), relay: (await relay(tx, seams.defaultRelay)) !== undefined };
 }
+
+/** Follows the events from the newest one, whichever bot's it is, unless they are followed already. */
+const followFromNow = (tx: Tx) => forEveryBot(tx, "pushes follow every bot's events", () => tx`insert into push_follow (id, seq) values (1, (select coalesce(max(seq), 0) from events)) on conflict do nothing`.execute());
 
 /** Removes one of `who`'s devices; undefined when they have no such device. */
 export async function removeDevice(tx: Tx, who: PersonId, id: string): Promise<PushDevice | undefined> {
@@ -256,7 +260,10 @@ export async function recipients(tx: Tx, project: ProjectRef | undefined): Promi
   return on.length > 0 ? [who] : [];
 }
 
-/** Pre-read-mark devices keep counting open requests and chats waiting for a reply. */
+/**
+ * Pre-read-mark devices keep counting open requests and chats waiting for a reply.
+ * Only what the asker sees: a phone's badge is of its person's bots.
+ */
 export async function legacyBadge(tx: Tx, clock: Clock, who: PersonId): Promise<number> {
   const [open, projects] = await together(
     openRequests(tx, 1000),
@@ -660,7 +667,7 @@ type Batch = { sent: string[]; events: HubEvent[]; last: number; more: boolean }
 async function batchAfterCursor(tx: Tx): Promise<Batch | undefined> {
   const [follow] = await tx<{ seq: string; sent: string[] }[]>`select seq, sent from push_follow where id = 1`;
   if (!follow) {
-    await tx`insert into push_follow (id, seq) values (1, (select coalesce(max(seq), 0) from events)) on conflict do nothing`;
+    await followFromNow(tx);
     return undefined;
   }
   const cursor = Number(follow.seq);

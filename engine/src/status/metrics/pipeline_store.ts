@@ -187,7 +187,10 @@ const runsOf = (text: string): CiRun[] => {
   }
 };
 
-/** Every row with `merged_ms` in `[since, until)` (optionally narrowed to `repos`). */
+/**
+ * Every row with `merged_ms` in `[since, until)` (optionally narrowed to `repos`).
+ * Only what the asker sees: the merge times are of the bots of whoever looks.
+ */
 export async function pipelineRows(tx: Tx, sinceMs: number, untilMs: number, repos?: readonly string[]): Promise<PipelineRow[]> {
   if (repos !== undefined && repos.length === 0) return [];
   const rows =

@@ -289,7 +289,8 @@ test("a workspace server's key stays on fleetd's computers for a limited bot's a
   const { workstreamId } = await project(db, t.id, limited.machineId, limited.projectId);
   const asked: unknown[] = [];
   const node = spyOn(links(one.service), "request").mockImplementation((async (_team: string, machineId: string, frame: { call?: unknown }) => {
-    asked.push([machineId, frame.call]);
+    // Only the keys: the bot's lead may start meanwhile.
+    if ((frame.call as { op?: string } | undefined)?.op === "mcp_secrets") asked.push([machineId, frame.call]);
     return { result: { ok: { kind: "mcp_secrets", secrets: [] } } };
   }) as never);
   const print = fingerprintOf("made-up-key");

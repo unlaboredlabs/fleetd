@@ -75,7 +75,10 @@ export async function sidebarSet(call: Call, input: SidebarOrderSetInput): Promi
   return { order: input.order };
 }
 
-/** The chats `caller` has: every project still there on a machine the key reads. */
+/**
+ * The chats `caller` has: every project still there on a machine the key reads.
+ * Only what the asker sees: the chats somebody orders are their own.
+ */
 async function theirs(tx: Tx, caller: Caller): Promise<(r: ProjectRef) => boolean> {
   const there = new Set((await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from projects`).map((p) => refKey({ machineId: p.machine_id, projectId: p.project_id })));
   return (r) => allows(caller, "read", r.machineId) && there.has(refKey(r));
@@ -133,6 +136,7 @@ type Mark = { m: string; p: string; seq: number; unread: number | null };
 
 export const readsGet = (call: Call): Promise<ChatReadsGetOutput> => readMarks(call);
 
+/** Only what the asker sees: read marks are of the chats their person has. */
 async function readMarks({ tx, caller }: Call, sent?: Mark[]): Promise<ChatReadsGetOutput> {
   if (caller.kind !== "human" || !caller.person) return { reads: [] };
   const rows = await tx<{ machine_id: string; project_id: string; seq: string; unread: string }[]>`

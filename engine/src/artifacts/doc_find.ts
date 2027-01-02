@@ -186,6 +186,8 @@ export const docFindJob = outsideJob(
 /**
  * Whether the index lacks a report or a file of `bots`. The job that adds it is queued when it lacks any of the team's;
  * that another bot has one is not the caller's to know.
+ * Only what the asker sees, counts too: another asker's search queues the job for what this one doesn't see, and the
+ * job reads every bot's.
  */
 async function lacking(tx: Tx, bots: unknown): Promise<boolean> {
   const [row] = await tx<{ any: boolean; mine: boolean }[]>`

@@ -42,9 +42,9 @@ export type PlaceOptions = {
 export async function eligibleOwnMachines(tx: Tx, opts: PlaceOptions = {}): Promise<string[]> {
   const excluded = new Set(opts.exclude ?? []);
   const caps = opts.requireCaps ?? [];
-  const [own, cant, rows, links] = await together(
+  const cant = await cantRunAgents(tx);
+  const [own, rows, links] = await together(
     ownRunners(tx),
-    cantRunAgents(tx),
     tx<{ machine_id: string; status: Machine["status"] | null }[]>`
       select machine_id, data ->> 'status' as status from machines where machine_id <> ${RUNNER_ID}`,
     tx<{ machine_id: string; capabilities: string[] }[]>`
@@ -83,13 +83,15 @@ async function hostedEligibleWith(tx: Tx, nowMs: number, opts: PlaceOptions, pro
 export async function eligiblePlaces(tx: Tx, nowMs: number, opts: PlaceOptions = {}): Promise<string[]> {
   const provided = await providedOn(tx);
   if (!provided) {
-    const [own, hosted] = await together(eligibleOwnMachines(tx, opts), hostedEligibleWith(tx, nowMs, opts, false));
+    const own = await eligibleOwnMachines(tx, opts);
+    const hosted = await hostedEligibleWith(tx, nowMs, opts, false);
     return hosted ? [...own, RUNNER_ID] : own;
   }
   const pick = await pickOf(tx);
   if (pick === "hosted_only") return (await hostedEligibleWith(tx, nowMs, opts, true)) ? [RUNNER_ID] : [];
   if (pick === "own_only") return await eligibleOwnMachines(tx, opts);
-  const [own, hosted] = await together(eligibleOwnMachines(tx, opts), hostedEligibleWith(tx, nowMs, opts, true));
+  const own = await eligibleOwnMachines(tx, opts);
+  const hosted = await hostedEligibleWith(tx, nowMs, opts, true);
   return hosted ? [...own, RUNNER_ID] : own;
 }
 
@@ -134,12 +136,12 @@ export async function nowhereYet(tx: Tx, nowMs: number, r: ProjectRef): Promise<
 
 /** Whether machine `m` is explicitly ineligible to run a lead (offline, unlinked, agentsMac, screens-only, runner problem, or excluded by pick). */
 async function explicitlyIneligible(tx: Tx, nowMs: number, m: string): Promise<boolean> {
-  const [provided, [stored], link, cant, own] = await together(
+  const cant = await cantRunAgents(tx);
+  const [provided, [stored], link, own] = await together(
     providedOn(tx),
     tx<{ status: string | null; agents_mac: string | null }[]>`
       select data ->> 'status' as status, coalesce(data ->> 'agentsMac', 'false') as agents_mac from machines where machine_id = ${m}`,
     machineLink(tx, m),
-    cantRunAgents(tx),
     ownRunners(tx),
   );
   if (provided) {

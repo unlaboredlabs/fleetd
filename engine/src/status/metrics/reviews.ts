@@ -460,7 +460,10 @@ export async function prune(tx: Tx, cutoffMs: number, batch: number): Promise<bo
 
 // ---- The read. ----
 
-/** The reviews figures for merges in `[sinceMs, untilMs)` on `repos` (the hub's `read`); undefined when none were folded. */
+/**
+ * The reviews figures for merges in `[sinceMs, untilMs)` on `repos` (the hub's `read`); undefined when none were folded.
+ * Only what the asker sees: the review figures are of the bots of whoever looks.
+ */
 export async function read(tx: Tx, sinceMs: number, untilMs: number, repos: string[]): Promise<MetricsReviews | undefined> {
   if (repos.length === 0) return undefined;
   const changes: ChangeRow[] = (

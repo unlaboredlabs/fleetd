@@ -15,7 +15,10 @@ const PR_VERDICTS = 30;
 
 export type Verdict = { blocking: number; nonBlocking: number; summary: string; resolved?: { id?: string; status?: string }[] };
 
-/** Agent verdicts on the PR, newest first: task id, head sha, at, verdict. */
+/**
+ * Agent verdicts on the PR, newest first: task id, head sha, at, verdict.
+ * Only what the asker sees: the page of a pull request shows its reviews to the bot's people.
+ */
 export async function verdicts(tx: Tx, prUrl: string): Promise<{ taskId: string; sha: string; at: string; verdict: Verdict }[]> {
   const rows = await tx<{ task_id: string; sha: string; at_ms: string; data: Verdict }[]>`
     select task_id, sha, at_ms, data from review_verdicts where pr_key = ${prKey(prUrl)} order by n desc limit ${PR_VERDICTS}`;

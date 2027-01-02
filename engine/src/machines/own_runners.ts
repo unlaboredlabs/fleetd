@@ -1,6 +1,7 @@
 // The team's own computers that run agents, which of them can't now, and which take agents back from fleetd's.
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { together, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { pickOf, spills } from "../plugs/tasks.ts";
 
 /** The team's own computers that run agents: neither its hosted runner, nor the agents' Mac, nor one set to screens only. */
@@ -17,10 +18,11 @@ export async function ownRunners(tx: Tx): Promise<string[]> {
  * The team's own computers that can't run agents now, each with why: one linked whose runner has a problem, as its
  * node last said ("claude is not logged in"), and one offline that a lead moved off (src/leads/failover.ts), while it
  * stays offline: once linked again its new agents go to it. Such a computer gets no slots of its own while the team's
- * agents may run elsewhere too (src/tasks/slots.ts), and no new bot goes to it.
+ * agents may run elsewhere too (src/tasks/slots.ts), and no new bot goes to it. Nothing else may be sent on `tx`
+ * meanwhile (`forEveryBot`).
  */
 export async function cantRunAgents(tx: Tx): Promise<Map<string, string>> {
-  const [ownList, rows] = await together(
+  const [ownList, rows] = await forEveryBot(tx, "a computer a lead moved off runs no bot's agents", () => together(
     ownRunners(tx),
     tx<{ machine_id: string; problem: string }[]>`
       select machine_id, runner ->> 'problem' as problem from machine_links
@@ -30,7 +32,7 @@ export async function cantRunAgents(tx: Tx): Promise<Map<string, string>> {
       union select distinct o.machine_id, ${OFFLINE_MOVED} as problem from lead_orphans o
         where not exists (select 1 from machine_links l where l.machine_id = o.machine_id and l.connection_id is not null)
       order by machine_id`,
-  );
+  ));
   const own = new Set(ownList);
   return new Map(rows.filter((r) => own.has(r.machine_id)).map((r) => [r.machine_id, r.problem]));
 }

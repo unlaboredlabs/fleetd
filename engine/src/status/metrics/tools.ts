@@ -50,6 +50,7 @@ function projectRepos(tx: Tx, table: "changes" | "metric_merges", only?: { machi
 /**
  * Every repo the metrics know, with the projects that have it: the trains they own, their Changes' repos, the merges
  * they own and their checkouts' origins. Through each table's own index on the team.
+ * Only what the asker sees: the Metrics page has the repos of the bots of whoever looks.
  */
 export async function repoProjects(tx: Tx, only?: { machineId: string; projectId: string }): Promise<compute.Projects> {
   const out: compute.Projects = new Map();

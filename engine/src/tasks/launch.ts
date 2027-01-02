@@ -439,7 +439,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
         if (await outsideHome(tx, r, m)) throw new Waits(homeOnly(r));
         if (got.away && (await checkoutOf(tx, task)).checkout.machineId !== m) throw leadMoved();
         if (got.personal) await requireOrderAccount(tx, got.personal);
-        const [live] = await tx<LaunchMessages[]>`select pending_message as pending, resumed from tasks, leases where n = ${numberOf("T", task.taskId) ?? 0} and state = 'queued' and cancelling is null
+        const [live] = await tx<LaunchMessages[]>`select pending_message as pending, resumed from tasks, leases where tasks.n = ${numberOf("T", task.taskId) ?? 0} and state = 'queued' and cancelling is null
           and leases.name = ${`start:${task.taskId}`} and leases.holder = ${holder} for update of tasks, leases`;
         if (!live) throw new StartError(false, "The task is no longer waiting to start.");
         if (task.threadRef) return;

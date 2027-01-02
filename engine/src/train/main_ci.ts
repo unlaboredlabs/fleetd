@@ -247,6 +247,7 @@ export async function mainCiNote(tx: Tx, host: Pick<TrainHost, "workstream">, ra
 /**
  * Bulk `mainCiNote` for the team's repos: one query reads every red or pending `train_main_ci` row (green repos need
  * none of the follow-up watch/fix queries), returning a map of lowercase repo -> note.
+ * Only what the asker sees: a red main branch is said of the repositories of whoever asks.
  */
 export async function mainCiNotes(tx: Tx, host: Pick<TrainHost, "workstream">): Promise<Map<string, string>> {
   const rows = await tx<(Pick<Row, "base" | "sha" | "state" | "failing" | "since_ms" | "as_of_ms"> & { repo: string })[]>`

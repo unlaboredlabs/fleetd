@@ -12,6 +12,7 @@ import { bindingOf, damaged, type ItemDraft, type ItemRow, newItemId } from "fle
 import { ToolError } from "fleetd/shared/errors";
 import { randomUUID } from "node:crypto";
 import { acquireLease, addJob, type Run, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { type TeamKey, vaultKey } from "./team_keys.ts";
 
 /** One call's hold on the vault: its transaction, the instance, and the team's key as it is for this call. */
@@ -91,7 +92,7 @@ export async function select(tx: Tx, where: string, params: (string | number | n
 export async function count(tx: Tx, of: "team" | ProjectRef): Promise<number> {
   const [x] =
     of === "team"
-      ? await tx<{ n: string }[]>`select count(*) as n from vault_items where deleted_ms is null and scope = 'hub'`
+      ? await forEveryBot(tx, "the workspace's own items are no bot's", () => tx<{ n: string }[]>`select count(*) as n from vault_items where deleted_ms is null and scope = 'hub'`.execute())
       : await tx<{ n: string }[]>`select count(*) as n from vault_items where deleted_ms is null and machine_id = ${of.machineId} and project_id = ${of.projectId}`;
   return Number(x?.n ?? 0);
 }
@@ -179,8 +180,9 @@ export async function setDeleted(tx: Tx, row: ItemRow, deletedMs: number | null,
  * (./deliver.ts `stillThere`), and goes last: a delivery is found by whose item it is.
  */
 export async function purge(tx: Tx, itemId: string): Promise<void> {
-  await tx`select 1 from vault_items where item_id = ${itemId} for update`;
-  await tx`delete from vault_deliveries where item_id = ${itemId}`;
+  const [item] = await tx`select 1 from vault_items where item_id = ${itemId} for update`;
+  if (!item) return;
+  await forEveryBot(tx, "an item goes with its deliveries to every bot", () => tx`delete from vault_deliveries where item_id = ${itemId}`.execute());
   await tx`delete from vault_items where item_id = ${itemId}`;
 }
 
@@ -262,7 +264,10 @@ export async function auditWrite(tx: Tx, e: NewAudit): Promise<number> {
   return Number(x.n);
 }
 
-/** Newest first: rows `where` picks (its values `$1`…), before `before` (a row number). */
+/**
+ * Newest first: rows `where` picks (its values `$1`…), before `before` (a row number).
+ * Only what the asker sees: the vault's log tells of the bots of whoever reads it.
+ */
 export async function auditList(tx: Tx, where: string, params: (string | number)[], before: number | undefined, limit: number): Promise<AuditEntry[]> {
   const args = before !== undefined ? [...params, before] : [...params];
   const cond = before !== undefined ? `(${where}) and n < $${args.length}` : where;

@@ -54,6 +54,7 @@ const read = <T>(c: Ctx, work: (tx: Tx) => Promise<T>) => c.service.db.transacti
 /**
  * Binds every project on the caller's machines that has no repo and base recorded yet, reading each from its
  * checkout. It waits at most BIND_WAIT_MS; the rest are read on a later call.
+ * Only what the asker sees: the asker's own bots are read before the answer; the others are read for theirs.
  */
 async function bindUnbound(c: Ctx): Promise<void> {
   const unbound = await read(c, (tx) =>

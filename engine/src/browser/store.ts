@@ -281,7 +281,7 @@ export const list = async (tx: Tx, r: ProjectRef, limit: number): Promise<Browse
         order by started_ms desc limit ${limit})
     ) as candidates order by waiting desc, started_ms desc limit ${limit}`).map((row) => row.data);
 
-/** Every live screen of the team. */
+/** Every live screen of the team. Only what the asker sees: the clock that ends screens runs for every bot. */
 export const liveSessions = async (tx: Tx): Promise<BrowserSession[]> =>
   (await tx<{ data: BrowserSession }[]>`select data from browser_sessions where state = 'live'`).map((row) => row.data);
 

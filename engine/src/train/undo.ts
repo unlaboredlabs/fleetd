@@ -68,7 +68,9 @@ async function reverse(deps: TrainDeps, git: Pick<OwnGit, "make" | "drop" | "fil
 }
 
 /** A failed or withdrawn undo is no reason to hide Undo. An interrupted hand-in
- * has no train row yet, so resume it with the same branch and order. */
+ * has no train row yet, so resume it with the same branch and order.
+ * Only what the asker sees: an undo a hidden bot began isn't found, and another is made.
+ */
 export async function previousUndo(tx: Tx, repo: string, number: number) {
   const undo = (await entries(tx, repo, number)).findLast((e) => e.undo)?.undo;
   if (!undo) return;
@@ -77,6 +79,7 @@ export async function previousUndo(tx: Tx, repo: string, number: number) {
   if (rows.some(({ state }) => state !== "abandoned" && state !== "refused")) return { number: undo, queued: true };
 }
 
+/** Only what the asker sees: the Change is looked for among those its caller sees. */
 export async function undo(deps: TrainDeps, after: AfterDeps, call: Outside, { repo, number, project, person, change }: Action) {
   const { service, team, clock } = call;
   const { github } = deps;

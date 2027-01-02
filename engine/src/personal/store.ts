@@ -10,6 +10,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { PC_NAME_MAX_CHARS, pcDigestLine, type PcActiveWork } from "fleetd/shared/personal_computer";
 import { acquireLease, addJob, append, type JobHandler, next, releaseLease, type Tx } from "../area.ts";
 import type { Holder } from "../link/rows.ts";
+import { forEveryBot } from "../hidden.ts";
 import { DEAD_SECONDS } from "../liveness.ts";
 import { mayUsePersonalComputer } from "../plugs/frame.ts";
 
@@ -379,7 +380,8 @@ export async function revokePersonalComputer(
     where computer_id = ${computerId} and revoked_ms is null
     returning 1`;
   await tx`update personal_computer_links set connection_id = null, instance_id = null, active = null where computer_id = ${computerId}`;
-  await tx`update personal_computer_runs set stopped = true, stopped_by_person = true, result = null where computer_id = ${computerId}`;
+  await forEveryBot(tx, "a computer that is disabled stops for every bot", () =>
+    tx`update personal_computer_runs set stopped = true, stopped_by_person = true, result = null where computer_id = ${computerId}`.execute());
   const revoked = changed.length > 0;
   if (revoked) {
     await emitPersonalComputerChanged(

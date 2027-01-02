@@ -41,6 +41,7 @@ export async function lockWriter(tx: Tx): Promise<void> {
 
 export const knownSince = (tx: Tx) => cursor(tx, KNOWN_SINCE);
 
+/** Only what the asker sees: it is kept only when nobody was hidden. */
 async function initializeLegacyCap(tx: Tx): Promise<number> {
   await lockWriter(tx);
   const initialized = await cursor(tx, LEGACY_CAP);
@@ -211,6 +212,7 @@ export async function setRequested(tx: Tx, workstreamId: string, atMs: number, b
 /**
  * Every stored row with `merged_ms` in `[since, until)`, in `repos` when given, newest first: through
  * `metric_merges_by_day`.
+ * Only what the asker sees: the merges are of the bots of whoever looks.
  */
 export async function merges(tx: Tx, sinceMs: number, untilMs: number, repos?: string[]): Promise<MergeRow[]> {
   if (repos !== undefined && repos.length === 0) return [];
@@ -258,6 +260,7 @@ export type RepoRow = {
   needsWant?: boolean;
 };
 
+/** Only what the asker sees: the repositories are of the bots of whoever looks. */
 export async function repos(tx: Tx): Promise<RepoRow[]> {
   const rows = await tx<{
     repo: string;
@@ -350,7 +353,10 @@ export function touchOf(r: TouchSql): TouchRow {
   return t;
 }
 
-/** Touches recorded in `[since, until)`, oldest first, optionally for one project or any of its repos. */
+/**
+ * Touches recorded in `[since, until)`, oldest first, optionally for one project or any of its repos.
+ * Only what the asker sees: the touches are of the bots of whoever looks.
+ */
 export async function touches(tx: Tx, sinceMs: number, untilMs: number, scope?: { project: ProjectRef; repos: string[] }): Promise<TouchRow[]> {
   const filter = scope ? tx`and ((machine_id = ${scope.project.machineId} and project_id = ${scope.project.projectId}) or repo = any(${tx.array(scope.repos, "text")}))` : tx``;
   const rows = await tx<TouchSql[]>`
@@ -474,6 +480,7 @@ export async function orderTitles(tx: Tx, ids: string[]): Promise<{ workstreamId
  * epoch filtering stays in `requestTime`). Uses `workstreams_by_state` / `workstreams_by_project_state`
  * for open rows, `workstreams_closed_at` / `workstreams_project_closed_at` for closed rows, `project_settings`
  * for archived bots, and `project_ask_orders` + `project_asks` for inter-bot asks on unattributed lead orders.
+ * Only what the asker sees: the orders are of the bots of whoever looks.
  */
 export async function requestOrders(tx: Tx, sinceMs: number, untilMs: number, project?: ProjectRef): Promise<StoredOrderRow[]> {
   const from = isoMs(sinceMs - DAY_MS);

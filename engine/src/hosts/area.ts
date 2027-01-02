@@ -24,7 +24,8 @@ export function hostsArea(deps: Deps): Area {
     start: (service) => {
       hosts(service).deps = deps;
     },
-    tools: labelled(REMOVED, ["host_app_disconnect"], {
+    // A test that finds the installation gone, or on its way out, takes its tokens back from every bot's agents too.
+    tools: labelled(REMOVED, ["host_app_disconnect", "host_app_test"], {
       host_app_get: ({ tx, caller }) => hostAppGet(deps, tx, caller),
       host_app_test: outside((call, input) => hostAppTest(deps, call, input)),
       host_app_disconnect: outside((call, input) => hostAppDisconnect(deps, call, input)),

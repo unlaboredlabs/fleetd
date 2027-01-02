@@ -56,7 +56,10 @@ const noToken = async (tx: Tx, person: string) =>
     ? "No 1Password token is saved: add one in Settings › Account › 1Password to import from it."
     : "No machine holding the 1Password token is online with a node new enough to read it.";
 
-/** The items already imported from each `op://` reference. */
+/**
+ * The items already imported from each `op://` reference.
+ * Only what the asker sees: what was imported for a hidden bot isn't said.
+ */
 async function importedRefs(tx: Tx): Promise<Map<string, string>> {
   const rows = await select(tx, "meta::jsonb -> 'source' ->> 'kind' = '1password'", []);
   return new Map(rows.map((r) => [r.meta.source?.kind === "1password" ? r.meta.source.ref : "", r.itemId]));

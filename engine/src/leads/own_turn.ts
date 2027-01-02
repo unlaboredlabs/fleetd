@@ -59,7 +59,8 @@ const messagesOf = (tx: Tx, r: ProjectRef, runs: string[]) => tx<{ run_id: strin
     and run_id = any(${tx.array(runs, "text")}) and input::jsonb ->> 'kind' = 'chat'`;
 
 /** The messages whose person's own turn is still in the queue. That turn brings them to whatever session the lead has
- * then, so no start hands them on as unanswered too. */
+ * then, so no start hands them on as unanswered too.
+ * Only what the asker sees: of these only the bot's own are kept, which whoever asks for it sees. */
 export async function ownWaiting(tx: Tx, r: ProjectRef, only = tx``): Promise<Set<string>> {
   const writes = await tx<{ machine: string; thread: string; request: string }[]>`select machine_id as machine, thread_id as thread, client_request_id as request
     from queued_writes where starts_with(client_request_id, ${ownRequestId("")}) ${only}`;

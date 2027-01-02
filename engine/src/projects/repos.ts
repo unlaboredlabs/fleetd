@@ -276,7 +276,7 @@ export async function addTo(c: Ctx, input: ProjectRepoAddInput, hooks: AddHooks)
 
 /** Whether the checkout may be added as it is: no live bot's (`repos.inUse`), or one an Undo takes back that no bot holds. */
 async function free(tx: Tx, checkout: ProjectRef, takeBack: boolean): Promise<boolean> {
-  return takeBack ? (await repos.holders(tx, checkout)).length === 0 : !(await inUse(tx, checkout));
+  return takeBack ? !(await repos.held(tx, checkout)) : !(await inUse(tx, checkout));
 }
 
 /**
@@ -285,7 +285,7 @@ async function free(tx: Tx, checkout: ProjectRef, takeBack: boolean): Promise<bo
  * lead ever ran or not. Only an archived bot's folder may be added as it is.
  */
 export async function inUse(tx: Tx, checkout: ProjectRef): Promise<boolean> {
-  if ((await repos.holders(tx, checkout)).length > 0) return true;
+  if (await repos.held(tx, checkout)) return true;
   const bot = await projectGet(tx, checkout);
   return bot !== undefined && bot.archivedAt === undefined;
 }
@@ -483,7 +483,7 @@ export async function removeFrom(tx: Tx, c: Dropping, project: ProjectRef, name:
   });
   const path = repo.path ?? repo.checkout.projectId;
   let next = `Its checkout stays at ${path} on ${repo.checkout.machineId}, files and all.`;
-  if ((await repos.holders(tx, repo.checkout)).length === 0) {
+  if (!(await repos.held(tx, repo.checkout))) {
     next += " No bot holds it now, so it shows as a bot of its own again; project_remove forgets it (its files stay).";
   }
   return { removed: repo, cancelled, next };

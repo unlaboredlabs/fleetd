@@ -211,6 +211,7 @@ async function refusal(tx: Tx, machineId: string): Promise<WriteError | undefine
  * Queues `message` for the thread, in the caller's transaction, and flushes its machine at once: delivered in a moment
  * when the machine is linked (`queued: false`), else when it comes back (`queued: true`). `clientRequestId` names the
  * node's run, so a retried send is delivered once. Throws a WriteError for a linked machine that can't take it.
+ * Only what the asker sees: it only says whether this write may still wait; the job sends them in order.
  */
 export async function send(run: { tx: Tx; clock: Clock }, target: ThreadRef, message: string, clientRequestId: string, wakeId?: string, opts: SendOpts = {}): Promise<SendResult> {
   const { tx, clock } = run;
@@ -300,7 +301,10 @@ export async function withdrawUsage(tx: Tx, thread: ThreadRef): Promise<string[]
 /** Why the usage layer holds the thread's turns now; undefined when it doesn't. */
 export const usageHold = (tx: Tx, clock: Clock, thread: ThreadRef) => hold(tx, clock, thread);
 
-/** A machine that came back (online, linked): its queue flushes. What the link's follower calls. */
+/**
+ * A machine that came back (online, linked): its queue flushes. What the link's follower calls.
+ * Only what the asker sees: the computer's own job sends every bot's writes, and each write queues it.
+ */
 export async function machineBack(tx: Tx, machineId: string, delay = 0): Promise<void> {
   if ((await tx`select 1 from queued_writes where machine_id = ${machineId} limit 1`).length > 0) await addJob(tx, FLUSH_JOB, { machineId }, delay);
 }

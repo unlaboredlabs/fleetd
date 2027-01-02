@@ -16,6 +16,7 @@ import { fingerprintOf } from "fleetd/hub/vault/fields";
 import type { NewAudit } from "fleetd/hub/vault/audit_entry";
 import type { ItemRow } from "fleetd/hub/vault/item";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { used } from "../vault/access.ts";
 import { get as itemGet, open as itemOpen, vaultOf } from "../vault/store.ts";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
@@ -81,7 +82,7 @@ export async function syncVault(service: Service, team: string, s: McpServer, ho
   const { machines, box } = ports(service);
   const [wants, there] = await service.db.transaction(team, async (tx) => [
     await wanted(tx, service, s),
-    hosted ?? (s.scope.kind === "project" && (await hostedServers(tx)).has(hostedKey(s.scope, s.name))),
+    hosted ?? (s.scope.kind === "project" && (await forEveryBot(tx, "whether the server's bot has work on fleetd's computers", () => hostedServers(tx))).has(hostedKey(s.scope, s.name))),
   ] as const);
   const held = new Map<string, McpSealedOn[]>(wants.map((w) => [key(w.field, w.v.name), [...(w.v.sealedOn ?? [])]]));
   const audits: NewAudit[] = [];

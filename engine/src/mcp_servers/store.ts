@@ -85,7 +85,10 @@ export async function perBot(tx: Tx, name: string, lock = true): Promise<McpServ
     : servers(await tx<Row[]>`select data from mcp_servers where machine_id != '' and name = ${name} order by machine_id, project_id`);
 }
 
-/** Every bot's own servers, by machine, bot and name. */
+/**
+ * Every bot's own servers, by machine, bot and name.
+ * Only what the asker sees: the list of them all; the sync of their values, which needs each, runs as the system.
+ */
 export async function botServers(tx: Tx): Promise<McpServer[]> {
   return servers(await tx<Row[]>`select data from mcp_servers where machine_id != '' order by machine_id, project_id, name`);
 }

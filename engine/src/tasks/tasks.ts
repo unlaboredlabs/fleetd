@@ -1040,6 +1040,7 @@ export function tasks(
   };
 }
 
+/** Only what the asker sees: agents are of the bots of whoever lists them. */
 export async function tasksList(tx: Tx, caller: Caller, input: TasksListInput): Promise<TasksListOutput> {
   const r = input.projectRef;
   if (r) requireRole(caller, "read", r.machineId);

@@ -105,6 +105,7 @@ class FileGone extends Error {}
  * attachment still holds the file, read under a lock a delete of that row waits for (and that waits for one under
  * way): a delete that came first leaves no row to keep it, and one after finds the preview's row and drops it with the
  * file (`dropFile`). Previews count toward no team's storage (./objects.ts), so none is refused for room.
+ * Only what the asker sees: the file is one the asker just read.
  */
 export function keep(service: Service, team: string, sha256: string, side: number, p: Preview): Promise<void> {
   return forCaller(() =>

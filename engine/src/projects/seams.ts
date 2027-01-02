@@ -18,6 +18,7 @@ import type { Created } from "../github/create.ts";
 import { DEPS } from "../github/deps.ts";
 import { appGet, type AppReach, GitHubUnread, type InspectGet, type InspectRepo, inspectWith } from "../github/inspect.ts";
 import { NoLogin } from "../github/login.ts";
+import { forEveryBot } from "../hidden.ts";
 import { links, machineLink } from "../link/area.ts";
 import { machineBoxKey } from "../link/rows.ts";
 import { settingsPath } from "../settings_path.ts";
@@ -165,7 +166,7 @@ export const LINKED: MachineSide = {
     return { linked: l.linked, ready: l.ready, capabilities: l.capabilities, ...(l.load ? { load: { load1: l.load.load1, cpus: l.load.cpus } } : {}) };
   },
   running: async (tx) => {
-    const rows = await tx<{ machine_id: string; n: string }[]>`select machine_id, count(*) as n from tasks where state = 'running' group by machine_id`;
+    const rows = await forEveryBot(tx, "a computer is as busy as all its bots make it", () => tx<{ machine_id: string; n: string }[]>`select machine_id, count(*) as n from tasks where state = 'running' group by machine_id`.execute());
     return new Map(rows.map((row) => [row.machine_id, Number(row.n)]));
   },
   request: async (service, team, m, sent, waitSec, tx) => {

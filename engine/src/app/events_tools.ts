@@ -27,6 +27,7 @@ const numbered = (row: Row) => ({ ...row.data, type: row.type, seq: Number(row.s
  * locked until commit), so every event up to the head read first is in the rows read after it. Read the other way
  * round, an event committed between the two reads would be in the head but not the rows, and the cursor would pass
  * it for good.
+ * Only what the asker sees: an event of a hidden bot isn't in the page, and the cursor goes past it all the same.
  */
 async function page(tx: Tx, after: number, types: string[] | undefined, machineId: string | undefined): Promise<{ events: HubEvent[]; cursor: number; more: boolean }> {
   const top = await head(tx);
@@ -128,7 +129,10 @@ export async function eventsWait(db: Db, waits: Waits, team: string, caller: Cal
   }
 }
 
-/** One project's events before `before` (the newest without it), newest first; `hubWide` adds those of no project. */
+/**
+ * One project's events before `before` (the newest without it), newest first; `hubWide` adds those of no project.
+ * Only what the asker sees: a page of the events of whoever asks.
+ */
 export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput): Promise<EventsListOutput> {
   const r = input.projectRef;
   requireRole(caller, "read", r.machineId);
@@ -171,7 +175,7 @@ export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput)
         and (${types === undefined} or type = any(${list})) order by seq desc limit ${limit + 1})
       order by seq desc limit ${limit + 1}`;
     const read = rows.map(numbered);
-    const page = (hidden.bots.size === 0 ? read : await seeingAll(tx, hidden, () => shownOf(tx, read, hidden))).filter((e) => !someoneElses(caller, e));
+    const page = (hidden.bots.size === 0 ? read : await viewing(everyBot, () => seeingAll(tx, hidden, () => shownOf(tx, read, hidden)))).filter((e) => !someoneElses(caller, e));
     const shared = await sharedEvents(page, (load) => load(tx), wantLegacySystem);
     for (const event of shared) events.push(waitingFor(caller, event));
     if (events.length > limit || rows.length <= limit) return { events: events.slice(0, limit), more: events.length > limit };

@@ -11,21 +11,28 @@ import { deliverPendingInstructions } from "../../src/artifacts/instructions_mig
 import { flush, objects, putThen } from "../../src/artifacts/objects.ts";
 import { bundlePath, deleteSkill } from "../../src/artifacts/skills.ts";
 import { HELD_JOB } from "../../src/chat/follow.ts";
+import { agentSends, agentSendsBy } from "../../src/chat/messages.ts";
 import { cut } from "../../src/github/handed.ts";
 import { forEveryBot } from "../../src/hidden.ts";
 import type { Instance } from "../../src/instance.ts";
-import { START_WAITING_JOB } from "../../src/leads/follow.ts";
+import { CANCEL_JOB } from "../../src/leads/chat.ts";
+import { endRemovedRepos, START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { promptsStart } from "../../src/leads/prompts.ts";
 import { ended, nameForNew, starting } from "../../src/google/server.ts";
 import * as google from "../../src/google/store.ts";
 import { markSwitches } from "../../src/leads/fresh.ts";
-import { say } from "../../src/mcp_servers/sign_in.ts";
-import { adoptSharedMode, settleTrains } from "../../src/projects/settings.ts";
-import { takenAt } from "../../src/projects/store.ts";
+import { worksOn } from "../../src/leads/history.ts";
+import { cantRunAgents } from "../../src/machines/own_runners.ts";
+import { say, toTeam } from "../../src/mcp_servers/sign_in.ts";
+import { adoptSharedMode, cardForget, settleTrains } from "../../src/projects/settings.ts";
+import { bindWork, repos, takenAt } from "../../src/projects/store.ts";
+import { insert as makeLink, openCount, openLinks } from "../../src/share_links/rows.ts";
 import { change, homeSlot, slotState } from "../../src/tasks/slots.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
+import { mainRedLines } from "../../src/train/main_red.ts";
 import { create } from "../../src/train/records.ts";
 import { DELIVER_JOB, redeliver } from "../../src/vault/deliver.ts";
+import { purge } from "../../src/vault/store.ts";
 import { byPerson, bySystem, viewing } from "../../src/viewer.ts";
 import { s3StandIn } from "../artifacts/s3.ts";
 import { envPatch, limitBot, mcpClient, personKey, project, type TestDb, team, startPair, stopCluster, whole } from "../harness.ts";
@@ -405,4 +412,126 @@ test("another Google account on a connection: what a limited bot's agent asked f
     expect(await google.settle(tx, "ca_2", "google")).toBe(true);
   });
   expect(await db.admin<{ asked: string[] }[]>`select asked_before as asked from google_accounts where team_id = ${t}`).toEqual([{ asked: ["th-pay/perm-1"] }]);
+});
+
+test("the messages a key and an agent sent this minute are counted with those to a limited bot", async () => {
+  await seed(async (tx) => {
+    for (const [i, r] of [WEB, PAY].entries()) await tx`insert into chat_messages (machine_id, project_id, seq, created_ms, request, data)
+      values (${r.machineId}, ${r.projectId}, 1, ${clock.now()}, ${`K-1:r${i}`}, ${{ author: "agent", by: "T9" }}::jsonb)`;
+  });
+  expect(await asAda((tx) => agentSends(tx, clock, "K-1"))).toBe(2);
+  expect(await asAda((tx) => agentSendsBy(tx, clock, "T9"))).toBe(2);
+});
+
+test("a limited bot's share link counts among those the workspace holds, and isn't listed to who doesn't see the bot", async () => {
+  const link = (r: typeof WEB) => seed((tx) => makeLink(tx, { name: `${t.slice(0, 8)}-${r.projectId}`, machineId: r.machineId, port: 3000, createdBy: { kind: "agent", name: "T9" }, projectRef: r as never, createdMs: 1, expiresMs: clock.now() + 1000 }));
+  await link(WEB);
+  await link(PAY);
+  expect(await asAda((tx) => openCount(tx, clock.now()))).toBe(2);
+  expect((await asAda((tx) => openLinks(tx, clock.now()))).map((l) => l.projectRef?.projectId as string)).toEqual(["web"]);
+});
+
+test("a computer a limited bot's lead moved off while it was offline runs nobody's agents", async () => {
+  await seed((tx) => tx`insert into machines (machine_id, data) values ('m2', '{"machineId":"m2"}'::jsonb) on conflict do nothing`);
+  await seed((tx) => tx`insert into lead_moves (machine_id, project_id, session_id, from_thread, last_seen, moved_ms) values ('m2', 'pay', 's', 'th', ${AT}, 1)`);
+  expect([...(await asAda(cantRunAgents)).keys()]).toEqual(["m2"]);
+});
+
+test("a repo that is gone ends a limited bot's agents in it too, and the answer names only those of bots one sees", async () => {
+  for (const [n, r] of [[1, PAY], [2, WEB]] as const) await seed((tx) => tx`insert into tasks (n, machine_id, project_id, workstream_id, state, data)
+    values (${n}, ${r.machineId}, ${r.projectId}, 'W1', 'running', ${{ taskId: `T${n}`, projectRef: r, repoId: "R999", state: "running" }}::jsonb)`);
+  expect(await asAda(endRemovedRepos)).toEqual(["T2"]);
+  expect((await jobs(CANCEL_JOB)).flatMap((j) => j.taskIds as string[]).sort()).toEqual(["T1", "T2"]);
+});
+
+test("a card deleted is forgotten by a limited bot that pays with it", async () => {
+  await seed((tx) => tx`insert into project_settings (machine_id, project_id, card_ref) values ('m2', 'pay', 'C1')`);
+  await asAda((tx) => cardForget(tx, "C1"));
+  expect((await db.admin<{ card_ref: string | null }[]>`select card_ref from project_settings where team_id = ${t} and project_id = 'pay'`).map((r) => r.card_ref)).toEqual([null]);
+});
+
+test.each(["personal_computer_stop", "personal_computer_disable"] as const)("%s by its person stops a limited bot's command on it too", async (tool) => {
+  await seed(async (tx) => {
+    await tx`insert into personal_computers (computer_id, person_id, name, platform, pub_key, created_ms) values ('pc_abcdefghij', ${ADA}, 'laptop', 'darwin', 'k', 1)`;
+    for (const r of [WEB, PAY]) await tx`insert into personal_computer_runs (handle, computer_id, person_id, bot_machine, project_id, link_id, instance_id, command_summary, timeout_sec, expires_ms)
+      values (${`run-${r.projectId}`}, 'pc_abcdefghij', ${ADA}, ${r.machineId}, ${r.projectId}, 1, gen_random_uuid(), 'ls', 60, ${clock.now() + 60_000})`;
+  });
+  const answer = await ada.call(tool, { computerId: "pc_abcdefghij" });
+  expect(await db.admin`select project_id as bot, stopped, stopped_by_person as person from personal_computer_runs where team_id = ${t} order by project_id`).toEqual(["pay", "web"].map((bot) => ({ bot, stopped: true, person: true })));
+  expect(await told(answer)).not.toContain("pay");
+});
+
+test("a bot's sign-in that becomes the team's takes the place of a limited bot's copy too", async () => {
+  const server = (r: typeof WEB, signedInAt: string) => ({ scope: { kind: "project", ...r }, name: "linear", roles: [], enabled: true, transport: { type: "http", url: "https://mcp.example.com/mcp" }, oauth: { status: "connected", signedInAt }, updatedAt: AT });
+  await seed(async (tx) => {
+    await tx`insert into mcp_servers (machine_id, project_id, name, data) values ('m1', 'web', 'linear', ${server(WEB, "2031-01-02")}::jsonb), ('m2', 'pay', 'linear', ${server(PAY, "2031-01-01")}::jsonb)`;
+  });
+  const made = await viewing(byPerson(ADA), () => toTeam(two.service, t, { kind: "project", ...WEB } as never, "linear", ADA));
+  expect(made?.scope).toEqual({ kind: "global" });
+  expect(await db.admin`select machine_id as at, project_id as bot from mcp_servers where team_id = ${t} and name = 'linear'`).toEqual([{ at: "", bot: "" }]);
+  expect(await told(made)).not.toContain("pay");
+});
+
+test("where Google is connected is told without a limited bot", async () => {
+  expect(await told(await ada.call("antigravity_status", {}))).not.toContain("pay");
+});
+
+/** `pay` has the repo whose files are in the folder of `m1/files`. */
+const shared = (r: typeof WEB, at = { machineId: "m1", projectId: "files" }) => seed((tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key, base)
+  values (${r.machineId}, ${r.projectId}, 'shop', ${at.machineId}, ${at.projectId}, ${SHOP}, 'main')`);
+
+test("a folder a limited bot has as its repo isn't free, and a bot that drops the repo isn't told that no bot has it", async () => {
+  await project(db, t, "m1", "files");
+  await shared(WEB);
+  const held = () => asAda((tx) => repos.held(tx, { machineId: "m1", projectId: "files" }));
+  const before = await ada.call<{ next: string }>("project_repo_remove", { ...WEB, name: "shop" });
+  expect(before.next).toContain("No bot holds it now");
+  expect(await held()).toBe(false);
+  await shared(WEB);
+  await shared(PAY);
+  const answer = await ada.call<{ next: string }>("project_repo_remove", { ...WEB, name: "shop" });
+  expect(answer.next).not.toContain("No bot holds it now");
+  expect(await held()).toBe(true);
+  expect(await told(answer)).not.toContain("pay");
+});
+
+test("a folder's repo and base are set for the limited bot that has it too", async () => {
+  await shared(WEB, WEB);
+  await shared(PAY, WEB);
+  await asAda(async (tx) => {
+    await bindWork(tx, WEB, { repoKey: SHOP, base: "trunk" }, 1);
+    await repos.ensureOwn(tx, WEB);
+  });
+  expect(await db.admin`select project_id as bot, base from repos where team_id = ${t} order by project_id`).toEqual([{ bot: "pay", base: "trunk" }, { bot: "web", base: "trunk" }]);
+});
+
+test("a repo is at work on the computer where only a limited bot's lead has it", async () => {
+  await shared(PAY, WEB);
+  await lead(PAY);
+  await seed((tx) => tx`insert into project_checkouts (bot_machine_id, bot_project_id, run_machine_id, repo_name, node_project_id, workspace_root, updated_ms) values ('m2', 'pay', 'm2', 'shop', 'web', '/w', 1)`);
+  expect(await asAda((tx) => worksOn(tx, WEB, "m2"))).toBe(true);
+});
+
+test("a red main whose fix is a limited bot's order isn't said to have none", async () => {
+  await repo(WEB, 1);
+  await train(WEB);
+  await seed(async (tx) => {
+    await tx`insert into train_main_ci (repo, base, sha, state, failing, read_ms) values ('acme/shop', 'main', 'abc1234', 'red', '["ci"]', 1)`;
+    await tx`insert into train_main_red (repo, check_name, sha, since_ms, run_id, job_id, names, confirmed_ms, notified_request) values ('acme/shop', 'ci', 'abc1234', 1, 7, 8, '{}', 2, 'r1')`;
+  });
+  expect(await asAda((tx) => mainRedLines(tx, WEB))).toEqual([expect.stringContaining("No known fix")]);
+  await seed(async (tx) => {
+    const [order] = await tx<{ n: string }[]>`select n from workstreams where project_id = 'pay'`;
+    await tx`insert into train_fix_orders (repo, check_name, sha, workstream_id, at_ms) values ('acme/shop', 'ci', 'abc1234', ${`W${order!.n}`}, 1)`;
+  });
+  expect(await asAda((tx) => mainRedLines(tx, WEB))).toEqual([]);
+});
+
+test("an item deleted for good goes with what a limited bot's computer has of it", async () => {
+  await seed(async (tx) => {
+    await tx`insert into vault_items (item_id, kind, scope, label, meta, sealed, key_id, version, created_ms, created_by, updated_ms, updated_by) values ('v1', 'login', 'hub', 'Shop', '{}', '', 'k', 1, 1, 'a', 1, 'a')`;
+    for (const r of [WEB, PAY]) await tx`insert into vault_deliveries (item_id, machine_id, target, version, at_ms) values ('v1', ${r.machineId}, ${`project:${r.projectId}`}, 1, 1)`;
+  });
+  await asAda((tx) => purge(tx, "v1"));
+  expect(await db.admin`select target from vault_deliveries where team_id = ${t}`).toEqual([]);
 });

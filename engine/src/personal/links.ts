@@ -11,6 +11,7 @@ import {
   type PcHubFrame,
 } from "fleetd/shared/personal_computer_link";
 import { closeDelayMs, failure, perInstance, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { links as machineLinks } from "../link/links.ts";
 import { machineIds, machineLink } from "../link/rows.ts";
 import { DEAD_SECONDS } from "../liveness.ts";
@@ -255,15 +256,15 @@ export class PersonalLinks {
     await this.service.db.transaction(team, async (tx) => {
       if (byPerson) {
         if (runId !== undefined) {
-          await tx`update personal_computer_runs set stopped = true, stopped_by_person = true where computer_id = ${computerId} and handle = ${runId} and result is null`;
+          await forEveryBot(tx, "its person stops whatever runs on it", () => tx`update personal_computer_runs set stopped = true, stopped_by_person = true where computer_id = ${computerId} and handle = ${runId} and result is null`.execute());
         } else {
-          await tx`update personal_computer_runs set stopped = true, stopped_by_person = true where computer_id = ${computerId} and result is null`;
+          await forEveryBot(tx, "its person stops whatever runs on it", () => tx`update personal_computer_runs set stopped = true, stopped_by_person = true where computer_id = ${computerId} and result is null`.execute());
         }
       } else {
         if (runId !== undefined) {
           await tx`update personal_computer_runs set stopped = true where computer_id = ${computerId} and handle = ${runId} and result is null`;
         } else {
-          await tx`update personal_computer_runs set stopped = true where computer_id = ${computerId} and result is null`;
+          await forEveryBot(tx, "everything on the computer is stopped", () => tx`update personal_computer_runs set stopped = true where computer_id = ${computerId} and result is null`.execute());
         }
       }
     });

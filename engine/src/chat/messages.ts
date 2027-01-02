@@ -67,6 +67,7 @@ import { isoMs, parseMs } from "fleetd/hub/store/time";
 import type { Clock } from "fleetd/shared/clock";
 import { admins, heldLines } from "../artifacts/memory_lines.ts";
 import { append, type Caller, eventsFirst, failure, projectExists, together, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import {
   activityById,
   type ChatWaitNotice,
@@ -555,7 +556,10 @@ async function rewrite(tx: Tx, clock: Clock, message: ChatMessage, f: (m: ChatMe
   return out;
 }
 
-/** The newest records holding a remembered line or a nightly refresh's (chat_activity + legacy chat_messages), newest first. */
+/**
+ * The newest records holding a remembered line or a nightly refresh's (chat_activity + legacy chat_messages), newest first.
+ * Only what the asker sees: what was remembered is listed from the chats of whoever asks.
+ */
 export async function rememberedMessages(tx: Tx, r: ProjectRef | undefined, limit: number): Promise<ChatMessage[]> {
   const [recent, legacy] = await together(
     rememberedActivities(tx, r, limit),
@@ -1069,7 +1073,8 @@ export function openCardRows(tx: Tx, r?: ProjectRef) {
 }
 
 /** Screens have no message or badge item. Read the bots waiting on a takeover alongside
- * the cards, in one pass over browser_sessions_live. A null message denotes a screen. */
+ * the cards, in one pass over browser_sessions_live. A null message denotes a screen.
+ * Only what the asker sees: what waits for them, beside the bots they have. */
 function openWaitRows(tx: Tx, r?: ProjectRef) {
   return tx<{ machine_id: string; project_id: string; data: OpenMessage | null }[]>`
     ${openCards(tx, r)}
@@ -1453,6 +1458,7 @@ export async function state(
  * Every project's chat state in one batched pass (for fleetd_status and status_get): a fixed handful of bulk queries
  * in one round trip regardless of how many bots the team has, instead of a dozen per bot. When `working` is omitted,
  * each bot's `leadWorking` is derived directly from its lead's thread row (saving a separate round trip).
+ * Only what the asker sees: the chats are of whoever lists them.
  */
 export async function chatStates(
   tx: Tx,
@@ -1839,15 +1845,15 @@ export async function clearNudge(tx: Tx, clock: Clock, message: ChatMessage, how
 
 /** How many messages agent key `keyId` wrote in the last minute, by the recent-agent index. */
 export async function agentSends(tx: Tx, clock: Clock, keyId: string): Promise<number> {
-  const [row] = await tx<{ n: string }[]>`select count(*) as n from chat_messages
-    where data ->> 'author' = 'agent' and created_ms > ${clock.now() - 60_000} and starts_with(request, ${`${keyId}:`})`;
+  const [row] = await forEveryBot(tx, "a key's messages are counted over all the bots it writes to", () => tx<{ n: string }[]>`select count(*) as n from chat_messages
+    where data ->> 'author' = 'agent' and created_ms > ${clock.now() - 60_000} and starts_with(request, ${`${keyId}:`})`.execute());
   return Number(row?.n ?? 0);
 }
 
 /** How many messages one of fleetd's own agents, writing as `by` (the bridge between projects), wrote in the last minute. */
 export async function agentSendsBy(tx: Tx, clock: Clock, by: string): Promise<number> {
-  const [row] = await tx<{ n: string }[]>`select count(*) as n from chat_messages
-    where data ->> 'author' = 'agent' and created_ms > ${clock.now() - 60_000} and data ->> 'by' = ${by}`;
+  const [row] = await forEveryBot(tx, "an agent's messages are counted over all the bots it writes to", () => tx<{ n: string }[]>`select count(*) as n from chat_messages
+    where data ->> 'author' = 'agent' and created_ms > ${clock.now() - 60_000} and data ->> 'by' = ${by}`.execute());
   return Number(row?.n ?? 0);
 }
 

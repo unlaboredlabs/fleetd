@@ -147,6 +147,7 @@ function answered(r: RequestRow, o: Owner): Fact | undefined {
  * Each cursor lookup uses `n > (select coalesce(max(n), 0) ...)` rather than `n > coalesce((select n ...), 0)`:
  * Postgres keeps a bare scalar InitPlan as an Index Cond (`team_id = ... AND n > $1`), whereas wrapping an InitPlan
  * inside `COALESCE()` turns it into a post-scan Filter that scans every historical row of the team when caught up.
+ * Only what the asker sees, counts too: a step of a viewer who misses a bot is empty (`whole`), and no cursor moves.
  */
 export async function stepReads(tx: Tx, nowMs = Date.now(), batch = BATCH, runBatch = batch): Promise<Step> {
   const [, [looks], owners, cursorRows, chat, agents, orders, again, requests, [paused], spans] = await together(
@@ -502,7 +503,10 @@ export async function backfillRuns({ tx, clock }: Run): Promise<void> {
   else await dropMissingRuns(tx);
 }
 
-/** Agents failed and orders stopped, as they stand now, with their order's starter resolved in SQL. */
+/**
+ * Agents failed and orders stopped, as they stand now, with their order's starter resolved in SQL.
+ * Only what the asker sees: the usage page's own figures (./read.ts).
+ */
 export async function ended(tx: Tx): Promise<Fact[]> {
   const [failed, stopped] = await together(
     tx<{ m: string; p: string; id: string; order: string; at: string | null; person: string | null }[]>`

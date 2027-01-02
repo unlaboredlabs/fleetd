@@ -21,6 +21,7 @@ import { ASK_EVERY } from "fleetd/node/mac_tool/queue";
 import { ToolError } from "fleetd/shared/errors";
 import { CAP_SCREEN_CONTROL, type MacResultFrame } from "fleetd/shared/screens_wire";
 import { type Caller, requireRole, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { machineBoxKey } from "../link/area.ts";
 import { isOwnMac, SEND_WAIT_SEC } from "../machines/mac.ts";
 import { simPlace } from "../machines/places.ts";
@@ -114,7 +115,7 @@ export async function prepareSim(tx: Tx, service: Service, caller: Caller, r: Pr
   }
   const mac = machineId;
   requireRole(caller, "read", mac);
-  const runner = (await runners(tx, service.clock)).find((m) => m.machineId === mac);
+  const runner = (await forEveryBot(tx, "a computer's room for screens is every bot's on it", () => runners(tx, service.clock))).find((m) => m.machineId === mac);
   if (!runner?.online) throw new ToolError("failed", "The Mac is offline: it can't start an iPhone now.", "Try again once it is back.");
   if (!(await can(service, tx, mac, CAP_SCREEN_CONTROL))) {
     throw new ToolError("failed", "The Mac runs an older fleetd: it starts no iPhone for a person yet.", "An admin updates fleetd on the Mac.");

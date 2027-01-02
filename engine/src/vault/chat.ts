@@ -53,7 +53,7 @@ async function onItsWay(tx: Tx, m: string): Promise<NonNullable<Kept["undelivere
   return { why: "on its way", soon: true };
 }
 
-/** The env: or file: sink item on machine `m` that keeps `secretKey`, the newest one written. */
+/** The env: or file: sink item on machine `m` that keeps `secretKey`, the newest one written. Only what the asker sees: it is the secret of a request they answered. */
 async function sinkItem(tx: Tx, m: string, secretKey: string): Promise<ItemRow | undefined> {
   const rows = await select(tx, "kind = 'env' and meta::jsonb #>> '{sink,machineId}' = $1 and meta::jsonb #>> '{sink,secretKey}' = $2", [m, secretKey]);
   return rows.filter((x) => x.meta.sink?.kind === "env" || x.meta.sink?.kind === "file").sort((a, b) => b.updatedMs - a.updatedMs)[0];

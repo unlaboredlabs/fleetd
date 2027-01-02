@@ -69,7 +69,7 @@ export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T
 export async function forEveryBot<T>(tx: Tx, why: string, work: () => Promise<T>): Promise<T> {
   const [row] = await tx<{ hidden: string | null }[]>`select nullif(current_setting('fleetd.hidden', true), '') as hidden`.execute();
   const hidden = hiddenOf(row!.hidden ?? NOTHING.text);
-  return hidden === NOTHING ? await work() : await viewing(bySystem(why), () => seeingAll(tx, hidden, work));
+  return await viewing(bySystem(why), () => (hidden === NOTHING ? work() : seeingAll(tx, hidden, work)));
 }
 
 /** In SQL: that this transaction's viewer sees the bot of the two columns (or values) `machine` and `project`. */

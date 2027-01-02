@@ -57,7 +57,10 @@ const PROJECT_CHANGES = 200;
 const threadKey = (r: ThreadRef) => `${r.machineId}\u0000${r.threadId}`;
 const keyOf = (r: ProjectRef) => `${r.machineId}\u0000${r.projectId}`;
 
-/** The tasks whose slot runs on one of fleetd's computers, not their machine's own (src/tasks/slots.ts): read once a board. */
+/**
+ * The tasks whose slot runs on one of fleetd's computers, not their machine's own (src/tasks/slots.ts): read once a board.
+ * Only what the asker sees: the board's agents are of the bots of whoever looks.
+ */
 async function hostedPlaces(tx: Tx): Promise<Map<string, string>> {
   return new Map((await tx<{ holder: string; place: string }[]>`select holder, place from slot_claims where state = 'held' and place is not null and place <> 'local'`).map((c) => [c.holder, c.place]));
 }
@@ -241,6 +244,7 @@ export async function ordersBoard(tx: Tx, caller: Caller, now: number, input: Or
   return { show, lanes: (board) => board.orders.flatMap((o) => threadsOf(o.lanes)) };
 }
 
+/** Only what the asker sees: the trains of the changes their board shows. */
 async function trainsOf(tx: Tx, changes: Change[], now: number, sources: Sources): Promise<TrainLive[]> {
   const today = `${isoMs(now).slice(0, 10)}T00:00:00.000Z`;
   const repos = [...new Set(changes.map((c) => c.repo.toLowerCase()))].sort();

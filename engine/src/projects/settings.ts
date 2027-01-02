@@ -208,7 +208,7 @@ export async function envApply(tx: Tx, r: ProjectRef, set: EnvRow[], remove: Env
 
 /** A card item gone from the vault: no project pays with it any more (the hub's vault deletes it from the rows). */
 export async function cardForget(tx: Tx, cardRef: string): Promise<void> {
-  await tx`update project_settings set card_ref = null where card_ref = ${cardRef}`;
+  await forEveryBot(tx, "no bot pays with a card that is gone", () => tx`update project_settings set card_ref = null where card_ref = ${cardRef}`.execute());
 }
 
 // ---- Changes.
@@ -519,6 +519,7 @@ type Sharers = { others: { ref: ProjectRef; title: string }[]; firstKey?: string
 /**
  * The other live bots that hold one of the project's GitHub repos (the hub's `sharers`): never a checkout one of them
  * holds, nor an archived bot. They share that repo's merge train, so its merge mode.
+ * Only what the asker sees: settings name to their reader the bots that share a repo; what changes those runs for every bot.
  */
 async function sharerRows(tx: Tx, r: ProjectRef, knownRepos?: ProjectRepo[]): Promise<Sharers> {
   const keys = hostKeysFrom(knownRepos ?? (await repos.of(tx, r)));

@@ -243,7 +243,10 @@ export class LeadLanes {
     this.watches.delete(connection);
   }
 
-  /** The lanes in a scope now: each lead it names, from the instance holding its machine. */
+  /**
+   * The lanes in a scope now: each lead it names, from the instance holding its machine.
+   * Only what the asker sees: the query says itself which bots are hidden.
+   */
   private async now(w: Watch): Promise<Shown[]> {
     const only = w.agent === undefined ? undefined : projectOf(w.agent);
     if (!w.board && only === undefined) return [];
