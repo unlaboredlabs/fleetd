@@ -7,8 +7,10 @@ import { closeOrder } from "../../src/orders/workstreams.ts";
 import { erase } from "../../src/projects/erase.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
 import { projectForget } from "../../src/projects/store.ts";
+import { readForRun } from "../../src/vault/approved.ts";
 import { DELIVER_JOB } from "../../src/vault/deliver.ts";
-import { mcpClient, project } from "../harness.ts";
+import { byBot, byPerson, viewing } from "../../src/viewer.ts";
+import { limitBot, mcpClient, project } from "../harness.ts";
 import { clock, until } from "../link/fixtures.ts";
 import { setup, Machine, a, audit, db, deliveries, fileOf, kept, leadOf, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
 
@@ -272,4 +274,26 @@ test("a variable kept for named orders and shared with another bot reaches that 
   expect(m.kept).toEqual([{ sink: `order:devbox:${theirs}`, secretKey: "vault.env", envName: "PROD_KEY", projectId: "p2", value: "prod-made-up-3" }]);
   expect(await ordersOfItem(owner, prod.itemId)).toEqual([theirs]);
   expect(await kept(t.id)).not.toContain("-made-up-");
+});
+
+test("a limited bot's variable kept for named orders and shared with another bot is named by that bot's lead for its own order, and read for its approved command", async () => {
+  const { t, owner, order, forProject } = await a("named-limited");
+  const [limited, open] = [{ machineId: "devbox", projectId: "p1" }, { machineId: "devbox", projectId: "p2" }];
+  const theirs = (await project(db, t.id, "devbox", "p2")).workstreamId;
+  const m = await new Machine(t).link(0);
+  const prod = await forProject("PROD_KEY", "prod-made-up-4", { reach: "orders" });
+  await owner.call("vault_save", { itemId: prod.itemId, usedBy: "all" });
+  await OPS.vault_share!(one.service, t.id, leadOf("p1"), { op: "vault_share", name: "PROD_KEY", workstreamId: order });
+  await limitBot(db, t.id, limited, ["p-owner"], false);
+
+  // As its lead's own call runs: for that bot, which doesn't see the limited one's rows, nor hears of its orders.
+  const name = () => viewing(byBot(open), () => OPS.vault_share!(one.service, t.id, leadOf("p2"), { op: "vault_share", name: "PROD_KEY", workstreamId: theirs }));
+  const answers = [await name(), await name()];
+  expect(answers.map((x) => x!.orders)).toEqual([[theirs], [theirs]]);
+  expect(JSON.stringify(answers)).not.toMatch(new RegExp(`p1|${order}\\b`));
+  await work(one);
+  expect(m.kept.filter((k) => k.sink === `order:devbox:${theirs}`).map((k) => k.value)).toEqual(["prod-made-up-4"]);
+  expect((await ordersOfItem(owner, prod.itemId))?.sort()).toEqual([order, theirs].sort());
+  const read = () => one.service.db.transaction(t.id, (tx) => readForRun({ tx, clock, service: one.service }, { project: open, machineId: "devbox" }, "PROD_KEY"));
+  expect(await viewing(byPerson("p-stranger"), read)).toBe("prod-made-up-4");
 });

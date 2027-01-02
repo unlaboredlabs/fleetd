@@ -51,7 +51,7 @@ import { MachineError, type Seams } from "./seams.ts";
 
 export { PROJECT_PROPOSE_TOOL, PROPOSAL_JOB };
 import { announce, BOT_COLOR_DEFAULT, BOT_SHAPE_DEFAULT, botColorOf, env, issuesSince, rename, repoNamed, setColor, setEnv, setSetupIn, setShape, settleTrains, setupIn } from "./settings.ts";
-import { projectAt, projectGet, repos } from "./store.ts";
+import { folderPath, projectAt, projectGet, repos } from "./store.ts";
 import { applyTighten, checkTighten, tightening } from "./tighten.ts";
 
 /** What was there before a change, by its kind: what Undo puts back. */
@@ -175,7 +175,7 @@ async function repoAdd(c: Ctx, caller: LeadCaller, call: LeadCall): Promise<Reco
     throw invalid("Give url (a GitHub URL or owner/repo, cloned onto the bot's machine) or path (a checkout already there), one of them.");
   }
   // A folder already a project of the machine (one no bot uses) is added as it is: not created.
-  const created = path === undefined || (await inTx(c, (tx) => projectAt(tx, m, path.replace(/\/$/, "")))) === undefined;
+  const created = path === undefined || (await inTx(c, (tx) => projectAt(tx, m, folderPath(path)))) === undefined;
   let unread: GitHubRepo | undefined;
   const out = await addTo(
     c,

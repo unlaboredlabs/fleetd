@@ -6,7 +6,7 @@ import type { Instance } from "../../src/instance.ts";
 import { onLeadCall } from "../../src/leads/calls.ts";
 import { ports } from "../../src/leads/ports.ts";
 import { machineRun } from "../../src/machines/run.ts";
-import { key, project, type TestDb, startPair, stopCluster } from "../harness.ts";
+import { key, limitBot, project, type TestDb, startPair, stopCluster } from "../harness.ts";
 import { clock, fresh, type TestTeam, until } from "../link/fixtures.ts";
 
 let db: TestDb;
@@ -119,4 +119,18 @@ test("offline, disabled and restricted computers never receive the command", asy
   await key(db, theirs.id, "limited", { human: true, role: "operate", machines: [RUNNER_ID] });
   expect((await call(one, theirs, "limited", input)).error?.code).toBe("forbidden");
   expect(runs(limited)).toHaveLength(0);
+});
+
+test("the list of background commands is the workspace's: a limited bot's fill it too, and the refusal doesn't say whose", async () => {
+  const team = await seed("full");
+  const node = await online(team, "worker");
+  const { projectRef } = await project(db, team.id, "m2", "pay");
+  await db.admin`insert into machine_runs (team_id, handle, bot_machine, project_id, target_machine, instance_id, expires_ms)
+    select ${team.id}, gen_random_uuid(), 'm2', 'pay', 'worker', ${one.id}, ${clock.now() + 600_000} from generate_series(1, 128)`;
+  await limitBot(db, team.id, projectRef, [], false);
+  const answer = await call(one, team, "worker", { command: "df -h", background: true });
+  expect(answer.error).toMatchObject({ code: "failed", message: "The workspace's background command list is full. Try again when older results expire." });
+  expect(JSON.stringify(answer)).not.toContain("pay");
+  expect(runs(node)).toHaveLength(0);
+  await team.stop();
 });

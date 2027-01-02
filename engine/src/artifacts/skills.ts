@@ -290,13 +290,13 @@ export async function deleteSkill(tx: Tx, team: string, store: Objects, scope: S
   };
   await forget(m, p);
   // A hub-wide skill is turned off and used per project: those go too, unless the project has its own of the name.
-  if (scope === "global") {
+  if (scope === "global") await forEveryBot(tx, "a skill of the workspace is turned off and used in any bot", async () => {
     const used = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from skill_uses where name = ${name} and machine_id != ''`;
     for (const u of used) {
       const own = await tx`select 1 from skills where machine_id = ${u.machine_id} and project_id = ${u.project_id} and name = ${name}`;
       if (own.length === 0) await forget(u.machine_id, u.project_id);
     }
-  }
+  });
   return gone.length > 0;
 }
 

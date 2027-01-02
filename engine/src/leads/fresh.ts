@@ -1078,11 +1078,13 @@ async function switchThem(tx: Tx, r: ProjectRef | undefined, resolve: () => Prom
 /** A workspace or profile edit marks only existing, affected sessions. */
 export async function markSwitches({ tx, team, service }: Run): Promise<void> {
   const served = cachedServed(service, team);
-  const leads = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from leads order by machine_id, project_id`;
-  for (const row of leads) {
-    const r = { machineId: row.machine_id, projectId: row.project_id };
-    if ((await kept(tx, r))?.archivedAt === undefined) await switchModel(tx, service, r, served);
-  }
+  await forEveryBot(tx, "the workspace's pick or endpoint changed for every bot whose lead runs on it", async () => {
+    const leads = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from leads order by machine_id, project_id`;
+    for (const row of leads) {
+      const r = { machineId: row.machine_id, projectId: row.project_id };
+      if ((await kept(tx, r))?.archivedAt === undefined) await switchModel(tx, service, r, served);
+    }
+  });
 }
 
 /** A bot without a lead reads the pick at its first start. Never erase a retirement already begun, even on A→B→A. */

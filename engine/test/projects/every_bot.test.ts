@@ -16,7 +16,13 @@ import { forEveryBot } from "../../src/hidden.ts";
 import type { Instance } from "../../src/instance.ts";
 import { START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { promptsStart } from "../../src/leads/prompts.ts";
-import { settleTrains } from "../../src/projects/settings.ts";
+import { ended, nameForNew, starting } from "../../src/google/server.ts";
+import * as google from "../../src/google/store.ts";
+import { markSwitches } from "../../src/leads/fresh.ts";
+import { say } from "../../src/mcp_servers/sign_in.ts";
+import { adoptSharedMode, settleTrains } from "../../src/projects/settings.ts";
+import { takenAt } from "../../src/projects/store.ts";
+import { change, homeSlot, slotState } from "../../src/tasks/slots.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
 import { create } from "../../src/train/records.ts";
 import { DELIVER_JOB, redeliver } from "../../src/vault/deliver.ts";
@@ -281,4 +287,122 @@ test("a team's old instructions are put into a limited bot's memory too, before 
   const rows = await db.admin<{ bot: string }[]>`select project_id as bot from memory_files where team_id = ${t} and text like '%Write short answers.%'`;
   expect(rows.map((r) => r.bot)).toContain("pay");
   expect(await told(undefined)).not.toContain("pay");
+});
+
+const capped = (max: number) => seed((tx) => tx`insert into slot_machine_caps (machine_id, name, auto, why, max_agents) values ('m1', 'devbox', 1, 'measured', ${max})`);
+const claim = (holder: string, r: typeof WEB, state: string, n: number) => seed((tx) => tx`insert into slot_claims (holder, machine_id, project_id, priority, state, order_n) values (${holder}, 'm1', ${r.projectId}, 'work', ${state}, ${n})`);
+const claims = async () => Object.fromEntries((await db.admin<{ holder: string; state: string }[]>`select holder, state from slot_claims where team_id = ${t}`).map((c) => [c.holder, c.state]));
+
+test("a computer's places are counted over every bot on it: an agent waits for a limited bot's, and isn't told whose it is", async () => {
+  // `hr` is limited too, and on the computer `web` is on.
+  const HR = { machineId: "m1", projectId: "hr" };
+  await project(db, t, HR.machineId, HR.projectId);
+  await limitBot(db, t, HR, [], false);
+  await capped(1);
+  await claim("T900", HR, "held", 1);
+  const said = await asAda((tx) => change(tx, clock, (board) => [board.acquire("T901", WEB, "work"), false]));
+  expect(await claims()).toEqual({ T900: "held", T901: "queued" });
+  expect(JSON.stringify(said)).toContain("1 of 1 running on devbox");
+  const board = await asAda((tx) => slotState(tx, clock));
+  expect(board).toMatchObject({ used: 1, queued: 1, perProject: [{ projectRef: WEB, running: 0, queued: 1 }] });
+  const answer = await ada.call("cap_set", { project: { projectRef: WEB, maxAgents: 1 } });
+  for (const text of [JSON.stringify([said, board]), await told(answer)]) expect(text).not.toMatch(/"hr"|m1\/hr|T900/);
+});
+
+test("a place freed goes to the limited bot's agent that waited first", async () => {
+  const HR = { machineId: "m1", projectId: "hr" };
+  await project(db, t, HR.machineId, HR.projectId);
+  await limitBot(db, t, HR, [], false);
+  await capped(1);
+  await claim("T900", WEB, "held", 1);
+  await claim("T901", HR, "queued", 2);
+  await claim("T902", WEB, "queued", 3);
+  await asAda((tx) => change(tx, clock, (board) => [undefined, board.release("T900")]));
+  expect(await claims()).toEqual({ T901: "held", T902: "queued" });
+});
+
+test("a move home refused for want of a place leaves the limited bots hidden for the rest of the call", async () => {
+  await capped(1);
+  await claim("T900", WEB, "held", 1);
+  const task = { taskId: "T901", projectRef: WEB, kind: "write" } as never;
+  await claim("T901", WEB, "queued", 2);
+  const [found, left] = await asAda(async (tx) => [await homeSlot(tx, clock, task), await tx<{ bot: string }[]>`select project_id as bot from projects`] as const);
+  expect(found).not.toBe("free");
+  expect(left.map((x) => x.bot)).toEqual(["web"]);
+});
+
+test("a skill of the workspace deleted: a limited bot that had turned it off forgets that too", async () => {
+  await seed(async (tx) => {
+    await tx`insert into skills (machine_id, project_id, name, text, updated_ms) values ('', '', 'pdf', 'x', 1)`;
+    await tx`insert into skill_uses (machine_id, project_id, name, off) values ('m2', 'pay', 'pdf', 1)`;
+  });
+  await asAda((tx) => deleteSkill(tx, t, objects(two.service, t, tx), "global", undefined, "pdf"));
+  expect(await db.admin`select name from skill_uses where team_id = ${t}`).toEqual([]);
+});
+
+test("an endpoint or the workspace's pick changed: a limited bot's lead is marked to switch too", async () => {
+  await lead(PAY, { launched: JSON.stringify({ model: "claude-opus-4-7", reasoning: "low" }) });
+  await asAda((tx) => markSwitches({ tx, team: t, service: two.service } as never));
+  const [row] = await db.admin<{ marked: boolean }[]>`select switch_candidate is not null or switch_due <> 0 as marked from leads where team_id = ${t} and project_id = 'pay'`;
+  expect(row?.marked).toBe(true);
+});
+
+test("a model a limited bot picks says it is picked, and not by whom", async () => {
+  await seed((tx) => tx`insert into ai_picks (machine_id, project_id, part, model) values ('m2', 'pay', 'agents', 'claude-opus-5-5')`);
+  const answer = await ada.call<{ companies: { models: { id: string; pinned?: boolean }[] }[] }>("ai_models_get", {});
+  expect(answer.companies.flatMap((c) => c.models).find((m) => m.id === "claude-opus-5-5")?.pinned).toBe(true);
+  const off = await ada.call<{ next: string }>("ai_model_set", { model: "claude-opus-5-5", enabled: false });
+  expect(off.next).toContain("the picks that name it keep running on it");
+  expect(await told([answer, off])).not.toMatch(/pay/);
+});
+
+test("a repo a limited bot shares: the bot that takes it merges as the repo's train does", async () => {
+  await repo(PAY, 1);
+  await repo(WEB, 2);
+  await train(PAY);
+  await seed((tx) => tx`insert into project_settings (machine_id, project_id, merge_mode) values ('m2', 'pay', 'verify_after') on conflict (team_id, machine_id, project_id) do update set merge_mode = 'verify_after'`);
+  await asAda((tx) => adoptSharedMode(tx, clock, WEB));
+  expect(await db.admin`select merge_mode as mode from project_settings where team_id = ${t} and project_id = 'web'`).toEqual([{ mode: "verify_after" }]);
+  expect(await told(undefined)).not.toContain("pay");
+});
+
+test("a folder a limited bot has is in use, without whose it is; a bot of one's own there is found", async () => {
+  await seed((tx) => tx`update projects set data = data || jsonb_build_object('workspaceRoot', '/repos/' || project_id)`);
+  const taken = (m: string, path: string) => asAda((tx) => takenAt(tx, m, path));
+  expect(await taken("m1", "/repos/web")).toBe("web");
+  expect(await taken("m1", "/repos/new")).toBeUndefined();
+  const refusal = await taken("m2", "/repos/pay").then(() => undefined, (e: Error & { fix?: string }) => e);
+  expect([refusal?.message, refusal?.fix]).toEqual(["This folder is already in use.", "Pick another folder."]);
+});
+
+test("the workspace's connection changed: a limited bot's chat says so too", async () => {
+  await asAda((tx) => say(tx, two.service, { scope: { kind: "global" }, name: "linear", record: {} }, "linear works again"));
+  const rows = await db.admin<{ bot: string }[]>`select project_id as bot from chat_activity where team_id = ${t} and label = 'linear works again' and project_id in ('pay', 'web') order by project_id`;
+  expect(rows.map((r) => r.bot)).toEqual(["pay", "web"]);
+  expect(await told(undefined)).not.toContain("pay");
+});
+
+test("a new Google account isn't given the name a limited bot's own server has", async () => {
+  await seed(async (tx) => {
+    const server = (scope: object, name: string) => ({ scope, name, roles: [], enabled: true, transport: { type: "stdio", command: "example" }, updatedAt: AT });
+    await tx`insert into mcp_servers (machine_id, project_id, name, data) values ('', '', 'google', ${server({ kind: "global" }, "google")}::jsonb), ('m2', 'pay', 'google-2', ${server({ kind: "project", ...PAY }, "google-2")}::jsonb)`;
+  });
+  expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google-3");
+});
+
+test("a further Google account doesn't go on the name of an unfinished sign-in a limited bot's own server has since", async () => {
+  await asAda((tx) => starting(tx, two.service, "google", ADA));
+  await asAda((tx) => ended(tx, two.service, "google", "cancelled"));
+  expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google");
+  await seed((tx) => tx`insert into mcp_servers (machine_id, project_id, name, data) values ('m2', 'pay', 'google', ${{ scope: { kind: "project", ...PAY }, name: "google", roles: [], enabled: true, transport: { type: "stdio", command: "example" }, updatedAt: AT }}::jsonb)`);
+  expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google-2");
+});
+
+test("another Google account on a connection: what a limited bot's agent asked for the one before isn't asked of the new one", async () => {
+  await seed((tx) => tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data, tracked) values ('m2', 'pay', 'th-pay', '', '{}', ${{ pending: { toolName: "mcp__google__gmail_send", requestId: "perm-1" } }}::jsonb)`);
+  await asAda(async (tx) => {
+    await google.begin(tx, { server: "google", sameOnly: false, accountId: "ca_2", authConfigId: "ac_1", link: "", personId: ADA, keyId: "k", startedMs: 0 }, "state");
+    expect(await google.settle(tx, "ca_2", "google")).toBe(true);
+  });
+  expect(await db.admin<{ asked: string[] }[]>`select asked_before as asked from google_accounts where team_id = ${t}`).toEqual([{ asked: ["th-pay/perm-1"] }]);
 });

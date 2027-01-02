@@ -44,6 +44,7 @@ import { sinkSettled } from "../chat/requests.ts";
 import { guests, guestsOn } from "../machines/guests.ts";
 import { toHosted } from "../mcp_servers/hosted.ts";
 import { forEveryBot } from "../hidden.ts";
+import { bySystem, viewing } from "../viewer.ts";
 import { links, machineBoxKey, machineIds, machineLink } from "../link/area.ts";
 import { workstreamsList } from "../orders/workstreams.ts";
 import { orderEnvForget, orderEnvSave } from "../projects/order_env.ts";
@@ -583,8 +584,13 @@ async function serversToo(run: Omit<Run, "tx">, m: string): Promise<void> {
 /**
  * A pass now, giving the node `waitSec` to answer each ask, in short transactions of its own: what a launch does
  * before it starts a session (./launch.ts). False, with nothing done, while another pass has the machine.
+ * It runs as the job's passes do, not as the bot that launches: a variable shared with it by a limited bot would look
+ * gone, and the record of what the machine holds with it.
  */
-export async function reconcileNow(run: Omit<Run, "tx">, checkout: ProjectRef, waitSec: number, order?: string): Promise<boolean> {
+export const reconcileNow = (run: Omit<Run, "tx">, checkout: ProjectRef, waitSec: number, order?: string): Promise<boolean> =>
+  viewing(bySystem("a computer holds the variables of every bot shared with one on it"), () => passNow(run, checkout, waitSec, order));
+
+async function passNow(run: Omit<Run, "tx">, checkout: ProjectRef, waitSec: number, order?: string): Promise<boolean> {
   const { machineId: m, projectId } = checkout;
   const only = m === RUNNER_ID ? undefined : [projectTarget(projectId)];
   if (order !== undefined) only?.push(orderTarget(projectId, order));
@@ -684,9 +690,13 @@ export async function machineGone(tx: Tx, m: string): Promise<void> {
   await takenBack(tx, gone, tx`d.machine_id = ${m}`);
 }
 
+/** What decides the variables of bot `r`'s sessions: those a limited bot shares with it too, which it holds like any other. */
+const worldOf = (tx: Tx, r: ProjectRef): Promise<World> =>
+  forEveryBot(tx, "a bot holds the variables shared with it, whoever's they are", async () => world(tx, await homeOf(tx, r)));
+
 /** The variables a session of `r` gets from its project's file and, for a session of the open order `order`, its order's. */
 export async function variablesOf(tx: Tx, r: ProjectRef, order: string | undefined): Promise<{ project: ItemRow[]; order: ItemRow[] }> {
-  const w = await world(tx, await homeOf(tx, r));
+  const w = await worldOf(tx, r);
   const o = order === undefined ? undefined : w.open.find((x) => x.workstreamId === order && botsIn(w, r.projectId).has(x.projectRef.projectId));
   return { project: [...projectSet(w, r.projectId).values()], order: o ? [...orderSet(w, r.projectId, o).values()] : [] };
 }
@@ -696,7 +706,7 @@ export async function variablesOf(tx: Tx, r: ProjectRef, order: string | undefin
  * that name them: their names (the hub's `notNamed`).
  */
 export async function notNamedOf(tx: Tx, r: ProjectRef, order: string | undefined): Promise<string[]> {
-  const w = await world(tx, await homeOf(tx, r));
+  const w = await worldOf(tx, r);
   const o = order === undefined ? undefined : w.open.find((x) => x.workstreamId === order && botsIn(w, r.projectId).has(x.projectRef.projectId));
   const held = o ? orderSet(w, r.projectId, o) : new Map<string, ItemRow>();
   return [...reaching(w, r.projectId).values()].filter((row) => namedOnly(row) && !held.has(row.envName ?? "")).map((row) => row.envName ?? "").sort();
@@ -704,9 +714,13 @@ export async function notNamedOf(tx: Tx, r: ProjectRef, order: string | undefine
 
 /**
  * The variables that reach bot `r` by name, before its order's: what wins each name there (the Vault's `shadowedBy`),
- * those kept for the orders that name them among them.
+ * those kept for the orders that name them among them, and those a limited bot shares with it.
  */
-export async function reachingOf(tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> {
+export const reachingOf = (tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> =>
+  forEveryBot(tx, "a bot holds the variables shared with it, whoever's they are", () => reachingHere(tx, r));
+
+/** `reachingOf` among the variables the asker sees: for a list shown to them, which never names a limited bot's. */
+export async function reachingHere(tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> {
   // Only needs this bot's repo holders on its machine and project-scoped env vars reaching that machine — never open orders or other bots' checkouts.
   const [holderRows, vars] = await together(
     tx<{ project_id: string }[]>`

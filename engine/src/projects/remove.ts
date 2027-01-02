@@ -28,7 +28,7 @@ import { addedErased, askOf, asked, awaitErase, elsewhere, erase, type EraseAsk,
 import { otherCheckouts } from "./repos.ts";
 import { type Seams, STAND_INS } from "./seams.ts";
 import { settleTrains, tooOld } from "./settings.ts";
-import { LEAVE_JOB, projectAt, projectForget, projectGet, repos } from "./store.ts";
+import { LEAVE_JOB, projectForget, projectGet, repos, takenAt } from "./store.ts";
 
 /** A project's removal on its node: its worktrees and folder go only when asked. */
 export const REMOVE_TIMEOUT_MS = 70_000;
@@ -154,7 +154,7 @@ export const READD_WAIT = { ms: 30_000, everyMs: 250 };
 export async function untilDeleted(c: Ctx, m: string, path: string): Promise<void> {
   for (let waited = 0; ; waited += READD_WAIT.everyMs) {
     const going = await inTx(c, async (tx) => {
-      const projectId = await projectAt(tx, m, path);
+      const projectId = await takenAt(tx, m, path);
       if (projectId === undefined) return undefined;
       const ask = await askOf(tx, { machineId: m, projectId });
       return ask === undefined ? undefined : (ask.title ?? projectId);

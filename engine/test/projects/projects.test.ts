@@ -25,7 +25,7 @@ import { settleTrain } from "../../src/projects/settings.ts";
 import { projectForget, projectGet, projectNamed, projectsList, repos } from "../../src/projects/store.ts";
 import { pass } from "../../src/projects/loops.ts";
 import { type MachineLink, NODE_KEEPS_THEM, type Seams } from "../../src/projects/seams.ts";
-import { database, instance, jobsUntil, key, mcpClient, noExtraBot, stopCluster, team, type TestDb } from "../harness.ts";
+import { database, instance, jobsUntil, key, limitBot, mcpClient, noExtraBot, stopCluster, team, type TestDb } from "../harness.ts";
 import { until } from "../link/fixtures.ts";
 import { settingsPath } from "../../src/settings_path.ts";
 
@@ -984,6 +984,32 @@ test("a bot's own folder is never archived by another bot's add, by url or by pa
     on conflict (team_id, machine_id, project_id) do update set archived_ms = excluded.archived_ms`;
   const taken = await repoAdd(site, { path: "/home/dev/src/pad" });
   expect([taken.refused, taken.path, taken.repo?.checkout.projectId]).toEqual([undefined, "/home/dev/src/pad", pad.projectId]);
+});
+
+test("a limited bot's folder is in use however it is typed, and its repo is cloned beside it, without whose it is", async () => {
+  const kit = { exists: true, isGit: true, remote: "https://github.com/acme/kit", defaultBranch: "main" };
+  await machine(a, "m15", [["/home/dev/src/kit", kit], ["/home/dev//src/kit", kit], ["/home/dev/src/./kit", kit], ["/home/dev/src/x/../kit", kit]]);
+  const hidden = { machineId: "m15", projectId: (await add(person, { machineId: "m15", path: "/home/dev/src/kit", title: "Payroll" })).projectId as string };
+  await limitBot(db, a, hidden, [], false);
+  const said: unknown[] = [];
+  const no = (out: { refused?: { message?: string } }) => (said.push(out), out.refused?.message);
+  for (const path of ["/home/dev/src/kit", "/home/dev//src/kit", "/home/dev/src/./kit", "/home/dev/src/x/../kit", "/home/dev/src/kit/"]) {
+    expect([path, no(await add(person, { machineId: "m15", path }))]).toEqual([path, "This folder is already in use."]);
+  }
+  for (const more of [{}, { useExisting: true }]) expect(no(await add(person, { machineId: "m15", url: "acme/kit", ...more }))).toBe("This folder is already in use.");
+
+  // For a repo of another bot: a copy beside it, as next to any bot's folder; one named is refused.
+  const web = await bot("m15", "Web");
+  expect(no(await repoAdd(web, { url: "acme/kit", dest: "/home/dev/src/kit" }))).toBe("This folder is already in use.");
+  // The next one is a limited bot's too, and isn't on the disk yet.
+  const next = { machineId: "m15", projectId: "next" };
+  await one.service.db.transaction(a, (tx) => projectNamed(tx, next, "Salaries", "/home/dev/src/kit-2", new Date(NOW).toISOString()));
+  await limitBot(db, a, next, [], false);
+  const copy = await repoAdd(web, { url: "acme/kit", useExisting: true });
+  expect([copy.refused, copy.path, copy.separateFrom]).toEqual([undefined, "/home/dev/src/kit-3", "/home/dev/src/kit"]);
+  expect(copy.next).toStartWith("/home/dev/src/kit is taken, so this is a separate copy.");
+  await cloned(web, "https://github.com/acme/kit", "kit");
+  expect(JSON.stringify([said, copy])).not.toMatch(new RegExp(`Payroll|Salaries|${hidden.projectId}`));
 });
 
 test("Undo of a lead's repo removal takes the bot's own checkout back as it is, though it shows as a bot of its own since", async () => {

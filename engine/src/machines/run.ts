@@ -6,6 +6,7 @@ import { CAP_RUNNER, RUNNER_ID } from "fleetd/shared/sandbox";
 import { CAP_MAC_TOOL } from "fleetd/shared/screens_wire";
 import { failure, type Service, type Tx } from "../area.ts";
 import { recordActivity } from "../chat/activity.ts";
+import { forEveryBot } from "../hidden.ts";
 import { peopleCanRun } from "../keys/index.ts";
 import type { LeadOp } from "../leads/calls.ts";
 import { links } from "../link/links.ts";
@@ -93,7 +94,7 @@ export const machineRun: LeadOp = async (service, team, caller, call) => {
     if (!link) throw new ToolError("machine_offline", `${target} is offline.`);
     if (handle) {
       await tx`select pg_advisory_xact_lock(hashtextextended(${`machine_runs ${team}`}, 0))`;
-      const [full] = await tx`select 1 from machine_runs where expires_ms > ${clock.now()} offset 127 limit 1`;
+      const [full] = await forEveryBot(tx, "the list's room is the whole workspace's", () => tx`select 1 from machine_runs where expires_ms > ${clock.now()} offset 127 limit 1`.execute());
       if (full) throw new ToolError("failed", "The workspace's background command list is full. Try again when older results expire.");
       await tx`insert into machine_runs (handle, bot_machine, project_id, target_machine, instance_id, expires_ms)
         values (${handle}, ${bot.machineId}, ${bot.projectId}, ${target}, ${service.instance.id}, ${clock.now() + (run.timeoutSec + 30) * 1000})`;

@@ -23,7 +23,7 @@ import { end } from "./clones.ts";
 import { boxCanFetch, checkout, cloneTarget, type Ctx, inspectCheckout, inTx, linkOf, nodeCall, READ_TIMEOUT_MS, readRepo, remoteRepo, repoOf, requireRepoNode, unreadFix } from "./discover.ts";
 import { botFolder } from "../plugs/machines.ts";
 import { adoptSharedMode, issuesSince, repoNamed, settleTrains } from "./settings.ts";
-import { projectAt, projectGet, projectNamed, repos, scopeOf } from "./store.ts";
+import { addedAt, folderPath, projectGet, projectNamed, repos, scopeOf, takenAt } from "./store.ts";
 import { recordActivity, repoFailedWake, repoUnreachedWake } from "../chat/activity.ts";
 import { held } from "../chat/messages.ts";
 import { LEAD_MESSAGE_JOB } from "../chat/ports.ts";
@@ -37,7 +37,6 @@ import { settingsPath } from "../settings_path.ts";
 import { webAddress } from "../web/origin.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
-const stripSlash = (p: string) => (p.endsWith("/") ? p.slice(0, -1) : p);
 
 /** Refused for a project archived as another project's repo checkout. */
 async function notArchived(tx: Tx, r: ProjectRef): Promise<void> {
@@ -224,8 +223,8 @@ export async function addTo(c: Ctx, input: ProjectRepoAddInput, hooks: AddHooks)
   });
   await requireRepoNode(c, m);
   if (input.path !== undefined) {
-    const path = stripSlash(input.path);
-    const at = await inTx(c, (tx) => projectAt(tx, m, path));
+    const path = folderPath(input.path);
+    const at = await inTx(c, (tx) => takenAt(tx, m, path));
     if (at === r.projectId) throw ownDirectory(path);
     const facts = await gitCheckout(c, m, path);
     const there = at === undefined ? undefined : { machineId: m, projectId: at };
@@ -268,7 +267,10 @@ export async function addTo(c: Ctx, input: ProjectRepoAddInput, hooks: AddHooks)
     return added(m, await attachCheckout(c, r, input.name, t.path, facts, inspect, undefined, false, hooks.card));
   }
   if (unused && input.copy !== true) throw sameRepoThere(m, repo, t.path);
-  if (input.dest !== undefined && input.copy !== true) throw projectId === undefined ? destTaken(m, repo, t) : await botsFolder(c, m, t.path, projectId);
+  if (input.dest !== undefined && input.copy !== true) {
+    await inTx(c, (tx) => takenAt(tx, m, t.path, addedAt));
+    throw projectId === undefined ? destTaken(m, repo, t) : await botsFolder(c, m, t.path, projectId);
+  }
   return await cloneInto(c, r, input.name, repo, await freeFolder(c, m, repo, t.path), t, hooks);
 }
 
@@ -390,11 +392,11 @@ export async function attachCheckout(
   card = false,
 ): Promise<ProjectRepo> {
   const m = r.machineId;
-  const path = stripSlash(given);
+  const path = folderPath(given);
   // Again, for a clone that ends after the project was removed or archived.
   const existing = await inTx(c, async (tx) => {
     await known(tx, r, true);
-    const there = await projectAt(tx, m, path);
+    const there = await takenAt(tx, m, path);
     if (there === r.projectId) throw ownDirectory(path);
     if (there === undefined) return there;
     const checkout = { machineId: m, projectId: there };

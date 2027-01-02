@@ -26,7 +26,8 @@ import { reaches } from "../github/app.ts";
 import { access, connected, connectedHosts, hostClient, onGithub } from "../hosts/index.ts";
 import { machineLink } from "../link/area.ts";
 import { call, GITHUB_APP, MachineError, type NodeOperation, type Seams } from "./seams.ts";
-import { addedAt } from "./store.ts";
+import { forEveryBot, sees } from "../hidden.ts";
+import { addedAt, folderPath } from "./store.ts";
 import { providedOn } from "../plugs.ts";
 import { cantRunAgents } from "../machines/own_runners.ts";
 import { computerCantFetch } from "../plugs/machines.ts";
@@ -442,14 +443,19 @@ export async function checkout(c: Ctx, m: MachineId, path: string): Promise<Repo
 export async function cloneTarget(c: Ctx, m: MachineId, repo: GitHubRepo, dest: string | undefined): Promise<CloneTarget> {
   await requireRepoNode(c, m);
   let path: string;
-  if (dest !== undefined) path = dest.endsWith("/") ? dest.slice(0, -1) : dest;
+  if (dest !== undefined) path = folderPath(dest);
   else {
     const root = (await repoScan(c, m).catch(nodeError(m))).cloneRoot;
     const name = nameOf(repo);
     path = `${root.replace(/\/+$/, "")}/${name}`;
   }
   const facts = await repoInspect(c, m, path).catch(nodeError(m));
-  const projectId = await inTx(c, (tx) => addedAt(tx, m, path));
+  const [projectId, shown] = await inTx(c, async (tx) => {
+    const id = await forEveryBot(tx, "a folder is taken whosever bot has it", () => addedAt(tx, m, path));
+    return [id, id === undefined || (await sees(tx, { machineId: m, projectId: id }))];
+  });
+  // The folder of a bot the asker doesn't see is taken, by nothing to add as it is, and no more is said of it.
+  if (!shown) return { machineId: m, path, exists: true, sameRemote: false };
   return { machineId: m, path, exists: facts.exists, sameRemote: facts.isGit && remoteRepo(facts) === repo, ...(projectId !== undefined ? { projectId } : {}) };
 }
 

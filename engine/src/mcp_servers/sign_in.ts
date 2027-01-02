@@ -50,6 +50,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { webAddress } from "../web/origin.ts";
 import { acquireLease, addJob, append, type Call, perInstance, releaseLease, type Service, type Tx } from "../area.ts";
 import { type ChatActivityTone, connectionBrokenWake } from "../chat/activity.ts";
+import { forEveryBot } from "../hidden.ts";
 import { settleEveryBot } from "../leads/connects.ts";
 import { callsAs } from "../plugs/own.ts";
 import * as oauth from "./oauth.ts";
@@ -226,14 +227,18 @@ export async function removed(tx: Tx, service: Pick<Service, "clock">, scope: Mc
  * or those `to` takes. */
 export async function say(tx: Tx, service: Service, row: Row, line: string, { to, ...opts }: { label?: string; tone?: ChatActivityTone; wake?: string; to?: (r: ProjectRef) => boolean } = {}): Promise<void> {
   const own = projectOfRow(row);
-  for (const r of own ? [own] : await bots(tx)) {
-    if (to && !to(r)) continue;
-    try {
-      await ports(service).chat.say(tx, r, line, opts);
-    } catch (e) {
-      console.warn(`an MCP sign-in notice was not recorded: ${(e as Error).message}`);
+  const tell = async (refs: readonly ProjectRef[]) => {
+    for (const r of refs) {
+      if (to && !to(r)) continue;
+      try {
+        await ports(service).chat.say(tx, r, line, opts);
+      } catch (e) {
+        console.warn(`an MCP sign-in notice was not recorded: ${(e as Error).message}`);
+      }
     }
-  }
+  };
+  if (own) await tell([own]);
+  else await forEveryBot(tx, "the workspace's connection is every bot's", async () => tell(await bots(tx)));
 }
 
 /** Where a person signs the server in again: the Connections sheet, for the team's servers and a bot's alike. */
@@ -529,11 +534,12 @@ const othersOn = (server: McpServer, m: string) =>
 
 /** The machines that keep the server's token: its bot's, or, for the team's, every machine a bot runs on; and the
  * hosted machine while an agent there of a bot of another computer gets the server (./on_hosted.ts). */
-async function machinesOf(tx: Tx, scope: McpScope, name: string): Promise<string[]> {
-  const spill = (await hostedServers(tx)).has(hostedKey(scope, name)) ? [RUNNER_ID] : [];
-  if (scope.kind === "project") return [scope.machineId, ...spill];
-  return [...new Set([...(await bots(tx)).map((r) => r.machineId), ...spill])].sort();
-}
+const machinesOf = (tx: Tx, scope: McpScope, name: string): Promise<string[]> =>
+  forEveryBot(tx, "a sign-in's token goes to every computer that uses it, a limited bot's too", async () => {
+    const spill = (await hostedServers(tx)).has(hostedKey(scope, name)) ? [RUNNER_ID] : [];
+    if (scope.kind === "project") return [scope.machineId, ...spill];
+    return [...new Set([...(await bots(tx)).map((r) => r.machineId), ...spill])].sort();
+  });
 
 /** A bot's server whose token the hosted machine holds while no agent there gets the server: `takeBack` is due. */
 const heldAway = async (tx: Tx, scope: McpScope, server: McpServer | undefined) =>

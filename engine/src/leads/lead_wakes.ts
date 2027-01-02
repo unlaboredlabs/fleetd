@@ -355,11 +355,13 @@ export async function digestToSend(
   fresh = false,
   known?: { project?: ProjectSummary; open?: Workstream[]; person?: string | null; personalComputerOwner?: string; wakeFollows?: boolean },
 ): Promise<{ text: string; idleSince?: number; deferredRed: string[] }> {
+  // By itself: the places left are counted over every bot's agents, the hidden ones' too.
+  const agents = await sources.agents(tx, r, clock.now());
   const sinceRead = fresh ? Promise.resolve(undefined) : leadGet(tx, r).then((lead) => lead?.lastWakeAt);
   // Its reads sent together, not one round trip each; the sections below, each under its savepoint, one at a time.
   // The usage gate is not a section left out when its read fails, as on the hub: without it the idle line could ask
   // for agents while the login is paused. The wake waits for its next try instead.
-  const [project, workstreams, since, requests, asks, decisions, tasks, agents, usage, queued] = await together(
+  const [project, workstreams, since, requests, asks, decisions, tasks, usage, queued] = await together(
     known?.project ? Promise.resolve(known.project) : sources.project(tx, r),
     known?.open ? Promise.resolve(known.open.slice(0, 50)) : sources.orders(tx, { projectRef: r, state: "open", limit: 50, prompt: fresh ? "start" : "wake" }).then(orders => ordersForTurn(orders, known?.person)),
     sinceRead,
@@ -367,7 +369,6 @@ export async function digestToSend(
     questions(tx, r),
     sources.decisions(tx, r, 500),
     sinceRead.then((at) => sources.tasks(tx, r, at, 50, clock.now(), known?.wakeFollows)),
-    sources.agents(tx, r, clock.now()),
     sources.usageGate(tx, r, clock.now()),
     sources.queuedOrders(tx, r),
   );
@@ -424,9 +425,10 @@ export async function digestToSend(
  * Empty when neither reads.
  */
 export async function liveFacts(tx: Tx, clock: Clock, sources: Sources, r: ProjectRef, personId?: string): Promise<string> {
-  const [agents, where, personal] = await sections(
+  // By itself, as the digest's.
+  const agents = await section(tx, "agents line", () => sources.agents(tx, r, clock.now()));
+  const [where, personal] = await sections(
     tx,
-    { what: "agents line", read: () => sources.agents(tx, r, clock.now()) },
     { what: "where agents run", read: () => sources.where(tx, r, clock.now()) },
     { what: "personal computers", read: () => sources.personalComputers?.(tx, personId) ?? Promise.resolve(undefined) },
   );

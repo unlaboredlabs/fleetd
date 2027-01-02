@@ -58,9 +58,8 @@ import { MachineError } from "./seams.ts";
 import { untilDeleted } from "./remove.ts";
 import { adoptSharedMode, issuesSince, settleTrains } from "./settings.ts";
 import { giveRules } from "./setups.ts";
-import { addedAt, bindWork, BOT_BRANCH, projectAt, projectGet, projectNamed, repos, setSimpleMode, shownTitles, startApprovals, startLook } from "./store.ts";
+import { addedAt, bindWork, BOT_BRANCH, folderPath, projectGet, projectNamed, repos, setSimpleMode, shownTitles, startApprovals, startLook, takenAt } from "./store.ts";
 
-const stripSlash = (p: string) => (p.endsWith("/") ? p.slice(0, -1) : p);
 const lastPart = (p: string) => p.split("/").pop() ?? p;
 export const now = (c: Pick<Ctx, "clock">) => isoMs(c.clock.now());
 
@@ -133,11 +132,11 @@ async function registerAt(
   addId: string | undefined,
   start: NewBot = {},
 ): Promise<{ projectId: string; created: boolean; inspect: ProjectInspect }> {
-  const path = stripSlash(given);
+  const path = folderPath(given);
   const name = lastPart(path);
   // The folder of a bot being deleted becomes a new bot once that delete has finished, never the one going.
   await untilDeleted(c, m, path);
-  const existing = await inTx(c, (tx) => projectAt(tx, m, path));
+  const existing = await inTx(c, (tx) => takenAt(tx, m, path));
   const created = existing === undefined;
   const proposed = start.proposed;
   // A proposal always creates a new bot. Never adopt or rename a folder taken after the preview.
@@ -294,7 +293,7 @@ export async function add(c: Ctx, caller: Caller, input: ProjectAddInput, propos
   // the caller has marked the bot for hosted placement.
   if (input.create === true) return create(c, m, input, dryRun, onlyChecks(caller), proposed, personId);
   if (input.path !== undefined) {
-    const path = stripSlash(input.path);
+    const path = folderPath(input.path);
     const facts = await checkout(c, m, path);
     const inspect = await inspectCheckout(c, facts);
     if (dryRun) return dry(m, path, inspect);
@@ -321,6 +320,7 @@ export async function add(c: Ctx, caller: Caller, input: ProjectAddInput, propos
       const added = await registerAt(c, m, target.path, title, facts, inspect, undefined, newBot(input, personId));
       return { next: added.inspect.leadNeeds, machineId: m, path: target.path, projectId: added.projectId, created: added.created, inspect: added.inspect };
     }
+    await inTx(c, (tx) => takenAt(tx, m, target.path, addedAt));
     throw destTaken(m, repo, target);
   }
   const path = target.path;
@@ -364,7 +364,7 @@ async function create(c: Ctx, m: MachineId, input: ProjectAddInput, dryRun: bool
   if (!link.can(CAP_FOLDER_MAKE)) throw cantMake(m);
   const title = input.title?.trim();
   let path: string;
-  if (input.path !== undefined) path = stripSlash(input.path);
+  if (input.path !== undefined) path = folderPath(input.path);
   else {
     const root = (await repoScan(c, m).catch(nodeError(m))).projectsRoot;
     if (root === undefined) throw cantMake(m);
@@ -376,7 +376,7 @@ async function create(c: Ctx, m: MachineId, input: ProjectAddInput, dryRun: bool
   // An empty folder that is already a project is that project, never a new one under another name. A bot being
   // deleted has it no more once its delete ends: a new bot of the same name, made just after, waits for that.
   if (!dryRun) await untilDeleted(c, m, path);
-  const id = await inTx(c, (tx) => addedAt(tx, m, path));
+  const id = await inTx(c, (tx) => takenAt(tx, m, path, addedAt));
   if (id !== undefined) {
     const there = await inTx(c, (tx) => projectGet(tx, { machineId: m, projectId: id }));
     const named = there?.title ?? id;

@@ -4,6 +4,7 @@
 // workspace. A row that goes, however it goes, has its account revoked and deleted at Composio in the background.
 import { createHash } from "node:crypto";
 import type { Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { promptsOnComputers } from "../plugs/sign_in.ts";
 
 /** How long a person has to finish on Google's screen. */
@@ -54,13 +55,15 @@ export async function settle(tx: Tx, accountId: string, server: string): Promise
   const prompts = promptPrefix(server);
   // A prompt already waiting, one on fleetd's computers that waits or was asked behind it (`promptsOnComputers`), or a
   // card not used up yet, asked for a call on this connection's account before this one.
-  await tx`update google_accounts set server = ${server}, live = true, key_id = null, link = null, asked_before = array(
-      select thread_id || '/' || (tracked #>> '{pending,requestId}') from threads
-      where starts_with(tracked #>> '{pending,toolName}', ${prompts}) and tracked #>> '{pending,requestId}' is not null
-      union ${promptsOnComputers(tx, prompts)}
-      union select (data #>> '{permission,threadId}') || '/' || (data #>> '{permission,requestId}') from requests
-      where kind = 'approval' and state in ('open', 'approved') and starts_with(data #>> '{permission,toolName}', ${prompts}))
-    where account_id = ${accountId}`;
+  await forEveryBot(tx, "the account is the workspace's, and any bot may have asked for the one before", async () => {
+    await tx`update google_accounts set server = ${server}, live = true, key_id = null, link = null, asked_before = array(
+        select thread_id || '/' || (tracked #>> '{pending,requestId}') from threads
+        where starts_with(tracked #>> '{pending,toolName}', ${prompts}) and tracked #>> '{pending,requestId}' is not null
+        union ${promptsOnComputers(tx, prompts)}
+        union select (data #>> '{permission,threadId}') || '/' || (data #>> '{permission,requestId}') from requests
+        where kind = 'approval' and state in ('open', 'approved') and starts_with(data #>> '{permission,toolName}', ${prompts}))
+      where account_id = ${accountId}`;
+  });
   return true;
 }
 

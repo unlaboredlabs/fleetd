@@ -1,11 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { erase } from "../../src/projects/erase.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
 import { projectForget } from "../../src/projects/store.ts";
-import { DELIVER_JOB, reachingOf } from "../../src/vault/deliver.ts";
-import { project } from "../harness.ts";
+import { links } from "../../src/link/area.ts";
+import { toHosted } from "../../src/mcp_servers/hosted.ts";
+import { DELIVER_JOB, reachingOf, reconcileNow } from "../../src/vault/deliver.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
+import { limitBot, project } from "../harness.ts";
 import { until } from "../link/fixtures.ts";
 import { setup, Machine, a, audit, db, deliveries, fileOf, kept, one, orderEnv, sweepDue, two, work } from "./deliver_kit.ts";
 
@@ -258,3 +261,55 @@ test("an order's variable sent while its bot is deleted: the delete ends, and th
   expect(await orderEnv(t.id)).toEqual([]);
   expect(await deliveries(t.id)).toEqual([]);
 }, 20_000);
+
+test("a limited bot's variable shared with an open bot stays on record through that bot's launches, and is taken back when no longer shared", async () => {
+  const { t, owner, save } = await a("limitedshare");
+  const [open, limited] = [{ machineId: "devbox", projectId: "p1" }, { machineId: "devbox", projectId: "p2" }];
+  await project(db, t.id, "devbox", "p2");
+  const m = await new Machine(t).link(0);
+  const { itemId } = await save({ kind: "env", scope: "project", ...limited, envName: "SHARED", secret: true }, "made-up-shared-value");
+  await owner.call("vault_save", { itemId, usedBy: [open] });
+  await work(one);
+  expect(fileOf(m, "p1")).toEqual({ SHARED: "made-up-shared-value" });
+  await limitBot(db, t.id, limited, ["p-owner"], false);
+  const before = await deliveries(t.id);
+  const calls = m.calls.length;
+  // As a launch of the open bot's agent does it: for that bot, which doesn't see the limited one's rows.
+  await viewing(byBot(open), () => reconcileNow({ service: one.service, team: t.id, clock: one.service.clock } as never, open, 5));
+  expect(await deliveries(t.id)).toEqual(before);
+  expect(m.calls.length).toBe(calls);
+  await owner.call("vault_save", { itemId, usedBy: [] });
+  await work(one);
+  expect(fileOf(m, "p1")).toEqual({});
+});
+
+test("a workspace server's key stays on fleetd's computers for a limited bot's agent there while another bot's agent starts", async () => {
+  const { t } = await a("limitedkey");
+  const limited = { machineId: "devbox", projectId: "p2" };
+  const { workstreamId } = await project(db, t.id, limited.machineId, limited.projectId);
+  const asked: unknown[] = [];
+  const node = spyOn(links(one.service), "request").mockImplementation((async (_team: string, machineId: string, frame: { call?: unknown }) => {
+    asked.push([machineId, frame.call]);
+    return { result: { ok: { kind: "mcp_secrets", secrets: [] } } };
+  }) as never);
+  const print = fingerprintOf("made-up-key");
+  const sealedOn = ["devbox", RUNNER_ID].map((machineId) => ({ machineId, fingerprint: print }));
+  const scope = { kind: "global" };
+  const server = { scope, name: "crm", roles: { lead: true, writers: true, reviewers: true }, projects: [limited], enabled: true, transport: { type: "http", url: "https://crm.example/mcp" }, headers: [{ name: "X-Key", kind: "secret", sealedOn }], updatedAt: "2031-05-06T07:08:09.000Z" };
+  await one.service.db.transaction(t.id, async (tx) => {
+    await tx`insert into mcp_servers (machine_id, project_id, name, data) values ('', '', 'crm', ${server}::jsonb)`;
+    await tx`insert into vault_deliveries (item_id, machine_id, target, version, fingerprint, at_ms) values ('key/crm/header/X-Key', ${RUNNER_ID}, 'carried:devbox/p1', 0, ${print}, 1)`;
+    const threadRef = { machineId: RUNNER_ID, threadId: "th-limited" };
+    await tx`insert into tasks (machine_id, project_id, workstream_id, state, thread_id, data) values (${limited.machineId}, ${limited.projectId}, ${workstreamId}, 'running', ${threadRef.threadId}, ${{ taskId: "T1", workstreamId, projectRef: limited, kind: "write", state: "running", title: "its agent", threadRef }}::jsonb)`;
+  });
+  await limitBot(db, t.id, limited, ["p-owner"], false);
+  await viewing(byBot({ machineId: "devbox", projectId: "p1" }), () => toHosted(one.service, t.id));
+  expect(asked).toEqual([]);
+  expect((await deliveries(t.id)).map((d) => d.item_id)).toEqual(["key/crm/header/X-Key"]);
+  // Its agent over, the key goes, whoever starts next.
+  await db.admin`update tasks set state = 'done' where team_id = ${t.id}`;
+  await viewing(byBot({ machineId: "devbox", projectId: "p1" }), () => toHosted(one.service, t.id));
+  expect(asked).toEqual([[RUNNER_ID, { op: "mcp_secrets", scope, server: "crm", set: [], keep: [] }]]);
+  expect(await deliveries(t.id)).toEqual([]);
+  node.mockRestore();
+});

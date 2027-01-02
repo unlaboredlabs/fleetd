@@ -44,13 +44,20 @@ export async function hiddenFrom(tx: Tx, viewers: readonly Viewer[]): Promise<(v
 
 /**
  * Runs `work` in `tx` with no bot hidden, then hides them again: for finding whose something is, to leave it out, and `forEveryBot`.
- * Nothing else may be sent on `tx` meanwhile. When `work` fails, so has the transaction, or its savepoint, and the
- * setting with it.
+ * Nothing else may be sent on `tx` meanwhile. They are hidden again when `work` fails too: who asked may
+ * catch that and go on. A failed statement ended the transaction, or its savepoint, and the setting with it.
  */
 export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T>): Promise<T> {
   await tx`select set_config('fleetd.hidden', ${NOTHING.text}, true)`;
-  const found = await work();
-  await tx`select set_config('fleetd.hidden', ${hidden.text}, true)`;
+  const hide = async () => void (await tx`select set_config('fleetd.hidden', ${hidden.text}, true)`);
+  let found: T;
+  try {
+    found = await work();
+  } catch (error) {
+    await hide().catch(() => {});
+    throw error;
+  }
+  await hide();
   return found;
 }
 
