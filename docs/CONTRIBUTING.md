@@ -51,7 +51,7 @@ fleetd is TypeScript on Bun, and the desktop and phone apps. The shipped `fleetd
 - `engine/`: the service on Postgres that holds many teams' work, moving here area by area. The self-hosted hub doesn't
   use it yet. It has its own license (FSL-1.1-MIT, `engine/LICENSE`; everything else here is MIT), its own README, which
   says how to run its checks, and its tests run in CI's `fleetd tests` jobs, which the `fleetd` check waits for. `scripts/check.sh`
-  doesn't run them, so run them by hand after a change there.
+  runs its type checks after a change there, not its tests, so run those near the change by hand.
   Issues about it are welcome, but pull requests to it from outside aren't taken yet.
 - `app/desktop/src/shared/contracts/`: the wire contract, everything that crosses a wire between fleetd's parts and the
   apps: the TypeScript types (`contracts.ts`), which the hub, the node and both apps import, and the JSON Schemas
