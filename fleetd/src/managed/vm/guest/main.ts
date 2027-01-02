@@ -76,7 +76,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     base: make.base,
     state: pair.files.state,
     files: [{ path: pair.work, dir: pair.files.work }, { path: TMP, dir: pair.files.tmp }, ...(keepsHome(pair.work) ? [{ path: HOME, dir: pair.files.home }] : [])],
-    stays: "holds too much for all of it to go along to the computer, so these stay here, and a command that names one runs here",
+    stays: "holds too much for all of it to go along to the computer, so these stay here, and a command that names one runs here. They aren't saved, and are gone once you finish",
     cgroup: pair.command.cgroup,
     owner: pair.owner,
     launch: ({ argv, env, cwd, tty }, leaf) => ({ argv: pair.command.command(argv, { cwd, cgroup: leaf.dir, tty }), env: { ...BOX_ENV, ...env } }),

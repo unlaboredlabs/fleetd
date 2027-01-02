@@ -1,5 +1,7 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Place } from "../src/managed/hands/place.ts";
 import { answer } from "../src/shared/managed/files.ts";
 import { keeperward, type Placeward } from "../src/shared/managed/operation.ts";
@@ -291,6 +293,19 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     await at.gate();
     expect([at.has("d/e/new"), at.has("d/old"), at.has("gone")]).toEqual(["new", "newer", undefined]);
   }, 30_000);
+
+  test("holds none of a command's files back, however much they are together", async () => {
+    const at = await setup();
+    // No lot arrives, as the record here would hold all of it in memory. What was held back is in the place's own notes.
+    at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
+    at.begin("1.1", "mkdir big; for n in 1 2 3; do truncate -s 171M big/$n; done; echo note > big/note");
+    const db = new Database(join(at.options.state, "state.sqlite"), { readonly: true });
+    done.push(() => db.close());
+    const end = () => db.query<{ end: string | null }, []>("SELECT end FROM op WHERE op = '1.1'").get()?.end;
+    await waitFor(() => !!end(), 10_000, "the command's end");
+    expect(JSON.parse(end()!).left).toBeUndefined();
+    expect(db.query("SELECT name FROM file WHERE held != 0").all()).toEqual([]);
+  });
 
   test("leaves what is too large to bring back, and brings it once it is small again", async () => {
     const at = await setup();

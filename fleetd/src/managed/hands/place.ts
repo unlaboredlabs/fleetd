@@ -92,7 +92,8 @@ export type Options = {
   containers?: readonly string[];
   /** The most a command may write, both streams together: it is ended there. */
   outputBytes?: number;
-  /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
+  /** The most that goes back at a command's end; without it all goes. What is over it stays here, with the files
+   * (`left: "size"`), and nobody is told which those are: only for a place whose files can't go with it. */
   returnBytes?: number;
   /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
   part?: Most;
@@ -113,7 +114,6 @@ const GIT_LOOK_MS = 5_000;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
-const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
@@ -1317,7 +1317,7 @@ export class Place {
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
     if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
-    const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
+    const held = this.#files.weigh(this.options.returnBytes ?? Number.POSITIVE_INFINITY) || this.#files.pending;
     const waiting = stopped ?? this.#state.left();
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
@@ -1577,7 +1577,7 @@ export class Place {
       if (this.#applying || meta.own <= asked.own) return false;
       const running = this.#running();
       const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
-      if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
+      if (!wanted && this.#streamed >= (this.options.returnBytes ?? Number.POSITIVE_INFINITY)) return false;
       const no = this.#files.seal();
       const after = asked.own;
       const fuse = this.#notices.fuse.size > 0;
