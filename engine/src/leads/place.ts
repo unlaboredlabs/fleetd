@@ -193,13 +193,13 @@ export async function pickForNewLead(tx: Tx, nowMs: number, r: ProjectRef): Prom
   if (home) return home;
   const places = await placesFor(tx, nowMs, r);
   if (r.machineId !== RUNNER_ID && places.includes(r.machineId)) return r.machineId;
-  // A check's bot must test fleetd's computers, not the workspace's preferred linked node.
-  // Use only the durable marker, never the title. No hosted eligibility means no fallback to a person's machine.
-  if (r.machineId === RUNNER_ID && places.length > 0 && places[0] !== RUNNER_ID) {
+  // A check's bot is there to test fleetd's computers: it starts on them whatever the workspace picked for its own
+  // agents. Use only the durable marker, never the title. While they take none, never on a person's machine.
+  if (r.machineId === RUNNER_ID && places[0] !== RUNNER_ID) {
     const [check] = await tx`select 1 from projects where machine_id = ${r.machineId} and project_id = ${r.projectId} and check_made_ms is not null`;
     if (check) {
-      if (!places.includes(RUNNER_ID)) throw noPlaceOffline();
-      return RUNNER_ID;
+      if (await hostedEligibleWith(tx, nowMs, {})) return RUNNER_ID;
+      if (places.length > 0) throw noPlaceOffline();
     }
   }
   if (places.length > 0) return places[0]!;
