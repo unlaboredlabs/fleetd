@@ -185,6 +185,8 @@ export class Files {
   #owesCheck = false;
   /** Keep a clean result for queued replies and replayed ends, even after the last batch. */
   #cleanWake = false;
+  /** A full walk drained the notices but hasn't finished rebuilding the deferred folders. */
+  #walking = false;
   /** Cached exact `IN_IT(path)` totals for untouched waking folders so `fitWork` avoids scanning deferred pages. */
   readonly #wakingSize = new Map<string, Most>();
   /** Outermost tool folders whose rows changed since `saveDeferred`; refreshed incrementally before sleep. */
@@ -510,11 +512,13 @@ export class Files {
   }
 
   #clearWaking(work: Root | undefined): void {
-    // Overflow alone calls for a comparison, just like a cold wake. Keep any known backlog
-    // or write, even if the new scan has yet to reach it.
+    // An interrupted walk may already have emptied both queues. Keep its verdict on
+    // retry. After a helper restart, check what commands left on disk instead.
     const queued = this.notices.take(true);
-    this.#cleanWake = !!work && !this.writers && (!this.#waking.size || this.#cleanWake) && !this.#later &&
+    this.#cleanWake = !!work && !this.writers && !this.#later &&
+      (this.#walking || this.#waking.size ? this.#cleanWake : !this.state.left().length) &&
       !queued.some(([path, change]) => change !== CHECK && toolFolder(work.path, path));
+    this.#walking = true;
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
@@ -689,6 +693,7 @@ export class Files {
         if (this.notices.recheck || (this.notices.lost && !this.notices.blind)) continue;
       }
       if (all && !this.#retry) {
+        if (!this.notices.lost) this.#walking = false;
         this.#doneWaking();
         if (!this.notices.lost && this.#hasRoom(false)) this.state.db.query("UPDATE file SET young = 0 WHERE young = 1 AND ctime < ?").run(at - YOUNG_MS);
       }

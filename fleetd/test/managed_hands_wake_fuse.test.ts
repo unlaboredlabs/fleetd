@@ -416,7 +416,7 @@ for i in $(seq 2500); do echo old > ${folder}/pkg/f$i; done`);
     expect(a.has(first)).toBe(changed ? "new\n" : "old\n");
   }, 20_000);
 
-  test("an unscanned reinstall stays dirty across a cold wake", async () => {
+  test.each(["cold wake", "helper restart"])("an unscanned reinstall stays dirty across a %s", async (how) => {
     const a = await setup();
     await a.place.close();
     onFuse(a.work);
@@ -435,10 +435,12 @@ for i in $(seq 2500); do echo old > ${folder}/f$i; done`);
     keeper.close();
     await waitFor(() => existsSync(rested), 10_000, "rest before the first batch");
     await a.place.close();
-    const db = new Database(join(a.options.state, "state.sqlite"));
-    db.run("UPDATE meta SET kernel = 'before'");
-    db.close();
-    await a.open({ rested });
+    if (how === "cold wake") {
+      const db = new Database(join(a.options.state, "state.sqlite"));
+      db.run("UPDATE meta SET kernel = 'before'");
+      db.close();
+      await a.open({ rested });
+    } else await a.open();
     const reports: unknown[] = [];
     a.join((head) => {
       if (head.t === "ready" || head.t === "end" || head.t === "gated") reports.push([head.t, head.tools, head.comparing]);
@@ -452,6 +454,40 @@ for i in $(seq 2500); do echo old > ${folder}/f$i; done`);
     expect(reports).toEqual([["ready", true, undefined], ["end", true, undefined], ["gated", true, undefined]]);
     await a.gate();
     expect(a.has(last)).toBe("new\n");
+  }, 20_000);
+
+  test.each(["reinstall", "queued write"])("an interrupted full scan remembers a %s on retry", async (how) => {
+    const { a } = await fuseSetup();
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if (head.t === "gated") reports.push([head.incomplete, head.tools, head.comparing]);
+      return undefined;
+    });
+    await seedIgnored(a);
+    await a.gate();
+    reports.length = 0;
+    if (how === "reinstall") {
+      a.begin("reinstall", `rm -rf ${folder} && mkdir -p ${folder} && echo new > ${first}`);
+      expect(await a.end("reinstall")).toEqual({ ...OK, left: "size" });
+    } else a.write(first, "new\n");
+
+    const read = Notices.prototype.read;
+    using overflow = spyOn(Notices.prototype, "read").mockImplementationOnce(function (this: Notices) {
+      read.call(this);
+      this.lost = true;
+    });
+    using interrupted = spyOn(Files.prototype, "steps").mockImplementationOnce(async function (this: Files) {
+      this.notices.lost = true;
+      return false;
+    });
+    for (let i = 0; i < 2; i++) {
+      const n = a.keeper.gate(false, true, "later");
+      await waitFor(() => a.keeper.gated.has(n), 5_000, "gate before the scan");
+    }
+    expect(a.has(first)).toBe("one\n");
+    expect(reports).toEqual([[true, undefined, undefined], [false, true, undefined]]);
+    await a.gate();
+    expect(a.has(first)).toBe("new\n");
   }, 20_000);
 
   test("a paused write during a cold comparison is pending tool output", async () => {
