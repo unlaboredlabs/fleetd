@@ -23,7 +23,7 @@ import { accountKey } from "fleetd/hub/claude_accounts/setup";
 import { fromExecutor } from "fleetd/hub/link/node_errors";
 import { CAP_CODEX } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { type Area, type Caller, failure, isHuman, outside, type Tx } from "../area.ts";
+import { type Area, type Caller, eventsFirst, failure, isHuman, outside, type Tx } from "../area.ts";
 import { labelled, REMOVED } from "../seeing.ts";
 import { machineLink } from "../link/area.ts";
 import { BEAT_MS } from "../liveness.ts";
@@ -193,11 +193,14 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["model_signi
     const where = m === RUNNER_ID ? "fleetd's computers" : m;
     if (signedIn === undefined || (m !== RUNNER_ID && fingerprint === undefined)) throw new ToolError("failed", `${where} didn't sign in.`, "Try again: each sign-in works once.");
     const { mine, gone } = await within(out, async (tx) => {
+      await eventsFirst(tx);
       await slots.completed(tx, p, who.personId, pending);
       // fleetd's computers kept theirs as they signed in (./kept_signins.ts `keep`); a computer of the team's
       // keeps its own, recorded here. Copies of this very sign-in elsewhere stay; another sign-in gives way to this one.
+      let was: Awaited<ReturnType<typeof subscription>>;
       if (m !== RUNNER_ID && fingerprint !== undefined) {
-        const was = await subscription(tx, p, slot);
+        await tx`select 1 from hosted_model_signins where provider = ${p} and person_id = ${slot} for update`;
+        was = await subscription(tx, p, slot, true);
         const same = was?.sealedOn.filter((x) => x.machineId !== m && x.fingerprint === fingerprint) ?? [];
         if (was?.sealedOn.some((x) => x.machineId === RUNNER_ID && x.fingerprint !== fingerprint)) await dropKept(tx, p, slot);
         const unchanged = was?.sealedOn.some(seal => seal.fingerprint === fingerprint);
@@ -216,7 +219,8 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["model_signi
       await resumeLater(tx);
       await signinsChanged(tx);
       // fleetd's computers' own sign-in had those forget theirs as it was kept.
-      const gone = m === RUNNER_ID ? [] : before.map((x) => x.machineId).filter((x) => x !== RUNNER_ID && x !== m && !after.includes(x));
+      const prior = new Set([...before, ...(was?.sealedOn ?? [])].map((x) => x.machineId));
+      const gone = m === RUNNER_ID ? [] : [...prior].filter((x) => x !== RUNNER_ID && x !== m && !after.includes(x));
       return { mine: await personModel(tx, p, who), gone };
     });
     if (p === "xai") grokSigninChanged(out.service, out.team, slot);
@@ -231,10 +235,12 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["model_signi
   model_signin_remove: outside<"model_signin_remove">(async (out, input) => {
     const p = provider(input.provider);
     const { who, slot, held, mine } = await within(out, async (tx) => {
+      await eventsFirst(tx);
       const who = await me(tx, out.caller);
       const slot = accountKey(slots.named(await setup(tx, p), who.personId, input.accountId));
       const [waited] = await tx<{ machine: string }[]>`delete from model_signin_on where provider = ${p} and person_id = ${who.personId} and coalesce(account,person_id) = ${slot} returning machine_id as machine`;
-      const sub = await subscription(tx, p, slot);
+      await tx`select 1 from hosted_model_signins where provider = ${p} and person_id = ${slot} for update`;
+      const sub = await subscription(tx, p, slot, true);
       const held = new Set(sub?.sealedOn.map((x) => x.machineId).filter((m) => m !== RUNNER_ID));
       await remove(tx, p, slot);
       const own = machineSignins();

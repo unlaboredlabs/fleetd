@@ -133,11 +133,11 @@ async function record(tx: Tx, account: ClaudeAccount, fingerprint: string, m: st
       ? [...on.filter((x) => x.machineId !== m), { machineId: m, fingerprint }].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0))
       : undefined;
   if (account.kind === "hub") {
-    const api = await accounts.hubApi(tx);
+    const api = await accounts.hubApi(tx, true);
     const on = api && put(api.sealedOn);
     if (api && on) await accounts.putHubApi(tx, { ...api, sealedOn: on });
   } else {
-    const sub = await accounts.subscription(tx, accountKey(account));
+    const sub = await accounts.subscription(tx, accountKey(account), true);
     const on = sub && put(sub.sealedOn);
     if (sub && on) await accounts.putSubscription(tx, accountKey(account), { ...sub, sealedOn: on });
   }

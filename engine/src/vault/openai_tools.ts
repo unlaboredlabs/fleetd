@@ -35,7 +35,7 @@ type KeyOf = {
   op: "openai_key" | "xai_key" | "gemini_key";
   cap: string;
   testCaps: string[];
-  read: (tx: Tx) => Promise<OpenaiKey | undefined>;
+  read: (tx: Tx, lock?: boolean) => Promise<OpenaiKey | undefined>;
   put: (tx: Tx, key: OpenaiKey) => Promise<void>;
   remove: (tx: Tx) => Promise<void>;
   saved: string;
@@ -126,7 +126,7 @@ export function keyTools({ provider, name, platform, op, cap, testCaps, read, pu
   async function clear(out: Out) {
     const before = await within(out, async (tx) => {
       await admin(tx, out.caller);
-      const before = await read(tx);
+      const before = await read(tx, true);
       if (before) await remove(tx);
       return before;
     });
