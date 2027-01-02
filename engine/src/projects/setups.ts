@@ -252,20 +252,28 @@ export async function aiSetupSet(call: Call, input: AiSetupSetInput, served?: Se
   if (why !== undefined) throw new ToolError("invalid", why);
   // A limited bot the caller isn't on gives the old rules up too, and gets its own lines back when the setup goes off.
   // Nothing of it is said; the next setup's rules it gets at its lead's next start (`giveRules`).
+  const unseen: Pick<Plan, "texts" | "items" | "on"> = { texts: [], items: [], on: plan.on };
   if (hidden.size > 0) {
     const all = await forEveryBot(tx, "a setup leaves every bot's memory it wrote in", () => stateOf(tx, { served, read, off: input.setup === null }));
     const theirs = planFor(all, next && { ...next, rules: [] });
-    const unseen = (x: { target: Target }) => x.target.project !== undefined && hidden.has(botKey(x.target.project));
-    plan.texts.push(...theirs.texts.filter(unseen));
-    plan.items.push(...theirs.items.filter(unseen));
+    const limited = (x: { target: Target }) => x.target.project !== undefined && hidden.has(botKey(x.target.project));
+    unseen.texts.push(...theirs.texts.filter(limited));
+    unseen.items.push(...theirs.items.filter(limited));
   }
   const personId = caller.person?.personId;
   const by = { name: caller.name, ...(personId === undefined ? {} : { personId }) };
   // As a person's own new pin: one Claude refused before is tried again.
   if (isPinned(plan.leads)) await tx`update profiles set refused = null where model = ${plan.leads.model}`;
-  await forEveryBot(tx, "a setup's lines in every bot's memory", () => writeMemory(tx, team, clock, plan, by));
+  await writeMemory(tx, team, clock, plan, by);
+  try {
+    await forEveryBot(tx, "a setup's lines in every bot's memory", () => writeMemory(tx, team, clock, unseen, by));
+  } catch (error) {
+    // Its own refusal names the file and its size.
+    if (!(error instanceof ToolError)) throw error;
+    throw new ToolError("invalid", "A bot's memory has no room for the lines the setup replaced there. Nothing was changed.", "Ask your team to shorten their bots' memories, then try again.");
+  }
   await save(tx, plan.on && { ...plan.on, ...(personId === undefined ? {} : { by: personId }) });
-  await forEveryBot(tx, "each bot hears of its own memory", () => tellMemory(tx, clock, plan, by));
+  await forEveryBot(tx, "each bot hears of its own memory", () => tellMemory(tx, clock, { texts: [...plan.texts, ...unseen.texts], items: [...plan.items, ...unseen.items] }, by));
   for (const m of plan.models) await setSwitch(tx, clock, m, true);
   if (plan.agents !== undefined) await setPick(tx, clock, undefined, "agents", plan.agents, served);
   // Last: the sessions its switch starts read the rules.

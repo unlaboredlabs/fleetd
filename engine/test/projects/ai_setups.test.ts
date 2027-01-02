@@ -403,6 +403,28 @@ test("a limited bot the admin isn't on gives the rules up and gets its replaced 
   expect(JSON.stringify([off, over, last])).not.toMatch(new RegExp(`blog|${line}`, "i"));
 });
 
+test("a limited bot's full memory keeps the setup on, and the refusal says neither its file nor its size", async () => {
+  const t = await a(["claude"], "two");
+  await t.bot(BLOG, "Blog");
+  await db.admin`insert into memory_settings (team_id, key, value) values (${t.id}, 'topic', 1000)`;
+  const topic = async (text: string) =>
+    void (await db.admin`insert into memory_files (team_id, machine_id, project_id, person_id, name, text, updated_ms)
+      values (${t.id}, ${M}, 'blog', '', 'quarterplan.md', ${text}, 0)
+      on conflict (team_id, machine_id, project_id, person_id, name) do update set text = excluded.text`);
+  await topic("- Reviews run on opus at max\n");
+  await t.set("claude", (await t.preview("claude")).conflicts.map((c) => c.id));
+  await topic(`- ${"x".repeat(995)}\n`);
+  await limitBot(db, t.id, BLOG, ["p-mem"]);
+
+  const before = await t.stored();
+  const refused = (await t.set(null).catch((error: unknown) => error)) as Error;
+  expect(refused).toBeInstanceOf(Error);
+  expect(refused.message).toContain("A bot's memory has no room for the lines the setup replaced there. Nothing was changed.");
+  expect(refused.message).not.toMatch(/blog|quarterplan|\d/i);
+  expect(await t.stored()).toEqual(before);
+  for (const r of [SHOP, BLOG]) expect(await t.lines(r)).toEqual(expect.arrayContaining(bullets(rulesOf("claude"))));
+});
+
 test("what goes back to another person's own memory is counted, never shown, to a second admin", async () => {
   const t = await a(["claude"]);
   await t.writeMine("- Use Sonnet for my secret project.\n");
