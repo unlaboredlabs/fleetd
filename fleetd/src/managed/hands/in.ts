@@ -54,6 +54,7 @@ export class Incoming {
   #lot: { no: number; next: number; initial: boolean; late: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
   /** Of each folder that the lot has something in: which of `folders` it is in, if any. */
   readonly #in = new Map<string, number | undefined>();
+  #dropping = Promise.resolve();
   #unpacking: Unpacking | undefined;
   #unpacks: boolean;
 
@@ -79,6 +80,12 @@ export class Incoming {
     readonly program?: string,
   ) {
     this.#unpacks = !!program && !files.notices.fuse.size;
+    files.settled = async () => {
+      // Those of a lot that is being applied are its own to write down.
+      const settled = () => !!this.#lot || !files.state.coming().length;
+      if (!settled()) await this.#alone(async () => settled() || (await this.#drop()));
+      return settled();
+    };
     mkdirSync(aside, { recursive: true, mode: 0o700 });
     this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
     this.#asideId = longFd(this.#aside);
@@ -94,7 +101,18 @@ export class Incoming {
 
   /** Forgets a lot that isn't whole. What it took on the disk is free afterwards, and the place can go on, also when the
    * disk is too full for the database. */
-  async drop(): Promise<void> {
+  drop(): Promise<void> {
+    return this.#alone(() => this.#drop());
+  }
+
+  /** One after another: a look can write down what came while a new link drops the lot. */
+  #alone(work: () => Promise<unknown>): Promise<void> {
+    const done = this.#dropping.then(async () => void (await work()));
+    this.#dropping = done.catch(() => {});
+    return done;
+  }
+
+  async #drop(): Promise<void> {
     this.#lot = undefined;
     this.#in.clear();
     await this.stop();
@@ -108,12 +126,14 @@ export class Incoming {
     });
     // That such a folder is still here says it never came. So it is only emptied until its rows are gone.
     const stays = new Set(coming.flatMap(({ folder, moved }) => (moved ? [] : [folder])));
+    // Commands ran since one came, maybe: what the disk shows then counts, not the rows.
+    if (coming.some(({ moved }) => moved)) this.files.notices.lost = true;
     await this.#empty(dir, stays);
     try {
       for (const { path, moved } of coming) await this.#came(path, moved);
     } catch (e) {
       if (!isDiskFull(e)) throw e;
-      // The rows stay for the next time, and no other lot comes in before.
+      // The rows stay for the next time. No other lot comes in before, and no look counts as whole.
       return;
     }
     for (const folder of stays) await rm(`${dir}/${folder}`, { recursive: true, force: true });
@@ -142,13 +162,13 @@ export class Incoming {
     }
   }
 
-  /** Writes down what came into its place whole and wasn't yet: this process was ended in that moment, or the one before.
-   * What a command took out of it since is then missing, and isn't taken for something that never came. */
+  /** Writes down what came into its place whole and wasn't yet: this process was ended in that moment or the one before, or
+   * the disk was full. What a command took out of it since is then missing, and isn't taken for something that never came. */
   async #came(path: string, moved: boolean): Promise<void> {
     const { files } = this;
     const { state } = files;
     if (moved) for (const rows of state.rowsOf(path)) {
-      state.db.transaction(() => files.putAll(path, JSON.parse(rows) as Made[]))();
+      state.db.transaction(() => files.putAll(path, JSON.parse(rows) as Made[], true))();
       await new Promise(setImmediate);
     }
     state.came(path);

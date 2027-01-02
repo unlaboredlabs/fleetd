@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os, { getPriority } from "node:os";
 import { join, relative } from "node:path";
+import { Files } from "../src/managed/hands/files.ts";
 import { Incoming } from "../src/managed/hands/in.ts";
 import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
@@ -745,6 +746,126 @@ await import(${JSON.stringify(UNPACK)});
       } finally {
         for (const spy of spies) spy.mockRestore();
       }
+    });
+  }
+
+  // The full disk leaves a folder of the lot in one of two states, in which commands go on and change it: it is in its
+  // place and the index has none or all of its rows, or it is still aside. Whatever comes next has to find what they did.
+  const PKG = [[file("one/a", "a"), file("one/b", "b"), file("one/c", "c"), file("one/in/d", "d"), file("one/in/e", "e")], [file("two/f", "f")]];
+  const CHANGES: Record<string, { script: string; own: Record<string, string>; disk: string[] }> = {
+    "an edit, a removal and a move in it": {
+      script: "echo mine > one/a; rm one/b; mv one/c out; mv one/in/d one/d; echo new > one/new",
+      own: { "one/a": "file", "one/b": "gone", "one/c": "gone", out: "file", "one/in/d": "gone", "one/d": "file", "one/new": "file" },
+      disk: ["one", "one/a", "one/d", "one/in", "one/in/e", "one/new", "out"],
+    },
+    "its removal": { script: "rm -r one", own: { one: "gone" }, disk: [] },
+    "its move": { script: "mv one moved", own: { one: "gone", moved: "dir", "moved/a": "file", "moved/b": "file", "moved/c": "file", "moved/in": "dir", "moved/in/d": "file", "moved/in/e": "file" }, disk: ["moved", "moved/a", "moved/b", "moved/c", "moved/in", "moved/in/d", "moved/in/e"] },
+  };
+  const again = (keeper: ReturnType<typeof joined>) => PKG.keys().forEach((i) => keeper.send(i, PKG, false, { late: true }));
+  /** A place whose database takes nothing more from `part` of the folder's coming on, until `frees`. */
+  async function fullAt(part: "move" | "rows" | "came") {
+    const at = await setup();
+    const { move } = Tree.prototype;
+    const { came } = State.prototype;
+    const { putAll } = Files.prototype;
+    let isFull = true;
+    const spies = [
+      spyOn(Tree.prototype, "move").mockImplementation(function (this: Tree, from, path) {
+        if (isFull && part === "move") throw full();
+        return move.call(this, from, path);
+      }),
+      spyOn(Files.prototype, "putAll").mockImplementation(function (this: Files, ...args) {
+        if (isFull && part === "rows") throw full();
+        putAll.apply(this, args);
+      }),
+      spyOn(State.prototype, "came").mockImplementation(function (this: State, path) {
+        if (isFull) throw full();
+        came.call(this, path);
+      }),
+    ];
+    const first = joined(at);
+    await first.heard("ready");
+    again(first);
+    expect(await first.heard("refused")).toEqual({ t: "refused", why: "room" });
+    return { at, first, frees: () => void (isFull = false), [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
+  }
+  const NEXT = ["a look", "a new link", "a new link before it and after it", "the lot again", "a new process"] as const;
+  /** What the place says of its own after `next`, with room again, until it says that this was all. */
+  async function goesOn({ at, first, frees }: Awaited<ReturnType<typeof fullAt>>, next: (typeof NEXT)[number], script: string) {
+    let keeper = first;
+    const links = [first];
+    const anew = async () => {
+      links.push((keeper = joined(at)));
+      await keeper.heard("ready");
+    };
+    if (next.includes("before")) await anew();
+    keeper.say(run(at, script));
+    expect(await keeper.heard("end")).toMatchObject({ result: { how: "exit", code: 0 } });
+    // As long as it can't be written down, nobody is told that this was all.
+    keeper.say({ t: "gate", n: 7, check: true });
+    expect(await keeper.heard("gated")).toMatchObject({ n: 7, incomplete: true });
+    if (next !== "a new process") frees();
+    else {
+      await at.place.close();
+      frees();
+      await at.open();
+    }
+    if (next.includes("new")) await anew();
+    if (next !== "the lot again") {
+      await keeper.gate();
+      expect(keeper.of("gated").at(-1)!.incomplete).toBeFalsy();
+    }
+    const own = () => Object.assign({}, ...links.map((l) => l.own())) as Record<string, string>;
+    const said = next === "the lot again" ? undefined : own();
+    again(keeper);
+    await waitFor(() => keeper.of("got").length > 0, 5_000, "the lot");
+    await keeper.gate(2);
+    expect(aside(at)).toEqual([]);
+    return { said, own: own(), disk: names(at.work).filter((name) => !/^two/.test(name)) };
+  }
+
+  for (const part of ["rows", "came"] as const) for (const [what, { script, own, disk }] of Object.entries(CHANGES)) for (const next of NEXT) {
+    test(`hears of ${what} after the disk was full for its ${part}, by ${next}`, async () => {
+      using at = await fullAt(part);
+      const end = await goesOn(at, next, script);
+      // Files that the index had no row of may be said too, as they are. Nothing else is gone.
+      const isGone = (path: string) => end.own[path] === "gone" || (own.one === "gone" && end.own.one === "gone");
+      for (const some of end.said ? [end.said, end.own] : [end.own]) {
+        expect(some).toMatchObject(own);
+        expect(Object.keys(some).filter((path) => some[path] === "gone" && own[path] !== "gone" && !(own.one && path.startsWith("one/")))).toEqual([]);
+      }
+      expect(isGone("one/in/e")).toBe(own.one === "gone");
+      expect(end.disk).toEqual(disk);
+    });
+  }
+
+  test("hears of a removal once when a new link comes at the end of its command, with room again", async () => {
+    using full = await fullAt("rows");
+    const { at, first, frees } = full;
+    frees();
+    first.say(run(at, "rm one/b"));
+    const keepers = [first];
+    for (let i = 0; i < 20 && !keepers.some((k) => k.of("end").length); i++) {
+      keepers.push(joined(at));
+      await Bun.sleep(3);
+    }
+    const last = joined(at);
+    await last.heard("ready");
+    await last.gate();
+    expect(last.of("gated").at(-1)!.incomplete).toBeFalsy();
+    const own = Object.assign({}, ...[...keepers, last].map((k) => k.own())) as Record<string, string>;
+    expect(Object.keys(own).filter((path) => own[path] === "gone")).toEqual(["one/b"]);
+    expect(aside(at)).toEqual([]);
+  });
+
+  for (const next of NEXT) {
+    test(`keeps what a command made in the place of one that the full disk left aside, by ${next}`, async () => {
+      using at = await fullAt("move");
+      const end = await goesOn(at, next, "mkdir one && echo mine > one/a");
+      if (end.said) expect(end.said).toEqual({ one: "dir", "one/a": "file" });
+      expect(end.own).not.toContainValue("gone");
+      expect(at.at.read("one/a")).toBe("mine\n");
+      expect(end.disk).toEqual(["one", "one/a", "one/b", "one/c", "one/in", "one/in/d", "one/in/e"]);
     });
   }
 
