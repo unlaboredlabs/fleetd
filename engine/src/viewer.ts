@@ -12,8 +12,8 @@
 // | `system`    | every bot: work for the whole workspace, each with its reason                               |
 // | none named  | open bots alone                                                                             |
 //
-// The rule itself is `fleetd_hidden`'s, in the database (migrations/202612271230_frame_bot_limits.sql); nothing here
-// decides it. What to rely on:
+// The rule itself is `fleetd_hidden_bots`'s, in the database (migrations/202612291500_frame_hidden_kept.sql); nothing
+// here decides it. What to rely on:
 //
 // - The viewer named last, innermost, is the one: `viewing` inside `viewing` replaces it, and widens or narrows alike.
 // - A transaction's is the one it was opened under, for as long as it is open. Naming another inside it changes only
