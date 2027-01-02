@@ -10,7 +10,7 @@
 import type { HubRole, Person, PersonId, PersonRef } from "fleetd/contracts";
 import { cleanName, OWNER_FALLBACK, roleOf } from "fleetd/hub/people/roles";
 import { isoMs } from "fleetd/hub/store/time";
-import type { Tx } from "../area.ts";
+import { eventsFirst, type Tx } from "../area.ts";
 import { wakeRefresh } from "../artifacts/refresh_tick.ts";
 import { forgetName } from "../audit/record.ts";
 import { forgetStops } from "../chat/messages.ts";
@@ -116,6 +116,7 @@ export async function removePerson(tx: Tx, personId: PersonId, by: PersonRef | u
     where created_by = ${personId} and invite_id is not null and used_ms is null and revoked_ms is null and expires_ms > ${now}
     returning invite_id, person_id`;
   await tx`delete from person_avatars where person_id = ${personId}`;
+  await eventsFirst(tx);
   for (const forget of FORGETS) await forget(tx, personId, now);
   const person = (await getPerson(tx, personId)) as Person;
   const summary =

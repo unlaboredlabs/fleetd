@@ -21,6 +21,7 @@ import { openSealed, publicKeyOf, seal as sealBox } from "fleetd/shared/sealed_b
 import type { Instance } from "../../src/instance.ts";
 import type { Tx } from "../../src/area.ts";
 import { createEnrollToken } from "../../src/link/enrol.ts";
+import { removePerson } from "../../src/people/store.ts";
 import { tested } from "../../src/vault/account_stop.ts";
 import { renewSignins } from "../../src/vault/chatgpt_renew.ts";
 import { toMachines } from "../../src/vault/claude_runner.ts";
@@ -230,8 +231,8 @@ function pauseAfterSelect(inst: Instance, team: string, needle: string, skip = 0
   };
 }
 
-/** Waits until `other` finishes (no row lock held) OR Postgres reports a session in this database waiting on a Lock for `table`. */
-async function waitForOverlap(other: Promise<unknown>, table: string) {
+/** Waits until `other` finishes (no row lock held) OR Postgres reports a session in this database waiting on a Lock for any `tables`. */
+async function waitForOverlap(other: Promise<unknown>, ...tables: string[]) {
   let done = false;
   void other.then(
     () => {
@@ -244,9 +245,9 @@ async function waitForOverlap(other: Promise<unknown>, table: string) {
   await until(async () => {
     if (done) return true;
     const rows = await db.admin<{ query: string }[]>`
-      select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike ${`%${table}%`}`;
-    return rows.length > 0;
-  }, `overlap or lock wait on ${table}`);
+      select query from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`;
+    return rows.some((r) => tables.some((table) => r.query.toLowerCase().includes(table.toLowerCase())));
+  }, `overlap or lock wait on ${tables.join("/")}`);
 }
 
 async function setupTeam(name: string) {
@@ -583,29 +584,156 @@ test("claude_tools: claude_subscription_set re-reads under lock after network re
   expect(cRow!.data.connectedAt).toBe(freshConnectedAt);
 });
 
-test("canonical lock order: concurrent keep, spreadSecrets, renewSignins, keepPlan, and account_stop never deadlock", async () => {
+test("chatgpt_renew: bringBack without a hosted row serializes with keep without deadlocking and keeps the new sign-in", async () => {
+  const { t } = await setupTeam("overlap-bringback-keep-no-hosted");
+  const devbox = await new Node(t, "devbox").link(0);
+  await spreadSecrets({ service: one.service, team: t.id });
+  const rtOld = signinFile("rt-old", NOW + 10 * DAY);
+  const rtOldPrint = fingerprintOf("rt-old");
+  const rtNewBytes = new TextEncoder().encode(signinFile("rt-new", NOW + 12 * DAY));
+  const rtNewPrint = fingerprintOf("rt-new");
+  devbox.holds.set(`openai:${OWNER}`, rtOld);
+  // No hosted_model_signins row exists yet; model_accounts only has devbox's older copy.
+  await db.admin`insert into model_accounts (team_id, provider, account, data)
+    values (${t.id}, 'openai', ${OWNER}, ${{ connectedAt: new Date(NOW).toISOString(), plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: rtOldPrint }] }}::jsonb)`;
+
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+    origWarn(...args);
+  };
+  // renewOne reads model_accounts once (skip=1 pauses inside bringBack after subscription(..., true)).
+  const gate = pauseAfterSelect(one, t.id, "select data from model_accounts", 1);
+  try {
+    const renew = renewSignins({ service: one.service, team: t.id });
+    await gate.paused;
+    const keeping = keep(two.service, t.id, "openai", OWNER, rtNewBytes, "ChatGPT Pro");
+    await waitForOverlap(keeping, "model_accounts", "counters");
+    gate.release();
+    await Promise.all([renew, keeping]);
+  } finally {
+    gate.restore();
+    console.warn = origWarn;
+  }
+
+  expect(warnings.filter((w) => w.toLowerCase().includes("deadlock"))).toEqual([]);
+  const [keptRow] = await db.admin<{ fingerprint: string; plan: string }[]>`
+    select fingerprint, plan from hosted_model_signins where team_id = ${t.id} and provider = 'openai' and person_id = ${OWNER}`;
+  expect(keptRow).toEqual({ fingerprint: fingerprint(rtNewBytes), plan: "ChatGPT Pro" });
+  const [acctRow] = await db.admin<{ data: { plan?: string; sealedOn: { machineId: string; fingerprint: string }[] } }[]>`
+    select data from model_accounts where team_id = ${t.id} and provider = 'openai' and account = ${OWNER}`;
+  expect(acctRow!.data.plan).toBe("ChatGPT Pro");
+  expect(acctRow!.data.sealedOn.find((x) => x.machineId === RUNNER_ID)?.fingerprint).toBe(rtNewPrint);
+});
+
+test("people: removePerson serializes with connectSubscription without deadlocking", async () => {
+  const { t } = await setupTeam("overlap-remove-claude");
+  const MEMBER_CLAUDE = "p_membclau";
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, ${MEMBER_CLAUDE}, 'Bea', 'member', 1)`;
+  const memberClaude = await mcpClient([two.httpPort], "overlap-remove-claude", await key(db, t.id, MEMBER_CLAUDE, { role: "operate", human: true, person: MEMBER_CLAUDE }));
+  const seed = await new Node(t, "seed").link(0);
+  await memberClaude.call("claude_subscription_set", { sealed: [seed.seal("sk-ant-oat-1")] });
+  await Promise.all([toMachines({ service: one.service, team: t.id }), toMachines({ service: two.service, team: t.id })]);
+
+  // Pause removePerson after claude_accounts.forgetPerson deletes the row, before announce().
+  const claudeGate = pauseAfterSelect(one, t.id, "delete from claude_accounts");
+  try {
+    const removing = one.service.db.transaction(t.id, (tx) => removePerson(tx, MEMBER_CLAUDE, { personId: OWNER, name: "Ada" }, NOW + 1000));
+    await claudeGate.paused;
+    const connecting = memberClaude.call("claude_subscription_set", { sealed: [seed.seal("sk-ant-oat-2")] });
+    await waitForOverlap(connecting, "claude_accounts", "counters");
+    claudeGate.release();
+    const [removed, connected] = await Promise.all([removing, connecting]);
+    expect(removed?.person.personId).toBe(MEMBER_CLAUDE);
+    expect((connected as { refused?: unknown }).refused).toBeUndefined();
+  } finally {
+    claudeGate.restore();
+  }
+});
+
+test("people: removePerson serializes with keep (ChatGPT) without deadlocking", async () => {
+  const { t } = await setupTeam("overlap-remove-openai");
+  const MEMBER_OPENAI = "p_membopen";
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, ${MEMBER_OPENAI}, 'Cal', 'member', 2)`;
+  await keep(one.service, t.id, "openai", MEMBER_OPENAI, new TextEncoder().encode(signinFile("rt-m1", NOW + 10 * DAY)), "ChatGPT Plus");
+
+  // Pause removePerson after model_accounts.forgetPerson deletes model_accounts, before announce().
+  const modelGate = pauseAfterSelect(one, t.id, "delete from model_accounts");
+  try {
+    const removing = one.service.db.transaction(t.id, (tx) => removePerson(tx, MEMBER_OPENAI, { personId: OWNER, name: "Ada" }, NOW + 2000));
+    await modelGate.paused;
+    const keeping = keep(two.service, t.id, "openai", MEMBER_OPENAI, new TextEncoder().encode(signinFile("rt-m2", NOW + 15 * DAY)), "ChatGPT Pro");
+    await waitForOverlap(keeping, "hosted_model_signins", "model_accounts", "counters");
+    modelGate.release();
+    const [removed] = await Promise.all([removing, keeping]);
+    expect(removed?.person.personId).toBe(MEMBER_OPENAI);
+  } finally {
+    modelGate.restore();
+  }
+});
+
+test("canonical lock order: concurrent keep, spreadSecrets, renewSignins (with and without hosted row), keepPlan, account_stop, and removePerson never deadlock", async () => {
   const { t } = await setupTeam("overlap-lock-order");
-  const rt1 = new TextEncoder().encode(signinFile("rt-1", NOW + 10 * DAY));
-  await keep(one.service, t.id, "openai", OWNER, rt1, "ChatGPT Plus");
   const devbox = await new Node(t, "devbox").link(0);
   const linux = await new Node(t, "linux").link(1);
   await new Node(t, "old", OLD_CAPS).link(0);
-  await until(() => devbox.holds.has(`openai:${OWNER}`) && linux.holds.has(`openai:${OWNER}`), "initial spread");
+  await Promise.all([spreadSecrets({ service: one.service, team: t.id }), spreadSecrets({ service: two.service, team: t.id })]);
+
+  // First round: start without a hosted_model_signins row so bringBack (was === undefined) races with keep.
+  const rt0 = signinFile("rt-0", NOW + 10 * DAY);
+  const rt1 = new TextEncoder().encode(signinFile("rt-1", NOW + 11 * DAY));
+  devbox.holds.set(`openai:${OWNER}`, rt0);
+  await db.admin`insert into model_accounts (team_id, provider, account, data)
+    values (${t.id}, 'openai', ${OWNER}, ${{ connectedAt: new Date(NOW).toISOString(), plan: "ChatGPT Plus", sealedOn: [{ machineId: "devbox", fingerprint: fingerprintOf("rt-0") }] }}::jsonb)`;
+  await Promise.all([
+    renewSignins({ service: one.service, team: t.id }),
+    keep(two.service, t.id, "openai", OWNER, rt1, "ChatGPT Pro"),
+    spreadSecrets({ service: two.service, team: t.id }),
+    keepPlan(one.service, t.id, "openai", OWNER, "ChatGPT Pro"),
+    two.service.db.transaction(t.id, (tx) => tested(tx, `openai:${OWNER}`, { at: new Date(NOW).toISOString(), machineId: "devbox", ok: true })),
+  ]);
+  const [afterFirst] = await db.admin<{ fingerprint: string }[]>`
+    select fingerprint from hosted_model_signins where team_id = ${t.id} and provider = 'openai' and person_id = ${OWNER}`;
+  expect(afterFirst?.fingerprint).toBe(fingerprint(rt1));
+
+  // Follow-up rounds with a hosted row plus concurrent person removal against Claude connectSubscription & ChatGPT keep.
+  const tempPerson = "p_remstress";
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, ${tempPerson}, 'Dan', 'member', 3)`;
+  const tempClient = await mcpClient([two.httpPort], "overlap-lock-order", await key(db, t.id, tempPerson, { role: "operate", human: true, person: tempPerson }));
+  await tempClient.call("claude_subscription_set", { sealed: [devbox.seal("sk-ant-stress-0")] });
+  await keep(one.service, t.id, "openai", tempPerson, new TextEncoder().encode(signinFile("rt-temp-0", NOW + 10 * DAY)), "ChatGPT Plus");
 
   for (let i = 0; i < 8; i++) {
-    const rtNext = new TextEncoder().encode(signinFile(`rt-loop-${i}`, NOW + (11 + i) * DAY));
-    devbox.holds.set(`openai:${OWNER}`, signinFile(`rt-loop-${i}`, NOW + (11 + i) * DAY));
-    await Promise.all([
+    const rtNext = new TextEncoder().encode(signinFile(`rt-loop-${i}`, NOW + (12 + i) * DAY));
+    devbox.holds.set(`openai:${OWNER}`, signinFile(`rt-loop-${i}`, NOW + (12 + i) * DAY));
+    const round: Promise<unknown>[] = [
       keep(one.service, t.id, "openai", OWNER, rtNext, "ChatGPT Plus"),
       spreadSecrets({ service: two.service, team: t.id }),
       renewSignins({ service: one.service, team: t.id }),
       keepPlan(two.service, t.id, "openai", OWNER, i % 2 === 0 ? "ChatGPT Plus" : "ChatGPT Pro"),
       two.service.db.transaction(t.id, (tx) => tested(tx, `openai:${OWNER}`, { at: new Date(NOW + i * 1000).toISOString(), machineId: "devbox", ok: true })),
-    ]);
+    ];
+    if (i === 3) {
+      round.push(
+        one.service.db.transaction(t.id, (tx) => removePerson(tx, tempPerson, { personId: OWNER, name: "Ada" }, NOW + 5000)),
+        tempClient.call("claude_subscription_set", { sealed: [devbox.seal("sk-ant-stress-1")] }).then(
+          (res) => {
+            expect(JSON.stringify(res)).not.toContain("deadlock");
+          },
+          (err: unknown) => {
+            // If removePerson committed first, the revoked key receives a plain-text 401 unauthorized response.
+            expect(String(err)).toContain("unauthorized");
+          },
+        ),
+        keep(two.service, t.id, "openai", tempPerson, new TextEncoder().encode(signinFile("rt-temp-1", NOW + 15 * DAY)), "ChatGPT Pro"),
+      );
+    }
+    await Promise.all(round);
   }
 
   const [row] = await db.admin<{ data: { sealedOn: { machineId: string }[] } }[]>`
     select data from model_accounts where team_id = ${t.id} and provider = 'openai' and account = ${OWNER}`;
   expect(row!.data.sealedOn.some((x) => x.machineId === RUNNER_ID)).toBe(true);
-  expect(fingerprint(rt1)).toBeTruthy();
+  expect(linux.machineId).toBe("linux");
 });
