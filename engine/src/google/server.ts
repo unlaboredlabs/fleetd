@@ -42,15 +42,17 @@ export async function theOne(tx: Tx, personId: string): Promise<string> {
 
 /**
  * The name of the connection a sign-in to another account goes on: one nobody ever signed in to and nobody else is
- * signing in to now, which is no one's yet; else the first name free, of any bot's servers too, whose own would hide it.
+ * signing in to now, which is no one's yet; else the first name free. Never one a bot's own server has, which would hide it.
  */
 export async function nameForNew(tx: Tx, personId: string): Promise<string> {
+  const rows = await forEveryBot(tx, "a bot's own server would hide the workspace's of its name", () =>
+    tx<{ name: string; own: boolean }[]>`select name, bool_or(project_id <> '') as own from mcp_servers where starts_with(lower(name), ${NAME}) group by name`.execute());
+  const hidden = new Set(rows.filter((r) => r.own).map((r) => r.name));
   for (const s of await googles(tx)) {
-    if (s.oauth?.signedInAt !== undefined) continue;
+    if (s.oauth?.signedInAt !== undefined || hidden.has(s.name)) continue;
     const by = await underWay(tx, s.name);
     if (by === undefined || by === personId) return s.name;
   }
-  const rows = await forEveryBot(tx, "a bot's own server would hide the workspace's of its name", () => tx<{ name: string }[]>`select distinct name from mcp_servers where starts_with(lower(name), ${NAME})`.execute());
   return nextGoogleName(rows.map((r) => r.name));
 }
 

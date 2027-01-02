@@ -714,9 +714,13 @@ export async function notNamedOf(tx: Tx, r: ProjectRef, order: string | undefine
 
 /**
  * The variables that reach bot `r` by name, before its order's: what wins each name there (the Vault's `shadowedBy`),
- * those kept for the orders that name them among them.
+ * those kept for the orders that name them among them, and those a limited bot shares with it.
  */
-export async function reachingOf(tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> {
+export const reachingOf = (tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> =>
+  forEveryBot(tx, "a bot holds the variables shared with it, whoever's they are", () => reachingHere(tx, r));
+
+/** `reachingOf` among the variables the asker sees: for a list shown to them, which never names a limited bot's. */
+export async function reachingHere(tx: Tx, r: ProjectRef): Promise<Map<string, ItemRow>> {
   // Only needs this bot's repo holders on its machine and project-scoped env vars reaching that machine — never open orders or other bots' checkouts.
   const [holderRows, vars] = await together(
     tx<{ project_id: string }[]>`

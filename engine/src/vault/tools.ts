@@ -16,7 +16,7 @@ import { everyBot, hiddenFrom, labelled, REMOVED } from "../seeing.ts";
 import { byKey } from "../viewer.ts";
 import { canEdit, canReveal, canSee, used, type Viewer, viewer, visible } from "./access.ts";
 import { within } from "./claude_tools.ts";
-import { reachingOf } from "./deliver.ts";
+import { reachingHere } from "./deliver.ts";
 import { importItems, search } from "./import.ts";
 import { deleteItem, moveItem, type On, openToHub, restoreItem, saveItem, setReach, summary } from "./items.ts";
 import { saveUsedBy, sharedInto, usedByInput } from "./share.ts";
@@ -163,7 +163,7 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["vault_delet
           trash,
         ),
         trash ? Promise.resolve<ItemRow[]>([]) : sharedInto(tx, r),
-        needShadow ? reachingOf(tx, r) : Promise.resolve(new Map<string, ItemRow>()),
+        needShadow ? reachingHere(tx, r) : Promise.resolve(new Map<string, ItemRow>()),
       );
       if (!exists) throw unknownProject(r);
       requireRole(v.caller, "read", r.machineId);

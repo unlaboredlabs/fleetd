@@ -13,6 +13,7 @@ import { githubRepoOfKey, repoKeyOf, repoOfKey } from "fleetd/shared/git_host";
 import type { Merger, MergeMode, PersonRef, ProjectCreator, ProjectRef, ProjectRepo, ProjectSummary, RepoId, RepoName, RiskRules, Task } from "fleetd/contracts";
 import { botLookOf } from "fleetd/contracts";
 import type { SQL } from "bun";
+import { posix } from "node:path";
 import { isoMs } from "fleetd/hub/store/time";
 import { DEFAULT_RISK_RULES } from "fleetd/hub/train/merge_rules";
 import { together, type Tx } from "../area.ts";
@@ -551,6 +552,9 @@ export async function projectGet(tx: Tx, r: ProjectRef): Promise<ProjectSummary 
   );
   return row ? assembleProject(row, held) : undefined;
 }
+
+/** A folder as a bot's is kept: one spelling of it, however it was typed (`//`, `/./`, `..`, a last slash), so the same one is found again. */
+export const folderPath = (path: string): string => posix.normalize(path).replace(/(.)\/$/, "$1");
 
 /** The node project whose directory is `workspaceRoot` on `m`, as the machine's projects are cached. */
 export async function projectAt(tx: Tx, m: string, workspaceRoot: string): Promise<string | undefined> {

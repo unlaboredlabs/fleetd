@@ -23,6 +23,7 @@ import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, type Caller, projectExists, type Service, type Tx, unknownProject } from "../area.ts";
 import { byId, recordActivity, setSetupChanged } from "../chat/area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { kept, projectTitle, shownTitles } from "../projects/store.ts";
@@ -163,6 +164,13 @@ const WIDEN_FIX = "A person gives it to every agent again in the bot's Vault. Na
 /** One line in the bot's own chat for a change of which agents get a variable. */
 const reachLine = async (tx: Tx, clock: Clock, r: ProjectRef, label: string, detail: string) => void (await recordActivity(tx, clock, r, { kind: "setup", label, detail: `${label}: ${detail}` }));
 
+/** The orders that name the variable, without those of a limited bot the asker doesn't see. */
+async function shownOrders(tx: Tx, row: ItemRow): Promise<string[]> {
+  const shown: string[] = [];
+  for (const o of ordersOf(row.meta)) if (await workstreamGet(tx, o)) shown.push(o);
+  return shown;
+}
+
 /**
  * `vault_share` with `workstreamId` (the hub's `nameForOrder`): one of this bot's open orders names a variable that
  * reaches the bot and is kept for the orders that name it, so that order's agents get it until it closes.
@@ -175,10 +183,11 @@ async function nameForOrder(tx: Tx, clock: Clock, caller: LeadCaller, name: stri
   const w = /^W[1-9][0-9]{0,9}$/.test(order) ? await workstreamGet(tx, order) : undefined;
   if (!w || !same(w.projectRef, r) || w.state !== "open") throw new ToolError("invalid", `${order} is no open order of this bot.`, "Name one of this bot's open orders.");
   if (!namedOnly(row)) return { name, workstreamId: order, next: `Every agent of this bot gets ${name} already: nothing changed.` };
-  if (ordersOf(row.meta).includes(order)) return { name, workstreamId: order, orders: ordersOf(row.meta), next: `${order} names ${name} already: nothing changed.` };
-  const saved = await nameOrder({ tx, clock }, row, order, { by: caller.by, via: "vault_share" });
+  if (ordersOf(row.meta).includes(order)) return { name, workstreamId: order, orders: await shownOrders(tx, row), next: `${order} names ${name} already: nothing changed.` };
+  // It may be a limited bot's, shared with this one.
+  const saved = await forEveryBot(tx, "a bot names a variable shared with it for its own order, whoever's it is", () => nameOrder({ tx, clock }, row, order, { by: caller.by, via: "vault_share" }));
   await reachLine(tx, clock, r, `Named ${name} for ${w.title}`, "that order's agents get it until the order closes, and no other agent does.");
-  return { name, workstreamId: order, orders: ordersOf(saved.meta), next: `${order}'s agents get ${name} at their next turn, until the order closes. Never its value in chat.` };
+  return { name, workstreamId: order, orders: await shownOrders(tx, saved), next: `${order}'s agents get ${name} at their next turn, until the order closes. Never its value in chat.` };
 }
 
 /**

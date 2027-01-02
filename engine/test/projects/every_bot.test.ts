@@ -16,7 +16,8 @@ import { forEveryBot } from "../../src/hidden.ts";
 import type { Instance } from "../../src/instance.ts";
 import { START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { promptsStart } from "../../src/leads/prompts.ts";
-import { nameForNew } from "../../src/google/server.ts";
+import { ended, nameForNew, starting } from "../../src/google/server.ts";
+import * as google from "../../src/google/store.ts";
 import { markSwitches } from "../../src/leads/fresh.ts";
 import { say } from "../../src/mcp_servers/sign_in.ts";
 import { adoptSharedMode, settleTrains } from "../../src/projects/settings.ts";
@@ -387,4 +388,21 @@ test("a new Google account isn't given the name a limited bot's own server has",
     await tx`insert into mcp_servers (machine_id, project_id, name, data) values ('', '', 'google', ${server({ kind: "global" }, "google")}::jsonb), ('m2', 'pay', 'google-2', ${server({ kind: "project", ...PAY }, "google-2")}::jsonb)`;
   });
   expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google-3");
+});
+
+test("a further Google account doesn't go on the name of an unfinished sign-in a limited bot's own server has since", async () => {
+  await asAda((tx) => starting(tx, two.service, "google", ADA));
+  await asAda((tx) => ended(tx, two.service, "google", "cancelled"));
+  expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google");
+  await seed((tx) => tx`insert into mcp_servers (machine_id, project_id, name, data) values ('m2', 'pay', 'google', ${{ scope: { kind: "project", ...PAY }, name: "google", roles: [], enabled: true, transport: { type: "stdio", command: "example" }, updatedAt: AT }}::jsonb)`);
+  expect(await asAda((tx) => nameForNew(tx, ADA))).toBe("google-2");
+});
+
+test("another Google account on a connection: what a limited bot's agent asked for the one before isn't asked of the new one", async () => {
+  await seed((tx) => tx`insert into threads (machine_id, project_id, thread_id, last_progress_at, data, tracked) values ('m2', 'pay', 'th-pay', '', '{}', ${{ pending: { toolName: "mcp__google__gmail_send", requestId: "perm-1" } }}::jsonb)`);
+  await asAda(async (tx) => {
+    await google.begin(tx, { server: "google", sameOnly: false, accountId: "ca_2", authConfigId: "ac_1", link: "", personId: ADA, keyId: "k", startedMs: 0 }, "state");
+    expect(await google.settle(tx, "ca_2", "google")).toBe(true);
+  });
+  expect(await db.admin<{ asked: string[] }[]>`select asked_before as asked from google_accounts where team_id = ${t}`).toEqual([{ asked: ["th-pay/perm-1"] }]);
 });
