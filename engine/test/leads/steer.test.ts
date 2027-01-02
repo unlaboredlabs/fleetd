@@ -115,6 +115,19 @@ test("a steer waiting for its machine can be withdrawn by its sender alone; once
   expect((await steerEvents(a)).at(-1)?.summary).toBe(`${steer.id} to the lead of W1 withdrawn`);
 });
 
+test("a withdrawal says what the steer's last receipt said: one the agent may have got isn't said to have never reached it", async () => {
+  const withdrawn = async (clientRequestId: string, reason?: string) => {
+    const steer = await steerSend(person, { target: { workstreamId: order }, text: "Use the EU region.", clientRequestId });
+    const receipt = { steerId: steer.id, sessionId: "th-lead", runId: steer.runId, stage: "failed", at: new Date(START).toISOString(), ...(reason ? { reason } : {}) };
+    await one.service.db.transaction(a, (tx) => executors(one.service).sinks.steer?.(tx, "m1", receipt as never) as Promise<void>);
+    return (await person.call<Partial<Refused>>("steer_withdraw", { steerId: steer.id })).refused?.message.replace(steer.id, "S");
+  };
+  await link(a);
+  expect(await withdrawn("w1", "it isn't known whether the agent got this: the provider is overloaded")).toBe("S can't be withdrawn: it isn't known whether the agent got this: the provider is overloaded");
+  // A node that gives no reason.
+  expect(await withdrawn("w2")).toBe("S never reached the agent; there is nothing to withdraw.");
+});
+
 test("refusals are the hub's; another team sees none of team a's steers", async () => {
   expect((await steerSend(agent, { target: { workstreamId: order }, text: "x", clientRequestId: "r5" })).refused).toMatchObject({ code: "forbidden", message: "steer_send speaks for the human, and this is an agent key." });
   expect((await steerSend(person, { target: { workstreamId: "W99" }, text: "x", clientRequestId: "r6" })).refused).toMatchObject({ code: "not_found", message: "No order W99." });

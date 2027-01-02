@@ -657,6 +657,8 @@ export async function withdraw(service: Service, team: string, caller: Caller, i
     const steer = got.data;
     if (got.by !== `key:${caller.keyId}`) throw new ToolError("forbidden", `${id} was sent from another device; only its sender can withdraw it.`);
     if (steer.stage === "withdrawn") return { done: steer };
+    // Its receipt's own words, as the agent may have got it.
+    if (steer.stage === "failed" && steer.detail) throw invalid(`${id} can't be withdrawn: ${steer.detail}`);
     if (steer.stage === "failed" || steer.stage === "expired") throw invalid(`${id} never reached the agent; there is nothing to withdraw.`);
     if (steer.stage !== "queued") throw taken(steer);
     // Held for a task's next run: take its text back out of the task's pending message.

@@ -69,6 +69,17 @@ test("a steer to an order's lead goes out once with its receipts, then can't be 
   done();
 });
 
+test.each([
+  ["it isn't known whether the agent got this: the provider is overloaded", "S1 can't be withdrawn: it isn't known whether the agent got this: the provider is overloaded"],
+  [undefined, "S1 never reached the agent; there is nothing to withdraw."],
+])("a withdrawal says what the steer's last receipt said (%s)", async (reason, message) => {
+  const { hub, w, done } = setup();
+  const out = (await tools.call(hub, person, "steer_send", { target: { workstreamId: w }, text: "use the blue one", clientRequestId: "c1" })) as { output: any };
+  onReceipt(hub, "lab-a", { sessionId: "lead-1", runId: out.output.runId, steerId: "S1", stage: "failed", at: "2026-11-08T10:01:00.000Z", ...(reason ? { reason } : {}) } as never);
+  expect(await tools.call(hub, person, "steer_withdraw", { steerId: "S1" })).toMatchObject({ error: { error: { code: "invalid", message } } });
+  done();
+});
+
 test("a steer nobody acknowledged closes on the sweep; another device can't withdraw it", async () => {
   const { hub, clock, w, done } = setup();
   const out = (await tools.call(hub, person, "steer_send", { target: { workstreamId: w }, text: "stop", clientRequestId: "c1" })) as { output: any };
