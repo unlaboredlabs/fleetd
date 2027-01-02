@@ -129,8 +129,8 @@ export async function setup(more: Partial<Options> = {}, disk = "d1", path?: str
 }
 export const OK = { result: { how: "exit" as const, code: 0 } };
 
-/** Both sides have the same, and so has a new disk filled from the record. */
-export async function alike(at: Awaited<ReturnType<typeof setup>>, what: object = {}): Promise<void> {
+/** Both sides have the same, and so has a new disk filled from the record within `ms`. */
+export async function alike(at: Awaited<ReturnType<typeof setup>>, what: object = {}, ms = 5_000): Promise<void> {
   await at.gate();
   const record = at.copy.tree();
   expect({ ...what, there: tree(at.work) }).toEqual({ ...what, there: record });
@@ -142,6 +142,6 @@ export async function alike(at: Awaited<ReturnType<typeof setup>>, what: object 
   mine.listen({ closed: () => {}, bytes: (chunk) => reader.push(chunk).forEach(({ message: m }) => m.t === "got" && m.last && (us = m.no)) });
   mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d2", us: 0, own: 0 }));
   for (const { message, data } of at.copy.lot()) mine.send(encode(message, data));
-  await waitFor(() => us === 1, 5_000, "the new disk to have everything");
+  await waitFor(() => us === 1, ms, "the new disk to have everything");
   expect({ ...what, filled: tree(b.work) }).toEqual({ ...what, filled: record });
 }
