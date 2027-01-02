@@ -47,7 +47,7 @@ import { failure, outsideJob, type Service, type Tx } from "../area.ts";
 import { supported } from "../github/unsupported.ts";
 import { askedAgain, askedAt } from "./asked.ts";
 import type { TrainDeps } from "./changes.ts";
-import { attachFailures, healFixOrders, openOrder, type Pass, type Write } from "./fix_orders.ts";
+import { attachFailure, healFixOrders, openOrder, type Pass, type Write } from "./fix_orders.ts";
 import { anyAfter, anyTrain } from "./any_host.ts";
 import { LeaseLost, take as takeLease } from "./lease.ts";
 import { lock } from "./locks.ts";
@@ -692,8 +692,7 @@ async function handleFailedCheck(
   }
   if (isDefault) {
     // The open fix order of the same check takes this failure too.
-    const remaining = await p.write(tx => attachFailures(p, tx, sha, [name], now, w.sinceMs));
-    if (!remaining.length) return false;
+    if (await p.write(tx => attachFailure(p, tx, sha, check, now, w.sinceMs))) return false;
   }
   // The other checks of its workflow run that failed too: re-run with it, as a check that only reports on the jobs it
   // needs (a `check` job with `needs: part`) re-run alone fails again on their old results without re-running any test,
