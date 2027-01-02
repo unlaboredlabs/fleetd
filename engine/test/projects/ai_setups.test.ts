@@ -17,7 +17,8 @@ import { STAND_INS } from "../../src/projects/seams.ts";
 import { lockSettings } from "../../src/projects/picks.ts";
 import { giveRules } from "../../src/projects/setups.ts";
 import { repos } from "../../src/projects/store.ts";
-import { instance, key, mcpClient, project, type TestDb, team, startPair, beatAll, stopCluster } from "../harness.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
+import { instance, key, mcpClient, project, type TestDb, team, startPair, beatAll, limitBot, stopCluster } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, online, session, snapshot } from "../tasks/machine.ts";
 
@@ -374,6 +375,32 @@ test("lines already about models show word for word with where they are; only th
   expect(await t.mine("reviews")).toBe("- Reviewers think at xhigh effort\n");
   // Into a memory left empty too.
   for (const r of [SHOP, BLOG]) expect(await t.lines(r)).toContain("- Reviews run on opus at max");
+});
+
+test("a limited bot the admin isn't on gives the rules up and gets its replaced lines back too, and nobody is told of it", async () => {
+  const t = await a(["claude", "openai"], "two");
+  await t.bot(BLOG, "Blog");
+  const line = "Reviews run on opus at max";
+  const on = async () => {
+    await t.write(BLOG, `- ${line}\n`);
+    await t.set("claude-openai", (await t.preview("claude-openai")).conflicts.map((c) => c.id));
+    expect(await t.lines(BLOG)).toEqual(bullets(rulesOf("claude-openai")));
+    await limitBot(db, t.id, BLOG, ["p-mem"]);
+  };
+  await on();
+  const off = [await t.preview(null), await t.set(null)];
+  expect(await t.lines(BLOG)).toEqual([`- ${line}`]);
+
+  // Over to another: the old rules go, the line stays out, and the new rules come as its lead starts.
+  await limitBot(db, t.id, BLOG);
+  await on();
+  const over = [await t.preview("openai"), await t.set("openai")];
+  expect(await t.lines(BLOG)).toEqual([]);
+  await viewing(byBot(BLOG), () => one.service.db.transaction(t.id, (tx) => giveRules(tx, t.id, clock, BLOG)));
+  expect(await t.lines(BLOG)).toEqual(bullets(rulesOf("openai")));
+  const last = await t.set(null);
+  expect(await t.lines(BLOG)).toEqual([`- ${line}`]);
+  expect(JSON.stringify([off, over, last])).not.toMatch(new RegExp(`blog|${line}`, "i"));
 });
 
 test("what goes back to another person's own memory is counted, never shown, to a second admin", async () => {

@@ -12,6 +12,7 @@ import { flush, objects, putThen } from "../../src/artifacts/objects.ts";
 import { bundlePath, deleteSkill } from "../../src/artifacts/skills.ts";
 import { HELD_JOB } from "../../src/chat/follow.ts";
 import { cut } from "../../src/github/handed.ts";
+import { forEveryBot } from "../../src/hidden.ts";
 import type { Instance } from "../../src/instance.ts";
 import { START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { promptsStart } from "../../src/leads/prompts.ts";
@@ -169,6 +170,20 @@ test("a profile deleted: no limited bot keeps it as its choice", async () => {
   expect(await told(answer)).not.toContain("pay");
 });
 
+test("a profile a limited bot's agent is still to start on isn't deleted, and whose agent it is isn't said", async () => {
+  const { id } = await profile();
+  await seed(async (tx) => {
+    await tx`insert into tasks (machine_id, project_id, workstream_id, state, data) values ('m2', 'pay', 'W2', 'queued', '{"profile":"quick"}')`;
+    await tx`insert into project_profiles (machine_id, project_id, profile_id) values ('m2', 'pay', ${id})`;
+  });
+  const answer = await ada.call("profile_delete", { id });
+  expect(answer).toMatchObject({ refused: { code: "invalid", message: "quick is in use by agents that haven't ended yet." } });
+  expect(await db.admin`select 1 as kept from profiles p join project_profiles c on c.team_id = p.team_id and c.profile_id = p.id where p.team_id = ${t} and p.name = 'quick'`).toEqual([{ kept: 1 }]);
+  expect(await told(answer)).not.toMatch(/pay|\bT\d/);
+  await seed((tx) => tx`update tasks set state = 'done'`);
+  expect(await ada.call("profile_delete", { id })).toMatchObject({ ok: true });
+});
+
 test("the workspace's model for leads changed: a limited bot's lead that follows it switches too", async () => {
   await lead(WEB);
   await lead(PAY);
@@ -247,6 +262,14 @@ test("a prompt's default changed: a limited bot with its own wording is told, wh
   const raised = await db.admin<{ bot: string }[]>`select data -> 'projectId' as bot from events where team_id = ${t} and type = 'prompt.default_changed'`;
   expect(raised.map((r) => r.bot)).toEqual(["pay"]);
   expect(await told(undefined)).not.toContain("pay");
+});
+
+test("work for every bot runs as it is in a transaction that doesn't say which bots are hidden", async () => {
+  const found = await db.admin.begin(async (tx) => {
+    await tx`select set_config('fleetd.team', ${t}, true)`;
+    return await forEveryBot(tx as never, "the test", async () => await tx`select nullif(current_setting('fleetd.hidden', true), '') as hidden`);
+  });
+  expect([...found]).toEqual([{ hidden: null }]);
 });
 
 test("a team's old instructions are put into a limited bot's memory too, before they are dropped", async () => {

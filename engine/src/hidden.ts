@@ -56,10 +56,12 @@ export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T
 
 /**
  * Runs `work` in `tx` for every bot, whoever set it off: what one person or bot changed for all of them, told to each.
- * Nothing it finds is for its asker. `why`: as `bySystem`'s.
+ * Nothing it finds is for its asker. `why`: as `bySystem`'s. Where nobody said what is hidden, `work` runs as it is: the
+ * row rules refuse such a transaction by themselves.
  */
 export async function forEveryBot<T>(tx: Tx, why: string, work: () => Promise<T>): Promise<T> {
-  const hidden = await hiddenHere(tx);
+  const [row] = await tx<{ hidden: string | null }[]>`select nullif(current_setting('fleetd.hidden', true), '') as hidden`.execute();
+  const hidden = hiddenOf(row!.hidden ?? NOTHING.text);
   return hidden === NOTHING ? await work() : await viewing(bySystem(why), () => seeingAll(tx, hidden, work));
 }
 

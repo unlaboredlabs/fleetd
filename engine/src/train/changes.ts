@@ -44,6 +44,7 @@ import { emit, holdChanged, holdSide, note, reviewSide, sideChanged } from "./no
 import { expect } from "../status/fresh.ts";
 import { retell } from "../chat/messages.ts";
 import { settleTrain } from "../projects/settings.ts";
+import { forEveryBot } from "../hidden.ts";
 import * as records from "./records.ts";
 import { mergeOver } from "./person_chat.ts";
 import { clearReviewWaits, parked, resolve, schedulePass } from "./reviews.ts";
@@ -210,8 +211,8 @@ const one = async (tx: Tx, change: Change) => (await records.positioned(tx, [cha
 /** The PR of `after` that already waits, through its own `after`, on `prUrl` (the hub's `loopsBack`). */
 async function loopsBack(tx: Tx, prUrl: string, after: string[]): Promise<string | undefined> {
   const waits = new Map<string, string[]>();
-  const rows = await tx<{ repo: string; pr_number: string; after: string[] | null }[]>`
-    select repo, pr_number, data -> 'after' as after from changes where state not in ('merged', 'refused', 'abandoned') order by n`;
+  const rows = await forEveryBot(tx, "two pull requests never wait on each other, whosever they are", () => tx<{ repo: string; pr_number: string; after: string[] | null }[]>`
+    select repo, pr_number, data -> 'after' as after from changes where state not in ('merged', 'refused', 'abandoned') order by n`);
   for (const r of rows) waits.set(`${r.repo}#${r.pr_number}`, r.after ?? []);
   return loopsBackVia(prUrl, after, (repo, n) => waits.get(`${repo.toLowerCase()}#${n}`));
 }
@@ -269,7 +270,7 @@ async function decide(
   if (input.taskId !== undefined && !(task && sameRef(task.projectRef, projectRef))) return { error: err("not_found", `No task ${input.taskId} in this bot.`, "Call `agents`.") };
   if (source) await requireReviewOrders(tx, projectRef, input, source.direct);
   await lock(tx, `enqueue:${repo}#${prNumber}`);
-  const existing0 = await records.openFor(tx, repo, prNumber);
+  const existing0 = await forEveryBot(tx, "a pull request is on the train once, whosever it is", () => records.openFor(tx, repo, prNumber));
   if (existing0) {
     // Its gate before its row, as every look at its review takes them (./locks.ts): `resolve` below looks.
     await lock(tx, `gate:${existing0.changeId}`);

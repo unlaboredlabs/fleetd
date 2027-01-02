@@ -21,6 +21,8 @@ import { type Call, eventsFirst, failure, projectExists, requireRole, type Servi
 import { coreOf, Memory, memoryChanged, projectTarget, type Target, youOf, youTarget } from "../artifacts/memory.ts";
 import { taught } from "../artifacts/memory_lines.ts";
 import { recordMemoryChanges } from "../chat/area.ts";
+import { forEveryBot, hiddenHere } from "../hidden.ts";
+import { botKey } from "../viewer.ts";
 import { allModels, modelsOn, setSwitch } from "./ai_models.ts";
 import type { ServedModels } from "./models.ts";
 import { aiPage, connectedCompanies, isPinned, lockSettings, pickLevelKey, picksByLevel, setPick } from "./picks.ts";
@@ -240,19 +242,30 @@ export async function aiSetupSet(call: Call, input: AiSetupSetInput, served?: Se
   const { tx, team, clock, caller } = call;
   await requireAdmin(call);
   await lockSettings(tx);
-  const read = await memoriesOf(tx);
+  const hidden = (await hiddenHere(tx)).bots;
+  const read = await forEveryBot(tx, "the setup that is on wrote in every bot's memory", () => memoriesOf(tx));
   await (await Memory.of(tx, team, clock)).lockAll(read.memories);
   const state = await stateOf(tx, { served, read, viewer: caller.person?.personId, off: input.setup === null });
-  const plan = planFor(state, chosenSetup(state, input.setup, aiPage()), input.replace ?? []);
+  const next = chosenSetup(state, input.setup, aiPage());
+  const plan = planFor(state, next, input.replace ?? []);
   const why = noRoom(state, plan);
   if (why !== undefined) throw new ToolError("invalid", why);
+  // A limited bot the caller isn't on gives the old rules up too, and gets its own lines back when the setup goes off.
+  // Nothing of it is said; the next setup's rules it gets at its lead's next start (`giveRules`).
+  if (hidden.size > 0) {
+    const all = await forEveryBot(tx, "a setup leaves every bot's memory it wrote in", () => stateOf(tx, { served, read, off: input.setup === null }));
+    const theirs = planFor(all, next && { ...next, rules: [] });
+    const unseen = (x: { target: Target }) => x.target.project !== undefined && hidden.has(botKey(x.target.project));
+    plan.texts.push(...theirs.texts.filter(unseen));
+    plan.items.push(...theirs.items.filter(unseen));
+  }
   const personId = caller.person?.personId;
   const by = { name: caller.name, ...(personId === undefined ? {} : { personId }) };
   // As a person's own new pin: one Claude refused before is tried again.
   if (isPinned(plan.leads)) await tx`update profiles set refused = null where model = ${plan.leads.model}`;
-  await writeMemory(tx, team, clock, plan, by);
+  await forEveryBot(tx, "a setup's lines in every bot's memory", () => writeMemory(tx, team, clock, plan, by));
   await save(tx, plan.on && { ...plan.on, ...(personId === undefined ? {} : { by: personId }) });
-  await tellMemory(tx, clock, plan, by);
+  await forEveryBot(tx, "each bot hears of its own memory", () => tellMemory(tx, clock, plan, by));
   for (const m of plan.models) await setSwitch(tx, clock, m, true);
   if (plan.agents !== undefined) await setPick(tx, clock, undefined, "agents", plan.agents, served);
   // Last: the sessions its switch starts read the rules.

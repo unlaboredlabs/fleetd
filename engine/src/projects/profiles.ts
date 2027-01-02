@@ -528,6 +528,9 @@ export async function profileDelete({ tx, caller, clock }: Ctx, input: { id: num
   }
   const running = await profiles.inUse(tx, profile.name);
   if (running.length > 0) throw new ToolError("invalid", `${profile.name} is in use by ${running.join(", ")}.`, "Delete it once those tasks have ended, or stop them first.");
+  // A limited bot's too: gone, its queued agents would start on the default. Whose they are isn't said.
+  const elsewhere = await forEveryBot(tx, "no bot's agent loses the profile it runs on", () => profiles.inUse(tx, profile.name));
+  if (elsewhere.length > 0) throw new ToolError("invalid", `${profile.name} is in use by agents that haven't ended yet.`, "Delete it once they have ended.");
   await profiles.delete(tx, input.id);
   await leadProfileChanged(tx);
   return { ok: true, next: `${profile.name} is gone; a pick on its model makes another when one is needed.` };

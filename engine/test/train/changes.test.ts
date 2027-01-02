@@ -13,7 +13,8 @@ import { leadCalls } from "../../src/train/lead_calls.ts";
 import { turn } from "../leads/turn.ts";
 import { waiting } from "./standin.ts";
 import type { Instance } from "../../src/instance.ts";
-import { instance, key, mcpClient, project, type TestDb, team, stopCluster, startTeamsPair } from "../harness.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
+import { instance, key, limitBot, mcpClient, project, type TestDb, team, stopCluster, startTeamsPair } from "../harness.ts";
 
 const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
 const clock = { now: () => NOW };
@@ -302,3 +303,20 @@ test("a PR queued and one refused at the same moment, each on its own instance, 
   }
   expect(ended).toBe(12);
 }, 60_000);
+
+test("a PR a limited bot has on the train is refused to another bot's agent, as is waiting on one that waits on it, and the bot isn't named", async () => {
+  const url = (n: number) => `https://github.com/acme/vault/pull/${n}`;
+  for (const n of [1, 2]) pr("acme/vault", n);
+  await on(one, a, p2, { prUrl: url(1), after: [url(2)] });
+  await limitBot(db, a, p2.projectRef, []);
+  const before = (await rows(a)).length;
+  const asked = (input: Parameters<typeof on>[3]) => viewing(byBot(p1.projectRef), () => refusal(on(two, a, p1, input)));
+  const refused = [await asked({ prUrl: url(1) }), await asked({ prUrl: url(2), after: [url(1)] })];
+  await limitBot(db, a, p2.projectRef);
+  expect(refused.map((r) => r?.message)).toEqual([
+    `${url(1)} is already on the merge train for another bot.`,
+    `The train refused ${url(2)}: ${url(1)} already waits on it, so neither could merge.`,
+  ]);
+  expect(JSON.stringify(refused)).not.toMatch(/p2|m2/);
+  expect((await rows(a)).length).toBe(before);
+});
