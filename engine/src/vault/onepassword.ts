@@ -12,6 +12,7 @@ import { ToolError } from "fleetd/shared/errors";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { machineLink } from "../link/area.ts";
 import { forgetSecret, type NodeSecret, setup, type Whose, whoseForTask } from "./claude_accounts.ts";
+import { alone } from "./passes.ts";
 
 export { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS } from "fleetd/hub/onepassword/caps";
 
@@ -70,6 +71,9 @@ export async function nodeReady(tx: Tx, m: string): Promise<void> {
 
 export const tokenSecret = (personId: PersonId): NodeSecret => ({ call: (set) => ({ op: "onepassword_token", personId, ...set }), ready: nodeReady });
 
+/** What only one at a time sends (./passes.ts `alone`): the person's token. */
+export const tokenRow = (person: PersonId) => `1password:${person}`;
+
 /** Each online node of `machines` forgets the person's token, asked with no transaction open. One offline keeps it unused, as on the hub. */
 export const forgetOn = (at: { service: Service; team: string }, person: PersonId, machines: string[]): Promise<void> =>
   forgetSecret(at, tokenSecret(person), machines, `1Password token of ${person}`);
@@ -92,5 +96,5 @@ export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
 /** `vault.onepassword_forget`: it holds no transaction while a node answers; run again, it only asks the nodes again. */
 export const forgetJob = outsideJob(async (run, job) => {
   const { person, machines } = job.data as ForgetData;
-  await forgetOn(run, person, machines);
+  await alone(run, tokenRow(person), () => forgetOn(run, person, machines));
 });

@@ -35,8 +35,8 @@ import { ensureRenewals } from "./chatgpt_renew.ts";
 import * as accounts from "./claude_accounts.ts";
 import { putSubscription, subscription } from "./model_accounts.ts";
 import { sessionCall } from "./node.ts";
-import { type On, onePass, want, where, within } from "./passes.ts";
-import { putToken, token } from "./onepassword.ts";
+import { alone, type On, onePass, want, where, within } from "./passes.ts";
+import { putToken, token, tokenRow } from "./onepassword.ts";
 import { bringOptions } from "./tool_options.ts";
 import { open, sealTo } from "./team_keys.ts";
 
@@ -52,6 +52,9 @@ export type Held = {
   /** What one that holds it says it can do to seal it on: CAP_SECRET_RESEAL when not given. */
   seals?: string;
   reseal: (to: string) => Call;
+  /** Its row, where a save and each delivery go one at a time (./passes.ts `alone`), and the row now, as `on` and
+   * `endpoint` are what this pass read. */
+  row?: { name: string; endpoint?: string; now: (tx: Tx) => Promise<{ endpoint?: string; sealedOn: ClaudeSealedOn[] } | undefined> };
   /** The save that puts a box on a machine, with the key's endpoint. */
   put: (sealed: string) => Call;
   /** Records machine `m` as holding it at `fingerprint`, while that is still its value. "again": it was replaced since;
@@ -149,6 +152,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's Gemini key",
       on: gemini.sealedOn,
       takes: CAP_GEMINI_KEY,
+      row: { name: accounts.GEMINI, endpoint, now: accounts.geminiKey },
       reseal: (to) => ({ op: "gemini_key_reseal", to }),
       put: (sealed) => ({ op: "gemini_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
       record: keyRecord(accounts.geminiKey, accounts.putGeminiKey, endpoint),
@@ -161,6 +165,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's xAI key",
       on: xai.sealedOn,
       takes: CAP_XAI_KEY,
+      row: { name: accounts.XAI, endpoint, now: accounts.xaiKey },
       reseal: (to) => ({ op: "xai_key_reseal", to }),
       put: (sealed) => ({ op: "xai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
       record: keyRecord(accounts.xaiKey, accounts.putXaiKey, endpoint),
@@ -173,6 +178,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's OpenAI key",
       on: openai.sealedOn,
       takes: CAP_OPENAI_KEY,
+      row: { name: accounts.OPENAI, endpoint, now: accounts.openaiKey },
       reseal: (to) => ({ op: "openai_key_reseal", to }),
       put: (sealed) => ({ op: "openai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
       record: keyRecord(accounts.openaiKey, accounts.putOpenaiKey, endpoint),
@@ -206,6 +212,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "a 1Password token",
       on: t.sealedOn,
       takes: CAP_ONEPASSWORD,
+      row: { name: tokenRow(personId), now: (tx) => token(tx, personId) },
       reseal: (to) => ({ op: "onepassword_token_reseal", personId, to }),
       put: (sealed) => ({ op: "onepassword_token", personId, sealed }),
       record: async (tx, m, fingerprint) => {
@@ -288,35 +295,41 @@ async function bring(o: On, h: Held, m: string): Promise<void> {
     console.info(`secrets: ${h.what} reached ${where(m)}`);
     return;
   }
-  const { to, from } = await within(o, async (tx) => ({ to: await machineBoxKey(tx, m), from: await holders(tx, h, m) }));
-  if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
-  const problems: string[] = [];
-  for (const holder of from) {
-    let sealed: unknown;
-    try {
-      sealed = (await sessionCall(o, holder, h.reseal(to))).sealed;
-    } catch (e) {
-      problems.push(`${where(holder)}: ${failure(e)}`);
-      continue;
+  const move = async (): Promise<void | "again" | "gone"> => {
+    const row = h.row && (await within(o, h.row.now));
+    if (h.row && !row) return "gone";
+    // Saved again since this pass read it: a new pass brings that.
+    if (row && (want({ on: row.sealedOn }) !== fingerprint || row.endpoint !== h.row!.endpoint)) return "again";
+    const now = { ...h, on: row?.sealedOn ?? h.on };
+    const { to, from } = await within(o, async (tx) => ({ to: await machineBoxKey(tx, m), from: await holders(tx, now, m) }));
+    if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
+    const problems: string[] = [];
+    for (const holder of from) {
+      let sealed: unknown;
+      try {
+        sealed = (await sessionCall(o, holder, h.reseal(to))).sealed;
+      } catch (e) {
+        problems.push(`${where(holder)}: ${failure(e)}`);
+        continue;
+      }
+      if (typeof sealed !== "string") {
+        problems.push(`${where(holder)} holds it no more`);
+        continue;
+      }
+      const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
+      if (got !== fingerprint) throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
+      const state = await within(o, (tx) => h.record(tx, m, fingerprint));
+      if (state === "gone" && h.forget) {
+        await sessionCall(o, m, h.forget.call);
+        return await within(o, (tx) => h.forget!.done(tx, m));
+      }
+      if (!state) console.info(`secrets: ${h.what} reached ${where(m)}, sealed by ${where(holder)}`);
+      return state;
     }
-    if (typeof sealed !== "string") {
-      problems.push(`${where(holder)} holds it no more`);
-      continue;
-    }
-    const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
-    if (got !== fingerprint) throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
-    const record = () => within(o, (tx) => h.record(tx, m, fingerprint));
-    let now = await record();
-    if (now === "gone" && h.forget) {
-      await sessionCall(o, m, h.forget.call);
-      now = await within(o, (tx) => h.forget!.done(tx, m));
-    }
-    if (now === "again") return void spreadSecrets(o);
-    if (now === "gone") return;
-    console.info(`secrets: ${h.what} reached ${where(m)}, sealed by ${where(holder)}`);
-    return;
-  }
-  throw new Error(problems.length > 0 ? problems.join("; ") : "no machine holding it is online");
+    throw new Error(problems.length > 0 ? problems.join("; ") : "no machine holding it is online");
+  };
+  // Sealed in its turn too: a machine asked during a save may hold, and seal, a value the row doesn't say.
+  if ((await (h.row ? alone(o, h.row.name, move) : move())) === "again") void spreadSecrets(o, m);
 }
 
 /** One pass: each secret brought to the team's machines that lack it, and to `linked` (just linked) again. A coding tool's
