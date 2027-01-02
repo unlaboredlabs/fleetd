@@ -11,6 +11,7 @@ import { service as serviceEnd } from "../src/managed/vm/check/service.ts";
 import { type Asked, ends, link as machineLink } from "../src/managed/vm/guest/link.ts";
 import { checkHooks, differs, repoHooks } from "../src/managed/driver/command.ts";
 import { gateFiles, trailerFiles } from "../src/node/worktree/hook_scripts.ts";
+import { REPEAT, REPEATS } from "../src/managed/driver/model.ts";
 import { Operations } from "../src/managed/driver/operations.ts";
 import { put, type Start } from "../src/managed/driver/program.ts";
 import { COMMAND_BUILTINS, COMMAND_PROGRAMS } from "../src/managed/vm/programs.ts";
@@ -156,6 +157,9 @@ class Service {
     host.connect(driver);
   }
 }
+
+// Shorter than the stand-in's wait for an instance below, as the real one is.
+REPEATS.withinMs = 2000;
 
 /** The machine's stream to the service between a driver and the model: the real one, its other end a stand-in. */
 class Between {
@@ -510,8 +514,8 @@ for (const kind of ["claude", "codex"] as const) {
 }
 
 /** A tool result is in the program's log and its question to the model is out, while the service still saves. */
-async function question(kind: "claude" | "codex", service = new Service(), run_id: string = crypto.randomUUID(), model = "model-1") {
-  const f = await fixture(kind, service);
+async function question(kind: "claude" | "codex", service = new Service(), run_id: string = crypto.randomUUID(), model = "model-1", between?: Between) {
+  const f = await fixture(kind, service, undefined, between);
   f.client.send({ Send: { text: "hold", run_id, mode: "plain" } });
   await until(() => f.seen().includes("hold"));
   const result = kind === "claude"
@@ -524,7 +528,7 @@ async function question(kind: "claude" | "codex", service = new Service(), run_i
   const stop = new AbortController();
   const answer = f.request(body, undefined, false, stop.signal).finally(() => answered = true);
   answer.catch(() => {});
-  await until(() => models(service) === 1 && !!service.through);
+  await until(() => models(service) >= 1 && !!service.through);
   return { ...f, body, answer, stop: () => stop.abort(), answered: () => answered, save: () => { service.hold = false; service.through!(); } };
 }
 
@@ -1864,6 +1868,65 @@ test("Codex: a model call refused for too long fails in plain words, one given u
   expect(between.cut).toBe(false);
   expect(models(f.service)).toBe(1);
 }, 15000);
+
+for (const kind of ["claude", "codex"] as const) {
+  test(`${kind}: a question whose connection broke before any answer is asked again at once, the same and twice at most`, async () => {
+    for (const cuts of [1, 3]) {
+      const between = new Between();
+      const service = new Service();
+      const named: (string | null)[] = [];
+      service.reply = request => {
+        named.push(request.headers.get(REPEAT));
+        if (named.length > cuts) return spent[kind]();
+        between.leave();
+        between.join();
+        return new Promise<Response>(() => {});
+      };
+      const f = await question(kind, service, undefined, undefined, between);
+      // The save still runs.
+      await until(() => named.length === Math.min(cuts + 1, 3));
+      await Bun.sleep(300);
+      expect(f.answered()).toBe(false);
+      f.save();
+      const answer = await f.answer;
+      expect(answer.status).toBe(cuts === 1 ? 200 : 502);
+      expect(await answer.text()).toContain(cuts === 1 ? "40" : MANAGED_STEP);
+      expect(named).toEqual([null, "1 ECONNRESET", "2 ECONNRESET"].slice(0, cuts + 1));
+      expect(new Set(service.requests).size).toBe(1);
+      // What it rests on was saved once.
+      expect(service.saved.filter(s => s.toString().includes("built"))).toHaveLength(1);
+    }
+  }, 15000);
+
+  test(`${kind}: a question is not asked again once its answer began or its run was stopped`, async () => {
+    for (const how of ["began", "stopped", "stopped while it waits", "saved, then stopped", "saved, then stopped while it waits"]) {
+      const between = new Between();
+      const service = new Service();
+      if (how !== "began") service.reply = () => new Promise<Response>(() => {});
+      const f = await question(kind, service, undefined, undefined, between);
+      const saved = how.startsWith("saved");
+      if (saved) f.save();
+      await Bun.sleep(50);
+      // The program doesn't drop its call.
+      const interrupt = async () => {
+        f.client.send("Interrupt");
+        await until(() => f.seen().includes("interrupt"));
+      };
+      if (how.endsWith("stopped")) await interrupt();
+      between.leave();
+      await Bun.sleep(50);
+      if (how.endsWith("waits")) await interrupt();
+      between.join();
+      // As long as the service could take it once more.
+      await Bun.sleep(400);
+      expect([how, models(service)]).toEqual([how, 1]);
+      if (!saved) f.save();
+      const said = await f.answer.then(async r => (await r.text(), r.status), () => "cut");
+      expect([how, said]).toEqual([how, how === "began" ? "cut" : saved ? 502 : 409]);
+      expect(models(service)).toBe(1);
+    }
+  }, 15000);
+}
 
 for (const [what, refuse, cut] of [["refused twice waits and arrives once", 2, false], ["refused for too long ends the turn in plain words", Infinity, false], ["cut in its answer isn't repeated", 0, true]] as const)
   test(`Antigravity: a model call ${what}`, async () => {

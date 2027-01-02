@@ -526,7 +526,11 @@ export class ProgramHost {
       return how && !stopped() ? how : "stopped" as const;
     });
     saved.catch(send.reject);
-    return { send: send.promise, saved, unused: (usage, stop) => {
+    return { send: send.promise, saved, repeat: stop => {
+      if (this.#closing || stopped()) return;
+      this.#unused.add(stop);
+      return () => void this.#unused.delete(stop);
+    }, unused: (usage, stop) => {
       if (this.#closing || stopped()) stop();
       this.#unused.add(stop);
       void usage.then(async usage => {
