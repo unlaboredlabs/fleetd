@@ -17,6 +17,16 @@ export const github = (env: Record<string, string | undefined>): Api => {
   return (path) => fetch(`${env.GITHUB_API_URL}/repos/${env.GITHUB_REPOSITORY}${path}`, { headers, signal: AbortSignal.timeout(20_000) });
 };
 
+/** `api`, asked again after each of `waits` while GitHub turns it away for asking too much (403, 429). */
+export const patient = (api: Api, waits: number[]): Api => async (path) => {
+  for (const wait of waits) {
+    const answer = await api(path);
+    if (answer.status !== 403 && answer.status !== 429) return answer;
+    await Bun.sleep(wait);
+  }
+  return api(path);
+};
+
 type Artifact = { id: number; name: string; expired: boolean; created_at: string; workflow_run: { id: number; repository_id: number; head_repository_id: number } | null };
 
 /** The pull requests `text` names: `(#12)` in a commit's subject, `#12` in a batch's title. */

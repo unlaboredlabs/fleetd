@@ -73,6 +73,7 @@ export const UNTRACED = new Set([
   "engine/test/tasks/landings_outages.test.ts",
   "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_ends.test.ts",
+  "fleetd/test/managed_hands_ends_waits.test.ts",
   "fleetd/test/managed_hands_fuse.test.ts",
   "fleetd/test/managed_hands_sleep.test.ts",
   "fleetd/test/managed_hands_throughput.test.ts",
