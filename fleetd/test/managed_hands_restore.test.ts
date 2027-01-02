@@ -1,10 +1,11 @@
 // A new disk's first lot (src/managed/hands/in.ts): folders that aren't there are built aside by a thread (./unpack.ts)
 // and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { getPriority } from "node:os";
+import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import os, { getPriority } from "node:os";
 import { join, relative } from "node:path";
 import { Tree } from "../src/managed/hands/tree.ts";
+import { Unpacking } from "../src/managed/hands/unpack.ts";
 import { BASE, type Entry, LATE, type Lot, type Spent } from "../src/shared/managed/files.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -37,6 +38,7 @@ const PIECES = [
   [to("pkg/link", "a/one"), to("pkg/folder", "a"), to("pkg/nowhere", "/not/there"), file("pkg/big", "first ", 0o640, [0, 2])],
   [file("pkg/big", "second", 0o640, [1, 2]), file("pkg/implied/deep/file", "deep"), file("pkg/empty", "", 0o444), dir("pkg/nothing", 0o700), file("other/b", "b", 0o600)],
 ];
+const run = (at: At, script: string) => ({ t: "begin", op: "1", disk: "d1", argv: ["/bin/sh", "-c", script], cwd: at.work, env: { PATH: process.env.PATH! }, secrets: [], merge: false, input: false, edits: { after: 0, to: after } });
 const names = (dir: string) => tree(dir).map(([path]) => path);
 
 /** A link to the place, and all it says on it. */
@@ -434,7 +436,7 @@ await import(${JSON.stringify(UNPACK)});
     await building(at);
     expect([at.priority(), getPriority()]).toEqual(["19", own]);
     await keeper.gate();
-    keeper.say({ t: "begin", op: "1", disk: "d1", argv: ["/bin/sh", "-c", "echo made > made"], cwd: at.work, env: { PATH: process.env.PATH! }, secrets: [], merge: false, input: false, edits: { after: 0, to: after } });
+    keeper.say(run(at, "echo made > made"));
     expect(await keeper.heard("end")).toMatchObject({ op: "1", result: { how: "exit", code: 0 } });
     // What isn't there yet is never said to be gone.
     expect(keeper.own()).toEqual({ made: "file" });
@@ -594,6 +596,86 @@ await import(${JSON.stringify(UNPACK)});
       expect(keeper.own()).not.toContainValue("gone");
     });
   }
+
+  test("has nothing come back that a command moved out of it in the moment before the process was killed", async () => {
+    after = BASE;
+    const at = await setup();
+    await at.place.close();
+    const helper = await at.helper();
+    const first = joined(at);
+    await first.heard("ready");
+    first.say(run(at, "until [ -e node_modules/last ]; do :; done; mv node_modules/last moved"));
+    const pieces = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 2_000 }, (_, i) => file(`node_modules/${piece}/${i}`, "x")));
+    pieces.at(-1)!.push(file("node_modules/last", "last"));
+    const all = (keeper: ReturnType<typeof joined>) => pieces.keys().forEach((i) => keeper.send(i, pieces, false, { late: true }));
+    all(first);
+    await waitFor(() => existsSync(at.file("moved")), 20_000, "the command", 1);
+    helper.kill("SIGKILL");
+    await helper.exited;
+    expect(first.of("got")).toEqual([]);
+    at.apart = undefined;
+    await at.open();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    all(keeper);
+    await waitFor(() => keeper.of("got").length > 0, 20_000, "the lot");
+    await keeper.gate();
+    expect([existsSync(at.file("node_modules/last")), at.read("moved"), readdirSync(at.file("node_modules")).length]).toEqual([false, "last", 10]);
+    expect(keeper.own()).toEqual({ moved: "file", "node_modules/last": "gone" });
+  }, 60_000);
+
+  test("leaves a folder that a command made its rights", async () => {
+    const at = await held();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    late(keeper);
+    await building(at);
+    keeper.say(run(at, "mkdir -p pkg && mkdir -m 700 pkg/a && echo mine > pkg/a/new"));
+    expect(await keeper.heard("end")).toMatchObject({ result: { how: "exit", code: 0 } });
+    at.go();
+    await keeper.heard("got");
+    await keeper.gate();
+    expect(statSync(at.file("pkg/a")).mode & 0o777).toBe(0o700);
+    expect([at.read("pkg/a/new"), at.read("pkg/a/one")]).toEqual(["mine\n", "one"]);
+  });
+
+  test("is hurried once something waits for it", async () => {
+    const raise = spyOn(os, "setPriority").mockImplementation(() => {});
+    try {
+      const at = await held();
+      const keeper = joined(at);
+      await keeper.heard("ready");
+      const pieces = [[file("pkg/one", "one")], [file("pkg/two", "two")]];
+      for (const i of pieces.keys()) keeper.send(i, pieces, false, { late: true });
+      await building(at);
+      await keeper.gate();
+      expect(raise).not.toHaveBeenCalled();
+      keeper.send(0, [[file("pkg/one", "newer")]], false, { no: after + 2, after: after + 1 });
+      await waitFor(() => raise.mock.calls.length > 0, 5_000, "the thread to be raised");
+      const [thread, to] = raise.mock.calls[0]! as unknown as [number, number];
+      expect([to, existsSync(`/proc/self/task/${thread}`), thread === process.pid]).toEqual([0, true, false]);
+      at.go();
+      await waitFor(() => keeper.of("got").some((m) => m.no === after + 2), 5_000, "both");
+    } finally {
+      raise.mockRestore();
+    }
+  });
+
+  test("stops between two folders at its end", async () => {
+    const dir = (await setup()).dir;
+    const aside = join(dir, "built");
+    mkdirSync(aside);
+    const unpacking = new Unpacking(UNPACK, openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY), undefined, true);
+    const many = 20_000;
+    await unpacking.add(Array.from({ length: many }, (_, i) => ({ folder: 0, at: `/${i}`, from: 0, entry: { path: `/x/${i}`, kind: "dir", mode: 0o755, size: 0 } as Entry })), new Uint8Array());
+    await unpacking.idle();
+    const mode = (i: number) => statSync(join(aside, "t0", String(i))).mode & 0o777;
+    const built = unpacking.finish().catch((e: Error) => e.message);
+    await waitFor(() => mode(0) === 0o755, 5_000, "the first folder", 1);
+    await unpacking.stop();
+    expect(mode(many - 1)).toBe(0o700);
+    expect(await built).toBe("stopped");
+  });
 
   test("ends with the place while it is built", async () => {
     const at = await held();

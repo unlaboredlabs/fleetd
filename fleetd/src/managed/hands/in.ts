@@ -88,6 +88,7 @@ export class Incoming {
     this.#lot = undefined;
     this.#in.clear();
     await this.stop();
+    await this.#came();
     // A restore can leave the old mount seeing the folder even after removing it. Keep the
     // folder open and discard just its contents, including pieces left by a previous process.
     const dir = self(this.#aside);
@@ -108,6 +109,21 @@ export class Incoming {
         await new Promise(setImmediate);
         until = performance.now() + TURN_MS;
       }
+    }
+  }
+
+  /** Writes down what came into its place whole and wasn't yet: this process was ended in that moment, or the one before.
+   * What a command took out of it since is then missing, and isn't taken for something that never came. */
+  async #came(): Promise<void> {
+    const { files } = this;
+    const { state } = files;
+    for (const { path, folder, ino } of state.coming()) {
+      const moved = traced("lstat", "aside", () => lstatSync(`${self(this.#aside)}/${folder}`, { throwIfNoEntry: false }), this.#asideId)?.ino !== ino;
+      if (moved) for (const rows of state.rowsOf(path)) {
+        state.db.transaction(() => files.putAll(path, JSON.parse(rows) as Made[]))();
+        await new Promise(setImmediate);
+      }
+      state.came(path);
     }
   }
 
@@ -179,6 +195,8 @@ export class Incoming {
   /** Waits for the folders of the lot whose last piece is here. After it the lot can be applied. */
   async built(): Promise<void> {
     if (!this.#unpacking) return;
+    // Whatever else the place is asked waits for it now.
+    this.#unpacking.hurry();
     try {
       const built = await this.#unpacked(this.#unpacking.finish());
       this.#lot!.folders.forEach((folder, i) => (folder.built = built[i]));
@@ -273,6 +291,14 @@ export class Incoming {
       // A first lot also removes what it doesn't name.
       const compared = await files.compare(lot.after ? { edits: [...ready, ...folders.map(({ path }) => ({ entry: { path, kind: "dir" as const, size: 0 } }))] } : "all");
       if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      if (this.late) for (const [i, { path, built }] of folders.entries()) {
+        if (!built) continue;
+        const [{ ino }] = JSON.parse(built.dirs[0]!) as [Made];
+        for (const rows of [...built.dirs, ...built.rest]) {
+          files.state.comes(path, folderName(i), ino, rows);
+          await new Promise(setImmediate);
+        }
+      }
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
         // Removed here past what the sender had seen: that is refused below, as any other change is.
@@ -372,6 +398,7 @@ export class Incoming {
       for (const { at, kind, mode, want } of some) if (kind === "dir" && want !== undefined && want !== mode) last.push({ path: path + at, kind, mode: want, size: 0 });
       yield;
     }
+    files.state.came(path);
     return true;
   }
 
@@ -430,9 +457,9 @@ export class Incoming {
     const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
     if (!stands) return yield* this.#move(item, lot.seen, last);
-    // A folder of a lot of whole ones that was cut off before this one got its rights.
+    // No command runs yet, so it is one of ours that was cut off before it got its rights.
     const { entry } = item;
-    if (stands === "same" && (this.initial || this.late) && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
+    if (stands === "same" && this.initial && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
     return stands !== "other";
   }
 
