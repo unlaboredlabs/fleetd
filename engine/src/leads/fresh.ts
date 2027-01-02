@@ -56,6 +56,7 @@ import { chatRequestId, machineBack } from "../tasks/queue/index.ts";
 import { TICK as USAGE_TICK } from "../tasks/usage/usage.ts";
 import { addJob, append, eventsFirst, failure, jobNow, outsideJob, soonKind, type Run, type Service, together, type Tx } from "../area.ts";
 import { nowOf } from "../db.ts";
+import { forEveryBot } from "../hidden.ts";
 import { globalValue } from "../automations/seams.ts";
 import { connectionBrokenWake, recordActivity, stopOf } from "../chat/activity.ts";
 import { ports as chatPorts } from "../chat/ports.ts";
@@ -1030,7 +1031,10 @@ async function deferSwitch(tx: Tx, r: ProjectRef, on: string, reason: string): P
 
 /** Freeze only the changed bot, or only inheriting bots. Compare the effective model, effort and speed, not
  * the profile name. The mark, the pick, and the job are one commit even for profile edits from older apps. */
-export async function switchSelection(tx: Tx, r: ProjectRef | undefined, resolve: () => Promise<RunsOn>): Promise<void> {
+export const switchSelection = (tx: Tx, r: ProjectRef | undefined, resolve: () => Promise<RunsOn>): Promise<void> =>
+  forEveryBot(tx, "the workspace's pick is every bot's that has none of its own", () => switchThem(tx, r, resolve));
+
+async function switchThem(tx: Tx, r: ProjectRef | undefined, resolve: () => Promise<RunsOn>): Promise<void> {
   type Candidate = { machine_id: string; project_id: string; switch_candidate: string | null; thread_machine: string | null; switch_error: string | null; profile_launched: string | null; switch_due: string };
   const rows = r
     ? await tx<Candidate[]>`select machine_id, project_id, switch_candidate, thread_machine, switch_error, profile_launched, switch_due from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}`

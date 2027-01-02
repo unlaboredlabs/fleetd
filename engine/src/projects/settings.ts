@@ -579,7 +579,12 @@ export async function sharers(tx: Tx, r: ProjectRef): Promise<ProjectRef[]> {
  * The team's events counter first, then the train's row, both held to the end: the order every writer of the row
  * takes them in (a delete's end, a merge seen outside the train), and the row read is the one changed.
  */
-export async function settleTrain(tx: Tx, repo: string, asked?: ProjectRef): Promise<void> {
+export const settleTrain = (tx: Tx, repo: string, asked?: ProjectRef): Promise<void> => forEveryBot(tx, TRAIN, () => settle(tx, repo, asked));
+
+/** Why a train is settled past its caller. */
+const TRAIN = "a repo's one train goes by any live bot that has the repo";
+
+async function settle(tx: Tx, repo: string, asked?: ProjectRef): Promise<void> {
   const name = repo.toLowerCase();
   await eventsFirst(tx);
   const [train] = await tx<{ machine_id: string; project_id: string }[]>`select machine_id, project_id from trains where repo = ${name} for update`;
@@ -619,16 +624,16 @@ export async function settleTrain(tx: Tx, repo: string, asked?: ProjectRef): Pro
  * `settleTrain` for each train one of `bots` has and each train of a repo one of them lists: where a bot was archived
  * or came back, took a repo, or its delete ended.
  */
-export async function settleTrains(tx: Tx, bots: readonly ProjectRef[]): Promise<void> {
+export const settleTrains = (tx: Tx, bots: readonly ProjectRef[]): Promise<void> => forEveryBot(tx, TRAIN, async () => {
   for (const r of bots) {
     const keys = await tx<{ key: string }[]>`select distinct lower(repo_key) as key from repos where machine_id = ${r.machineId} and project_id = ${r.projectId} and repo_key is not null`;
     const listed = keys.flatMap((row) => repoOfKey(row.key) ?? []);
     const rows = await tx<{ repo: string }[]>`
       select repo from trains where (machine_id = ${r.machineId} and project_id = ${r.projectId}) or repo = any (string_to_array(${listed.join("\n")}, E'\n'))
       order by repo`;
-    for (const row of rows) await settleTrain(tx, row.repo);
+    for (const row of rows) await settle(tx, row.repo);
   }
-}
+});
 
 /** The project's repos on a git host fleetd works with, as their keys (`github.com/acme/shop`), lowercased. */
 const hostKeysFrom = (list: ProjectRepo[]): string[] => [

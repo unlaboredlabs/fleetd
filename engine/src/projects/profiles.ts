@@ -23,6 +23,7 @@ import { isConnectionModel } from "fleetd/shared/connections";
 import { EFFORTS, effortsOf } from "fleetd/shared/efforts";
 import { ToolError } from "fleetd/shared/errors";
 import { allowsEverywhere, type Caller, isHuman, requireRole, type Service, together, type Tx, unknownProject } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import type { Seams } from "./seams.ts";
 import { projectGet } from "./store.ts";
 import { leadProfileChanged, profileChanged, switchDue } from "../leads/fresh.ts";
@@ -216,8 +217,8 @@ export const profiles = {
       where id = ${id}`;
     // A rename carries the tasks not yet ended with it: they start again on it, and delete sees them.
     if (edit.name !== undefined && edit.name !== old.name) {
-      await tx`update tasks set data = jsonb_set(data, '{profile}', to_jsonb(${edit.name}::text))
-        where state in ('queued', 'running', 'idle') and data ->> 'profile' = ${old.name}`;
+      await forEveryBot(tx, "a profile's new name is every bot's", () => tx`update tasks set data = jsonb_set(data, '{profile}', to_jsonb(${edit.name}::text))
+        where state in ('queued', 'running', 'idle') and data ->> 'profile' = ${old.name}`);
     }
     const updated = await profiles.get(tx, id);
     if (!updated) throw refused(`no profile has id ${id}`);
@@ -241,8 +242,10 @@ export const profiles = {
 
   /** Removes a profile and every project's choice of it, for its agents and its lead. The caller refuses the default and one in use. */
   async delete(tx: Tx, id: number): Promise<void> {
-    await tx`delete from project_profiles where profile_id = ${id}`;
-    await tx`update project_settings set lead_profile = null where lead_profile = ${id}`;
+    await forEveryBot(tx, "no bot keeps a profile that is gone", async () => {
+      await tx`delete from project_profiles where profile_id = ${id}`;
+      await tx`update project_settings set lead_profile = null where lead_profile = ${id}`;
+    });
     await tx`delete from profiles where id = ${id} and is_default = 0`;
   },
 
@@ -357,6 +360,9 @@ async function marks(tx: Tx, clock: Clock, served?: ServedModels): Promise<(p: P
   await profiles.markDefault(tx, agents);
   return (p) => ({ ...p, default: p.name === agents, lead: p.name === lead });
 }
+
+/** Why `profileUpdate` looks past its caller. */
+const MOVES = "a changed profile moves the picks of every bot that runs on it";
 
 type Scope = { r: ProjectRef | undefined; part: AiPickPart };
 
@@ -480,7 +486,7 @@ export async function profileUpdate({ tx, caller, clock }: Ctx, listed: Listed, 
   const fast = speed === "fast";
   if (model !== old.model) checkModel(listed[0], model, old.model, fast);
   else checkModel([], undefined, model, fast);
-  const moving = await following(tx, old);
+  const moving = await forEveryBot(tx, MOVES, () => following(tx, old));
   const profile = await profiles.update(
     tx,
     input.id,
@@ -496,7 +502,11 @@ export async function profileUpdate({ tx, caller, clock }: Ctx, listed: Listed, 
   );
   const runs = profile.model !== old.model || profile.effort !== old.effort || speedOf(profile) !== speedOf(old);
   // An older app edits the profile a pick runs on to change what runs: the pick moves with it.
-  if (runs) for (const { r, part } of moving) await setPick(tx, clock, r, part, pickOfProfile(profile));
+  if (runs) {
+    await forEveryBot(tx, MOVES, async () => {
+      for (const { r, part } of moving) await setPick(tx, clock, r, part, pickOfProfile(profile));
+    });
+  }
   await pinFrom(tx, clock, profile, input.lead, input.default);
   await leadProfileChanged(tx);
   const lead = input.lead === true ? leadLine(profile) : "";
@@ -518,6 +528,9 @@ export async function profileDelete({ tx, caller, clock }: Ctx, input: { id: num
   }
   const running = await profiles.inUse(tx, profile.name);
   if (running.length > 0) throw new ToolError("invalid", `${profile.name} is in use by ${running.join(", ")}.`, "Delete it once those tasks have ended, or stop them first.");
+  // A limited bot's too: gone, its queued agents would start on the default. Whose they are isn't said.
+  const elsewhere = await forEveryBot(tx, "no bot's agent loses the profile it runs on", () => profiles.inUse(tx, profile.name));
+  if (elsewhere.length > 0) throw new ToolError("invalid", `${profile.name} is in use by agents that haven't ended yet.`, "Delete it once they have ended.");
   await profiles.delete(tx, input.id);
   await leadProfileChanged(tx);
   return { ok: true, next: `${profile.name} is gone; a pick on its model makes another when one is needed.` };

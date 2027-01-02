@@ -51,6 +51,7 @@ import { cmp, type Kept as HubKept, markShadowed, originOf, summary } from "flee
 import { botOf } from "../projects/tool_options_follow.ts";
 import { objects, type Objects, type Put, putThen } from "./objects.ts";
 import { fetchSource, find, type Found, isLocal, parse, record, repoNameOf, type Source, sourceOf } from "./skill_source.ts";
+import { forEveryBot } from "../hidden.ts";
 import { botSettingsPath } from "../settings_path.ts";
 
 /** What a session's own list puts before a skill's name. */
@@ -244,7 +245,7 @@ export const bundlePath = (sha: string) => ["skills", sha];
 /** Deletes a bundle no skill of the team names any more. */
 async function dropBundle(tx: Tx, store: Objects, sha: string | null | undefined): Promise<void> {
   if (!sha) return;
-  const [used] = await tx`select 1 from skills where bundle_sha = ${sha} limit 1`;
+  const [used] = await forEveryBot(tx, "a skill's folder stays while any bot's skill has it", () => tx`select 1 from skills where bundle_sha = ${sha} limit 1`);
   if (!used) await store.drop(bundlePath(sha));
 }
 

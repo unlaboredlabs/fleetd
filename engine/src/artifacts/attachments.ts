@@ -54,7 +54,7 @@ import { CAP_HAS_FILE } from "fleetd/shared/node_link";
 import { addJob, allows, allowsEverywhere, append, type Call, type Caller, isHuman, perInstance, requireHuman, requireRole, type Run, type Service, type Tx } from "../area.ts";
 import { machineLink } from "../link/rows.ts";
 import { ExecutorError, executors } from "../tasks/executor/index.ts";
-import { sees } from "../hidden.ts";
+import { forEveryBot, sees } from "../hidden.ts";
 import { logRead, mayRead } from "./across.ts";
 import { fileShown, forgetFile } from "./doc_find.ts";
 import { objects, type Objects, putThen } from "./objects.ts";
@@ -809,6 +809,10 @@ export async function asVersion(tx: Tx, r: ProjectRef, id: AttachmentId, replace
   return { version: older.length + 2, name: newest.name };
 }
 
+/** Whether a file of any bot has these bytes, of one hidden from whoever asks too. */
+const bytesUsed = async (tx: Tx, sha256: string): Promise<boolean> =>
+  (await forEveryBot(tx, "stored bytes stay while any bot's file has them", () => tx`select 1 from attachments where sha256 = ${sha256} limit 1`)).length > 0;
+
 /**
  * `attachment_remove`: a person takes a file, with its earlier versions, out of a bot they may change. The bytes no
  * other file uses go with it, its previews too, after the transaction (objects.ts).
@@ -825,8 +829,7 @@ export async function remove({ tx, team, caller, clock, service }: Call, input: 
   await tx`delete from attachments where n = any(${tx.array(rows.map((row) => Number(row.n)), "int8")})`;
   const store = objects(service, team, tx);
   for (const sha256 of new Set(rows.map((row) => row.sha256))) {
-    const [used] = await tx`select 1 from attachments where sha256 = ${sha256} limit 1`;
-    if (!used) await dropFile(store, attachmentPath(sha256), sha256);
+    if (!(await bytesUsed(tx, sha256))) await dropFile(store, attachmentPath(sha256), sha256);
   }
   await forgetFile(tx, r, Number(named?.family));
   const name = line(newest.name);
@@ -881,8 +884,7 @@ export async function take(tx: Tx, service: Service, team: string, caller: Calle
   const bytes = await store.get(attachmentPath(r.sha256));
   if (!bytes) throw new ToolError("not_found", `Attachment ${id}'s file is gone.`, "Upload it again with attachment_put.");
   const gone = await tx`delete from attachments where n = ${numberOf(id)} and workstream_id is null and project is null returning n`;
-  const [used] = await tx`select 1 from attachments where sha256 = ${r.sha256} limit 1`;
-  if (gone.length > 0 && !used) await dropFile(store, attachmentPath(r.sha256), r.sha256);
+  if (gone.length > 0 && !(await bytesUsed(tx, r.sha256))) await dropFile(store, attachmentPath(r.sha256), r.sha256);
   return { bytes, mime: r.mime };
 }
 
