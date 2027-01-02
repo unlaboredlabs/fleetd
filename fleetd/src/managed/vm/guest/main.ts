@@ -9,7 +9,7 @@
 // driver that came before that waits for it.
 //
 // Nothing here is in a box, and nothing a box says chooses where a channel of its leads: ./agents.ts names the pair.
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmdirSync, statfsSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -71,12 +71,15 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
   };
 
   // The helper: each command in a group of its own below the command box's, started through the box's own door.
+  const size = statfsSync(pair.files.work);
   const placeOptions: Options = {
     disk: make.disk,
     base: make.base,
     state: pair.files.state,
     files: [{ path: pair.work, dir: pair.files.work }, { path: TMP, dir: pair.files.tmp }, ...(keepsHome(pair.work) ? [{ path: HOME, dir: pair.files.home }] : [])],
     stays: "holds too much for all of it to go along to the computer, so these stay here, and a command that names one runs here. They aren't saved, and are gone once you finish",
+    // Only empty space makes a file larger than the disk it is on, and sending that takes as long as real bytes.
+    fileMost: size.blocks * size.bsize,
     cgroup: pair.command.cgroup,
     owner: pair.owner,
     launch: ({ argv, env, cwd, tty }, leaf) => ({ argv: pair.command.command(argv, { cwd, cgroup: leaf.dir, tty }), env: { ...BOX_ENV, ...env } }),
