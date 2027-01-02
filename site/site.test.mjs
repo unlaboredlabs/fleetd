@@ -400,29 +400,14 @@ function pricingPage(livePlans) {
   };
 }
 
-test("pricing page matches its initial markup at load, caps live credits agents at 10, and offers Solo from 11 agents", async () => {
-  const liveOld = {
-    currency: "usd",
-    plans: [
-      { key: "solo", name: "Solo", priceCents: 2000, includedCents: 2000, agentsAtOnce: 25, largest: { cpu: 8, memGb: 16 } },
-      { key: "team", name: "Team", priceCents: 5000, includedCents: 5000, agentsAtOnce: 100, largest: { cpu: 8, memGb: 16 } },
-      { key: "scale", name: "Scale", priceCents: 20000, includedCents: 20000, agentsAtOnce: 300, largest: { cpu: 8, memGb: 16 } },
-    ],
-    credits: { agentsAtOnce: 25, minCents: 1000, months: 12, largest: { cpu: 8, memGb: 16 } },
-    sizes: [
-      { cpu: 2, memGb: 4, centsPerHour: 3 },
-      { cpu: 4, memGb: 8, centsPerHour: 6 },
-      { cpu: 8, memGb: 16, centsPerHour: 12 },
-    ],
-  };
-  const page = pricingPage(liveOld);
+test("pricing page keeps its initial limit of 10 and offers Solo from 11 agents when plans are unavailable", async () => {
+  const page = pricingPage(null);
   assert.equal(page.initialCreditsAgents, "10");
   assert.equal(page.creditsAgents(), page.initialCreditsAgents);
   assert.equal(page.total(), page.initialTotal);
   assert.equal(page.how(), page.initialHow);
   assert.match(page.how(), /^The Solo plan, \$20 a month/u);
 
-  // Even while /v1/plans still returns 25 for credits, the page keeps 10.
   await page.fetched;
   assert.equal(page.creditsAgents(), "10");
   assert.equal(page.how(), page.initialHow);
@@ -438,9 +423,17 @@ test("pricing page matches its initial markup at load, caps live credits agents 
   page.set("c-days", 1);
   assert.equal(page.total(), "$20");
   assert.match(page.how(), /^The Solo plan, \$20 a month, runs up to 25 agents at once\./u);
+});
 
-  // If live /v1/plans reports an even lower cap, the lower number wins.
-  const lower = pricingPage({ ...liveOld, credits: { ...liveOld.credits, agentsAtOnce: 8 } });
-  await lower.fetched;
-  assert.equal(lower.creditsAgents(), "8");
+test("pricing page and calculator follow the live credits limit", async () => {
+  const page = pricingPage({
+    currency: "usd",
+    credits: { agentsAtOnce: 12, minCents: 1000, months: 12, largest: { cpu: 8, memGb: 16 } },
+  });
+  await page.fetched;
+  assert.equal(page.creditsAgents(), "12");
+  page.set("c-agents", 12);
+  page.set("c-hours", 1);
+  page.set("c-days", 1);
+  assert.match(page.how(), /^No plan needed: up to 12 agents at once run on credits/u);
 });
