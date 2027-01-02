@@ -27,9 +27,13 @@ on:
   workflow_call:
     inputs:
       split:
-        description: Use eight Linux shards on a desktop-only PR
+        description: Halve the four Linux shards on a desktop-only PR, K/4 into K/8 and K+4/8
         type: boolean
         default: false
+      shards:
+        description: The shards to run, of the eight or four; all four without it
+        type: string
+        default: ''
       macos:
         description: The macOS shards (scale 2, with the platform bits) instead of Linux's
         type: boolean
@@ -53,11 +57,11 @@ jobs:
   qa:
     strategy:
       fail-fast: false
-      # The Mac and main keep four jobs each.
+      # The Mac and main have four jobs each. A pull request's are those no kept pass holds for, each by itself.
       matrix:
         os: ${{ fromJSON(inputs.macos && '["macos-latest"]' || '["ubuntu-latest"]') }}
-        shard: ${{ fromJSON(inputs.split && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4]') }}
-    name: qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ strategy.job-total }})
+        shard: ${{ fromJSON(inputs.shards || '[1,2,3,4]') }}
+    name: qa (${{ matrix.os }}, ${{ matrix.shard }}/${{ inputs.split && 8 || 4 }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -78,12 +82,13 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.macos
         uses: ./.github/actions/passed
         with:
-          job: screens
+          job: screens-${{ matrix.shard }}
           reuse: ${{ vars.TEST_REUSE }}
       - if: steps.passed.outputs.start != 'false'
         uses: ./.github/actions/only
         with:
-          job: screens
+          # Of eight, K and K+4 are part K's halves.
+          job: screens-${{ fromJSON('[0,1,2,3,4,1,2,3,4]')[matrix.shard] }}
           computer: ${{ inputs.computer || 'none' }}
       - if: steps.passed.outputs.start != 'false' && runner.os == 'macOS'
         # Spotlight indexes every fresh profile and PNG the screens write: up to a whole vCPU of the VM's 3, under the
@@ -128,7 +133,7 @@ jobs:
       - if: steps.passed.outputs.start != 'false'
         name: Screens
         env:
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SHARD: ${{ matrix.shard }}/${{ inputs.split && 8 || 4 }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             node ../../.github/desktop-screens.mjs "$SHARD"

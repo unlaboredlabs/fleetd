@@ -2,9 +2,10 @@
 // .fleetd/regenerate.json is one the train can run, and no workflow gates on the label or leaves a check to a PR's head.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JOBS } from "../scripts/reuse/jobs.ts";
+import { JOBS, SCREENS } from "../scripts/reuse/jobs.ts";
 import { MOST } from "../scripts/reuse/plan.ts";
 import { batchSkipped, gatedName, jobChecks, labelGated } from "../src/hub/train/next.ts";
 import { needsPrLabels } from "../src/hub/train/pr_workflows.ts";
@@ -78,23 +79,25 @@ test("the train's fast checks are Linux jobs of ci.yml, including the perf budge
 });
 
 /** The one job that waits for the event: a push to main runs the screens in desktop-qa.yml. */
-const MAINS_SCREENS = "${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens' || '' }}";
+const MAINS_SCREENS = "${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens-1 screens-2 screens-3 screens-4' || '' }}";
 
 test("Scope alone starts each job whose result is kept, and main keeps what every one of them passed", () => {
   const { jobs } = workflow("ci.yml");
   // Every job of them in every run, by its bare name: whether one's files changed is the plan's to say, from all it depends on
   // (closure.ts). A list of paths here beside that left some out.
-  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => (step.env?.JOBS === undefined ? [] : String(step.env.JOBS).replace(MAINS_SCREENS, "screens").trim().split(/\s+/))));
+  const planned = Object.values(jobs).flatMap((job) => (job.steps ?? []).flatMap((step) => (step.env?.JOBS === undefined ? [] : String(step.env.JOBS).replace(MAINS_SCREENS, "screens-1 screens-2 screens-3 screens-4").trim().split(/\s+/))));
   expect(planned.toSorted()).toEqual(Object.keys(JOBS).sort());
   // The screens alone wait for the event: a push to main runs them in desktop-qa.yml.
   const parts: Record<string, string> = { desktop: "desktop-parts", "desktop-budgets": "desktop-budgets-parts" };
-  for (const id of Object.keys(JOBS)) {
-    const job = parts[id] ?? id;
-    expect(jobs[job]!.if, id).toMatch(new RegExp(`^contains\\(needs\\.(?:scope|desktop-budgets-plan)\\.outputs\\.jobs, '"${id}"'\\)$`));
+  for (const each of Object.keys(JOBS)) {
+    const screens = each.startsWith("screens-");
+    const id = screens ? "screens-" : each;
+    const job = screens ? "screens" : (parts[id] ?? id);
+    expect(jobs[job]!.if, id).toMatch(new RegExp(`^contains\\(needs\\.(?:scope|desktop-budgets-plan)\\.outputs\\.jobs, '"${id}${screens ? "" : '"'}'\\)$`));
     expect(jobs["fleetd-keep"]!.needs, id).toContain(job);
     // The screens' workflow first asks whether to run.
-    const steps = id === "screens" ? workflow("desktop-qa.yml").jobs.qa!.steps!.filter((step) => step.id !== "passed") : jobs[job]!.steps;
-    expect(steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([[expect.stringMatching(/^actions\/checkout@/), undefined], ["./.github/actions/only", id]]);
+    const steps = screens ? workflow("desktop-qa.yml").jobs.qa!.steps!.filter((step) => step.id !== "passed") : jobs[job]!.steps;
+    expect(steps!.slice(0, 2).map((step) => [step.uses, step.with?.job]), id).toEqual([[expect.stringMatching(/^actions\/checkout@/), undefined], ["./.github/actions/only", screens ? "screens-${{ fromJSON('[0,1,2,3,4,1,2,3,4]')[matrix.shard] }}" : id]]);
   }
 });
 
@@ -105,8 +108,42 @@ test("each of main's screen checks is there on every commit, and skips nothing w
   expect([qa!.if, qa!.needs]).toEqual([undefined, undefined]);
   // What the plan says alone decides, so a new runner image or a kept failure runs them, and TEST_REUSE=off does.
   const [, passed, ...rest] = qa!.steps!;
-  expect([passed!.id, passed!.uses, passed!.with]).toEqual(["passed", "./.github/actions/passed", { job: "screens", reuse: "${{ vars.TEST_REUSE }}" }]);
+  expect([passed!.id, passed!.uses, passed!.with]).toEqual(["passed", "./.github/actions/passed", { job: "screens-${{ matrix.shard }}", reuse: "${{ vars.TEST_REUSE }}" }]);
   for (const step of rest) expect(step.if).toContain("steps.passed.outputs.start != 'false'");
+});
+
+test("the screens' parts a plan starts are the shards that run, halved where a pull request changes the desktop app alone", () => {
+  const step = workflow("ci.yml").jobs.scope!.steps!.find((step) => step.id === "shards")!;
+  const shards = (jobs: string, split: string) => {
+    const { status, stdout } = spawnSync("bash", ["-e", "-c", step.run], { env: { PATH: process.env.PATH, START: jobs, SPLIT: split, GITHUB_OUTPUT: "/dev/null" }, encoding: "utf8" });
+    return status === 0 ? stdout.trim() : "failed";
+  };
+  expect(shards('["site","screens-2","screens-4"]', "false")).toBe("shards=[2,4]");
+  expect(shards('["screens-2","screens-4"]', "true")).toBe("shards=[2,4,6,8]");
+  expect(shards('["site"]', "true")).toBe("shards=[]");
+  // Never half of them by default.
+  expect(shards("", "true")).toBe("failed");
+});
+
+test("of eight shards two are always the halves of one of four, and each screen is in one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "screens-"));
+  // In place of Playwright: lists forty tests, or those of --test-list's file.
+  writeFileSync(join(dir, "pnpm"), `#!/usr/bin/env bash
+if [ "\${@: -2:1}" = --test-list ]; then tests=$(cat "\${@: -1}"); else tests=$(for i in $(seq 40); do echo "[screens] › screens.spec.ts:$i:1 › screen $i"; done); fi
+echo "$tests"
+echo "Total: $(wc -l <<<"$tests") tests in 1 file"
+`, { mode: 0o755 });
+  const shard = (which: string) => {
+    const { status, stderr } = spawnSync("node", [join(ROOT, ".github/desktop-screens.mjs"), which], { env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir }, encoding: "utf8" });
+    if (status !== 0) throw new Error(stderr);
+    return readFileSync(join(dir, "screens.txt"), "utf8").trim().split("\n").sort();
+  };
+  const quarters = SCREENS.map((part) => shard(`${part}/4`));
+  expect(new Set(quarters.flat()).size).toBe(40);
+  expect(quarters.flat()).toHaveLength(40);
+  expect(SCREENS.map((part) => [...shard(`${part}/8`), ...shard(`${part + 4}/8`)].sort())).toEqual(quarters);
+  expect(() => shard("1/3")).toThrow("No split in 3");
+  rmSync(dir, { recursive: true });
 });
 
 test("a job of ci.yml reads only the results of jobs it waits for: another's are empty", () => {
@@ -141,9 +178,8 @@ function checks(file: string): string[] {
       const list = Array.isArray(values) ? values : JSON.parse(String(values).match(/\[[^[\]]*\](?='\))/g)!.at(-1)!);
       return [key, list as unknown[]] as const;
     });
-    const total = all.reduce((n, [, values]) => n * values.length, 1);
     const name = job.name ?? (all.length > 0 ? `${id} (${all.map(([key]) => `\${{ matrix.${key} }}`).join(", ")})` : id);
-    const names = all.reduce((out, [key, values]) => out.flatMap((each) => values.map((v) => each.replace(`\${{ matrix.${key} }}`, String(v)))), [name.replace("${{ strategy.job-total }}", String(total))]);
+    const names = all.reduce((out, [key, values]) => out.flatMap((each) => values.map((v) => each.replace(`\${{ matrix.${key} }}`, String(v)))), [name.replace("${{ inputs.split && 8 || 4 }}", "4")]);
     return job.uses ? names.flatMap((each) => [each, ...checks(job.uses!.split("/").at(-1)!).map((inner) => `${each} / ${inner}`)]) : names;
   });
 }
