@@ -16,4 +16,4 @@ import { forgetPerson as models } from "../vault/model_accounts.ts";
 import { forgetPerson as onePassword } from "../vault/onepassword.ts";
 import type { Forget } from "./store.ts";
 
-export const FORGETS: readonly Forget[] = [personRemoved, github, hosts, google, phones, personal, claude, models, onePassword, chat];
+export const FORGETS: readonly Forget[] = [personRemoved, github, hosts, personal, google, phones, claude, models, onePassword, chat];
