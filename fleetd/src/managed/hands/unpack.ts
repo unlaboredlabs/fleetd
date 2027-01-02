@@ -5,9 +5,10 @@
 //
 // The thread knows nothing of the index or the folders. It takes the pieces in their order, and says at the end what it
 // made. It ends only between two files, when it is told to: a thread ended from outside leaves files open.
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, symlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
+import os from "node:os";
 import { isMainThread, type MessagePort, parentPort, Worker, workerData } from "node:worker_threads";
-import type { Entry } from "../../shared/managed/files.ts";
+import { type Entry, LATE } from "../../shared/managed/files.ts";
 import { closeQuietly, O_CLOEXEC, self, tagError, traced } from "./libc.ts";
 import { ContentHash, hashBytes } from "./out.ts";
 import { type Owner, User } from "./user.ts";
@@ -23,7 +24,10 @@ export type Apart = { folder: number; at: string; entry: Entry; from: number };
 /** The entries are `Apart[]` in JSON, which costs a fraction of as many objects. */
 type Ask = { entries: string; data: Uint8Array } | { finish: true };
 type Said = { done: true } | { built: Built[] } | { failed: { message: string; code?: string } };
-type Given = { unpack: { fd: number; owner?: Owner; stop: SharedArrayBuffer } };
+/** `late`: everything else on the machine goes before it. */
+type Given = { unpack: { fd: number; owner?: Owner; shared: SharedArrayBuffer; late?: boolean } };
+/** What both ends see at once: whether it is to stop, whether someone waits for it, and the thread's number for the system. */
+const [STOP, HURRY, THREAD] = [0, 1, 2];
 
 const ROWS = 1_000;
 /** A folder built aside is named so there, with its number. */
@@ -32,16 +36,19 @@ export const folderName = (folder: number): string => `t${folder}`;
 /** The place's end. */
 export class Unpacking {
   readonly #worker: Worker;
-  readonly #stop = new Int32Array(new SharedArrayBuffer(4));
+  readonly #shared = new Int32Array(new SharedArrayBuffer(12));
   readonly #exited = Promise.withResolvers<void>();
   #answer = Promise.withResolvers<Said>();
   /** The piece before, or what was said instead. */
   #before: Promise<unknown> = Promise.resolve();
+  /** How many it isn't through with. */
+  #pieces = 0;
+  #finished: Promise<Built[]> | undefined;
   #failed: Error | undefined;
 
   /** `program`: a file that imports this one. `fd`: the folder to build in, which is this thread's to close. */
-  constructor(program: string, private readonly fd: number, owner: Owner | undefined) {
-    this.#worker = new Worker(program, { workerData: { unpack: { fd, owner, stop: this.#stop.buffer } } satisfies Given });
+  constructor(program: string, private readonly fd: number, owner: Owner | undefined, private readonly late = false) {
+    this.#worker = new Worker(program, { workerData: { unpack: { fd, owner, shared: this.#shared.buffer, late } } satisfies Given });
     this.#worker.on("message", (said: Said) => this.#answer.resolve(said));
     const over = (error: Error) => {
       this.#failed ??= error;
@@ -64,24 +71,43 @@ export class Unpacking {
     throw (this.#failed = tagError(Object.assign(new Error(said.failed.message), { code: said.failed.code }), "unpack", "aside"));
   }
 
-  /** Takes one more piece, once the one before it is done: two of them are in memory at most. Its data is gone here. */
+  /** Takes one more piece, once there are few enough before it: two are in memory at most, and of a late lot as many as
+   * its sender has on the way. Its data is gone here. */
   async add(entries: readonly Apart[], data: Uint8Array): Promise<void> {
-    await this.#before;
+    if (this.#pieces >= (this.late ? LATE : 1)) await this.#before;
+    if (this.#failed) throw this.#failed;
     const own = data.length === data.buffer.byteLength ? data : data.slice();
-    this.#before = this.#ask({ entries: JSON.stringify(entries), data: own }, [own.buffer as ArrayBuffer]);
+    const ask = { entries: JSON.stringify(entries), data: own };
+    this.#pieces++;
+    this.#before = this.#before.then(() => this.#ask(ask, [own.buffer as ArrayBuffer])).finally(() => this.#pieces--);
     // Whoever asks next hears of it.
     this.#before.catch(() => {});
   }
 
+  /** When it is through with every piece it has, one way or the other. */
+  idle(): Promise<unknown> {
+    return this.#before.catch(() => {});
+  }
+
   /** All of the folders are there, as they are to be but for `want`. */
-  async finish(): Promise<Built[]> {
-    await this.#before;
-    return ((await this.#ask({ finish: true })) as { built: Built[] }).built;
+  finish(): Promise<Built[]> {
+    return (this.#finished ??= this.#before.then(async () => ((await this.#ask({ finish: true })) as { built: Built[] }).built));
+  }
+
+  /** Someone waits for a late lot after all: it goes as fast as any other from here on. Raised from this side, as the
+   * thread itself may not get a turn for long, and has its owner's rights while it works. */
+  hurry(): void {
+    if (!this.late || Atomics.exchange(this.#shared, HURRY, 1)) return;
+    const thread = Atomics.load(this.#shared, THREAD);
+    try {
+      if (thread) os.setPriority(thread, os.constants.priority.PRIORITY_NORMAL);
+    } catch {}
   }
 
   /** Once it returns, nothing more is made. */
   stop(): Promise<void> {
-    Atomics.store(this.#stop, 0, 1);
+    Atomics.store(this.#shared, STOP, 1);
+    this.hurry();
     this.#worker.postMessage({ finish: true } satisfies Ask);
     return this.#exited.promise;
   }
@@ -145,11 +171,12 @@ class Folder {
     }
   }
 
-  built(): Built {
+  built(stopped: () => boolean): Built {
     this.#flush();
     const dirs: string[] = [];
     let some: Made[] = [];
     for (const [at, want] of this.dirs) {
+      if (stopped()) throw new Error("stopped");
       const path = this.path + at;
       const now = want ?? 0o755;
       if ((now & 0o700) === 0o700) traced("chmod", "aside", () => chmodSync(path, now));
@@ -167,12 +194,24 @@ class Folder {
   }
 }
 
-function serve(port: MessagePort, { fd, owner, stop }: Given["unpack"]): void {
-  const stopped = () => Atomics.load(new Int32Array(stop), 0) === 1;
+function serve(port: MessagePort, { fd, owner, shared, late }: Given["unpack"]): void {
+  const both = new Int32Array(shared);
+  if (late) {
+    // The collector's own threads start with the first collection, at the priority of whoever asks for it, and the
+    // place's thread waits for them too.
+    Bun.gc(true);
+    Atomics.store(both, THREAD, Number(readlinkSync("/proc/thread-self").split("/").at(-1)));
+    os.setPriority(os.constants.priority.PRIORITY_LOW);
+    // Said before the other end knew which thread it is.
+    try {
+      if (Atomics.load(both, HURRY)) os.setPriority(os.constants.priority.PRIORITY_NORMAL);
+    } catch {}
+  }
+  const stopped = () => Atomics.load(both, STOP) === 1;
   const user = owner && new User(owner);
   const folders: Folder[] = [];
   const work = (ask: Ask): Said => {
-    if ("finish" in ask) return { built: folders.map((folder) => folder.built()) };
+    if ("finish" in ask) return { built: folders.map((folder) => folder.built(stopped)) };
     for (const { folder, at, entry, from } of JSON.parse(ask.entries) as Apart[]) {
       if (stopped()) break;
       (folders[folder] ??= new Folder(`${self(fd)}/${folderName(folder)}`)).add(at, entry, ask.data.subarray(from, from + entry.size));

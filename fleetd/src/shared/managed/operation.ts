@@ -17,7 +17,7 @@
 //  - `unknown` from that disk means it never began, so it may be begun there. When the disk itself is gone, the
 //    keeper records "unknown, not run again" for every begin it had sent.
 //  - Output, input and signals each carry their position: one already taken is ignored, one past a gap isn't taken.
-import { folder, got, lot, path, type Got, type Lot } from "./files.ts";
+import { folder, got, lot, path, piece, type Got, type Lot, type Piece } from "./files.ts";
 import { BadMessage, id, LIMITS, list, maybe, noData, oneOf, protocol, record, string, unknownMessage, whole, yes } from "./wire.ts";
 
 /** Bytes of standard output and of standard error. */
@@ -109,6 +109,8 @@ export type Ready = ToolStatus & {
   left: string[];
   /** The folders whose changes it takes, besides the working folder. The same for as long as its disk lives. */
   also?: string[];
+  /** It builds a lot that is `late` beside everything else. */
+  late?: boolean;
 };
 
 /** Begun, with how much input it has, whether that was the last, and its newest signal: the answer to `begin`,
@@ -176,7 +178,7 @@ export type Gated = ToolStatus & { t: "gated"; n: number; own: number; incomplet
 export type Refused = { t: "refused"; why: (typeof WHY)[number]; op?: string; protocol?: number; detail?: string };
 const WHY = ["holder", "protocol", "disk", "other", "saved", "files", "full", "room"] as const;
 
-export type Keeperward = Ready | Taken | Output | End | Unknown | Home | Gated | Refused | Lot | Got;
+export type Keeperward = Ready | Taken | Output | End | Unknown | Home | Gated | Refused | Lot | Got | Piece;
 
 /** What a reader at a position does with bytes from `at` on: those it hasn't yet, or null after a gap, when the ones
  * before must come again. */
@@ -315,6 +317,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
         left: ids(m.left, "left"),
         ...toolStatus(m),
         ...maybe(m, "also", paths),
+        ...maybe(m, "late", yes),
       };
     case "taken":
       return { t: "taken", op: id(m.op, "op"), input: whole(m.input, "input"), closed: yes(m.closed, "closed"), seq: whole(m.seq, "seq") };
@@ -340,6 +343,8 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
       return lot(m, data);
     case "got":
       return got(m);
+    case "piece":
+      return piece(m);
     default:
       return unknownMessage(m.t);
   }

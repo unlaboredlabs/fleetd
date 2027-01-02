@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS op(
   left INTEGER NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS refused(no INTEGER PRIMARY KEY, paths TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS coming(path TEXT NOT NULL, folder TEXT NOT NULL, ino INTEGER NOT NULL, rows TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS owed(path TEXT PRIMARY KEY, lot INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS file(
   dir TEXT NOT NULL,
@@ -216,6 +217,25 @@ export class State {
       this.db.query("UPDATE op SET left = ? WHERE op = ?").run(left, name);
     }
   }
+  /** A folder that is built aside, with the number `ino`, comes into its place `path`. Its rows are `rows`, in JSON. Said
+   * before it moves: from then on a command can change what is in it, though this process may end before the index has it. */
+  comes(path: string, folder: string, ino: number, rows: string): void {
+    this.db.query("INSERT INTO coming VALUES (?, ?, ?, ?)").run(path, folder, ino, rows);
+  }
+  /** Those that the index may not have all of yet. */
+  coming(): { path: string; folder: string; ino: number }[] {
+    return this.db.query("SELECT DISTINCT path, folder, ino FROM coming").all() as { path: string; folder: string; ino: number }[];
+  }
+  /** Their rows, some at a time. */
+  *rowsOf(path: string): Generator<string> {
+    const ids = this.db.query<{ rowid: number }, [string]>("SELECT rowid FROM coming WHERE path = ?").all(path);
+    for (const { rowid } of ids) yield this.db.query<{ rows: string }, [number]>("SELECT rows FROM coming WHERE rowid = ?").get(rowid)!.rows;
+  }
+  /** The index has all of it, or it never came. */
+  came(path: string): void {
+    this.db.query("DELETE FROM coming WHERE path = ?").run(path);
+  }
+
   /** Refused paths whose present state the keeper still has to acknowledge. */
   owed(): readonly string[] {
     if (this.#owedDirty) {

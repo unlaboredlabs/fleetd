@@ -5,8 +5,9 @@
 //
 // On a new disk most of the files are in folders that aren't there at all. Those are built whole beside the pieces, by a
 // thread (./unpack.ts), and come into their place with one rename each. Where something is there by then, what is in
-// such a folder goes the way of any other entry.
-import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
+// such a folder goes the way of any other entry. The folders of a lot that is `late` are built while the place does
+// everything else: its sender waits for each piece, so that no command does.
+import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, statfsSync, symlinkSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
@@ -36,19 +37,36 @@ const made = function* (...lists: string[][]): Generator<Made[]> {
 
 export class MissingFile extends BadMessage {}
 
+export const isDiskFull = (error: unknown): boolean => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOSPC" || code === "SQLITE_FULL" || /database or disk is full|No space left on device/.test(String(error));
+};
+/** User-space margin kept before optional index writes stop, above WAL checkpoint size so they never touch root's 1% reserve. */
+export const INDEX_KEEP = 2 << 20;
+/** What a folder's rows take in the database, as a multiple of their JSON: once in `coming`, and once in the index. */
+const ROWS_TAKE = 2;
+
 export class Incoming {
   /** The folder `aside`, held open: only root can go to it by its path. */
   readonly #aside: number;
   readonly #asideId: FdCheck;
   #closed = false;
-  #lot: { no: number; next: number; initial: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
+  #lot: { no: number; next: number; initial: boolean; late: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
   /** Of each folder that the lot has something in: which of `folders` it is in, if any. */
   readonly #in = new Map<string, number | undefined>();
+  #dropping = Promise.resolve();
   #unpacking: Unpacking | undefined;
   #unpacks: boolean;
 
   get initial(): boolean {
     return !!this.#lot?.initial;
+  }
+  get late(): boolean {
+    return !!this.#lot?.late;
+  }
+  /** Whether it can build the folders of a late lot beside everything else. */
+  get unpacks(): boolean {
+    return this.#unpacks;
   }
 
   constructor(
@@ -62,6 +80,12 @@ export class Incoming {
     readonly program?: string,
   ) {
     this.#unpacks = !!program && !files.notices.fuse.size;
+    files.settled = async () => {
+      // Those of a lot that is being applied are its own to write down.
+      const settled = () => !!this.#lot || !files.state.coming().length;
+      if (!settled()) await this.#alone(async () => settled() || (await this.#drop()));
+      return settled();
+    };
     mkdirSync(aside, { recursive: true, mode: 0o700 });
     this.#aside = openSync(aside, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | O_CLOEXEC);
     this.#asideId = longFd(this.#aside);
@@ -75,14 +99,48 @@ export class Incoming {
 
   readonly known: Known = (path, at) => this.files.known(path, at);
 
-  /** Forgets a lot that isn't whole. */
-  async drop(): Promise<void> {
+  /** Forgets a lot that isn't whole. What it took on the disk is free afterwards, and the place can go on, also when the
+   * disk is too full for the database. */
+  drop(): Promise<void> {
+    return this.#alone(() => this.#drop());
+  }
+
+  /** One after another: a look can write down what came while a new link drops the lot. */
+  #alone(work: () => Promise<unknown>): Promise<void> {
+    const done = this.#dropping.then(async () => void (await work()));
+    this.#dropping = done.catch(() => {});
+    return done;
+  }
+
+  async #drop(): Promise<void> {
     this.#lot = undefined;
     this.#in.clear();
     await this.stop();
+    const { state } = this.files;
     // A restore can leave the old mount seeing the folder even after removing it. Keep the
     // folder open and discard just its contents, including pieces left by a previous process.
     const dir = self(this.#aside);
+    const coming = state.coming().map(({ path, folder, ino }) => {
+      const moved = traced("lstat", "aside", () => lstatSync(`${dir}/${folder}`, { throwIfNoEntry: false }), this.#asideId)?.ino !== ino;
+      return { path, folder, moved };
+    });
+    // That such a folder is still here says it never came. So it is only emptied until its rows are gone.
+    const stays = new Set(coming.flatMap(({ folder, moved }) => (moved ? [] : [folder])));
+    // Commands ran since one came, maybe: what the disk shows then counts, not the rows.
+    if (coming.some(({ moved }) => moved)) this.files.notices.lost = true;
+    await this.#empty(dir, stays);
+    try {
+      for (const { path, moved } of coming) await this.#came(path, moved);
+    } catch (e) {
+      if (!isDiskFull(e)) throw e;
+      // The rows stay for the next time. No other lot comes in before, and no look counts as whole.
+      return;
+    }
+    for (const folder of stays) await rm(`${dir}/${folder}`, { recursive: true, force: true });
+  }
+
+  /** Removes all that is in the folder aside, and of those that stay what is in them. */
+  async #empty(dir: string, stays: ReadonlySet<string>): Promise<void> {
     const names = await readdir(dir).catch((e) => {
       tagError(e, "readdir", "aside");
       if ((e as NodeJS.ErrnoException | undefined)?.code === "EBADF") attachEbadf(e, inspectEbadf("readdir", "aside", this.#asideId));
@@ -92,7 +150,8 @@ export class Incoming {
     for (const name of names) {
       // A whole folder, with maybe tens of thousands of files in it.
       if (name.startsWith("t")) {
-        await rm(`${dir}/${name}`, { recursive: true, force: true });
+        const all = stays.has(name) ? (await readdir(`${dir}/${name}`)).map((one) => `${name}/${one}`) : [name];
+        for (const one of all) await rm(`${dir}/${one}`, { recursive: true, force: true });
         continue;
       }
       traced("rm", "aside", () => rmSync(`${dir}/${name}`, { recursive: true, force: true }), this.#asideId);
@@ -101,6 +160,18 @@ export class Incoming {
         until = performance.now() + TURN_MS;
       }
     }
+  }
+
+  /** Writes down what came into its place whole and wasn't yet: this process was ended in that moment or the one before, or
+   * the disk was full. What a command took out of it since is then missing, and isn't taken for something that never came. */
+  async #came(path: string, moved: boolean): Promise<void> {
+    const { files } = this;
+    const { state } = files;
+    if (moved) for (const rows of state.rowsOf(path)) {
+      state.db.transaction(() => files.putAll(path, JSON.parse(rows) as Made[], true))();
+      await new Promise(setImmediate);
+    }
+    state.came(path);
   }
 
   /** Nothing is built any more once it returns. */
@@ -116,11 +187,12 @@ export class Incoming {
     closeLongFd(this.#asideId, skip);
   }
 
-  /** One more piece. True when it was the last, and all the others are here. */
+  /** One more piece. True when it was the last, and all the others are here: then the lot can be `built`. */
   async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
       await this.drop();
-      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, whole: this.#unpacks && !!lot.initial, ready: [], folders: [] };
+      if (this.files.state.coming().length) throw Object.assign(new Error("no disk room to forget the last lot"), { code: "ENOSPC" });
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, late: !!lot.late, whole: this.#unpacks && !!(lot.initial || lot.late), ready: [], folders: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
@@ -151,16 +223,35 @@ export class Incoming {
         });
         if (i < lot.entries.length) await new Promise(setImmediate);
       }
-      if (apart.length) await this.#apart(apart, data);
-      if (lot.last && this.#unpacking) {
-        const built = await this.#unpacked(this.#unpacking.finish());
-        have.folders.forEach((folder, i) => (folder.built = built[i]));
-      }
+      if (apart.length) await this.#apart(apart, data, have.late);
     } catch (e) {
       if (!isBadFd(e)) await this.drop();
       throw e;
     }
     return lot.last;
+  }
+
+  /** When it is through with the pieces it was given. */
+  async idle(): Promise<void> {
+    await this.#unpacking?.idle();
+  }
+  /** When all folders are built, or can't be. Nothing if there are none to build. */
+  through(): Promise<unknown> | undefined {
+    return this.#unpacking?.finish().catch(() => {});
+  }
+
+  /** Waits for the folders of the lot whose last piece is here. After it the lot can be applied. */
+  async built(): Promise<void> {
+    if (!this.#unpacking) return;
+    // Whatever else the place is asked waits for it now.
+    this.#unpacking.hurry();
+    try {
+      const built = await this.#unpacked(this.#unpacking.finish());
+      this.#lot!.folders.forEach((folder, i) => (folder.built = built[i]));
+    } catch (e) {
+      if (!isBadFd(e)) await this.drop();
+      throw e;
+    }
   }
 
   /** Which of the lot's folders that aren't here `dir` is, or is in. */
@@ -187,10 +278,10 @@ export class Incoming {
     }
   }
 
-  async #apart(entries: Apart[], data: Uint8Array): Promise<void> {
+  async #apart(entries: Apart[], data: Uint8Array, late: boolean): Promise<void> {
     if (!this.#unpacking) {
       const fd = openSync(self(this.#aside), constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
-      this.#unpacking = new Unpacking(this.program!, fd, this.owner);
+      this.#unpacking = new Unpacking(this.program!, fd, this.owner, late);
     }
     await this.#unpacked(this.#unpacking.add(entries, data));
   }
@@ -248,6 +339,15 @@ export class Incoming {
       // A first lot also removes what it doesn't name.
       const compared = await files.compare(lot.after ? { edits: [...ready, ...folders.map(({ path }) => ({ entry: { path, kind: "dir" as const, size: 0 } }))] } : "all");
       if (!compared || !(await files.look(true))) throw Object.assign(new Error("no disk room to apply lot"), { code: "ENOSPC" });
+      if (this.late && !this.#fits(folders)) throw Object.assign(new Error("no disk room for the lot's rows"), { code: "ENOSPC" });
+      if (this.late) for (const [i, { path, built }] of folders.entries()) {
+        if (!built) continue;
+        const [{ ino }] = JSON.parse(built.dirs[0]!) as [Made];
+        for (const rows of [...built.dirs, ...built.rest]) {
+          files.state.comes(path, folderName(i), ino, rows);
+          await new Promise(setImmediate);
+        }
+      }
       for (const { entry } of ready) {
         if (entry.kind !== "same" || files.get(entry.path)?.kind === "file") continue;
         // Removed here past what the sender had seen: that is refused below, as any other change is.
@@ -271,6 +371,14 @@ export class Incoming {
     } finally {
       if (!badFd) await this.drop();
     }
+  }
+
+  /** Whether the database has room for all that it is to hold of them. */
+  #fits(folders: readonly Folder[]): boolean {
+    const { bavail, bsize } = traced("statfs", "aside", () => statfsSync(self(this.#aside)), this.#asideId);
+    let bytes = 0;
+    for (const { built } of folders) for (const list of [built?.dirs, built?.rest]) for (const rows of list ?? []) bytes += Buffer.byteLength(rows);
+    return bavail * bsize >= INDEX_KEEP + bytes * ROWS_TAKE;
   }
 
   *#moves(lot: Lot, ready: Ready[], folders: Folder[], refused: string[], kept: string[]): Generator<void> {
@@ -347,6 +455,7 @@ export class Incoming {
       for (const { at, kind, mode, want } of some) if (kind === "dir" && want !== undefined && want !== mode) last.push({ path: path + at, kind, mode: want, size: 0 });
       yield;
     }
+    files.state.came(path);
     return true;
   }
 
@@ -405,7 +514,7 @@ export class Incoming {
     const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
     if (!stands) return yield* this.#move(item, lot.seen, last);
-    // A folder of a first lot that was cut off before this one got its rights.
+    // No command runs yet, so it is one of ours that was cut off before it got its rights.
     const { entry } = item;
     if (stands === "same" && this.initial && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
     return stands !== "other";

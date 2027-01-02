@@ -16,7 +16,7 @@ import { type Begin, type End, type Gate, type Keeperward, type Placeward, place
 import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files, type Limited, YOUNG_MS } from "./files.ts";
-import { Incoming, MissingFile } from "./in.ts";
+import { INDEX_KEEP, Incoming, isDiskFull, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
 import { FOLDER_LIMIT_MS, Notices } from "./notices.ts";
@@ -117,18 +117,11 @@ const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
-/** User-space margin kept before optional index writes stop, above WAL checkpoint size so they never touch root's 1% reserve. */
-const INDEX_KEEP = 2 << 20;
 /** Minimum free space (in root's saving reserve when running as root, else user space) kept below essential saving scans. */
 const SAVE_KEEP = 512 << 10;
 /** Maximum SQLite growth allowed into root's saving reserve while user space is below INDEX_KEEP.
  *  Plus one WAL autocheckpoint (256 pages = 1 MiB), this stays under 1.5 MiB so a 2 GiB disk keeps its root headroom. */
 const SAVE_INDEX_BUDGET = 512 << 10;
-
-const isDiskFull = (error: unknown): boolean => {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOSPC" || code === "SQLITE_FULL" || /database or disk is full|No space left on device/.test(String(error));
-};
 
 const unescapeMount = (s: string): string => s.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
 
@@ -240,6 +233,8 @@ export class Place {
   readonly #interrupted = new Map<string, number>();
   #applying = false;
   #turn: Promise<void> = Promise.resolve();
+  /** A late lot that is all here, and whose folders are still being built. */
+  #building?: { link: Link; lot: Lot };
   #ticker: ReturnType<typeof setInterval> | undefined;
   #ticking = false;
   /** A sleep gate followed by disconnect. Leave the database alone until a new keeper is admitted. */
@@ -523,6 +518,7 @@ export class Place {
         this.#resolveLotDone();
         wake();
         this.#maybeIdle();
+        this.#turn = this.#turn.then(() => this.#dropLate());
         this.#idle();
       },
     });
@@ -641,6 +637,7 @@ export class Place {
     }
     // Prepare the reply before marking the disk in use. If the restored mount fails here,
     // a new machine can still take the last completed save.
+    this.#building = undefined;
     await this.#in.drop();
     if (ended()) return;
     if (this.#closed) return link.close();
@@ -690,6 +687,7 @@ export class Place {
       left,
       ...(pendingTools && { tools: true }),
       ...(also.length ? { also } : {}),
+      ...(this.#in.unpacks && { late: true }),
     });
     // One that means another disk gets nothing but that answer.
     if (!mine) return;
@@ -1409,22 +1407,74 @@ export class Place {
 
   async #lot(link: Link, m: Lot, data: Uint8Array): Promise<void> {
     if (this.#poisoned) return;
+    // One after it builds on it.
+    if (this.#building && m.no !== this.#building.lot.no) await this.#built();
     const what = take(m, this.#state.meta.us);
     if (what === "again") return m.last ? this.#answer(m, this.#state.refused(m.no - 1, m.no)[0]?.refused ?? []) : undefined;
     if (what === "gap") return;
     const initial = m.piece === 0 ? !!m.initial : !!m.initial || this.#in.initial;
-    if (m.piece === 0) this.#first = m.initial ? { ...times(), entries: 0 } : undefined;
+    if (m.piece === 0) {
+      this.#building = undefined;
+      this.#first = m.initial || m.late ? { ...times(), entries: 0 } : undefined;
+    }
     if (this.#first) this.#first.entries += m.entries.length;
-    try {
-      if (!(await this.#in.add(m, data))) return;
-      this.#applying = true;
-      const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
-      void this.#tree.empty().catch((e) => {
-        if (isBadFd(e)) this.#failClose(e);
+    await this.#trying(link, initial, async () => {
+      const last = await this.#in.add(m, data);
+      if (this.#in.late) void this.#in.idle().then(() => this.#asked?.link === link && this.#tell({ t: "piece", no: m.no, piece: m.piece }));
+      if (!last) return;
+      const through = this.#in.late && this.#in.through();
+      if (!through) return this.#apply(m);
+      const building = (this.#building = { link, lot: m });
+      void through.then(() => {
+        this.#turn = this.#turn.then(async () => {
+          if (this.#closed || this.#building !== building) return;
+          try {
+            await this.#built();
+          } catch (e) {
+            if (isBadFd(e)) this.#failClose(e);
+            disconnect(link, "building a late lot", e);
+          }
+        });
       });
-      this.#answer(m, refused, this.#spent());
-      // What it refused goes back as it is here.
-      this.#asked?.wake();
+    });
+  }
+
+  /** With nobody there, a late lot isn't worth keeping the machine busy for: it comes again. */
+  async #dropLate(): Promise<void> {
+    if (this.#asked || this.#closed || !this.#in.late) return;
+    this.#building = undefined;
+    try {
+      await this.#in.drop();
+    } catch (e) {
+      if (isBadFd(e)) this.#failClose(e);
+      console.error("Could not drop a lot", e);
+    }
+  }
+
+  /** Puts the late lot into its place. */
+  async #built(): Promise<void> {
+    const { link, lot } = this.#building!;
+    this.#building = undefined;
+    await this.#trying(link, false, () => this.#apply(lot));
+  }
+
+  async #apply(m: Lot): Promise<void> {
+    await this.#in.built();
+    this.#applying = true;
+    const refused = await this.#files.alone(() => this.#in.apply(m, (refused) => this.#state.took(m.no, refused)));
+    void this.#tree.empty().catch((e) => {
+      if (isBadFd(e)) this.#failClose(e);
+    });
+    this.#answer(m, refused, this.#spent());
+    this.#applying = false;
+    // What it refused goes back as it is here.
+    this.#asked?.wake();
+  }
+
+  /** Does `work` on a lot, and tells the keeper when it can't be done. */
+  async #trying(link: Link, initial: boolean, work: () => Promise<void>): Promise<void> {
+    try {
+      await work();
     } catch (error) {
       if (!isDiskFull(error)) {
         // Never send an exception's text: it can include a private path.

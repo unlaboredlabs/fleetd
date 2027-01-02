@@ -752,6 +752,10 @@ describe("what comes in", () => {
     expect(placeward({ t: "gate", n: 1, check: true }, NONE)).toEqual({ t: "gate", n: 1, check: true });
     expect(placeward({ t: "gate", n: 1 }, NONE)).toEqual({ t: "gate", n: 1 });
     expect(placeward({ ...lotOf(file), initial: true }, bytes("hi"))).toMatchObject({ ...lotOf(file), initial: true });
+    expect(placeward({ ...lotOf(file), late: true }, bytes("hi"))).toMatchObject({ ...lotOf(file), late: true });
+    const ready = { t: "ready", protocol: PROTOCOL, disk: "d", boot: "b", us: 0, own: 0, open: [], left: [], late: true };
+    expect(keeperward(ready, NONE) as unknown).toEqual(ready);
+    expect(keeperward({ t: "piece", no: 2, piece: 0, later: 1 }, NONE) as unknown).toEqual({ t: "piece", no: 2, piece: 0 });
     expect(keeperward({ t: "gated", n: 1, own: 0 }, NONE)).toEqual({ t: "gated", n: 1, own: 0 });
     expect(keeperward({ t: "gated", n: 1, own: 0, incomplete: false }, NONE)).toEqual({ t: "gated", n: 1, own: 0, incomplete: false });
     expect(keeperward({ t: "gated", n: 1, own: 0, incomplete: true }, NONE)).toEqual({ t: "gated", n: 1, own: 0, incomplete: true });
