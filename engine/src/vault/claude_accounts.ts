@@ -246,8 +246,8 @@ type ForgetData = { account: ClaudeAccount; machines: string[] };
  */
 export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
   // Take the events counter before locking vault account rows (claude_accounts, model_accounts, onepassword_tokens),
-  // matching account_stop and sign-in writers, while keeping earlier FORGETS entries (github, google, personal)
-  // before the counter.
+  // matching account_stop and sign-in writers, while keeping earlier FORGETS entries that lock their own rows before
+  // appending (github, personal, and google's mcp_servers delete) ahead of the counter.
   await eventsFirst(tx);
   const setupNow = await setup(tx);
   for (const account of setupNow.accountsOf(personId)) {
