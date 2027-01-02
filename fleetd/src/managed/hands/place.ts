@@ -16,7 +16,7 @@ import { type Begin, type End, type Gate, type Keeperward, type Placeward, place
 import type { Most } from "../../shared/managed/parts.ts";
 import { BadMessage, encode, type Framed, LIMITS, OtherProtocol, PROTOCOL, Reader } from "../../shared/managed/wire.ts";
 import { Files, type Limited, YOUNG_MS } from "./files.ts";
-import { Incoming, MissingFile } from "./in.ts";
+import { INDEX_KEEP, Incoming, isDiskFull, MissingFile } from "./in.ts";
 import { Leaf } from "./leaf.ts";
 import { closeAfter, closeLongFd, closeQuietly, ebadfInfo, errorTag, type FdCheck, isBadFd, longFd, O_CLOEXEC, self, shortFd, traced } from "./libc.ts";
 import { FOLDER_LIMIT_MS, Notices } from "./notices.ts";
@@ -117,18 +117,11 @@ const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
-/** User-space margin kept before optional index writes stop, above WAL checkpoint size so they never touch root's 1% reserve. */
-const INDEX_KEEP = 2 << 20;
 /** Minimum free space (in root's saving reserve when running as root, else user space) kept below essential saving scans. */
 const SAVE_KEEP = 512 << 10;
 /** Maximum SQLite growth allowed into root's saving reserve while user space is below INDEX_KEEP.
  *  Plus one WAL autocheckpoint (256 pages = 1 MiB), this stays under 1.5 MiB so a 2 GiB disk keeps its root headroom. */
 const SAVE_INDEX_BUDGET = 512 << 10;
-
-const isDiskFull = (error: unknown): boolean => {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOSPC" || code === "SQLITE_FULL" || /database or disk is full|No space left on device/.test(String(error));
-};
 
 const unescapeMount = (s: string): string => s.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)));
 

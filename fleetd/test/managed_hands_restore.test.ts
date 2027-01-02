@@ -1,9 +1,11 @@
 // A new disk's first lot (src/managed/hands/in.ts): folders that aren't there are built aside by a thread (./unpack.ts)
 // and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import os, { getPriority } from "node:os";
 import { join, relative } from "node:path";
+import { Incoming } from "../src/managed/hands/in.ts";
+import { State } from "../src/managed/hands/state.ts";
 import { Tree } from "../src/managed/hands/tree.ts";
 import { Unpacking } from "../src/managed/hands/unpack.ts";
 import { BASE, type Entry, LATE, type Lot, type Spent } from "../src/shared/managed/files.ts";
@@ -11,10 +13,12 @@ import { keeperward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { link } from "./fake-managed.ts";
 import { tree } from "./hands-copy.ts";
-import { waitFor } from "./helpers.ts";
+import { tempHome, waitFor } from "./helpers.ts";
 import { done, setup as anew, tidy, useCgroup } from "./managed_hands_kit.ts";
 
 const cgroup = useCgroup();
+/** Whether this process is one in which $TMPDIR is a small disk of its own. */
+const SMALL = !!process.env.FLEETD_TEST_SMALL_DISK;
 const UNPACK = join(import.meta.dir, "../src/managed/hands/unpack.ts");
 type At = Awaited<ReturnType<typeof anew>>;
 type Said = Record<string, unknown> & { t: string };
@@ -689,4 +693,143 @@ await import(${JSON.stringify(UNPACK)});
     expect(names(at.work)).toEqual([]);
     expect(keeper.of("got")).toEqual([]);
   });
+
+  /** As many as an agent's packages are, in two folders. */
+  const MANY = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 2_000 }, (_, i) => file(`${piece < 5 ? "node_modules" : "other"}/${piece}/some-longer-package-name-here/${i}.js`, "x")));
+  const many = (keeper: ReturnType<typeof joined>) => MANY.keys().forEach((i) => keeper.send(i, MANY, false, { late: true }));
+  const full = () => Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+
+  for (const moved of [0, 1]) {
+    test(`leaves the place open and its room free when its rows can't be cleared, with ${moved} folders in their place`, async () => {
+      const at = await setup();
+      const { came } = State.prototype;
+      const { move } = Tree.prototype;
+      let isFull = true;
+      let moves = 0;
+      const spies = [
+        spyOn(State.prototype, "came").mockImplementation(function (this: State, path) {
+          if (isFull) throw full();
+          came.call(this, path);
+        }),
+        spyOn(Tree.prototype, "move").mockImplementation(function (this: Tree, from, path) {
+          if (isFull && ++moves > moved) throw full();
+          return move.call(this, from, path);
+        }),
+      ];
+      try {
+        const first = joined(at);
+        await first.heard("ready");
+        const pieces = [[dir("one", 0o555), file("one/a", "a")], [file("two/b", "b")]];
+        for (const i of pieces.keys()) first.send(i, pieces, false, { late: true });
+        expect(await first.heard("refused")).toEqual({ t: "refused", why: "room" });
+        for (const again of [false, true]) {
+          if (again) await at.place.close();
+          if (again) await at.open();
+          const keeper = joined(at);
+          expect(await keeper.heard("ready")).toMatchObject({ us: after });
+          // Only the names of those that never came, by which it knows.
+          expect(names(join(at.options.state, "in")).filter((name) => name.includes("/"))).toEqual([]);
+          for (const i of pieces.keys()) keeper.send(i, pieces, false, { late: true });
+          expect(await keeper.heard("refused")).toEqual({ t: "refused", why: "room" });
+        }
+        isFull = false;
+        const keeper = joined(at);
+        await keeper.heard("ready");
+        for (const i of pieces.keys()) keeper.send(i, pieces, false, { late: true });
+        await keeper.heard("got");
+        await keeper.gate();
+        expect(names(at.work)).toEqual(["one", "one/a", "two", "two/b"]);
+        expect(keeper.own()).not.toContainValue("gone");
+        expect(aside(at)).toEqual([]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+  }
+
+  test("isn't taken for removed when the process is killed between clearing what came of it and its rows", async () => {
+    after = BASE;
+    const at = await setup();
+    await at.place.close();
+    const pieces = [[file("one/a", "a")], [file("two/b", "b")]];
+    for (const step of ["moves", "rows"] as const) {
+      const helper = await at.helper({ step }).catch(() => undefined);
+      if (step === "moves") {
+        const keeper = joined(at);
+        await keeper.heard("ready");
+        for (const i of pieces.keys()) keeper.send(i, pieces, false, { late: true });
+      }
+      await helper?.exited;
+      expect(aside(at).sort()).toEqual(["t0", "t1"]);
+    }
+    expect(names(join(at.options.state, "in")).sort()).toEqual(["t0", "t1"]);
+    at.apart = undefined;
+    await at.open();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    await keeper.gate();
+    expect([keeper.own(), aside(at)]).toEqual([{}, []]);
+  });
+
+  // In a mount of its own (below), which takes a root.
+  for (const kb of SMALL ? [1_000, 3_000, 6_000, 9_000, 12_000, 20_000] : []) {
+    test(`into a disk with ${kb} KB left comes whole or not at all, and the place goes on`, async () => {
+      after = BASE;
+      const at = await setup();
+      const filler = join(at.dir, "filler");
+      const free = () => {
+        const { bavail, bsize } = statfsSync(at.dir);
+        return bavail * bsize;
+      };
+      const comes = spyOn(State.prototype, "comes");
+      const apply = Incoming.prototype.apply;
+      const spy = spyOn(Incoming.prototype, "apply").mockImplementation(function (this: Incoming, ...args) {
+        if (!existsSync(filler)) writeFileSync(filler, Buffer.alloc(Math.max(0, free() - kb * 1024), 1));
+        return apply.apply(this, args);
+      });
+      try {
+        const first = joined(at);
+        await first.heard("ready");
+        many(first);
+        await waitFor(() => first.of("got").length + first.of("refused").length > 0, 30_000, "an answer");
+        const got = first.of("got").length > 0;
+        // Less than what the rows take is said before anything is written.
+        if (!got) expect([first.of("refused"), comes.mock.calls.length, names(at.work)]).toEqual([[{ t: "refused", why: "room" }], 0, []]);
+        if (kb !== 9_000) expect(got).toBe(kb > 9_000);
+        for (const again of [false, true]) {
+          if (again) await at.place.close();
+          if (again) await at.open();
+          const keeper = joined(at);
+          expect(await keeper.heard("ready")).toMatchObject({ us: got ? after + 1 : after });
+          expect([aside(at), keeper.own()]).toEqual([[], {}]);
+        }
+        if (got) return;
+        rmSync(filler);
+        spy.mockRestore();
+        const keeper = joined(at);
+        await keeper.heard("ready");
+        many(keeper);
+        await waitFor(() => keeper.of("got").length > 0, 30_000, "the lot");
+        await keeper.gate();
+        expect(keeper.own()).toEqual({});
+      } finally {
+        comes.mockRestore();
+        spy.mockRestore();
+      }
+    }, 60_000);
+  }
 });
+
+// Mounts take a root, which on most machines anybody can be in a namespace of its own.
+const asRoot = SMALL || !cgroup ? undefined : Bun.spawnSync(["unshare", "-Urm", "true"]).exitCode === 0 ? ["unshare", "-Urm"] : process.env.GITHUB_ACTIONS ? ["sudo", "-n", "unshare", "-m"] : undefined;
+test.skipIf(!asRoot)("a late lot into a small disk", async () => {
+  const home = tempHome();
+  const script = 'mount -t tmpfs -o size=300M none "$1" && TMPDIR="$1" FLEETD_TEST_SMALL_DISK=1 exec "$2" test "$3" -t "into a disk with"';
+  const child = Bun.spawn([...asRoot!, "sh", "-c", script, "sh", home.dir, process.execPath, import.meta.path], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  try {
+    const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect([code, / 6 pass\b/.test(err)], err).toEqual([0, true]);
+  } finally {
+    home.done();
+  }
+}, 120_000);
