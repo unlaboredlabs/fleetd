@@ -71,6 +71,7 @@ jobs:
       computer: ${{ steps.plan.outputs.computer }}
       kept: ${{ steps.kept.outcome == 'success' }}
       split: ${{ steps.desktop.outputs.only }}
+      shards: ${{ steps.shards.outputs.shards }}
       ios: ${{ steps.scope.outputs.ios }}
     env:
       PASSES: passes-${{ github.event.number || (github.ref == 'refs/heads/main' && 'main' || 'other') }}
@@ -145,8 +146,17 @@ jobs:
           # Main's pushes have a run of their own for the screens (desktop-qa.yml).
           JOBS: >-
             site fleetd-build fleetd-binary desktop desktop-packaged desktop-mac-layout mobile android
-            ${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens' || '' }}
+            ${{ (github.event_name == 'pull_request' || inputs.fresh) && 'screens-1 screens-2 screens-3 screens-4' || '' }}
         run: bun fleetd/scripts/reuse/plan.ts "$RUNNER_TEMP/store.gz" "$RUNNER_TEMP/$PASSES-0"
+      - id: shards
+        # The screens' parts that run, each as its two halves of eight on a desktop-only pull request.
+        env:
+          START: ${{ steps.plan.outputs.jobs }}
+          SPLIT: ${{ steps.desktop.outputs.only }}
+        run: |
+          shards=$(jq -cn 'env.START | fromjson | map(select(startswith("screens-")) | ltrimstr("screens-") | tonumber)
+            | if env.SPLIT == "true" then . + map(. + 4) else . end')
+          echo "shards=$shards" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.run_attempt == 1
         with:
@@ -560,13 +570,14 @@ jobs:
 
   screens:
     needs: scope
-    if: contains(needs.scope.outputs.jobs, '"screens"')
+    if: contains(needs.scope.outputs.jobs, '"screens-')
     uses: ./.github/workflows/desktop-qa.yml
     permissions:
       contents: read
       actions: read
     with:
       split: ${{ needs.scope.outputs.split == 'true' }}
+      shards: ${{ needs.scope.outputs.shards }}
       computer: ${{ needs.scope.outputs.computer }}
 
   # Preserve all four required names, including on an open PR whose base predates the split.
@@ -584,7 +595,7 @@ jobs:
     steps:
       - env:
           SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ contains(needs.scope.outputs.jobs, '"screens"') }}
+          RUN: ${{ contains(needs.scope.outputs.jobs, '"screens-') }}
           RESULT: ${{ needs.screens.result }}
         run: *passed
 

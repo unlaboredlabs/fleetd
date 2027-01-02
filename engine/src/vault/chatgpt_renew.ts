@@ -13,7 +13,7 @@ import { accountOf, expiresAt, planOf } from "fleetd/box/codex";
 import type { PersonId } from "fleetd/contracts";
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import { CAP_CODEX, CAP_MODEL_SIGNIN_RENEW } from "fleetd/shared/node_link";
-import { acquireLease, addJob, failure, outsideJob, releaseLease, type Service, type Tx } from "../area.ts";
+import { acquireLease, addJob, eventsFirst, failure, outsideJob, releaseLease, type Service, type Tx } from "../area.ts";
 import { machineLink } from "../link/rows.ts";
 import { ownRunners } from "../machines/own_runners.ts";
 import { machineSignins } from "../plugs/own.ts";
@@ -94,6 +94,7 @@ async function bringBack(o: On, personId: PersonId, c: Copy, was: Kept | undefin
   const sealed = (await sessionCall(o, c.machineId, { op: "model_signin_reseal", provider: "openai", personId, to })).sealed;
   if (typeof sealed !== "string") return false;
   return within(o, async (tx) => {
+    await eventsFirst(tx);
     const at = { tx, service: o.service };
     const file = await openBox(at, new Uint8Array(Buffer.from(sealed, "base64")));
     if (!file) return false;
@@ -102,7 +103,8 @@ async function bringBack(o: On, personId: PersonId, c: Copy, was: Kept | undefin
       const [print, ends] = [signinPrint(file, "openai"), expiresAt(text)];
       if (print !== c.fingerprint || ends === undefined) return false;
       if (was && (accountOf(text) !== was.account || ends <= was.expiresAtMs)) return false;
-      const [row, sub] = [await keptRow(tx, personId), await subscription(tx, "openai", personId)];
+      const row = await keptRow(tx, personId);
+      const sub = await subscription(tx, "openai", personId, true);
       if (!sub || (was ? row?.fingerprint !== was.row || row.held : row !== undefined)) return false;
       if (row?.owner?.startsWith("node:") && row.owner !== nodeOwner(c.machineId)) return false;
       if (!was && !recorded(sub.sealedOn, c.machineId, print, accountOf(text))) return false;

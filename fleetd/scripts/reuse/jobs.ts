@@ -25,6 +25,10 @@ const ALWAYS = [".github", ".gitattributes", ".gitignore", "fleetd/scripts/reuse
 
 const DESKTOP = ["app/desktop"];
 
+/** The parts the Linux screens keep their passes by. Each has the same tests for the same files (.github/desktop-screens.mjs),
+ * and a desktop-only pull request runs it as two halves, K/8 and K+4/8. */
+export const SCREENS = [1, 2, 3, 4];
+
 export const JOBS: Record<string, Job> = {
   // It checks every tracked file for a person's name.
   site: { names: /^site$/, paths: ["*"] },
@@ -34,8 +38,12 @@ export const JOBS: Record<string, Job> = {
   "desktop-packaged": { names: /^desktop-packaged$/, paths: DESKTOP },
   "desktop-budgets": { names: /^desktop-budgets \(.*\)$/, paths: DESKTOP },
   // The Linux screens of a pull request (desktop-qa.yml), which main takes over in that workflow's own run.
+  // Each part for itself: GitHub gives out two images for days while a new one comes in, and all four were seldom on one.
   // The specs its Playwright project leaves out shoot the site's pictures by hand, all over the repository.
-  screens: { names: /^screens \/ qa \(.*\)$/, paths: DESKTOP, idle: ["app/desktop/qa/showcase.spec.ts", "app/desktop/qa/site.spec.ts"] },
+  ...Object.fromEntries(SCREENS.map((part) => [
+    `screens-${part}`,
+    { names: new RegExp(`^screens / qa \\(ubuntu-latest, (?:${part}/4|(?:${part}|${part + 4})/8)\\)$`), paths: DESKTOP, idle: ["app/desktop/qa/showcase.spec.ts", "app/desktop/qa/site.spec.ts"] },
+  ])),
   "desktop-mac-layout": { names: /^desktop \(mac layout\)$/, paths: DESKTOP },
   mobile: { names: /^mobile$/, paths: ["app/mobile"] },
   // Main's builds for both kinds of processor and fills the compile caches, a pull request's for one.

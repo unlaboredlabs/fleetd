@@ -16,7 +16,7 @@ import { isSignin as isGrokSignin, RENEW_BEFORE_MS, signinAccess, signinExpiresA
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import { CAP_MODEL_SIGNIN_RENEW } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
-import { acquireLease, addJob, releaseLease, type Service, type Tx } from "../area.ts";
+import { acquireLease, addJob, eventsFirst, releaseLease, type Service, type Tx } from "../area.ts";
 import { machineLink } from "../link/rows.ts";
 import { forgetSecret } from "./claude_accounts.ts";
 import { byMachine, putSubscription, removeSubscription, signinSecret, subscription } from "./model_accounts.ts";
@@ -72,15 +72,16 @@ export async function keep(service: Service, team: string, provider: ModelProvid
   const node = signinPrint(file, provider) ?? print;
   const now = service.clock.now();
   const others = await service.db.transaction(team, async (tx) => {
+    await eventsFirst(tx);
     if (attempt && !(await tx`select 1 from model_signin_on where provider = ${provider} and account = ${person} and attempt = ${attempt} for update`).length) {
       throw new Error("This sign-in has been replaced. Start it again.");
     }
-    const prior = await subscription(tx, provider, person);
-    const before = prior?.sealedOn ?? [];
-    const unchanged = prior && before.some(seal => seal.fingerprint === node);
     const sealed = await seal({ tx, service }, file);
     await tx`insert into hosted_model_signins (provider, person_id, sealed, fingerprint, plan, set_ms) values (${provider}, ${person}, ${sealed}, ${print}, ${plan}, ${now})
       on conflict (team_id, provider, person_id) do update set sealed = excluded.sealed, fingerprint = excluded.fingerprint, plan = excluded.plan, set_ms = excluded.set_ms, renewing = null`;
+    const prior = await subscription(tx, provider, person, true);
+    const before = prior?.sealedOn ?? [];
+    const unchanged = prior && before.some(seal => seal.fingerprint === node);
     // A different refresh token is a new grant; a claim on a lost response for the old grant
     // must not delay it. Any late answer is fenced by the old fingerprint.
     if (provider === "openai" && !before.some((s) => s.fingerprint === node)) await tx`delete from leases where name = ${renewalLease(person)}`;
@@ -108,7 +109,7 @@ export async function grokRenewalDue(service: Service, team: string, person: str
     if (!row.renewing) return true;
     const retryAtMs = Number(row.set_ms) + GROK_RENEW_MS;
     if (retryAtMs > service.clock.now()) throw Object.assign(new Error("Grok Build is still renewing this sign-in."), { retryAtMs });
-    const held = (await subscription(tx, "xai", person))?.sealedOn ?? [];
+    const held = (await subscription(tx, "xai", person, true))?.sealedOn ?? [];
     await remove(tx, "xai", person);
     return held.map(entry => entry.machineId).filter(machine => machine !== RUNNER_ID);
   });
@@ -138,7 +139,7 @@ export async function keepGrokRenewal(service: Service, team: string, person: st
       if ((signinExpiresAt(new TextDecoder().decode(file)) ?? 0) > now) await addJob(tx, GROK_RENEW_JOB, { person, from }, 60);
       return false;
     }
-    const sub = await subscription(tx, "xai", person);
+    const sub = await subscription(tx, "xai", person, true);
     if (!sub) return false;
     await putSubscription(tx, "xai", person, { ...sub, sealedOn: [{ machineId: RUNNER_ID, fingerprint: print }] });
     await scheduleGrok(tx, person, file, now);
@@ -224,7 +225,7 @@ export async function heldAfterRenewal(tx: Tx, sealedOn: ModelSubscription["seal
  * one at once.
  */
 export async function renewedOnFleetd(tx: Tx, person: string, file: Uint8Array): Promise<void> {
-  const [sub, print] = [await subscription(tx, "openai", person), signinPrint(file, "openai")];
+  const [sub, print] = [await subscription(tx, "openai", person, true), signinPrint(file, "openai")];
   if (sub === undefined || print === undefined) return;
   await putSubscription(tx, "openai", person, { ...sub, plan: (await planOf(tx, "openai", person)) ?? sub.plan, sealedOn: await heldAfterRenewal(tx, sub.sealedOn, print) });
   if (sub.sealedOn.some((x) => x.machineId !== RUNNER_ID)) await addJob(tx, RENEW_JOB, {});

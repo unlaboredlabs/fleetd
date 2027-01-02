@@ -13,7 +13,7 @@ import { accountFromKey, accountKey, CAP_CLAUDE_ACCOUNTS, launchAccount, leadAcc
 import { offline } from "fleetd/hub/link/node_errors";
 import { ToolError } from "fleetd/shared/errors";
 import type { SessionCall } from "fleetd/shared/sessions";
-import { addJob, outsideJob, type Service, together, type Tx } from "../area.ts";
+import { addJob, eventsFirst, outsideJob, type Service, together, type Tx } from "../area.ts";
 import { roomReader } from "./account_room.ts";
 import { machineLink } from "../link/area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -34,8 +34,8 @@ const OPENAI = "openai";
 const XAI = "xai";
 const MEMBERS_USE_HUB_API = "members_use_hub_api";
 
-async function get<T>(tx: Tx, account: string): Promise<T | undefined> {
-  const [row] = await tx<{ data: T }[]>`select data from claude_accounts where account = ${account}`;
+async function get<T>(tx: Tx, account: string, lock = false): Promise<T | undefined> {
+  const [row] = await tx<{ data: T }[]>`select data from claude_accounts where account = ${account} ${lock ? tx`for update` : tx``}`;
   return row?.data;
 }
 
@@ -50,19 +50,19 @@ async function remove(tx: Tx, account: string): Promise<void> {
   await tx`delete from claude_account_copies where account = ${account}`;
 }
 
-export const hubApi = (tx: Tx) => get<ClaudeHubApi>(tx, HUB);
+export const hubApi = (tx: Tx, lock = false) => get<ClaudeHubApi>(tx, HUB, lock);
 export const putHubApi = (tx: Tx, api: ClaudeHubApi) => put(tx, HUB, api);
 export const removeHubApi = (tx: Tx) => remove(tx, HUB);
-export const geminiKey = (tx: Tx) => get<GeminiKey>(tx, GEMINI);
+export const geminiKey = (tx: Tx, lock = false) => get<GeminiKey>(tx, GEMINI, lock);
 export const putGeminiKey = (tx: Tx, key: GeminiKey) => put(tx, GEMINI, key);
 export const removeGeminiKey = (tx: Tx) => remove(tx, GEMINI);
-export const openaiKey = (tx: Tx) => get<OpenaiKey>(tx, OPENAI);
+export const openaiKey = (tx: Tx, lock = false) => get<OpenaiKey>(tx, OPENAI, lock);
 export const putOpenaiKey = (tx: Tx, key: OpenaiKey) => put(tx, OPENAI, key);
 export const removeOpenaiKey = (tx: Tx) => remove(tx, OPENAI);
-export const xaiKey = (tx: Tx) => get<XaiKey>(tx, XAI);
+export const xaiKey = (tx: Tx, lock = false) => get<XaiKey>(tx, XAI, lock);
 export const putXaiKey = (tx: Tx, key: XaiKey) => put(tx, XAI, key);
 export const removeXaiKey = (tx: Tx) => remove(tx, XAI);
-export const subscription = (tx: Tx, person: PersonId) => get<ClaudeSubscription>(tx, person);
+export const subscription = (tx: Tx, person: PersonId, lock = false) => get<ClaudeSubscription>(tx, person, lock);
 export const putSubscription = (tx: Tx, person: PersonId, s: ClaudeSubscription) => put(tx, person, s);
 export const removeSubscription = (tx: Tx, person: PersonId) => remove(tx, person);
 
@@ -245,10 +245,16 @@ type ForgetData = { account: ClaudeAccount; machines: string[] };
  * go in the removal's transaction, so nobody's work runs on it again, and the job has the nodes drop the token.
  */
 export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
+  // Take the events counter before locking vault account rows (claude_accounts, model_accounts, onepassword_tokens),
+  // matching account_stop and sign-in writers, while keeping earlier FORGETS entries (github, google, personal)
+  // before the counter.
+  await eventsFirst(tx);
   const setupNow = await setup(tx);
   for (const account of setupNow.accountsOf(personId)) {
     const key = accountKey(account);
-    const machines = setupNow.subscriptions.get(key)!.sealedOn.map(seal => seal.machineId);
+    const held = await subscription(tx, key, true);
+    if (!held) continue;
+    const machines = held.sealedOn.map(seal => seal.machineId);
     await removeSubscription(tx, key);
     await addJob(tx, FORGET_JOB, { account, machines } satisfies ForgetData);
   }
