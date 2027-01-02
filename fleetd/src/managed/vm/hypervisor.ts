@@ -79,7 +79,8 @@ export interface Vms {
   /** Ends it and removes all of it but the caller's files. At any time, also twice or for a name that isn't there. */
   stop(name: string): Promise<void>;
   list(): Promise<{ name: string; paused: boolean }[]>;
-  connect(name: string, port: number): Promise<Stream>;
+  /** `over`: nobody waits for the stream any more. */
+  connect(name: string, port: number, over?: AbortSignal): Promise<Stream>;
 }
 
 const NAME = /^[a-z0-9]{1,32}$/;
@@ -120,7 +121,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
     if (!got.ok) throw new Error(`machine ${name}: ${call}: ${got.status} ${text}`);
     return text ? JSON.parse(text) : null;
   };
-  const connect = (name: string, port: number): Promise<Stream> =>
+  const connect = (name: string, port: number, over?: AbortSignal): Promise<Stream> =>
     new Promise((resolve, reject) => {
       const socket = dial(join(at(name), "vsock"));
       let head = Buffer.alloc(0);
@@ -140,6 +141,7 @@ export function vms(opts: { dir: string; user?: { uid: number; gid: number } }):
       };
       const closed = () => reject(new Error(`machine ${name}: nothing listens on port ${port}`));
       socket.on("data", first).on("error", failed).on("close", closed);
+      over?.addEventListener("abort", () => socket.destroy(), { once: true });
       socket.write(`CONNECT ${port}\n`);
     });
   const status = async (name: string): Promise<Status> => {
