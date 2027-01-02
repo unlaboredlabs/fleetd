@@ -117,6 +117,25 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       expect([has.filter((path) => path.startsWith("src/other/")).length, has.includes(".key"), has.some((path) => path.startsWith("data/"))]).toEqual([10_001, true, false]);
     }, 60_000);
 
+    test("another repository with a file over the limit of one file stays and is named, also when the file grew late", async () => {
+      const at = await homely("true", null);
+      await at.place.close();
+      await at.open({ ...at.options, fileMost: 1 << 20 });
+      at.join();
+      const big = `${HOME}/src/big`, late = `${HOME}/src/late`;
+      const made = "mkdir src/big src/late; truncate -s 2M src/big/disk; echo b > src/big/note; echo l > src/late/note";
+      const grows = "(sleep 0.6; truncate -s 2M src/late/disk) </dev/null >/dev/null 2>&1 &";
+      expect(await at.run("1.1", `${made}; ${grows}`)).toEqual({ stays: [big], said: `fleetd: ${HOME} stays: ${big}\n` });
+      expect(at.has()).toEqual(["src/late/note"]);
+      await waitFor(() => at.at.op("1.1").home, 5_000, "the command's last file");
+      const gate = at.at.keeper.gate(false, true);
+      await waitFor(() => at.at.keeper.gated.has(gate), 5_000, "the gate");
+      expect([at.at.keeper.gatedStays, at.has()]).toEqual([[big, late], []]);
+      // Once they are small, both go whole.
+      expect(await at.run("1.2", "truncate -s 1 src/big/disk src/late/disk")).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(["src/big/disk", "src/big/note", "src/late/disk", "src/late/note"]);
+    });
+
     test("goes both ways with its rights and links, beside the bot's folder and not through it", async () => {
       const at = await homely();
       at.join();
