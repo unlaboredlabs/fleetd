@@ -3,7 +3,7 @@
 // key by itself without starting anything, and every bot stopped on it goes on once when it answers. Two instances run
 // everything; the write queue, the launch and the machine's link are fakes that record what they were asked.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import type { ClaudeTest } from "fleetd/contracts";
+import type { ClaudeTest, PersonId } from "fleetd/contracts";
 import { CAP_ACCOUNT_SLOTS, CAP_CLAUDE_ACCOUNTS, CAP_CODEX, CAP_KEY_FALLBACK, CAP_MODEL_TURN_ACCOUNT, CAP_OPENAI_KEY_TEST, CAP_TURN_ACCOUNT, CAP_XAI_KEY_TEST } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { Tx } from "../../src/area.ts";
@@ -21,7 +21,8 @@ import { executors } from "../../src/tasks/executor/index.ts";
 import { hold, limitHit } from "../../src/tasks/usage/usage.ts";
 import { LOOK_JOB, type RowStop, tested, waitsWords } from "../../src/vault/account_stop.ts";
 import { directTurn } from "../../src/vault/turn_account.ts";
-import { project, type TestDb, team, stopCluster, startPair, whole } from "../harness.ts";
+import { byPerson, viewing } from "../../src/viewer.ts";
+import { limitBot, project, type TestDb, team, stopCluster, startPair, whole } from "../harness.ts";
 import { settleLeadChecks } from "./turn.ts";
 
 const START = Date.UTC(2031, 4, 6, 7, 8, 9);
@@ -291,6 +292,16 @@ test("a person's Test that passes, or a new key saved, brings a revoked key's bo
   await settle();
   expect(b.told()).toHaveLength(2);
   expect((await b.state()).needsYou).toBe(false);
+});
+
+test("a key that works again brings back a limited bot too, when whoever saved it isn't on that bot", async () => {
+  const [open, limited] = [await bot("shop"), await bot("hr")];
+  for (const b of [open, limited]) await b.turn("thread.failed", REVOKED);
+  await limitBot(db, t, limited.r, []);
+  expect(await inTx((tx) => tested(tx, "hub", { at: iso(now), machineId: RUNNER_ID, ok: true }))).toBe(true);
+  await viewing(byPerson("p_memberbb" as PersonId), () => signedInAgain({ service: one.service, team: t, clock }));
+  await settle();
+  expect([open.told().length, limited.told().length]).toEqual([1, 1]);
 });
 
 test("a person's own sign-in refused waits on that person alone, and isn't looked at; signed in again during the turn, it goes on", async () => {

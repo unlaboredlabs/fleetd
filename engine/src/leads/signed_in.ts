@@ -10,6 +10,7 @@ import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { eventsFirst, failure, type Service, type Tx } from "../area.ts";
 import { stopOf, takeStop } from "../chat/activity.ts";
 import { saidStop, state, tellState } from "../chat/messages.ts";
+import { forEveryBot } from "../hidden.ts";
 import { stoppedOn, waitsOnStop } from "../vault/account_stop.ts";
 import type { StoredLead } from "./lead_wakes.ts";
 import { leadEnd, leadsList, threadEnds, wakeLead } from "./lead_wakes.ts";
@@ -33,7 +34,10 @@ export async function signedOut(tx: Tx, lead: StoredLead): Promise<boolean> {
  * Every lead stopped on an account that takes work again carries on, each stop once, and what waits for a model on
  * fleetd's computers looks again, once `tx` commits. `account`: only what stopped on that one, just seen to answer.
  */
-export async function wakeSignedOut(tx: Tx, clock: Clock, account?: string): Promise<void> {
+export const wakeSignedOut = (tx: Tx, clock: Clock, account?: string): Promise<void> =>
+  forEveryBot(tx, "an account that works again is every bot's that runs on it", () => wakeStopped(tx, clock, account));
+
+async function wakeStopped(tx: Tx, clock: Clock, account?: string): Promise<void> {
   for (const lead of await leadsList(tx)) {
     const r = lead.projectRef;
     const stop = await stopOf(tx, r);

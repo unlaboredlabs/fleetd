@@ -4,7 +4,7 @@
 // Most workspaces limit no bot, so the text is then `{}` for everyone: `NOTHING`, and nothing here is asked again.
 import type { ProjectRef } from "fleetd/contracts";
 import type { Tx } from "./db.ts";
-import { botKey, type Viewer, viewerText } from "./viewer.ts";
+import { botKey, bySystem, type Viewer, viewerText, viewing } from "./viewer.ts";
 
 /** `text` is the database's own (its keys in one order), so two of the same bots are the same text. */
 export type Hidden = { readonly text: string; readonly bots: ReadonlySet<string> };
@@ -43,7 +43,7 @@ export async function hiddenFrom(tx: Tx, viewers: readonly Viewer[]): Promise<(v
 }
 
 /**
- * Runs `work` in `tx` with no bot hidden, then hides them again: only for finding whose something is, to leave it out.
+ * Runs `work` in `tx` with no bot hidden, then hides them again: for finding whose something is, to leave it out, and `forEveryBot`.
  * Nothing else may be sent on `tx` meanwhile. When `work` fails, so has the transaction, or its savepoint, and the
  * setting with it.
  */
@@ -52,6 +52,15 @@ export async function seeingAll<T>(tx: Tx, hidden: Hidden, work: () => Promise<T
   const found = await work();
   await tx`select set_config('fleetd.hidden', ${hidden.text}, true)`;
   return found;
+}
+
+/**
+ * Runs `work` in `tx` for every bot, whoever set it off: what one person or bot changed for all of them, told to each.
+ * Nothing it finds is for its asker. `why`: as `bySystem`'s.
+ */
+export async function forEveryBot<T>(tx: Tx, why: string, work: () => Promise<T>): Promise<T> {
+  const hidden = await hiddenHere(tx);
+  return hidden === NOTHING ? await work() : await viewing(bySystem(why), () => seeingAll(tx, hidden, work));
 }
 
 /** In SQL: that this transaction's viewer sees the bot of the two columns (or values) `machine` and `project`. */
