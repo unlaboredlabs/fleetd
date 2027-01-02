@@ -132,45 +132,56 @@ test("a pull request tested right after a merge takes what main's run of that me
   expect(await holds(github([...all, { id: 5, name: "passes-main-4", run: 10, of: OWN, store: red }], {}, [10]))).toEqual([true, false, false]);
 });
 
-test("a failure in one of main's runs that still go always counts, and a pass there only when all of them were read whole", async () => {
-  const now = tree({ a: "1", b: "1" });
-  const store = (name: string, passed: boolean) => {
+test("a plan takes all main's runs that still go have, or plans as if they weren't there", async () => {
+  const [now, before] = [tree({ a: "1", b: "1", c: "1" }), tree({ a: "2", b: "2", c: "2" })];
+  const store = (...each: [string, boolean, Tree?][]) => {
     const one = Store.empty();
-    one.add(result(name, now, [name[0]!], passed), 1);
+    for (const [name, passed, at = now] of each) one.add(result(name, at, [name[0]!], passed), 1);
     return one;
   };
   const main = (id: number, run: number, one: Store) => ({ id, name: `passes-main-${id}`, run, of: OWN, store: one });
-  // Pull request 7 passed a and b before.
-  const pull = [{ id: 1, name: "passes-7-0", run: 8, of: OWN, store: store("a.test.ts", true).merge(store("b.test.ts", true)) }];
-  const holds = async (all: Parameters<typeof github>[0], going: number[], { pulls = [7], broken = "none", ended = [] as number[] } = {}) => {
-    const { api } = github(all, {}, going);
+  // The pull request passed a and failed b. Main's runs failed a, each on another version of it, and passed b and c.
+  const pull = { id: 1, name: "passes-7-0", run: 8, of: OWN, store: store(["a.test.ts", true], ["b.test.ts", false]) };
+  const theirs = [main(2, 11, store(["a.test.ts", false, before], ["c.test.ts", true])), main(3, 10, store(["a.test.ts", false], ["b.test.ts", true]))];
+  const holds = async (going: number[], { answer = (_: string): Response | undefined => undefined, spare = undefined as number | undefined, all = [pull, ...theirs], runs = {}, kept = Store.empty() } = {}) => {
+    const { api } = github(all, runs, going);
+    const paths: string[] = [];
     const asked: Api = async (path) => {
-      if (path.endsWith(broken)) return new Response("", { status: 429 });
-      const answer = await api(path);
-      if (ended.length === 0 || !path.startsWith("/actions/workflows/")) return answer;
-      const { workflow_runs } = (await answer.json()) as { workflow_runs: object[] };
-      return Response.json({ workflow_runs: [...ended.map((id) => ({ id, status: "completed", updated_at: new Date().toISOString() })), ...workflow_runs] });
+      paths.push(path);
+      const its = answer(path) ?? (await api(path));
+      if (spare !== undefined) its.headers.set("x-ratelimit-remaining", `${spare}`);
+      return its;
     };
-    const found = (await adopted(asked, pulls, 20, false)).settle();
-    return ["a.test.ts", "b.test.ts"].map((name) => found.holds(name, "s", now));
+    const found = kept.merge(await adopted(asked, [7], 20, false)).settle();
+    return { holds: ["a.test.ts", "b.test.ts", "c.test.ts"].map((name) => found.holds(name, "s", now)), paths };
   };
-  using _ = spyOn(console, "log").mockImplementation(() => {});
-  const [passes, fails, other] = [store("a.test.ts", true), store("a.test.ts", false), store("b.test.ts", true)];
-  expect(await holds([main(2, 11, passes), main(3, 10, other)], [11, 10], { pulls: [] })).toEqual([true, true]);
-  // The third, oldest run's failure.
-  expect(await holds([main(2, 11, passes), main(3, 10, fails)], [12, 11, 10], { pulls: [] })).toEqual([false, false]);
-  // A failure beside another run that can't be read, its own result or whether it counts, and beside another part of its own run.
-  const beside = [...pull, main(2, 11, other), main(3, 10, fails)];
-  expect(await holds(beside, [11, 10], { broken: "/2/zip" })).toEqual([false, true]);
-  expect(await holds(beside, [11, 10], { broken: "/runs/11/attempts/1" })).toEqual([false, true]);
-  expect(await holds([...pull, main(2, 10, other), main(3, 10, fails)], [10], { broken: "/2/zip" })).toEqual([false, true]);
-  // A pass beside what can't be read, and beside a sixth run nobody looks at; the failures of the five count still.
-  expect(await holds([main(2, 11, passes), main(3, 10, other)], [11, 10], { pulls: [], broken: "/3/zip" })).toEqual([false, false]);
-  const six = [15, 14, 13, 12, 11, 10];
-  expect(await holds([main(2, 15, passes), main(3, 10, fails)], six, { pulls: [] })).toEqual([false, false]);
-  expect(await holds([...pull, main(2, 11, fails)], six)).toEqual([false, true]);
-  // One that ended a moment ago may be too new for what main kept.
-  expect(await holds([...pull, main(3, 10, fails)], [], { ended: [10] })).toEqual([false, true]);
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  using _ = log;
+  const without = [true, false, false];
+  expect((await holds([])).holds).toEqual(without);
+  expect((await holds([11, 10])).holds).toEqual([false, false, true]);
+  expect((await holds([11, 10], { spare: 300 })).holds).toEqual([false, false, true]);
+  expect(log).not.toHaveBeenCalled();
+
+  const busy = (end: string) => ({ answer: (path: string) => (path.endsWith(end) ? new Response("", { status: 429 }) : undefined) });
+  for (const end of ["/2/zip", "/3/zip", "/runs/11/attempts/1", "/runs/10/artifacts?per_page=100", "&event=push&per_page=100"]) expect((await holds([11, 10], busy(end))).holds).toEqual(without);
+  expect((await holds([15, 14, 13, 12, 11, 10])).holds).toEqual(without);
+  expect((await holds([14, 13, 12, 11, 10])).holds).toEqual([false, false, true]);
+  expect((await holds([11, 10], { runs: { 11: { conclusion: "cancelled" } } })).holds).toEqual(without);
+  log.mockClear();
+  const few = await holds([11, 10], { spare: 299 });
+  expect(few.holds).toEqual(without);
+  expect(few.paths.filter((path) => !path.includes("passes-7-") && !path.includes("/runs/8/") && !path.endsWith("/1/zip"))).toEqual([]);
+  expect(log.mock.calls).toEqual([["main's runs that still go: not read with 299 requests left this hour"]]);
+
+  // Read after all of the pull request's own.
+  const { paths } = await holds([11, 10]);
+  expect(paths.findIndex((path) => path.includes("/workflows/"))).toBe(paths.findIndex((path) => path.endsWith("/1/zip")) + 1);
+
+  // However many other failures they bring, one main kept on these inputs still counts.
+  const kept = store(["a.test.ts", false], ...[2, 3, 4, 5].map((i): [string, boolean, Tree] => ["a.test.ts", false, tree({ a: `${i}` })]));
+  const more = main(2, 11, store(...[6, 7, 8].map((i): [string, boolean, Tree] => ["a.test.ts", false, tree({ a: `${i}` })]), ["c.test.ts", true]));
+  expect((await holds([11], { all: [pull, more], kept })).holds).toEqual([false, false, true]);
 });
 
 test("a push to main asks for the pull requests its commits' subjects name, a batch for the ones in it", () => {
@@ -236,6 +247,11 @@ test("a failure on the same inputs keeps a test running, however many passes fol
   for (let i = 0; i < 9; i++) store.add(result("a.test.ts", tree({ a: `${i}` }), ["a"]), 1);
   expect(store.holds("a.test.ts", "s", tree({ a: "8" }))).toBe(true);
   expect(store.holds("a.test.ts", "s", now)).toBe(false);
+  // Other failures don't push it out either, until main drops all but the newest five.
+  for (const i of [11, 12, 13, 14, 15]) store.add(result("a.test.ts", tree({ a: `${i}` }), ["a"], false), 1);
+  store.add(result("a.test.ts", now, ["a"]), 1);
+  expect(store.holds("a.test.ts", "s", now)).toBe(false);
+  expect([store.size, store.tidy(2, () => true).size]).toEqual([4 + 6, 4 + 5]);
 });
 
 test("a pass on a newer runner image counts on an older one, never the other way round, and a failure on either counts on both", () => {

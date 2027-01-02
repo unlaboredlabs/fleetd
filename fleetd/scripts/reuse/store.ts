@@ -28,8 +28,10 @@ type Data = {
 
 /** Bumped when a kept result no longer means what it did. */
 const VERSION = 2;
-/** How many passes are kept for a test, and how many failures: a revert, or two pull requests side by side, find theirs again. */
+/** How many passes are kept for a test: a revert, or two pull requests side by side, find theirs again. */
 const EACH = 4;
+/** How many of its failures main keeps, the newest. */
+const FAILURES = 5;
 /** A setting no run used for this long is dropped, a runner image that is gone, and a job's result as old. */
 const SETTING_MS = 14 * 24 * 60 * 60_000;
 
@@ -95,9 +97,8 @@ export class Store {
     const all = (this.data.results[setting] ??= {});
     const entry: [string, number[], 0 | 1] = [hash, this.steps(inputs), passed ? 1 : 0];
     const others = (all[test] ?? []).filter(([other, , was]) => other !== hash || was !== entry[2]);
-    // A failure is never pushed out by passes: what it says about its inputs stays true.
-    const failures = others.filter(([, , was]) => was === 0).slice(0, EACH);
-    all[test] = [entry, ...others.filter(([, , was]) => was === 1).slice(0, EACH - 1), ...failures];
+    // A failure is never pushed out, by passes or by other failures: what it says about its inputs stays true. Only `tidy` drops the oldest.
+    all[test] = [entry, ...others.filter(([, , was]) => was === 1).slice(0, EACH - 1), ...others.filter(([, , was]) => was === 0)];
   }
 
   /** Notes that `test` failed and nothing shows on which inputs: until it runs again, any pass of it may be on the same. */
@@ -151,12 +152,16 @@ export class Store {
     return this;
   }
 
-  /** What a later run can use of this: no setting unused for long, no test file that `has` says is gone, no name only they used. */
+  /** What a later run can use of this: no setting unused for long, no test file that `has` says is gone, no old failure past the newest few, no name only they used. */
   tidy(nowMs: number, has: (test: string) => boolean): Store {
     const { results, at, times, jobs } = this.data;
     const live = Object.entries(results).filter(([setting]) => nowMs - at[setting]! <= SETTING_MS);
     const only = <T>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([test]) => has(test)));
-    const data = { ...this.data, times: only(times), results: Object.fromEntries(live.map(([setting, tests]) => [setting, only(tests)])),
+    const few = (tests: Results[string]) => Object.fromEntries(Object.entries(only(tests)).map(([test, each]) => {
+      const old = new Set(each.filter(([, , was]) => was === 0).slice(FAILURES));
+      return [test, each.filter((result) => !old.has(result))];
+    }));
+    const data = { ...this.data, times: only(times), results: Object.fromEntries(live.map(([setting, tests]) => [setting, few(tests)])),
       jobs: Object.fromEntries(Object.entries(jobs).filter(([, [when]]) => nowMs - when <= SETTING_MS)) };
     return Store.empty().merge(new Store(data));
   }

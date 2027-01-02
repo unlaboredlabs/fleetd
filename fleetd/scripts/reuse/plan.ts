@@ -101,16 +101,28 @@ export function from(event: Event): number[] {
 /** Whether a fork's code asks. The cache a pull request reads is one its own earlier code could write, so there every test runs. */
 export const forks = ({ pull_request: pull }: Event): boolean => pull !== undefined && pull.head.repo?.id !== pull.base.repo?.id;
 
-/** Everything the runs of `pulls` left, and main's that still go but run `run` (`jobs`: how their whole jobs ended alone); what can't be read is as
- * what left nothing. */
+/** How many requests of GitHub's hour must be left to read main's runs too: they never take those a run's own results need. */
+const SPARE = 300;
+
+/** Everything the runs of `pulls` left (`jobs`: how their whole jobs ended alone); one that can't be read is as one that left nothing. Then what
+ * main's runs that still go have, but run `run`'s. */
 export async function adopted(api: Api, pulls: number[], run: number, jobs: boolean): Promise<Store> {
   const store = Store.empty();
   const none = (of: string) => (error: unknown) => void console.log(`${of}: ${error instanceof Error ? error.message : error}`);
-  const found = await Promise.all([
-    underway(api, run, jobs).catch(none("main's runs")),
-    ...pulls.slice(0, 20).map((number) => adopt(api, number, jobs).then((one) => one?.store, none(`#${number}`))),
-  ]);
-  for (const one of found) if (one) store.merge(one);
+  const last = { spare: null as string | null };
+  const asked: Api = async (path) => {
+    const answer = await api(path);
+    last.spare = answer.headers.get("x-ratelimit-remaining");
+    return answer;
+  };
+  const found = await Promise.all(pulls.slice(0, 20).map((number) => adopt(asked, number, jobs).catch(none(`#${number}`))));
+  for (const one of found) if (one) store.merge(one.store);
+  try {
+    if (last.spare !== null && Number(last.spare) < SPARE) throw new Error(`not read with ${last.spare} requests left this hour`);
+    store.merge(await underway(api, run, jobs));
+  } catch (error) {
+    none("main's runs that still go")(error);
+  }
   return store;
 }
 
