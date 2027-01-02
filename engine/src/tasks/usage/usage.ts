@@ -27,11 +27,10 @@ import { loginKey, type MachineUsage, onCheck, type Owner, type ParkedThread, ty
 import type { Clock } from "fleetd/shared/clock";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, append, type NewEvent, numberOf, perInstance, type Run, type Service, type Tx } from "../../area.ts";
-import { hiddenHere, NOTHING, seeingAll } from "../../hidden.ts";
+import { forEveryBot } from "../../hidden.ts";
 import { outageWait } from "../../projects/outage.ts";
 import { endpointKey } from "../../projects/connections.ts";
 import { isAccountStop, ranOn } from "../../vault/account_stop.ts";
-import { bySystem, viewing } from "../../viewer.ts";
 import { sendRunId } from "../executor/run_id.ts";
 import { FOLLOW, RETRY_SECONDS, retryDue } from "../tasks.ts";
 import { continueId, continues } from "./port.ts";
@@ -307,9 +306,7 @@ async function pump(op: Op): Promise<void> {
  * wasn't would be dropped from it for good.
  */
 async function withState<T>(run: Run, work: (op: Op) => Promise<T>): Promise<T> {
-  const hidden = await hiddenHere(run.tx);
-  if (hidden === NOTHING) return await withEvery(run, work);
-  return await viewing(bySystem("a login's pause holds every bot that runs on it"), () => seeingAll(run.tx, hidden, () => withEvery(run, work)));
+  return await forEveryBot(run.tx, "a login's pause holds every bot that runs on it", () => withEvery(run, work));
 }
 
 async function withEvery<T>(run: Run, work: (op: Op) => Promise<T>): Promise<T> {

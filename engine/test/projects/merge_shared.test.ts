@@ -4,7 +4,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ProjectSettingsSetOutput } from "fleetd/contracts";
 import type { Instance } from "../../src/instance.ts";
-import { key, mcpClient, project, type TestDb, team, stopCluster, startTeamPair } from "../harness.ts";
+import { leadCalls } from "../../src/projects/calls.ts";
+import type { Seams } from "../../src/projects/seams.ts";
+import { mergeModeOf } from "../../src/projects/store.ts";
+import { verifying } from "../../src/train/lanes.ts";
+import { byBot, bySystem, viewing } from "../../src/viewer.ts";
+import { key, limitBot, mcpClient, project, type TestDb, team, stopCluster, startTeamPair } from "../harness.ts";
+import { turn as leadTurn } from "../leads/turn.ts";
 
 const clock = { now: () => Date.UTC(2031, 4, 6, 7, 8, 9) };
 
@@ -42,6 +48,8 @@ beforeAll(async () => {
 afterAll(() => stopCluster(db, one, two));
 
 const mode = async (p: string) => (await db.admin<{ merge_mode: string | null }[]>`select merge_mode from project_settings where team_id = ${a} and project_id = ${p}`)[0]?.merge_mode ?? null;
+/** Whether the repo's one train merges first, then verifies. */
+const trainVerifies = () => viewing(bySystem("the test looks at the train"), () => one.service.db.transaction(a, (tx) => verifying(tx, { mergeMode: mergeModeOf }, "acme/shop")));
 const told = async () => (await db.admin<{ summary: string }[]>`select data ->> 'summary' as summary from events where team_id = ${a} and type = 'project.settings' order by seq`).map((e) => e.summary);
 
 test("a person's pick of how it merges sets every bot sharing the repo, and tells each", async () => {
@@ -54,3 +62,44 @@ test("a person's pick of how it merges sets every bot sharing the repo, and tell
   expect([await mode("app"), await mode("web")]).toEqual([null, null]);
 });
 
+test("a limited bot sharing the repo goes the same way, and whoever set it, not on that bot, learns nothing of it", async () => {
+  await project(db, a, "m1", "pay");
+  await repo("pay", "shop", "pay", SHOP);
+  await limitBot(db, a, at("pay"), []);
+  // The repo's train is bound to the limited bot, and goes by its setting.
+  await db.admin`insert into trains (team_id, repo, machine_id, project_id, watch_since_ms) values (${a}, 'acme/shop', 'm1', 'pay', 0)`;
+  const before = (await told()).length;
+  const cursor = (await db.admin<{ seq: number }[]>`select coalesce(max(seq), 0)::int as seq from events where team_id = ${a}`)[0]!.seq;
+  const set = await person.call<ProjectSettingsSetOutput>("project_settings_set", { ...at("web"), mergeMode: "verify_after" });
+  expect([await mode("web"), await mode("app"), await mode("pay")]).toEqual(["verify_after", "verify_after", "verify_after"]);
+  expect(await trainVerifies()).toBe(true);
+  expect((await told()).slice(before).sort()).toEqual(["app", "pay", "web"].map((bot) => `${bot}'s PRs merge, then verify now`));
+  expect(set.settings.mergeShared).toEqual({ bots: ["app"], mode: "verify_after" });
+  const seen = JSON.stringify([set, await person.call("events_wait", { cursor, timeoutSec: 1 })]);
+  expect(seen).toContain("web's PRs merge, then verify now");
+  expect(seen).not.toContain("pay");
+});
+
+test("a lead making it stricter reaches the limited bot sharing the repo, and its train", async () => {
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${a}, 'p_ada', 'Ada', 'admin', 1)`;
+  await db.admin`insert into leads (team_id, machine_id, project_id, thread_id, started_at, session_generation) values (${a}, 'm1', 'web', 'lead-thread', '', 0)`;
+  await one.service.db.transaction(a, (tx) => leadTurn(tx, at("web"), "lead-thread", { kind: "steer", personId: "p_ada" }));
+  const lead = { threadId: "lead-thread", projectRef: at("web"), by: "lead:m1/web", agent: { kind: "lead" as const } };
+  const setup = leadCalls({} as Seams).project_setup!;
+  const payVerifies = () => db.admin`insert into project_settings (team_id, machine_id, project_id, merge_mode) values (${a}, 'm1', 'pay', 'verify_after')
+    on conflict (team_id, machine_id, project_id) do update set merge_mode = excluded.merge_mode`;
+  await payVerifies();
+  expect(await trainVerifies()).toBe(true);
+  const stricter = () => viewing(byBot(at("web")), () => setup(one.service, a, lead, { op: "project_setup", mergeMode: "test_first" } as never));
+  const answer = await stricter();
+  expect([await mode("web"), await mode("app"), await mode("pay")]).toEqual([null, null, null]);
+  expect(await trainVerifies()).toBe(false);
+  expect(JSON.stringify(answer)).not.toContain("pay");
+  // Sent again, the lead's refusal and the person's answer are the same whether or not the limited bot differs.
+  const picks = () => person.call<ProjectSettingsSetOutput>("project_settings_set", { ...at("web"), mergeMode: "test_first" });
+  const again = async () => [await stricter().catch(String), await picks()];
+  const same = await again();
+  expect(same[0]).toContain("Nothing to make stricter");
+  await payVerifies();
+  expect(await again()).toEqual(same);
+});

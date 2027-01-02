@@ -12,6 +12,7 @@ import type { Service, Tx } from "../area.ts";
 import { closeConnects, state, tellState } from "../chat/messages.ts";
 import { ports as chatPorts } from "../chat/ports.ts";
 import { type InstallRow, installRows, reachedBy } from "../github/app.ts";
+import { forEveryBot } from "../hidden.ts";
 import { bots, every, serversFor, serversIn } from "../mcp_servers/store.ts";
 import { repos } from "../projects/store.ts";
 import { wakeLead } from "./lead_wakes.ts";
@@ -49,6 +50,8 @@ export async function connectsLanded(tx: Tx, service: Service, r: ProjectRef, { 
 
 /** A server changed or was signed in to, or GitHub reaches something new: every bot's open Connect cards for what it has now. */
 export async function settleEveryBot(tx: Tx, service: Service): Promise<void> {
-  const [all, installs] = [await every(tx), await installRows(tx)];
-  for (const r of await bots(tx)) await settle(tx, service, r, serversIn(all, r), installs);
+  await forEveryBot(tx, "a service connected is every bot's that waits for it", async () => {
+    const [all, installs] = [await every(tx), await installRows(tx)];
+    for (const r of await bots(tx)) await settle(tx, service, r, serversIn(all, r), installs);
+  });
 }

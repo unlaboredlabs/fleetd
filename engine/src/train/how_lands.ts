@@ -16,6 +16,7 @@ import { RULES_HELD } from "fleetd/hub/train/notes";
 import { ToolError } from "fleetd/shared/errors";
 import { isOwn, repoOfKey } from "fleetd/shared/git_host";
 import { append, type Caller, isHuman, perInstance, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { onGithub } from "../hosts/index.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import type { LandingReads } from "./how_lands_reads.ts";
@@ -178,10 +179,12 @@ export async function setLanding(service: Service, team: string, caller: Caller,
       on conflict (team_id, repo) do update set how = excluded.how, set_by = excluded.set_by, set_ms = excluded.set_ms where repo_landing.how <> excluded.how returning 1`;
     if (changed.length === 0) return;
     const summary = how === "fleetd" ? `${repo}'s changes land without pull requests now` : `${repo}'s changes land through pull requests now`;
-    for (const bot of await botsWith(tx, repo)) {
-      await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: bot.machineId, projectId: bot.projectId, summary, data: { repo, how } });
-      await wakeLead(tx, service.clock, bot, { kind: "line", line: "quiet", text: `${caller.name} set How changes land for ${repo}: ${landingNext(repo, how)}` });
-    }
+    await forEveryBot(tx, "how a repo's changes land is every bot's that has it", async () => {
+      for (const bot of await botsWith(tx, repo)) {
+        await append(tx, service.clock, { at: isoMs(service.clock.now()), type: "project.settings", machineId: bot.machineId, projectId: bot.projectId, summary, data: { repo, how } });
+        await wakeLead(tx, service.clock, bot, { kind: "line", line: "quiet", text: `${caller.name} set How changes land for ${repo}: ${landingNext(repo, how)}` });
+      }
+    });
   });
   return landingNext(repo, how);
 }

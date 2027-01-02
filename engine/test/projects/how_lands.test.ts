@@ -7,7 +7,7 @@ import type { ProjectSettings, RepoLanding } from "fleetd/contracts";
 import type { LandingFacts } from "fleetd/hub/train/how_lands";
 import type { Instance } from "../../src/instance.ts";
 import { choice, howLands, KEPT_MS } from "../../src/train/how_lands.ts";
-import { key, mcpClient, project, type TestDb, stopCluster, startTeamPair } from "../harness.ts";
+import { key, limitBot, mcpClient, project, type TestDb, stopCluster, startTeamPair } from "../harness.ts";
 import { until } from "../link/fixtures.ts";
 
 let ms = Date.UTC(2031, 4, 6, 7, 8, 9);
@@ -121,6 +121,19 @@ test("an admin's choice holds for the one repo and every live bot with it, each 
   facts = new Error("down");
   expect((await set(ada, "app", "acme/shop", "pull_requests")).next).toBe("New changes of acme/shop land through pull requests from now on. Those under way end as they began.");
   expect(await kept("acme/shop")).toBe("pull_requests");
+});
+
+test("a limited bot with the repo is told too, and whoever set it, not on that bot, isn't shown it", async () => {
+  await limitBot(db, a, at("app"), []);
+  try {
+    const done = await set(ada, "web", "acme/shop", "fleetd");
+    expect(done.settings!.landing![0]!.sharedWith).toBeUndefined();
+    // A look at web's other repo may end meanwhile, with a line of its own.
+    const shop = (await told()).filter((line) => line.includes("acme/shop"));
+    expect(shop.sort()).toEqual(["app: acme/shop's changes land without pull requests now", "web: acme/shop's changes land without pull requests now"]);
+  } finally {
+    await limitBot(db, a, at("app"));
+  }
 });
 
 test("nobody but an owner or admin in person sets it", async () => {
