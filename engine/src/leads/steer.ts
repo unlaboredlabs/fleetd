@@ -452,14 +452,16 @@ async function cancelled(tx: Tx, clock: Clock, task: Task, pending: string[]): P
   // If the follower wrote the cancel, only read the latest receipts for the stop reply.
   const reporting = task.state === "cancelled";
   const unsent = reporting ? undefined : await stopSteerWrites(tx, task.workstreamId, task.taskId);
-  const rows = await tx<{ data: Steer; rides_with: string | null }[]>`select data, rides_with from steers
+  const rows = await tx<{ data: Steer; hub_held: boolean; rides_with: string | null }[]>`select data, held = 1 as hub_held, rides_with from steers
     where workstream_id = ${task.workstreamId} and task_id = ${task.taskId} and (stage = 'queued' or n = any(${tx.array(pending, "int8")})) order by n for update`;
   const lines: string[] = [];
   const waiting: string[] = [];
-  for (const { data, rides_with } of rows) {
+  for (const { data, hub_held, rides_with } of rows) {
     let steer = data;
     if (steer.stage === "queued") {
-      if (unsent && (steer.held || unsent.has(rides_with ? `S${rides_with}` : steer.id))) {
+      // The node's recovery hold stays visible until its receipt arrives, even after the next run starts.
+      const stillHeld = hub_held || (task.state === "queued" && steer.held);
+      if (unsent && (stillHeld || unsent.has(rides_with ? `S${rides_with}` : steer.id))) {
         await tx`update steers set held = 0 where n = ${steerN(steer.id)!}`;
         steer = await drop(tx, clock, steer, `${task.taskId} was cancelled.`);
       } else {
@@ -779,6 +781,7 @@ export async function sweep({ tx, clock, service }: Run): Promise<void> {
     and exists (select 1 from tasks t where t.n = substr(s.task_id, 2)::bigint and t.state = 'cancelled') order by n for update`;
   for (const { data } of stopped) {
     const done: Steer = { ...data, stage: "failed", detail: UNKNOWN_DELIVERY };
+    delete done.held;
     await put(tx, done, undefined, undefined, true);
     await emit(tx, clock, done, "steer.failed");
     await tellStopped(tx, clock, done);

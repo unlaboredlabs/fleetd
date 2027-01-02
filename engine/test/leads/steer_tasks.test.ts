@@ -458,6 +458,33 @@ test("no receipt a minute after stop means unknown even on a busy thread, and la
   expect(started).toEqual([taskId]);
 });
 
+test("stop during recovery accepts a node's late delivery and a linked OpenAI reply after an unconfirmed start", async () => {
+  const { taskId, ids, receipt } = await waking(38, 2);
+  const delayed = ids[0]!, replying = ids[1]!;
+  await as(a, tx => tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data)
+    values ('m1', 't38', 'p1', '', '{"status":"running","model":"openai/gpt-6.3-astra"}')`);
+  const runId = (await steerOf(replying))!.data.runId;
+  const at = new Date(clock.ms).toISOString();
+  const says = (steerId: string, stage: "queued" | "delivered" | "acknowledged") =>
+    two.service.db.transaction(a, async tx => executors(two.service).sinks.steer!(tx, "m1", {
+      steerId, sessionId: "t38", runId, at, stage, ...(stage === "queued" ? { heldForRecovery: true } : {}),
+    }));
+  for (const id of ids) await says(id, "queued");
+  await says(replying, "delivered");
+  expect(await steerOf(replying)).toMatchObject({ held: "0", data: { held: true, stage: "queued" } });
+  using _stop = spyOn(executors(one.service), "call").mockResolvedValue({ kind: "done" });
+  expect((await stopTask(taskId)).next).toContain(`${delayed}, ${replying} were still on the way`);
+  await says(replying, "acknowledged");
+  expect((await steerOf(replying))?.data.stage).toBe("acknowledged");
+  clock.ms += 60_000;
+  await two.service.db.transaction(a, tx => sweep({ tx, team: a, clock, service: two.service }));
+  const timedOut = (await steerOf(delayed))!.data;
+  expect(timedOut.detail).toContain("unknown");
+  expect(timedOut.held).toBeUndefined();
+  await receipt(delayed, "delivered");
+  expect((await steerOf(delayed))?.data.stage).toBe("delivered");
+});
+
 test("stop leaves delivered input alone and removes later writes before they go out", async () => {
   const { taskId, ids, receipt } = await waking(35);
   const first = ids[0]!;
