@@ -1079,7 +1079,9 @@ export class Place {
     const { own } = this.#state.meta;
     const tools = !!this.#large || this.#files.pending;
     asked.toldTools = tools;
-    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(tools && { tools: true }) });
+    // A file can have grown too large after the last command's end, which is then told by nobody else.
+    const stays = !incomplete && this.options.fileMost ? this.#files.stays() : undefined;
+    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(stays && { stays }), ...(tools && { tools: true }) });
     asked.wake();
   }
 

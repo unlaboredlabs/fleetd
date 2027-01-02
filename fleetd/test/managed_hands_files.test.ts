@@ -1,15 +1,14 @@
-import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { describe, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { Place } from "../src/managed/hands/place.ts";
-import { answer } from "../src/shared/managed/files.ts";
-import { keeperward, type Placeward } from "../src/shared/managed/operation.ts";
+import { Tree } from "../src/managed/hands/tree.ts";
+import { answer, type Entry } from "../src/shared/managed/files.ts";
+import { type End, keeperward, type Placeward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { link } from "./fake-managed.ts";
 import { tree } from "./hands-copy.ts";
 import { tempHome, waitFor } from "./helpers.ts";
-import { done, useCgroup, setup } from "./managed_hands_kit.ts";
+import { done, OK, useCgroup, setup } from "./managed_hands_kit.ts";
 
 describe.skipIf(!useCgroup())("a place where commands run", () => {
   test("the end of a command that wasn't run comes after all of the files that are the reason", async () => {
@@ -296,16 +295,30 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
 
   test("holds none of a command's files back, however much they are together", async () => {
     const at = await setup();
-    // No lot arrives, as the record here would hold all of it in memory. What was held back is in the place's own notes.
-    at.join((head, to) => (to === 0 && head.t === "lot" ? "drop" : undefined));
-    at.begin("1.1", "mkdir big; for n in 1 2 3; do truncate -s 171M big/$n; done; echo note > big/note");
-    const db = new Database(join(at.options.state, "state.sqlite"), { readonly: true });
-    done.push(() => db.close());
-    const end = () => db.query<{ end: string | null }, []>("SELECT end FROM op WHERE op = '1.1'").get()?.end;
-    await waitFor(() => !!end(), 10_000, "the command's end");
-    expect(JSON.parse(end()!).left).toBeUndefined();
-    expect(db.query("SELECT name FROM file WHERE held != 0").all()).toEqual([]);
-  });
+    const came = new Map<string, number>();
+    const ends: End[] = [];
+    // Its own keeper, which only counts: the record here would hold all of it in memory.
+    const [mine, its] = link();
+    const reader = new Reader(keeperward);
+    mine.listen({
+      closed: () => {},
+      bytes(chunk) {
+        for (const { message: m } of reader.push(chunk)) {
+          if (m.t === "end") ends.push(m);
+          if (m.t !== "lot") continue;
+          for (const e of m.entries) if (e.kind === "file") came.set(e.path, (came.get(e.path) ?? 0) + e.size);
+          if (m.last) for (const piece of answer(m, [])) mine.send(encode(piece));
+        }
+      },
+    });
+    at.place.join(its);
+    mine.send(encode({ t: "hello", protocol: PROTOCOL, holder: 1, disk: "d1", us: 0, own: 0 }));
+    const script = "mkdir big; for n in 1 2 3; do truncate -s 171M big/$n; done; echo note > big/note";
+    mine.send(encode({ t: "begin", op: "1.1", disk: "d1", argv: ["/bin/sh", "-c", script], cwd: at.work, env: { PATH: process.env.PATH! }, secrets: [], merge: false, input: false, edits: { after: 0, to: 0 } }));
+    await waitFor(() => ends.length > 0, 30_000, "the command's end");
+    expect([ends[0]!.result, ends[0]!.left]).toEqual([OK.result, undefined]);
+    expect([...came].sort()).toEqual([...[1, 2, 3].map((n): [string, number] => [at.file(`big/${n}`), 171 << 20]), [at.file("big/note"), 5]]);
+  }, 40_000);
 
   test("a file over the limit stays alone and is named, and goes once it is small", async () => {
     const at = await setup({ fileMost: 1 << 20, stays: "holds too much" });
@@ -333,6 +346,39 @@ of two lines"; head -c 20000000 /dev/urandom > big`);
     at.begin("gone", "rm d/big");
     await at.end("gone");
     expect(at.op("gone").end?.stays).toBeUndefined();
+  });
+
+  test("a file that grows over the limit after its command's end is named at the next gate, and no longer once it is gone", async () => {
+    const at = await setup({ fileMost: 1 << 20, stays: "holds too much" });
+    at.join();
+    at.begin("bg", "echo hello > big; (sleep 0.6; truncate -s 2M big) </dev/null >/dev/null 2>&1 &");
+    await at.end("bg");
+    expect([at.op("bg").end?.stays, at.has("big")]).toEqual([undefined, "hello\n"]);
+    await waitFor(() => at.op("bg").home, 5_000, "the command's last file");
+    await at.gate();
+    expect([at.keeper.gatedStays, at.has("big")]).toEqual([[at.file("big")], undefined]);
+    rmSync(at.file("big"));
+    await at.gate();
+    expect(at.keeper.gatedStays).toEqual([]);
+  });
+
+  test("a file that grows over the limit between the look and its turn isn't sent", async () => {
+    const at = await setup({ fileMost: 1 << 20, stays: "holds too much" });
+    const { open } = Tree.prototype;
+    let sent = 0;
+    const grows = spyOn(Tree.prototype, "open").mockImplementation(function (this: Tree, path) {
+      if (path === at.file("big") && !sent++) truncateSync(path, 2 << 20);
+      return open.call(this, path);
+    });
+    done.push(() => grows.mockRestore());
+    let came = 0;
+    at.join((head, to) => {
+      if (to === 0 && head.t === "lot") for (const e of head.entries as Entry[]) if (e.path === at.file("big")) came += e.size;
+    });
+    at.begin("grow", "echo a > big; echo b > other");
+    await at.end("grow");
+    await at.gate();
+    expect([came, at.has("other"), at.keeper.gatedStays]).toEqual([0, "b\n", [at.file("big")]]);
   });
 
   test("a file over the limit isn't sent while its command still runs", async () => {

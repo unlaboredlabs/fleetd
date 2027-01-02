@@ -162,8 +162,9 @@ export type Unknown = { t: "unknown"; op: string };
 export type Home = ToolStatus & { t: "home"; ops: string[]; lot: number };
 /** Every change made there before gate `n` came is in the lots up to `own`, unless the scan was incomplete for disk room.
  * A gate with tools=later saves everything else. tools=next asks for one lot of these files. Without either
- * it waits for everything as before. The answer says whether more are pending. */
-export type Gated = ToolStatus & { t: "gated"; n: number; own: number; incomplete?: boolean };
+ * it waits for everything as before. The answer says whether more are pending.
+ * `stays`: as in `End`, which is older. Only the command box says it, and always when it looked at everything. */
+export type Gated = ToolStatus & { t: "gated"; n: number; own: number; incomplete?: boolean; stays?: string[] };
 
 /** Not done:
  *  - "holder": a newer keeper holds the workspace. This link is over.
@@ -336,7 +337,7 @@ export function keeperward(m: In, data: Uint8Array): Keeperward {
     case "home":
       return { t: "home", ops: ids(m.ops, "ops"), lot: whole(m.lot, "lot"), ...toolStatus(m) };
     case "gated":
-      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...toolStatus(m) };
+      return { t: "gated", n: whole(m.n, "n", 1), own: whole(m.own, "own"), ...maybe(m, "incomplete", yes), ...maybe(m, "stays", paths), ...toolStatus(m) };
     case "refused":
       return { t: "refused", why: oneOf(m.why, WHY, "why"), ...maybe(m, "op", id), ...maybe(m, "detail", id), ...maybe(m, "protocol", (v, what) => whole(v, what, 1)) };
     case "lot":
