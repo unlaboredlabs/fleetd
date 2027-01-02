@@ -34,7 +34,7 @@ import type {
 import { ToolError } from "../../shared/errors.ts";
 import { shortName, speedOf } from "../../shared/ai_models.ts";
 import { bindReviewers, orderChips, requireChip } from "../leads/chips.ts";
-import { RESUME_REFUSED, signedOutRefusal, type WorktreeBase } from "../../shared/sessions.ts";
+import { RESUME_REFUSED, signedOutRefusal, type SteerTag, type WorktreeBase } from "../../shared/sessions.ts";
 import { jsPrefix } from "../../shared/text.ts";
 import type { Hub } from "../api/hub.ts";
 import { approvals } from "../approvals/index.ts";
@@ -513,7 +513,7 @@ export class Tasks {
    * The task's new thread, its branch, and where the branch started. `handoff`: a fresh restart, which takes over the
    * task's thread and its worktree, and whose agent gets the handoff after its brief.
    */
-  private async launch(task: Task, handoff: string | undefined, steer?: HeldSteer): Promise<Launched> {
+  private async launch(task: Task, handoff: string | undefined, steer?: SteerTag): Promise<Launched> {
     const r = task.projectRef;
     // Its worktree, branch and setup are its repo's: the work runs in the repo's checkout (on the bot's active machine).
     const repo = this.repoOf(task);
@@ -1078,7 +1078,7 @@ export class Tasks {
           steer = this.ports.takeHeld(task.taskId, { machineId, threadId: sessionId }, { runId }, stored.pendingMessage);
           if (steer) endHandoff = guardHandoff(this.hub, runId);
         }
-        started = await this.launch(task, pending(start.handoff), steer);
+        started = await this.launch(task, pending(start.handoff), steer && { ...steer, text: stored.pendingMessage });
       } else if (start.continuing) {
         const thread = task.threadRef as ThreadRef;
         if (task.kind === "review" && !task.screens) this.ports.checkReviewResume?.(task, thread);

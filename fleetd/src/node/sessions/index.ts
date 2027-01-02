@@ -27,7 +27,7 @@ import { diskFull } from "../../shared/errors.ts";
 import { personGroup } from "../../shared/lead_groups.ts";
 import type { LoginLimit } from "../../shared/node_link.ts";
 import { askRules } from "../../hub/integrations/policy.ts";
-import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle } from "../../shared/sessions.ts";
+import { keptTo, RETRY_MESSAGE, type MachineEvent, type McpSessionConfig, type ModelAccount, type SkillBundle, type SteerTag } from "../../shared/sessions.ts";
 import type { NodeBoxKey } from "../identity.ts";
 import { type LeadRelay, leadSocketPath } from "../lead/index.ts";
 import { dispatchMonitor } from "../monitor_wake.ts";
@@ -95,8 +95,8 @@ import { fallback as onepasswordFallback } from "../actions/onepassword.ts";
 import { CallRefusal } from "../actions/refusal.ts";
 import { dropLegacyProfile, signinsKept } from "../actions/signins.ts";
 import * as skills from "../actions/skills.ts";
+import { fromBefore, type Input, Inputs, without, words } from "./inputs.ts";
 import * as state from "./state.ts";
-import { Steers } from "./steers.ts";
 import { Stages } from "../../shared/stages.ts";
 import { toolMarks, toolsChanged } from "../../cli/agent_mcp/tools.ts";
 import { tilde } from "../runner/claude/setup.ts";
@@ -534,7 +534,7 @@ type Live = {
   pid: number;
   link: HostLink;
   lastActive: number;
-  /** Someone asked the process's run to end: an exit then interrupts rather than fails the run. */
+  /** The session is being stopped (`#stopSession`; a run's stop is in `local.stopping`): every end is that. */
   ending?: state.EndCause;
   /** A shutdown was sent: a new command waits for the exit and respawns. */
   closing: boolean;
@@ -561,8 +561,6 @@ type Live = {
   tools: Set<string>;
   /** Until when each Monitor it armed may still fire (epoch ms): it isn't reaped before the last of them. */
   watching: Map<string, number>;
-  /** Queued runs explicitly withdrawn via `withdraw` (`by_stop: false`), so their end doesn't re-queue their message. */
-  withdrawn: Set<string>;
   /** Queued runs the node withdrew with a stop (`#stopTurn`): dropped by the stop, not by `withdraw`. */
   stopped: Set<string>;
   /** The account the process was started for (`planOf` its row then, before any fallback to the workspace's key): a run
@@ -578,16 +576,26 @@ async function within(done: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
-/** Whether an end should keep unstarted queued runs in `local.unsent`: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
-const preservesQueued = (cause: state.EndCause | undefined) =>
+/** Whether the session goes on after such an end, with the messages its agent isn't known to have: crashes, node restarts, and watchdog interrupts — never a person's Stop or an explicit session stop. */
+const preservesUnread = (cause: state.EndCause | undefined) =>
   cause !== undefined &&
   (cause.kind !== "requested" || cause.why === "watchdog" || cause.why === "interrupted through fleetd");
+
+/** Whether the session goes on after a turn that failed so, once the node's own retries are over: the hub resumes it, at once or when its limit resets. */
+const resumedAfter = (failure: NonNullable<RunInfo["failure"]>) => failure.class === "process_exited" || retryable(failure.class) || state.failureEnd(failure) === "limited";
+
+/** The stop the run is under: its own, or the one of the turn it waits behind while that is being stopped (`cut`: the
+ * stop reached this one too). */
+const stopOf = ({ local: { stopping } }: SessionRow, runId: string, cut = false): state.EndCause | undefined => {
+  const stop = stopping?.[runId];
+  return stop && (!stop.behind || cut || Object.values(stopping!).some((other) => !other.behind)) ? stop : undefined;
+};
 
 type Change = {
   row: SessionRow;
   runs: RunInfo[];
   events: ThreadEvent[];
-  steers: Steers;
+  inputs: Inputs;
   at: string;
   announce: boolean;
 };
@@ -679,6 +687,8 @@ export class SessionService {
   #active = new Set<string>();
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
+  /** Sessions whose brief was copied for a start (`#firstMessage`) that hasn't ended or handed over yet (`#copyDone`). */
+  readonly #copied = new Set<string>();
   /** Worktree removals under way, by storage owner; aborted by an interrupt, as its agent goes on again (`#interrupt`). */
   #removing = new Map<string, AbortController>();
   /** The clean-up `freeWaiting` has under way. */
@@ -813,7 +823,7 @@ export class SessionService {
     const lost: string[] = [];
     for (const row of service.store.unsettled()) {
       const id = row.summary.sessionId;
-      if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.unsent))
+      if (row.local.scratchOf && !row.local.takeoverFailed && (row.local.started || row.summary.latestRun || row.local.inputs?.length || row.local.unsent))
         service.#takeOver(row.local.scratchOf, id);
       // A wake for lost Monitors the last node recorded but never got to claude: the agent still hasn't been told.
       const active = row.summary.activeRunId;
@@ -1003,10 +1013,9 @@ export class SessionService {
 
   #settleRestarted(id: string): void {
     this.update(id, (c) => {
-      const runs = this.#hostRuns(c, { kind: "node_restarted" });
-      this.#preserveQueuedRuns(id, { ...c, runs }, { kind: "node_restarted" });
-      state.closeOut(runs, { kind: "node_restarted" }, c.at);
+      this.#endRuns(c, this.#hostRuns(c, { kind: "node_restarted" }), { kind: "node_restarted" });
       this.#cancelPending(c);
+      delete c.row.local.stopping;
       delete c.row.local.pid;
       delete c.row.local.pidStart;
     });
@@ -1016,34 +1025,55 @@ export class SessionService {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
     link.gate = (write) => this.store.saved(write);
-    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), withdrawn: new Set(), stopped: new Set() };
+    return { generation: ++this.#generation, pid: link.pid, link, lastActive: Date.now(), closing: false, exited, markExited, secrets, aliases: new Map(), tools: new Set(), watching: new Map(), stopped: new Set() };
   }
 
-  /** The original user message stays unchanged for deduplication. A known-unread retry also
-   * needs every input the node attached to it, with the original tags still bound to that run. */
-  #unreadInput(id: string, runId: string): string | undefined {
-    return this.store.session(id)?.local.carriedInputs?.find((input) => input.runId === runId)?.text ?? this.store.message(id, runId)?.text;
+  /** The words a run goes to its program in again, known not to have been read: its message, after those it brought. */
+  #wordsOf(id: string, runId: string): string | undefined {
+    const stored = (run: string) => this.store.message(id, run)?.text;
+    return words((this.store.session(id)?.local.inputs ?? []).filter((i) => i.carrier === runId), stored).join("\n\n") || stored(runId);
   }
 
-  #keepUnsent(c: Change, run: RunInfo, text: string): void {
-    const local = c.row.local;
-    const prior = local.unsent?.length ? local.unsentRunIds : [];
-    local.unsentRunIds = !prior || run.carriedRunIds === null ? null : [...prior, ...(run.carriedRunIds ?? []), run.id];
-    (local.unsent ??= []).push(text);
-    c.steers.hold(run.id);
+  /** Whether something waits for the session's next send. */
+  #holds(id: string): boolean {
+    const { inputs, unsent } = this.#session(id).local;
+    return inputs ? inputs.some((i) => i.carrier === null) : !!unsent?.length;
   }
 
-  /** Keeps a queued run's message in `local.unsent` so the next send (e.g. a cut-off recovery wake) delivers it. */
-  #preserveQueuedRun(id: string, c: Change, run: RunInfo): void {
-    const text = this.#unreadInput(id, run.id);
-    if (text) this.#keepUnsent(c, run, text);
+  /** The records of a session an older node left (`fromBefore`). */
+  #inputsBefore(id: string, { local }: SessionRow, runs: RunInfo[]): Input[] {
+    const stored = (run: string) => this.store.message(id, run)?.text;
+    const active = runs.filter((r) => (isActive(r.status) || local.legacyWaiting?.ids.includes(r.id)) && stored(r.id) !== undefined);
+    return fromBefore(local, active.map((r) => ({ runId: r.id, carried: r.carriedRunIds })), stored);
   }
 
-  /** Preserves every queued run's message in ordinal order before `closeOut` ends them, for crashes, node restarts and watchdog interrupts. */
-  #preserveQueuedRuns(id: string, c: Change, cause: state.EndCause, withdrawn?: ReadonlySet<string>): void {
-    if (!preservesQueued(cause)) return;
-    const queued = c.runs.filter((r) => r.status === "queued" && !withdrawn?.has(r.id)).sort((a, b) => a.ordinal - b.ordinal);
-    for (const run of queued) this.#preserveQueuedRun(id, c, run);
+  /**
+   * `runs` end as `cause`, or as the stop each one is under, and where the session goes on after that, what its agent
+   * isn't known to have read is held for its next send. Of the turn itself only a worker's: a lead's own hub sends again
+   * what its start was for. The runs that ended.
+   */
+  #endRuns(c: Change, runs: RunInfo[], cause: state.EndCause): string[] {
+    return runs.filter((r) => isActive(r.status)).map((run) => {
+      const why = stopOf(c.row, run.id) ?? cause;
+      if (preservesUnread(why)) this.#hold(c, run);
+      state.closeOut([run], why, c.at);
+      return run.id;
+    });
+  }
+
+  #hold(c: Change, run: RunInfo, text?: string): void {
+    if (run.status === "queued" || c.row.local.role === "worker") c.inputs.hold(run.id, text);
+  }
+
+  /** The turn `runId` did a step of its own. */
+  #worked(c: Change, runId: string | undefined): void {
+    c.inputs.worked(runId);
+    this.#got(c, runId);
+  }
+
+  /** The program showed that it has what `runId` began with: a stop that was for the turn before it is behind it. */
+  #got({ row: { local } }: Change, runId: string | undefined): void {
+    if (runId !== undefined && local.stopping?.[runId]?.behind) delete local.stopping[runId];
   }
 
   /** The node's retry delays: the config's, else retryDelayMs's, each drawn with its jitter. */
@@ -1355,8 +1385,15 @@ export class SessionService {
       const runs = turnId === undefined ? this.store.runs(id) : this.store.turnRuns(id, turnId);
       const before = { summary: JSON.stringify({ ...row.summary, updatedAt: "" }), runs: runs.map((r) => JSON.stringify(r)), updatedAt: row.summary.updatedAt };
       // The receipt log and the pending tags advance together. An adopting node sees both or neither.
-      const steers = new Steers((r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), row.local.steerTracks);
-      const c: Change = { row, runs, events: [], steers, at: nowIso(), announce: false };
+      const known = row.local.inputs ?? this.#inputsBefore(id, row, this.store.runs(id));
+      const brief = () => (row.local.role !== "worker" ? undefined : (runs.find((r) => r.ordinal === 1) ?? this.store.runs(id).find((r) => r.ordinal === 1))?.id);
+      const cut = (part: string) => {
+        const message = this.store.message(id, brief()!);
+        if (message) this.#putMessage(c, { ...message, text: without(message.text, part) });
+      };
+      const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known, { runId: brief, cut, copied: () => this.#copied.has(id), atWork: () => this.#live.has(id) && row.summary.activeRunId !== undefined });
+      for (const k of ["unsent", "unsentRunIds", "carriedInputs", "steerTracks"] as const) delete row.local[k];
+      const c: Change = { row, runs, events: [], inputs, at: nowIso(), announce: false };
       const out = f(c);
       // The hub reads the session's armed Monitors off its summary: an order with a finished agent one may wake stays open.
       const monitors = (c.row.local.monitors ?? []).filter((m) => !m.command || m.waitForExit);
@@ -1382,16 +1419,13 @@ export class SessionService {
       if (!c.row.summary.pendingPermission) delete c.row.local.queuedPrompts;
       const changed = c.runs.filter((r, i) => before.runs[i] !== JSON.stringify(r));
       const paused = pausedLegacy(c);
-      for (const r of changed) if (!isActive(r.status) && !paused.includes(r)) steers.ended(r.id, r.status === "completed", r.failure?.message);
-      if (steers.tracks.length) row.local.steerTracks = steers.tracks;
-      else delete row.local.steerTracks;
-      if (changed.length && row.local.carriedInputs) {
-        row.local.carriedInputs = row.local.carriedInputs.filter((input) => !changed.some((r) => r.id === input.runId && r.status !== "queued" && r.status !== "starting"));
-        if (!row.local.carriedInputs.length) delete row.local.carriedInputs;
-      }
-      if (changed.length && (row.local.leadGroups || row.local.runAccounts || row.local.legacyWaiting || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
+      for (const r of changed) if (!isActive(r.status) && !paused.includes(r)) inputs.ended(r.id, r.status === "completed", r.failure?.message);
+      row.local.inputs = inputs.all;
+      if (changed.length && (row.local.stopping || row.local.leadGroups || row.local.runAccounts || row.local.legacyWaiting || row.local.queuedSteers || row.local.retryAliases || row.local.retryWaits || row.local.pumpRunId || row.local.stoppedFor)) {
         const active = new Set(runs.filter((r) => isActive(r.status)).map((r) => r.id));
         for (const run of paused) active.add(run.id);
+        if (row.local.stopping) row.local.stopping = Object.fromEntries(Object.entries(row.local.stopping).filter(([id]) => active.has(id)));
+        if (!Object.keys(row.local.stopping ?? {}).length) delete row.local.stopping;
         const waiting = row.local.legacyWaiting;
         if (waiting) {
           waiting.ids = waiting.ids.filter(run => active.has(run));
@@ -1425,6 +1459,7 @@ export class SessionService {
     if (frame) this.#machine(frame);
     if (c.row.summary.activeRunId) this.#active.add(id);
     else this.#active.delete(id);
+    if (!c.row.summary.activeRunId || c.row.local.legacyWaiting) this.#closeOlderBrief(id);
     if (c.row.local.legacyWaiting && c.row.summary.activeRunId) this.#releaseLegacy(id, c);
     return out;
   }
@@ -2223,10 +2258,7 @@ export class SessionService {
       row.local.setupPending = true;
     }
     // Started ahead of its first turn: no run, and claude gets the prompt with the first send.
-    if (launch.ahead) {
-      row.local.unsent = [prompt];
-      row.local.unsentRunIds = [];
-    }
+    if (launch.ahead) row.local.inputs = [{ text: prompt, steers: [], behind: false, state: "waiting", carrier: null }];
     const dir = join(this.home, "sessions", id);
     if (launch.restore && launch.connection) {
       try {
@@ -2311,11 +2343,12 @@ export class SessionService {
       if (track && leadGroup) (c.row.local.leadGroups ??= []).push([runId, leadGroup]);
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: c.runs.length + 1, queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
+      c.inputs.accept(runId);
       return true;
     });
   }
 
-  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: { id: string; riders?: string[] }, leadGroup?: string,
+  async #beginRun(id: string, runId: string, text: string, mode: "plain" | "boundary" | "now", steer?: SteerTag, leadGroup?: string,
     options: { startRetry?: true; account?: ClaudeAccount; keyFallback?: true; saved?: Saved } = {},
   ): Promise<{ queued: boolean; differentText?: true }> {
     const { startRetry, account, keyFallback, saved } = options;
@@ -2348,11 +2381,12 @@ export class SessionService {
       c.runs.push({ id: runId, status: queued ? "queued" : "starting", ordinal: this.store.nextOrdinal(id), queuedAt: c.at, ...(track ? { carriedRunIds: [] } : {}) });
       this.#putMessage(c, { id: runId, runId, role: "user", text, createdAt: c.at });
       const retry = startRetry && track && !steer && !leadGroup && mode === "plain";
-      if (retry && !c.row.local.legacyWaiting && (!c.row.local.unsent?.length || c.row.local.unsentRunIds?.length === 0)) {
-        state.closeOut([c.runs.at(-1)!], { kind: "requested", why: "no pending start" }, c.at);
+      if (retry && !c.row.local.legacyWaiting && !c.inputs.holdsMessage) {
+        state.closeOut([c.runs.at(-1)!], { kind: "requested", why: state.NO_START }, c.at);
         return { again: false };
       }
-      if (steer) for (const steerId of [...(steer.riders ?? []), steer.id]) c.steers.track(id, runId, steerId, queued);
+      const part = steer?.text?.trimEnd();
+      c.inputs.accept(runId, steer && [...(steer.riders ?? []), steer.id], queued, part && text.includes(part) ? part : undefined);
       if (queued && mode !== "plain") (c.row.local.queuedSteers ??= []).push(runId);
       // A lead's turn for another account waits for the turn under way, then for a process on its account.
       if (queued && track && (c.row.local.legacyWaiting || other || (live && !live.link.registration.leadGroup && !offClaudeModel(c.row.summary.model)))) {
@@ -2535,25 +2569,26 @@ export class SessionService {
     };
   }
 
-  /** `unsent`: what a `sandbox` failure kept for claude's next start, else the run's own message. */
-  #failRun(id: string, runId: string, cls: FailureClass, message: string, unsent?: string): void {
+  /** `text`: what the message of a run that got no box was to be, for the program's next start. `refused`: the held
+   * messages it was to bring to a program that had gone. */
+  #failRun(id: string, runId: string, cls: FailureClass, message: string, text?: string, refused?: Input[]): void {
     try {
-      const text = cls === "sandbox" ? (unsent ?? this.#unreadInput(id, runId)) : undefined;
       this.update(id, (c) => {
         const run = c.runs.find((r) => r.id === runId && isActive(r.status));
         if (!run) return;
-        markFailed(c, run, cls, message);
-        for (const joined of joinedRuns(c.runs, runId)) markFailed(c, joined, cls, message);
         // Its hosted box didn't come up, so claude never got the message: the recovery's resume, wherever it runs,
         // brings it along; and setup, which ran in no box, is due again.
-        if (text) this.#keepUnsent(c, run, text);
+        if (cls === "sandbox") c.inputs.hold(runId, text);
+        if (refused) c.inputs.refused(runId, refused);
+        markFailed(c, run, cls, message);
+        for (const joined of joinedRuns(c.runs, runId)) markFailed(c, joined, cls, message);
       });
     } catch {}
   }
 
   #hostRuns({ row, runs }: Change, cause: state.EndCause): RunInfo[] {
     const waiting = row.local.legacyWaiting;
-    return waiting && preservesQueued(cause) && !row.local.superseded ? runs.filter(run => !waiting.ids.includes(run.id)) : runs;
+    return waiting && preservesUnread(cause) && !row.local.superseded ? runs.filter(run => !waiting.ids.includes(run.id)) : runs;
   }
 
   #restartLegacy(id: string): void {
@@ -2577,15 +2612,15 @@ export class SessionService {
     });
   }
 
-  #releaseLegacy(id: string, { row, runs }: Change): void {
+  #releaseLegacy(id: string, { row, runs, inputs }: Change): void {
     const live = this.#live.get(id);
     const waiting = row.local.legacyWaiting!;
     if (!live || live.closing || live.link.ending || this.#stopping || row.local.superseded || runs.some(run => isActive(run.status) && !waiting.ids.includes(run.id))) return;
     const retries = waiting.startRetries;
-    if (retries?.length && (!row.local.unsent?.length || row.local.unsentRunIds?.length === 0)) {
+    if (retries?.length && !inputs.holdsMessage) {
       this.update(id, change => {
         delete change.row.local.legacyWaiting!.startRetries;
-        state.closeOut(change.runs.filter(run => retries.includes(run.id)), { kind: "requested", why: "sandbox started" }, change.at);
+        state.closeOut(change.runs.filter(run => retries.includes(run.id)), { kind: "requested", why: state.SENT_AGAIN }, change.at);
       });
       return;
     }
@@ -2613,10 +2648,18 @@ export class SessionService {
   async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
-    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
+    let started: [Live, string | undefined];
+    try {
+      started = await this.#ensureLive(id);
+    } finally {
+      // Nothing comes between this and the handoff below.
+      this.#dispatching.delete(runId);
+      this.#copyDone(id);
+    }
+    const [live, note] = started;
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     // Stopped while the process started: it never goes.
-    if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return;
+    if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return this.#closeOlderBrief(id);
     live.lastActive = Date.now();
     if (alias) {
       const active = this.update(id, (c) => {
@@ -2647,10 +2690,7 @@ export class SessionService {
       if (!sameAccount(account, planOf(c.row))) takeAccount(c, runId);
       const waiting = (c.row.local.legacyWaiting ??= { ids: [], passes: 0 });
       if (!waiting.ids.includes(runId)) waiting.ids.unshift(runId);
-      if (note) {
-        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
-        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
-      }
+      if (note) c.inputs.note(note);
     });
     void live.exited.then(() => this.#restartLegacy(id));
     return false;
@@ -2661,7 +2701,6 @@ export class SessionService {
     // didn't come up or whose session died before starting never sent goes before this one.
     const { local, summary } = this.#session(id);
     const group = local.leadGroups?.find(([id]) => id === runId)?.[1];
-    const unsent = personGroup(group) && local.unsentRunIds?.length !== 0 ? [] : local.unsent ?? [];
     if (group && (personGroup(group) || live.link.registration.routineJoins)) command.Send.leadGroup = group;
     if ((local.role === "lead" || local.role === "assistant") && command.Send.mode === "boundary" && !live.link.registration.leadGroup && offClaudeModel(summary.model)) {
       const groups = new Map(local.leadGroups);
@@ -2669,27 +2708,23 @@ export class SessionService {
         this.store.runs(id).some(run => isActive(run.status) && groups.get(run.id) !== group)) command.Send.mode = "plain";
     }
     if (command.Send.mode === "boundary" && this.#cutsForBoundary(id, live)) command.Send.mode = "plain";
-    const ahead = [note, ...unsent].filter((t): t is string => !!t);
-    const sent = ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command;
-    // Record provenance before handoff: a replacement node can adopt the host immediately after send.
-    if (unsent.length) {
-      this.update(id, (c) => {
+    // All of it is written before the program is called: a replacement node can adopt the host right after the send.
+    const [sent, held] = this.update(id, (c) => {
+      const held = personGroup(group) && c.inputs.holdsMessage ? [] : c.inputs.held;
+      const ahead = [...(note ? [note] : []), ...words(held, (run) => this.store.message(id, run)?.text)];
+      c.inputs.hand(runId, held);
+      if (held.length) {
         const run = c.runs.find((r) => r.id === runId);
         if (!run) throw notFound(`no run ${runId}`);
-        const prior = c.row.local.unsentRunIds;
-        run.carriedRunIds = !prior || run.carriedRunIds === null ? null : [...new Set([...prior, ...(run.carriedRunIds ?? [])])];
-      });
-    }
-    if (!live.link.send(sent)) throw new Refusal("internal", "the session's claude process ended");
-    if (unsent.length) {
-      this.update(id, (c) => {
-        c.steers.carry(runId);
-        const text = [...unsent, command.Send.text].join("\n\n");
-        c.row.local.carriedInputs = [...(c.row.local.carriedInputs ?? []).filter((input) => input.runId !== runId), { runId, text }];
-        delete c.row.local.unsent;
-        delete c.row.local.unsentRunIds;
-      });
-    }
+        const ids = held.flatMap((i) => i.runs ?? (i.runId === undefined ? [] : [i.runId]));
+        run.carriedRunIds = held.some((i) => i.runs === null) || run.carriedRunIds === null ? null : [...new Set([...ids, ...(run.carriedRunIds ?? [])])];
+      }
+      return [ahead.length ? { Send: { ...command.Send, text: [...ahead, command.Send.text].join("\n\n") } } : command, held] as const;
+    });
+    if (live.link.send(sent)) return;
+    const gone = "the session's claude process ended";
+    this.#failRun(id, runId, "other", gone, undefined, held);
+    throw new Refusal("internal", gone);
   }
 
   /** A Claude host an older fleetd started, which runs on through an update: its `boundary` ends the turn and drops its
@@ -2734,6 +2769,7 @@ export class SessionService {
         return this.#spawn(id, stages, ahead);
       }).finally(() => {
         if (this.#spawning.get(id) === next) this.#spawning.delete(id);
+        if (ahead) this.#copyDone(id);
       });
     this.#spawning.set(id, next);
     return next;
@@ -2742,6 +2778,7 @@ export class SessionService {
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
   async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
+    this.#closeOlderBrief(id);
     const current = this.#live.get(id);
     // `ending`: its process is gone, and the pump has yet to come to the exit.
     if (current && !current.closing && !current.died && !current.link.ending) return [current, undefined];
@@ -2751,6 +2788,8 @@ export class SessionService {
     }
     await this.#scrubs.get(id);
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    // Read before this start copies it: one that changes in between counts as older.
+    const brief = this.#briefMark(id);
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
     // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
@@ -2884,6 +2923,8 @@ export class SessionService {
     if (paid) latest.local.paid = paid;
     else delete latest.local.paid;
     delete latest.local.stoppedRetryIds;
+    if (brief === undefined) delete latest.local.startedBrief;
+    else latest.local.startedBrief = brief;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
     if (start !== undefined) latest.local.pidStart = String(start);
@@ -2909,10 +2950,7 @@ export class SessionService {
     }
     stages.end();
     if (ahead && note) {
-      this.update(id, (c) => {
-        if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
-        c.row.local.unsent = [note, ...(c.row.local.unsent ?? [])];
-      });
+      this.update(id, (c) => c.inputs.note(note));
       return [live, undefined];
     }
     return [live, note];
@@ -3160,10 +3198,27 @@ exec /bin/sh "$@"
     return { program, args: codex.args(), env };
   }
 
-  /** The text of the session's first run: an agent's brief. */
+  /** The text of the session's first run, an agent's brief, for a start to hand over: what is taken off it from
+   * here on may still go along until that start has ended or handed over (`#copyDone`). */
   #firstMessage(id: string): string | undefined {
+    this.#copied.add(id);
+    return this.#brief(id);
+  }
+
+  #brief(id: string): string | undefined {
     const first = this.store.runs(id)[0];
     return first ? this.store.message(id, first.id)?.text : undefined;
+  }
+
+  /** An agent's brief as it is stored now, to tell whether its program started with the same (`#closeOlderBrief`). */
+  #briefMark(id: string): string | undefined {
+    const brief = this.#session(id).local.role === "worker" ? this.#brief(id) : undefined;
+    return brief === undefined ? undefined : createHash("sha256").update(brief).digest("hex").slice(0, 16);
+  }
+
+  /** A start ended or handed over: the next one under way, if any, may have copied the brief too. */
+  #copyDone(id: string): void {
+    if (!this.#spawning.has(id)) this.#copied.delete(id);
   }
 
   /** Writes the session's files and builds its spec (sessions/mod.rs `spec`): MCP config, settings overlay, system
@@ -3441,10 +3496,9 @@ exec /bin/sh "$@"
             runId = started;
             secrets = live.secrets = this.#secrets(this.#session(id));
             masker = maskerNow();
-            live.ending = undefined;
             this.update(id, (c) => {
               c.row.local.pumpRunId = started;
-              c.steers.started(started, started, providerOfModel(c.row.summary.model) === "openai");
+              c.inputs.started(started, started, providerOfModel(c.row.summary.model) === "openai");
               let run = c.runs.find((r) => r.id === started);
               // A turn claude started by itself (a Monitor's notice): a run of the session's from here.
               if (!run) {
@@ -3459,7 +3513,7 @@ exec /bin/sh "$@"
           case "Joined":
             this.update(id, (c) => {
               const joined = this.#resolve(live, body.run_id);
-              c.steers.started(joined, runId ?? joined, false);
+              c.inputs.started(joined, runId ?? joined, false);
               const run = c.runs.find((r) => r.id === joined);
               if (run && (run.status === "queued" || run.status === "starting")) {
                 run.status = "running";
@@ -3480,7 +3534,9 @@ exec /bin/sh "$@"
             if (delta?.messageId === body.message_id) delta = undefined;
             this.update(id, (c) => {
               const prior = this.store.message(id, body.message_id);
-              if (!prior || prior.runId === runId) c.steers.text(runId, body.message_id, body.text);
+              // Antigravity says that it gave up on a call in a reply of its own (runner/host/acp.ts `gaveUp`), told apart
+              // only at the turn's end: until then, its words show nothing beyond what its tools and thoughts did.
+              if (!prior || prior.runId === runId) c.inputs.text(runId, body.message_id, body.text, providerOfModel(c.row.summary.model) !== "google");
               const message: ThreadMessage = prior
                 ? { ...prior, text: `${prior.text}\n\n${body.text}` }
                 : { id: body.message_id, ...(runId ? { runId } : {}), role: "assistant", text: body.text, createdAt: c.at };
@@ -3500,7 +3556,11 @@ exec /bin/sh "$@"
             } else {
               this.#step(live, item);
               this.#watching(id, live, item);
-              this.update(id, (c) => this.#putItem(c, item), runId);
+              this.update(id, (c) => {
+                // A compaction can come before the turn's prompt, and a command of an earlier turn end during it.
+                if (item.runId !== undefined && this.#resolve(live, item.runId) === runId && !["compaction", "api_retry", "error"].includes(item.kind.type)) this.#worked(c, runId);
+                this.#putItem(c, item);
+              }, runId);
               if (item.status === "completed" || item.status === "failed") this.onItemEnded?.(id, item);
             }
             break;
@@ -3529,6 +3589,7 @@ exec /bin/sh "$@"
             this.update(id, (c) => void (c.announce = true));
             break;
           case "PermissionRequest":
+            this.update(id, (c) => this.#worked(c, runId));
             this.#permission(id, live, body.request_id, body.tool_name, body.input, body.summary, runId);
             break;
           case "RunEnded": {
@@ -3540,7 +3601,11 @@ exec /bin/sh "$@"
             break;
           }
           case "Seen":
-            if (this.store.session(id)?.local.steerTracks) this.update(id, (c) => c.steers.seen((body.run_ids as string[]).map((r) => this.#resolve(live, r))));
+            this.update(id, (c) => {
+              const seen = (body.run_ids as string[]).map((r) => this.#resolve(live, r));
+              c.inputs.seen(seen);
+              for (const run of seen) this.#got(c, run);
+            });
             break;
           case "SendNow": {
             const run = this.#resolve(live, body.run_id);
@@ -3551,7 +3616,7 @@ exec /bin/sh "$@"
             }
             this.#sendNowWaiters.get(run)?.(body.outcome);
             this.#sendNowWaiters.delete(run);
-            this.update(id, (c) => c.steers.sendNow(run, body.outcome, body.stopped_tool ?? undefined));
+            this.update(id, (c) => c.inputs.sendNow(run, body.outcome, body.stopped_tool ?? undefined));
             break;
           }
           case "Usage":
@@ -3589,10 +3654,18 @@ exec /bin/sh "$@"
           case "Withdrawn": {
             const run = this.#resolve(live, body.run_id);
             const byStop = live.stopped.delete(run) || !!body.by_stop;
-            if (body.cancelled && !byStop) live.withdrawn.add(run);
+            // Its sender asked for it too and hears that it is taken back: it is, also where fleetd's own stop was first.
+            const asked = this.#withdrawWaiters.has(run);
+            // Taken back by its sender, its run is over here and now, whatever becomes of the node before the host says so.
+            // Given back at fleetd's own stop, it is held as its run ends (`#endRuns`): its sender isn't told otherwise.
+            if (body.cancelled) this.update(id, (c) => {
+              const kept = byStop && preservesUnread(live.ending ?? stopOf(c.row, run, true));
+              if (kept && !asked) return;
+              c.inputs.withdrawn(run, byStop && !kept);
+              if (!byStop || kept) state.closeOut(c.runs.filter((r) => r.id === run), { kind: "requested", why: state.WITHDRAWN }, c.at);
+            });
             this.#withdrawWaiters.get(run)?.(!!body.cancelled);
             this.#withdrawWaiters.delete(run);
-            this.update(id, (c) => c.steers.withdrawn(run, !!body.cancelled, byStop));
             break;
           }
           default:
@@ -3650,7 +3723,7 @@ exec /bin/sh "$@"
     // The node cut it after the machine woke: a network failure, which the node's retry resumes.
     if (live.slept === runId) {
       live.slept = undefined;
-      live.ending = undefined;
+      this.update(id, (c) => void delete c.row.local.stopping?.[runId]);
       if (outcome === "Interrupted" || (typeof outcome === "object" && "Failed" in outcome))
         outcome = { Failed: { class: "network", message: "the machine slept, and claude's stream did not come back after it woke", retries: 0 } };
     }
@@ -3721,7 +3794,7 @@ exec /bin/sh "$@"
       live.closing = true;
       live.link.send(shutdown(REAP_GRACE_MS));
     } else if (typeof outcome === "object" && "Completed" in outcome) this.#healthChanged((h) => h.runCompleted());
-    const cause = live.ending ?? (this.#stopping ? ({ kind: "node_stopping" } as const) : undefined);
+    const cause = live.ending ?? stopOf(this.#session(id), runId, outcome === "Interrupted") ?? (this.#stopping ? ({ kind: "node_stopping" } as const) : undefined);
     const end = state.runEnd(outcome, cause, false);
     const endedBy = cause && state.causeEndedBy(cause);
     this.update(id, (c) => {
@@ -3735,18 +3808,12 @@ exec /bin/sh "$@"
         settled.sort((left, right) => Number(members.has(left)) - Number(members.has(right)));
         settled.forEach((run, index) => run.ordinal = slots[index]!);
       }
+      // What its program isn't known to have read goes with the next send, on a failure the hub resumes the session from, a
+      // node restart or fleetd's own stop.
+      const failed = typeof outcome === "object" && "Failed" in outcome ? outcome.Failed : undefined;
+      if (cause ? preservesUnread(cause) && (failed || outcome === "Interrupted") : failed)
+        for (const run of turn) if (isActive(run.status) && (!failed || resumedAfter(failed) || run.status === "queued")) this.#hold(c, run);
       for (const run of turn) {
-        // A queued run never reached the agent: keep its message for the next send on process death, node restart, or watchdog interrupt.
-        if (
-          run.status === "queued" &&
-          !live.withdrawn.has(run.id) &&
-          (typeof outcome === "object" && "Failed" in outcome
-            ? true
-            : outcome === "Interrupted" && preservesQueued(cause))
-        ) {
-          this.#preserveQueuedRun(id, c, run);
-        }
-        live.withdrawn.delete(run.id);
         delete run.failure;
         if (typeof outcome === "object" && "Completed" in outcome) run.status = "completed";
         else if (outcome === "Interrupted") {
@@ -3768,7 +3835,7 @@ exec /bin/sh "$@"
         else delete run.endedBy;
         if (toolCalls !== undefined) run.toolCalls = run === root ? toolCalls : 0;
       }
-      if (!c.runs.some((r) => isActive(r.status))) live.ending = undefined;
+      if (!live.closing && !c.runs.some((r) => isActive(r.status))) live.ending = undefined;
       // A turn that went through to its end took in the notice of a Monitor whose time ran out during it, unless the
       // Monitor ended after the turn's last request: that notice starts a turn of its own, which the task's end must
       // not cut off, so it stays kept until that turn starts.
@@ -3785,9 +3852,9 @@ exec /bin/sh "$@"
     void this.#scrubTranscript(id);
     // Its agent-browser and its tools went with the process: so do its screens, here or elsewhere.
     this.launch?.ended(id);
-    const cause: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
+    const end: state.EndCause = live.ending ?? (this.#stopping ? { kind: "node_stopping" } : { kind: "exited", exit });
+    const cause = live.ending ?? Object.values(this.store.session(id)?.local.stopping ?? {}).find((stop) => !stop.behind) ?? end;
     // A run the node is retrying outlives an exit nobody asked for: the retry resumes the session.
-    const requested = state.asked(cause);
     let closed: string[] = [];
     let lost: { id: string; description?: string; untilMs: number }[] = [];
     try {
@@ -3810,11 +3877,13 @@ exec /bin/sh "$@"
           // A pending retry or send outlives the host. A different turn still working in the dead
           // process has no timer to bring it back, even if it had previously retried itself.
           const runs = this.#hostRuns(c, cause);
-          const lostRuns = requested ? runs : runs.filter((r) => !this.#retryWaits.has(r.joinedTo ?? r.id) && !this.#dispatching.has(r.joinedTo ?? r.id));
-          this.#preserveQueuedRuns(id, { ...c, runs: lostRuns }, cause, live.withdrawn);
-          closed = state.closeOut(lostRuns, cause, c.at).map((i) => lostRuns[i]!.id);
+          // The session's own stop is over that of any run.
+          if (live.ending) delete c.row.local.stopping;
+          const lostRuns = runs.filter((r) => state.asked(stopOf(c.row, r.id) ?? end) || (!this.#retryWaits.has(r.joinedTo ?? r.id) && !this.#dispatching.has(r.joinedTo ?? r.id)));
+          closed = this.#endRuns(c, lostRuns, end);
         }
         this.#cancelPending(c);
+        delete c.row.local.stopping;
         if (c.row.local.pid === live.pid) {
           delete c.row.local.pid;
           delete c.row.local.pidStart;
@@ -3823,9 +3892,9 @@ exec /bin/sh "$@"
     } catch {}
     for (const run of closed) this.#retries.delete(run);
     live.markExited();
-    if (preservesQueued(cause)) this.#restartLegacy(id);
+    if (preservesUnread(cause)) this.#restartLegacy(id);
     if (cause.kind === "exited" && lost.length) {
-      const reaped = live.closing && !live.ending;
+      const reaped = live.closing;
       this.#wakeLost(id, lost, reaped ? "it ran out its time and no notice of it reached you" : exitWords(cause.exit));
     }
   }
@@ -4173,7 +4242,7 @@ exec /bin/sh "$@"
       this.storage.forget(row.local.cwd);
       this.storage.claim(row.local.cwd, "worktree", storageOwner(row));
       if (!row.local.branch && await warm.take(this.home, row.local.workspaceRoot, row.local.cwd)) note = warm.WARM_NOTE;
-      if (row.local.branch && !row.local.unsent?.includes(OUTPUTS_GONE)) note = `${note} ${recreatedBare(!!row.local.setup)}`;
+      if (row.local.branch && !row.local.inputs?.some((i) => i.carrier === null && i.text === OUTPUTS_GONE)) note = `${note} ${recreatedBare(!!row.local.setup)}`;
       await setup.record(row.local.cwd, undefined);
       if (row.local.setup) row.local.setupPending = true;
     }
@@ -4412,7 +4481,7 @@ exec /bin/sh "$@"
     // The conversation stays with the sign-in: a new one starts on the key, told what it is doing.
     const dir = join(this.home, "sessions", id);
     for (const f of ["agy-session", "grok-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
-    this.#resend(id, runId, 0, unread, keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
+    this.#resend(id, runId, 0, unread, () => keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
     return true;
   }
 
@@ -4434,9 +4503,27 @@ exec /bin/sh "$@"
    * ends between turns, and the turn resumes the same conversation on the turn's account (Claude), or opens a new one
    * there (Antigravity, Codex: `#newConversation`). */
   #closeForAccount(id: string): void {
+    this.#closeBetweenTurns(id, "its next turn runs on another account");
+  }
+
+  /** A program keeps the brief it started with, for when it compacts. Once the stored one differs, it ends as soon as
+   * no run is with it, and the next turn starts with the brief as it is now. One started before a brief was there, or
+   * by an older node, has none to compare. */
+  #closeOlderBrief(id: string): void {
+    const live = this.#live.get(id);
+    const local = this.store.session(id)?.local;
+    if (!live || live.closing || !local?.startedBrief) return;
+    const brief = this.#briefMark(id);
+    if (brief === undefined || brief === local.startedBrief) return;
+    const elsewhere = (run: string) => this.#dispatching.has(run) || this.#retryWaits.has(run) || !!local.legacyWaiting?.ids.includes(run);
+    if (this.store.runs(id).some((r) => isActive(r.status) && !elsewhere(r.joinedTo ?? r.id))) return;
+    this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
+  }
+
+  #closeBetweenTurns(id: string, why: string): void {
     const live = this.#live.get(id);
     if (!live || live.closing) return;
-    console.log(`${nowIso()} INFO a session's next turn runs on another account; its process starts again on it {"sessionId":"${id}"}`);
+    console.log(`${nowIso()} INFO a session's process starts again with its next turn: ${why} {"sessionId":"${id}"}`);
     live.closing = true;
     live.between = true;
     live.link.send(shutdown(REAP_GRACE_MS));
@@ -4532,19 +4619,18 @@ exec /bin/sh "$@"
 
   /** After `delayMs`, unless the run ended meanwhile, the session gets the run's message again (`unread`) or
    * RETRY_MESSAGE, under a fresh uuid that maps back to the run. `uncounted`: its retry entry goes once it is sent. */
-  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
+  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: () => string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
       if (this.store.disk.refused) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
-      const text = instead ?? (unread ? this.#unreadInput(id, runId) : RETRY_MESSAGE);
+      const text = instead?.() ?? (unread ? this.#wordsOf(id, runId) : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         // A continuation is not the original input. Neither its Seen nor its answer can confirm
         // that input; leave already-observed delivery intact, and do not replay uncertain work.
         if (!unread && instead === undefined) this.update(id, (c) => {
-          c.steers.ended(runId, false);
-          for (const joined of joinedRuns(c.runs, runId)) c.steers.ended(joined.id, false);
+          for (const run of [runId, ...joinedRuns(c.runs, runId).map((r) => r.id)]) c.inputs.continued(run);
         });
         const uuid = crypto.randomUUID();
         // Unstarted sends from a closed host keep their place against new steers. Never replay a stop.
@@ -4580,8 +4666,8 @@ exec /bin/sh "$@"
       const all = !runId || held.ids.every(id => id === runId || held.startRetries?.includes(id));
       const targets = change.runs.filter(run => all ? held.ids.includes(run.id) : run.id === runId);
       for (const run of pausedLegacy(change)) if (targets.includes(run)) run.status = "queued";
-      for (const run of targets) change.steers.withdrawn(run.id, true, !runId);
-      state.closeOut(targets, { kind: "requested", why: runId ? "withdrawn" : "interrupted" }, change.at);
+      for (const run of targets) change.inputs.withdrawn(run.id, !runId);
+      state.closeOut(targets, { kind: "requested", why: runId ? state.WITHDRAWN : "interrupted" }, change.at);
     });
     return true;
   }
@@ -4591,7 +4677,11 @@ exec /bin/sh "$@"
     this.#session(id);
     const queued = this.store.runs(id).some((r) => r.id === runId && r.status === "queued");
     const live = this.#live.get(id);
+    if (this.update(id, (c) => c.inputs.inOneText(runId))) return { kind: "withdrawn", cancelled: false };
     if (this.#withdrawLegacy(id, runId)) return { kind: "withdrawn", cancelled: true };
+    // Its start was stopped, and it waits for the session's next send.
+    const kept = this.update(id, (c) => c.inputs.held.some((i) => i.runId === runId) && c.inputs.withdrawn(runId, false));
+    if (kept) return { kind: "withdrawn", cancelled: true };
     if (!live || !queued) return { kind: "withdrawn", cancelled: false };
     const answered = new Promise<boolean>((resolve) => this.#withdrawWaiters.set(runId, resolve));
     const cancelled = live.link.send({ Withdraw: { run_id: this.#sentAs(live, runId) } })
@@ -4609,9 +4699,11 @@ exec /bin/sh "$@"
     let active = this.store.runs(id).find((r) => isActive(r.status));
     const why = reason?.trim() ? reason : "interrupted";
     const cause: state.EndCause = { kind: "requested", why };
-    if (!active && !preservesQueued(cause)) this.#withdrawLegacy(id, runId);
+    if (!active && !preservesUnread(cause)) this.#withdrawLegacy(id, runId);
+    // A person's stop is for what an earlier stop kept for the next send too.
+    if (!preservesUnread(cause) && (!runId || runId === active?.id) && this.#holds(id)) this.update(id, (c) => c.inputs.closeHeld("it was stopped before the agent took this in"));
     if (!active || (runId && runId !== active.id)) return { kind: "done" };
-    if (retryWaits?.length && !runId && !preservesQueued(cause)) {
+    if (retryWaits?.length && !runId && !preservesUnread(cause)) {
       this.#withdrawLegacy(id);
       const pending = new Set(retryWaits.map((wait) => wait.runId));
       active = this.update(id, (c) => {
@@ -4636,18 +4728,25 @@ exec /bin/sh "$@"
     // One closed between turns never got the message, which waits for the next start (`#dispatch`): stopped, it never goes.
     if (!live || live.between) {
       this.update(id, (c) => {
-        const runs = this.#hostRuns(c, cause);
-        this.#preserveQueuedRuns(id, { ...c, runs }, cause);
-        state.closeOut(runs, cause, c.at);
+        this.#endRuns(c, this.#hostRuns(c, cause), cause);
         this.#cancelPending(c);
       });
       if (settingUp) await Promise.race([settingUp, Bun.sleep(EXIT_WAIT_MS)]);
       return { kind: "done" };
     }
-    live.ending = cause;
-    if (!preservesQueued(live.ending)) this.#withdrawLegacy(id);
-    // Everything the stop ends: the turn, and what waits on it unless that goes on by itself.
-    const ending = preservesQueued(cause) ? [active.id] : this.store.runs(id).flatMap((r) => (isActive(r.status) ? [r.id] : []));
+    if (!preservesUnread(cause)) this.#withdrawLegacy(id);
+    // Everything the stop ends: the turn, and what waits on it unless that goes on by itself (`behind`). Written down for
+    // a node that starts before the host's answer: it reads the end as this stop's. A person's stays over fleetd's own.
+    const ending = preservesUnread(cause) ? [active.id] : this.store.runs(id).flatMap((r) => (isActive(r.status) ? [r.id] : []));
+    if (this.store.disk.refused) live.ending = cause;
+    else this.update(id, (c) => {
+      const stopping = (c.row.local.stopping ??= {});
+      for (const run of this.#hostRuns(c, cause)) {
+        const before = stopping[run.id];
+        if (!isActive(run.status) || (before && !before.behind && !preservesUnread(before))) continue;
+        stopping[run.id] = { ...cause, ...(ending.includes(run.id) || run.joinedTo === active!.id ? {} : { behind: true as const }) };
+      }
+    });
     const ended = () => !this.store.runs(id).some((r) => ending.includes(r.id) && isActive(r.status));
     this.#stopTurn(id, live);
     // Answered once it has stopped, so whoever asked can say so. An agent that goes on is ended with its process.
@@ -4685,9 +4784,7 @@ exec /bin/sh "$@"
   #outputsGone(id: string, { local }: SessionRow): void {
     setup.invalidate(local.cwd);
     this.update(id, (c) => {
-      if (c.row.local.unsent?.includes(OUTPUTS_GONE)) return;
-      if (!c.row.local.unsent?.length) c.row.local.unsentRunIds = [];
-      c.row.local.unsent = [OUTPUTS_GONE, ...(c.row.local.unsent ?? [])];
+      if (!c.inputs.held.some((i) => i.text === OUTPUTS_GONE)) c.inputs.note(OUTPUTS_GONE);
     });
   }
 
@@ -4858,6 +4955,10 @@ exec /bin/sh "$@"
         }
       });
     }
+    // Nothing comes after it that would bring a message still held: its sender is told so, and it is closed. Not the
+    // session's first, its brief: an agent that is continued after all can't work without it.
+    if (this.#holds(id))
+      this.update(id, (c) => c.inputs.closeHeld("the agent ended before it took this in", true));
     // A task's stop is its end: what its session's tree left running in any of its turns goes now.
     if (row.local.role === "worker") {
       const dir = hostDir(this.home, id);
