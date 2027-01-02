@@ -658,7 +658,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     const origAppend = fs.appendFileSync;
     let failAdd = true;
     const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
-      if (failAdd && String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      if (failAdd && typeof p === "number") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
       return origAppend(p, data, opts);
     }) as typeof fs.appendFileSync);
     try {
@@ -865,7 +865,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     await waitFor(() => got2.some((m) => m.t === "ready"), 5_000, "older cloud ready 2");
     const origAppend = fs.appendFileSync;
     const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
-      if (String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      if (typeof p === "number") throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
       return origAppend(p, data, opts);
     }) as typeof fs.appendFileSync);
     try {

@@ -323,7 +323,7 @@ export class Incoming {
         ready.push({ entry, from, hasher });
       } else ready.push({ entry, from, hash: hashBytes(content) });
       traced("append_file", "aside", () => {
-        const fd = openSync(from, constants.O_WRONLY | (part ? 0 : constants.O_CREAT | constants.O_EXCL) | O_CLOEXEC, 0o600);
+        const fd = openSync(from, constants.O_WRONLY | constants.O_APPEND | (part ? 0 : constants.O_CREAT | constants.O_EXCL) | O_CLOEXEC, 0o600);
         try {
           fill(fd, content, part ? fstatSync(fd).size : 0);
         } finally {
