@@ -107,4 +107,5 @@ test("a rollout.signed that a killed publish left under its old name comes back 
     expect([args, f.signed()]).toEqual([args, readFileSync(f.edge("rollout.json"), "utf8")]);
   }
   expect(parseRollout(f.signed()).builds[0]).toMatchObject({ hubPassedAt: expect.any(String), pulledAt: expect.any(String) });
-});
+  // In real time all four missing-file checks wait three settles each, before repairs and writes.
+}, 150_000);
