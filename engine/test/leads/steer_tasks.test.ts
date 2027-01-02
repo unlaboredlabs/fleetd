@@ -3,7 +3,7 @@
 // and one agent's message to others goes to each as a steer, kept for agent_messages; a note to the bot wakes nobody,
 // and its agents read it at the top of `agents`. The write queue's sender and the
 // tasks area's start are fakes that record what they were asked (no node, no `claude`).
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { Steer, Task } from "fleetd/contracts";
 import type { LeadCaller } from "fleetd/hub/lead_calls/types";
 import type { Instance } from "../../src/instance.ts";
@@ -11,7 +11,7 @@ import { agentMessagesCall } from "../../src/leads/dm.ts";
 import { follow } from "../../src/leads/follow.ts";
 import { sweep, taskMessage } from "../../src/leads/steer.ts";
 import { askLead } from "../../src/tasks/calls/ask.ts";
-import { cancel } from "../../src/tasks/cancel.ts";
+import { cancel, requested, stop } from "../../src/tasks/cancel.ts";
 import { executors } from "../../src/tasks/executor/index.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { sender, WriteError } from "../../src/tasks/queue/queue.ts";
@@ -377,4 +377,111 @@ test("a message its node holds after its turn began is worked on with the next o
   const after = (await steerOf(steer.id))!.data;
   expect(after).toMatchObject({ stage: "acknowledged", how: "joined" });
   expect(after.held).toBeUndefined();
+});
+
+const stopTask = (taskId: string) => stop(one.service, a, { projectRef: P1, by: "lead" }, taskId);
+const lines = async (id: string) => (await db.admin<{ text: string }[]>`select trigger ->> 'text' as text from lead_triggers
+  where team_id = ${a} and trigger ->> 'text' like ${`%${id}%`} order by n`).map(r => r.text);
+
+async function waking(n: number, count = 1) {
+  const taskId = `T${n}`;
+  await task(a, n, "done");
+  const ids: string[] = [];
+  for (let i = 0; i < count; i++) ids.push(await answer(taskId));
+  await one.service.db.transaction(a, async tx => {
+    const t = (await locked(tx, n))!;
+    expect(await steers.takeHeld(tx, taskId, t.threadRef!, "wake")).toEqual({ id: ids.at(-1)!, riders: ids.slice(0, -1) });
+    await write(tx, { ...t, state: "running" });
+  });
+  const receipt = async (steerId: string, stage: "delivered" | "failed") => {
+    const { runId } = (await steerOf(steerId))!.data;
+    const at = new Date(clock.ms).toISOString();
+    await two.service.db.transaction(a, async tx => executors(two.service).sinks.steer!(tx, "m1", {
+      steerId, sessionId: `t${n}`, runId, at, stage, ...(stage === "delivered" ? { seenAt: at } : { reason: "it was stopped before the agent took it in" }),
+    }));
+  };
+  return { taskId, ids, receipt };
+}
+
+test.each([1, 2])("stop during a start names all %i messages and tells the lead as receipts arrive", async count => {
+  const { taskId, ids, receipt } = await waking(30 + count, count);
+  using _stop = spyOn(executors(one.service), "call").mockResolvedValue({ kind: "done" });
+  const out = await stopTask(taskId);
+  for (const id of ids) {
+    expect(out.next).toContain(id);
+    expect(out.next).toContain("on the way");
+    await receipt(id, "failed");
+    await receipt(id, "failed");
+    expect(await lines(id)).toEqual([expect.stringContaining("stopped before the agent took it in")]);
+    expect((await steerOf(id))?.data.stage).toBe("failed");
+  }
+  expect(started).toEqual([taskId]);
+});
+
+test.each(["before", "after"])("the stop reply includes a receipt %s the follower records the cancellation", async when => {
+  const n = when === "before" ? 33 : 36;
+  const { taskId, ids, receipt } = await waking(n);
+  const id = ids[0]!;
+  using _stop = spyOn(executors(one.service), "call").mockImplementation(async () => {
+    if (when === "before") await receipt(id, "failed");
+    await two.service.db.transaction(a, async tx => expect(await requested(tx, clock, (await locked(tx, n))!)).toBe(true));
+    if (when === "after") await receipt(id, "failed");
+    return { kind: "done" };
+  });
+  const out = await stopTask(taskId);
+  expect(out.next).toContain(id);
+  expect(out.next).toContain("stopped before the agent took it in");
+  expect(await lines(id)).toHaveLength(1);
+});
+
+test("no receipt a minute after stop means unknown even on a busy thread, and late proof corrects it once", async () => {
+  const { taskId, ids, receipt } = await waking(34);
+  const id = ids[0]!;
+  await as(a, tx => tx`insert into threads (machine_id, thread_id, project_id, last_progress_at, data) values ('m1', 't34', 'p1', '', '{"status":"running"}')`);
+  clock.ms += 180_000;
+  using _stop = spyOn(executors(one.service), "call").mockResolvedValue({ kind: "done" });
+  await stopTask(taskId);
+  const check = () => two.service.db.transaction(a, tx => sweep({ tx, team: a, clock, service: two.service }));
+  clock.ms += 59_999;
+  await check();
+  expect((await steerOf(id))?.data.stage).toBe("queued");
+  clock.ms++;
+  await check();
+  await check();
+  expect((await steerOf(id))?.data.detail).toContain("unknown");
+  expect(await lines(id)).toEqual([expect.stringContaining("unknown")]);
+  await receipt(id, "delivered");
+  await receipt(id, "delivered");
+  expect((await steerOf(id))?.data.stage).toBe("delivered");
+  expect((await lines(id)).at(-1)).toContain(`${id} reached ${taskId}`);
+  expect(await lines(id)).toHaveLength(2);
+  expect(started).toEqual([taskId]);
+});
+
+test("stop leaves delivered input alone and removes later writes before they go out", async () => {
+  const { taskId, ids, receipt } = await waking(35);
+  const first = ids[0]!;
+  await receipt(first, "delivered");
+  const second = await answer(taskId);
+  using _stop = spyOn(executors(one.service), "call").mockResolvedValue({ kind: "done" });
+  const out = await stopTask(taskId);
+  expect(out.next).toContain(`${second} never reached ${taskId}`);
+  expect(out.next).not.toContain(first);
+  await receipt(first, "failed");
+  expect((await steerOf(first))?.data.stage).toBe("delivered");
+  expect((await steerOf(second))?.data.stage).toBe("failed");
+  expect(await as(a, tx => tx`select 1 from queued_writes where steer_id = ${second}`)).toHaveLength(0);
+});
+
+test("a person's stop retires a write whose answer went missing without claiming it never arrived", async () => {
+  await task(a, 37, "running");
+  const taskId = "T37";
+  const id = await answer(taskId);
+  await as(a, tx => tx`update queued_writes set sent_ms = ${START} where steer_id = ${id}`);
+  using _one = spyOn(executors(one.service), "call").mockResolvedValue({ kind: "done" });
+  using _two = spyOn(executors(two.service), "call").mockResolvedValue({ kind: "done" });
+  const out = await person.call<{ next: string }>("task_stop", { taskId });
+  expect(out.next).toContain(`${id} was still on the way`);
+  expect((await steerOf(id))?.data.stage).toBe("queued");
+  expect(await as(a, tx => tx`select 1 from queued_writes where steer_id = ${id}`)).toHaveLength(0);
 });

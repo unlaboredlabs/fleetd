@@ -76,9 +76,10 @@ export function leadCalls(sources: Sources, reader: Pick<TrainGithub, "pull"> = 
       await checkQueued(reader, service, team, caller.projectRef, id);
       const { waited, ...closed } = await service.db.transaction(team, (tx) => closeOrder(tx, service.clock, caller.projectRef, id, why, caller.by, sources, { recovered: c.recovered, blocker: c.blocker }));
       // Its agents still at it stop once the close is in: a task that ends meanwhile finds its order done.
-      const { stopped, running } = await sources.stopLeftovers(service, team, caller.projectRef, closed.workstreamId, `Cancelled: ${closed.workstreamId} was closed (${why}).`);
+      const { stopped, running, messages } = await sources.stopLeftovers(service, team, caller.projectRef, closed.workstreamId, `Cancelled: ${closed.workstreamId} was closed (${why}).`);
       let next = closed.next;
       if (stopped.length > 0) next += ` Stopped its agents still at it: ${stopped.join(", ")}.`;
+      if (messages.length) next += ` ${messages.join(" ")}`;
       if (running.length > 0) next += ` ${running.join(", ")} could not be stopped yet: call stop_agent on each shortly.`;
       if (waited.length > 0) next += ` Dropped the CI and merge waits of ${waited.join(", ")}: they won't wake, so nobody confirms those runs or merges.`;
       return { ...closed, next };

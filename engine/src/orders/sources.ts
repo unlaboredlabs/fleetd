@@ -26,7 +26,7 @@ import { type Trigger, wakeLead } from "../leads/lead_wakes.ts";
 import { thread as storedThread, threadsAt } from "../tasks/executor/store.ts";
 import { leadProfileOf, leadRead, leadsRead } from "../leads/leads.ts";
 import { steersOf } from "../leads/steer.ts";
-import { cancel } from "../tasks/cancel.ts";
+import { stop } from "../tasks/cancel.ts";
 import { isReviewer } from "../train/plan.ts";
 import { profiles } from "../projects/profiles.ts";
 import { kept, projectTitle, proofByUseOn, shownTitles } from "../projects/store.ts";
@@ -89,7 +89,7 @@ export type Sources = {
   /** Of these tasks, the ended ones whose agent still runs (a Monitor, a computer), by task id. Tasks: `stillUp`. */
   stillUp(tx: Tx, tasks: readonly Task[], nowMs: number): Promise<Map<string, Up>>;
   /** Cancels a closed order's agents still at it, after the close commits: those it stopped, and those still live. Tasks. */
-  stopLeftovers(service: Service, team: string, r: ProjectRef, workstreamId: string, reason: string): Promise<{ stopped: string[]; running: string[] }>;
+  stopLeftovers(service: Service, team: string, r: ProjectRef, workstreamId: string, reason: string): Promise<{ stopped: string[]; running: string[]; messages: string[] }>;
   /**
    * The closed order's ended agents go on no more (no wait_ci, no Monitor), in the closing transaction: those whose
    * waits were dropped. Tasks: `endFor`.
@@ -146,15 +146,17 @@ async function leftovers(tx: Tx, r: ProjectRef, workstreamId: string): Promise<s
 }
 
 /** Cancels a closed order's leftover agents, with no transaction open while their machines answer: those stopped, and those still live. */
-async function stopLeftovers(service: Service, team: string, r: ProjectRef, workstreamId: string, reason: string): Promise<{ stopped: string[]; running: string[] }> {
+async function stopLeftovers(service: Service, team: string, r: ProjectRef, workstreamId: string, reason: string): Promise<{ stopped: string[]; running: string[]; messages: string[] }> {
   const left = await service.db.transaction(team, (tx) => leftovers(tx, r, workstreamId));
+  const messages: string[] = [];
   for (const taskId of left) {
-    await cancel(service, team, { projectRef: r, by: "hub" }, taskId, reason).catch((error: unknown) => {
+    const result = await stop(service, team, { projectRef: r, by: "hub" }, taskId, reason).catch((error: unknown) => {
       console.warn(`close: agent ${taskId} not stopped: ${error instanceof Error ? error.message : String(error)}`);
     });
+    if (result?.next) messages.push(result.next);
   }
   const still = new Set(await service.db.transaction(team, (tx) => leftovers(tx, r, workstreamId)));
-  return { stopped: left.filter((t) => !still.has(t)), running: left.filter((t) => still.has(t)) };
+  return { stopped: left.filter((t) => !still.has(t)), running: left.filter((t) => still.has(t)), messages };
 }
 
 export const SOURCES: Sources = {

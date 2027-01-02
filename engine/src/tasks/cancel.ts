@@ -41,13 +41,19 @@ export const CANCEL_MS = STOP_TIMEOUT_MS + 30_000;
 /** Who cancels: a task of another project is none of theirs. `by` is named when no reason is given. */
 export type Canceller = { projectRef: ProjectRef; by: string };
 
-type Note = { id: string; by: string; reason?: string; ms: number; fromDone?: boolean };
+type Note = { id: string; by: string; reason?: string; ms: number; fromDone?: boolean; pending?: string[] };
 
 const ENDED = ["done", "failed", "cancelled"];
 const stoppedForGood = (taskId: string) => `${taskId} is stopped for good. Messages and waits can't wake it again.`;
 
+type Stopped = { task: Task; next?: string };
+function answer(task: Task, ...parts: (string | undefined)[]): Stopped {
+  const next = parts.filter(Boolean).join(" ");
+  return next ? { task, next } : { task };
+}
+
 /** Writes the task cancelled, in a transaction that holds its row. */
-async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone }: Note): Promise<Task> {
+async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone, pending }: Note): Promise<Stopped> {
   const finished = fromDone ? task.result : undefined;
   const at = finished?.at ?? new Date(clock.now()).toISOString();
   const result: TaskResult = {
@@ -63,7 +69,7 @@ async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone }
   await write(tx, next);
   // No run is awaited for it any more, and nothing held for it goes out: no message continues a cancelled task.
   await tx`update tasks set cancelling = null, continued_run = null, continued_ms = null, resumed = null, pending_message = null, monitor_wakes = '[]', wake_due_ms = null where n = ${numberOf("T", task.taskId) ?? null}`;
-  if (task.state === "queued") await steers.dropHeld(tx, clock, task);
+  const messages = await steers.cancelled(tx, clock, task, pending ?? []);
   await change(tx, clock, (board) => {
     const was = board.release(task.taskId);
     return [was, was];
@@ -71,7 +77,8 @@ async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone }
   // No machine breaker holds it any more.
   await breaker.release(tx, task.taskId);
   await emit(tx, clock, next, "task.cancelled", `${task.taskId} cancelled: ${task.title}`);
-  if (task.state === "done") return next;
+  const resultLine = answer(next, fromDone ? stoppedForGood(task.taskId) : undefined, messages);
+  if (task.state === "done") return resultLine;
   await partialResearch(tx, clock, next, at);
   // A helper's writer waits for its answer: it is told there is none.
   await answerLater(tx, next, false);
@@ -81,7 +88,7 @@ async function finish(tx: Tx, clock: Clock, task: Task, { by, reason, fromDone }
   // to resume (./follow.ts), and one that stalled may still go on, its computer up for it.
   else if (task.state === "queued" && task.threadRef) await addJob(tx, STOP, { thread: task.threadRef, task: task.taskId, keeps: task.taskId });
   await retryDue(tx);
-  return next;
+  return resultLine;
 }
 
 /**
@@ -100,7 +107,7 @@ export async function cancel(service: Service, team: string, caller: Canceller, 
   return (await stop(service, team, caller, taskId, reason)).task;
 }
 
-export async function stop(service: Service, team: string, caller: Canceller, taskId: string, reason?: string): Promise<{ task: Task; next?: string }> {
+export async function stop(service: Service, team: string, caller: Canceller, taskId: string, reason?: string): Promise<Stopped> {
   const { db, clock } = service;
   const n = numberOf("T", taskId);
   const r = caller.projectRef;
@@ -111,12 +118,14 @@ export async function stop(service: Service, team: string, caller: Canceller, ta
     if (task.state === "cancelled") return { task };
     // Set at every read of the task: a try that lost a deadlock may have read it done, and this one runs again.
     note.fromDone = task.state === "done";
+    // A receipt can beat the stop reply. Remember which messages the caller was still waiting for.
+    note.pending = (await tx<{ n: string }[]>`select n from steers where task_id = ${taskId} and stage = 'queued' order by n for update`).map(r => r.n);
     if (task.state === "done" || task.state === "failed") {
       const up = (await stillUp(tx, [task], task.state === "done" ? "anyDeadline" : clock.now())).get(task.taskId);
       // Its wait_ci waits go now; one that only waited on them has no agent left to stop.
       if (up?.ci) await tx`delete from ci_waits where task_id = ${task.taskId}`;
       if (task.state === "done" && !up?.watching && !up?.box) {
-        return { task: await finish(tx, clock, task, note), next: stoppedForGood(taskId) };
+        return await finish(tx, clock, task, note);
       }
       if (!up || !task.threadRef) throw new ToolError("invalid", `${taskId} already ended (${task.state}); there is nothing to cancel.`);
       // Its note too: a Monitor that fires meanwhile continues the task, and the run our stop ends is then a cancel.
@@ -128,10 +137,10 @@ export async function stop(service: Service, team: string, caller: Canceller, ta
       await tx`update tasks set cancelling = ${note}::jsonb where n = ${n ?? null}`;
       return { task, stop: task.threadRef };
     }
-    return { task: await finish(tx, clock, task, note) };
+    return await finish(tx, clock, task, note);
   });
+  if (!("stop" in asked) || n === undefined) return asked;
   const thread = asked.stop;
-  if (!thread || n === undefined) return { task: asked.task, ...("next" in asked && asked.next !== undefined ? { next: asked.next } : {}) };
 
   const stopped = await executors(service)
     .call(team, thread.machineId, "stop", { op: "stop", sessionId: thread.threadId, removeWorktree: false }, STOP_TIMEOUT_MS)
@@ -148,19 +157,19 @@ export async function stop(service: Service, team: string, caller: Canceller, ta
         if (task.state === "done") return await finish(tx, clock, task, note);
       }
       await tx`update tasks set cancelling = null where n = ${n} and cancelling ->> 'id' = ${note.id}`;
-      return stopped ? undefined : task;
+      return stopped ? undefined : answer(task, stopWords(task, up));
     }
     // The follower met the run's end first and wrote it; or the task ended some other way meanwhile.
-    if (ENDED.includes(task.state)) return task;
+    if (task.state === "cancelled") {
+      const messages = await steers.cancelled(tx, clock, task, note.pending ?? []);
+      return answer(task, note.fromDone ? stoppedForGood(taskId) : undefined, messages);
+    }
+    if (ENDED.includes(task.state)) return { task };
     if (!stopped) return await finish(tx, clock, task, note);
     await tx`update tasks set cancelling = null where n = ${n} and cancelling ->> 'id' = ${note.id}`;
     return undefined;
   });
-  if (written || !stopped) {
-    const task = written ?? asked.task;
-    if (asked.task.state === "done" && task.state === "cancelled") return { task, next: stoppedForGood(taskId) };
-    return { task, ...(up && task.state === "failed" ? { next: stopWords(task, up) } : {}) };
-  }
+  if (written || !stopped) return written ?? { task: asked.task };
   console.warn(`task cancel: stop failed (${taskId}): ${failure(stopped)}`);
   const why = stopped instanceof ExecutorError && stopped.kind === "not_connected" ? `machine ${thread.machineId} has no live node link` : stopped.message;
   if (up) throw new ToolError("failed", stopWords(asked.task, up, why), "Call stop_agent again shortly.");
