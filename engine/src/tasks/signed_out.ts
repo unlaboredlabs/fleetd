@@ -15,13 +15,16 @@ import * as recovery from "fleetd/hub/tasks/recovery";
 import { isConnectionModel } from "fleetd/shared/connections";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { addJob, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { signinThere } from "../plugs/tasks.ts";
 import { SIGNED_OUT_CLASS } from "../vault/signed_out_words.ts";
 
 /** A sign-in, a key or the members' switch saved: the queue is tried now, so a task that waits for one goes on at
  * once, not at its next minute's try, and so are the messages held for want of a model on fleetd's computers
  * (src/leads/no_model.ts). Read lazily: the vault's tools that call it load before the tasks' starts. */
-export async function signinsChanged(tx: Tx): Promise<void> {
+export const signinsChanged = (tx: Tx): Promise<void> => forEveryBot(tx, "a sign-in or key saved may start what waits for one in any bot", () => startWaiting(tx));
+
+async function startWaiting(tx: Tx): Promise<void> {
   const [{ retryDue }, { sendHeldLater }, { leadProfileChanged }] = await Promise.all([import("./tasks.ts"), import("../chat/follow.ts"), import("../leads/fresh.ts")]);
   // Auto may resolve to another model. A failed switch can also proceed now.
   await leadProfileChanged(tx);

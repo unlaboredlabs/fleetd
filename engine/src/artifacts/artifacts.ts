@@ -19,6 +19,7 @@ import { isoMs } from "fleetd/hub/store/time";
 import { artifactPage, type ArtifactReadOptions } from "fleetd/shared/artifact_page";
 import { internalError, ToolError } from "fleetd/shared/errors";
 import { type Call, requireRole, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { ofChat } from "./attachments.ts";
 import { keepReport, readReport } from "./doc_find.ts";
 import { objects, type Objects, putThen } from "./objects.ts";
@@ -120,7 +121,7 @@ export async function keepVersion(
 /** Deletes the objects of versions that went, unless another version of the team still names them. */
 async function forget(tx: Tx, store: Objects, dropped: { sha256: string | null }[]): Promise<void> {
   for (const sha of new Set(dropped.flatMap((d) => (d.sha256 ? [d.sha256] : [])))) {
-    const [used] = await tx`select 1 from artifact_versions where sha256 = ${sha} limit 1`;
+    const [used] = await forEveryBot(tx, "a report's bytes stay while any bot's version has them", () => tx`select 1 from artifact_versions where sha256 = ${sha} limit 1`);
     if (!used) await store.drop(contentPath(sha));
   }
 }

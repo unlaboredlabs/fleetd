@@ -19,6 +19,7 @@
 import { createHash } from "node:crypto";
 import type { RepoAccess } from "fleetd/shared/repo_access";
 import { addJob, type Service, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { openText, type Sealing, sealText } from "./sealing.ts";
 
 /** The job that revokes the team's cut tokens at GitHub (./cutoff.ts). */
@@ -134,8 +135,10 @@ export async function cut(tx: Tx, nowMs: number, installation?: number): Promise
       : await tx`update github_handed_tokens set cut_ms = ${nowMs} where cut_ms is null and kind = 'installation' and installation_id = ${installation} returning token_key`;
   if (rows.length === 0) return 0;
   // The orders' agents that work as the App may hold one of these: handed theirs again at the next pass.
-  await tx`update github_order_tokens set expires_ms = 0 where person_id is null`;
-  await tx`update github_order_read_tokens set expires_ms = 0 where person_id is null`;
+  await forEveryBot(tx, "GitHub's tokens are cut off for every bot's agents", async () => {
+    await tx`update github_order_tokens set expires_ms = 0 where person_id is null`;
+    await tx`update github_order_read_tokens set expires_ms = 0 where person_id is null`;
+  });
   if ((await tx`select 1 from jobs where kind = ${REVOKE_JOB} and due_at <= now() limit 1`).length === 0) await addJob(tx, REVOKE_JOB, {});
   return rows.length;
 }

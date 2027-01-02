@@ -40,6 +40,7 @@ import { ALWAYS_DISALLOWED } from "fleetd/hub/prompts/disallowed";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, append, type Call, type Caller, isHuman, perInstance, projectExists, requireRole, type Service, together, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { allBotsPath } from "../settings_path.ts";
 import { type MemoryView, promptForViewer } from "./prompt_memory.ts";
 
@@ -407,6 +408,10 @@ export async function promptsStart(tx: Tx, clock: Clock): Promise<void> {
   if (done) return;
   const fresh = await tx`insert into prompt_releases (defaults) values (${DEFAULTS}) on conflict do nothing returning defaults`;
   if (fresh.length === 0) return;
+  await forEveryBot(tx, "a changed default is told to every bot that has its own wording", () => tellChanged(tx, clock));
+}
+
+async function tellChanged(tx: Tx, clock: Clock): Promise<void> {
   const p = prompts(tx);
   await p.keepDefaults();
   const at = isoMs(clock.now());
