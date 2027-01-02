@@ -70,7 +70,7 @@ const WAITS_MS = [0, 500, 1_000, 2_000, 4_000, 8_000, 10_000];
 const HELD_MS = 10_000;
 const PING_MS = 10_000;
 /** With no word for this long, not even to a ping, the link is dead though nothing closed it. One that is held hears
- * nothing because it doesn't listen: there it is who holds it that has to show life (`Open.alive`). */
+ * nothing because it doesn't listen. So is one whose other side is stuck for this long (`Dial.stuckAt`). */
 const SILENT_MS = 30_000;
 /** The header of a dial that says why the link before it ended, in words of this program's. */
 export const CLOSED_WHY = "x-fleetd-closed";
@@ -87,8 +87,6 @@ export type Open = {
   /** Stops what comes in, so the other end is held back, and lets it come again. */
   hold(): void;
   go(): void;
-  /** While it is held: what it is held for still moves. */
-  alive(): void;
   close(code: number, why: string): void;
 };
 
@@ -99,7 +97,9 @@ export type Dial = {
   message(data: Uint8Array, binary: boolean): void;
   /** Of a link that was open. */
   closed(): void;
-  /** What a link that ends is held for, in a few words: `silent` is said of one given up while held. */
+  /** Since when what came in waits on this side without anything moving there, if it does. A ping says nothing of that. */
+  stuckAt?(): number | undefined;
+  /** What a link that ends still had, in a few words: `silent` is said of one given up as stuck. */
   state?(): { silent: string; now: string };
   /** 401 or 4401. True: that is final, nothing is dialed after it. */
   refused(): boolean;
@@ -131,8 +131,10 @@ export function dial(on: Dial, silentMs = SILENT_MS): { again(): void; end(): vo
     /** The first reason counts: what follows from it isn't one. */
     let ending: string | undefined;
     const pings = setInterval(() => {
-      if (Date.now() - heard >= silentMs) {
-        ending ??= `${(held && on.state?.().silent) || "the service said nothing"} for ${seconds(heard)}`;
+      const stuckAt = since === undefined ? undefined : on.stuckAt?.();
+      const stuck = stuckAt !== undefined && Date.now() - stuckAt >= silentMs;
+      if (stuck || (!held && Date.now() - heard >= silentMs)) {
+        ending ??= stuck ? `${on.state!().silent} for ${seconds(stuckAt)}` : `the service said nothing for ${seconds(heard)}`;
         ws.terminate();
       } else if (ws.readyState === OPEN) ws.ping();
     }, Math.min(PING_MS, silentMs / 3));
@@ -164,14 +166,12 @@ export function dial(on: Dial, silentMs = SILENT_MS): { again(): void; end(): vo
           if (held) return;
           ws.pause();
           held = true;
-          heard = Date.now();
         },
         go() {
           if (held) ws.resume();
           held = false;
           heard = Date.now();
         },
-        alive: () => void (held && (heard = Date.now())),
         close(code, why) {
           ending ??= why;
           ws.close(code);

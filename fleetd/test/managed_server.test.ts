@@ -1,7 +1,8 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
 import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
@@ -9,6 +10,7 @@ import { clock as hostClock, disks, room as hostRoom } from "../src/managed/serv
 import { CLOSED_WHY, keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
 import { vmLinks } from "../src/managed/server/vmlink.ts";
 import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, START_MS, VM_MB } from "../src/managed/server/server.ts";
+import { vms as realVms } from "../src/managed/vm/hypervisor.ts";
 import { PERMIT_MS, type Poolward, poolward, type Report, SAID_CHARS, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
@@ -758,7 +760,7 @@ test("a machine's stream is joined byte for byte, made again after either end dr
 
 /** A machine's stream that gives a silent link up after `silentMs`. */
 function silentRig(silentMs: number) {
-  const { streams, url } = service();
+  const { streams, at, url } = service();
   const path = join(folder(), "run", "link");
   keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })), 0);
   const vms = new FakeVms();
@@ -768,7 +770,7 @@ function silentRig(silentMs: number) {
     await until(() => streams[i]?.socket && vms.streams[i]);
     return { service: streams[i]!, machine: vms.streams[i]!.stream };
   };
-  return { streams, vms, pair };
+  return { streams, at, vms, pair };
 }
 const BIG = new Uint8Array(600 << 10).fill(7);
 
@@ -786,6 +788,19 @@ test("a machine that takes and says nothing while its link is held back is given
   await until(() => size(second.machine.got) === 1);
   await Bun.sleep(1_500);
   expect(streams.length).toBe(2);
+});
+
+test("a machine that doesn't take a small piece is given up too, though the service answers every ping", async () => {
+  const { pair } = silentRig(600);
+  const { service: there, machine } = await pair(0);
+  // Nothing waits for it: silence alone is no reason.
+  await Bun.sleep(1_500);
+  expect(machine.closed).toBe(false);
+  machine.stuck = true;
+  there.socket!.send(new Uint8Array(1_024));
+  const second = await pair(1);
+  expect(machine.closed).toBe(true);
+  expect(second.service.why).toMatch(/^the machine took and said nothing for \d+ s; .*for the machine 1024 bytes, taken never;/);
 });
 
 test("a machine that is slow but lives keeps its link: one that takes a little now and then, and one that only speaks", async () => {
@@ -818,6 +833,37 @@ test("a machine that never takes the stream is given up", async () => {
   vms.connect = (name, port) => (asked++ === 0 ? new Promise(() => {}) : real(name, port));
   await until(() => streams[1]?.socket && vms.streams[0]);
   expect(streams[1]!.why).toMatch(/^the machine took and said nothing for /);
+});
+
+test("a connection to a machine that never answers is closed as it is given up", async () => {
+  const dir = folder();
+  mkdirSync(join(dir, "vabc"));
+  const open = new Set<Socket>();
+  let asked = 0;
+  const silent = createServer((socket) => {
+    open.add(socket.on("close", () => open.delete(socket)).on("error", () => {}));
+    socket.once("data", () => asked++);
+  });
+  await new Promise<void>((resolve) => silent.listen(join(dir, "vabc", "vsock"), resolve));
+  ends.push(() => silent.close());
+  const { vms } = silentRig(300);
+  vms.connect = realVms({ dir }).connect as unknown as typeof vms.connect;
+  await until(() => asked >= 3);
+  expect(open.size).toBeLessThanOrEqual(1);
+});
+
+test("what was for a machine that couldn't be connected to doesn't count as taken", async () => {
+  const { streams, at, vms } = silentRig(25_000);
+  at.first = Uint8Array.of(1, 2, 3);
+  const real = vms.connect.bind(vms);
+  let asked = 0;
+  vms.connect = async (name, port) => {
+    if (asked++) return real(name, port);
+    await Bun.sleep(100);
+    throw new Error("not now");
+  };
+  await until(() => streams[1]?.socket);
+  expect(streams[1]!.why).toMatch(/^the machine doesn't take the stream; .*for the machine 3 bytes, taken never;/);
 });
 
 test("a machine's end that is over while its link is held back is joined again without waiting for the silence", async () => {

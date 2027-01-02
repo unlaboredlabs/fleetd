@@ -7,7 +7,7 @@
 // is held back by the other: the service's bytes are taken only as fast as the machine takes them, and the machine's
 // only as fast as the service does, so a slow machine slows itself alone and nothing piles up here.
 //
-// A link that is held back for a machine which then takes nothing and says nothing for SILENT_MS is given up too: its
+// A link is given up too once something waits for a machine which takes nothing and says nothing for SILENT_MS: its
 // machine's end is stuck, and only a new one gets it going. Any one piece taken or said counts as life.
 //
 // Cut, or closed by either end: both halves are dropped and made again, at once and then with the link's waits, for
@@ -23,12 +23,13 @@ const HOLD_AT = 256 << 10;
 const LOOK_MS = 5;
 
 /** Joins what `to` names to what `connect` gives, until `end`. */
-export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refused">> & { connect(): Promise<Stream> }, silentMs?: number): { end(): void } {
-  type Joined = { link: Open; stream?: Stream; over: boolean; toMachine: number; last: Promise<void>; tookAt?: number; saidAt?: number };
+export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refused">> & { connect(over: AbortSignal): Promise<Stream> }, silentMs?: number): { end(): void } {
+  type Joined = { link: Open; stream?: Stream; over: boolean; connecting: AbortController; toMachine: number; movedAt: number; last: Promise<void>; tookAt?: number; saidAt?: number };
   let now: Joined | undefined;
   const drop = (joined: Joined, code: number, why: string) => {
     if (joined.over) return;
     joined.over = true;
+    joined.connecting.abort();
     joined.stream?.close();
     joined.link.close(code, why);
   };
@@ -36,16 +37,17 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
     to: on.to,
     log: on.log,
     opened(link) {
-      const joined: Joined = { link, over: false, toMachine: 0, last: Promise.resolve() };
+      const joined: Joined = { link, over: false, connecting: new AbortController(), toMachine: 0, movedAt: Date.now(), last: Promise.resolve() };
       now = joined;
       // Nothing more of the service's is read before there is a machine to give it to. What came with the link's
       // opening is here already: it waits for the machine like all that follows, in order.
       link.hold();
-      const ready = on.connect();
+      const ready = on.connect(joined.connecting.signal);
       joined.last = ready.then(
         (stream) => {
           if (joined.over) return stream.close();
           joined.stream = stream;
+          joined.movedAt = Date.now();
         },
         () => {},
       );
@@ -56,8 +58,7 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
           try {
             for await (const chunk of stream) {
               if (joined.over) return;
-              joined.saidAt = Date.now();
-              link.alive();
+              joined.saidAt = joined.movedAt = Date.now();
               link.send(chunk);
               while (!joined.over && link.waiting() > HOLD_AT) await Bun.sleep(LOOK_MS);
             }
@@ -67,6 +68,7 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
           drop(joined, 1000, "the machine's end is over");
         },
         (e) => {
+          if (joined.over) return;
           on.log(`the machine doesn't take the stream: ${e instanceof Error ? e.message : String(e)}`);
           drop(joined, 1011, "the machine doesn't take the stream");
         },
@@ -77,6 +79,7 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
       if (!joined || joined.over) return;
       if (!binary) return drop(joined, 1003, "a text from the service");
       const { link } = joined;
+      if (!joined.toMachine && joined.stream) joined.movedAt = Date.now();
       joined.toMachine += data.length;
       if (joined.toMachine > HOLD_AT) link.hold();
       // In the order they came, one after the other.
@@ -84,10 +87,10 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
         .then(() => (joined.over ? undefined : joined.stream?.write(data)))
         .then(
           () => {
+            if (joined.over) return;
             joined.toMachine -= data.length;
-            joined.tookAt = Date.now();
-            link.alive();
-            if (joined.toMachine <= HOLD_AT && joined.stream && !joined.over) link.go();
+            joined.tookAt = joined.movedAt = Date.now();
+            if (joined.toMachine <= HOLD_AT) link.go();
           },
           () => drop(joined, 1000, "the machine's end is over"),
         );
@@ -96,6 +99,7 @@ export function vmLink(on: Pick<Dial, "to" | "log"> & Partial<Pick<Dial, "refuse
       if (now) drop(now, 1000, "");
       now = undefined;
     },
+    stuckAt: () => (now && (!now.stream || now.toMachine) ? now.movedAt : undefined),
     state() {
       const when = (at?: number) => (at === undefined ? "never" : `${seconds(at)} ago`);
       const { toMachine = 0, tookAt, saidAt, link } = now ?? {};
@@ -121,7 +125,7 @@ export function vmLinks(path: string, vms: Pick<Vms, "connect">, port: number, l
       },
       // As for the server's own link: a refusal of a sign-in that was replaced meanwhile says nothing of the new one.
       refused: () => keptLink(path)?.raw === dialed,
-      connect: () => vms.connect(name, port),
+      connect: (over) => vms.connect(name, port, over),
       log: (line) => log(`${where}: ${line}`),
     }, silentMs).end;
   };
