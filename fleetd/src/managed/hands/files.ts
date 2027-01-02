@@ -9,7 +9,7 @@ import { LIMITS } from "../../shared/managed/wire.ts";
 import { denied, isBadFd } from "./libc.ts";
 import { hashAt } from "./out.ts";
 import { overlaps, type State } from "./state.ts";
-import { type Change, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
+import { type Change, CHECK, MAPPED, NAMED, type Notices, TOUCHED, WRITTEN } from "./notices.ts";
 import { type GitTime, ignored, toolFolder, trackedIn } from "./tools.ts";
 import type { Owner } from "./user.ts";
 import { sameMtime, sameMtimeProof, split, type Root, type Tree } from "./tree.ts";
@@ -509,8 +509,12 @@ export class Files {
     return false;
   }
 
-  #clearWaking(): void {
-    this.#cleanWake = false;
+  #clearWaking(work: Root | undefined): void {
+    // Overflow alone calls for a comparison, just like a cold wake. Keep any known backlog
+    // or write, even if the new scan has yet to reach it.
+    const queued = this.notices.take(true);
+    this.#cleanWake = !!work && !this.writers && (!this.#waking.size || this.#cleanWake) && !this.#later &&
+      !queued.some(([path, change]) => change !== CHECK && toolFolder(work.path, path));
     for (const { walk } of this.#waking.values()) walk.return(undefined);
     this.#waking.clear();
     this.#wakingSize.clear();
@@ -622,13 +626,12 @@ export class Files {
       const walked = all && this.notices.lost && (round < 2 || this.notices.ignored.size > 0 || search.checkouts.size > 0);
       if (walked) this.notices.lost = false;
       if (all && (walked || this.notices.recheck)) await this.#recheckIgnored(walked || this.notices.recheck === "rules");
-      for (const path of this.notices.open()) this.notices.add(path, NAMED);
+      for (const path of this.notices.open()) this.notices.add(path, CHECK);
       if (walked) {
         git.changed = false;
-        this.notices.take(true);
         // Restart the comparison. The walk queues any still-resting folder by
         // name, so it gets a complete scan as soon as the writer lets go.
-        this.#clearWaking();
+        this.#clearWaking(work);
         if (wake && !round && !this.notices.blind && !(await this.#defer(wake.work, wake.owner))) {
           this.notices.lost = true;
           return false;
@@ -653,10 +656,11 @@ export class Files {
         for (const path of folders) {
           // A replacement invalidates the old iterator, even if FUSE reused the inode.
           this.#waking.get(path)?.walk.return(undefined);
-          const folder = this.get(path)?.kind === "dir";
+          const row = this.get(path);
+          const folder = row?.kind === "dir";
           // A lost watch can require another walk before the checkout has a .git row.
           if (folder && keep?.has(path) && !search.checkouts.has(path)) {
-            this.#cleanWake = false;
+            if (!walked || row.lot > this.state.meta.got) this.#cleanWake = false;
             this.#waking.set(path, { walk: this.#wakeScan(path), cold: false });
             this.#owesCheck = true;
             // A tick can find an empty folder while the installer is filling it.
@@ -714,6 +718,8 @@ export class Files {
       // A replacement needs one comparison, even if every old child reported a deletion.
       if (git?.folders?.size && this.tools && change !== MAPPED) {
         const root = toolFolder(this.tools.path, path);
+        // A write can arrive during the walk, even in a folder we already deferred.
+        if (root && change !== CHECK) this.#cleanWake = false;
         if (root && root !== path && git.folders.has(root)) continue;
       }
       yield* this.#one(path, change, all || due, this.#changed, true, git);
@@ -1383,7 +1389,7 @@ export class Files {
     return !!this.#waking.size || this.#later || this.notices.paused;
   }
 
-  /** Whether a tools message can still describe this wake as comparison only. */
+  /** Whether a tools message can still describe this scan as comparison only. */
   get comparing(): boolean {
     if (!this.#cleanWake || this.#later || this.state.pendingOwed().length) return false;
     // A write can arrive after the last batch while the reply waits behind a lot.

@@ -365,6 +365,57 @@ describe.skipIf(!hasCgroup)("FUSE background outgoing pause", () => {
     done.push(() => spy.mockRestore());
   }
 
+  test.each(["unchanged", "lost write", "known write", "write during scan"])("a watch overflow after sleep reports only the comparison until it finds a change (%s)", async (how) => {
+    const a = await setup();
+    await a.place.close();
+    onFuse(a.work);
+    const rested = join(a.dir, "rested");
+    await a.open({ rested });
+    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
+    const [keeper, computer] = link();
+    a.place.join(computer);
+    a.keeper.join(a.copy.beside(keeper, a.record));
+    a.begin("install", `git init -q; echo node_modules/ > .gitignore; mkdir -p ${folder}/.vite-temp ${folder}/pkg
+echo old > ${first}
+for i in $(seq 2500); do echo old > ${folder}/pkg/f$i; done`);
+    await a.end("install");
+    await a.gate();
+    a.begin("build", `echo config > ${folder}/.vite-temp/config; rm ${folder}/.vite-temp/config`);
+    await a.end("build");
+    const n = a.keeper.gate(true, true);
+    await waitFor(() => a.keeper.gated.has(n), 5_000, "sleep gate");
+    keeper.close();
+    await waitFor(() => existsSync(rested), 10_000, "clean rest");
+
+    // Reading enough files can overflow inotify. Drop the events explicitly so the test
+    // doesn't depend on the machine's queue size. Even a write can be among the lost events.
+    const changed = how !== "unchanged";
+    if (changed && how !== "write during scan") a.write(first, "new\n");
+    const read = Notices.prototype.read;
+    using overflow = spyOn(Notices.prototype, "read").mockImplementationOnce(function (this: Notices) {
+      read.call(this);
+      if (how === "lost write") this.paths.clear();
+      this.lost = true;
+    });
+    // An open file seen during the read isn't evidence of an edit.
+    using opened = spyOn(Notices.prototype, "open").mockImplementationOnce(() => {
+      if (how === "write during scan") a.write(first, "new\n");
+      return [a.file(first)];
+    });
+    const reports: unknown[] = [];
+    a.join((head) => {
+      if ((head.t === "end" || head.t === "gated") && head.tools) reports.push(head.comparing);
+      return undefined;
+    });
+    a.begin("probe", "pwd -P; cat /proc/sys/kernel/random/boot_id");
+    await a.end("probe");
+    expect(reports).toEqual([changed && how !== "lost write" ? undefined : true]);
+    await drainTools(a, "probe");
+    expect(reports).toContain(changed ? undefined : true);
+    if (!changed) expect(reports).not.toContain(undefined);
+    expect(a.has(first)).toBe(changed ? "new\n" : "old\n");
+  }, 20_000);
+
   test("an unscanned reinstall stays dirty across a cold wake", async () => {
     const a = await setup();
     await a.place.close();
