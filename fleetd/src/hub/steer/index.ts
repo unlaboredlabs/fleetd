@@ -624,6 +624,8 @@ export async function withdraw(hub: Hub, caller: Caller, id: string): Promise<St
       "Once delivered it cannot be unsaid; send another steer saying what changed.",
     );
   if (steer.stage === "withdrawn") return steer;
+  // Its receipt's own words, as the agent may have got it.
+  if (steer.stage === "failed" && steer.detail) throw invalid(`${id} can't be withdrawn: ${steer.detail}`);
   if (steer.stage === "failed" || steer.stage === "expired") throw invalid(`${id} never reached the agent; there is nothing to withdraw.`);
   if (steer.stage !== "queued") throw taken(steer);
   // Held for a task's next run: take its text back out of the task's pending message.
