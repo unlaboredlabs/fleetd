@@ -57,6 +57,10 @@ export type Held = {
   /** Records machine `m` as holding it at `fingerprint`, while that is still its value. "again": it was replaced since;
    * "gone": it was removed since, and `m` is told to forget it. */
   record: (tx: Tx, m: string, fingerprint: string) => Promise<void | "again" | "gone">;
+  /** Machine `m` answered another value than the one brought: a save not written yet reached it first, and this put its
+   * older address beside that save's value. `m` no longer counts as holding it, which that save notices (`relaySaved`).
+   * "again": the save is in the row already. */
+  other?: (tx: Tx, m: string) => Promise<"again" | void>;
   forget?: { call: Call; done: (tx: Tx, m: string) => Promise<"again" | "gone"> };
   /** A secret the service keeps itself: sealed by it to `to`, with no machine asked; none once it is gone. */
   sealFor?: (tx: Tx, to: string) => Promise<string | undefined>;
@@ -122,22 +126,33 @@ const variableHeld = (tool: CodingToolId, name: string, on: ClaudeSealedOn[]): H
   },
 });
 
+/** What a team key's machines are recorded with, for the key as this pass read it (`was`). */
 const keyRecord = <T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
   read: (tx: Tx, lock?: boolean) => Promise<T | undefined>,
   put: (tx: Tx, key: T) => Promise<void>,
-  endpoint: string | undefined,
-): Held["record"] => async (tx, m, fingerprint) => {
-  const now = await read(tx, true);
-  if (!now) return "gone";
-  const on = now.endpoint === endpoint ? holding(now.sealedOn, m, fingerprint) : undefined;
-  if (!on) {
+  was: T,
+): Pick<Held, "record" | "other"> => {
+  // Written even when that changes nothing: a save under way sees by it that `m` was sent something (`relaySaved`).
+  const drop = async (tx: Tx, now: T, m: string) => {
     const rest = now.sealedOn.filter((x) => x.machineId !== m);
-    if (rest.length > 0 && rest.length !== now.sealedOn.length) {
-      await put(tx, { ...now, sealedOn: rest });
-    }
-    return "again";
-  }
-  await put(tx, { ...now, sealedOn: on });
+    await put(tx, rest.length > 0 ? { ...now, sealedOn: rest } : now);
+  };
+  return {
+    record: async (tx, m, fingerprint) => {
+      const now = await read(tx, true);
+      if (!now) return "gone";
+      const on = now.endpoint === was.endpoint ? holding(now.sealedOn, m, fingerprint) : undefined;
+      if (on) return await put(tx, { ...now, sealedOn: on });
+      await drop(tx, now, m);
+      return "again";
+    },
+    other: async (tx, m) => {
+      const now = await read(tx, true);
+      if (!now) return;
+      await drop(tx, now, m);
+      if (now.endpoint !== was.endpoint || !holding(now.sealedOn, m, was.sealedOn[0]!.fingerprint)) return "again";
+    },
+  };
 };
 
 async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
@@ -151,7 +166,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_GEMINI_KEY,
       reseal: (to) => ({ op: "gemini_key_reseal", to }),
       put: (sealed) => ({ op: "gemini_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: keyRecord(accounts.geminiKey, accounts.putGeminiKey, endpoint),
+      ...keyRecord(accounts.geminiKey, accounts.putGeminiKey, gemini),
     });
   }
   const xai = await accounts.xaiKey(tx);
@@ -163,7 +178,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_XAI_KEY,
       reseal: (to) => ({ op: "xai_key_reseal", to }),
       put: (sealed) => ({ op: "xai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: keyRecord(accounts.xaiKey, accounts.putXaiKey, endpoint),
+      ...keyRecord(accounts.xaiKey, accounts.putXaiKey, xai),
     });
   }
   const openai = await accounts.openaiKey(tx);
@@ -175,7 +190,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_OPENAI_KEY,
       reseal: (to) => ({ op: "openai_key_reseal", to }),
       put: (sealed) => ({ op: "openai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: keyRecord(accounts.openaiKey, accounts.putOpenaiKey, endpoint),
+      ...keyRecord(accounts.openaiKey, accounts.putOpenaiKey, openai),
     });
   }
   for (const { id, name, address, sealedOn } of await connections(tx)) {
@@ -210,8 +225,12 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       put: (sealed) => ({ op: "onepassword_token", personId, sealed }),
       record: async (tx, m, fingerprint) => {
         const now = await token(tx, personId, true);
-        const on = now && holding(now.sealedOn, m, fingerprint);
-        if (now && on) await putToken(tx, personId, { ...now, sealedOn: on });
+        if (!now) return;
+        const on = holding(now.sealedOn, m, fingerprint);
+        // Replaced meanwhile, and this older one may have come after it: as with a team key.
+        const rest = now.sealedOn.filter((x) => x.machineId !== m);
+        await putToken(tx, personId, { ...now, sealedOn: on ?? (rest.length > 0 ? rest : now.sealedOn) });
+        if (!on) return "again";
       },
     });
   }
@@ -304,7 +323,10 @@ async function bring(o: On, h: Held, m: string): Promise<void> {
       continue;
     }
     const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
-    if (got !== fingerprint) throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
+    if (got !== fingerprint) {
+      if (h.other && (await within(o, (tx) => h.other!(tx, m))) === "again") return void spreadSecrets(o);
+      throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
+    }
     const record = () => within(o, (tx) => h.record(tx, m, fingerprint));
     let now = await record();
     if (now === "gone" && h.forget) {

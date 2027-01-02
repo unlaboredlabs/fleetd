@@ -47,18 +47,17 @@ const STARTED_NEXT = "Agents started from now on run this way; a running agent k
  * fleetd's computers (claude_signin, src/machines/join.ts), which seal the token they made (`signedIn`).
  */
 export async function connectSubscription(out: Out, seals: ClaudeSeal[], input: { add?: true; accountId?: string } = {}, pending?: slots.Pending) {
-  const { p, slot, before } = await within(out, async (tx) => {
+  const { p, slot, seen } = await within(out, async (tx) => {
     const p = await me(tx, out.caller);
     const slot = pending?.slot ?? await slots.connect(tx, await accounts.setup(tx), p.personId, input, seals.map(seal => seal.machineId));
-    return { p, slot, before: await accounts.subscription(tx, slot) };
+    return { p, slot, seen: await accounts.seen(tx, slot) };
   });
   const account = slots.ownAccount(p.personId, slot);
   // A pasted token Claude refuses is never saved either, where the team's own machines can say so (the hub's tokenRefused).
   if (machineSignins() && !pending && (await refused(out, account, seals, undefined))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
-  const [held, problems] = await relayAccount(out, account, seals, undefined, before?.sealedOn ?? []);
-  if (held.length === 0) throw noneTook(problems);
-  const saved = await within(out, async (tx) => {
-    await eventsFirst(tx);
+  const look = async (tx: Tx) => (await eventsFirst(tx), await accounts.seen(tx, slot, true));
+  const saved = await relaySaved(out, { ...sentTo(account), seals, seen, look }, async (tx, { held, problems, moved }) => {
+    if (moved) return undefined;
     if (pending) await slots.completed(tx, "claude", p.personId, pending);
     const was = await accounts.subscription(tx, slot, true);
     const same = was?.sealedOn.some(old => held.some(seal => seal.fingerprint === old.fingerprint));
@@ -211,6 +210,41 @@ export async function relay(out: Out, secret: accounts.NodeSecret, seals: Claude
   return [held, problems];
 }
 
+/**
+ * `relay`, then `write` in one transaction. Until that commits, a pass (./secret_spread.ts, ./claude_runner.ts) still
+ * brings what the row says: the old key or address can reach a machine after this save did, and be recorded as the one
+ * it should hold. The row then `moved` since the save read it, so `write` answers undefined, having written nothing, and
+ * the save is sent again. A pass that records after the commit finds another value in the row and brings that.
+ */
+export async function relaySaved<T>(
+  out: Out,
+  { secret, seals, endpoint, what, seen, look, none = noneTook }: {
+    secret: accounts.NodeSecret;
+    seals: ClaudeSeal[];
+    endpoint?: string;
+    what: string;
+    /** The row as the save first read it. */
+    seen: accounts.Seen;
+    /** The row now, locked until the transaction ends; the events counter first, where `write` adds an event. */
+    look: (tx: Tx) => Promise<accounts.Seen>;
+    none?: (problems: string[]) => ToolError;
+  },
+  write: (tx: Tx, sent: { held: ClaudeSealedOn[]; problems: string[]; before: ClaudeSealedOn[]; moved: boolean }) => Promise<T | undefined>,
+): Promise<T> {
+  let was = seen;
+  for (let tries = 0; tries < 5; tries++) {
+    const [held, problems] = await relay(out, secret, seals, endpoint, was.on, what);
+    if (held.length === 0) throw none(problems);
+    const { wrote, now } = await within(out, async (tx) => {
+      const now = await look(tx);
+      return { now, wrote: await write(tx, { held, problems, before: was.on, moved: now.version !== was.version }) };
+    });
+    if (wrote !== undefined) return wrote;
+    was = now;
+  }
+  throw new ToolError("failed", "This kept changing while it was saved.", "Save it again.");
+}
+
 /** Restores the current key's endpoint on machines that a stale endpoint-only relay already updated. */
 export async function reconcileEndpoint<T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
   out: Out,
@@ -277,8 +311,7 @@ async function refused(out: Out, account: ClaudeAccount, seals: ClaudeSeal[], en
   }
 }
 
-const relayAccount = (out: Out, account: ClaudeAccount, seals: ClaudeSeal[], endpoint: string | undefined, before: ClaudeSealedOn[]) =>
-  relay(out, accounts.claudeSecret(account), seals, endpoint, before, `Claude account ${accounts.accountKey(account)}`);
+const sentTo = (account: ClaudeAccount) => ({ secret: accounts.claudeSecret(account), what: `Claude account ${accounts.accountKey(account)}` });
 
 /** What claude_account_override warns of on the machine, with its fix; none when its settings override nothing or its
  * runner can't be read. */
@@ -312,48 +345,43 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
 
   claude_hub_api_set: outside(async (out, input) => {
     const endpoint = input.endpoint;
-    const { by, seals, before } = await within(out, async (tx) => {
+    const { by, seals, seen } = await within(out, async (tx) => {
       const by = await requireAdministrator(tx, out.caller);
       const seals = checkSeals(input.sealed ?? []);
       const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
       if (problem !== undefined) throw new ToolError("invalid", `The endpoint ${problem}.`);
-      const before = await accounts.hubApi(tx);
-      if (seals.length === 0 && !before) {
+      const seen = await accounts.seen(tx, accounts.HUB);
+      if (seals.length === 0 && !seen.version) {
         throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
       }
-      return { by, seals, before };
+      return { by, seals, seen };
     });
     // A key Claude refuses is never saved: no machine gets it, and the one before it stays (the hub's keyRefused).
     if (seals.length > 0 && (await refused(out, { kind: "hub" }, seals, endpoint))) throw new ToolError("invalid", KEY_REFUSED, KEY_REFUSED_FIX);
-    const [held, problems] = await relayAccount(out, { kind: "hub" }, seals, endpoint, before?.sealedOn ?? []);
-    if (held.length === 0) throw noneTook(problems);
-    // A new key or endpoint was never tried.
-    const api = {
-      ...(endpoint !== undefined ? { endpoint } : {}),
-      sealedOn: held,
-      updatedAt: isoMs(out.clock.now()),
-      updatedBy: refOf(by),
-    };
-    const wrote = await within(out, async (tx) => {
+    const look = (tx: Tx) => accounts.seen(tx, accounts.HUB, true);
+    const wrote = await relaySaved(out, { ...sentTo({ kind: "hub" }), seals, endpoint, seen, look }, async (tx, { held, problems, before, moved }) => {
       if (seals.length === 0) {
         const now = await accounts.hubApi(tx, true);
         if (!now) throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
-        const sameBefore = before!.sealedOn.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
+        const sameBefore = before.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
         const allCurrent = held.every((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint));
         if (!sameBefore || !allCurrent) {
-          const beforeIds = new Set(before!.sealedOn.map((s) => s.machineId));
+          const beforeIds = new Set(before.map((s) => s.machineId));
           const machines = now.sealedOn.filter((s) => beforeIds.has(s.machineId)).map((s) => s.machineId);
           return { stale: { endpoint: now.endpoint, machines } };
         }
       }
+      if (moved) return undefined;
+      // A new key or endpoint was never tried.
+      const api = { ...(endpoint !== undefined ? { endpoint } : {}), sealedOn: held, updatedAt: isoMs(out.clock.now()), updatedBy: refOf(by) };
       await accounts.putHubApi(tx, api);
-      return { missing: await missingOn(tx, api.sealedOn) };
+      return { api, missing: await missingOn(tx, held), problems };
     });
     if (wrote.stale) {
       await reconcileEndpoint(out, accounts.claudeSecret({ kind: "hub" }), accounts.hubApi, accounts.putHubApi, wrote.stale.machines, wrote.stale.endpoint, () => void toMachines(out));
       throw new ToolError("invalid", "The workspace's API key changed while saving the endpoint.", "Save the endpoint again.");
     }
-    const missing = wrote.missing;
+    const { api, missing, problems } = wrote;
     // Kept for the hosted runner, and brought to it if the app sealed it nothing (./claude_runner.ts). A lead Claude
     // refused for its sign-in carries on with this one, once the runner holds it too.
     void toMachines(out).finally(() => signedInAgain(out));

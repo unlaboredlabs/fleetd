@@ -25,7 +25,7 @@ import { signedInAgain } from "../leads/signed_in.ts";
 import { tested } from "./account_stop.ts";
 import * as accounts from "./claude_accounts.ts";
 import { spreadSecrets } from "./secret_spread.ts";
-import { missingOn, noneTook, type Out, reconcileEndpoint, relay, within, withProblems } from "./claude_tools.ts";
+import { missingOn, type Out, reconcileEndpoint, relaySaved, within, withProblems } from "./claude_tools.ts";
 
 /** A provider's key: its words, where it is kept, and what a node says to keep (`cap`) and to test it (`testCaps`). */
 type KeyOf = {
@@ -33,6 +33,8 @@ type KeyOf = {
   name: string;
   platform: string;
   op: "openai_key" | "xai_key" | "gemini_key";
+  /** Its row in `claude_accounts`. */
+  row: string;
   cap: string;
   testCaps: string[];
   read: (tx: Tx, lock?: boolean) => Promise<OpenaiKey | undefined>;
@@ -42,7 +44,7 @@ type KeyOf = {
   removed: string;
 };
 
-export function keyTools({ provider, name, platform, op, cap, testCaps, read, put, remove, saved, removed }: KeyOf) {
+export function keyTools({ provider, name, platform, op, row, cap, testCaps, read, put, remove, saved, removed }: KeyOf) {
   const what = `the workspace's ${name} key`;
   const secret: accounts.NodeSecret = {
     call: (set) => ({ op, ...(set === undefined ? {} : { set }) }),
@@ -65,41 +67,40 @@ export function keyTools({ provider, name, platform, op, cap, testCaps, read, pu
 
   async function save(out: Out, input: { endpoint?: string; sealed?: ClaudeSeal[] }) {
     const endpoint = input.endpoint;
-    const { by, seals, before } = await within(out, async (tx) => {
+    const { by, seals, seen } = await within(out, async (tx) => {
       const by = await admin(tx, out.caller);
       const seals = checkSeals(input.sealed ?? []);
       const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
       if (problem !== undefined) throw new ToolError("invalid", `The endpoint ${problem}.`);
-      const before = await read(tx);
-      if (seals.length === 0 && !before) throw new ToolError("invalid", `The workspace has no ${name} key to keep.`, "Paste the key: the app seals it to each machine.");
-      return { by, seals, before };
+      const seen = await accounts.seen(tx, row);
+      if (seals.length === 0 && !seen.version) throw new ToolError("invalid", `The workspace has no ${name} key to keep.`, "Paste the key: the app seals it to each machine.");
+      return { by, seals, seen };
     });
-    const [held, problems] = await relay(out, secret, seals, endpoint, before?.sealedOn ?? [], what);
-    if (held.length === 0) throw noneTook(problems);
-    const key = { ...(endpoint !== undefined ? { endpoint } : {}), sealedOn: held, updatedAt: isoMs(out.clock.now()), updatedBy: refOf(by) };
-    const wrote = await within(out, async (tx) => {
-      await eventsFirst(tx);
+    const look = async (tx: Tx) => (await eventsFirst(tx), await accounts.seen(tx, row, true));
+    const wrote = await relaySaved(out, { secret, seals, endpoint, what, seen, look }, async (tx, { held, problems, before, moved }) => {
       if (seals.length === 0) {
         const now = await read(tx, true);
         if (!now) throw new ToolError("invalid", `The workspace has no ${name} key to keep.`, "Paste the key: the app seals it to each machine.");
-        const sameBefore = before!.sealedOn.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
+        const sameBefore = before.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
         const allCurrent = held.every((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint));
         if (!sameBefore || !allCurrent) {
-          const beforeIds = new Set(before!.sealedOn.map((s) => s.machineId));
+          const beforeIds = new Set(before.map((s) => s.machineId));
           const machines = now.sealedOn.filter((s) => beforeIds.has(s.machineId)).map((s) => s.machineId);
           return { stale: { endpoint: now.endpoint, machines } };
         }
       }
+      if (moved) return undefined;
+      const key = { ...(endpoint !== undefined ? { endpoint } : {}), sealedOn: held, updatedAt: isoMs(out.clock.now()), updatedBy: refOf(by) };
       await put(tx, key);
       // A task waiting for a sign-in or the key goes on (src/tasks/signed_out.ts).
       await signinsChanged(tx);
-      return { missing: await missingOn(tx, held) };
+      return { key, missing: await missingOn(tx, held), problems };
     });
     if (wrote.stale) {
       await reconcileEndpoint(out, secret, read, put, wrote.stale.machines, wrote.stale.endpoint, () => void spreadSecrets(out));
       throw new ToolError("invalid", `The workspace's ${name} key changed while saving the endpoint.`, "Save the endpoint again.");
     }
-    const missing = wrote.missing;
+    const { key, missing, problems } = wrote;
     // A machine the app didn't seal to (one joined since its list was read) gets it from one that holds it.
     void spreadSecrets(out).finally(() => signedInAgain(out));
     return {
@@ -171,6 +172,7 @@ const openai = keyTools({
   name: "OpenAI",
   platform: "OpenAI's platform",
   op: "openai_key",
+  row: accounts.OPENAI,
   cap: CAP_OPENAI_KEY,
   testCaps: [CAP_OPENAI_KEY_TEST, CAP_CODEX],
   read: accounts.openaiKey,
@@ -184,6 +186,7 @@ const xai = keyTools({
   name: "xAI",
   platform: "the xAI console",
   op: "xai_key",
+  row: accounts.XAI,
   cap: CAP_XAI_KEY,
   testCaps: [CAP_XAI_KEY_TEST],
   read: accounts.xaiKey,
