@@ -77,7 +77,8 @@ export type Question = { id: number } & (
   /** Answer: every `PairName` that is there. With pauseModels, hold new model calls and retries for the next stream
    * and answer { pairs, modelsPaused: true }. Older machines still answer with the list alone. */
   | { ask: "pairs"; pauseModels?: boolean }
-  /** Answer: true once the pair is there. When the folder can't be had the error has a `why`. */
+  /** Answer, once the pair is there: { folderMs }, how long getting its repository's folder took, or true when this made
+   * none. When the folder can't be had the error has a `why`. */
   | ({ ask: "make" } & Make)
   /** Ends the pair and clears all of it. Answer: true, also when it wasn't there. */
   | ({ ask: "end" } & PairName)
