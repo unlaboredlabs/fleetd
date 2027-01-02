@@ -22,7 +22,10 @@ import type { Instance } from "../../src/instance.ts";
 import type { Tx } from "../../src/area.ts";
 import { createEnrollToken } from "../../src/link/enrol.ts";
 import { disconnect } from "../../src/github/people.ts";
+import { PROVIDER as GOOGLE_PROVIDER, SCOPE as GOOGLE_SCOPE } from "../../src/google/server.ts";
+import { put as putMcpServer } from "../../src/mcp_servers/store.ts";
 import { removePerson } from "../../src/people/store.ts";
+import { createPersonalComputer, revokePersonalComputer } from "../../src/personal/store.ts";
 import { tested } from "../../src/vault/account_stop.ts";
 import { renewSignins } from "../../src/vault/chatgpt_renew.ts";
 import { toMachines } from "../../src/vault/claude_runner.ts";
@@ -686,6 +689,45 @@ test("people: removePerson serializes with GitHub disconnect without deadlocking
     await gate.paused;
     const b = two.service.db.transaction(t.id, (tx) => removePerson(tx, MEMBER_GH, { personId: OWNER, name: "Ada" }, NOW + 1000));
     await waitForOverlap(b, "github_accounts");
+    gate.release();
+    const out = await Promise.allSettled([a, b]);
+    expect(out.map((o) => o.status)).toEqual(["fulfilled", "fulfilled"]);
+  } finally {
+    gate.restore();
+  }
+});
+
+test("people: removePerson with Google connection serializes with revokePersonalComputer without deadlocking", async () => {
+  const { t } = await setupTeam("overlap-remove-personal-google");
+  const MEMBER_PG = "p_membpgoo";
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, ${MEMBER_PG}, 'Cal', 'member', 1)`;
+  const { computer } = await one.service.db.transaction(t.id, async (tx) => {
+    await putMcpServer(tx, {
+      scope: GOOGLE_SCOPE,
+      name: "google",
+      enabled: true,
+      roles: { lead: true, writers: true, reviewers: true },
+      transport: { type: "http", url: "https://workspace.google.com/" },
+      provider: GOOGLE_PROVIDER,
+      connectedBy: MEMBER_PG,
+      oauth: { status: "connected", issuer: "https://accounts.google.com", signedInAt: new Date(NOW).toISOString(), account: "cal@example.com" },
+      updatedAt: new Date(NOW).toISOString(),
+    });
+    return await createPersonalComputer(tx, clock, {
+      personId: MEMBER_PG,
+      name: "Cal Laptop",
+      platform: "macos",
+      pubKey: Buffer.alloc(32, 7).toString("base64"),
+    });
+  });
+
+  // Pause revokePersonalComputer while it holds the personal_computers FOR UPDATE lock, before emitPersonalComputerChanged appends.
+  const gate = pauseAfterSelect(one, t.id, "from personal_computers where computer_id");
+  try {
+    const a = one.service.db.transaction(t.id, (tx) => revokePersonalComputer(tx, clock, computer.computerId));
+    await gate.paused;
+    const b = two.service.db.transaction(t.id, (tx) => removePerson(tx, MEMBER_PG, { personId: OWNER, name: "Ada" }, NOW + 1000));
+    await waitForOverlap(b, "personal_computers");
     gate.release();
     const out = await Promise.allSettled([a, b]);
     expect(out.map((o) => o.status)).toEqual(["fulfilled", "fulfilled"]);
