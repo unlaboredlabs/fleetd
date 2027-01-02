@@ -95,7 +95,10 @@ export async function get(tx: Tx, id: string): Promise<HumanRequest | undefined>
   return row ? canonical(row.data) : undefined;
 }
 
-/** Newest first: of one project, in some states, of one kind. */
+/**
+ * Newest first: of one project, in some states, of one kind.
+ * Only what the asker sees: requests are of the bots of whoever lists them.
+ */
 export async function list(tx: Tx, filter: { projectRef?: ProjectRef; states?: RequestState[]; kind?: RequestKind; limit: number }): Promise<HumanRequest[]> {
   const clauses: string[] = [];
   const args: unknown[] = [];

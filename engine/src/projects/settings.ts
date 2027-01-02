@@ -208,7 +208,7 @@ export async function envApply(tx: Tx, r: ProjectRef, set: EnvRow[], remove: Env
 
 /** A card item gone from the vault: no project pays with it any more (the hub's vault deletes it from the rows). */
 export async function cardForget(tx: Tx, cardRef: string): Promise<void> {
-  await tx`update project_settings set card_ref = null where card_ref = ${cardRef}`;
+  await forEveryBot(tx, "no bot pays with a card that is gone", () => tx`update project_settings set card_ref = null where card_ref = ${cardRef}`.execute());
 }
 
 // ---- Changes.

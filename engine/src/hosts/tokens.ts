@@ -31,6 +31,7 @@ import { LOGINS, tokenHostOf } from "fleetd/shared/git_login";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { acquireLease, keepingLease, perInstance, releaseLease, type Service, type Tx } from "../area.ts";
 import { openText, sealText } from "../github/sealing.ts";
+import { forEveryBot } from "../hidden.ts";
 import { machineBoxKey } from "../link/rows.ts";
 import { computersKey } from "../plugs/sign_in.ts";
 import { rerequests } from "../train/asked.ts";
@@ -149,7 +150,7 @@ async function reserve(service: Service, team: string, b: Bound, reach: string, 
         if (last?.got && reach !== DIRECTORY) {
           // In turn: with the repos read on this account sharing evenly what the list of them leaves of the hour, none
           // is asked for again before the others had theirs.
-          const [on] = await tx<{ repos: number }[]>`select count(distinct lower(repo_key))::int as repos from work_projects where starts_with(lower(repo_key), ${`${HOSTS[b.host].key}/${b.account}/`.toLowerCase()})`;
+          const [on] = await forEveryBot(tx, "an account's hour is shared by the repos of every bot", () => tx<{ repos: number }[]>`select count(distinct lower(repo_key))::int as repos from work_projects where starts_with(lower(repo_key), ${`${HOSTS[b.host].key}/${b.account}/`.toLowerCase()})`.execute());
           const left = Math.max(1, share - spent.filter((m) => m.reach === BACKGROUND + DIRECTORY).length);
           const next = Number(last.minted_ms) + ((on?.repos ?? 0) * HOUR_MS) / left;
           if (next > now) return { waitUntil: next };

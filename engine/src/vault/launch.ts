@@ -26,7 +26,9 @@ export async function beforeLaunch(run: Omit<Run, "tx">, checkout: ProjectRef, o
 }
 
 /** One `inject` row per session launch: the vault variables it starts with, by name. Never a value. `on`: the machine it
- * runs on, when that isn't its bot's. */
+ * runs on, when that isn't its bot's.
+ * Only what the asker sees: of a computer's deliveries only those of this bot's own variables are taken.
+ */
 export async function injected({ tx, clock }: Pick<Run, "tx" | "clock">, r: ProjectRef, order: string | undefined, threadId: string, on = r.machineId): Promise<void> {
   // A launch asked again is the same session: it has its row.
   const [had] = await tx`select 1 from vault_audit where machine_id = ${r.machineId} and project_id = ${r.projectId} and action = 'inject' and thread_id = ${threadId} limit 1`;

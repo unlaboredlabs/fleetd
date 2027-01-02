@@ -9,6 +9,7 @@
 // Fold a small tail before reading the totals. A larger run backlog stays entirely on
 // the paced worker. Span ids can arrive out of calendar order, so until it catches
 // up even an older day may be incomplete. Omit the token section in that case.
+// Only what the asker sees, counts too: the Usage page adds up the bots of whoever looks.
 import type {
   Person,
   WorkspaceUsageBot,

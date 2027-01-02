@@ -178,11 +178,13 @@ export const SOURCES: StatusSources = {
   openRequests: (tx, r, limit) => ORDERS.openRequests(tx, limit, r),
   // The bot's own limit only: a member's holds that member's orders, never the lead.
   botStopped: async (tx, projectId) => (await stoppedFor(tx, { projectId }))?.reason,
+  /** Only what the asker sees: a row of the sidebar is a bot of whoever looks. */
   leadsMoved: async (tx) =>
     new Set(
       (await tx<{ machine_id: string; project_id: string }[]>`
         select machine_id, project_id from leads where thread_machine is not null and thread_machine <> machine_id`).map((l) => `${l.machine_id}/${l.project_id}`),
     ),
+  /** Only what the asker sees: a row of the sidebar is a bot of whoever looks. */
   leadMachines: async (tx) =>
     new Map(
       (await tx<{ machine_id: string; project_id: string; on_machine: string }[]>`
@@ -429,7 +431,10 @@ function wantedOf(tasks: readonly Task[]) {
   return { tids: tasks.map((t) => t.taskId), urls: [...new Set(urls)] };
 }
 
-/** Every project's work, read together: a few round trips however many projects there are. */
+/**
+ * Every project's work, read together: a few round trips however many projects there are.
+ * Only what the asker sees: a row of the sidebar is a bot of whoever looks.
+ */
 async function workOf(s: StatusSources, tx: Tx, caller: Caller, projects: readonly ProjectRef[], sinceIso: string): Promise<Map<string, Work>> {
   const keySet = new Set(projects.map(pkey));
   const customChangesRead = s.changes === SOURCES.changes ? Promise.resolve(undefined) : together(...projects.map((r) => s.changes(tx, r)));
@@ -562,7 +567,10 @@ async function chatsOf(s: StatusSources, service: Service, tx: Tx, clock: Clock,
 
 type Merged = { atMs: number; title: string; prNumber: number; prUrl?: string };
 
-/** Per project of `projects`: its latest merge (from `pr.merged`, titled by the writer task, else the order), and its PRs in flight. */
+/**
+ * Per project of `projects`: its latest merge (from `pr.merged`, titled by the writer task, else the order), and its PRs in flight.
+ * Only what the asker sees, counts too: a row of the sidebar is a bot of whoever looks.
+ */
 async function readChanges(s: StatusSources, tx: Tx, projects: readonly ProjectRef[]): Promise<[Map<string, Merged>, Map<string, number>]> {
   const keys = projects.map((r) => ({ m: r.machineId, p: r.projectId }));
   const inFlightQuery = tx<{ pk: string; n: string }[]>`
@@ -702,11 +710,12 @@ export async function statusRows(service: Service, tx: Tx, caller: Caller, clock
       : ((await optional(tx, () => s.weeks(tx, now))) ?? new Map<string, { merged: number; throughFleetdPct?: number }>());
   // The lead chat's own rule, so the row and the chat's needs-you dot never disagree; a read that announces nothing.
   const refs = projects.map(([, , r]) => r);
-  const [chats, leadMachines, place] = await together(
+  const [chats, leadMachines] = await together(
     chatsOf(s, service, tx, clock, refs),
     s.leadMachines ? s.leadMachines(tx) : Promise.resolve(undefined),
-    s.leadPlace ? s.leadPlace(tx, now) : Promise.resolve(undefined),
   );
+  // By itself: a computer that runs no agents is found over every bot (`cantRunAgents`).
+  const place = s.leadPlace ? await s.leadPlace(tx, now) : undefined;
   const anyPlace = s.leadPlace ? place !== undefined : undefined;
   // Leads can start on fleetd's computers only (the team has none of its own), and `heldSaid` holds those.
   const onlyHeld = anyPlace === false && (await pickOf(tx)) === "hosted_only" ? await heldSaid(tx) : undefined;

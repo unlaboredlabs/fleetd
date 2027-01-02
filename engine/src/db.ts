@@ -51,6 +51,8 @@ export type Tx = ReservedSQL;
 const clocks = new WeakMap<Tx, { now(): number }>();
 export const nowOf = (tx: Tx): number => clocks.get(tx)?.now() ?? Date.now();
 const scopes = new WeakMap<Tx, { db: Db; team: string }>();
+/** What the tests see of each statement of a team's transaction, and who that transaction is for (test/bot_queries.ts); nothing else sets it. */
+export const watched: { statement?: (made: unknown, args: readonly unknown[], who: Viewer | undefined) => void } = {};
 export const scopeOf = (tx: Tx) => scopes.get(tx);
 
 export type Db = {
@@ -234,18 +236,22 @@ export function afterCommit(tx: Tx, fn: (db: Db, team: string) => void): void {
  * ever awaits. Unhandled, that rejection ends the process (src/backstop.ts keeps a serving one up; a test file fails on
  * it). Whoever awaits a statement still gets its error. Promise.prototype.then, not the statement's own, which would
  * send it. `tx.unsafe(...)` makes its statement through the connection's property, not by calling it, so it is
- * answered (and timed) there too.
+ * answered (and timed) there too. `who`: whom the transaction is for, for `watched`.
  */
-function answered(tx: Tx): Tx {
+function answered(tx: Tx, who?: Viewer): Tx {
+  const made = (query: unknown, args: readonly unknown[]) => {
+    watched.statement?.(query, args, who);
+    return statement(query, args);
+  };
   return new Proxy(tx, {
     apply(target, self, args) {
-      return statement(Reflect.apply(target, self, args), args);
+      return made(Reflect.apply(target, self, args), args);
     },
     get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, receiver);
       if (prop !== "unsafe" || typeof value !== "function") return value;
       return function (this: unknown, ...args: unknown[]) {
-        return statement(Reflect.apply(value, this, args), args);
+        return made(Reflect.apply(value, this, args), args);
       };
     },
   });
@@ -312,18 +318,18 @@ export function connect(
   let pooled = false;
 
   /** A connection of its own until `release`: a kept one for a person's request, and whether it is. */
-  async function reserve(): Promise<{ tx: Tx; held: boolean; release: () => void }> {
+  async function reserve(who: Viewer | undefined): Promise<{ tx: Tx; held: boolean; release: () => void }> {
     const at = front.getStore();
     if (typeof at === "object" && !at.busy) {
       at.busy = true;
-      return { tx: answered(at.on), held: true, release: () => void (at.busy = false) };
+      return { tx: answered(at.on, who), held: true, release: () => void (at.busy = false) };
     }
     if (at === "asked") {
       const { tx, release } = await step("dbQueue", "kept connection", () => kept.reserve());
-      return { tx: answered(tx), held: true, release };
+      return { tx: answered(tx, who), held: true, release };
     }
     const tx = await step("dbQueue", "connection", () => sql.reserve());
-    return { tx: answered(tx), held: false, release: () => tx.release() };
+    return { tx: answered(tx, who), held: false, release: () => tx.release() };
   }
 
   async function as<T>(team: string, who: Viewer | undefined, run: (tx: Tx) => PromiseLike<T>, single: boolean, site: Error): Promise<T> {
@@ -331,7 +337,7 @@ export function connect(
     const job = runFor.getStore();
     if (!who) count(job ?? openedAt(site));
     const looks = viewerText(who);
-    const { tx, held, release } = await reserve();
+    const { tx, held, release } = await reserve(who);
     scopes.set(tx, { db, team });
     if (options.clock) clocks.set(tx, options.clock);
     const work = held ? (t: Tx) => front.run("holding", () => run(t)) : run;
@@ -400,7 +406,7 @@ export function connect(
     },
     async plain(statement) {
       const site = new Error();
-      const { tx, release } = await reserve();
+      const { tx, release } = await reserve(undefined);
       try {
         return await measured(site, () => statement(tx));
       } finally {

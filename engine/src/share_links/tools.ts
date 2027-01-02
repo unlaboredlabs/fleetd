@@ -87,7 +87,7 @@ export async function make(service: Service, tx: Tx, team: string, m: Make): Pro
     keptAfter(service, tx, [m.machineId]);
     return renewed;
   }
-  if (open.length >= MAX_OPEN) throw new ToolError("invalid", `This workspace has ${MAX_OPEN} share links open, the most it holds.`, `Stop one you no longer need in ${PAGE}.`);
+  if ((await rows.openCount(tx, now)) >= MAX_OPEN) throw new ToolError("invalid", `This workspace has ${MAX_OPEN} share links open, the most it holds.`, `Stop one you no longer need in ${PAGE}.`);
   const link = await rows.insert(tx, {
     name: newPreviewName(),
     machineId: m.machineId,

@@ -274,7 +274,9 @@ export const waitsWords = (stop: Stop): string => `${stop.line}${GOES_ON}`;
 export const waitsOnStop = (task: Pick<Task, "queuedReason">): boolean => task.queuedReason?.endsWith(GOES_ON) === true;
 
 /** The bots with an agent waiting for an account that takes no work now, by `machine/project`, and whose own sign-ins
- * those are: each bot is stopped with it, whatever its lead runs on. `r`: that one alone. Read as it stands, never kept. */
+ * those are: each bot is stopped with it, whatever its lead runs on. `r`: that one alone. Read as it stands, never kept.
+ * Only what the asker sees: the stopped bots are shown in the lists of those who see them.
+ */
 export async function stoppedAgents(tx: Tx, r?: ProjectRef): Promise<Map<string, { stop: RowStop; people: string[] }>> {
   const rows = await tx<{ m: string; p: string; stop: RowStop; person: string | null }[]>`
     select distinct on (t.machine_id, t.project_id, s.stop ->> 'line', s.person) t.machine_id as m, t.project_id as p, s.stop, s.person

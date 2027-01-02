@@ -5,6 +5,7 @@
 import type { FleetStatus, Machine, ProjectSummary } from "fleetd/contracts";
 import { allows, type Caller, type Tx } from "../area.ts";
 
+/** Only what the asker sees: an app lists the bots of whoever opens it. */
 export async function snapshot(tx: Tx, caller: Caller): Promise<FleetStatus> {
   const [top] = await tx<{ value: string }[]>`select value from counters where name = 'events'`;
   const machines = (await tx<{ data: Machine }[]>`select data from machines order by machine_id`).map((row) => row.data).filter((m) => allows(caller, "read", m.machineId));

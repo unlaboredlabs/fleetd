@@ -1,0 +1,141 @@
+// Every statement in src/ on rows that each belong to a bot, as the code has it: for the places no test runs
+// (bot_queries.test.ts). What is put into a statement is followed where the code says it, a constant or a function that
+// gives a piece of SQL; anything else stands as a value.
+import { dirname, join, relative } from "node:path";
+import { Glob } from "bun";
+import ts from "../../fleetd/node_modules/typescript";
+import { ENGINE, ofBots } from "./bot_queries.ts";
+
+/** `texts`: what it can be, one for each choice among its pieces. */
+export type Query = { file: string; line: number; texts: string[]; everyBot: boolean };
+
+const CHOICES = 16;
+const VALUE = "${}";
+const TABLES = /\b(?:from|join|update|into|using)\s+(?:only\s+)?"?([a-z_]\w*)/gi;
+
+const sources = new Map<string, ts.SourceFile | undefined>();
+async function load(): Promise<ts.SourceFile[]> {
+  const all: ts.SourceFile[] = [];
+  for (const file of new Glob("src/**/*.ts").scanSync({ cwd: ENGINE, followSymlinks: true })) {
+    const source = ts.createSourceFile(file, await Bun.file(join(ENGINE, file)).text(), ts.ScriptTarget.Latest, true);
+    sources.set(file, source);
+    all.push(source);
+  }
+  return all.sort((a, b) => (a.fileName < b.fileName ? -1 : 1));
+}
+
+/** What `name` stands for at the top of `source`, or in the file it is imported from. */
+const declared = new Map<ts.SourceFile, Map<string, ts.Node>>();
+function declarations(source: ts.SourceFile): Map<string, ts.Node> {
+  let found = declared.get(source);
+  if (found) return found;
+  declared.set(source, (found = new Map()));
+  for (const one of source.statements) {
+    if (ts.isFunctionDeclaration(one) && one.name) found.set(one.name.text, one);
+    else if (ts.isVariableStatement(one)) for (const d of one.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) found.set(d.name.text, d.initializer);
+    if (!ts.isImportDeclaration(one) || !ts.isStringLiteral(one.moduleSpecifier) || !one.moduleSpecifier.text.startsWith(".")) continue;
+    const from = relative(ENGINE, join(ENGINE, dirname(source.fileName), one.moduleSpecifier.text));
+    const names = one.importClause?.namedBindings;
+    if (names && ts.isNamedImports(names)) for (const n of names.elements) found.set(n.name.text, ts.factory.createStringLiteral(`${from}#${(n.propertyName ?? n.name).text}`));
+  }
+  return found;
+}
+const imported = (node: ts.Node | undefined): ts.Node | undefined => {
+  if (!node || node.pos >= 0 || !ts.isStringLiteral(node)) return node;
+  const [file, name] = node.text.split("#") as [string, string];
+  const source = sources.get(file);
+  return source && imported(declarations(source).get(name));
+};
+/** The nearest declaration of `name` around `at`. */
+function meaning(at: ts.Node, name: string): ts.Node | undefined {
+  for (let scope: ts.Node | undefined = at.parent; scope; scope = scope.parent) {
+    if (ts.isSourceFile(scope)) return imported(declarations(scope).get(name));
+    if (ts.isFunctionLike(scope) && scope.parameters.some((p) => p.name.getText().match(/\w+/g)?.includes(name))) return undefined;
+    if (!ts.isBlock(scope)) continue;
+    for (const one of scope.statements) {
+      if (ts.isFunctionDeclaration(one) && one.name?.text === name) return one;
+      if (ts.isVariableStatement(one)) for (const d of one.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === name) return d.initializer;
+    }
+  }
+  return undefined;
+}
+
+/** The pieces some query took in: no statements of their own. */
+const taken = new Set<ts.Node>();
+
+/** What `node` can put into a statement as SQL, or undefined for a value. */
+function piece(node: ts.Node | undefined, depth = 0): string[] | undefined {
+  if (!node || depth > 8) return undefined;
+  const at = (next: ts.Node | undefined) => piece(next, depth + 1);
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) return at(node.expression);
+  if (ts.isTaggedTemplateExpression(node)) return (taken.add(node), written(node.template, depth));
+  if (ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node)) return (taken.add(node), written(node, depth));
+  if (ts.isStringLiteral(node)) return (taken.add(node), [node.text]);
+  if (ts.isConditionalExpression(node)) {
+    const [yes, no] = [at(node.whenTrue), at(node.whenFalse)];
+    return yes || no ? [...(yes ?? [VALUE]), ...(no ?? [VALUE])] : undefined;
+  }
+  if (ts.isIdentifier(node)) return at(meaning(node, node.text));
+  if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+    const held = meaning(node, node.expression.text);
+    const object = held && (ts.isAsExpression(held) ? held.expression : held);
+    const own = object && ts.isObjectLiteralExpression(object) ? object.properties.find((p) => p.name?.getText() === node.name.text) : undefined;
+    return own && ts.isPropertyAssignment(own) ? at(own.initializer) : undefined;
+  }
+  if (ts.isCallExpression(node)) {
+    // `tx.unsafe(text)` is its text; a function is what it gives.
+    if (ts.isPropertyAccessExpression(node.expression)) return node.expression.name.text === "unsafe" ? at(node.arguments[0]) : undefined;
+    return ts.isIdentifier(node.expression) ? at(meaning(node, node.expression.text)) : undefined;
+  }
+  if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) return at(node.body);
+  if (ts.isFunctionLike(node) && "body" in node && node.body) {
+    const given: string[] = [];
+    const look = (n: ts.Node): void => {
+      if (ts.isReturnStatement(n)) given.push(...(at(n.expression) ?? []));
+      else if (!ts.isFunctionLike(n)) ts.forEachChild(n, look);
+    };
+    ts.forEachChild(node.body as ts.Node, look);
+    return given.length > 0 ? given : undefined;
+  }
+  return undefined;
+}
+
+function written(template: ts.TemplateLiteral, depth = 0): string[] {
+  if (ts.isNoSubstitutionTemplateLiteral(template)) return [template.text];
+  let texts = [template.head.text];
+  for (const span of template.templateSpans) {
+    const given = [...new Set(piece(span.expression, depth + 1) ?? [VALUE])];
+    texts = texts.flatMap((text) => given.map((one) => text + one + span.literal.text)).slice(0, CHOICES);
+  }
+  return texts;
+}
+
+/** Whether `node` is in the work handed to `forEveryBot`, or to `viewing` as the system. */
+function forEvery(node: ts.Node): boolean {
+  for (let p: ts.Node | undefined = node.parent; p; p = p.parent) {
+    if (!ts.isCallExpression(p)) continue;
+    const called = p.expression.getText();
+    if (called === "forEveryBot" || called === "seeingAll" || (called === "viewing" && /^(bySystem|every\w*)\b/.test(p.arguments[0]?.getText() ?? ""))) return true;
+  }
+  return false;
+}
+
+export async function queries(): Promise<Query[]> {
+  const found: { node: ts.Node; query: Query }[] = [];
+  for (const source of await load()) {
+    const visit = (node: ts.Node): void => {
+      const literal = ts.isTaggedTemplateExpression(node) ? node.template : ts.isStringLiteral(node) || ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node : undefined;
+      const own = literal?.getText() ?? "";
+      if (literal && !(ts.isTaggedTemplateExpression(node.parent) && node.parent.template === node) && /\b(select|insert into|update|delete from)\b/i.test(own)) {
+        const texts = ts.isStringLiteral(literal) ? [literal.text] : written(literal as ts.TemplateLiteral);
+        if (texts.some((text) => /\b(select|insert into|delete from|update \w+ set)\b/i.test(text) && [...text.matchAll(TABLES)].some((m) => ofBots(m[1]!.toLowerCase())))) {
+          const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+          found.push({ node, query: { file: source.fileName, line, texts, everyBot: forEvery(node) } });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return found.filter(({ node }) => !taken.has(node)).map(({ query }) => query);
+}

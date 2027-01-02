@@ -52,7 +52,10 @@ export async function forget(tx: Tx, scope: McpScope, name: string): Promise<voi
   await tx`delete from mcp_failed_tests where machine_id = ${m} and project_id = ${p} and name = ${name}`;
 }
 
-/** Each server with its last Test's failure, while it stands (the server unchanged since). */
+/**
+ * Each server with its last Test's failure, while it stands (the server unchanged since).
+ * Only what the asker sees: a failed test is said beside a server the asker was already given.
+ */
 export async function withTests(tx: Tx, servers: McpServer[]): Promise<ServerTested[]> {
   if (servers.length === 0) return [];
   const rows = await tx<Row[]>`select machine_id, project_id, name, updated_at, tested_on, failed_at, error from mcp_failed_tests`;

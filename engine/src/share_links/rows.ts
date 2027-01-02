@@ -10,6 +10,7 @@ import { newLinkSecret, previewUrl } from "fleetd/hub/share_links/rules";
 import type { ProjectRef, ThreadRef } from "fleetd/contracts";
 import type { Service, Tx } from "../area.ts";
 import { type Actor, audit } from "../audit/record.ts";
+import { forEveryBot } from "../hidden.ts";
 
 /** Who made a link, as the hub's ShareLink says it (an AuditActor). */
 export type MadeBy = { kind: "person" | "agent"; name: string; personId?: string };
@@ -91,10 +92,19 @@ export async function link(tx: Tx, name: string): Promise<LinkRow | undefined> {
   return r && row(r);
 }
 
-/** The links that open now, newest first. */
+/**
+ * The links that open now, newest first.
+ * Only what the asker sees: links are listed to those who see their bot; `openCount` counts them all.
+ */
 export async function openLinks(tx: Tx, now: number): Promise<LinkRow[]> {
   const rows = await tx<Raw[]>`select name, machine_id, port, label, secret, actor_kind, actor_name, person_id, project_id, thread_id, created_ms, expires_ms, revoked_ms, command, cwd from share_links where revoked_ms is null and expires_ms > ${now} order by created_ms desc`;
   return rows.map(row);
+}
+
+/** How many links open now, whichever bots': the workspace's limit counts them all. */
+export async function openCount(tx: Tx, now: number): Promise<number> {
+  const [row] = await forEveryBot(tx, "the links a workspace holds are every bot's", () => tx<{ n: number }[]>`select count(*)::int as n from share_links where revoked_ms is null and expires_ms > ${now}`.execute());
+  return row!.n;
 }
 
 /** A new link (its secret made here), its name kept in share_link_names; and the team's links over a day past their
@@ -102,10 +112,12 @@ export async function openLinks(tx: Tx, now: number): Promise<LinkRow[]> {
 export async function insert(tx: Tx, l: Omit<LinkRow, "secret">): Promise<LinkRow> {
   const made = { ...l, secret: newLinkSecret() };
   const past = tx`coalesce(revoked_ms, expires_ms) < ${l.createdMs - 24 * 60 * 60_000}`;
-  // What hangs on a link goes before it: its row is found by the link's.
-  await tx`delete from share_link_keeps where name in (select name from share_links where ${past})`;
-  const gone = await tx<{ name: string }[]>`delete from share_links where ${past} returning name`;
-  if (gone.length) await tx`delete from share_link_names where name in ${tx(gone.map((g) => g.name))}`;
+  await forEveryBot(tx, "a link past its end goes, whichever bot made it", async () => {
+    // What hangs on a link goes before it: its row is found by the link's.
+    await tx`delete from share_link_keeps where name in (select name from share_links where ${past})`;
+    const gone = await tx<{ name: string }[]>`delete from share_links where ${past} returning name`;
+    if (gone.length) await tx`delete from share_link_names where name in ${tx(gone.map((g) => g.name))}`;
+  });
   await tx`insert into share_link_names (name) values (${l.name})`;
   await tx`insert into share_links (name, machine_id, port, label, secret, actor_kind, actor_name, person_id, project_id, thread_id, created_ms, expires_ms, command, cwd)
     values (${l.name}, ${l.machineId}, ${l.port}, ${l.label ?? null}, ${made.secret}, ${l.createdBy.kind}, ${l.createdBy.name}, ${l.createdBy.personId ?? null},
@@ -165,7 +177,7 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 /** A code that signs the person's browser in to the link once, within CODE_MS, then goes to `to`. */
 export async function mintCode(tx: Tx, clock: Clock, name: string, personId: string, to: string): Promise<string> {
   const code = randomBytes(24).toString("base64url");
-  await tx`delete from share_link_codes where expires_ms < ${clock.now()}`;
+  await forEveryBot(tx, "a code past its end goes, whichever bot's link it opens", () => tx`delete from share_link_codes where expires_ms < ${clock.now()}`.execute());
   await tx`insert into share_link_codes (code_hash, name, person_id, to_path, expires_ms) values (${sha256(code)}, ${name}, ${personId}, ${to}, ${clock.now() + CODE_MS})`;
   return code;
 }

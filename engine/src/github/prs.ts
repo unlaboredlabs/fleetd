@@ -564,7 +564,10 @@ async function owner(tx: Tx, caller: Caller, repo: string): Promise<ProjectRef> 
 
 type Landing = Pick<Change, "changeId" | "repo" | "prNumber" | "headSha" | "updatedAt">;
 
-/** Changes of one PR, newest first, with their queue positions. */
+/**
+ * Changes of one PR, newest first, with their queue positions.
+ * Only what the asker sees: the page of a pull request shows its Changes to the bot's people.
+ */
 async function prChanges(tx: Tx, repo: string, number: number): Promise<Change[]> {
   const rows = await tx<{ data: Change }[]>`
     select data from changes where repo = ${repo.toLowerCase()} and pr_number = ${number} order by n desc limit ${PROJECT_CHANGES}`;
@@ -576,6 +579,7 @@ async function prChanges(tx: Tx, repo: string, number: number): Promise<Change[]
  * closed on GitHub shows merged however long ago it landed, past the project's newest Changes, and whichever of the
  * team's bots landed it (a train handed to another bot). Only that evidence, nothing of another bot's work. One
  * statement per page of PRs, newest first.
+ * Only what the asker sees: what a hidden bot landed shows as GitHub has it.
  */
 async function landings(call: Outside, pulls: [string, { number: number; headRefOid: string }][]): Promise<Landing[]> {
   const keyed = pulls.filter(([, p]) => p.number > 0 && p.headRefOid !== "");

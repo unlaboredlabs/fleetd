@@ -11,17 +11,21 @@ import { deliverPendingInstructions } from "../../src/artifacts/instructions_mig
 import { flush, objects, putThen } from "../../src/artifacts/objects.ts";
 import { bundlePath, deleteSkill } from "../../src/artifacts/skills.ts";
 import { HELD_JOB } from "../../src/chat/follow.ts";
+import { agentSends, agentSendsBy } from "../../src/chat/messages.ts";
 import { cut } from "../../src/github/handed.ts";
 import { forEveryBot } from "../../src/hidden.ts";
 import type { Instance } from "../../src/instance.ts";
-import { START_WAITING_JOB } from "../../src/leads/follow.ts";
+import { CANCEL_JOB } from "../../src/leads/chat.ts";
+import { endRemovedRepos, START_WAITING_JOB } from "../../src/leads/follow.ts";
 import { promptsStart } from "../../src/leads/prompts.ts";
 import { ended, nameForNew, starting } from "../../src/google/server.ts";
 import * as google from "../../src/google/store.ts";
 import { markSwitches } from "../../src/leads/fresh.ts";
+import { cantRunAgents } from "../../src/machines/own_runners.ts";
 import { say } from "../../src/mcp_servers/sign_in.ts";
-import { adoptSharedMode, settleTrains } from "../../src/projects/settings.ts";
+import { adoptSharedMode, cardForget, settleTrains } from "../../src/projects/settings.ts";
 import { takenAt } from "../../src/projects/store.ts";
+import { insert as makeLink, openCount, openLinks } from "../../src/share_links/rows.ts";
 import { change, homeSlot, slotState } from "../../src/tasks/slots.ts";
 import { signinsChanged } from "../../src/tasks/signed_out.ts";
 import { create } from "../../src/train/records.ts";
@@ -405,4 +409,40 @@ test("another Google account on a connection: what a limited bot's agent asked f
     expect(await google.settle(tx, "ca_2", "google")).toBe(true);
   });
   expect(await db.admin<{ asked: string[] }[]>`select asked_before as asked from google_accounts where team_id = ${t}`).toEqual([{ asked: ["th-pay/perm-1"] }]);
+});
+
+test("the messages a key and an agent sent this minute are counted with those to a limited bot", async () => {
+  await seed(async (tx) => {
+    for (const [i, r] of [WEB, PAY].entries()) await tx`insert into chat_messages (machine_id, project_id, seq, created_ms, request, data)
+      values (${r.machineId}, ${r.projectId}, 1, ${clock.now()}, ${`K-1:r${i}`}, ${{ author: "agent", by: "T9" }}::jsonb)`;
+  });
+  expect(await asAda((tx) => agentSends(tx, clock, "K-1"))).toBe(2);
+  expect(await asAda((tx) => agentSendsBy(tx, clock, "T9"))).toBe(2);
+});
+
+test("a limited bot's share link counts among those the workspace holds, and isn't listed to who doesn't see the bot", async () => {
+  const link = (r: typeof WEB) => seed((tx) => makeLink(tx, { name: `${t.slice(0, 8)}-${r.projectId}`, machineId: r.machineId, port: 3000, createdBy: { kind: "agent", name: "T9" }, projectRef: r as never, createdMs: 1, expiresMs: clock.now() + 1000 }));
+  await link(WEB);
+  await link(PAY);
+  expect(await asAda((tx) => openCount(tx, clock.now()))).toBe(2);
+  expect((await asAda((tx) => openLinks(tx, clock.now()))).map((l) => l.projectRef?.projectId as string)).toEqual(["web"]);
+});
+
+test("a computer a limited bot's lead moved off while it was offline runs nobody's agents", async () => {
+  await seed((tx) => tx`insert into machines (machine_id, data) values ('m2', '{"machineId":"m2"}'::jsonb) on conflict do nothing`);
+  await seed((tx) => tx`insert into lead_moves (machine_id, project_id, session_id, from_thread, last_seen, moved_ms) values ('m2', 'pay', 's', 'th', ${AT}, 1)`);
+  expect([...(await asAda(cantRunAgents)).keys()]).toEqual(["m2"]);
+});
+
+test("a repo that is gone ends a limited bot's agents in it too", async () => {
+  await seed((tx) => tx`insert into tasks (machine_id, project_id, workstream_id, state, data)
+    values ('m2', 'pay', 'W1', 'running', ${{ taskId: "T1", projectRef: PAY, repoId: "R999", state: "running" }}::jsonb)`);
+  await asAda(endRemovedRepos);
+  expect(await jobs(CANCEL_JOB)).toMatchObject([{ projectRef: PAY, taskIds: ["T1"] }]);
+});
+
+test("a card deleted is forgotten by a limited bot that pays with it", async () => {
+  await seed((tx) => tx`insert into project_settings (machine_id, project_id, card_ref) values ('m2', 'pay', 'C1')`);
+  await asAda((tx) => cardForget(tx, "C1"));
+  expect((await db.admin<{ card_ref: string | null }[]>`select card_ref from project_settings where team_id = ${t} and project_id = 'pay'`).map((r) => r.card_ref)).toEqual([null]);
 });

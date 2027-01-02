@@ -12,6 +12,7 @@ import { type Reach, shadowed as lost } from "fleetd/hub/vault/share";
 import { ToolError } from "fleetd/shared/errors";
 import { allows, allowsEverywhere, type Area, type Call, type Caller, isHuman, outside, projectExists, requireRole, together, unknownProject } from "../area.ts";
 import { rekey as rekeySignins } from "../browser/signins.ts";
+import { forEveryBot } from "../hidden.ts";
 import { everyBot, hiddenFrom, labelled, REMOVED } from "../seeing.ts";
 import { byKey } from "../viewer.ts";
 import { canEdit, canReveal, canSee, used, type Viewer, viewer, visible } from "./access.ts";
@@ -78,8 +79,8 @@ async function reveal(call: Call, input: ToolMap["vault_reveal"]["input"]): Prom
   const now = call.clock.now();
   // One person's reveals are counted one at a time, whichever instances they reach.
   await tx`select pg_advisory_xact_lock(hashtextextended(${`vault reveal ${call.team} ${v.person ?? ""}`}, 0))`;
-  const [recent] = await tx<{ n: string }[]>`
-    select count(*) as n from vault_audit where action = 'reveal' and outcome = 'ok' and person_id = ${v.person ?? ""} and at_ms > ${now - 3600_000}`;
+  const [recent] = await forEveryBot(tx, "a person's reveals of the hour are counted over all the bots", () => tx<{ n: string }[]>`
+    select count(*) as n from vault_audit where action = 'reveal' and outcome = 'ok' and person_id = ${v.person ?? ""} and at_ms > ${now - 3600_000}`.execute());
   if (Number(recent?.n ?? 0) >= REVEALS_PER_HOUR) {
     throw new ToolError("failed", `You revealed ${REVEALS_PER_HOUR} values this hour.`, "Wait a little, then try again.", "vault_rate_limited");
   }

@@ -4,6 +4,7 @@
 // lane is built as the orders board builds it (src/orders/board.ts); what a lane says of its thread is what the machine's stream last
 // wrote (`tracked`, src/tasks/executor/store.ts), where the hub reads its executor's memory. The hub's sort and its
 // rows are imported (fleetd/hub/agents/sort).
+// Only what the asker sees: the list of agents is of the bots of whoever asks.
 import type { AgentRow, AgentsListInput, AgentsListOutput, Change, Lead, PrRef, ProjectRef, Task, TaskState, ThreadRef } from "fleetd/contracts";
 import { AGENTS_MAX, ENDED_SCAN, row, sortRows, TASK_SCAN } from "fleetd/hub/agents/sort";
 import { isoMs } from "fleetd/hub/store/time";

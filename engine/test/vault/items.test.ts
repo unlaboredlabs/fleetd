@@ -289,3 +289,20 @@ test("a rotation by an admin who isn't on a limited bot takes its items along: t
   expect(await db.admin`select key_id from vault_items where item_id = ${item.itemId}`).toEqual([{ key_id: keyId }] as never);
   expect(await reveal(owner, item.itemId, ["value"])).toEqual({ value: "wages" });
 });
+
+test("the values a person revealed this hour are counted over every bot, those they were taken off since too", async () => {
+  const hers = { machineId: "m1", projectId: "left" };
+  await project(db, a, "m1", "left");
+  await limitBot(db, a, hers, ["p-member"]);
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${a}, 'p-moved', 'p-moved', 'admin', 4)`;
+  const moved = await mcpClient([one.httpPort, two.httpPort], "a", await key(db, a, "moved", { role: "admin", human: true, person: "p-moved" }));
+  const { item } = await save(moved, { kind: "login", label: "Door", sites: ["door.example.com"], sealed: sealed({ username: "ada", password: "x" }) });
+  await db.admin.begin(async (tx) => {
+    await tx`select set_config('fleetd.team', ${a}, true)`;
+    await tx`insert into vault_audit (at_ms, item_id, action, outcome, person_id, machine_id, project_id, data)
+      select ${now}, ${NONE}, 'reveal', 'ok', 'p-moved', 'm1', 'left', '{}'::jsonb from generate_series(1, ${REVEALS_PER_HOUR})`;
+  });
+  const said = await reveal(moved, item.itemId, ["password"]);
+  expect(said).toMatchObject({ message: `You revealed ${REVEALS_PER_HOUR} values this hour.` });
+  expect(JSON.stringify(said)).not.toContain("left");
+});

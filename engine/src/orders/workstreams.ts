@@ -99,7 +99,7 @@ export async function lastOrderAt(tx: Tx, r: ProjectRef): Promise<string | undef
   return row?.at ?? undefined;
 }
 
-/** Newest first. */
+/** Newest first. Only what the asker sees: orders are of the bots of whoever lists them. */
 export async function workstreamsList(tx: Tx, filter: WorkstreamFilter): Promise<Workstream[]> {
   const r = filter.projectRef;
   // Only the filters given, each a plain `=`: a `($1 is null or column = $1)` reads no index once Postgres plans the

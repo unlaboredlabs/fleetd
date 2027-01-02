@@ -9,6 +9,7 @@
 // - A read runs in the request's own transaction, so a long one holds one pooled connection.
 // - Running orders' critical paths are kept a minute per instance and team (`KeptPaths`), at most RUNNING_PATHS worked
 //   out on a read; a finished order's is stored at its end.
+// Only what the asker sees, counts too: the Time page adds up the bots of whoever looks.
 import type {
   Category,
   CategoryTotal,

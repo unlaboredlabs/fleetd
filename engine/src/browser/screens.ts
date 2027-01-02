@@ -82,7 +82,11 @@ async function personOf(tx: Tx, caller: Caller): Promise<PersonRef> {
   return refOf(owner);
 }
 
-/** Every wait still in time, oldest first. */
+/**
+ * Every wait still in time, oldest first.
+ * Only what the asker sees: a wait of a hidden bot's screen is looked for by its own people, and the cleaning job
+ * sees them all.
+ */
 const waitsOn = async (tx: Tx, now: number): Promise<Wait[]> =>
   (await tx.unsafe<WaitRow[]>(`select ${WAIT_COLUMNS} from screen_waits where since_ms > $1 order by since_ms, wait_id`, [now - WAIT_MS])).map((r) =>
     waitOf({ ...r, since_ms: Number(r.since_ms), pr_number: r.pr_number === null ? null : Number(r.pr_number) }),

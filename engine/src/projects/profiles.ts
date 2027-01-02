@@ -249,7 +249,10 @@ export const profiles = {
     await tx`delete from profiles where id = ${id} and is_default = 0`;
   },
 
-  /** The tasks not yet ended that run on `name`, as ids. */
+  /**
+   * The tasks not yet ended that run on `name`, as ids.
+   * Only what the asker sees: the delete itself asks again over every bot.
+   */
   async inUse(tx: Tx, name: string): Promise<string[]> {
     const rows = await tx<{ id: string }[]>`select 'T' || n as id from tasks where state in ('queued', 'running', 'idle') and data ->> 'profile' = ${name} order by n`;
     return rows.map((r) => r.id);

@@ -19,6 +19,7 @@
 // when its task is running, a merge when its Change is rebasing or merging, an approval when it is approved and
 // gated, a clone when its add has a `project.clone_progress` event and no end. Its rules and words
 // (`hubStep`, the item text, BUSY_MAX) are the hub's own, from fleetd/hub/info/state.
+// Only what the asker sees, counts too: the status answer names the bots of whoever asks.
 import type { Change, HubBusyItem, HubInfoInput, HubInfoOutput, ProjectRef, ThreadSummary } from "fleetd/contracts";
 import { PROTOCOL_VERSION } from "fleetd/contracts";
 import { shownArgv } from "fleetd/hub/approvals/text";

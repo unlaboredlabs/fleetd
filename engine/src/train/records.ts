@@ -97,6 +97,7 @@ export async function note(tx: Tx, changeId: ChangeId, text: string): Promise<st
   return kept;
 }
 
+/** Only what the asker sees: the merge train itself works for every bot; a call is answered from the Changes its caller sees. */
 async function latest(tx: Tx, repo: string, prNumber: number, open: boolean): Promise<Change | undefined> {
   const rows = await tx<{ data: Change; state: string }[]>`
     select data, state from changes where repo = ${repo.toLowerCase()} and pr_number = ${prNumber} order by n desc`;
@@ -195,7 +196,11 @@ export async function unlanded(tx: Tx, r: ProjectRef, workstreamId: string): Pro
   return rows.map((row) => row.data);
 }
 
-/** The repo's Changes in these states, in train order. */
+/**
+ * The repo's Changes in these states, in train order.
+ * Only what the asker sees: the merge train itself works for every bot; a call is answered from the Changes its
+ * caller sees.
+ */
 export async function inTrain(tx: Tx, repo: string, states: ChangeState[]): Promise<Change[]> {
   const rows = await tx<{ data: Change }[]>`
     select data from changes where repo = ${repo.toLowerCase()} and state in (select jsonb_array_elements_text(${states}::jsonb))
@@ -204,7 +209,7 @@ export async function inTrain(tx: Tx, repo: string, states: ChangeState[]): Prom
   return rows.map((row) => row.data);
 }
 
-/** Newest first. */
+/** Newest first. Only what the asker sees: Changes are of the bots of whoever lists them. */
 export async function list(tx: Tx, filter: ListFilter): Promise<Change[]> {
   const r = filter.projectRef;
   // Only the filters given, each a plain `=`: a `($1 is null or column = $1)` reads no index once Postgres plans the
@@ -233,11 +238,13 @@ export async function rebindTrain(tx: Tx, repo: string, r: ProjectRef): Promise<
   await tx`update trains set machine_id = ${r.machineId}, project_id = ${r.projectId} where repo = ${repo.toLowerCase()}`;
 }
 
+/** Only what the asker sees: the merge train itself works for every bot; a call is answered from the trains its caller sees. */
 export async function train(tx: Tx, repo: string): Promise<TrainRow | undefined> {
   const [row] = await tx<TrainSql[]>`select repo, machine_id, project_id, watch_since_ms from trains where repo = ${repo.toLowerCase()}`;
   return row ? toTrain(row) : undefined;
 }
 
+/** Only what the asker sees: the merge train itself works for every bot; a call is answered from the trains its caller sees. */
 export async function trains(tx: Tx): Promise<TrainRow[]> {
   return (await tx<TrainSql[]>`select repo, machine_id, project_id, watch_since_ms from trains order by repo`).map(toTrain);
 }

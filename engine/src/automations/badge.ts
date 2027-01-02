@@ -25,7 +25,10 @@ function byChat(rows: Card[]) {
   return groups;
 }
 
-/** One read per person, even when several phones have different mutes, unread flags or machine grants. */
+/**
+ * One read per person, even when several phones have different mutes, unread flags or machine grants.
+ * Only what the asker sees: a phone's badge is of its person's bots.
+ */
 export async function badge(tx: Tx, who: PersonId): Promise<Counter> {
   const [projects, cards, holds, members, hidden] = await together(
     tx<Project[]>`

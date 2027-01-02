@@ -37,6 +37,7 @@ import { byId, recordActivity, setSetupChanged } from "../chat/area.ts";
 import { ports } from "../chat/ports.ts";
 import { change, create, PROMPT_ANSWER_JOB } from "../chat/requests.ts";
 import { installRows } from "../github/app.ts";
+import { forEveryBot } from "../hidden.ts";
 import { connectedHosts } from "../hosts/index.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { add, finishRegistration } from "./add.ts";
@@ -682,8 +683,8 @@ async function make(c: Ctx, project: ProjectRef, card: Shown, by: ProposalApprov
   const done = async (tx: Tx, result: Record<string, unknown> & { next: string }) => {
     if (by.direct) return tell(tx, clock, project, "request", `project_propose: ${result.next}`);
     await tx`update project_proposals set result = ${result}::jsonb where request_id = ${requestId}`;
-    await tx`update project_proposals set result = null where request_id in (
-      select request_id from project_proposals where result is not null order by made_ms desc, request_id offset ${PROPOSALS_KEPT})`;
+    await forEveryBot(tx, "the last results are kept, whichever bot they are of", () => tx`update project_proposals set result = null where request_id in (
+      select request_id from project_proposals where result is not null order by made_ms desc, request_id offset ${PROPOSALS_KEPT})`.execute());
     await addJob(tx, PROMPT_ANSWER_JOB, { requestId });
   };
   const created = (tx: Tx, at: string) => done(tx, {

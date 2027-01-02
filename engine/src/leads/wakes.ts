@@ -146,6 +146,7 @@ export async function wakeSet({ tx, caller, clock, service }: Call, input: WakeS
   return answer(wake.wakeId, isoMs(next));
 }
 
+/** Only what the asker sees: wake-ups are of the bots of whoever lists them. */
 export async function wakeList({ tx, caller }: Call, input: WakeListInput): Promise<WakeListOutput> {
   if (input.machineId !== undefined) requireRole(caller, "read", input.machineId);
   const clauses: string[] = [];

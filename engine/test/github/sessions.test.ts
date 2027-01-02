@@ -21,7 +21,7 @@ import { OPS } from "../../src/leads/calls.ts";
 import { deliverAtLaunch, drainPasses, keptAll, refusal, renew, renewNow, TOKENS_JOB } from "../../src/github/sessions.ts";
 import type { Instance } from "../../src/instance.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
-import { database, instance, mcpClient, project, type TestDb, team, stopWith } from "../harness.ts";
+import { database, instance, limitBot, mcpClient, project, type TestDb, team, stopWith } from "../harness.ts";
 
 import { bound, type StandIn, standIn, githubPerson } from "./standin.ts";
 
@@ -198,6 +198,16 @@ test("once its starter connects, their own token, which the sweep renews from ei
   expect(of(nobodys)).toStartWith("ghs_");
   expect(await reached(of(nobodys)!)).toEqual(["acme/web"]);
   expect((await kept(a)).find((k) => k.order === order.workstreamId)?.blocked).toBe(false);
+});
+
+test("connected again by its starter, taken off the bot since: a limited bot's agents hold the new token at once", async () => {
+  await limitBot(db, a, order.projectRef, [], false);
+  const before = of(order);
+  await owner.call("github_connect", { code: gh.signInCode("ada-gh", VERIFIER), codeVerifier: VERIFIER, redirectUri: CALLBACK });
+  await limitBot(db, a, order.projectRef, undefined, false);
+  const held = of(order);
+  expect(held).not.toBe(before);
+  expect(gh.scopedUser.get(held ?? "")?.parent).toBe((await userToken(deps, at(one), a, "p_aaaaaaaa"))?.token as string);
 });
 
 test("a person's token reaches a computer only as GitHub narrowed it: the bot's repos, never Administration", async () => {

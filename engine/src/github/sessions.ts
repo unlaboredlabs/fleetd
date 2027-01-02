@@ -38,6 +38,7 @@ import { keptName, type RepoAccess } from "fleetd/shared/repo_access";
 import { isoMs } from "fleetd/hub/store/time";
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import { acquireLease, addJob, type Job, keepingLease, perInstance, releaseLease, type Run, type Service, type Tx } from "../area.ts";
+import { bySystem, viewing } from "../viewer.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { machine, machineBoxKey, machineLink } from "../link/rows.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -521,8 +522,12 @@ async function waitForToken(deps: Deps, service: Service, team: string, pending:
  * orders on a repository the App reaches, blocked ones too (./people.ts `userToken` calls it, before it returns): the refresh ended the one before. A
  * checkout whose machine can't take it now keeps its record as it was, within its margin of the old token's end (a
  * refresh comes only then), so the first sweep after its node links hands it over. One line says how many got it.
+ * For every bot's orders, whoever's work refreshed it: the one before ended for all of them.
  */
-export async function spreadRefreshed(deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> {
+export const spreadRefreshed = (deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> =>
+  viewing(bySystem("a person's refreshed token goes to all of their open orders"), () => spread(deps, service, team, person, token, expiresMs));
+
+async function spread(deps: Deps, service: Service, team: string, person: string, token: string, expiresMs: number): Promise<void> {
   const holders = await service.db.transaction(team, async (tx) => {
     const out: { k: Kept; at: RepoAt }[] = [];
     for (const k of (await keptAll(tx)).filter((k) => k.person === person)) {

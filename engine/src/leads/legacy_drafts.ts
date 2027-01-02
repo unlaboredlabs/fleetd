@@ -57,6 +57,7 @@ async function identifiedWrites(tx: Tx, target: ProjectRef | string, mode: "stop
       and e.data #> '{data,workstreamIds}' = jsonb_build_array(e.data #>> '{data,workstreamIds,0}'))`;
 }
 
+/** Only what the asker sees: whoever gives a bot's order works for that bot, and the write is of its lead. */
 export async function stopLegacyWrites(tx: Tx, service: Service, target: ProjectRef | string) {
   const retry = typeof target === "string";
   const eligible = tx`w.draft_event is null and w.state in ('open', 'stopped') and not (w.data ? 'brief')`;

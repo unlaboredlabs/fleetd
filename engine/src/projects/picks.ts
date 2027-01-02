@@ -95,7 +95,10 @@ export async function picksOf(tx: Tx, r?: ProjectRef): Promise<Picks> {
 /** Key for `picksByLevel`: `""` for the workspace, else `${machineId}\u0000${projectId}`. */
 export const pickLevelKey = (r?: ProjectRef) => (r === undefined ? "\u0000" : `${r.machineId}\u0000${r.projectId}`);
 
-/** Every level's own picks in one query, keyed by `pickLevelKey`. */
+/**
+ * Every level's own picks in one query, keyed by `pickLevelKey`.
+ * Only what the asker sees: the picks of other bots are shown to whoever sees those bots.
+ */
 export async function picksByLevel(tx: Tx): Promise<Map<string, Picks>> {
   const rows = await tx<(Row & { machine_id: string; project_id: string })[]>`select machine_id, project_id, ${columns(tx)} from ai_picks`;
   const out = new Map<string, Picks>();

@@ -92,6 +92,7 @@ export const switchOnWaiting = (): string => `${noModelOnSaid()} Your message go
  * `noModelOn`): endpoints are added with none of their models on, and no company is connected, neither the team's nor a
  * machine's own Claude login. Said in place of "Connect a model", as one is connected. A pick of an endpoint's model,
  * and a lead already running on one, run on after it is switched off. On any machine: Auto names a Claude model there, which can't start.
+ * Only what the asker sees: the answer is for the bots handed in, which the asker named.
  */
 export async function noModelOnOf(tx: Tx, refs: readonly (ProjectRef | undefined)[], launchModel?: string): Promise<boolean[]> {
   const none = refs.map(() => false);

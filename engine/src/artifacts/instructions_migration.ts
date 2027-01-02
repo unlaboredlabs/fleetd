@@ -91,6 +91,8 @@ type Pending = { machine_id: string; project_id: string; text: string; base: str
  *   never into a person's user.md even if membership later shrunk to one person.
  * - Any legacy global or per-bot instructions row written by a previous-release instance during rolling deploy is
  *   migrated into memory_files and removed.
+ * Only what the asker sees: a limited bot's own row waits for somebody on that bot, and the workspace's is
+ * everyone's.
  */
 export async function deliverPendingInstructions(tx: Tx, now: number): Promise<void> {
   const rows = await tx<Pending[]>`

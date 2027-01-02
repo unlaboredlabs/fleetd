@@ -395,6 +395,7 @@ async function fillingAny(tx: Tx, bots: readonly ProjectRef[]): Promise<boolean>
  * the bot `near`, then the newest. One search over many chats, whose bots the caller picked. The team's newest
  * ACROSS_WINDOW messages are read first, along the words' own key: a common word is found there. What they lack of the
  * best is looked for past them, through the GIN, asked for those chats' rows alone.
+ * Only what the asker sees, counts too: a search finds in the chats of whoever searches.
  */
 export async function findAcross(run: Pick<Run, "tx" | "team">, bots: readonly ProjectRef[], near: ProjectRef | undefined, terms: Term[], limit: number): Promise<{ hits: { projectRef: ProjectRef; message: ChatMessage }[]; indexing: boolean }> {
   const { tx, team } = run;

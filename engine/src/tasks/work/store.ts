@@ -172,7 +172,10 @@ export async function tasksOf(tx: Tx, ids: readonly string[]): Promise<Map<strin
   return new Map(rows.map((r) => [r.data.taskId, r.data]));
 }
 
-/** The bases the repo's projects land on, most recently bound first. */
+/**
+ * The bases the repo's projects land on, most recently bound first.
+ * Only what the asker sees: a base is guessed from the bots of whoever asks.
+ */
 export async function basesOf(tx: Tx, repoKey: string): Promise<string[]> {
   const rows = await tx<{ base: string }[]>`select base from work_projects where repo_key = ${repoKey} group by base order by max(updated_ms) desc`;
   return rows.map((r) => r.base);

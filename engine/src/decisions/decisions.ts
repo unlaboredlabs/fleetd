@@ -133,6 +133,7 @@ export async function record(tx: Tx, clock: Clock, input: RecordInput, project: 
   return decision;
 }
 
+/** Only what the asker sees: decisions are of the bots of whoever searches, and the workspace's. */
 export async function decisionsSearch(tx: Tx, caller: Caller, input: DecisionsSearchInput): Promise<DecisionsSearchOutput> {
   if (input.scope) {
     const r = await decisionProject(tx, input.scope);

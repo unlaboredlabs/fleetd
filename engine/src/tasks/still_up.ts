@@ -24,7 +24,10 @@ export type Up = { watching: string[] | undefined; box: boolean; ci?: string[]; 
 
 const ENDED = new Set<string>(["done", "failed"]);
 
-/** Of `tasks`, the ended ones whose agent still runs or waits, by task id: what keeps each up. Four statements for all, sent together. */
+/**
+ * Of `tasks`, the ended ones whose agent still runs or waits, by task id: what keeps each up. Four statements for all, sent together.
+ * Only what the asker sees: the agents handed in are the asker's.
+ */
 export async function stillUp(tx: Tx, tasks: readonly Task[], nowMs: number | "anyDeadline"): Promise<Map<string, Up>> {
   const out = new Map<string, Up>();
   const doneIds = tasks.flatMap((t) => (t.state === "done" ? [t.taskId] : []));

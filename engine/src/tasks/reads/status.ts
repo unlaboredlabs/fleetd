@@ -4,6 +4,7 @@
 //
 // The hub scans its event log forward in pages from 1000 events back; here one query reads the attention events
 // among the team's last 1000.
+// Only what the asker sees: what needs somebody is said of the bots of whoever asks.
 import { cap } from "fleetd/hub/api/refusals";
 import type { FleetdStatusOutput, HubEvent, Machine, ProjectChatState, SlotState } from "fleetd/contracts";
 import { allows, type Call, type Caller, isHuman, together, type Tx } from "../../area.ts";

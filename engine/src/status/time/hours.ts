@@ -537,6 +537,7 @@ type Segment =
  * Inspects `time_days` + `time_hours` in one statement and returns a newest-first partition of `intervals`
  * into valid whole UTC days, valid finished hours, and live ranges. An hour whose sums leave out work the viewer sees
  * is live too: its spans are counted instead.
+ * Only what the asker sees: the hours are of the bots of whoever looks.
  */
 async function planSegments(tx: Tx, scope: TimeScope, intervals: readonly (readonly [number, number])[]): Promise<{ segments: Segment[]; validHours: Set<number> }> {
   if (intervals.length === 0) return { segments: [], validHours: new Set() };
@@ -684,6 +685,7 @@ async function planSegments(tx: Tx, scope: TimeScope, intervals: readonly (reado
   return { segments, validHours };
 }
 
+/** Only what the asker sees, counts too: the time page of their own scope. */
 async function liveScopeBuckets(
   tx: Tx,
   sf: ScopeFilter,
@@ -729,6 +731,7 @@ async function liveScopeBuckets(
   return row?.data ?? [];
 }
 
+/** Only what the asker sees: the time page of their own scope. */
 async function liveScopeDetailRows(
   tx: Tx,
   sf: ScopeFilter,
@@ -774,6 +777,7 @@ export type BreakdownSummaryResult = {
  * Unified Breakdown summary reader for `fleet`, `machine`, `project`, `lead` and any `role` filter.
  * Reads finished UTC days from `time_project_days`, finished edge/boundary hours from `time_project_hours`,
  * and live `time_spans` ONLY for partial edge hours, unbuilt hours, or the single boundary hour where `budget` cuts.
+ * Only what the asker sees: the hours are of the bots of whoever looks.
  */
 export async function scopeBreakdownSummary(
   tx: Tx,
@@ -1108,6 +1112,7 @@ export type InsightsSummaryResult = {
  * Walks newest first by `cmd_n` (or `lead_cmd_n`), fetching `insights` only for days and hours inside `budget`, and
  * reading `time_spans` only for partial edge hours, hours with no summary yet, and the hour where the budget ends.
  * Returns `undefined` if any needed summary is missing/overflowed/overlapping so the caller falls back cleanly.
+ * Only what the asker sees: the hours are of the bots of whoever looks.
  */
 export async function scopeInsightsSummary(
   tx: Tx,

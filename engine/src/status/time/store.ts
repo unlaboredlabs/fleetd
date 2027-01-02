@@ -770,6 +770,7 @@ export async function readMeta(tx: Tx, f: Filter, limit: number, tryThroughId?: 
 /**
  * Per category and kind, exclusive ms and count, from the roll-ups for whole UTC days in `[fromDay, toDay)`. The
  * workspace's are of every bot: who doesn't see them all gets the sum of those they see, which each has of its own.
+ * Only what the asker sees: who misses a bot gets the sums of each bot they see.
  */
 export async function rollupTotals(tx: Tx, scope: string, scopeId: string, fromDay: number, toDay: number): Promise<[Category, SpanKind, number, number][]> {
   const out: [Category, SpanKind, number, number][] = [];

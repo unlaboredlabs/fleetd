@@ -21,6 +21,7 @@ import {
 } from "fleetd/shared/personal_computer";
 import type { Service, Tx } from "../area.ts";
 import { recordActivity } from "../chat/activity.ts";
+import { forEveryBot } from "../hidden.ts";
 import type { LeadOp } from "../leads/calls.ts";
 import { ownTurn } from "../leads/own_turn.ts";
 import { personalComputerTurnContext } from "../leads/requester.ts";
@@ -183,7 +184,7 @@ async function beginAuthorizedRun(
   if (input.checkBackgroundCap) {
     // Each person's own commands are counted, one at a time for that person, whichever bots and instances start them.
     await tx`select pg_advisory_xact_lock(hashtextextended('personal_computer_runs ' || current_setting('fleetd.team', true) || ' ' || ${personId}, 0))`;
-    const [full] = await tx`select 1 from personal_computer_runs where person_id = ${personId} and expires_ms > ${now} offset 127 limit 1`;
+    const [full] = await forEveryBot(tx, "a person's commands are counted over all the bots", () => tx`select 1 from personal_computer_runs where person_id = ${personId} and expires_ms > ${now} offset 127 limit 1`.execute());
     if (full) {
       throw new ToolError("failed", "Your personal computer command list is full. Try again when older results expire.");
     }
