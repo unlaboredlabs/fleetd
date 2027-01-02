@@ -55,9 +55,39 @@ export async function adopt(api: Api, number: number, plans = false): Promise<{ 
   return undefined;
 }
 
+/** How many of main's runs that still go are read. */
+const GOING = 5;
+/** A run that ended this short a time ago may not be in what main kept as this plan began: it is read as one that still goes. */
+const JUST_MS = 60_000;
+
+/** What main's runs that still go have so far. Main keeps a run's results when it ends, minutes after its merge: a change tested on top of
+ * that merge before then would run all the merge reaches again. A failure read there always counts. What can't be read may be a failure of
+ * what another run passed, so then no pass counts. */
+export async function underway(api: Api, but: number, plans = false): Promise<Store> {
+  const store = Store.empty();
+  // A fork's branch may be called main too: that is a pull request's run, not a push's, and `left` takes nothing of it.
+  const path = "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100";
+  const answer = await api(path);
+  if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
+  const { workflow_runs: runs } = (await answer.json()) as { workflow_runs: { id: number; status: string; updated_at: string }[] };
+  const going = runs.filter(({ id, status, updated_at }) => id !== but && (status !== "completed" || Date.now() - Date.parse(updated_at) < JUST_MS));
+  let whole = going.length <= GOING;
+  const unread = (error: unknown) => {
+    whole = false;
+    console.log(`main's runs: ${error instanceof Error ? error.message : error}`);
+  };
+  const found = going.slice(0, GOING).map(async ({ id }) => {
+    // One begun again is listed as running too: then it is its first try that says whether what it left counts.
+    if (!(await counts(api, id))) throw new Error(`run ${id} was cancelled`);
+    return left(api, id, "main", { plans, unread });
+  });
+  for (const one of await Promise.all(found.map((each) => each.catch(unread)))) if (one) store.merge(one);
+  return whole ? store : store.unpass();
+}
+
 /** All that run `run` left under `passes-<name>-<part>`, and how the jobs it was given ended: a part that can't be read, or one of
- * `planned` that isn't there, may be the one with a failure, so then it throws. */
-export async function left(api: Api, run: number, name: string, { plans = false, planned = [] }: { plans?: boolean; planned?: number[] } = {}): Promise<Store> {
+ * `planned` that isn't there, may be the one with a failure, so then it throws, or tells `unread` and gives the rest. */
+export async function left(api: Api, run: number, name: string, { plans = false, planned = [], unread = (error) => { throw error; } }: { plans?: boolean; planned?: number[]; unread?: (error: unknown) => void } = {}): Promise<Store> {
   const store = Store.empty();
   const all = (await list(api, `/actions/runs/${run}/artifacts?per_page=100`)).filter((a) => own(a, run));
   // A job that began on another computer than its key names says so (only.ts): its pass isn't one for that key. A failure stays
@@ -65,11 +95,11 @@ export async function left(api: Api, run: number, name: string, { plans = false,
   const elsewhere = (id: string) => all.some((a) => new RegExp(`^passes-${name}-elsewhere-${id}-\\d+$`).test(a.name));
   const parts = all.filter((a) => new RegExp(`^passes-${name}-${plans ? `(?:${PLANS.join("|")})` : "\\d+"}$`).test(a.name));
   for (const part of planned) if (!parts.some((a) => a.name === `passes-${name}-${part}`)) throw new Error(`part ${part} left none`);
-  for (const bytes of await Promise.all(parts.map((part) => content(api, part.id)))) {
-    const part = Store.read(bytes);
+  for (const part of await Promise.all(parts.map((each) => content(api, each.id).then(Store.read).catch(unread)))) {
+    if (!part) continue;
     store.merge(part);
     const moved = Object.entries(part.asked).filter(([id]) => elsewhere(id)).map(([, key]) => key);
-    for (const [key, passed] of await ended(api, run, part.asked)) if (!passed || !moved.includes(key)) store.ended(key, passed, Date.now());
+    for (const [key, passed] of (await ended(api, run, part.asked).catch(unread)) ?? []) if (!passed || !moved.includes(key)) store.ended(key, passed, Date.now());
   }
   return store;
 }

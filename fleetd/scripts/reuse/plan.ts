@@ -3,14 +3,14 @@
 //   bun fleetd/scripts/reuse/plan.ts <store.gz> <out> [jobs]
 //
 // A test file runs unless a kept result holds for everything it read (record.ts): one main keeps, one of this pull
-// request's earlier runs, or one of the pull requests a batch or a push to main names (adopt.ts). `<store.gz>`: main's, where
+// request's earlier runs, one of the pull requests a batch or a push to main names, or one of main's that still go (adopt.ts). `<store.gz>`: main's, where
 // there is one. Writes what it took over from pull requests to `<out>`, and the jobs to $GITHUB_OUTPUT as `tests`:
 // `[{"part":1,"engine":true,"names":"a b"}]`, empty when nothing has to run. Of the whole jobs $JOBS names (jobs.ts), those
 // no kept result holds for go there as `jobs`, `["desktop"]`, and as `computer` the word for the one they were planned for. With `jobs` only those are planned. TEST_REUSE=off runs everything, but
 // a pull request's Android build, which is started by what it changes and never by a kept result.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { adopt, type Api, github, numbers } from "./adopt.ts";
+import { adopt, type Api, github, numbers, underway } from "./adopt.ts";
 import { outside } from "./closure.ts";
 import { inputs, JOBS, key, type Outside } from "./jobs.ts";
 import { Tree } from "./record.ts";
@@ -101,13 +101,16 @@ export function from(event: Event): number[] {
 /** Whether a fork's code asks. The cache a pull request reads is one its own earlier code could write, so there every test runs. */
 export const forks = ({ pull_request: pull }: Event): boolean => pull !== undefined && pull.head.repo?.id !== pull.base.repo?.id;
 
-/** Everything the runs of `pulls` left (`jobs`: how their whole jobs ended alone); one that can't be read is as one that left nothing. */
-async function adopted(api: Api, pulls: number[], jobs: boolean): Promise<Store> {
+/** Everything the runs of `pulls` left, and main's that still go but run `run` (`jobs`: how their whole jobs ended alone); what can't be read is as
+ * what left nothing. */
+export async function adopted(api: Api, pulls: number[], run: number, jobs: boolean): Promise<Store> {
   const store = Store.empty();
-  const found = await Promise.all(
-    pulls.slice(0, 20).map((number) => adopt(api, number, jobs).catch((error: unknown) => void console.log(`#${number}: ${error instanceof Error ? error.message : error}`))),
-  );
-  for (const one of found) if (one) store.merge(one.store);
+  const none = (of: string) => (error: unknown) => void console.log(`${of}: ${error instanceof Error ? error.message : error}`);
+  const found = await Promise.all([
+    underway(api, run, jobs).catch(none("main's runs")),
+    ...pulls.slice(0, 20).map((number) => adopt(api, number, jobs).then((one) => one?.store, none(`#${number}`))),
+  ]);
+  for (const one of found) if (one) store.merge(one);
   return store;
 }
 
@@ -119,7 +122,7 @@ if (import.meta.main) {
   const main = env.GITHUB_REF === "refs/heads/main";
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH!, "utf8")) as Event;
   const off = env.TEST_REUSE === "off" ? "TEST_REUSE=off" : forks(event) ? "a fork's" : undefined;
-  const [tree, theirs] = await Promise.all([Tree.read(repo), off ? Store.empty() : adopted(github(env), from(event), only === "jobs")]);
+  const [tree, theirs] = await Promise.all([Tree.read(repo), off ? Store.empty() : adopted(github(env), from(event), Number(env.GITHUB_RUN_ID), only === "jobs")]);
   const store = Store.from(existsSync(kept) ? readFileSync(kept) : undefined).merge(theirs).settle();
   theirs.settle();
   const tests = only === "jobs" ? [] : testsOf(tree);
@@ -133,6 +136,6 @@ if (import.meta.main) {
   writeFileSync(out, theirs.bytes());
   const jobs = (main ? fixed : parts)(run.map((test) => ({ name: test.name, ms: store.ms(test.name) ?? UNKNOWN_MS, engine: test.suite.dir === "engine" })));
   appendFileSync(env.GITHUB_OUTPUT!, `tests=${JSON.stringify(jobs)}\njobs=${JSON.stringify(Object.keys(start))}\ncomputer=${here}\n`);
-  console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? ` (${off})` : ""}; ${theirs.size} results of pull requests taken over`);
+  console.log(`${run.length} of ${tests.length} test files run, in ${jobs.length} jobs${off ? ` (${off})` : ""}; ${theirs.size} results of other runs taken over`);
   if (wanted.length > 0) console.log(`Jobs to run: ${Object.keys(start).join(" ") || "none"}; passed on the same files: ${wanted.filter((id) => !(id in start)).join(" ") || "none"}`);
 }

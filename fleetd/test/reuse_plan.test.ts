@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { keep } from "../scripts/reuse/keep.ts";
-import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
+import { adopted, fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
 import { Store } from "../scripts/reuse/store.ts";
 import { SUITES, testsOf, UNTRACED } from "../scripts/reuse/suites.ts";
@@ -16,8 +16,8 @@ const result = (test: string, at: Tree, inputs: string[], passed = true) => ({ t
 const OWN = { repository_id: 1, head_repository_id: 1 };
 const FORK = { repository_id: 1, head_repository_id: 2 };
 
-/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. A run began in the order of its number, and its first try passed unless `runs` says otherwise; a later try always did. */
-function github(all: { id: number; name: string; run: number; of: typeof OWN; store?: Store; expired?: boolean }[], runs: Record<number, { conclusion?: string | null; path?: string }> = {}) {
+/** GitHub with these artifacts: each its run, whose code that ran, and the store in it. A run began in the order of its number, and its first try passed unless `runs` says otherwise; a later try always did. `going`: main's that still go. */
+function github(all: { id: number; name: string; run: number; of: typeof OWN; store?: Store; expired?: boolean }[], runs: Record<number, { conclusion?: string | null; path?: string }> = {}, going: number[] = []) {
   const read: number[] = [];
   const api: Api = async (path) => {
     const zip = /^\/actions\/artifacts\/(\d+)\/zip$/.exec(path)?.[1];
@@ -28,7 +28,8 @@ function github(all: { id: number; name: string; run: number; of: typeof OWN; st
     const latest = /^\/actions\/runs\/(\d+)$/.test(path);
     if (latest) return Response.json({ path: ".github/workflows/ci.yml", conclusion: "success", run_attempt: 2 });
     const asked = /^\/actions\/runs\/(\d+)\/attempts\/1$/.exec(path)?.[1];
-    if (asked) return Response.json({ path: ".github/workflows/ci.yml", conclusion: "success", ...runs[Number(asked)] });
+    if (asked) return Response.json({ path: ".github/workflows/ci.yml", conclusion: going.includes(Number(asked)) ? null : "success", ...runs[Number(asked)] });
+    if (path.startsWith("/actions/workflows/ci.yml/runs?branch=main&event=push&")) return Response.json({ workflow_runs: [...going.map((id) => ({ id, status: "in_progress" })), { id: 9, status: "completed" }] });
     const name = /[?&]name=([^&]+)/.exec(path)?.[1];
     const run = /^\/actions\/runs\/(\d+)\//.exec(path)?.[1];
     const found = all.filter((a) => (name ? a.name === name : a.run === Number(run)));
@@ -102,6 +103,74 @@ test("what a fork's pull request left is never read, whatever it is named and ho
   expect(found?.run).toBe(10);
   expect(found?.store.holds("a.test.ts", "s", now)).toBe(false);
   expect(beside.read).toEqual([1]);
+});
+
+test("a pull request tested right after a merge takes what main's run of that merge has so far, and never a fork's", async () => {
+  const now = tree({ a: "1", b: "1", c: "1" });
+  const [took, ran, red, forged] = [Store.empty(), Store.empty(), Store.empty(), Store.empty()];
+  took.add(result("a.test.ts", now, ["a"]), 1);
+  ran.add(result("b.test.ts", now, ["b"]), 1);
+  red.add(result("b.test.ts", now, ["b"], false), 1);
+  forged.add(result("c.test.ts", now, ["c"]), 1);
+  const all = [
+    { id: 1, name: "passes-main-0", run: 10, of: OWN, store: took },
+    { id: 2, name: "passes-main-3", run: 10, of: OWN, store: ran },
+    { id: 3, name: "passes-main-0", run: 12, of: FORK, store: forged },
+    { id: 4, name: "passes-main-0", run: 9, of: OWN, store: forged },
+  ];
+  const holds = async (gh: ReturnType<typeof github>, run = 20) => {
+    const store = await adopted(gh.api, [7], run, false);
+    return ["a.test.ts", "b.test.ts", "c.test.ts"].map((name) => store.holds(name, "s", now));
+  };
+  expect(await holds(github(all, {}, [10, 12]))).toEqual([true, true, false]);
+  // Its own run is no other's, and one that ended is in what main keeps.
+  expect(await holds(github(all, {}, [10]), 10)).toEqual([false, false, false]);
+  expect(await holds(github(all))).toEqual([false, false, false]);
+  // Nor one that was cancelled and begun again: it goes on as its second try, and what is there is the first's.
+  expect(await holds(github(all, { 10: { conclusion: "cancelled" } }, [10]))).toEqual([false, false, false]);
+  // What failed there fails here: the test runs, whatever else passed it.
+  expect(await holds(github([...all, { id: 5, name: "passes-main-4", run: 10, of: OWN, store: red }], {}, [10]))).toEqual([true, false, false]);
+});
+
+test("a failure in one of main's runs that still go always counts, and a pass there only when all of them were read whole", async () => {
+  const now = tree({ a: "1", b: "1" });
+  const store = (name: string, passed: boolean) => {
+    const one = Store.empty();
+    one.add(result(name, now, [name[0]!], passed), 1);
+    return one;
+  };
+  const main = (id: number, run: number, one: Store) => ({ id, name: `passes-main-${id}`, run, of: OWN, store: one });
+  // Pull request 7 passed a and b before.
+  const pull = [{ id: 1, name: "passes-7-0", run: 8, of: OWN, store: store("a.test.ts", true).merge(store("b.test.ts", true)) }];
+  const holds = async (all: Parameters<typeof github>[0], going: number[], { pulls = [7], broken = "none", ended = [] as number[] } = {}) => {
+    const { api } = github(all, {}, going);
+    const asked: Api = async (path) => {
+      if (path.endsWith(broken)) return new Response("", { status: 429 });
+      const answer = await api(path);
+      if (ended.length === 0 || !path.startsWith("/actions/workflows/")) return answer;
+      const { workflow_runs } = (await answer.json()) as { workflow_runs: object[] };
+      return Response.json({ workflow_runs: [...ended.map((id) => ({ id, status: "completed", updated_at: new Date().toISOString() })), ...workflow_runs] });
+    };
+    const found = (await adopted(asked, pulls, 20, false)).settle();
+    return ["a.test.ts", "b.test.ts"].map((name) => found.holds(name, "s", now));
+  };
+  using _ = spyOn(console, "log").mockImplementation(() => {});
+  const [passes, fails, other] = [store("a.test.ts", true), store("a.test.ts", false), store("b.test.ts", true)];
+  expect(await holds([main(2, 11, passes), main(3, 10, other)], [11, 10], { pulls: [] })).toEqual([true, true]);
+  // The third, oldest run's failure.
+  expect(await holds([main(2, 11, passes), main(3, 10, fails)], [12, 11, 10], { pulls: [] })).toEqual([false, false]);
+  // A failure beside another run that can't be read, its own result or whether it counts, and beside another part of its own run.
+  const beside = [...pull, main(2, 11, other), main(3, 10, fails)];
+  expect(await holds(beside, [11, 10], { broken: "/2/zip" })).toEqual([false, true]);
+  expect(await holds(beside, [11, 10], { broken: "/runs/11/attempts/1" })).toEqual([false, true]);
+  expect(await holds([...pull, main(2, 10, other), main(3, 10, fails)], [10], { broken: "/2/zip" })).toEqual([false, true]);
+  // A pass beside what can't be read, and beside a sixth run nobody looks at; the failures of the five count still.
+  expect(await holds([main(2, 11, passes), main(3, 10, other)], [11, 10], { pulls: [], broken: "/3/zip" })).toEqual([false, false]);
+  const six = [15, 14, 13, 12, 11, 10];
+  expect(await holds([main(2, 15, passes), main(3, 10, fails)], six, { pulls: [] })).toEqual([false, false]);
+  expect(await holds([...pull, main(2, 11, fails)], six)).toEqual([false, true]);
+  // One that ended a moment ago may be too new for what main kept.
+  expect(await holds([...pull, main(3, 10, fails)], [], { ended: [10] })).toEqual([false, true]);
 });
 
 test("a push to main asks for the pull requests its commits' subjects name, a batch for the ones in it", () => {
